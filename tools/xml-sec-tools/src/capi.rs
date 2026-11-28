@@ -20,6 +20,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+mod examples;
 #[cfg(test)]
 mod tests;
 
@@ -592,13 +593,18 @@ pub(crate) fn program_step(program: &Path, args: &[PathBuf], library: &Library) 
     step
 }
 
-/// Runs an oracle `program` against the libraries of the oracle under
-/// `prefix`: an inherited loader path naming another installation would
+/// Runs an oracle `program` with `args` against the libraries of the oracle
+/// under `prefix`: an inherited loader path naming another installation would
 /// otherwise take precedence over the program's run path, and libxmlsec1
 /// loads its crypto library through ltdl from `LTDL_LIBRARY_PATH`.
-pub(crate) fn oracle_program_step(program: &Path, prefix: &Path, library: &Library) -> Step {
+pub(crate) fn oracle_program_step(
+    program: &Path,
+    args: &[PathBuf],
+    prefix: &Path,
+    library: &Library,
+) -> Step {
     let own = prefix.join("lib");
-    let mut step = program_step(program, &[], library)
+    let mut step = program_step(program, args, library)
         .with_env("LTDL_LIBRARY_PATH", own.display().to_string());
     for variable in ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"] {
         let mut dirs = vec![own.clone()];
@@ -885,7 +891,8 @@ fn qualify_xmlsec1(
         std::fs::read_to_string(root().join(XMLSEC1_CRATE).join("xml-sec-xmlsec1.pc.in"))
             .map_err(|error| format!("read the pkg-config template: {error}"))?;
     let ours = template_defines(&template)?;
-    let mut oracle = oracle_flags(runner, prefix)?;
+    let plain_oracle = oracle_flags(runner, prefix)?;
+    let mut oracle = plain_oracle.clone();
     // The same programs, with their tree calls mapped onto the oracle's
     // libxml2 by their shared `tree.h`.
     oracle.extend([
@@ -927,7 +934,8 @@ fn qualify_xmlsec1(
             flags: &oracle,
         };
         checked(runner, &oracle_compile_step(&compiler, &program))?;
-        let expected = standard_output(runner, &oracle_program_step(&theirs, prefix, &library))?;
+        let expected =
+            standard_output(runner, &oracle_program_step(&theirs, &[], prefix, &library))?;
         let actual = standard_output(runner, &program_step(&mine, &[], &library))?;
         let kept = keep_outputs(&name, &expected, &actual);
         if let Some(difference) = first_difference(&expected, &actual) {
@@ -944,7 +952,17 @@ fn qualify_xmlsec1(
             actual.lines().count()
         );
     }
-    Ok(())
+    examples::qualify(
+        host,
+        prefix,
+        &library,
+        &examples::Flags {
+            ours: &ours,
+            oracle: &plain_oracle,
+        },
+        scratch,
+        runner,
+    )
 }
 
 /// Keeps both outputs of the program `name` under `target/capi-xmlsec1`, so

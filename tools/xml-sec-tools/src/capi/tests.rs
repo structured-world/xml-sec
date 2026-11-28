@@ -22,9 +22,11 @@ fn an_oracle_program_loads_its_own_installation() {
     };
     let step = oracle_program_step(
         &PathBuf::from("/s/app-oracle"),
+        &[PathBuf::from("sign1-res.xml")],
         &PathBuf::from("/o/master"),
         &library,
     );
+    assert_eq!(step.args, ["sign1-res.xml"]);
     let value = |name: &str| {
         let (_, value) = step
             .env
