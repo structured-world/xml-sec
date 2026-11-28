@@ -120,8 +120,15 @@ pub fn serialize_with_options(doc: &Document, options: &SerializeOptions) -> Str
     // re-encoded as hex character references (matches libxml2 behavior).
     let reencode_non_ascii = doc.encoding.is_none();
 
-    // Serialize children of the document root
+    // Each child of the document followed by a newline, as libxml2's
+    // xmlDocContentDumpOutput writes them. White space outside the document
+    // element is not document content (XML 1.0 section 2.8, Misc), which
+    // libxml2 keeps no node for, so the white-space text the parser records
+    // there is not written.
     for child in doc.children(doc.root()) {
+        if matches!(doc.node(child).kind, NodeKind::Text { .. }) {
+            continue;
+        }
         serialize_node(
             doc,
             child,
@@ -131,10 +138,8 @@ pub fn serialize_with_options(doc: &Document, options: &SerializeOptions) -> Str
             0,
             false,
         );
+        output.push('\n');
     }
-
-    // Trailing newline (matches libxml2 output convention)
-    output.push('\n');
 
     output
 }
