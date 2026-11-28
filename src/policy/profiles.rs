@@ -455,6 +455,22 @@ fn profile_policies(
     if let Some(policy) = decryption.as_mut() {
         policy.key_establishment = key_establishment_profile(provider, compatibility);
     }
+    // Keys libxmlsec1 signs, verifies and transports with stay usable in
+    // both directions; a restricting layer raises the floor again.
+    if compatibility {
+        signing.rsa_keys.minimum_modulus_bits = LIBXMLSEC1_MODULUS_FLOOR_BITS;
+        signing.dsa_keys.minimum_modulus_bits = LIBXMLSEC1_MODULUS_FLOOR_BITS;
+        #[cfg(feature = "xmlenc")]
+        for rsa_keys in [
+            encryption.as_mut().map(|policy| &mut policy.rsa_keys),
+            decryption.as_mut().map(|policy| &mut policy.rsa_keys),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            rsa_keys.minimum_modulus_bits = LIBXMLSEC1_MODULUS_FLOOR_BITS;
+        }
+    }
     // The compatibility profiles keep the canonical `max_key_info_children`
     // rather than libxmlsec1's ten: libxmlsec1 stops counting at the child
     // that yields the key, while the core reads every child before selecting
@@ -469,6 +485,13 @@ fn profile_policies(
         decryption,
     }
 }
+
+/// The smallest RSA and DSA modulus the compatibility profiles take: what
+/// libxmlsec1 accepts through OpenSSL, which refuses RSA keys below
+/// `RSA_MIN_MODULUS_BITS` (512, `include/openssl/rsa.h`) and has no larger
+/// floor for XML signatures, so libxmlsec1's own examples sign with a
+/// 512-bit key (owner decision 2026-11-29).
+const LIBXMLSEC1_MODULUS_FLOOR_BITS: usize = 512;
 
 /// How far a modern profile reaches beyond its strict permissions. Each step
 /// only adds values of existing policy fields, so the narrower profile is the
@@ -562,8 +585,8 @@ fn verification_profile(
             .signature_algorithms
             .clone()
             .unwrap_or_default();
-        verification.key_trust.rsa_keys.minimum_modulus_bits = 1024;
-        verification.key_trust.dsa_keys.minimum_modulus_bits = 1024;
+        verification.key_trust.rsa_keys.minimum_modulus_bits = LIBXMLSEC1_MODULUS_FLOOR_BITS;
+        verification.key_trust.dsa_keys.minimum_modulus_bits = LIBXMLSEC1_MODULUS_FLOOR_BITS;
         verification.hmac.minimum_output_bits = 80;
         // Verification resolves a bare-name fragment as libxmlsec1 does, so it
         // accepts the documents libxmlsec1 signs; signing keeps to the
