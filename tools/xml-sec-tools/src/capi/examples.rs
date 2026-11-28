@@ -1,8 +1,10 @@
 //! The libxmlsec1 example programs under the generic source tier. Each donor
-//! example is built unmodified against the oracle, which must print the
-//! donor's committed result where the example's output is deterministic.
-//! The same source, ported, is built against the library, which must print
-//! what the oracle prints. The port is the tier's edits only: libxml2 tree
+//! example is built unmodified against the oracle and, ported, against the
+//! library, which must print what the oracle prints: the donor's result is
+//! what libxmlsec1 at the pinned commit prints, since the result files the
+//! donor commits beside the examples are not all regenerated with its code
+//! (they stay inputs of the verification and decryption runs). The port is
+//! the tier's edits only: libxml2 tree
 //! calls renamed to the tree functions, tree node fields read through their
 //! accessors, each file read by the program and passed as bytes
 //! (`tests/examples/port.h`), and libxml2's library setup, which the tree has
@@ -167,18 +169,14 @@ pub(crate) fn port(source: &str) -> Result<String, String> {
 /// What one run of an example must print.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Check {
-    /// The oracle prints the donor's committed result, the library what the
-    /// oracle prints.
-    Donor(&'static str),
     /// The library prints what the oracle prints.
     Oracle,
     /// The output is random: the oracle's `decrypt` example, given `key`
     /// after the document, recovers from the library's output what it
-    /// recovers from the donor's result `reference`.
+    /// recovers from the oracle's own output of the same run.
     Decrypted {
         decrypt: &'static str,
         key: &'static [&'static str],
-        reference: &'static str,
     },
 }
 
@@ -203,22 +201,22 @@ pub(crate) const CASES: [Case; 20] = [
     case(
         "sign1",
         &["sign1-tmpl.xml", "rsakey.pem", "test-key-name"],
-        Check::Donor("sign1-res.xml"),
+        Check::Oracle,
     ),
     case(
         "sign2",
         &["sign2-doc.xml", "rsakey.pem", "test-key-name"],
-        Check::Donor("sign2-res.xml"),
+        Check::Oracle,
     ),
     case(
         "sign3",
         &["sign3-doc.xml", "rsakey.pem", "rsacert.pem"],
-        Check::Donor("sign3-res.xml"),
+        Check::Oracle,
     ),
     case(
         "sign4",
         &["sign4-doc.xml", "data", "rsakey.pem", "rsacert.pem"],
-        Check::Donor("sign4-res.xml"),
+        Check::Oracle,
     ),
     case(
         "verify1",
@@ -261,7 +259,6 @@ pub(crate) const CASES: [Case; 20] = [
         Check::Decrypted {
             decrypt: "decrypt1",
             key: &["aeskey.bin"],
-            reference: "encrypt1-res.xml",
         },
     ),
     case(
@@ -270,7 +267,6 @@ pub(crate) const CASES: [Case; 20] = [
         Check::Decrypted {
             decrypt: "decrypt1",
             key: &["aeskey.bin"],
-            reference: "encrypt2-res.xml",
         },
     ),
     case(
@@ -279,7 +275,6 @@ pub(crate) const CASES: [Case; 20] = [
         Check::Decrypted {
             decrypt: "decrypt3",
             key: &[],
-            reference: "encrypt3-res.xml",
         },
     ),
     case(
@@ -353,37 +348,26 @@ pub(crate) fn qualify(
         };
         let label = format!("{} {}", case.program, case.args.join(" "));
         match case.check {
-            Check::Donor(result) => {
-                let donor = std::fs::read_to_string(examples.join(result))
-                    .map_err(|error| format!("read {result}: {error}"))?;
-                let expected = run_oracle(runner, &each.oracle, &args)?;
-                if let Some(difference) = first_difference(&donor, &expected) {
-                    return Err(format!(
-                        "example {label}: the oracle does not print {result}: {difference}"
-                    )
-                    .into());
-                }
-                compare(&label, &expected, &run_ours(runner)?)?;
-            }
             Check::Oracle => {
                 let expected = run_oracle(runner, &each.oracle, &args)?;
                 compare(&label, &expected, &run_ours(runner)?)?;
             }
-            Check::Decrypted {
-                decrypt,
-                key,
-                reference,
-            } => {
-                let produced = scratch.join(format!("example-{index}-{}.xml", case.program));
-                std::fs::write(&produced, run_ours(runner)?)
-                    .map_err(|error| format!("write {}: {error}", produced.display()))?;
+            Check::Decrypted { decrypt, key } => {
+                let write = |side: &str, text: String| {
+                    let path = scratch.join(format!("example-{index}-{}-{side}.xml", case.program));
+                    std::fs::write(&path, text)
+                        .map_err(|error| format!("write {}: {error}", path.display()))?;
+                    Ok::<_, String>(path)
+                };
+                let produced = write("ours", run_ours(runner)?)?;
+                let reference = write("oracle", run_oracle(runner, &each.oracle, &args)?)?;
                 let decryptor = &find(decrypt)?.oracle;
                 let with_key = |document: PathBuf| {
                     let mut args = vec![document];
                     args.extend(key.iter().map(PathBuf::from));
                     args
                 };
-                let expected = run_oracle(runner, decryptor, &with_key(PathBuf::from(reference)))?;
+                let expected = run_oracle(runner, decryptor, &with_key(reference))?;
                 let recovered = run_oracle(runner, decryptor, &with_key(produced))?;
                 compare(
                     &format!("{label} decrypted by {decrypt}"),

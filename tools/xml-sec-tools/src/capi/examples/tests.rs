@@ -88,8 +88,7 @@ fn a_program_without_libxml2_is_refused() {
     );
 }
 
-/// Every decryption a case relies on is itself one of the examples built,
-/// and each donor result is checked by the case that writes it.
+/// Every decryption a case relies on is itself one of the examples built.
 #[test]
 fn every_case_names_built_programs() {
     let programs: Vec<&str> = CASES.iter().map(|case| case.program).collect();
@@ -97,18 +96,5 @@ fn every_case_names_built_programs() {
         if let Check::Decrypted { decrypt, .. } = case.check {
             assert!(programs.contains(&decrypt), "{decrypt} is built");
         }
-    }
-    for signed in [
-        "sign1-res.xml",
-        "sign2-res.xml",
-        "sign3-res.xml",
-        "sign4-res.xml",
-    ] {
-        assert!(
-            CASES
-                .iter()
-                .any(|case| matches!(case.check, Check::Donor(result) if result == signed)),
-            "{signed} is checked"
-        );
     }
 }
