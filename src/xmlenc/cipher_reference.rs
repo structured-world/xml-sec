@@ -490,7 +490,8 @@ impl<'a> CipherReferenceContext<'a> {
                     )
                     .xslt_stylesheet_semantics(self.policy.transforms.xslt_stylesheet_semantics)
                     .allow_internal_dtd(self.policy.xml.allow_internal_dtd)
-                    .callers(self.callers),
+                    .callers(self.callers)
+                    .allowed_algorithms(self.policy.transforms.allowed_algorithms.as_ref()),
                 &self.transforms,
                 xml_parse,
             )

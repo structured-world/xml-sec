@@ -266,6 +266,66 @@ static xmlSecTransformKlass dual_klass = {
     NULL,
 };
 
+/* Appends the salt its object holds in its tail, which a pre-execute
+ * callback sets on the object the reference context read. */
+typedef struct {
+    xmlSecTransform transform;
+    xmlSecByte salt;
+} salted_object;
+
+static int salted_execute(xmlSecTransformPtr transform, int last, xmlSecTransformCtxPtr ctx) {
+    xmlSecBufferPtr in = &(transform->inBuf);
+    xmlSecBufferPtr out = &(transform->outBuf);
+    xmlSecByte salt = ((salted_object *)transform)->salt;
+    (void)ctx;
+    if (transform->status == xmlSecTransformStatusNone) {
+        transform->status = xmlSecTransformStatusWorking;
+    }
+    if (transform->status != xmlSecTransformStatusWorking || last == 0) {
+        return 0;
+    }
+    if (xmlSecBufferAppend(out, xmlSecBufferGetData(in), xmlSecBufferGetSize(in)) < 0 ||
+        xmlSecBufferAppend(out, &salt, 1) < 0) {
+        return -1;
+    }
+    xmlSecBufferRemoveHead(in, xmlSecBufferGetSize(in));
+    transform->status = xmlSecTransformStatusFinished;
+    return 0;
+}
+
+static xmlSecTransformKlass salted_klass = {
+    sizeof(xmlSecTransformKlass),
+    sizeof(salted_object),
+    BAD_CAST "salted",
+    BAD_CAST "urn:test:salted",
+    xmlSecTransformUsageDSigTransform,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultGetDataType,
+    xmlSecTransformDefaultPushBin,
+    xmlSecTransformDefaultPopBin,
+    NULL,
+    NULL,
+    salted_execute,
+    NULL,
+    NULL,
+};
+
+static int salt_references(xmlSecTransformCtxPtr ctx) {
+    xmlSecTransformPtr transform;
+    for (transform = ctx->first; transform != NULL; transform = transform->next) {
+        if (transform->id == &salted_klass) {
+            ((salted_object *)transform)->salt = (xmlSecByte)'Z';
+        }
+    }
+    return 0;
+}
+
 /* Fails its step without a report of its own. */
 static int fail_execute(xmlSecTransformPtr transform, int last, xmlSecTransformCtxPtr ctx) {
     (void)transform;
@@ -505,6 +565,30 @@ int main(void) {
            xmlSecTransformIdsRegister(&upper_klass), xmlSecTransformIdsRegister(&fail_klass),
            xmlSecTransformIdsRegister(&note_klass), xmlSecTransformIdsRegister(&forward_klass),
            xmlSecTransformIdsRegister(&dual_klass));
+    printf("register salted: %d\n", xmlSecTransformIdsRegister(&salted_klass));
+
+    /* A pre-execute callback configures the object the reference context
+     * read; the signing and the verification run that object. */
+    printf("configured klass\n");
+    doc = template_with(&reverse_klass, &salted_klass);
+    {
+        xmlSecDSigCtxPtr ctx = xmlSecDSigCtxCreate(NULL);
+        int ret;
+        ctx->signKey = hmac_key();
+        ctx->referencePreExecuteCallback = salt_references;
+        ret = xmlSecDSigCtxSign(ctx, signature_of(doc));
+        printf("  sign: %d\n", ret < 0 ? -1 : ret);
+        xmlSecDSigCtxDestroy(ctx);
+        dump("  signed", doc);
+        ctx = xmlSecDSigCtxCreate(NULL);
+        ctx->signKey = hmac_key();
+        ctx->referencePreExecuteCallback = salt_references;
+        ret = xmlSecDSigCtxVerify(ctx, signature_of(doc));
+        printf("  verify: %d status=%s\n", ret < 0 ? -1 : ret,
+               xmlSecDSigCtxGetStatusString(ctx->status));
+        xmlSecDSigCtxDestroy(ctx);
+    }
+    xsFreeDoc(doc);
 
     /* A klass taking octets and node sets after a node set, and a klass that
      * pushes a node set on with its own method, in a document libxmlsec1

@@ -2073,7 +2073,7 @@ impl<'a> SignContext<'a> {
     }
 
     /// The transform options of every reference this operation digests.
-    fn signing_transform_options(&self) -> TransformOptions<'a> {
+    fn signing_transform_options(&self) -> TransformOptions<'_> {
         TransformOptions::default()
             .id_attributes(self.id_attributes)
             .allow_internal_dtd(self.policy.xml.allow_internal_dtd)
@@ -2085,6 +2085,7 @@ impl<'a> SignContext<'a> {
             .xslt_stylesheet_semantics(self.policy.transforms.xslt_stylesheet_semantics)
             .empty_digest_input(self.policy.transforms.empty_digest_input)
             .callers(self.caller_transforms)
+            .allowed_algorithms(self.policy.transforms.allowed_algorithms.as_ref())
     }
 
     fn validate_owned_document_input(&self, document: &XmlDocument) -> Result<(), SigningError> {
@@ -4822,8 +4823,9 @@ fn reference_dependency_levels(
 /// References: the step reaches the whole document through its element, so
 /// it is digested over their final values, as verification reads them.
 /// Among caller steps the earlier comes first, as libxmlsec1 runs References
-/// in order; its own value and `SignatureValue` are never final while it is
-/// digested, there or here.
+/// in order; its own value, `SignatureValue` and the value of a Reference
+/// already waiting for it (a `SignedInfo` Reference over its Manifest) are
+/// never final while it is digested, there or here, so those orders stand.
 fn depend_on_caller_reads(
     references: &[SigningReference],
     analyses: &mut [crate::collections::Set<usize>],
@@ -4835,18 +4837,39 @@ fn depend_on_caller_reads(
             .any(|transform| matches!(transform, Transform::Caller(_)))
     };
     for (index, reference) in references.iter().enumerate() {
-        if reads_document(reference) {
-            analyses[index].extend(
-                references
-                    .iter()
-                    .enumerate()
-                    .filter(|(other, other_reference)| {
-                        *other != index && (*other < index || !reads_document(other_reference))
-                    })
-                    .map(|(other, _)| other),
-            );
+        if !reads_document(reference) {
+            continue;
+        }
+        for (other, other_reference) in references.iter().enumerate() {
+            if other != index
+                && (other < index || !reads_document(other_reference))
+                && !waits_for(analyses, other, index)
+            {
+                analyses[index].insert(other);
+            }
         }
     }
+}
+
+/// Whether `from` already waits, directly or through others, for `target`.
+fn waits_for(analyses: &[crate::collections::Set<usize>], from: usize, target: usize) -> bool {
+    let mut seen = alloc::vec![false; analyses.len()];
+    let mut pending = alloc::vec![from];
+    while let Some(current) = pending.pop() {
+        if current == target {
+            return true;
+        }
+        if core::mem::replace(&mut seen[current], true) {
+            continue;
+        }
+        pending.extend(
+            analyses[current]
+                .iter()
+                .copied()
+                .filter(|&next| next < analyses.len()),
+        );
+    }
+    false
 }
 
 /// Whether a failure is a refused resource or work limit of the operation.

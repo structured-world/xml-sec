@@ -9,7 +9,7 @@
 //! protocol it was written for while the core keeps the plan, the policy and
 //! the budgets.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_int;
 
 use xml_sec::document::external::ExternalNode;
@@ -49,39 +49,37 @@ struct KlassStep {
     /// klass reads and runs within, as it would in libxmlsec1.
     ctx: *mut XmlSecTransformCtx,
     operation: c_int,
-    /// Objects read before the operation lent the tree away, used in turn
-    /// while the tree cannot be read; `None` while it can, each run then
-    /// reading a fresh object from the element.
-    prepared: Option<RefCell<Vec<*mut XmlSecTransform>>>,
+    /// The object the reference context read, as its pre-execute callbacks
+    /// left it: the first run drives it, as libxmlsec1 runs a chain once.
+    object: *mut XmlSecTransform,
+    /// Whether the object ran; a later run reads a fresh object from the
+    /// element, which only a readable tree allows.
+    ran: Cell<bool>,
+    /// Whether the operation holds the tree, so nothing can be read from it.
+    lent: bool,
     /// The last run's input and output: the core may run a chain again over
-    /// the same input (signing proves a digest final before it fills the
-    /// template), which libxmlsec1 runs once.
+    /// the same input, which libxmlsec1 runs once.
     last: RefCell<Option<(Vec<u8>, Vec<u8>)>>,
 }
 
-/// Objects read ahead for each step while the tree is lent: a signing runs a
-/// reference's chain once to find what it depends on and at most once more
-/// over the filled template.
-const PREPARED_RUNS: usize = 2;
-
 impl KlassTransforms {
-    /// The caller klasses of the chains of `contexts`, each object a run
-    /// reads fresh from its element; empty when no chain holds one.
+    /// The caller klasses of the chains of `contexts`; empty when no chain
+    /// holds one.
     ///
     /// # Safety
     /// Each context is a live chain context whose transforms are live, with
-    /// their `here` nodes in the operation's tree.
+    /// their `here` nodes in the operation's tree, and outlives the result.
     pub(crate) unsafe fn reading(contexts: impl Iterator<Item = *mut XmlSecTransformCtx>) -> Self {
         // SAFETY: by the caller's contract.
         unsafe { Self::collect(contexts, false) }
     }
 
-    /// As [`Self::reading`], with the objects of every run read now, for an
-    /// operation that lends the tree away while it runs.
+    /// As [`Self::reading`], for an operation that holds the tree while it
+    /// runs: each klass runs on the object its reference context read.
     ///
     /// # Safety
-    /// As for [`Self::reading`]; the tree is readable now.
-    pub(crate) unsafe fn prepared(contexts: impl Iterator<Item = *mut XmlSecTransformCtx>) -> Self {
+    /// As for [`Self::reading`].
+    pub(crate) unsafe fn lent(contexts: impl Iterator<Item = *mut XmlSecTransformCtx>) -> Self {
         // SAFETY: by the caller's contract.
         unsafe { Self::collect(contexts, true) }
     }
@@ -93,10 +91,7 @@ impl KlassTransforms {
 
     /// # Safety
     /// As for [`Self::reading`].
-    unsafe fn collect(
-        contexts: impl Iterator<Item = *mut XmlSecTransformCtx>,
-        prepare: bool,
-    ) -> Self {
+    unsafe fn collect(contexts: impl Iterator<Item = *mut XmlSecTransformCtx>, lent: bool) -> Self {
         let own = builtin::defaults();
         let mut steps = Vec::new();
         for ctx in contexts {
@@ -126,15 +121,6 @@ impl KlassTransforms {
                 let Some(shape) = (unsafe { shape_of(current_of(object), ctx) }) else {
                     continue;
                 };
-                let prepared = prepare.then(|| {
-                    RefCell::new(
-                        (0..PREPARED_RUNS)
-                            // SAFETY: a live element of a readable tree.
-                            .map(|_| unsafe { read_object(node, ctx, object.operation) })
-                            .take_while(|object| !object.is_null())
-                            .collect(),
-                    )
-                });
                 steps.push(KlassStep {
                     element,
                     algorithm: algorithm.to_owned(),
@@ -142,25 +128,14 @@ impl KlassTransforms {
                     node,
                     ctx,
                     operation: object.operation,
-                    prepared,
+                    object: current_of(object),
+                    ran: Cell::new(false),
+                    lent,
                     last: RefCell::new(None),
                 });
             }
         }
         Self { steps }
-    }
-}
-
-impl Drop for KlassTransforms {
-    fn drop(&mut self) {
-        for step in &self.steps {
-            if let Some(prepared) = &step.prepared {
-                for object in prepared.borrow_mut().drain(..) {
-                    // SAFETY: an object this adapter created and no chain holds.
-                    unsafe { xmlSecTransformDestroy(object) };
-                }
-            }
-        }
     }
 }
 
@@ -258,52 +233,61 @@ impl KlassStep {
         }
     }
 
-    /// The object of the next run: read now from the element, or the next
-    /// one read before the tree was lent.
-    fn object(&self) -> Result<*mut XmlSecTransform, CallerTransformError> {
-        let object = match &self.prepared {
-            Some(prepared) => prepared.borrow_mut().pop().ok_or_else(|| {
-                self.failure("the transform ran more often than the operation prepared it for")
-            })?,
-            // SAFETY: the tree is readable while nothing was prepared.
-            None => unsafe { read_object(self.node, self.ctx, self.operation) },
-        };
+    /// The object of the next run: the one the reference context read, which
+    /// its pre-execute callbacks configured, for the first run; a fresh one
+    /// read from the element for a later run, while the tree is readable.
+    fn object(&self) -> Result<RunObject, CallerTransformError> {
+        if !self.ran.replace(true) {
+            return Ok(RunObject::Chain(self.object));
+        }
+        if self.lent {
+            return Err(self.failure("the klass object already ran in this operation"));
+        }
+        // SAFETY: the tree is readable while it is not lent.
+        let object = unsafe { read_object(self.node, self.ctx, self.operation) };
         if object.is_null() {
             return Err(self.failure("the klass did not read its Transform element"));
         }
-        Ok(object)
+        Ok(RunObject::Fresh(object))
     }
 
-    /// What `object` gives when `push` pushes the input into it, through a
-    /// sink that takes at most `limit` octets; the object is destroyed.
+    /// What the next object gives when `push` pushes the input into it,
+    /// through a sink within `allowance`. A chain's object is lent from its
+    /// chain and given back linked as it was; a fresh one is destroyed.
     ///
     /// # Safety
-    /// `object` is a valid object this adapter owns, in no chain; `push`
-    /// pushes into it within its chain context.
+    /// `push` pushes into the object within its chain context.
     unsafe fn run(
         &self,
-        object: *mut XmlSecTransform,
-        limit: usize,
+        allowance: CallerAllowance,
         push: impl FnOnce(*mut XmlSecTransform) -> c_int,
     ) -> Result<CallerData<'static>, CallerTransformError> {
-        let mut state = sink::SinkState::new(limit);
-        // SAFETY: the adapter's own objects; the sink is linked after the
-        // object, and both are destroyed before the state.
+        let run = self.object()?;
+        let object = run.pointer();
+        let mut state = sink::SinkState::new(allowance);
+        // SAFETY: a live object, linked to the adapter's sink for the push
+        // only; the sink is destroyed before the state.
         let pushed = unsafe {
             let sink = sink::create(&mut state);
             if sink.is_null() {
-                xmlSecTransformDestroy(object);
+                run.release();
                 return Err(self.failure("the sink was not created"));
             }
+            let (prev, next) = ((*object).prev, (*object).next);
+            (*object).prev = std::ptr::null_mut();
             (*object).next = sink;
             (*sink).prev = object;
             let pushed = push(object);
+            (*object).next = std::ptr::null_mut();
+            (*sink).prev = std::ptr::null_mut();
             xmlSecTransformDestroy(sink);
-            xmlSecTransformDestroy(object);
+            (*object).prev = prev;
+            (*object).next = next;
+            run.release();
             pushed
         };
         if state.exceeded {
-            return Err(self.failure("the klass produced more octets than the operation allows"));
+            return Err(self.failure("the klass produced more than the operation allows"));
         }
         if pushed < 0 {
             return Err(self.failure("the klass failed to process its input"));
@@ -317,38 +301,31 @@ impl KlassStep {
         }
     }
 
-    /// The octets `object` gives for `input`, within `limit`.
-    ///
-    /// # Safety
-    /// `object` is a valid object this adapter owns, in no chain.
-    unsafe fn push_octets(
+    /// The octets the klass gives for `input`, within `allowance`.
+    fn push_octets(
         &self,
-        object: *mut XmlSecTransform,
         input: &[u8],
-        limit: usize,
+        allowance: CallerAllowance,
     ) -> Result<CallerData<'static>, CallerTransformError> {
         let ctx = self.ctx;
-        // SAFETY: by the caller's contract.
+        // SAFETY: the push stays within the object's chain context.
         unsafe {
-            self.run(object, limit, |object| {
+            self.run(allowance, |object| {
                 xmlSecTransformPushBin(object, input.as_ptr(), input.len(), 1, ctx)
             })
         }
     }
 
-    /// What `object` gives for the node set `selected`, pushed into it as
-    /// libxmlsec1 pushes a node set, within `limit` octets.
+    /// What the klass gives for the node set `selected`, pushed into it as
+    /// libxmlsec1 pushes a node set, within `allowance`.
     ///
     /// # Safety
-    /// `object` is a valid object this adapter owns, in no chain; the tree
-    /// is readable.
+    /// The tree is readable.
     unsafe fn push_nodes(
         &self,
-        object: *mut XmlSecTransform,
         selected: &[xml_sec::xmldsig::select::SelectedNode<'_>],
-        limit: usize,
+        allowance: CallerAllowance,
     ) -> Result<CallerData<'static>, CallerTransformError> {
-        let unreadable = || self.failure("the node set is not in a readable tree");
         // SAFETY: a live element; the set takes the XPath node set.
         let input = nodes::tree_node(self.node).map_or(std::ptr::null_mut(), |(slot, _)| unsafe {
             super::xpath::node_set(slot, selected).map_or(std::ptr::null_mut(), |set| {
@@ -356,19 +333,49 @@ impl KlassStep {
             })
         });
         if input.is_null() {
-            // SAFETY: an object this adapter owns.
-            unsafe { xmlSecTransformDestroy(object) };
-            return Err(unreadable());
+            return Err(self.failure("the node set is not in a readable tree"));
         }
         let ctx = self.ctx;
-        // SAFETY: by the caller's contract; the object never releases its
-        // input nodes, so the set is released here after it.
+        // SAFETY: the push stays within the object's chain context; an
+        // object never releases its input nodes, so the set is released here
+        // after the run, and its object no longer refers to it.
         unsafe {
-            let output = self.run(object, limit, |object| {
-                xmlSecTransformPushXml(object, input, ctx)
+            let output = self.run(allowance, |object| {
+                let pushed = xmlSecTransformPushXml(object, input, ctx);
+                if (*object).in_nodes == input {
+                    (*object).in_nodes = std::ptr::null_mut();
+                }
+                pushed
             });
             xmlSecNodeSetDestroy(input);
             output
+        }
+    }
+}
+
+/// The object one run drives.
+enum RunObject {
+    /// The object of the reference's chain, which stays the chain's.
+    Chain(*mut XmlSecTransform),
+    /// A fresh object, destroyed after the run.
+    Fresh(*mut XmlSecTransform),
+}
+
+impl RunObject {
+    fn pointer(&self) -> *mut XmlSecTransform {
+        match *self {
+            Self::Chain(object) | Self::Fresh(object) => object,
+        }
+    }
+
+    /// Ends the run: a fresh object is destroyed.
+    ///
+    /// # Safety
+    /// A fresh object is unlinked and owned by the run.
+    unsafe fn release(self) {
+        if let Self::Fresh(object) = self {
+            // SAFETY: by the caller's contract.
+            unsafe { xmlSecTransformDestroy(object) };
         }
     }
 }
@@ -382,15 +389,13 @@ impl CallerTransform for KlassStep {
         let bytes = match input {
             CallerInput::Octets(bytes) => bytes,
             CallerInput::NodeSet(selected) => {
-                if self.prepared.is_some() {
+                if self.lent {
                     // The core holds the tree while it signs, and a node
                     // set is read and tested in the tree.
                     return Err(self.failure("a node-set klass cannot run while signing"));
                 }
-                let object = self.object()?;
-                // SAFETY: an object this adapter owns; nothing was prepared,
-                // so the tree is readable.
-                return unsafe { self.push_nodes(object, selected, allowance.octets) };
+                // SAFETY: the tree is readable while it is not lent.
+                return unsafe { self.push_nodes(selected, allowance) };
             }
         };
         if self.shape.output != CallerDataKind::Octets {
@@ -407,11 +412,7 @@ impl CallerTransform for KlassStep {
             }
             return Ok(CallerData::Octets(last_output.clone()));
         }
-        let object = self.object()?;
-        // SAFETY: an object this adapter owns, in no chain.
-        let CallerData::Octets(output) =
-            (unsafe { self.push_octets(object, bytes, allowance.octets) })?
-        else {
+        let CallerData::Octets(output) = self.push_octets(bytes, allowance)? else {
             return Err(self.failure("the klass gave other data than its klass declares"));
         };
         *self.last.borrow_mut() = Some((bytes.to_vec(), output.clone()));

@@ -851,6 +851,7 @@ impl<'a> VerifyContext<'a> {
             // the bytes the caller streams.
             .empty_digest_input(self.policy.transforms.empty_digest_input)
             .callers(self.caller_transforms)
+            .allowed_algorithms(self.policy.transforms.allowed_algorithms.as_ref())
     }
 
     /// Verify one `XMLDSig` signature using this context.

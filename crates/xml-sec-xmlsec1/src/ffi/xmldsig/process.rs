@@ -1665,10 +1665,11 @@ unsafe fn run_signing(
     // wrote alone.
     // SAFETY: the context's own write context and key.
     let established = unsafe { take_encapsulation(&raw mut ctx.key_info_write_ctx, ctx.sign_key) };
-    // The core holds the tree while it signs, so the caller klasses read
-    // their objects now.
-    // SAFETY: the context's own reference contexts, read from this tree.
-    let callers = unsafe { KlassTransforms::prepared(reference_chains(ctx)) };
+    // The core holds the tree while it signs, so each caller klass runs on
+    // the object its reference context read.
+    // SAFETY: the context's own reference contexts, read from this tree,
+    // which outlive the signing.
+    let callers = unsafe { KlassTransforms::lent(reference_chains(ctx)) };
     let signed = xml_sec_libxml2::document::with_document(node, &**policy, |document, _| {
         let Some(template) = identity_in(document, external) else {
             return Err("the template is not in its document".to_owned());

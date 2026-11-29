@@ -420,6 +420,102 @@ fn a_caller_step_waits_for_the_values_it_can_read() {
     );
 }
 
+/// A Manifest Reference running a caller step is signed before the
+/// `SignedInfo` Reference that covers the Manifest: ordering it after the
+/// other References never reverses an order the chains already impose.
+#[test]
+fn a_manifest_caller_step_keeps_the_manifest_order() {
+    let template = concat!(
+        r##"<root xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><data Id="d">hello</data>"##,
+        r##"<ds:Signature><ds:SignedInfo>"##,
+        r##"<ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"##,
+        r##"<ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"##,
+        r##"<ds:Reference URI="#manifest"><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"##,
+        r##"<ds:DigestValue/></ds:Reference></ds:SignedInfo><ds:SignatureValue/>"##,
+        r##"<ds:Object><ds:Manifest Id="manifest"><ds:Reference URI="#d">"##,
+        r##"<ds:Transforms><ds:Transform Algorithm="urn:test:reverse"/></ds:Transforms>"##,
+        r##"<ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"##,
+        r##"<ds:DigestValue/></ds:Reference></ds:Manifest></ds:Object></ds:Signature></root>"##
+    );
+    let mut policy = xml_sec::policy::SigningPolicy::default();
+    policy.manifest_processing = xml_sec::policy::ManifestProcessing::Process;
+    let registry = Registry::new();
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let output = SignContext::new(&signer)
+        .policy(policy)
+        .caller_transforms(&registry)
+        .sign_template(template);
+    assert!(output.is_ok(), "{output:?}");
+    let output = output.expect("signed").output;
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let result = VerifyContext::new()
+        .key(&key)
+        .process_manifests(true)
+        .caller_transforms(&registry)
+        .verify(&output)
+        .expect("verification completes");
+    assert!(result.status == DsigStatus::Valid, "{result:?}\n{output}");
+    assert!(
+        result
+            .manifest_references
+            .iter()
+            .all(|reference| reference.status == DsigStatus::Valid),
+        "{result:?}"
+    );
+}
+
+/// Counts its runs over the reverse step.
+struct Counted {
+    registry: Registry,
+    runs: std::cell::Cell<usize>,
+}
+
+impl CallerTransform for Counted {
+    fn execute<'a>(
+        &self,
+        input: CallerInput<'_, 'a>,
+        allowance: CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        self.runs.set(self.runs.get() + 1);
+        self.registry.reverse.execute(input, allowance)
+    }
+}
+
+impl CallerTransforms for Counted {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        self.registry.algorithms()
+    }
+
+    fn resolve(&self, _: &str, _: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        Some(self)
+    }
+}
+
+/// A signing runs a caller's step once per Reference, as libxmlsec1 runs a
+/// chain once: the dependency analysis does not run it.
+#[test]
+fn signing_runs_a_caller_step_once() {
+    let template = concat!(
+        r#"<root><data Id="d">hello</data>"#,
+        r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+        r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+        r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+        r##"<Reference URI="#d"><Transforms><Transform Algorithm="urn:test:reverse"/></Transforms>"##,
+        r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+        r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"#
+    );
+    let counted = Counted {
+        registry: Registry::new(),
+        runs: std::cell::Cell::new(0),
+    };
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let result = SignContext::new(&signer)
+        .caller_transforms(&counted)
+        .sign_template(template);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(counted.runs.get(), 1);
+}
+
 /// Lists its algorithm on the first read only.
 struct OnceListed {
     registry: Registry,

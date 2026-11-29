@@ -37,6 +37,34 @@ impl ExternalTree for Tree {
     fn release(&mut self, _: usize) {}
 }
 
+/// A step taking octets needs the implicit C14N of a node set before the
+/// chain runs; one taking either receives a tree-backed node set as it is,
+/// so the policy is not asked to admit a conversion that may never run.
+#[test]
+fn only_an_octet_step_declares_the_implicit_conversion() {
+    use super::super::super::caller::{CallerDataKind, CallerTransformShape};
+    use super::super::{CallerTransformStep, Transform, transform_chain_uses_implicit_c14n};
+    let document = crate::Document::parse("<r/>").expect("document");
+    let step = |input| {
+        Transform::Caller(CallerTransformStep {
+            algorithm: "urn:test:step".into(),
+            transform: document.root_element().id(),
+            shape: CallerTransformShape {
+                input,
+                output: CallerDataKind::Octets,
+            },
+        })
+    };
+    assert!(transform_chain_uses_implicit_c14n(
+        false,
+        &[step(CallerDataKind::Octets)]
+    ));
+    assert!(!transform_chain_uses_implicit_c14n(
+        false,
+        &[step(CallerDataKind::Either)]
+    ));
+}
+
 /// Reading a caller's node set tests every node, namespace and attribute of
 /// the document, and the node-set filter work of the operation pays for it:
 /// an exhausted allowance refuses even an empty set.

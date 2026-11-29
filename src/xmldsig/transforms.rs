@@ -174,6 +174,9 @@ pub(crate) struct TransformOptions<'r> {
     empty_digest_input: crate::policy::EmptyDigestInput,
     id_attributes: &'r [crate::xml::IdAttributeRegistration],
     callers: CallerBinding<'r>,
+    /// The transforms the operation's policy admits (`None`: every one),
+    /// for a conversion the chain decides only while it runs.
+    allowed_algorithms: Option<&'r alloc::collections::BTreeSet<String>>,
 }
 
 /// The operation's caller transforms, if it has any.
@@ -617,6 +620,15 @@ impl<'r> TransformOptions<'r> {
     }
     pub(crate) fn empty_digest_input(mut self, decision: crate::policy::EmptyDigestInput) -> Self {
         self.empty_digest_input = decision;
+        self
+    }
+    /// Admits only `allowed` transforms in a conversion decided while the
+    /// chain runs, as the policy's allowlist admits them before it runs.
+    pub(crate) fn allowed_algorithms(
+        mut self,
+        allowed: Option<&'r alloc::collections::BTreeSet<String>>,
+    ) -> Self {
+        self.allowed_algorithms = allowed;
         self
     }
     /// Runs the caller transforms of the chains through `callers`.
@@ -1195,6 +1207,22 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
                 // consumer as its inclusive C14N 1.0.
                 // https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-ReferenceProcessingModel
                 let nodes = input.nodes().ok_or_else(unavailable)?;
+                // A step taking octets needs the conversion before the chain
+                // runs, where the policy admits it; one taking either needs
+                // it only for a document without the caller's nodes, known
+                // now.
+                if step.shape.input == CallerDataKind::Either
+                    && context
+                        .options
+                        .allowed_algorithms
+                        .is_some_and(|allowed| !allowed.contains(DEFAULT_IMPLICIT_C14N_URI))
+                {
+                    return Err(crate::policy::PolicyViolation::Algorithm {
+                        operation: "transform",
+                        algorithm: DEFAULT_IMPLICIT_C14N_URI.to_owned(),
+                    }
+                    .into());
+                }
                 let algorithm =
                     C14nAlgorithm::from_uri(DEFAULT_IMPLICIT_C14N_URI).expect("constant C14N URI");
                 // The conversion is the core's own work: a replay's account
@@ -1224,6 +1252,7 @@ fn caller_allowance(budget: &TransformExecutionBudget) -> CallerAllowance {
     CallerAllowance {
         octets: budget.c14n.remaining(),
         nodes: budget.node_set_materialization.max_entries(),
+        node_tests: budget.node_filter.remaining.get(),
     }
 }
 
@@ -3049,6 +3078,37 @@ fn apply_chain_step<'e, 'd, S: TransformScratch, D: DomStorage, I: Instruction>(
     Ok(ChainStep::untracked(enveloped_signature, data))
 }
 
+/// The analysis output for a caller's `transform`, which runs once, in the
+/// digest pass, as libxmlsec1 runs a chain once (a klass object may hold
+/// state configured for that run): every tracked node its input holds is a
+/// dependency, and the digest is left to that pass.
+fn caller_left_to_digest<
+    S: TransformScratch,
+    D: DomStorage,
+    I: Instruction,
+    F: TransformTerminal<S>,
+>(
+    transform: &I,
+    data: &ExecutionData<'_, S, D>,
+    tracking: &mut Option<DependencyTracking>,
+    finalize: &F,
+) -> Result<Option<F::Output>, TransformError> {
+    if !matches!(transform.view(), InstructionView::Caller(_)) {
+        return Ok(None);
+    }
+    let (Some(tracking), Some(output)) = (tracking.as_mut(), finalize.dependent_output()) else {
+        return Ok(None);
+    };
+    if let Some(nodes) = data.nodes() {
+        retain_visible_dependencies(nodes, tracking)?;
+    }
+    tracking
+        .opaque_dependencies
+        .extend(tracking.active_nodes.drain(..).map(|tracked| tracked.index));
+    tracking.dormant_indexes.clear();
+    Ok(Some(output))
+}
+
 /// The terminal's output for a chain that already depends on a tracked node
 /// before `transform` runs, when the terminal needs nothing more then.
 ///
@@ -3063,6 +3123,9 @@ fn known_dependent<S: TransformScratch, D: DomStorage, I: Instruction, F: Transf
     tracking: &mut Option<DependencyTracking>,
     finalize: &F,
 ) -> Result<Option<F::Output>, TransformError> {
+    if let Some(output) = caller_left_to_digest(transform, data, tracking, finalize)? {
+        return Ok(Some(output));
+    }
     let (Some(tracking), Some(output)) = (tracking.as_mut(), finalize.dependent_output()) else {
         return Ok(None);
     };
@@ -3376,7 +3439,9 @@ pub(crate) fn transform_chain_uses_implicit_c14n<I: Instruction>(
         // A caller step consuming octets takes a node set as its implicit C14N.
         if !binary
             && let InstructionView::Caller(step) = transform.view()
-            && step.shape.input != CallerDataKind::NodeSet
+            // A step taking either receives a tree-backed node set as it is;
+            // its conversion of other node sets is admitted where it runs.
+            && step.shape.input == CallerDataKind::Octets
         {
             return true;
         }

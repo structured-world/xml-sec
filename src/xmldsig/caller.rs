@@ -171,6 +171,10 @@ pub struct CallerAllowance {
     pub octets: usize,
     /// Nodes the step may still produce.
     pub nodes: usize,
+    /// Membership tests (nodes, attributes and namespace nodes) a node set
+    /// the step produces may still take to read, as a built-in filter's
+    /// tests are bounded.
+    pub node_tests: usize,
 }
 
 /// Why a caller transform did not complete: the operation fails with it as

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_int;
 
 use xml_sec::document::external::ExternalNode;
-use xml_sec::xmldsig::caller::CallerNodeSet;
+use xml_sec::xmldsig::caller::{CallerAllowance, CallerNodeSet};
 
 use super::super::super::nodeset::{XmlSecNodeSet, xmlSecNodeSetContains};
 use super::super::super::tree::{XmlNode, nodes};
@@ -17,19 +17,19 @@ use super::super::{
 
 /// What a sink received.
 pub(super) struct SinkState {
-    /// The most octets the sink takes.
-    limit: usize,
+    /// The most the sink takes.
+    allowance: CallerAllowance,
     pub(super) bytes: Vec<u8>,
-    /// Whether the object pushed more octets than `limit`.
+    /// Whether the object pushed more than the allowance takes.
     pub(super) exceeded: bool,
     /// The node set the object pushed, as it was at the push.
     pub(super) nodes: Option<Membership>,
 }
 
 impl SinkState {
-    pub(super) fn new(limit: usize) -> Self {
+    pub(super) fn new(allowance: CallerAllowance) -> Self {
         Self {
-            limit,
+            allowance,
             bytes: Vec::new(),
             exceeded: false,
             nodes: None,
@@ -103,7 +103,8 @@ unsafe extern "C" fn sink_push_bin(
     // The operation's allowance bounds what the sink holds: an object that
     // gives more is refused at the chunk that crosses it.
     if state
-        .limit
+        .allowance
+        .octets
         .checked_sub(state.bytes.len())
         .is_none_or(|room| size > room)
         || data.is_null()
@@ -128,10 +129,16 @@ unsafe extern "C" fn sink_push_xml(
         return -1;
     };
     // The object may release the set once the push returns, so its members
-    // are read now. A null set holds every node, as libxmlsec1 reads it.
+    // are read now, within the operation's allowance for tests and nodes. A
+    // null set holds every node, as libxmlsec1 reads it.
     // SAFETY: a set the object pushed, live for the push.
-    state.nodes = Some(unsafe { Membership::of(set) });
-    0
+    if let Some(nodes) = unsafe { Membership::of(set, state.allowance) } {
+        state.nodes = Some(nodes);
+        0
+    } else {
+        state.exceeded = true;
+        -1
+    }
 }
 
 /// A node set as libxmlsec1's membership test answered it for every node,
@@ -157,22 +164,31 @@ fn prefix_key(prefix: Option<&str>) -> Option<&str> {
 }
 
 impl Membership {
-    /// What `set` holds of its document.
+    /// What `set` holds of its document; `None` once reading it takes more
+    /// membership tests, or it holds more nodes, than `allowance` grants,
+    /// each refused before it is tested or stored.
     ///
     /// # Safety
     /// `set` is null or a live node set of a readable tree.
-    unsafe fn of(set: *mut XmlSecNodeSet) -> Self {
+    unsafe fn of(set: *mut XmlSecNodeSet, allowance: CallerAllowance) -> Option<Self> {
         if set.is_null() {
-            return Self {
+            return Some(Self {
                 all: true,
                 ..Self::default()
-            };
+            });
         }
+        let (mut tests, mut held) = (allowance.node_tests, allowance.nodes);
         // libxmlsec1's visibility test: a failing check (-1) counts as
-        // visible, as the C truth test does.
-        // SAFETY: a live set and nodes of its document.
-        let contains = |node: *mut XmlNode, parent: *mut XmlNode| unsafe {
-            xmlSecNodeSetContains(set, node, parent) != 0
+        // visible, as the C truth test does; every test and every member
+        // held spends the allowance first.
+        let mut contains = |node: *mut XmlNode, parent: *mut XmlNode| -> Option<bool> {
+            tests = tests.checked_sub(1)?;
+            // SAFETY: a live set and nodes of its document.
+            let contained = unsafe { xmlSecNodeSetContains(set, node, parent) } != 0;
+            if contained {
+                held = held.checked_sub(1)?;
+            }
+            Some(contained)
         };
         let mut membership = Self::default();
         // SAFETY: a live node set names its document.
@@ -187,14 +203,14 @@ impl Membership {
             let Some(owner) = external_of(node) else {
                 continue;
             };
-            if contains(node, nodes::parent(node)) {
+            if contains(node, nodes::parent(node))? {
                 membership.nodes.insert(owner);
             }
             if !nodes::is_element(node) {
                 continue;
             }
             for attribute in nodes::attributes(node) {
-                if contains(attribute.cast(), node)
+                if contains(attribute.cast(), node)?
                     && let Some(name) = nodes::name(attribute)
                 {
                     membership
@@ -211,10 +227,10 @@ impl Membership {
                     .namespaces
                     .entry(owner)
                     .or_default()
-                    .push((prefix, contains(namespace, node)));
+                    .push((prefix, contains(namespace, node)?));
             }
         }
-        membership
+        Some(membership)
     }
 }
 
