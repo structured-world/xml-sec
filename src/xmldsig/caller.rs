@@ -13,7 +13,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::document::NodeIdentity;
+use crate::Node;
 
 /// The data a caller transform consumes or produces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,17 +99,24 @@ pub trait CallerTransform {
     ) -> Result<CallerData<'a>, CallerTransformError>;
 }
 
-/// The `<Transform>` element a caller transform is resolved for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The `<Transform>` element a caller transform is resolved for, which holds
+/// its parameters.
+#[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
-pub struct CallerElement {
-    /// The element in the document generation the chain runs over.
-    pub identity: NodeIdentity,
+pub struct CallerElement<'n> {
+    /// The element, in the document generation the chain runs over.
+    pub node: Node<'n, 'n>,
+}
+
+impl CallerElement<'_> {
     /// The node of the caller's tree the element was projected from, for a
-    /// tree-backed document: it stays the same while an operation changes
-    /// the document, as signing does.
+    /// tree-backed document; it names the element across the generations
+    /// an operation that changes the document (signing) goes through.
     #[cfg(feature = "external-tree")]
-    pub external: Option<crate::document::external::ExternalNode>,
+    #[must_use]
+    pub fn external(&self) -> Option<crate::document::external::ExternalNode> {
+        self.node.document().external_node(self.node.id())
+    }
 }
 
 /// The caller transforms one operation may run.
@@ -122,5 +129,9 @@ pub trait CallerTransforms {
     /// The transform of `algorithm` for the `<Transform>` element
     /// `transform`, which holds its parameters; `None` when the caller has
     /// none for that element.
-    fn resolve(&self, algorithm: &str, transform: &CallerElement) -> Option<&dyn CallerTransform>;
+    fn resolve(
+        &self,
+        algorithm: &str,
+        transform: &CallerElement<'_>,
+    ) -> Option<&dyn CallerTransform>;
 }

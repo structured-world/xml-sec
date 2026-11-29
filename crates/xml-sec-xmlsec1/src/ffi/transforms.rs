@@ -27,6 +27,7 @@ use super::{contain, free, malloc, write_stream};
 use xml_sec::policy::{EmptyDigestInput, PolicyViolation};
 
 pub(crate) mod builtin;
+pub(crate) mod caller;
 pub(crate) mod ciphers;
 pub(crate) mod ctx;
 pub(crate) mod digests;

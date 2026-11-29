@@ -40,6 +40,7 @@ use super::super::strings;
 use super::super::transforms::builtin::{
     xmlSecTransformBase64GetKlass, xmlSecTransformMemBufGetBuffer, xmlSecTransformMemBufGetKlass,
 };
+use super::super::transforms::caller::KlassTransforms;
 use super::super::transforms::ctx::{
     ReadResources, ResourceScope, XmlSecTransformCtx, charge_key_info, external_spent,
     leave_unspent, operation_side, read_resource, resource_keys, run_budget, run_pre_executes,
@@ -442,6 +443,21 @@ unsafe fn references<'a>(
                 .as_mut()
         }
     })
+}
+
+/// The chain contexts of every reference context, `SignedInfo`'s first.
+///
+/// # Safety
+/// The context's reference lists hold live reference contexts.
+unsafe fn reference_chains(
+    ctx: &mut XmlSecDSigCtx,
+) -> impl Iterator<Item = *mut XmlSecTransformCtx> {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        references(&raw mut ctx.signed_info_references)
+            .chain(references(&raw mut ctx.manifest_references))
+            .map(|reference| &raw mut reference.transform_ctx)
+    }
 }
 
 /// Runs the pre-execute callback of every reference context before the
@@ -1358,28 +1374,24 @@ unsafe fn run_verification(
         bytes
     };
     let resources = LazyExternalResources::new(keys.iter().cloned(), &fetch);
-    // Each storage flag keeps its own inputs, and only those count against
-    // the operation's canonicalized-bytes limit.
-    let mut kept = KeptInputs::NONE;
-    if ctx.flags & FLAGS_STORE_SIGNATURE != 0 {
-        kept = kept.with_signed_info();
-    }
-    if ctx.flags & FLAGS_STORE_SIGNEDINFO_REFERENCES != 0 {
-        kept = kept.with_signed_info_references();
-    }
-    if ctx.flags & FLAGS_STORE_MANIFEST_REFERENCES != 0 {
-        kept = kept.with_manifest_references();
-    }
+    let kept = flagged_inputs(ctx.flags);
     // A key the KeyInfo read decapsulated is offered for its own
     // encapsulation alone.
     // SAFETY: the context's own read context and key.
     let established = unsafe { take_encapsulation(&raw mut ctx.key_info_read_ctx, ctx.sign_key) };
+    // The snapshot leaves the tree readable, so each run of a caller klass
+    // reads a fresh object from its element.
+    // SAFETY: the context's own reference contexts, read from this tree.
+    let callers = unsafe { KlassTransforms::reading(reference_chains(ctx)) };
     let mut context = VerifyContext::new()
         .shared_policy(policy)
         .key(key.as_ref())
         .signature(signature)
         .lazy_external_resources(&resources)
         .keep_inputs(kept);
+    if !callers.is_empty() {
+        context = context.caller_transforms(&callers);
+    }
     if let Some((algorithm, ciphertext)) = &established {
         context = context.established_encapsulation(EstablishedEncapsulation {
             algorithm: *algorithm,
@@ -1406,6 +1418,23 @@ unsafe fn run_verification(
     }
     // SAFETY: the context's lists and buffers.
     unsafe { report_verification(ctx, &document, &result) }
+}
+
+/// The inputs a verification keeps for the context's storage `flags`: each
+/// flag keeps its own, and only those count against the operation's
+/// canonicalized-bytes limit.
+fn flagged_inputs(flags: std::ffi::c_uint) -> KeptInputs {
+    let mut kept = KeptInputs::NONE;
+    if flags & FLAGS_STORE_SIGNATURE != 0 {
+        kept = kept.with_signed_info();
+    }
+    if flags & FLAGS_STORE_SIGNEDINFO_REFERENCES != 0 {
+        kept = kept.with_signed_info_references();
+    }
+    if flags & FLAGS_STORE_MANIFEST_REFERENCES != 0 {
+        kept = kept.with_manifest_references();
+    }
+    kept
 }
 
 /// The context's status, failure reason, reference statuses and kept
@@ -1636,6 +1665,10 @@ unsafe fn run_signing(
     // wrote alone.
     // SAFETY: the context's own write context and key.
     let established = unsafe { take_encapsulation(&raw mut ctx.key_info_write_ctx, ctx.sign_key) };
+    // The core holds the tree while it signs, so the caller klasses read
+    // their objects now.
+    // SAFETY: the context's own reference contexts, read from this tree.
+    let callers = unsafe { KlassTransforms::prepared(reference_chains(ctx)) };
     let signed = xml_sec_libxml2::document::with_document(node, &**policy, |document, _| {
         let Some(template) = identity_in(document, external) else {
             return Err("the template is not in its document".to_owned());
@@ -1648,6 +1681,9 @@ unsafe fn run_signing(
             // default line size.
             .base64_line_size(line_size)
             .signature_template_selection(SignatureTemplateSelection::Exact(template));
+        if !callers.is_empty() {
+            context = context.caller_transforms(&callers);
+        }
         if let Some((algorithm, ciphertext)) = &established {
             context = context.established_encapsulation(EstablishedEncapsulation {
                 algorithm: *algorithm,

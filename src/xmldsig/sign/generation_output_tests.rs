@@ -7,7 +7,8 @@ fn relationship_output_classifiers_agree() {
     // algorithm's output, independently of subsequent chain validation.
     assert!(generation_chain_produces_binary(
         false,
-        &[super::super::RELATIONSHIP_TRANSFORM_URI]
+        &[super::super::RELATIONSHIP_TRANSFORM_URI],
+        &[]
     ));
     assert!(transform_chain_produces_binary(
         false,
@@ -21,7 +22,8 @@ fn xslt_output_classifiers_agree() {
     // XSLT serializes its result tree, so a terminal XSLT step needs no implicit C14N.
     assert!(generation_chain_produces_binary(
         false,
-        &[super::super::XSLT_TRANSFORM_URI]
+        &[super::super::XSLT_TRANSFORM_URI],
+        &[]
     ));
     let stylesheet = crate::xmldsig::XsltStylesheet::new(
         r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#,

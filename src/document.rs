@@ -534,10 +534,6 @@ struct ParsedDocument<'input> {
     /// the validation parses of the mutations between them.
     #[cfg(feature = "xmldsig")]
     parse_work: usize,
-    /// For a tree-backed document, the external node each arena node came
-    /// from, indexed by arena position; empty for a parsed document.
-    #[cfg(feature = "external-tree")]
-    external: Vec<Option<crate::xml::dom::external::ExternalNode>>,
     /// For a tree-backed document, the tree nodes of each text node joined
     /// from adjacent tree text.
     #[cfg(feature = "external-tree")]
@@ -546,6 +542,15 @@ struct ParsedDocument<'input> {
     /// which stand for the serialization's length in size checks.
     #[cfg(feature = "external-tree")]
     external_bytes: usize,
+}
+
+#[cfg(feature = "external-tree")]
+impl ParsedDocument<'_> {
+    /// For a tree-backed document, the external node each arena node came
+    /// from, indexed by arena position; empty for a parsed document.
+    fn external(&self) -> &[Option<crate::xml::dom::external::ExternalNode>] {
+        self.document.external_nodes()
+    }
 }
 
 self_cell!(
@@ -1257,7 +1262,7 @@ impl XmlDocument {
         self.with_view(|view| {
             view.validate_identity(identity)?;
             view.parsed
-                .external
+                .external()
                 .get(identity.semantic_id.raw() as usize)
                 .copied()
                 .flatten()
@@ -1362,7 +1367,7 @@ impl XmlDocument {
     /// (a tree-backed document) or not (a snapshot).
     #[cfg(feature = "external-tree")]
     fn is_projected(&self) -> bool {
-        !self.cell.borrow_dependent().external.is_empty()
+        !self.cell.borrow_dependent().external().is_empty()
     }
 
     /// Return the deterministic serialized representation of this generation.
@@ -3043,7 +3048,7 @@ impl<'a> DocumentView<'a> {
     /// Whether this generation was projected from an external tree.
     #[cfg(feature = "external-tree")]
     pub(crate) fn is_tree_backed(self) -> bool {
-        !self.parsed.external.is_empty()
+        !self.parsed.external().is_empty()
     }
 
     /// The markup of `node` as this generation holds it: its exact source
@@ -3054,7 +3059,7 @@ impl<'a> DocumentView<'a> {
     ))]
     pub(crate) fn markup(self, node: Node<'a, 'a>) -> alloc::borrow::Cow<'a, str> {
         #[cfg(feature = "external-tree")]
-        if !self.parsed.external.is_empty() {
+        if !self.parsed.external().is_empty() {
             let mut output = String::new();
             markup::write_node(node, &mut output);
             return alloc::borrow::Cow::Owned(output);
@@ -3246,7 +3251,7 @@ impl<'a> DocumentView<'a> {
         node: Node<'_, '_>,
     ) -> Option<crate::document::external::ExternalNode> {
         self.parsed
-            .external
+            .external()
             .get(node.id().get_usize())
             .copied()
             .flatten()
@@ -3341,7 +3346,7 @@ impl<'a> DocumentView<'a> {
         // A tree-backed node is a target when it has a node of the tree to edit.
         #[cfg(feature = "external-tree")]
         if self.is_tree_backed() {
-            return match self.parsed.external.get(node.id().get_usize()) {
+            return match self.parsed.external().get(node.id().get_usize()) {
                 Some(Some(_)) => Ok(node),
                 _ => Err(XmlDocumentError::EntityExpandedMutationTarget),
             };
@@ -3499,8 +3504,6 @@ fn build_semantic_cell(
             #[cfg(feature = "xmldsig")]
             parse_work: 0,
             #[cfg(feature = "external-tree")]
-            external: Vec::new(),
-            #[cfg(feature = "external-tree")]
             external_runs: Vec::new(),
             #[cfg(feature = "external-tree")]
             external_bytes: 0,
@@ -3519,7 +3522,7 @@ fn carry_external(
     identities: &mut [NodeIdentity],
 ) -> Result<(), XmlDocumentError> {
     let mut current = Map::default();
-    for (position, node) in view.parsed.external.iter().enumerate() {
+    for (position, node) in view.parsed.external().iter().enumerate() {
         if let Some(node) = node {
             current.insert(*node, position);
         }
@@ -3530,7 +3533,7 @@ fn carry_external(
             .filter(Node::is_element)
             .ok_or(XmlDocumentError::MissingNode)?;
         let external = earlier
-            .external
+            .external()
             .get(position)
             .copied()
             .flatten()
@@ -3632,7 +3635,6 @@ fn project_external(
         tree.project(&mut sink)?;
         let crate::xml::dom::external::Projection {
             document,
-            nodes: external,
             runs: external_runs,
             metrics,
         } = sink.finish()?;
@@ -3640,7 +3642,7 @@ fn project_external(
         #[cfg(not(any(feature = "xmldsig", feature = "xmlenc")))]
         let _ = metrics.peak_namespace_bindings;
         Ok::<_, XmlDocumentError>(ParsedDocument {
-            node_count: external.len(),
+            node_count: document.external_nodes().len(),
             document,
             #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
             max_depth: metrics.max_depth,
@@ -3649,7 +3651,6 @@ fn project_external(
             // Walking the tree is the work a parse of it would be.
             #[cfg(feature = "xmldsig")]
             parse_work: metrics.bytes,
-            external,
             external_runs,
             external_bytes: metrics.bytes,
         })
@@ -3665,7 +3666,7 @@ fn project_external(
     any(feature = "xmldsig", feature = "xmlenc")
 ))]
 fn same_projection(current: &ParsedDocument<'_>, next: &ParsedDocument<'_>) -> bool {
-    if current.external != next.external
+    if current.external() != next.external()
         || current.external_runs != next.external_runs
         || current.external_bytes != next.external_bytes
     {

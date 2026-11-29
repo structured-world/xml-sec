@@ -9,8 +9,8 @@ use xml_sec::xmldsig::caller::{
     CallerTransformError, CallerTransformShape, CallerTransforms,
 };
 use xml_sec::xmldsig::{
-    DigestAlgorithm, DsigStatus, HmacSigningKey, HmacVerificationKey, SignatureAlgorithm,
-    SigningKey as _, VerifyContext, compute_digest,
+    DigestAlgorithm, DsigStatus, HmacSigningKey, HmacVerificationKey, SignContext,
+    SignatureAlgorithm, SigningKey as _, VerifyContext, compute_digest,
 };
 
 const REVERSE: &str = "urn:test:reverse";
@@ -66,7 +66,14 @@ impl CallerTransforms for Registry {
         )]
     }
 
-    fn resolve(&self, algorithm: &str, _: &CallerElement) -> Option<&dyn CallerTransform> {
+    fn resolve(
+        &self,
+        algorithm: &str,
+        transform: &CallerElement<'_>,
+    ) -> Option<&dyn CallerTransform> {
+        // The element the step was read from, which holds its parameters.
+        assert_eq!(transform.node.tag_name().name(), "Transform");
+        assert_eq!(transform.node.attribute("Algorithm"), Some(REVERSE));
         (self.resolves && algorithm == REVERSE).then_some(&self.reverse as &dyn CallerTransform)
     }
 }
@@ -220,4 +227,40 @@ fn step_failures_are_typed() {
         format!("{result:?}").contains("not available"),
         "{result:?}"
     );
+}
+
+/// Signing runs the step as verification does: the digest written covers the
+/// step's output, and the signature verifies through the same registry.
+#[test]
+fn signing_digests_the_step_output() {
+    let template = concat!(
+        r#"<root><data Id="d">hello</data>"#,
+        r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+        r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+        r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+        r##"<Reference URI="#d"><Transforms><Transform Algorithm="urn:test:reverse"/></Transforms>"##,
+        r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+        r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"#
+    );
+    let registry = Registry::new();
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let document = SignContext::new(&signer)
+        .caller_transforms(&registry)
+        .sign_template(template)
+        .expect("signing runs the caller step")
+        .output;
+    let digest = encode(&compute_digest(
+        DigestAlgorithm::Sha256,
+        &reversed_element(),
+    ));
+    assert!(
+        document.contains(&format!("<DigestValue>{digest}</DigestValue>")),
+        "{document}"
+    );
+    assert_eq!(
+        verify(&document, Some(&registry), VerificationPolicy::default()),
+        Ok(DsigStatus::Valid)
+    );
+    // Without the registry the template's algorithm is unknown.
+    assert!(SignContext::new(&signer).sign_template(template).is_err());
 }

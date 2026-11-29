@@ -53,7 +53,7 @@ use sha2::{Digest as _, Sha256};
 use structured_base64::STANDARD;
 
 use super::base64_stream::is_rfc2045_base64_byte;
-use super::caller::{CallerAllowance, CallerData, CallerDataKind, CallerInput, CallerTransform};
+use super::caller::{CallerAllowance, CallerData, CallerDataKind, CallerElement, CallerInput};
 use super::parse::XMLDSIG_NS;
 use super::types::projection::{Keys, NativeKeys, PaidKeys, Projection};
 use super::types::{
@@ -174,15 +174,9 @@ pub(crate) struct TransformOptions<'r> {
     callers: CallerBinding<'r>,
 }
 
-/// How a chain reaches the operation's caller transforms: by the algorithm
-/// and the `<Transform>` element of the document the chain was read from.
-pub(crate) trait CallerResolver {
-    fn resolve(&self, algorithm: &str, transform: NodeId) -> Option<&dyn CallerTransform>;
-}
-
 /// The operation's caller transforms, if it has any.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct CallerBinding<'r>(Option<&'r dyn CallerResolver>);
+pub(crate) struct CallerBinding<'r>(Option<&'r dyn super::caller::CallerTransforms>);
 
 impl core::fmt::Debug for CallerBinding<'_> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -623,9 +617,12 @@ impl<'r> TransformOptions<'r> {
         self.empty_digest_input = decision;
         self
     }
-    /// Runs the caller transforms of the chains through `resolver`.
-    pub(crate) fn callers(mut self, resolver: &'r dyn CallerResolver) -> Self {
-        self.callers = CallerBinding(Some(resolver));
+    /// Runs the caller transforms of the chains through `callers`.
+    pub(crate) fn callers(
+        mut self,
+        callers: Option<&'r dyn super::caller::CallerTransforms>,
+    ) -> Self {
+        self.callers = CallerBinding(callers);
         self
     }
     /// Whether a Reference with no data is digested, for its [`DigestRequest`].
@@ -733,6 +730,9 @@ impl TransformChainState {
 }
 
 struct TransformExecutionContext<'a, S: Scratch = Native> {
+    /// The document the chain was read from, which holds its `<Transform>`
+    /// elements.
+    document: Option<&'a Document<'a>>,
     scratch: &'a S,
     options: TransformOptions<'a>,
     budget: &'a TransformExecutionBudget,
@@ -996,6 +996,7 @@ fn apply_transform_with_options_and_state<'s, 'd>(
     xml_parse: &XmlParseWorkBudget,
 ) -> Result<TransformData<'d>, TransformError> {
     let context = TransformExecutionContext {
+        document: Some(signature_node.document()),
         scratch: &Native,
         options,
         budget,
@@ -1137,9 +1138,13 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
     let unavailable = || TransformError::CallerUnavailable {
         algorithm: step.algorithm.to_owned(),
     };
-    let resolver = context.options.callers.0.ok_or_else(unavailable)?;
-    let transform = resolver
-        .resolve(step.algorithm, step.transform)
+    let callers = context.options.callers.0.ok_or_else(unavailable)?;
+    let element = context
+        .document
+        .and_then(|document| document.get_node(step.transform))
+        .ok_or_else(unavailable)?;
+    let transform = callers
+        .resolve(step.algorithm, &CallerElement { node: element })
         .ok_or_else(unavailable)?;
     let budget = context.budget;
     let output = match step.shape.input {
@@ -1642,6 +1647,7 @@ pub(crate) fn execute_reference_transforms_with_budget<'a>(
     relationship::validate_edition(transforms, options.opc_relationship_edition)?;
     budget.state.begin_chain();
     let context = TransformExecutionContext {
+        document: Some(source_node.document()),
         scratch: &Native,
         options,
         budget,
@@ -1711,6 +1717,7 @@ where
         }
     };
     let context = TransformExecutionContext {
+        document: Some(source.document()),
         scratch: &scratch,
         options,
         budget,
@@ -2461,6 +2468,7 @@ pub(crate) fn digest_reference_transforms_with_budget<'a>(
     relationship::validate_edition(transforms, options.opc_relationship_edition)?;
     budget.state.begin_chain();
     let context = TransformExecutionContext {
+        document: Some(source_node.document()),
         scratch: &Native,
         options,
         budget,
@@ -2803,6 +2811,7 @@ pub(crate) fn execute_transforms_with_dependency_nodes<'a>(
         }
     }
     let context = TransformExecutionContext {
+        document: Some(signature_node.document()),
         scratch: &Native,
         options,
         budget,
@@ -4290,6 +4299,7 @@ mod tests {
             .expect("leave one fewer scan unit");
         let scratch = crate::c14n::scratch::Accounted(&work);
         let context = TransformExecutionContext {
+            document: None,
             scratch: &scratch,
             options: TransformOptions::default(),
             budget: &budget,
@@ -4361,6 +4371,7 @@ mod tests {
         let document = Document::parse("<root/>").unwrap();
         let budget = TransformExecutionBudget::default();
         let context = TransformExecutionContext {
+            document: None,
             scratch: &Native,
             options: TransformOptions::default(),
             budget: &budget,

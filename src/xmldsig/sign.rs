@@ -1668,6 +1668,7 @@ pub struct SignContext<'a> {
     identity: Option<Arc<crate::policy::PolicyIdentity>>,
     provider: &'a dyn crate::provider::CryptoProvider,
     xml_backend: crate::XmlBackend,
+    caller_transforms: Option<&'a dyn super::caller::CallerTransforms>,
 }
 
 impl<'a> SignContext<'a> {
@@ -1687,7 +1688,19 @@ impl<'a> SignContext<'a> {
             identity: None,
             provider: crate::provider::default_provider(),
             xml_backend: crate::XmlBackend::default(),
+            caller_transforms: None,
         }
+    }
+
+    /// Run the transforms `callers` implements as steps of the template's
+    /// reference chains: an algorithm the core does not implement is resolved
+    /// against them and admitted by the policy as a built-in algorithm is.
+    /// A chain may run more than once, to find what its digest depends on
+    /// before the template is filled.
+    #[must_use]
+    pub fn caller_transforms(mut self, callers: &'a dyn super::caller::CallerTransforms) -> Self {
+        self.caller_transforms = Some(callers);
+        self
     }
 
     /// Establish an HMAC key from an explicit recipient public key. The template
@@ -1708,6 +1721,7 @@ impl<'a> SignContext<'a> {
             identity: None,
             provider: crate::provider::default_provider(),
             xml_backend: crate::XmlBackend::default(),
+            caller_transforms: None,
         }
     }
 
@@ -1859,10 +1873,7 @@ impl<'a> SignContext<'a> {
     pub fn sign_template(&self, xml: &str) -> Result<crate::policy::Audited<String>, SigningError> {
         self.policy.validate()?;
         self.policy.resources.validate_xml_document_len(xml.len())?;
-        let mut budgets = SigningOperationBudgets::from_resources_with_backend(
-            &self.policy.resources,
-            self.xml_backend,
-        );
+        let mut budgets = self.operation_budgets();
         let mut document = XmlDocument::parse_with_settings_and_budget(
             xml.to_owned(),
             self.document_parse_settings(),
@@ -1900,10 +1911,7 @@ impl<'a> SignContext<'a> {
             ));
         }
         self.validate_owned_document_input(&document)?;
-        let mut budgets = SigningOperationBudgets::from_resources_with_backend(
-            &self.policy.resources,
-            self.xml_backend,
-        );
+        let mut budgets = self.operation_budgets();
         // max_xml_parse_work_bytes is cumulative over the whole operation,
         // whose initial parse the caller ran on our behalf.
         budgets
@@ -1995,10 +2003,7 @@ impl<'a> SignContext<'a> {
         kept: super::KeptInputs,
     ) -> Result<SigningInputs, SigningError> {
         self.validate_owned_document_input(document)?;
-        let mut budgets = SigningOperationBudgets::from_resources_with_backend(
-            &self.policy.resources,
-            self.xml_backend,
-        );
+        let mut budgets = self.operation_budgets();
         budgets.stored = Some(SigningInputs::default());
         budgets.kept = kept;
         budgets
@@ -2023,10 +2028,7 @@ impl<'a> SignContext<'a> {
         kept: super::KeptInputs,
     ) -> Result<(crate::policy::PolicyAudit, Option<SigningInputs>), SigningError> {
         self.validate_owned_document_input(document)?;
-        let mut budgets = SigningOperationBudgets::from_resources_with_backend(
-            &self.policy.resources,
-            self.xml_backend,
-        );
+        let mut budgets = self.operation_budgets();
         budgets.stored = kept.any().then(SigningInputs::default);
         budgets.kept = kept;
         budgets
@@ -2057,6 +2059,19 @@ impl<'a> SignContext<'a> {
         self.sign_template_at_index_with_budgets::<O>(document, target_signature, budgets)
     }
 
+    /// The budgets of one operation, its chains admitting the caller
+    /// transforms' algorithms.
+    fn operation_budgets(&self) -> SigningOperationBudgets {
+        let mut budgets = SigningOperationBudgets::from_resources_with_backend(
+            &self.policy.resources,
+            self.xml_backend,
+        );
+        if let Some(callers) = self.caller_transforms {
+            budgets.xpath_parse.admit_callers(callers);
+        }
+        budgets
+    }
+
     /// The transform options of every reference this operation digests.
     fn signing_transform_options(&self) -> TransformOptions<'a> {
         TransformOptions::default()
@@ -2069,6 +2084,7 @@ impl<'a> SignContext<'a> {
             )
             .xslt_stylesheet_semantics(self.policy.transforms.xslt_stylesheet_semantics)
             .empty_digest_input(self.policy.transforms.empty_digest_input)
+            .callers(self.caller_transforms)
     }
 
     fn validate_owned_document_input(&self, document: &XmlDocument) -> Result<(), SigningError> {
@@ -2355,10 +2371,14 @@ impl<'a> SignContext<'a> {
         // Validate reference inputs and build the normalization candidate only after
         // independent key output has passed its own byte boundary. The execution pass
         // revalidates the resulting document defensively after controlled mutations.
+        let callers = self
+            .caller_transforms
+            .map(super::caller::CallerTransforms::algorithms)
+            .unwrap_or_default();
         let generated = generated_c14n_edits(
             document,
             target_signature,
-            &self.policy,
+            (&self.policy, &callers),
             has_external_resources,
         )?;
         Ok((kem_mutation.unwrap_or(key_info), generated))
@@ -3094,10 +3114,7 @@ impl<'a> SignContext<'a> {
     ) -> Result<crate::policy::Audited<String>, SigningError> {
         self.policy.validate()?;
         self.policy.resources.validate_xml_document_len(xml.len())?;
-        let mut budgets = SigningOperationBudgets::from_resources_with_backend(
-            &self.policy.resources,
-            self.xml_backend,
-        );
+        let mut budgets = self.operation_budgets();
         let mut document = XmlDocument::parse_with_settings_and_budget(
             xml.to_owned(),
             self.document_parse_settings(),
@@ -3147,10 +3164,7 @@ impl<'a> SignContext<'a> {
         kept: super::KeptInputs,
     ) -> Result<SigningInputs, SigningError> {
         self.validate_owned_document_input(document)?;
-        let mut budgets = SigningOperationBudgets::from_resources_with_backend(
-            &self.policy.resources,
-            self.xml_backend,
-        );
+        let mut budgets = self.operation_budgets();
         budgets.stored = Some(SigningInputs::default());
         budgets.kept = kept;
         budgets
@@ -3184,10 +3198,7 @@ impl<'a> SignContext<'a> {
         kept: super::KeptInputs,
     ) -> Result<(crate::policy::PolicyAudit, SigningInputs), SigningError> {
         self.validate_owned_document_input(document)?;
-        let mut budgets = SigningOperationBudgets::from_resources_with_backend(
-            &self.policy.resources,
-            self.xml_backend,
-        );
+        let mut budgets = self.operation_budgets();
         budgets.stored = kept.any().then(SigningInputs::default);
         budgets.kept = kept;
         budgets
@@ -5503,8 +5514,12 @@ fn materialize_generated_c14n_candidate(
     policy: &crate::policy::SigningPolicy,
     has_external_resources: bool,
 ) -> Result<Option<String>, SigningDigestError> {
-    let generated =
-        generated_c14n_edits(document, target_signature, policy, has_external_resources)?;
+    let generated = generated_c14n_edits(
+        document,
+        target_signature,
+        (policy, &[]),
+        has_external_resources,
+    )?;
     Ok((!generated.is_empty()).then(|| generated_c14n_candidate(document, generated)))
 }
 
@@ -5522,11 +5537,15 @@ fn generated_c14n_candidate(document: &XmlDocument, generated: Vec<GeneratedC14n
     candidate
 }
 
-/// The generated canonicalization each `Reference` still needs, as source edits.
+/// The generated canonicalization each `Reference` still needs, as source
+/// edits; `callers` are the operation's caller transforms with their shapes.
 fn generated_c14n_edits(
     document: &XmlDocument,
     target_signature: usize,
-    policy: &crate::policy::SigningPolicy,
+    (policy, callers): (
+        &crate::policy::SigningPolicy,
+        &[(String, super::caller::CallerTransformShape)],
+    ),
     has_external_resources: bool,
 ) -> Result<Vec<GeneratedC14n>, SigningDigestError> {
     let edits = document.with_view(|view| {
@@ -5550,7 +5569,7 @@ fn generated_c14n_edits(
             })?;
             policy.check_digest_algorithm(digest_method)?;
 
-            let transform_uris = generation_transform_uris(structure.transforms_node)?;
+            let transform_uris = generation_transform_uris(structure.transforms_node, callers)?;
             if transform_uris.len() > policy.resources.max_transforms_per_reference {
                 return Err(crate::policy::PolicyViolation::ResourceLimit {
                     resource: crate::policy::resource_name::REFERENCE_TRANSFORMS,
@@ -5573,7 +5592,7 @@ fn generated_c14n_edits(
             let initial_binary = !structure.uri.is_empty() && !structure.uri.starts_with('#');
             // An implicit conversion leaves a node set to Canonical XML 1.0,
             // which digesting applies (XMLDSig 1.1 section 4.4.3.2).
-            if generation_chain_produces_binary(initial_binary, &transform_uris)
+            if generation_chain_produces_binary(initial_binary, &transform_uris, callers)
                 || policy.transforms.generated_canonicalization
                     == crate::policy::GeneratedCanonicalization::Implicit
             {
@@ -5727,6 +5746,7 @@ fn generated_c14n_edit_for_transforms(
 
 fn generation_transform_uris<'a>(
     transforms_node: Option<Node<'a, 'a>>,
+    callers: &[(String, super::caller::CallerTransformShape)],
 ) -> Result<Vec<&'a str>, SigningDigestError> {
     let Some(transforms_node) = transforms_node else {
         return Ok(Vec::new());
@@ -5760,6 +5780,7 @@ fn generation_transform_uris<'a>(
             && algorithm != super::RELATIONSHIP_TRANSFORM_URI
             && !(cfg!(feature = "xslt") && algorithm == super::XSLT_TRANSFORM_URI)
             && crate::c14n::C14nAlgorithm::from_uri(algorithm).is_none()
+            && !callers.iter().any(|(caller, _)| caller == algorithm)
         {
             return Err(TransformError::UnsupportedTransform(algorithm.to_owned()).into());
         }
@@ -5768,13 +5789,27 @@ fn generation_transform_uris<'a>(
     Ok(algorithms)
 }
 
-fn generation_chain_produces_binary(initial_binary: bool, algorithms: &[&str]) -> bool {
+fn generation_chain_produces_binary(
+    initial_binary: bool,
+    algorithms: &[&str],
+    callers: &[(String, super::caller::CallerTransformShape)],
+) -> bool {
     algorithms.last().map_or(initial_binary, |algorithm| {
-        *algorithm == BASE64_TRANSFORM_URI
-            || *algorithm == super::RELATIONSHIP_TRANSFORM_URI
-            || (cfg!(feature = "xslt") && *algorithm == super::XSLT_TRANSFORM_URI)
-            || crate::c14n::C14nAlgorithm::from_uri(algorithm).is_some()
+        callers
+            .iter()
+            .find(|(caller, _)| caller == algorithm)
+            .map_or_else(
+                || builtin_produces_binary(algorithm),
+                |(_, shape)| shape.output == super::caller::CallerDataKind::Octets,
+            )
     })
+}
+
+fn builtin_produces_binary(algorithm: &str) -> bool {
+    algorithm == BASE64_TRANSFORM_URI
+        || algorithm == super::RELATIONSHIP_TRANSFORM_URI
+        || (cfg!(feature = "xslt") && algorithm == super::XSLT_TRANSFORM_URI)
+        || crate::c14n::C14nAlgorithm::from_uri(algorithm).is_some()
 }
 
 #[cfg(test)]

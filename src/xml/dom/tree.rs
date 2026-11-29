@@ -443,6 +443,8 @@ impl<'input, S: Storage> TreeBuilder<'input, S> {
             namespace_sets: self.namespace_sets,
             #[cfg(feature = "xmldsig")]
             xpath_nodes,
+            #[cfg(feature = "external-tree")]
+            external: alloc::vec::Vec::new(),
         })
     }
 }
@@ -457,6 +459,32 @@ pub struct Document<'input, S: Storage = Native> {
     namespace_sets: S::Values<S::Values<NamespaceData<S>>>,
     #[cfg(feature = "xmldsig")]
     xpath_nodes: u32,
+    /// For a projection of an external tree, the tree node each arena node
+    /// came from, indexed by arena position; empty for a parsed document.
+    #[cfg(feature = "external-tree")]
+    external: alloc::vec::Vec<Option<super::external::ExternalNode>>,
+}
+
+#[cfg(feature = "external-tree")]
+impl<S: Storage> Document<'_, S> {
+    /// The tree node the arena node `node` was projected from; `None` for a
+    /// parsed document and for a node an entity expansion produced.
+    pub(crate) fn external_node(&self, node: NodeId) -> Option<super::external::ExternalNode> {
+        self.external.get(node.get_usize()).copied().flatten()
+    }
+
+    /// The tree node of every arena node, by arena position.
+    pub(crate) fn external_nodes(&self) -> &[Option<super::external::ExternalNode>] {
+        &self.external
+    }
+
+    /// Records the tree node of every arena node of a projection.
+    pub(crate) fn set_external_nodes(
+        &mut self,
+        nodes: alloc::vec::Vec<Option<super::external::ExternalNode>>,
+    ) {
+        self.external = nodes;
+    }
 }
 
 impl<S: Storage> core::fmt::Debug for Document<'_, S> {

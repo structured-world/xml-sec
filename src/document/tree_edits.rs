@@ -80,7 +80,7 @@ impl XmlDocument {
                 let node = view.resolve_node(*target)?;
                 let external = view
                     .parsed
-                    .external
+                    .external()
                     .get(node.id().get_usize())
                     .copied()
                     .flatten()

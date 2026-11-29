@@ -497,29 +497,6 @@ pub struct VerifyContext<'a> {
     caller_transforms: Option<&'a dyn super::caller::CallerTransforms>,
 }
 
-/// The operation's caller transforms over the document of one view: a
-/// chain's `<Transform>` element reaches the caller by its identity.
-struct ViewCallers<'v, 'c> {
-    view: DocumentView<'v>,
-    callers: &'c dyn super::caller::CallerTransforms,
-}
-
-impl super::transforms::CallerResolver for ViewCallers<'_, '_> {
-    fn resolve(
-        &self,
-        algorithm: &str,
-        transform: NodeId,
-    ) -> Option<&dyn super::caller::CallerTransform> {
-        let node = self.view.document().get_node(transform)?;
-        let element = super::caller::CallerElement {
-            identity: self.view.identity_of(node).ok()?,
-            #[cfg(feature = "external-tree")]
-            external: self.view.external_node_of(node),
-        };
-        self.callers.resolve(algorithm, &element)
-    }
-}
-
 impl<'a> VerifyContext<'a> {
     /// Create a context with conservative defaults.
     ///
@@ -556,12 +533,6 @@ impl<'a> VerifyContext<'a> {
         self
     }
 
-    /// The chains' resolver of caller transforms over `view`, if any.
-    fn view_callers<'v>(&self, view: DocumentView<'v>) -> Option<ViewCallers<'v, 'a>> {
-        self.caller_transforms
-            .map(|callers| ViewCallers { view, callers })
-    }
-
     /// The budgets of one operation, its chains admitting the caller
     /// transforms' algorithms.
     fn operation_budgets(
@@ -574,18 +545,6 @@ impl<'a> VerifyContext<'a> {
             budgets.xpath_parse.borrow_mut().admit_callers(callers);
         }
         budgets
-    }
-
-    /// The chain options, running caller transforms through `callers`.
-    fn chain_options<'r>(
-        &'r self,
-        callers: Option<&'r ViewCallers<'_, '_>>,
-    ) -> TransformOptions<'r> {
-        let options = self.transform_options();
-        match callers {
-            Some(callers) => options.callers(callers),
-            None => options,
-        }
     }
 
     /// Supply application-owned UTC history for certificate evidence. The
@@ -891,6 +850,7 @@ impl<'a> VerifyContext<'a> {
             // a detached payload's completion applies the same decision to
             // the bytes the caller streams.
             .empty_digest_input(self.policy.transforms.empty_digest_input)
+            .callers(self.caller_transforms)
     }
 
     /// Verify one `XMLDSig` signature using this context.
@@ -3154,7 +3114,6 @@ fn process_signed_info_references<C: VerificationCapture>(
     )?;
     let mut reference_results = Vec::with_capacity(signed_info_references.len());
     let mut first_failure = None;
-    let callers = ctx.view_callers(view);
     for (index, (node, reference)) in digests
         .iter()
         .copied()
@@ -3169,7 +3128,7 @@ fn process_signed_info_references<C: VerificationCapture>(
             let budgets = operation.budgets();
             let execution = ReferenceExecutionContext {
                 store_pre_digest: ctx.store_pre_digest.signed_info_references(),
-                transform_options: ctx.chain_options(callers.as_ref()),
+                transform_options: ctx.transform_options(),
                 transform_budget: &budgets.transforms,
                 canonicalized_data_budget: &budgets.canonicalized,
                 provider: ctx.provider,
@@ -6183,13 +6142,12 @@ fn execute_manifest_reference<C: VerificationCapture>(
                 view,
                 resolver.node_for_node_id(compiled.reference_node_id),
             );
-            let callers = ctx.view_callers(view);
             let result = operation.run_with_resource(node, &observed, || {
                 let reference = &compiled.reference;
                 let budgets = operation.budgets();
                 let execution = ReferenceExecutionContext {
                     store_pre_digest: ctx.store_pre_digest.manifest_references(),
-                    transform_options: ctx.chain_options(callers.as_ref()),
+                    transform_options: ctx.transform_options(),
                     transform_budget: &budgets.transforms,
                     canonicalized_data_budget: &budgets.canonicalized,
                     provider: ctx.provider,

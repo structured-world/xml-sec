@@ -1242,14 +1242,13 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
         // Cleared on every exit, a panicking receiver's included, so a caller
         // that catches the panic can replay again.
         let _active = ActiveReplay::start(&self.session.replay_active);
-        let callers = self.session.context.view_callers(self.session.view);
         super::super::transforms::replay_reference_transforms(
             node,
             enveloped_signature,
             data,
             &parsed,
             &super::super::transforms::ReplayExecution {
-                options: self.session.context.chain_options(callers.as_ref()),
+                options: self.session.context.transform_options(),
                 budget,
                 work: self.work,
             },
@@ -1327,14 +1326,13 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
                     .charge_work(1)
                     .map_err(|error| processing(error.into()))
             })?;
-        let callers = self.session.context.view_callers(self.session.view);
         super::super::transforms::replay_reference_transforms(
             node,
             enveloped_signature,
             data,
             &transforms,
             &super::super::transforms::ReplayExecution {
-                options: self.session.context.chain_options(callers.as_ref()),
+                options: self.session.context.transform_options(),
                 budget,
                 work: self.work,
             },
