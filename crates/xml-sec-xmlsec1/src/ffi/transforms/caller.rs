@@ -117,9 +117,8 @@ impl KlassTransforms {
                 else {
                     continue;
                 };
-                // SAFETY: a valid transform, its successor in the chain (live
-                // or null) and its chain context.
-                let Some(shape) = (unsafe { shape_of(current_of(object), current, ctx) }) else {
+                // SAFETY: a valid transform and its chain context.
+                let Some(shape) = (unsafe { shape_of(current_of(object), ctx) }) else {
                     continue;
                 };
                 steps.push(KlassStep {
@@ -148,18 +147,14 @@ fn current_of(object: &mut XmlSecTransform) -> *mut XmlSecTransform {
 /// What the klass of `transform` takes and gives, as libxmlsec1's push
 /// protocol decides it. A klass taking both receives what the preceding
 /// step gives, as libxmlsec1 connects it to its predecessor. A klass giving
-/// both gives what its successor `next` takes: libxmlsec1 connects the two
-/// directly (`xmlSecTransformConnect`), so a successor taking node sets only
-/// receives the node set the klass passes on. Before a successor taking
-/// octets, or none (the chain's digest or cipher takes octets), it gives
-/// octets.
+/// both passes on the kind it is pushed, as libxmlsec1 connects it to its
+/// successor directly (`xmlSecTransformConnect`): the core resolves that
+/// kind where it reads the chain.
 ///
 /// # Safety
-/// `transform` is a valid transform; `next` is null or a valid transform;
-/// `ctx` is their chain context.
+/// `transform` is a valid transform; `ctx` its chain context.
 unsafe fn shape_of(
     transform: *mut XmlSecTransform,
-    next: *mut XmlSecTransform,
     ctx: *mut XmlSecTransformCtx,
 ) -> Option<CallerTransformShape> {
     // SAFETY: by the caller's contract.
@@ -175,21 +170,11 @@ unsafe fn shape_of(
         (false, true) => CallerDataKind::NodeSet,
         (false, false) => return None,
     };
-    let takes_nodes_only = || {
-        if next.is_null() {
-            return false;
-        }
-        // SAFETY: a valid successor in its chain context, by the caller's
-        // contract.
-        let takes = unsafe { xmlSecTransformGetDataType(next, MODE_PUSH, ctx) };
-        takes & DATA_BIN == 0 && takes & DATA_XML != 0
-    };
-    let output = if output & DATA_BIN != 0 && (output & DATA_XML == 0 || !takes_nodes_only()) {
-        CallerDataKind::Octets
-    } else if output & DATA_XML != 0 {
-        CallerDataKind::NodeSet
-    } else {
-        return None;
+    let output = match (output & DATA_BIN != 0, output & DATA_XML != 0) {
+        (true, true) => CallerDataKind::Either,
+        (true, false) => CallerDataKind::Octets,
+        (false, true) => CallerDataKind::NodeSet,
+        (false, false) => return None,
     };
     Some(CallerTransformShape { input, output })
 }
@@ -285,16 +270,27 @@ impl KlassStep {
         Ok(RunObject::Fresh(object))
     }
 
-    /// What the next object gives when `push` pushes the input into it,
-    /// through a sink within `allowance`, which keeps the membership tests
-    /// the sink did not spend. A chain's object is lent from its chain and
-    /// given back linked as it was; a fresh one is destroyed.
+    /// The kind the klass gives for input of kind `received`: a klass giving
+    /// both passes on the kind it is pushed.
+    fn gives(&self, received: CallerDataKind) -> CallerDataKind {
+        match self.shape.output {
+            CallerDataKind::Either => received,
+            output => output,
+        }
+    }
+
+    /// What the next object gives when `push` pushes input of kind
+    /// `received` into it, through a sink within `allowance`, which keeps
+    /// the membership tests the sink did not spend. A chain's object is lent
+    /// from its chain and given back linked as it was; a fresh one is
+    /// destroyed.
     ///
     /// # Safety
     /// `push` pushes into the object within its chain context.
     unsafe fn run(
         &self,
         allowance: &mut CallerAllowance,
+        received: CallerDataKind,
         push: impl FnOnce(*mut XmlSecTransform) -> c_int,
     ) -> Result<CallerData<'static>, CallerTransformError> {
         let run = self.object()?;
@@ -334,7 +330,7 @@ impl KlassStep {
         if pushed < 0 {
             return Err(self.failure("the klass failed to process its input"));
         }
-        match (self.shape.output, state.nodes) {
+        match (self.gives(received), state.nodes) {
             (CallerDataKind::Octets, None) => Ok(CallerData::Octets(state.bytes)),
             (CallerDataKind::NodeSet, Some(nodes)) if state.bytes.is_empty() => {
                 Ok(CallerData::NodeSet(Box::new(nodes)))
@@ -352,7 +348,7 @@ impl KlassStep {
         let ctx = self.ctx;
         // SAFETY: the push stays within the object's chain context.
         unsafe {
-            self.run(allowance, |object| {
+            self.run(allowance, CallerDataKind::Octets, |object| {
                 xmlSecTransformPushBin(object, input.as_ptr(), input.len(), 1, ctx)
             })
         }
@@ -387,7 +383,7 @@ impl KlassStep {
         // object never releases its input nodes, so the set is released here
         // after the run, and its object no longer refers to it.
         unsafe {
-            let output = self.run(allowance, |object| {
+            let output = self.run(allowance, CallerDataKind::NodeSet, |object| {
                 let pushed = xmlSecTransformPushXml(object, input, ctx);
                 // A klass may give its input on (`outNodes = inNodes`), or
                 // extend it in place; either way the set stays ours.
@@ -450,7 +446,7 @@ impl CallerTransform for KlassStep {
                 return unsafe { self.push_nodes(selected, allowance) };
             }
         };
-        if self.shape.output != CallerDataKind::Octets {
+        if self.gives(CallerDataKind::Octets) != CallerDataKind::Octets {
             return Err(self.failure("a klass taking octets gives no node set of the document"));
         }
         if let Some((last_input, last_output)) = self.last.borrow().as_ref()

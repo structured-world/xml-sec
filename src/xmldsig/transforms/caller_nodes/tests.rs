@@ -368,6 +368,49 @@ fn a_caller_step_read_from_a_document() {
     assert_eq!(format!("{:?}", CallerBinding(None)), "CallerBinding(None)");
 }
 
+/// A step giving the kind it receives gives a node set only where it is
+/// handed one: a node-set step always, a step taking either while the chain
+/// still holds nodes of the caller's tree, never after octets were parsed
+/// again or on a document naming no caller nodes.
+#[test]
+fn a_step_giving_what_it_receives_resolves_by_position() {
+    use super::super::super::caller::{CallerDataKind, CallerTransformShape};
+    use super::super::ChainKinds;
+    let shape = |input| CallerTransformShape {
+        input,
+        output: CallerDataKind::Either,
+    };
+    let gives = |kinds: ChainKinds, input| kinds.resolve(shape(input)).output;
+    let nodes = ChainKinds::start(false, true);
+    assert_eq!(
+        gives(nodes, CallerDataKind::Either),
+        CallerDataKind::NodeSet
+    );
+    assert_eq!(
+        gives(nodes, CallerDataKind::NodeSet),
+        CallerDataKind::NodeSet
+    );
+    assert_eq!(gives(nodes, CallerDataKind::Octets), CallerDataKind::Octets);
+    let parsed = ChainKinds::start(false, false);
+    assert_eq!(
+        gives(parsed, CallerDataKind::Either),
+        CallerDataKind::Octets
+    );
+    let mut reparsed = nodes;
+    reparsed.advance(true);
+    reparsed.advance(false);
+    assert_eq!(
+        gives(reparsed, CallerDataKind::Either),
+        CallerDataKind::Octets
+    );
+    // A declared output is kept as it is.
+    let fixed = CallerTransformShape {
+        input: CallerDataKind::Either,
+        output: CallerDataKind::Octets,
+    };
+    assert_eq!(nodes.resolve(fixed), fixed);
+}
+
 /// A caller step out of its allowance spent the cumulative budget the
 /// allowance came from: the budget is exhausted, as a built-in step's overrun
 /// exhausts it, so a later Reference of the request cannot spend the same

@@ -24,9 +24,11 @@ pub enum CallerDataKind {
     /// caller's tree it was projected from. A step of this kind runs only on
     /// a tree-backed document, whose nodes the caller can address.
     NodeSet,
-    /// Input only: whichever the preceding step gives, as libxmlsec1 pushes
-    /// a node set to a klass that takes both. A node set of a document
-    /// without tree nodes reaches the step as its inclusive C14N 1.0.
+    /// As input, whichever the preceding step gives, as libxmlsec1 pushes a
+    /// node set to a klass that takes both; a node set of a document without
+    /// tree nodes reaches the step as its inclusive C14N 1.0. As output, the
+    /// kind the step receives, as a libxmlsec1 klass giving both passes on
+    /// what it is pushed: the core resolves it where it reads the chain.
     Either,
 }
 

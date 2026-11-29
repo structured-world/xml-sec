@@ -3556,18 +3556,19 @@ fn either_step_converts(
     transforms: &[Transform],
     caller_nodes: bool,
 ) -> bool {
-    let mut binary = initial_binary;
-    let mut reparsed = initial_binary || !caller_nodes;
+    let mut kinds = ChainKinds::start(initial_binary, caller_nodes);
     for transform in transforms {
-        if !binary
-            && reparsed
+        if !kinds.binary
+            && kinds.reparsed
             && let InstructionView::Caller(step) = transform.view()
             && step.shape.input == CallerDataKind::Either
         {
             return true;
         }
-        binary = transform_chain_produces_binary(binary, core::slice::from_ref(transform));
-        reparsed |= binary;
+        kinds.advance(transform_chain_produces_binary(
+            kinds.binary,
+            core::slice::from_ref(transform),
+        ));
     }
     false
 }
@@ -3722,6 +3723,16 @@ pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
 
     let mut chain = scratch.values();
     let mut xpath_state = XPathParseState::new(signature_budget);
+    // The Reference or CipherReference holding the chain names its input: a
+    // dereference outside the document gives octets.
+    let initial_binary = transforms_node
+        .parent()
+        .and_then(|reference| reference.attribute("URI"))
+        .is_some_and(|uri| !uri.is_empty() && !uri.starts_with('#'));
+    let mut kinds = ChainKinds::start(
+        initial_binary,
+        names_caller_nodes(transforms_node.document().root()),
+    );
 
     scratch.charge(transforms_node.children().len())?;
     for child in transforms_node.children() {
@@ -3770,6 +3781,7 @@ pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
                 xpath_state.signature_budget,
                 scratch,
             )?)?;
+            kinds.advance(true);
             continue;
         }
         let transform = if uri == ENVELOPED_SIGNATURE_URI {
@@ -3799,10 +3811,14 @@ pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
         } else if let Some(shape) = xpath_state.signature_budget.callers.shape(uri, child) {
             // An algorithm the core does not implement runs as the caller's
             // transform of this element, which holds its parameters.
-            scratch.caller(uri, child, shape)
+            scratch.caller(uri, child, kinds.resolve(shape))
         } else {
             return Err(scratch.unsupported(format_args!("{uri}")));
         };
+        kinds.advance(transform_chain_produces_binary(
+            kinds.binary(),
+            core::slice::from_ref(&transform),
+        ));
         chain.push(transform)?;
     }
 
@@ -4198,6 +4214,66 @@ impl AdmittedCallers {
         #[cfg(not(feature = "external-tree"))]
         let _ = element;
         Some(shape)
+    }
+}
+
+/// The data reaching each step of a chain as it is read, which resolves the
+/// output of a caller step that gives the kind it receives
+/// ([`CallerDataKind::Either`] as output). It follows the conversions the
+/// chain runs: a step taking either kind receives a node set as it is only
+/// while the chain still holds nodes of the caller's tree.
+#[derive(Clone, Copy)]
+pub(crate) struct ChainKinds {
+    binary: bool,
+    /// Whether a node set here is no longer one of the caller's tree: the
+    /// document names none, or the chain parsed octets again.
+    reparsed: bool,
+}
+
+impl ChainKinds {
+    /// The data a chain starts from: octets for a dereference outside the
+    /// document (`initial_binary`), else a node set, of the caller's tree
+    /// when the document names its nodes (`caller_nodes`).
+    pub(crate) const fn start(initial_binary: bool, caller_nodes: bool) -> Self {
+        Self {
+            binary: initial_binary,
+            reparsed: initial_binary || !caller_nodes,
+        }
+    }
+
+    /// Whether the data here is octets.
+    pub(crate) const fn binary(self) -> bool {
+        self.binary
+    }
+
+    /// `shape` with an output giving what the step receives resolved to the
+    /// kind it receives here.
+    pub(crate) fn resolve(
+        self,
+        shape: super::caller::CallerTransformShape,
+    ) -> super::caller::CallerTransformShape {
+        if shape.output != CallerDataKind::Either {
+            return shape;
+        }
+        let receives_nodes = match shape.input {
+            CallerDataKind::NodeSet => true,
+            CallerDataKind::Octets => false,
+            CallerDataKind::Either => !self.binary && !self.reparsed,
+        };
+        super::caller::CallerTransformShape {
+            output: if receives_nodes {
+                CallerDataKind::NodeSet
+            } else {
+                CallerDataKind::Octets
+            },
+            ..shape
+        }
+    }
+
+    /// Past a step whose output is octets when `binary`.
+    pub(crate) fn advance(&mut self, binary: bool) {
+        self.binary = binary;
+        self.reparsed |= binary;
     }
 }
 

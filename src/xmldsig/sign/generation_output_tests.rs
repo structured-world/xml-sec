@@ -33,8 +33,9 @@ fn a_caller_entry_never_reclassifies_a_built_in() {
     ))
     .expect("document");
     document.with_view(|view| {
-        let steps = generation_transform_uris(Some(view.document().root_element()), &callers)
-            .expect("supported");
+        let steps =
+            generation_transform_uris(Some(view.document().root_element()), &callers, false)
+                .expect("supported");
         assert!(steps[0].caller.is_none());
         assert!(generation_chain_produces_binary(false, &steps));
     });
@@ -126,8 +127,9 @@ fn generation_uses_the_shape_of_the_element() {
     )
     .expect("tree-backed document");
     document.with_view(|view| {
-        let steps = generation_transform_uris(Some(view.document().root_element()), &callers)
-            .expect("admitted");
+        let steps =
+            generation_transform_uris(Some(view.document().root_element()), &callers, false)
+                .expect("admitted");
         assert_eq!(steps[0].caller, Some(OCTETS));
         assert!(generation_chain_produces_binary(false, &steps));
     });

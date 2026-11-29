@@ -5644,7 +5644,9 @@ fn generated_c14n_edits(
             })?;
             policy.check_digest_algorithm(digest_method)?;
 
-            let transform_uris = generation_transform_uris(structure.transforms_node, callers)?;
+            let initial_binary = !structure.uri.is_empty() && !structure.uri.starts_with('#');
+            let transform_uris =
+                generation_transform_uris(structure.transforms_node, callers, initial_binary)?;
             if transform_uris.len() > policy.resources.max_transforms_per_reference {
                 return Err(crate::policy::PolicyViolation::ResourceLimit {
                     resource: crate::policy::resource_name::REFERENCE_TRANSFORMS,
@@ -5664,7 +5666,6 @@ fn generated_c14n_edits(
                 }
                 .into());
             }
-            let initial_binary = !structure.uri.is_empty() && !structure.uri.starts_with('#');
             // An implicit conversion leaves a node set to Canonical XML 1.0,
             // which digesting applies (XMLDSig 1.1 section 4.4.3.2).
             if generation_chain_produces_binary(initial_binary, &transform_uris)
@@ -5823,13 +5824,21 @@ struct GenerationStep<'a> {
     caller: Option<super::caller::CallerTransformShape>,
 }
 
+/// The steps of a template's chain over input that is octets when
+/// `initial_binary`, each caller step with the shape the chain parser gives
+/// it there.
 fn generation_transform_uris<'a>(
     transforms_node: Option<Node<'a, 'a>>,
     callers: &super::transforms::AdmittedCallers,
+    initial_binary: bool,
 ) -> Result<Vec<GenerationStep<'a>>, SigningDigestError> {
     let Some(transforms_node) = transforms_node else {
         return Ok(Vec::new());
     };
+    let mut kinds = super::transforms::ChainKinds::start(
+        initial_binary,
+        super::transforms::names_caller_nodes(transforms_node.document().root()),
+    );
     let mut algorithms = Vec::new();
     for child in element_children(transforms_node) {
         if algorithms.len() == MAX_TRANSFORMS_PER_REFERENCE {
@@ -5855,16 +5864,22 @@ fn generation_transform_uris<'a>(
         // A built-in algorithm keeps its own transform whatever the caller
         // lists; any other is the caller's transform of this element, with
         // the shape the chain parser gives it.
-        let caller = if builtin_generation_transform(algorithm) {
-            None
-        } else {
-            Some(
-                callers
-                    .shape(algorithm, child)
-                    .ok_or_else(|| TransformError::UnsupportedTransform(algorithm.to_owned()))?,
-            )
-        };
-        algorithms.push(GenerationStep { algorithm, caller });
+        let caller =
+            if builtin_generation_transform(algorithm) {
+                None
+            } else {
+                Some(kinds.resolve(
+                    callers.shape(algorithm, child).ok_or_else(|| {
+                        TransformError::UnsupportedTransform(algorithm.to_owned())
+                    })?,
+                ))
+            };
+        let step = GenerationStep { algorithm, caller };
+        kinds.advance(generation_chain_produces_binary(
+            kinds.binary(),
+            core::slice::from_ref(&step),
+        ));
+        algorithms.push(step);
     }
     Ok(algorithms)
 }

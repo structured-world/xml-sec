@@ -593,6 +593,28 @@ static const char relayed_signed[] =
     "</Signature>\n"
     "</Envelope>";
 
+/* #note through the relay klass and then the dual klass, which takes both
+ * kinds and tells which it was pushed, as libxmlsec1 signs it with the HMAC
+ * key: the dual klass is pushed the node set and digests "nodes". */
+static const char relayed_dual_signed[] =
+    "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data><Note "
+    "Id=\"note\">second</Note><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\n"
+    "<SignedInfo>\n"
+    "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\n"
+    "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>\n"
+    "<Reference URI=\"#note\">\n"
+    "<Transforms>\n"
+    "<Transform Algorithm=\"urn:test:relay\"/>\n"
+    "<Transform Algorithm=\"urn:test:dual\"/>\n"
+    "</Transforms>\n"
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\n"
+    "<DigestValue>RZeOyymWv3jwfu1b4bRSod0vKpPto67bZvOe42zLKnk=</DigestValue>\n"
+    "</Reference>\n"
+    "</SignedInfo>\n"
+    "<SignatureValue>VTMpBPCj8tDWW20vRMHXMJtlUttb2XqB6YdsYzuhS4g=</SignatureValue>\n"
+    "</Signature>\n"
+    "</Envelope>";
+
 static const char aes[] = "sixteen-octets-k";
 
 static xmlSecKeyPtr aes_key(void) {
@@ -746,6 +768,15 @@ int main(void) {
         xmlSecAddIDs(doc, NULL, ids);
     }
     verify("verify", doc);
+    xsFreeDoc(doc);
+    /* Before a klass taking both kinds, the node set travels on as well. */
+    doc = xsReadMemory(relayed_dual_signed, (int)strlen(relayed_dual_signed), "relayed-dual.xml",
+                       NULL, 0);
+    {
+        static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
+        xmlSecAddIDs(doc, NULL, ids);
+    }
+    verify("verify before both kinds", doc);
     xsFreeDoc(doc);
 
     /* A document libxmlsec1 signed with the node-set klass: the library
