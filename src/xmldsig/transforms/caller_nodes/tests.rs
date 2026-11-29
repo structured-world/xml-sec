@@ -121,13 +121,19 @@ fn naming_a_set_for_the_caller_charges_the_filter_work() {
         let like = Projection::subtree(view.document().root(), true, &materialization, NativeKeys)
             .expect("projection");
         let filter = ample();
-        assert_ne!(selected_nodes(&like, &filter).expect("ample work").len(), 0);
+        let native = crate::c14n::scratch::Native;
+        assert_ne!(
+            selected_nodes(&like, &filter, &native)
+                .expect("ample work")
+                .len(),
+            0
+        );
         assert!(filter.remaining.get() < 64);
         let exhausted = NodeFilterWorkBudget {
             remaining: Cell::new(1),
             maximum: 1,
         };
-        assert!(selected_nodes(&like, &exhausted).is_err());
+        assert!(selected_nodes(&like, &exhausted, &native).is_err());
     });
 }
 
@@ -197,6 +203,40 @@ fn a_reparsed_node_set_reaches_a_step_as_its_implicit_conversion() {
     assert!(names_conversion(&reparsed));
     // The document's own node set crosses as it is.
     assert!(!names_conversion(&[either]));
+}
+
+/// The list of the caller's nodes is held in the operation's scratch storage:
+/// a query's memory account admits it, and one too small for it refuses it.
+#[test]
+fn naming_a_set_for_the_caller_is_held_to_the_memory_account() {
+    use super::selected_nodes;
+    use structured_asn1::memory::{Memory, MemoryAccount};
+    let document =
+        crate::XmlDocument::from_external_tree(Box::new(Tree), &VerificationPolicy::default())
+            .expect("tree-backed document");
+    let materialization = materialization();
+    document.with_view(|view| {
+        let like = Projection::subtree(view.document().root(), true, &materialization, NativeKeys)
+            .expect("projection");
+        let ample = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 20, 1 << 24)));
+        assert!(
+            selected_nodes(
+                &like,
+                &self::ample(),
+                &crate::c14n::scratch::Accounted(&ample)
+            )
+            .is_ok()
+        );
+        let small = Memory::new(std::sync::Arc::new(MemoryAccount::new(8, 1 << 24)));
+        assert!(
+            selected_nodes(
+                &like,
+                &self::ample(),
+                &crate::c14n::scratch::Accounted(&small)
+            )
+            .is_err()
+        );
+    });
 }
 
 /// A step taking octets needs the implicit C14N of a node set before the

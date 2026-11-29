@@ -1164,13 +1164,14 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
             {
                 let nodes = input.nodes().ok_or_else(node_set_unavailable)?;
                 let selected =
-                    caller_nodes::selected_nodes(nodes, &budget.node_filter).map_err(|error| {
-                        if matches!(error, TransformError::CrossDocumentNodeSetInput) {
-                            node_set_unavailable()
-                        } else {
-                            error
-                        }
-                    })?;
+                    caller_nodes::selected_nodes(nodes, &budget.node_filter, context.scratch)
+                        .map_err(|error| {
+                            if matches!(error, TransformError::CrossDocumentNodeSetInput) {
+                                node_set_unavailable()
+                            } else {
+                                error
+                            }
+                        })?;
                 caller_node_step(step, transform, nodes, &selected, (budget, context.scratch))
             }
             #[cfg(not(feature = "external-tree"))]
@@ -1187,13 +1188,15 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
                 && names_caller_nodes(nodes.document().root()) =>
         {
             let selected =
-                caller_nodes::selected_nodes(nodes, &budget.node_filter).map_err(|error| {
-                    if matches!(error, TransformError::CrossDocumentNodeSetInput) {
-                        node_set_unavailable()
-                    } else {
-                        error
-                    }
-                })?;
+                caller_nodes::selected_nodes(nodes, &budget.node_filter, context.scratch).map_err(
+                    |error| {
+                        if matches!(error, TransformError::CrossDocumentNodeSetInput) {
+                            node_set_unavailable()
+                        } else {
+                            error
+                        }
+                    },
+                )?;
             caller_node_step(step, transform, nodes, &selected, (budget, context.scratch))
         }
         CallerDataKind::Octets | CallerDataKind::Either => {

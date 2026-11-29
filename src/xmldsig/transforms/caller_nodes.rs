@@ -1,8 +1,7 @@
 //! Node sets crossing between a chain and a caller transform: the core's
 //! projection as the caller's tree nodes, and back.
 
-use alloc::vec::Vec;
-
+use crate::c14n::scratch::{List as _, Scratch};
 use crate::xml::dom::Node;
 use crate::xml::dom::storage::Storage as DomStorage;
 
@@ -16,15 +15,17 @@ use super::super::types::{NodeSetMaterializationBudget, TransformError};
 /// from adjacent tree text is each of its tree nodes. Every node, namespace
 /// and attribute tested is charged to `filter`, as a built-in filter's tests
 /// are; the list holds no more than the members of `nodes`, which their
-/// projection already bounds, and the tree nodes of their joined text.
+/// projection already bounds, and the tree nodes of their joined text. It is
+/// held in `scratch`, so a query's memory account admits it.
 ///
 /// # Errors
 /// A member with no node of the caller's tree (an untree-backed document,
 /// text an entity produced), or an exhausted budget.
-pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage>(
+pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage, S: Scratch>(
     nodes: &Projection<'d, K, D>,
     filter: &super::NodeFilterWorkBudget,
-) -> Result<Vec<SelectedNode<'d>>, TransformError> {
+    scratch: &S,
+) -> Result<S::Values<SelectedNode<'d>>, TransformError> {
     let document = nodes.document();
     nodes.admit_walk(document.node_count())?;
     let external = |node: Node<'d, 'd, D>| {
@@ -32,7 +33,7 @@ pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage>(
             .external_node(node.id())
             .ok_or(TransformError::CrossDocumentNodeSetInput)
     };
-    let mut selected = Vec::new();
+    let mut selected = scratch.values();
     for node in document.root().descendants() {
         // The node itself, then each namespace and attribute of an element.
         filter.charge(1 + node.namespaces().len() + node.attributes().len())?;
@@ -42,10 +43,10 @@ pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage>(
                     for part in run {
                         selected.push(SelectedNode::Node(
                             part.ok_or(TransformError::CrossDocumentNodeSetInput)?,
-                        ));
+                        ))?;
                     }
                 }
-                None => selected.push(SelectedNode::Node(external(node)?)),
+                None => selected.push(SelectedNode::Node(external(node)?))?,
             }
         }
         if !node.is_element() {
@@ -57,7 +58,7 @@ pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage>(
                     owner: external(node)?,
                     prefix: namespace.name(),
                     uri: namespace.uri(),
-                });
+                })?;
             }
         }
         for (ordinal, attribute) in node.attributes().enumerate() {
@@ -66,7 +67,7 @@ pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage>(
                     owner: external(node)?,
                     namespace: attribute.namespace(),
                     local_name: attribute.name(),
-                });
+                })?;
             }
         }
     }

@@ -648,6 +648,113 @@ fn a_denial_withdraws_only_what_it_names() {
     );
 }
 
+/// Appends to its input the `KeyName` of the document its element is in, as
+/// it reads it when resolved for a run.
+struct ReadsKeyName {
+    name: std::cell::RefCell<String>,
+}
+
+impl CallerTransform for ReadsKeyName {
+    fn execute<'a>(
+        &self,
+        input: CallerInput<'_, 'a>,
+        _allowance: CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        let CallerInput::Octets(bytes) = input else {
+            panic!("the step declared octet input");
+        };
+        let mut output = bytes.to_vec();
+        output.extend_from_slice(self.name.borrow().as_bytes());
+        Ok(CallerData::Octets(output))
+    }
+}
+
+impl CallerTransforms for ReadsKeyName {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        Registry::new().algorithms()
+    }
+
+    fn resolve(&self, _: &str, transform: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        let name = transform
+            .node
+            .document()
+            .root_element()
+            .descendants()
+            .find(|node| node.tag_name().name() == "KeyName")
+            .and_then(xml_sec::Node::text)
+            .unwrap_or_default();
+        *self.name.borrow_mut() = name.to_owned();
+        Some(self)
+    }
+}
+
+/// Writes a `KeyName` into the template's empty `KeyInfo`.
+struct NameWriter;
+
+impl xml_sec::xmldsig::KeyInfoWriter for NameWriter {
+    fn write_key_info(
+        &self,
+        _: &dyn xml_sec::xmldsig::SigningKey,
+    ) -> Result<String, xml_sec::xmldsig::KeyInfoWriteError> {
+        Ok(r#"<KeyName xmlns="http://www.w3.org/2000/09/xmldsig#">signer</KeyName>"#.to_owned())
+    }
+}
+
+/// A caller's step reaches the whole document through its element, so the
+/// `KeyInfo` a writer generates is in the document before the step runs, as
+/// verification reads it.
+#[test]
+fn a_caller_step_reads_the_generated_key_info() {
+    use std::collections::BTreeMap;
+    use xml_sec::xmldsig::UriTypeSet;
+    // Both a same-document and an independent payload, whose input holds
+    // nothing of the Signature.
+    for uri in ["#d", "urn:payload"] {
+        let template = format!(
+            concat!(
+                r#"<root><data Id="d">hello</data>"#,
+                r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+                r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+                r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+                r#"<Reference URI="{uri}"><Transforms><Transform Algorithm="urn:test:reverse"/></Transforms>"#,
+                r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+                r#"<DigestValue/></Reference></SignedInfo><SignatureValue/><KeyInfo/></Signature></root>"#
+            ),
+            uri = uri
+        );
+        let resources = BTreeMap::from([("urn:payload".to_owned(), b"payload".to_vec())]);
+        let registry = ReadsKeyName {
+            name: std::cell::RefCell::new(String::new()),
+        };
+        let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+        let mut signing = xml_sec::policy::SigningPolicy::default();
+        signing.uris.references = UriTypeSet::ALL;
+        let output = SignContext::new(&signer)
+            .policy(signing)
+            .external_resources(&resources)
+            .key_info_writer(&NameWriter)
+            .caller_transforms(&registry)
+            .sign_template(&template)
+            .expect("signed")
+            .output;
+        let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+        let mut verification = VerificationPolicy::default();
+        verification.uris.references = UriTypeSet::ALL;
+        let result = VerifyContext::new()
+            .key(&key)
+            .policy(verification)
+            .external_resources(&resources)
+            .caller_transforms(&registry)
+            .verify(&output)
+            .expect("verification completes");
+        assert!(
+            result.status == DsigStatus::Valid,
+            "{uri}: {result:?}\n{output}"
+        );
+        assert_eq!(registry.name.borrow().as_str(), "signer");
+    }
+}
+
 /// Counts its runs over the reverse step.
 struct Counted {
     registry: Registry,
