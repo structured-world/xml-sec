@@ -173,7 +173,9 @@ pub struct CallerAllowance {
     pub nodes: usize,
     /// Membership tests (nodes, attributes and namespace nodes) a node set
     /// the step produces may still take to read, as a built-in filter's
-    /// tests are bounded.
+    /// tests are bounded. The step lowers it by the tests it spends, and
+    /// the operation's node-set filter work is charged for them, whether
+    /// the step completes or not.
     pub node_tests: usize,
 }
 
@@ -208,14 +210,15 @@ pub enum CallerLimit {
 pub trait CallerTransform {
     /// Run the step over `input`, which has the kind of
     /// [`CallerTransformShape::input`], producing data of the kind of
-    /// [`CallerTransformShape::output`] within `allowance`.
+    /// [`CallerTransformShape::output`] within `allowance`, lowering its
+    /// [`CallerAllowance::node_tests`] by the membership tests it spends.
     ///
     /// # Errors
     /// Any failure of the step; the operation fails with it.
     fn execute<'a>(
         &self,
         input: CallerInput<'_, 'a>,
-        allowance: CallerAllowance,
+        allowance: &mut CallerAllowance,
     ) -> Result<CallerData<'a>, CallerTransformError>;
 }
 

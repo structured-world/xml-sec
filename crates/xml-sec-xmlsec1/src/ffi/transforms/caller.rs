@@ -286,20 +286,21 @@ impl KlassStep {
     }
 
     /// What the next object gives when `push` pushes the input into it,
-    /// through a sink within `allowance`. A chain's object is lent from its
-    /// chain and given back linked as it was; a fresh one is destroyed.
+    /// through a sink within `allowance`, which keeps the membership tests
+    /// the sink did not spend. A chain's object is lent from its chain and
+    /// given back linked as it was; a fresh one is destroyed.
     ///
     /// # Safety
     /// `push` pushes into the object within its chain context.
     unsafe fn run(
         &self,
-        allowance: CallerAllowance,
+        allowance: &mut CallerAllowance,
         push: impl FnOnce(*mut XmlSecTransform) -> c_int,
     ) -> Result<CallerData<'static>, CallerTransformError> {
         let run = self.object()?;
         let object = run.pointer();
         // SAFETY: a live element of the operation's tree.
-        let mut state = sink::SinkState::new(allowance, unsafe { xsNodeGetDoc(self.node) });
+        let mut state = sink::SinkState::new(*allowance, unsafe { xsNodeGetDoc(self.node) });
         // SAFETY: a live object, linked to the adapter's sink for the push
         // only; the sink is destroyed before the state.
         let pushed = unsafe {
@@ -321,6 +322,9 @@ impl KlassStep {
             run.release();
             pushed
         };
+        // Reading the pushed sets spent the operation's tests, whatever the
+        // run's outcome.
+        allowance.node_tests = state.node_tests_left();
         if let Some(limit) = state.exceeded {
             return Err(self.exceeded(limit));
         }
@@ -343,7 +347,7 @@ impl KlassStep {
     fn push_octets(
         &self,
         input: &[u8],
-        allowance: CallerAllowance,
+        allowance: &mut CallerAllowance,
     ) -> Result<CallerData<'static>, CallerTransformError> {
         let ctx = self.ctx;
         // SAFETY: the push stays within the object's chain context.
@@ -362,7 +366,7 @@ impl KlassStep {
     unsafe fn push_nodes(
         &self,
         selected: &[xml_sec::xmldsig::select::SelectedNode<'_>],
-        allowance: CallerAllowance,
+        allowance: &mut CallerAllowance,
     ) -> Result<CallerData<'static>, CallerTransformError> {
         // SAFETY: a live element; the set takes the XPath node set.
         let input = nodes::tree_node(self.node).map_or(std::ptr::null_mut(), |(slot, _)| unsafe {
@@ -432,7 +436,7 @@ impl CallerTransform for KlassStep {
     fn execute<'a>(
         &self,
         input: CallerInput<'_, 'a>,
-        allowance: CallerAllowance,
+        allowance: &mut CallerAllowance,
     ) -> Result<CallerData<'a>, CallerTransformError> {
         let bytes = match input {
             CallerInput::Octets(bytes) => bytes,

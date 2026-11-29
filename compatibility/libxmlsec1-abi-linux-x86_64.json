@@ -1802,6 +1802,10 @@
           "declaration": "export-function"
         },
         {
+          "name": "xmlSecIOFileIsLocalUri",
+          "kind": "function"
+        },
+        {
           "name": "xmlSecIOInit",
           "kind": "function",
           "declaration": "export-function"

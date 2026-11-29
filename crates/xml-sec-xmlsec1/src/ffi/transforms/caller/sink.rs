@@ -44,6 +44,11 @@ impl SinkState {
             nodes: None,
         }
     }
+
+    /// The membership tests the sink's reads left of its allowance.
+    pub(super) fn node_tests_left(&self) -> usize {
+        self.allowance.node_tests
+    }
 }
 
 static SINK: XmlSecTransformKlass = XmlSecTransformKlass {

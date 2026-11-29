@@ -1239,9 +1239,7 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
                 canonical = output;
                 &canonical
             };
-            let output = transform
-                .execute(CallerInput::Octets(bytes), caller_allowance(budget))
-                .map_err(|error| caller_failure(error, budget))?;
+            let output = run_caller(step, transform, CallerInput::Octets(bytes), budget)?;
             caller_output(step, output, (input.nodes(), context.scratch), budget)
         }
     }
@@ -1283,6 +1281,33 @@ fn caller_failure(
     transform_resource_limit(resource, maximum, maximum.saturating_add(1))
 }
 
+/// What a caller step gives for `input`, run within what the operation's
+/// budgets still allow. The membership tests the step reports spent are the
+/// operation's node-set filter work, charged whether it completed or not, so
+/// a later Reference of the request cannot spend them again.
+fn run_caller<'a>(
+    step: parameters::CallerStep<'_>,
+    transform: &dyn super::caller::CallerTransform,
+    input: CallerInput<'_, 'a>,
+    budget: &TransformExecutionBudget,
+) -> Result<CallerData<'a>, TransformError> {
+    let mut allowance = caller_allowance(budget);
+    let given = allowance.node_tests;
+    let output = transform.execute(input, &mut allowance);
+    let Some(spent) = given.checked_sub(allowance.node_tests) else {
+        // The step's own account, which cannot add to what it was given.
+        return Err(TransformError::Caller(
+            super::caller::CallerTransformError {
+                algorithm: step.algorithm.to_owned(),
+                reason: "the step reported more membership tests than it was given".into(),
+                exceeded: None,
+            },
+        ));
+    };
+    budget.node_filter.charge(spent)?;
+    output.map_err(|error| caller_failure(error, budget))
+}
+
 /// What a caller step may still produce.
 fn caller_allowance(budget: &TransformExecutionBudget) -> CallerAllowance {
     CallerAllowance {
@@ -1301,9 +1326,7 @@ fn caller_node_step<'d, S: TransformScratch, D: DomStorage>(
     selected: &[super::select::SelectedNode<'_>],
     (budget, scratch): (&TransformExecutionBudget, &S),
 ) -> Result<ExecutionData<'d, S, D>, TransformError> {
-    let output = transform
-        .execute(CallerInput::NodeSet(selected), caller_allowance(budget))
-        .map_err(|error| caller_failure(error, budget))?;
+    let output = run_caller(step, transform, CallerInput::NodeSet(selected), budget)?;
     caller_output(step, output, (Some(nodes), scratch), budget)
 }
 

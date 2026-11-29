@@ -27,7 +27,7 @@ impl CallerTransform for Reverse {
     fn execute<'a>(
         &self,
         input: CallerInput<'_, 'a>,
-        _allowance: CallerAllowance,
+        _allowance: &mut CallerAllowance,
     ) -> Result<CallerData<'a>, CallerTransformError> {
         if self.fail {
             return Err(CallerTransformError {
@@ -447,7 +447,7 @@ impl CallerTransform for Peek {
     fn execute<'a>(
         &self,
         _input: CallerInput<'_, 'a>,
-        _allowance: CallerAllowance,
+        _allowance: &mut CallerAllowance,
     ) -> Result<CallerData<'a>, CallerTransformError> {
         Ok(CallerData::Octets(self.seen.borrow().clone()))
     }
@@ -658,7 +658,7 @@ impl CallerTransform for ReadsKeyName {
     fn execute<'a>(
         &self,
         input: CallerInput<'_, 'a>,
-        _allowance: CallerAllowance,
+        _allowance: &mut CallerAllowance,
     ) -> Result<CallerData<'a>, CallerTransformError> {
         let CallerInput::Octets(bytes) = input else {
             panic!("the step declared octet input");
@@ -767,7 +767,7 @@ impl CallerTransform for Counted {
     fn execute<'a>(
         &self,
         input: CallerInput<'_, 'a>,
-        allowance: CallerAllowance,
+        allowance: &mut CallerAllowance,
     ) -> Result<CallerData<'a>, CallerTransformError> {
         self.runs.set(self.runs.get() + 1);
         self.registry.reverse.execute(input, allowance)
@@ -807,6 +807,77 @@ fn signing_runs_a_caller_step_once() {
         .sign_template(template);
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(counted.runs.get(), 1);
+}
+
+/// Reverses its octets, spending `spends` membership tests and recording
+/// the tests each run was given.
+struct Spending {
+    spends: usize,
+    given: std::cell::RefCell<Vec<usize>>,
+}
+
+impl CallerTransform for Spending {
+    fn execute<'a>(
+        &self,
+        input: CallerInput<'_, 'a>,
+        allowance: &mut CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        self.given.borrow_mut().push(allowance.node_tests);
+        allowance.node_tests -= self.spends;
+        Registry::new().reverse.execute(input, allowance)
+    }
+}
+
+impl CallerTransforms for Spending {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        Registry::new().algorithms()
+    }
+
+    fn resolve(&self, _: &str, _: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        Some(self)
+    }
+}
+
+/// The membership tests a step spends are the operation's node-set filter
+/// work: a later Reference of the same operation is given only what is left,
+/// not the same allowance again.
+#[test]
+fn a_step_spends_the_operations_filter_work() {
+    let reference = concat!(
+        r##"<Reference URI="#d"><Transforms><Transform Algorithm="urn:test:reverse"/></Transforms>"##,
+        r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue/></Reference>"#
+    );
+    let template = format!(
+        concat!(
+            r#"<root><data Id="d">hello</data>"#,
+            r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+            r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+            r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+            r#"{reference}{reference}</SignedInfo><SignatureValue/></Signature></root>"#
+        ),
+        reference = reference
+    );
+    let step = Spending {
+        spends: 10,
+        given: std::cell::RefCell::new(Vec::new()),
+    };
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let output = SignContext::new(&signer)
+        .caller_transforms(&step)
+        .sign_template(&template)
+        .expect("signed")
+        .output;
+    step.given.borrow_mut().clear();
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let result = VerifyContext::new()
+        .key(&key)
+        .caller_transforms(&step)
+        .verify(&output)
+        .expect("verification completes");
+    assert_eq!(result.status, DsigStatus::Valid);
+    let given = step.given.borrow();
+    assert_eq!(given.len(), 2, "{given:?}");
+    assert!(given[1] + 10 <= given[0], "{given:?}");
 }
 
 /// Lists its algorithm on the first read only.
@@ -868,7 +939,7 @@ impl CallerTransform for PassNodes {
     fn execute<'a>(
         &self,
         input: CallerInput<'_, 'a>,
-        _allowance: CallerAllowance,
+        _allowance: &mut CallerAllowance,
     ) -> Result<CallerData<'a>, CallerTransformError> {
         let CallerInput::NodeSet(nodes) = input else {
             panic!("the step declared node-set input");
