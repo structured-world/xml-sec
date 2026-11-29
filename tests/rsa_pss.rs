@@ -908,3 +908,50 @@ fn pss_native_engines_interoperate_without_parameter_downgrades() {
     assert!(!AwsLcFipsProvider.supports(ProviderCapability::Sign(mixed)));
     assert!(!AwsLcFipsProvider.supports(ProviderCapability::Verify(mixed)));
 }
+
+/// A certificate signature under an id-RSASSA-PSS issuer key verifies in the
+/// FIPS provider within the key's RFC 4055 §3.3 restrictions, and one the key
+/// forbids is never accepted.
+#[cfg(feature = "aws-lc-fips")]
+#[test]
+fn pss_certificate_signatures_under_a_pss_key_verify_in_the_fips_provider() {
+    use xml_sec::provider::{AwsLcFipsProvider, X509SignatureAlgorithm as X};
+    let spki = restricted_pss_spki();
+    let rust = RsaSigningKey::from_pkcs8_pem(PRIVATE).unwrap();
+    let data = b"certificate body";
+    let permitted = RsaPssParameters::DEFAULT;
+    let signature = RustCryptoProvider
+        .sign(&rust, SignatureAlgorithm::RsaPss(permitted), data)
+        .unwrap();
+    let certificate = |parameters: RsaPssParameters| X::RsaPss {
+        digest: parameters.digest,
+        mgf_digest: parameters.mgf_digest,
+        salt_len: parameters.salt_len,
+    };
+    assert!(
+        AwsLcFipsProvider
+            .verify_x509_signature(certificate(permitted), data, &signature, &spki)
+            .unwrap()
+    );
+    // SHA-384 is a profile AWS-LC verifies, but the key permits SHA-256 only.
+    let forbidden = RsaPssParameters {
+        digest: DigestAlgorithm::Sha384,
+        mgf_digest: DigestAlgorithm::Sha384,
+        salt_len: 48,
+    };
+    let signature = RustCryptoProvider
+        .sign(&rust, SignatureAlgorithm::RsaPss(forbidden), data)
+        .unwrap();
+    assert!(
+        !matches!(
+            AwsLcFipsProvider.verify_x509_signature(
+                certificate(forbidden),
+                data,
+                &signature,
+                &spki
+            ),
+            Ok(true)
+        ),
+        "a key restricted to SHA-256 accepted a SHA-384 signature"
+    );
+}

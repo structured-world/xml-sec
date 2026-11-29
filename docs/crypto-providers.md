@@ -11,7 +11,7 @@ unsupported operation never selects another engine.
 | --- | --- | --- | --- |
 | Streaming digest | Yes | Supported SHA-1/SHA-2/SHA-3 subset | Token mechanisms, serialized session |
 | XML signatures | RSA, DSA, ECDSA, HMAC, EdDSA; opt-in PQ | Restricted RSA/ECDSA parameter sets | Token RSA PKCS#1/PSS parameter sets |
-| Certificate/CRL verification | Implemented signature families | Supported RSA PKCS#1/ECDSA subset | Not advertised |
+| Certificate/CRL verification | Implemented signature families | Supported RSA PKCS#1/PSS/ECDSA subset | Not advertised |
 | Content encryption | AES; explicit optional compatibility mechanisms | AES-128/256 CBC/GCM | Not advertised |
 | Content decryption | Same implemented cipher families | AES-128/256 CBC/GCM | Token AES-CBC/GCM |
 | Wrap / unwrap | AES and optional compatibility wraps | AES-128/256 | Token AES unwrap; wrapping not advertised |
@@ -473,11 +473,14 @@ RSA-PSS signing/verification with SHA-256/384/512, matching MGF1 and digest-size
 ECDSA curve/digest combinations exposed by AWS-LC; AES-128/256 CBC and GCM;
 AES-128/256 key wrap; and RSA-OAEP with SHA-1/256/384/512 when MGF uses the same
 digest. RSA-OAEP labels are preserved. Certificate and CRL verification uses DER
-ECDSA encoding rather than XMLDSig's fixed-width encoding.
+ECDSA encoding rather than XMLDSig's fixed-width encoding. RSA-PSS certificate, CRL,
+CMS and RFC 3161 token signatures verify natively with the same PSS profiles as
+XML signatures, within an `id-RSASSA-PSS` issuer key's own restrictions.
 
-SHA3-224, DSA, HMAC signatures, EdDSA, post-quantum signatures, RSA-PSS certificate
-signatures, mixed-digest OAEP, and unavailable ECDSA combinations return unsupported
-errors. Consult `CryptoProvider::supports` before requesting a mechanism; actual
+SHA3-224, DSA, HMAC signatures, EdDSA, post-quantum signatures, RSA-PSS profiles
+with another MGF1 digest or salt length, mixed-digest OAEP, and unavailable ECDSA
+combinations return unsupported errors, never a signature mismatch or another
+backend's answer. Consult `CryptoProvider::supports` before requesting a mechanism; actual
 key parameters are checked at import/use as well. RSA PKCS#1 verification supports
 2048-8192-bit moduli, including certificate and CRL issuer keys. Keys outside this
 native range return unsupported rather than a signature mismatch, even when caller

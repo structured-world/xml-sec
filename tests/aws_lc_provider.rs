@@ -181,6 +181,56 @@ fn native_certificate_verification_uses_der_and_detects_tampering() {
     }
 }
 
+/// An RSA-PSS certificate signature verifies in the selected native provider
+/// when AWS-LC implements its parameters; a tampered one is a mismatch, and a
+/// profile AWS-LC lacks is unsupported both as a capability and at
+/// verification, without another backend taking over.
+#[test]
+fn native_certificate_verification_covers_rsa_pss() {
+    use x509_parser::prelude::FromDer as _;
+    use xml_sec::provider::{ProviderError, X509SignatureAlgorithm as A};
+    // OpenSSL: SHA-256, MGF1 with SHA-256, 32-octet salt (RFC 4055 parameters).
+    let der = include_bytes!("fixtures/cms/timestamp/rsa-pss-signed.der");
+    let (_, parsed) = x509_parser::certificate::X509Certificate::from_der(der).unwrap();
+    let data = parsed.tbs_certificate.as_ref();
+    let sig = parsed.signature_value.data.as_ref();
+    let spki = parsed.public_key().raw;
+    let pss = |digest, mgf_digest, salt_len| A::RsaPss {
+        digest,
+        mgf_digest,
+        salt_len,
+    };
+    let native = pss(DigestAlgorithm::Sha256, DigestAlgorithm::Sha256, 32);
+    assert!(AwsLcFipsProvider.supports(ProviderCapability::VerifyCertificate(native)));
+    assert!(
+        AwsLcFipsProvider
+            .verify_x509_signature(native, data, sig, spki)
+            .unwrap()
+    );
+    let mut corrupt = sig.to_vec();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 1;
+    assert!(
+        !AwsLcFipsProvider
+            .verify_x509_signature(native, data, &corrupt, spki)
+            .unwrap()
+    );
+    for lacking in [
+        pss(DigestAlgorithm::Sha256, DigestAlgorithm::Sha384, 32),
+        pss(DigestAlgorithm::Sha256, DigestAlgorithm::Sha256, 20),
+        pss(DigestAlgorithm::Sha1, DigestAlgorithm::Sha1, 20),
+    ] {
+        assert!(!AwsLcFipsProvider.supports(ProviderCapability::VerifyCertificate(lacking)));
+        assert!(
+            matches!(
+                AwsLcFipsProvider.verify_x509_signature(lacking, data, sig, spki),
+                Err(ProviderError::Unsupported { .. })
+            ),
+            "{lacking:?}"
+        );
+    }
+}
+
 #[test]
 fn inventory_imports_native_handles_without_bypassing_authorization() {
     // Provider selection must preserve usage, method and strength policy gates.

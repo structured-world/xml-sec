@@ -114,6 +114,18 @@ fn check(
     policy: &VerificationPolicy,
     limits: (usize, usize),
 ) -> Result<Outcome, Refusal> {
+    check_with(&RustCryptoProvider, name, token, covered, policy, limits)
+}
+
+/// [`check`] through `provider`.
+fn check_with(
+    provider: &dyn xml_sec::provider::CryptoProvider,
+    name: &str,
+    token: &[u8],
+    covered: &[u8],
+    policy: &VerificationPolicy,
+    limits: (usize, usize),
+) -> Result<Outcome, Refusal> {
     let memory = Memory::new(Arc::new(MemoryAccount::new(limits.0, limits.1)));
     let certificate_bytes = fixture(&format!("{name}.der"));
     let result = (|| {
@@ -124,8 +136,7 @@ fn check(
         let certificate = Certificate::read(&cert_parser, &certificate_bytes, 0).map_err(other)?;
         let certificate_parent = cert_parser.read(&[], 0).map_err(other)?;
         let utc = LeapTable::new(0, 2_000_000_000, &[]).expect("UTC facts");
-        let provider = RustCryptoProvider;
-        let cms = CmsProvider::new(&provider, policy);
+        let cms = CmsProvider::new(provider, policy);
         let context = CheckContext {
             certificate: &certificate,
             certificate_parent: &certificate_parent,
@@ -193,6 +204,41 @@ fn every_independent_authority_token_verifies_through_the_selected_provider() {
             "{name}"
         );
     }
+}
+
+/// The FIPS provider verifies the RSA (PKCS #1 v1.5 and PSS) and ECDSA
+/// tokens itself; a tampered PSS token is invalid, not an error.
+#[cfg(feature = "aws-lc-fips")]
+#[test]
+fn tokens_verify_through_the_fips_provider() {
+    use xml_sec::provider::AwsLcFipsProvider;
+    let payload = fixture("payload.txt");
+    for name in ["rsa", "rsa-pss", "ecdsa-p256"] {
+        let outcome = check_with(
+            &AwsLcFipsProvider,
+            name,
+            &fixture(&format!("{name}.tst")),
+            &payload,
+            &permissive(),
+            generous(),
+        )
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        assert_eq!(outcome.signature, Some(SignatureAnswer::Valid), "{name}");
+    }
+    // The token ends with its SignerInfo signature.
+    let mut token = fixture("rsa-pss.tst");
+    let last = token.len() - 1;
+    token[last] ^= 1;
+    let outcome = check_with(
+        &AwsLcFipsProvider,
+        "rsa-pss",
+        &token,
+        &payload,
+        &permissive(),
+        generous(),
+    )
+    .expect("a tampered signature is an answer");
+    assert_eq!(outcome.signature, Some(SignatureAnswer::Invalid));
 }
 
 #[test]
