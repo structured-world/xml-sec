@@ -51,21 +51,14 @@ impl Denials {
         self == &Self::default()
     }
 
+    /// A denial is its own record rather than an allowlist rebuilt without
+    /// it: an unrestricted policy also admits algorithms no list of the core
+    /// holds (an operation's caller transforms), which a rebuilt list would
+    /// withdraw too.
     fn transforms(&self, policy: &mut TransformPolicy) {
-        if self.transforms.is_empty() {
-            return;
-        }
-        let admitted = policy.allowed_algorithms.take().unwrap_or_else(|| {
-            crate::xmldsig::transforms::implemented_transform_uris()
-                .map(String::from)
-                .collect()
-        });
-        policy.allowed_algorithms = Some(
-            admitted
-                .into_iter()
-                .filter(|uri| !self.transforms.contains(uri))
-                .collect(),
-        );
+        policy
+            .denied_algorithms
+            .extend(self.transforms.iter().cloned());
     }
 
     fn uris(&self, policy: &mut UriPolicy) {

@@ -10,7 +10,6 @@ use super::{
     XmlDocument, classify_uri, enforce_current_transform_allowed, enforce_transform_allowed,
     is_xml_whitespace_only, transform_chain_uses_implicit_c14n, with_verified_document,
 };
-use alloc::{collections::BTreeSet, string::String};
 use structured_asn1::memory::{MemoryError, OwnedMap, OwnedText, OwnedVec, Work};
 
 mod detached;
@@ -1067,15 +1066,9 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
     fn validate_replay_transform_policy<E>(
         &self,
         node: Node<'_, '_>,
-    ) -> Result<Option<&BTreeSet<String>>, ReplayError<E>> {
+    ) -> Result<crate::policy::TransformAdmission<'_>, ReplayError<E>> {
         let processing = ReplayError::Processing;
-        let allowed = self
-            .session
-            .context
-            .policy
-            .transforms
-            .allowed_algorithms
-            .as_ref();
+        let allowed = self.session.context.policy.transforms.admission();
         let maximum = self
             .session
             .context
@@ -1100,7 +1093,7 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
     fn validate_transform_container<E>(
         &self,
         transforms: Node<'_, '_>,
-        allowed: Option<&BTreeSet<String>>,
+        allowed: crate::policy::TransformAdmission<'_>,
         maximum: usize,
         transform_count: &mut usize,
     ) -> Result<(), ReplayError<E>> {
@@ -1181,13 +1174,7 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
                 .into(),
             ));
         }
-        let allowed = self
-            .session
-            .context
-            .policy
-            .transforms
-            .allowed_algorithms
-            .as_ref();
+        let allowed = self.session.context.policy.transforms.admission();
         let container = transforms
             .map(|(identity, namespace)| view.resolve_node(identity).map(|node| (node, namespace)))
             .transpose()

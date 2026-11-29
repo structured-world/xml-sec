@@ -259,6 +259,9 @@ fn transforms(p: &mut TransformPolicy, v: &Value, of: TransformTable) -> Result<
             "allowed_algorithms" => {
                 p.allowed_algorithms = optional(value, key, |v| Ok(string(v, key)?.to_owned()))?;
             }
+            "denied_algorithms" => {
+                p.denied_algorithms = selected(value, key, |v| Ok(string(v, key)?.to_owned()))?;
+            }
             "xpath_here_semantics" => {
                 p.xpath_here_semantics = choice!(
                     value,
@@ -940,6 +943,10 @@ fn transform_snapshot(p: &TransformPolicy, of: TransformTable) -> Value {
                 None => text("default"),
                 Some(s) => sorted(s.iter(), |s| text(s.clone())),
             },
+        ),
+        (
+            "denied_algorithms".into(),
+            sorted(p.denied_algorithms.iter(), |s| text(s.clone())),
         ),
         ("xpath_here_semantics".into(), named(p.xpath_here_semantics)),
         (

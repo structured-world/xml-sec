@@ -3047,7 +3047,13 @@ fn manifest_reference_limit_counts_unsupported_entries() {
             next_reference_index: &mut next_index,
             xpath_parse: &mut xpath_parse,
         };
-        match parse_manifest_references(signature, &operation, view, &mut state, None) {
+        match parse_manifest_references(
+            signature,
+            &operation,
+            view,
+            &mut state,
+            crate::policy::TransformAdmission::all(),
+        ) {
             Ok(_) => panic!("unsupported references must consume the same aggregate limit"),
             Err(error) => error,
         }
@@ -3094,7 +3100,7 @@ fn unsigned_manifest_discovery_cannot_bypass_the_filter_work_budget() {
                 next_reference_index: &mut index,
                 xpath_parse: &mut xpath,
             },
-            None,
+            crate::policy::TransformAdmission::all(),
         );
         assert!(result.is_err(), "unsigned scans are not free");
     });
@@ -3142,7 +3148,7 @@ fn unsigned_manifest_remains_eligible_after_trust_expands() {
                 next_reference_index: &mut next_index,
                 xpath_parse: &mut xpath_budget,
             },
-            None,
+            crate::policy::TransformAdmission::all(),
         )
         .expect("outer Manifest must be discovered");
         assert_eq!(first.references.len(), 1);
@@ -3159,7 +3165,7 @@ fn unsigned_manifest_remains_eligible_after_trust_expands() {
                 next_reference_index: &mut next_index,
                 xpath_parse: &mut xpath_budget,
             },
-            None,
+            crate::policy::TransformAdmission::all(),
         )
         .expect("newly authenticated sibling Manifest must remain eligible");
         assert_eq!(second.references.len(), 1);
@@ -5449,8 +5455,12 @@ fn enforce_reference_policies_rejects_missing_uri_before_uri_type_checks() {
         allow_external: false,
     };
 
-    let err = enforce_reference_policies(&references, uri_types, None)
-        .expect_err("missing URI must fail before allow_empty policy is evaluated");
+    let err = enforce_reference_policies(
+        &references,
+        uri_types,
+        crate::policy::TransformAdmission::all(),
+    )
+    .expect_err("missing URI must fail before allow_empty policy is evaluated");
     assert!(matches!(
         err,
         SignatureVerificationPipelineError::Reference(ReferenceProcessingError::MissingUri)
@@ -5474,7 +5484,7 @@ fn enforce_reference_policies_checks_only_terminal_binary_output() {
         enforce_reference_policies(
             std::slice::from_ref(&reference),
             UriTypeSet::default(),
-            Some(&allowed),
+            crate::policy::TransformAdmission::allowing(Some(&allowed)),
         )
         .expect("terminal binary output must not require implicit C14N");
     }
@@ -5488,7 +5498,7 @@ fn enforce_reference_policies_checks_only_terminal_binary_output() {
     enforce_reference_policies(
         std::slice::from_ref(&terminal_base64),
         UriTypeSet::default(),
-        Some(&without_implicit_c14n),
+        crate::policy::TransformAdmission::allowing(Some(&without_implicit_c14n)),
     )
     .expect("terminal Base64 output must not require implicit C14N");
 
@@ -5496,7 +5506,7 @@ fn enforce_reference_policies_checks_only_terminal_binary_output() {
     let error = enforce_reference_policies(
         std::slice::from_ref(&no_transforms),
         UriTypeSet::default(),
-        Some(&without_implicit_c14n),
+        crate::policy::TransformAdmission::allowing(Some(&without_implicit_c14n)),
     )
     .expect_err("a node-set result must require allowlisted implicit C14N");
     assert!(matches!(
@@ -5514,7 +5524,7 @@ fn enforce_reference_policies_checks_only_terminal_binary_output() {
     enforce_reference_policies(
         std::slice::from_ref(&detached),
         UriTypeSet::ALL,
-        Some(&without_implicit_c14n),
+        crate::policy::TransformAdmission::allowing(Some(&without_implicit_c14n)),
     )
     .expect("external octets without transforms must not require implicit C14N");
 
@@ -5529,7 +5539,9 @@ fn enforce_reference_policies_checks_only_terminal_binary_output() {
     let error = enforce_reference_policies(
         std::slice::from_ref(&external_xpath),
         UriTypeSet::ALL,
-        Some(&BTreeSet::from([XPATH_TRANSFORM_URI.to_owned()])),
+        crate::policy::TransformAdmission::allowing(Some(&BTreeSet::from([
+            XPATH_TRANSFORM_URI.to_owned()
+        ]))),
     )
     .expect_err("external XML converted to a node-set must require implicit C14N");
     assert!(matches!(

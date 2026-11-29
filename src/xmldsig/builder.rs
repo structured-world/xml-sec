@@ -935,12 +935,7 @@ impl SignatureBuilder {
         }
         validate_namespace_bindings(&self.references)?;
         policy.check_signature_algorithm(self.sign_method)?;
-        if policy
-            .transforms
-            .allowed_algorithms
-            .as_ref()
-            .is_some_and(|allowed| !allowed.contains(self.c14n_method.uri()))
-        {
+        if !policy.transforms.admission().admits(self.c14n_method.uri()) {
             return Err(PolicyViolation::Algorithm {
                 operation: "signing transform",
                 algorithm: self.c14n_method.uri().to_owned(),
@@ -1127,7 +1122,7 @@ fn validate_reference_transforms(
     validate_signing_transform_policy(
         initial_binary,
         &generated_transforms,
-        policy.transforms.allowed_algorithms.as_ref(),
+        policy.transforms.admission(),
     )?;
     validate_reference_xpath(reference, policy, xpath_signature_budget)?;
     validate_xpath_namespace_budget_with_resources(

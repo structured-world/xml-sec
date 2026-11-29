@@ -2087,7 +2087,7 @@ impl<'a> SignContext<'a> {
             .xslt_stylesheet_semantics(self.policy.transforms.xslt_stylesheet_semantics)
             .empty_digest_input(self.policy.transforms.empty_digest_input)
             .callers(self.caller_transforms)
-            .allowed_algorithms(self.policy.transforms.allowed_algorithms.as_ref())
+            .admission(self.policy.transforms.admission())
     }
 
     fn validate_owned_document_input(&self, document: &XmlDocument) -> Result<(), SigningError> {
@@ -5073,7 +5073,9 @@ fn validate_signing_references(
         validate_signing_transform_policy(
             initial_binary,
             &reference.transforms,
-            policy.and_then(|policy| policy.transforms.allowed_algorithms.as_ref()),
+            policy.map_or_else(crate::policy::TransformAdmission::all, |policy| {
+                policy.transforms.admission()
+            }),
         )?;
     }
     Ok(())
@@ -5094,12 +5096,7 @@ fn validate_signing_signed_info_methods(
             })?;
     verify_ds_element(canonicalization_method, "CanonicalizationMethod")?;
     let algorithm = required_algorithm_attr(canonicalization_method, "CanonicalizationMethod")?;
-    if policy
-        .transforms
-        .allowed_algorithms
-        .as_ref()
-        .is_some_and(|allowed| !allowed.contains(algorithm))
-    {
+    if !policy.transforms.admission().admits(algorithm) {
         return Err(crate::policy::PolicyViolation::Algorithm {
             operation: "SignedInfo canonicalization",
             algorithm: algorithm.to_owned(),
@@ -5325,11 +5322,10 @@ fn canonicalize_signed_info(
             &policy.resources,
             &pending_digests,
         )?;
-        if policy
+        if !policy
             .transforms
-            .allowed_algorithms
-            .as_ref()
-            .is_some_and(|allowed| !allowed.contains(signed_info.c14n_method.uri()))
+            .admission()
+            .admits(signed_info.c14n_method.uri())
         {
             return Err(crate::policy::PolicyViolation::Algorithm {
                 operation: "SignedInfo canonicalization",
@@ -5652,10 +5648,10 @@ fn generated_c14n_edits(
                 }
                 .into());
             }
-            if let Some(allowed) = policy.transforms.allowed_algorithms.as_ref()
-                && let Some(disallowed) = transform_uris
-                    .iter()
-                    .find(|algorithm| !allowed.contains(**algorithm))
+            let admission = policy.transforms.admission();
+            if let Some(disallowed) = transform_uris
+                .iter()
+                .find(|algorithm| !admission.admits(algorithm))
             {
                 return Err(crate::policy::PolicyViolation::Algorithm {
                     operation: "signing transform",
@@ -5680,12 +5676,7 @@ fn generated_c14n_edits(
                 }
                 .into());
             }
-            if policy
-                .transforms
-                .allowed_algorithms
-                .as_ref()
-                .is_some_and(|allowed| !allowed.contains(GENERATED_C14N_URI))
-            {
+            if !admission.admits(GENERATED_C14N_URI) {
                 return Err(crate::policy::PolicyViolation::Algorithm {
                     operation: "signing transform",
                     algorithm: GENERATED_C14N_URI.to_owned(),

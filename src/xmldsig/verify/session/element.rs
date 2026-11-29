@@ -1,7 +1,7 @@
 //! Canonical output of one original element under an original method node.
 
 use super::{
-    BTreeSet, DsigError, NodeIdentity, ReplayError, ReplayWriter, String, VerifiedSession, Work,
+    DsigError, NodeIdentity, ReplayError, ReplayWriter, VerifiedSession, Work,
     enforce_current_transform_allowed, replay_parse_failure,
 };
 
@@ -11,7 +11,7 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
     pub(super) fn timestamp_method<Q: Work, E>(
         &self,
         method: NodeIdentity,
-        allowed: Option<&BTreeSet<String>>,
+        allowed: crate::policy::TransformAdmission<'_>,
         work: &Q,
     ) -> Result<(crate::c14n::C14nAlgorithm, Option<&str>), ReplayError<E>> {
         let processing = ReplayError::Processing;
@@ -75,7 +75,7 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         let processing = ReplayError::Processing;
         work.charge_work(1)
             .map_err(|error| processing(error.into()))?;
-        let allowed = self.context.policy.transforms.allowed_algorithms.as_ref();
+        let allowed = self.context.policy.transforms.admission();
         let (algorithm, prefixes) = self.timestamp_method(method, allowed, work)?;
         self.canonicalize_subset(element, excluded, &algorithm, prefixes, work, receiver)
     }
@@ -98,7 +98,7 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         let processing = ReplayError::Processing;
         work.charge_work(1)
             .map_err(|error| processing(error.into()))?;
-        let allowed = self.context.policy.transforms.allowed_algorithms.as_ref();
+        let allowed = self.context.policy.transforms.admission();
         enforce_current_transform_allowed(allowed, algorithm.uri(), work).map_err(processing)?;
         self.canonicalize_subset(element, &[], algorithm, None, work, receiver)
     }

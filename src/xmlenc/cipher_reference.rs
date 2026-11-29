@@ -258,7 +258,7 @@ impl<'a> CipherReferenceContext<'a> {
         crate::xmldsig::transforms::validate_signing_transform_policy(
             external,
             transforms,
-            self.policy.transforms.allowed_algorithms.as_ref(),
+            self.policy.transforms.admission(),
         )?;
         let resolved = if external {
             Some(
@@ -418,7 +418,7 @@ impl<'a> CipherReferenceContext<'a> {
         crate::xmldsig::transforms::validate_signing_transform_policy(
             initial_binary,
             transforms,
-            self.policy.transforms.allowed_algorithms.as_ref(),
+            self.policy.transforms.admission(),
         )?;
         Ok(())
     }
@@ -496,7 +496,7 @@ impl<'a> CipherReferenceContext<'a> {
                     .xslt_stylesheet_semantics(self.policy.transforms.xslt_stylesheet_semantics)
                     .allow_internal_dtd(self.policy.xml.allow_internal_dtd)
                     .callers(self.callers)
-                    .allowed_algorithms(self.policy.transforms.allowed_algorithms.as_ref()),
+                    .admission(self.policy.transforms.admission()),
                 &self.transforms,
                 xml_parse,
             )

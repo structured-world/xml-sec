@@ -187,32 +187,40 @@ fn signature_transforms(
     // XMLDSig 1.1 §4.4.1 requires CanonicalizationMethod in SignedInfo.
     // This is configuration viability, not rejection of an untrusted document.
     // https://www.w3.org/TR/xmldsig-core1/#sec-CanonicalizationMethod
-    if let Some(methods) = &transforms.allowed_algorithms {
-        // SAML Core §§5.4.3–5.4.4 requires enveloped processing; exclusive
-        // C14N is the existing profile's stricter choice of the SHOULD.
-        // https://docs.oasis-open.org/security/saml/v2.0/saml-core-2.0-os.pdf
-        if constraints == SignatureConstraints::Saml
-            && !methods.contains("http://www.w3.org/2000/09/xmldsig#enveloped-signature")
-        {
-            return Err(configuration(
-                "SAML profile has no permitted enveloped-signature transform",
-            ));
-        }
-        for uri in methods {
-            let Some(algorithm) = crate::c14n::C14nAlgorithm::from_uri(uri) else {
-                continue;
-            };
-            if constraints != SignatureConstraints::Saml
-                || algorithm.mode() == crate::c14n::C14nMode::Exclusive1_0
-            {
-                return Ok(());
-            }
-        }
+    let admission = transforms.admission();
+    if admission.is_unrestricted() {
+        return Ok(());
+    }
+    // SAML Core §§5.4.3–5.4.4 requires enveloped processing; exclusive
+    // C14N is the existing profile's stricter choice of the SHOULD.
+    // https://docs.oasis-open.org/security/saml/v2.0/saml-core-2.0-os.pdf
+    if constraints == SignatureConstraints::Saml
+        && !admission.admits("http://www.w3.org/2000/09/xmldsig#enveloped-signature")
+    {
         return Err(configuration(
-            "enabled signature operation has no permitted canonicalization method",
+            "SAML profile has no permitted enveloped-signature transform",
         ));
     }
-    Ok(())
+    // The canonicalization methods the allowlist holds, or without one every
+    // implemented method, less the denied ones.
+    let mut candidates: alloc::vec::Vec<&str> = match &transforms.allowed_algorithms {
+        Some(methods) => methods.iter().map(alloc::string::String::as_str).collect(),
+        None => crate::xmldsig::transforms::implemented_transform_uris().collect(),
+    };
+    candidates.retain(|uri| admission.admits(uri));
+    for uri in candidates {
+        let Some(algorithm) = crate::c14n::C14nAlgorithm::from_uri(uri) else {
+            continue;
+        };
+        if constraints != SignatureConstraints::Saml
+            || algorithm.mode() == crate::c14n::C14nMode::Exclusive1_0
+        {
+            return Ok(());
+        }
+    }
+    Err(configuration(
+        "enabled signature operation has no permitted canonicalization method",
+    ))
 }
 
 fn uri_contract(uris: UriPolicy, context: PolicyCompileContext) -> Result<(), PolicyViolation> {

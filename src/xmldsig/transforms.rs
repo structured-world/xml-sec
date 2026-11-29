@@ -23,13 +23,7 @@ use crate::collections::Set;
 use crate::xml_input_shared::DecodeStorage as _;
 #[cfg(feature = "xslt")]
 use alloc::rc::Rc;
-use alloc::{
-    borrow::ToOwned,
-    boxed::Box,
-    collections::{BTreeMap, BTreeSet},
-    string::String,
-    vec::Vec,
-};
+use alloc::{borrow::ToOwned, boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use core::cell::Cell;
 
 #[cfg(feature = "external-tree")]
@@ -174,9 +168,9 @@ pub(crate) struct TransformOptions<'r> {
     empty_digest_input: crate::policy::EmptyDigestInput,
     id_attributes: &'r [crate::xml::IdAttributeRegistration],
     callers: CallerBinding<'r>,
-    /// The transforms the operation's policy admits (`None`: every one),
-    /// for a conversion the chain decides only while it runs.
-    allowed_algorithms: Option<&'r alloc::collections::BTreeSet<String>>,
+    /// The transforms the operation's policy admits, for a conversion the
+    /// chain decides only while it runs.
+    admission: crate::policy::TransformAdmission<'r>,
 }
 
 /// The operation's caller transforms, if it has any.
@@ -622,13 +616,10 @@ impl<'r> TransformOptions<'r> {
         self.empty_digest_input = decision;
         self
     }
-    /// Admits only `allowed` transforms in a conversion decided while the
-    /// chain runs, as the policy's allowlist admits them before it runs.
-    pub(crate) fn allowed_algorithms(
-        mut self,
-        allowed: Option<&'r alloc::collections::BTreeSet<String>>,
-    ) -> Self {
-        self.allowed_algorithms = allowed;
+    /// Admits only what `admission` admits in a conversion decided while the
+    /// chain runs, as the policy admits transforms before it runs.
+    pub(crate) fn admission(mut self, admission: crate::policy::TransformAdmission<'r>) -> Self {
+        self.admission = admission;
         self
     }
     /// Runs the caller transforms of the chains through `callers`.
@@ -1219,10 +1210,7 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
                 // it only for a document without the caller's nodes, known
                 // now.
                 if step.shape.input == CallerDataKind::Either
-                    && context
-                        .options
-                        .allowed_algorithms
-                        .is_some_and(|allowed| !allowed.contains(DEFAULT_IMPLICIT_C14N_URI))
+                    && !context.options.admission.admits(DEFAULT_IMPLICIT_C14N_URI)
                 {
                     return Err(crate::policy::PolicyViolation::Algorithm {
                         operation: "transform",
@@ -1706,7 +1694,7 @@ pub fn execute_transforms_with_policy<'a>(
                 | TransformData::Resource { .. }
         ),
         transforms,
-        policy.transform_policy().allowed_algorithms.as_ref(),
+        policy.transform_policy().admission(),
         "transform execution",
     )?;
     let permissions = policy.transform_policy();
@@ -3547,7 +3535,7 @@ pub(crate) fn map_c14n_resource_policy_violation(
 pub(crate) fn validate_signing_transform_policy(
     initial_binary: bool,
     transforms: &[Transform],
-    allowed: Option<&BTreeSet<String>>,
+    allowed: crate::policy::TransformAdmission<'_>,
 ) -> Result<(), crate::policy::PolicyViolation> {
     validate_transform_policy(initial_binary, transforms, allowed, "signing transform")
 }
@@ -3555,15 +3543,15 @@ pub(crate) fn validate_signing_transform_policy(
 fn validate_transform_policy(
     initial_binary: bool,
     transforms: &[Transform],
-    allowed: Option<&BTreeSet<String>>,
+    allowed: crate::policy::TransformAdmission<'_>,
     operation: &'static str,
 ) -> Result<(), crate::policy::PolicyViolation> {
-    let Some(allowed) = allowed else {
+    if allowed.is_unrestricted() {
         return Ok(());
-    };
+    }
     for transform in transforms {
         let algorithm = transform.algorithm_uri();
-        if !allowed.contains(algorithm) {
+        if !allowed.admits(algorithm) {
             return Err(crate::policy::PolicyViolation::Algorithm {
                 operation,
                 algorithm: algorithm.to_owned(),
@@ -3571,7 +3559,7 @@ fn validate_transform_policy(
         }
     }
     if transform_chain_uses_implicit_c14n(initial_binary, transforms)
-        && !allowed.contains(DEFAULT_IMPLICIT_C14N_URI)
+        && !allowed.admits(DEFAULT_IMPLICIT_C14N_URI)
     {
         return Err(crate::policy::PolicyViolation::Algorithm {
             operation,

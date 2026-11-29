@@ -104,13 +104,13 @@ extends = 'team'
     for name in ["team", "child"] {
         let policy = effective(&config, name);
         let verification = policy.compiled().verification().unwrap();
-        let transforms = verification.transforms.allowed_algorithms.as_ref().unwrap();
+        let transforms = verification.transforms.admission();
         assert!(
-            !transforms.contains("http://www.w3.org/2002/06/xmldsig-filter2"),
+            !transforms.admits("http://www.w3.org/2002/06/xmldsig-filter2"),
             "{name}"
         );
         assert!(
-            transforms.contains("http://www.w3.org/TR/1999/REC-xpath-19991116"),
+            transforms.admits("http://www.w3.org/TR/1999/REC-xpath-19991116"),
             "{name}"
         );
         let methods = verification.signature_algorithms.as_ref().unwrap();

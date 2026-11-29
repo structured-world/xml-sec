@@ -511,6 +511,50 @@ fn the_audit_names_the_conversion_a_step_taking_either_runs() {
     );
 }
 
+/// A denial withdraws the transform it names and nothing else: a profile
+/// admitting every transform keeps admitting the caller's after an unrelated
+/// built-in one is denied, and denying the caller's algorithm refuses it.
+#[test]
+fn a_denial_withdraws_only_what_it_names() {
+    use xml_sec::policy::{Denials, PolicyCompileContext, PolicyCompiler, PolicyProfile};
+    use xml_sec::provider::RustCryptoProvider;
+    let verification = |denied: &str| {
+        let denials = Denials {
+            transforms: [denied.to_owned()].into(),
+            ..Denials::default()
+        };
+        PolicyCompiler::new(PolicyProfile::XmlSecCompatible, &RustCryptoProvider, None)
+            .expect("profile")
+            .deny(&denials)
+            .expect("denial")
+            .compile(&PolicyCompileContext {
+                external_resources: false,
+                target_evidence: false,
+            })
+            .expect("compiled")
+            .verification()
+            .expect("verification enabled")
+            .clone()
+    };
+    let registry = Registry::new();
+    let document = signed(&reversed_element());
+    assert_eq!(
+        verify(
+            &document,
+            Some(&registry),
+            verification("http://www.w3.org/2002/06/xmldsig-filter2")
+        ),
+        Ok(DsigStatus::Valid)
+    );
+    let refused = verify(&document, Some(&registry), verification(REVERSE));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|message| message.contains(REVERSE)),
+        "{refused:?}"
+    );
+}
+
 /// Counts its runs over the reverse step.
 struct Counted {
     registry: Registry,
