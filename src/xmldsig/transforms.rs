@@ -53,6 +53,7 @@ use sha2::{Digest as _, Sha256};
 use structured_base64::STANDARD;
 
 use super::base64_stream::is_rfc2045_base64_byte;
+use super::caller::{CallerAllowance, CallerData, CallerDataKind, CallerInput, CallerTransform};
 use super::parse::XMLDSIG_NS;
 use super::types::projection::{Keys, NativeKeys, PaidKeys, Projection};
 use super::types::{
@@ -170,7 +171,41 @@ pub(crate) struct TransformOptions<'r> {
     xslt_stylesheet_semantics: crate::policy::XsltStylesheetSemantics,
     empty_digest_input: crate::policy::EmptyDigestInput,
     id_attributes: &'r [crate::xml::IdAttributeRegistration],
+    callers: CallerBinding<'r>,
 }
+
+/// How a chain reaches the operation's caller transforms: by the algorithm
+/// and the `<Transform>` element of the document the chain was read from.
+pub(crate) trait CallerResolver {
+    fn resolve(&self, algorithm: &str, transform: NodeId) -> Option<&dyn CallerTransform>;
+}
+
+/// The operation's caller transforms, if it has any.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CallerBinding<'r>(Option<&'r dyn CallerResolver>);
+
+impl core::fmt::Debug for CallerBinding<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str(if self.0.is_some() {
+            "CallerBinding(Some)"
+        } else {
+            "CallerBinding(None)"
+        })
+    }
+}
+
+// Two bindings are the same request input when they name the same resolver.
+impl PartialEq for CallerBinding<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0, other.0) {
+            (Some(left), Some(right)) => core::ptr::addr_eq(left, right),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for CallerBinding<'_> {}
 
 pub(crate) struct TransformExecutionBudget {
     xpath: XPathWorkBudget,
@@ -588,6 +623,11 @@ impl<'r> TransformOptions<'r> {
         self.empty_digest_input = decision;
         self
     }
+    /// Runs the caller transforms of the chains through `resolver`.
+    pub(crate) fn callers(mut self, resolver: &'r dyn CallerResolver) -> Self {
+        self.callers = CallerBinding(Some(resolver));
+        self
+    }
     /// Whether a Reference with no data is digested, for its [`DigestRequest`].
     pub(crate) fn empty_digest_decision(&self) -> crate::policy::EmptyDigestInput {
         self.empty_digest_input
@@ -856,10 +896,45 @@ pub enum Transform {
     /// Input: `NodeSet` or `Binary` → Output: `Binary`
     #[cfg(feature = "xslt")]
     Xslt(XsltStylesheet),
+
+    /// A step the operation's caller implements
+    /// ([`crate::xmldsig::caller::CallerTransforms`]), read from a document.
+    Caller(CallerTransformStep),
+}
+
+/// A caller transform read from a `<Transform>` element: its algorithm, the
+/// element holding its parameters and what it consumes and produces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerTransformStep {
+    algorithm: String,
+    transform: NodeId,
+    shape: super::caller::CallerTransformShape,
+}
+
+impl CallerTransformStep {
+    /// The step's algorithm URI.
+    #[must_use]
+    pub fn algorithm(&self) -> &str {
+        &self.algorithm
+    }
+
+    /// What the step consumes and produces.
+    #[must_use]
+    pub const fn shape(&self) -> super::caller::CallerTransformShape {
+        self.shape
+    }
+
+    pub(crate) fn view(&self) -> parameters::CallerStep<'_> {
+        parameters::CallerStep {
+            algorithm: &self.algorithm,
+            transform: self.transform,
+            shape: self.shape,
+        }
+    }
 }
 
 impl Transform {
-    pub(crate) fn algorithm_uri(&self) -> &'static str {
+    pub(crate) fn algorithm_uri(&self) -> &str {
         Instruction::algorithm_uri(self)
     }
 }
@@ -1052,6 +1127,72 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
     )
 }
 
+/// Run the caller's transform of `step` over `input`: the input converted to
+/// what the step consumes, its output charged as a built-in step's is.
+fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
+    step: parameters::CallerStep<'_>,
+    input: &ExecutionData<'d, S, D>,
+    context: &TransformExecutionContext<'_, S>,
+) -> Result<ExecutionData<'d, S, D>, TransformError> {
+    let unavailable = || TransformError::CallerUnavailable {
+        algorithm: step.algorithm.to_owned(),
+    };
+    let resolver = context.options.callers.0.ok_or_else(unavailable)?;
+    let transform = resolver
+        .resolve(step.algorithm, step.transform)
+        .ok_or_else(unavailable)?;
+    let budget = context.budget;
+    let output = match step.shape.input {
+        CallerDataKind::Octets => {
+            let canonical;
+            let bytes = if let Some(bytes) = input.binary() {
+                bytes
+            } else {
+                // XMLDSig 1.1 section 4.4.3.2: a node set reaches an octet
+                // consumer as its inclusive C14N 1.0.
+                // https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-ReferenceProcessingModel
+                let nodes = input.nodes().ok_or_else(unavailable)?;
+                let algorithm =
+                    C14nAlgorithm::from_uri(DEFAULT_IMPLICIT_C14N_URI).expect("constant C14N URI");
+                let (output, _) = c14n::canonicalize_buffer_in(
+                    nodes.document(),
+                    nodes,
+                    (&algorithm, None),
+                    None,
+                    budget.c14n.remaining(),
+                    budget.xml_base_resolution(),
+                    &Native,
+                )
+                .map_err(|error| map_c14n_limit_error(error, &budget.c14n))?;
+                budget.c14n.charge(output.len())?;
+                canonical = output;
+                &canonical
+            };
+            let allowance = CallerAllowance {
+                octets: budget.c14n.remaining(),
+                nodes: budget.node_set_materialization.max_entries(),
+            };
+            transform.execute(CallerInput::Octets(bytes), allowance)?
+        }
+        // A node set crosses as the caller's own nodes, which only a
+        // tree-backed document has.
+        CallerDataKind::NodeSet => {
+            return Err(TransformError::CallerNodeSetUnavailable {
+                algorithm: step.algorithm.to_owned(),
+            });
+        }
+    };
+    match output {
+        CallerData::Octets(bytes) if step.shape.output == CallerDataKind::Octets => {
+            budget.c14n.charge(bytes.len())?;
+            Ok(ExecutionData::NativeBinary(bytes))
+        }
+        _ => Err(TransformError::CallerShape {
+            algorithm: step.algorithm.to_owned(),
+        }),
+    }
+}
+
 /// Remove every `XMLDSig` `Signature` subtree from `nodes`.
 ///
 /// This is an optimized execution of a concrete wire-level `XPath`
@@ -1102,6 +1243,7 @@ fn apply_transform_with_context<
         }
         #[cfg(feature = "xslt")]
         InstructionView::Xslt(stylesheet) => apply_xslt_transform(&stylesheet, &input, context),
+        InstructionView::Caller(step) => apply_caller_transform(step, &input, context),
         InstructionView::Enveloped => {
             let mut nodes = input.into_nodes()?;
             // Exclude the Signature element and all its descendants from
@@ -2499,6 +2641,8 @@ fn transform_may_read_mutable_data<I: Instruction>(transform: &I) -> bool {
         InstructionView::Filter2(filters) => filters
             .iter()
             .any(|filter| xpath_may_read_mutable_character_data(filter.xpath().expression())),
+        // The core cannot see what a caller's step reads.
+        InstructionView::Caller(_) => true,
         _ => false,
     }
 }
@@ -3091,6 +3235,7 @@ fn transform_requires_node_set(transform: &impl Instruction) -> bool {
         InstructionView::Base64 | InstructionView::Relationship(_) => false,
         #[cfg(feature = "xslt")]
         InstructionView::Xslt(_) => false,
+        InstructionView::Caller(step) => step.shape.input == CallerDataKind::NodeSet,
         _ => true,
     }
 }
@@ -3124,6 +3269,7 @@ pub(crate) fn transform_chain_produces_binary<I: Instruction>(
             | InstructionView::Relationship(_) => true,
             #[cfg(feature = "xslt")]
             InstructionView::Xslt(_) => true,
+            InstructionView::Caller(step) => step.shape.output == CallerDataKind::Octets,
             _ => false,
         })
 }
@@ -3142,6 +3288,13 @@ pub(crate) fn transform_chain_uses_implicit_c14n<I: Instruction>(
         if !binary && matches!(transform.view(), InstructionView::Xslt(_)) {
             return true;
         }
+        // A caller step consuming octets takes a node set as its implicit C14N.
+        if !binary
+            && let InstructionView::Caller(step) = transform.view()
+            && step.shape.input == CallerDataKind::Octets
+        {
+            return true;
+        }
         binary = transform_chain_produces_binary(binary, core::slice::from_ref(transform));
     }
     !binary
@@ -3153,7 +3306,7 @@ pub(crate) fn transform_chain_uses_implicit_c14n<I: Instruction>(
 pub(crate) fn transform_algorithms(
     initial_binary: bool,
     transforms: &[Transform],
-) -> impl Iterator<Item = &'static str> {
+) -> impl Iterator<Item = &str> {
     transforms.iter().map(Transform::algorithm_uri).chain(
         transform_chain_uses_implicit_c14n(initial_binary, transforms)
             .then_some(DEFAULT_IMPLICIT_C14N_URI),
@@ -3369,6 +3522,10 @@ pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
                 None
             };
             scratch.canonicalization(algo, prefixes)
+        } else if let Some(shape) = xpath_state.signature_budget.caller_shape(uri) {
+            // An algorithm the core does not implement runs as the caller's
+            // transform of this element, which holds its parameters.
+            scratch.caller(uri, child, shape)
         } else {
             return Err(scratch.unsupported(format_args!("{uri}")));
         };
@@ -3696,6 +3853,8 @@ pub(crate) struct XPathSignatureParseBudget {
     max_namespace_bindings: usize,
     max_namespace_bytes: usize,
     max_filters: usize,
+    /// The algorithms the operation's caller transforms implement.
+    callers: Vec<(String, super::caller::CallerTransformShape)>,
 }
 
 impl Default for XPathSignatureParseBudget {
@@ -3713,6 +3872,7 @@ impl Default for XPathSignatureParseBudget {
             max_namespace_bindings: MAX_XPATH_NAMESPACE_BINDINGS,
             max_namespace_bytes: MAX_XPATH_NAMESPACE_BYTES,
             max_filters: MAX_XPATH_FILTERS,
+            callers: Vec::new(),
         }
     }
 }
@@ -3752,7 +3912,22 @@ impl XPathSignatureParseBudget {
             max_namespace_bindings: resources.max_xpath_namespace_bindings,
             max_namespace_bytes: resources.max_xpath_namespace_bytes,
             max_filters: resources.max_xpath_filters,
+            callers: Vec::new(),
         }
+    }
+
+    /// Admits the algorithms of `callers` as caller transforms of the chains
+    /// this budget parses.
+    pub(crate) fn admit_callers(&mut self, callers: &dyn super::caller::CallerTransforms) {
+        self.callers = callers.algorithms();
+    }
+
+    /// The shape of the caller transform of `algorithm`, if one is admitted.
+    fn caller_shape(&self, algorithm: &str) -> Option<super::caller::CallerTransformShape> {
+        self.callers
+            .iter()
+            .find(|(registered, _)| registered == algorithm)
+            .map(|(_, shape)| *shape)
     }
 
     pub(crate) fn for_execution(

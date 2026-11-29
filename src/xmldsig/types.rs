@@ -219,6 +219,11 @@ impl Default for NodeSetMaterializationBudget {
 }
 
 impl NodeSetMaterializationBudget {
+    /// The most entries one node set may hold.
+    pub(crate) const fn max_entries(&self) -> usize {
+        self.max_entries
+    }
+
     pub(crate) fn reserve_workspace(&self, bytes: usize) -> Result<(), TransformError> {
         if bytes > self.max_owned_string_bytes {
             return Err(transform_resource_limit(
@@ -565,6 +570,34 @@ pub enum TransformError {
     /// Unsupported transform algorithm.
     #[error("unsupported transform: {0}")]
     UnsupportedTransform(String),
+
+    /// A caller transform did not complete.
+    #[error(transparent)]
+    Caller(#[from] super::caller::CallerTransformError),
+
+    /// The chain names a caller transform the operation's caller does not
+    /// provide for its `<Transform>` element.
+    #[error("caller transform {algorithm} is not available for this element")]
+    CallerUnavailable {
+        /// The step's algorithm.
+        algorithm: String,
+    },
+
+    /// A caller transform consuming or producing a node set ran over a
+    /// document that is not tree-backed, whose nodes the caller cannot
+    /// address.
+    #[error("caller transform {algorithm} needs a tree-backed document")]
+    CallerNodeSetUnavailable {
+        /// The step's algorithm.
+        algorithm: String,
+    },
+
+    /// A caller transform returned data of another kind than it declared.
+    #[error("caller transform {algorithm} returned data of an undeclared kind")]
+    CallerShape {
+        /// The step's algorithm.
+        algorithm: String,
+    },
 
     /// Rejected transform syntax retaining current-query diagnostic capacity.
     #[error("unsupported transform: {0}")]

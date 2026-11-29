@@ -494,6 +494,30 @@ pub struct VerifyContext<'a> {
     external_resources: Option<ExternalResourceSet<'a>>,
     signature_selection: SignatureSelection<'a>,
     id_attributes: &'a [crate::IdAttributeRegistration],
+    caller_transforms: Option<&'a dyn super::caller::CallerTransforms>,
+}
+
+/// The operation's caller transforms over the document of one view: a
+/// chain's `<Transform>` element reaches the caller by its identity.
+struct ViewCallers<'v, 'c> {
+    view: DocumentView<'v>,
+    callers: &'c dyn super::caller::CallerTransforms,
+}
+
+impl super::transforms::CallerResolver for ViewCallers<'_, '_> {
+    fn resolve(
+        &self,
+        algorithm: &str,
+        transform: NodeId,
+    ) -> Option<&dyn super::caller::CallerTransform> {
+        let node = self.view.document().get_node(transform)?;
+        let element = super::caller::CallerElement {
+            identity: self.view.identity_of(node).ok()?,
+            #[cfg(feature = "external-tree")]
+            external: self.view.external_node_of(node),
+        };
+        self.callers.resolve(algorithm, &element)
+    }
 }
 
 impl<'a> VerifyContext<'a> {
@@ -520,6 +544,47 @@ impl<'a> VerifyContext<'a> {
             external_resources: None,
             signature_selection: SignatureSelection::UniqueDocumentSignature,
             id_attributes: &[],
+            caller_transforms: None,
+        }
+    }
+
+    /// Run the transforms `callers` implements as steps of the signature's
+    /// chains: an algorithm the core does not implement is resolved against
+    /// them and admitted by the policy as a built-in algorithm is.
+    pub fn caller_transforms(mut self, callers: &'a dyn super::caller::CallerTransforms) -> Self {
+        self.caller_transforms = Some(callers);
+        self
+    }
+
+    /// The chains' resolver of caller transforms over `view`, if any.
+    fn view_callers<'v>(&self, view: DocumentView<'v>) -> Option<ViewCallers<'v, 'a>> {
+        self.caller_transforms
+            .map(|callers| ViewCallers { view, callers })
+    }
+
+    /// The budgets of one operation, its chains admitting the caller
+    /// transforms' algorithms.
+    fn operation_budgets(
+        &self,
+        transforms: TransformExecutionBudget,
+    ) -> VerificationOperationBudgets<'a> {
+        let budgets =
+            VerificationOperationBudgets::with_transforms(&self.policy, transforms, self.utc_facts);
+        if let Some(callers) = self.caller_transforms {
+            budgets.xpath_parse.borrow_mut().admit_callers(callers);
+        }
+        budgets
+    }
+
+    /// The chain options, running caller transforms through `callers`.
+    fn chain_options<'r>(
+        &'r self,
+        callers: Option<&'r ViewCallers<'_, '_>>,
+    ) -> TransformOptions<'r> {
+        let options = self.transform_options();
+        match callers {
+            Some(callers) => options.callers(callers),
+            None => options,
         }
     }
 
@@ -2790,11 +2855,9 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
     } else {
         ctx
     };
-    let budgets = VerificationOperationBudgets::with_transforms(
-        &ctx.policy,
+    let budgets = ctx.operation_budgets(
         TransformExecutionBudget::from_resources(&ctx.policy.resources)
             .with_xml_backend(ctx.xml_backend),
-        ctx.utc_facts,
     );
     document.with_view(|view| {
         validate_verification_request(view, request, &ctx.policy)?;
@@ -2890,8 +2953,7 @@ fn verify_signature_document_with_context_and_transforms(
     } else {
         ctx
     };
-    let budgets =
-        VerificationOperationBudgets::with_transforms(&ctx.policy, transforms, ctx.utc_facts);
+    let budgets = ctx.operation_budgets(transforms);
     let mut operation = OperationExecutionContext::new(
         &*ctx.policy,
         &budgets,
@@ -3092,6 +3154,7 @@ fn process_signed_info_references<C: VerificationCapture>(
     )?;
     let mut reference_results = Vec::with_capacity(signed_info_references.len());
     let mut first_failure = None;
+    let callers = ctx.view_callers(view);
     for (index, (node, reference)) in digests
         .iter()
         .copied()
@@ -3106,7 +3169,7 @@ fn process_signed_info_references<C: VerificationCapture>(
             let budgets = operation.budgets();
             let execution = ReferenceExecutionContext {
                 store_pre_digest: ctx.store_pre_digest.signed_info_references(),
-                transform_options: ctx.transform_options(),
+                transform_options: ctx.chain_options(callers.as_ref()),
                 transform_budget: &budgets.transforms,
                 canonicalized_data_budget: &budgets.canonicalized,
                 provider: ctx.provider,
@@ -6120,12 +6183,13 @@ fn execute_manifest_reference<C: VerificationCapture>(
                 view,
                 resolver.node_for_node_id(compiled.reference_node_id),
             );
+            let callers = ctx.view_callers(view);
             let result = operation.run_with_resource(node, &observed, || {
                 let reference = &compiled.reference;
                 let budgets = operation.budgets();
                 let execution = ReferenceExecutionContext {
                     store_pre_digest: ctx.store_pre_digest.manifest_references(),
-                    transform_options: ctx.transform_options(),
+                    transform_options: ctx.chain_options(callers.as_ref()),
                     transform_budget: &budgets.transforms,
                     canonicalized_data_budget: &budgets.canonicalized,
                     provider: ctx.provider,
@@ -6447,7 +6511,9 @@ fn transform_preserves_manifest_structure(transform: &Transform) -> bool {
         | Transform::XPath(_)
         | Transform::XPathFilter2(_)
         | Transform::Base64Decode
-        | Transform::Relationship(_) => false,
+        | Transform::Relationship(_)
+        // The core cannot see what a caller's transform keeps.
+        | Transform::Caller(_) => false,
         #[cfg(feature = "xslt")]
         Transform::Xslt(_) => false,
     }

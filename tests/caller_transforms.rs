@@ -1,0 +1,223 @@
+//! Caller transforms run as steps of a Reference chain: resolved by algorithm
+//! and element, admitted by the operation's policy, fed the implicit C14N of a
+//! node set, and failing the operation with their own error.
+#![cfg(all(feature = "xmldsig", feature = "xmldsig-sign", feature = "rustcrypto"))]
+
+use xml_sec::policy::VerificationPolicy;
+use xml_sec::xmldsig::caller::{
+    CallerAllowance, CallerData, CallerDataKind, CallerElement, CallerInput, CallerTransform,
+    CallerTransformError, CallerTransformShape, CallerTransforms,
+};
+use xml_sec::xmldsig::{
+    DigestAlgorithm, DsigStatus, HmacSigningKey, HmacVerificationKey, SignatureAlgorithm,
+    SigningKey as _, VerifyContext, compute_digest,
+};
+
+const REVERSE: &str = "urn:test:reverse";
+const SECRET: [u8; 32] = [0x61; 32];
+
+/// Reverses its octets, or fails when told to.
+struct Reverse {
+    fail: bool,
+}
+
+impl CallerTransform for Reverse {
+    fn execute<'a>(
+        &self,
+        input: CallerInput<'_, 'a>,
+        _allowance: CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        if self.fail {
+            return Err(CallerTransformError {
+                algorithm: REVERSE.to_owned(),
+                reason: "refused by the test".to_owned(),
+            });
+        }
+        let CallerInput::Octets(bytes) = input else {
+            panic!("the step declared octet input");
+        };
+        Ok(CallerData::Octets(bytes.iter().rev().copied().collect()))
+    }
+}
+
+/// One registered algorithm; `resolves` says whether an element finds it.
+struct Registry {
+    reverse: Reverse,
+    resolves: bool,
+}
+
+impl Registry {
+    fn new() -> Self {
+        Self {
+            reverse: Reverse { fail: false },
+            resolves: true,
+        }
+    }
+}
+
+impl CallerTransforms for Registry {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        vec![(
+            REVERSE.to_owned(),
+            CallerTransformShape {
+                input: CallerDataKind::Octets,
+                output: CallerDataKind::Octets,
+            },
+        )]
+    }
+
+    fn resolve(&self, algorithm: &str, _: &CallerElement) -> Option<&dyn CallerTransform> {
+        (self.resolves && algorithm == REVERSE).then_some(&self.reverse as &dyn CallerTransform)
+    }
+}
+
+/// A document whose one Reference names `#d` through the reverse step,
+/// signed with HMAC-SHA256; `digested` is what the digest covers.
+fn signed(digested: &[u8]) -> String {
+    let digest = encode(&compute_digest(DigestAlgorithm::Sha256, digested));
+    let signed_info = format!(
+        concat!(
+            r#"<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">"#,
+            r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></CanonicalizationMethod>"#,
+            r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"></SignatureMethod>"#,
+            r##"<Reference URI="#d"><Transforms><Transform Algorithm="{REVERSE}"></Transform></Transforms>"##,
+            r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"></DigestMethod>"#,
+            r#"<DigestValue>{digest}</DigestValue></Reference></SignedInfo>"#
+        ),
+        REVERSE = REVERSE,
+        digest = digest
+    );
+    // Exclusive C14N writes SignedInfo in the document as written here.
+    let value = HmacSigningKey::new(SECRET.to_vec())
+        .expect("test key")
+        .sign(SignatureAlgorithm::HmacSha256, signed_info.as_bytes())
+        .expect("HMAC");
+    let in_document = signed_info.replace(r#" xmlns="http://www.w3.org/2000/09/xmldsig#""#, "");
+    format!(
+        concat!(
+            r#"<root><data Id="d">hello</data>"#,
+            r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#">{signed_info}"#,
+            r#"<SignatureValue>{value}</SignatureValue></Signature></root>"#
+        ),
+        signed_info = in_document,
+        value = encode(&value)
+    )
+}
+
+fn encode(bytes: &[u8]) -> String {
+    structured_base64::STANDARD
+        .encode(bytes)
+        .expect("test encoding")
+}
+
+/// The reversed inclusive C14N of the referenced element.
+fn reversed_element() -> Vec<u8> {
+    br#"<data Id="d">hello</data>"#.iter().rev().copied().collect()
+}
+
+fn verify(
+    xml: &str,
+    registry: Option<&Registry>,
+    policy: VerificationPolicy,
+) -> Result<DsigStatus, String> {
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let mut context = VerifyContext::new().policy(policy).key(&key);
+    if let Some(registry) = registry {
+        context = context.caller_transforms(registry);
+    }
+    context
+        .verify(xml)
+        .map(|result| result.status)
+        .map_err(|error| error.to_string())
+}
+
+/// The step runs over the implicit C14N of the node set and its output is
+/// what the digest covers: the signature verifies.
+#[test]
+fn a_caller_step_digests_its_output() {
+    let registry = Registry::new();
+    assert_eq!(
+        verify(
+            &signed(&reversed_element()),
+            Some(&registry),
+            VerificationPolicy::default()
+        ),
+        Ok(DsigStatus::Valid)
+    );
+}
+
+/// The digest of the untransformed element no longer matches once the step
+/// runs, so the step's output, not its input, is digested.
+#[test]
+fn a_digest_of_the_input_does_not_match() {
+    let registry = Registry::new();
+    let status = verify(
+        &signed(br#"<data Id="d">hello</data>"#),
+        Some(&registry),
+        VerificationPolicy::default(),
+    )
+    .expect("verification completes");
+    assert!(matches!(status, DsigStatus::Invalid(_)), "{status:?}");
+}
+
+/// Without caller transforms the algorithm stays unknown to the core.
+#[test]
+fn an_unregistered_algorithm_is_unsupported() {
+    let result = verify(
+        &signed(&reversed_element()),
+        None,
+        VerificationPolicy::default(),
+    );
+    let message = format!("{result:?}");
+    assert!(message.contains(REVERSE), "{message}");
+    assert_ne!(result, Ok(DsigStatus::Valid));
+}
+
+/// A policy that does not admit the algorithm refuses it, registered or not.
+#[test]
+fn the_policy_decides_admission() {
+    let registry = Registry::new();
+    let mut policy = VerificationPolicy::default();
+    policy.transforms.allowed_algorithms = Some(
+        ["http://www.w3.org/2001/10/xml-exc-c14n#".to_owned()]
+            .into_iter()
+            .collect(),
+    );
+    let result = verify(&signed(&reversed_element()), Some(&registry), policy);
+    assert_ne!(result, Ok(DsigStatus::Valid));
+    assert!(format!("{result:?}").contains(REVERSE), "{result:?}");
+}
+
+/// A failing step fails the operation with its own reason, and an element
+/// the registry does not resolve is refused as unavailable.
+#[test]
+fn step_failures_are_typed() {
+    let failing = Registry {
+        reverse: Reverse { fail: true },
+        resolves: true,
+    };
+    let result = verify(
+        &signed(&reversed_element()),
+        Some(&failing),
+        VerificationPolicy::default(),
+    );
+    assert_ne!(result, Ok(DsigStatus::Valid));
+    assert!(
+        format!("{result:?}").contains("refused by the test"),
+        "{result:?}"
+    );
+    let unresolved = Registry {
+        reverse: Reverse { fail: false },
+        resolves: false,
+    };
+    let result = verify(
+        &signed(&reversed_element()),
+        Some(&unresolved),
+        VerificationPolicy::default(),
+    );
+    assert_ne!(result, Ok(DsigStatus::Valid));
+    assert!(
+        format!("{result:?}").contains("not available"),
+        "{result:?}"
+    );
+}

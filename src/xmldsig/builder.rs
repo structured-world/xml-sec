@@ -1389,6 +1389,15 @@ fn write_transform<W: Write>(
             writer.raw(&stylesheet.markup())?;
             writer.end(&name)
         }
+        // Its parameters are the element of the document it was read from,
+        // which a template built here does not hold.
+        Transform::Caller(step) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            alloc::format!(
+                "the caller transform {} was read from a document and has no template form",
+                step.algorithm()
+            ),
+        )),
         Transform::Enveloped => {
             write_algorithm(writer, prefix, "Transform", ENVELOPED_SIGNATURE_URI)
         }
