@@ -186,6 +186,22 @@ pub struct CallerTransformError {
     pub algorithm: String,
     /// The caller's account of the failure.
     pub reason: String,
+    /// The part of its [`CallerAllowance`] the step needed more of, if
+    /// that is why it stopped: the operation then fails with the resource
+    /// limit of the budget the allowance came from, as a built-in step does.
+    pub exceeded: Option<CallerLimit>,
+}
+
+/// A part of a [`CallerAllowance`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CallerLimit {
+    /// [`CallerAllowance::octets`].
+    Octets,
+    /// [`CallerAllowance::nodes`].
+    Nodes,
+    /// [`CallerAllowance::node_tests`].
+    NodeTests,
 }
 
 /// One transform the caller implements for one `<Transform>` element.

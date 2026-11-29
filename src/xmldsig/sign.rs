@@ -5587,7 +5587,7 @@ fn materialize_generated_c14n_candidate(
     let generated = generated_c14n_edits(
         document,
         target_signature,
-        (policy, &[]),
+        (policy, &super::transforms::AdmittedCallers::default()),
         has_external_resources,
     )?;
     Ok((!generated.is_empty()).then(|| generated_c14n_candidate(document, generated)))
@@ -5614,7 +5614,7 @@ fn generated_c14n_edits(
     target_signature: usize,
     (policy, callers): (
         &crate::policy::SigningPolicy,
-        &[(String, super::caller::CallerTransformShape)],
+        &super::transforms::AdmittedCallers,
     ),
     has_external_resources: bool,
 ) -> Result<Vec<GeneratedC14n>, SigningDigestError> {
@@ -5651,18 +5651,18 @@ fn generated_c14n_edits(
             let admission = policy.transforms.admission();
             if let Some(disallowed) = transform_uris
                 .iter()
-                .find(|algorithm| !admission.admits(algorithm))
+                .find(|step| !admission.admits(step.algorithm))
             {
                 return Err(crate::policy::PolicyViolation::Algorithm {
                     operation: "signing transform",
-                    algorithm: (*disallowed).to_owned(),
+                    algorithm: disallowed.algorithm.to_owned(),
                 }
                 .into());
             }
             let initial_binary = !structure.uri.is_empty() && !structure.uri.starts_with('#');
             // An implicit conversion leaves a node set to Canonical XML 1.0,
             // which digesting applies (XMLDSig 1.1 section 4.4.3.2).
-            if generation_chain_produces_binary(initial_binary, &transform_uris, callers)
+            if generation_chain_produces_binary(initial_binary, &transform_uris)
                 || policy.transforms.generated_canonicalization
                     == crate::policy::GeneratedCanonicalization::Implicit
             {
@@ -5809,10 +5809,19 @@ fn generated_c14n_edit_for_transforms(
     })
 }
 
+/// One `Transform` of a template as generation reads it: its algorithm, and
+/// the shape of the caller's transform of its element when the core does not
+/// implement the algorithm.
+#[derive(Clone, Copy)]
+struct GenerationStep<'a> {
+    algorithm: &'a str,
+    caller: Option<super::caller::CallerTransformShape>,
+}
+
 fn generation_transform_uris<'a>(
     transforms_node: Option<Node<'a, 'a>>,
-    callers: &[(String, super::caller::CallerTransformShape)],
-) -> Result<Vec<&'a str>, SigningDigestError> {
+    callers: &super::transforms::AdmittedCallers,
+) -> Result<Vec<GenerationStep<'a>>, SigningDigestError> {
     let Some(transforms_node) = transforms_node else {
         return Ok(Vec::new());
     };
@@ -5838,32 +5847,30 @@ fn generation_transform_uris<'a>(
                 "missing Algorithm attribute on <Transform>".into(),
             )
         })?;
-        if !builtin_generation_transform(algorithm)
-            && !callers.iter().any(|(caller, _)| caller == algorithm)
-        {
-            return Err(TransformError::UnsupportedTransform(algorithm.to_owned()).into());
-        }
-        algorithms.push(algorithm);
+        // A built-in algorithm keeps its own transform whatever the caller
+        // lists; any other is the caller's transform of this element, with
+        // the shape the chain parser gives it.
+        let caller = if builtin_generation_transform(algorithm) {
+            None
+        } else {
+            Some(
+                callers
+                    .shape(algorithm, child)
+                    .ok_or_else(|| TransformError::UnsupportedTransform(algorithm.to_owned()))?,
+            )
+        };
+        algorithms.push(GenerationStep { algorithm, caller });
     }
     Ok(algorithms)
 }
 
-fn generation_chain_produces_binary(
-    initial_binary: bool,
-    algorithms: &[&str],
-    callers: &[(String, super::caller::CallerTransformShape)],
-) -> bool {
-    algorithms.last().map_or(initial_binary, |algorithm| {
-        // A built-in algorithm keeps its own transform whatever the caller
-        // lists, as the chain parser does.
-        if builtin_generation_transform(algorithm) {
-            return builtin_produces_binary(algorithm);
-        }
-        callers
-            .iter()
-            .find(|(caller, _)| caller == algorithm)
-            .is_some_and(|(_, shape)| shape.output == super::caller::CallerDataKind::Octets)
-    })
+fn generation_chain_produces_binary(initial_binary: bool, steps: &[GenerationStep<'_>]) -> bool {
+    steps
+        .last()
+        .map_or(initial_binary, |step| match step.caller {
+            Some(shape) => shape.output == super::caller::CallerDataKind::Octets,
+            None => builtin_produces_binary(step.algorithm),
+        })
 }
 
 /// Whether the core implements `algorithm` as a reference transform it

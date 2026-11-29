@@ -5,7 +5,7 @@ use super::super::super::super::tree::{XmlDoc, nodes};
 use super::super::super::ctx::{xmlSecTransformCtxCreate, xmlSecTransformCtxDestroy};
 use super::super::super::{xmlSecTransformDestroy, xmlSecTransformPushBin, xmlSecTransformPushXml};
 use super::{Membership, SinkState, create};
-use xml_sec::xmldsig::caller::{CallerAllowance, CallerNodeSet as _};
+use xml_sec::xmldsig::caller::{CallerAllowance, CallerLimit, CallerNodeSet as _};
 
 const AMPLE: CallerAllowance = CallerAllowance {
     octets: 0,
@@ -69,7 +69,7 @@ fn the_sink_refuses_octets_beyond_its_limit() {
         xmlSecTransformDestroy(sink);
         xmlSecTransformCtxDestroy(ctx);
     }
-    assert!(state.exceeded);
+    assert_eq!(state.exceeded, Some(CallerLimit::Octets));
     assert_eq!(state.bytes, b"abc");
 }
 
@@ -87,9 +87,13 @@ fn reading_a_pushed_set_is_held_to_the_allowance() {
         .map(|(_, node)| xml_sec::document::external::ExternalNode::from(node))
         .expect("tree node");
     assert!(read.contains_node(root_node));
-    for (mut tests, held) in [(2, AMPLE.nodes), (AMPLE.node_tests, 1)] {
+    for (mut tests, held, limit) in [
+        (2, AMPLE.nodes, CallerLimit::NodeTests),
+        (AMPLE.node_tests, 1, CallerLimit::Nodes),
+    ] {
         // SAFETY: as above.
-        assert!(unsafe { Membership::of(set, &mut tests, held) }.is_none());
+        let read = unsafe { Membership::of(set, &mut tests, held) };
+        assert_eq!(read.err(), Some(limit));
     }
     // SAFETY: the set and document this test made.
     unsafe { xmlSecNodeSetDestroy(set) };
@@ -114,7 +118,7 @@ fn pushes_share_one_allowance_of_tests() {
         doc,
     );
     assert_eq!(push_sets(&mut state, &[set, set]), [0, -1]);
-    assert!(state.exceeded);
+    assert_eq!(state.exceeded, Some(CallerLimit::NodeTests));
     // SAFETY: the set and document this test made.
     unsafe { xmlSecNodeSetDestroy(set) };
     xml_sec_libxml2::document::free(doc);

@@ -165,6 +165,40 @@ fn an_element_keeps_its_own_shape() {
     });
 }
 
+/// A chain that parsed octets again holds no node of the caller's tree, so a
+/// step taking either receives that node set as its implicit C14N even in a
+/// document naming the caller's nodes, and the audit names the conversion.
+#[test]
+fn a_reparsed_node_set_reaches_a_step_as_its_implicit_conversion() {
+    use super::super::super::caller::{CallerDataKind, CallerTransformShape};
+    use super::super::{
+        CallerTransformStep, DEFAULT_IMPLICIT_C14N_URI, Transform, XPathExpression,
+        transform_algorithms,
+    };
+    let document = crate::Document::parse("<r/>").expect("document");
+    let either = Transform::Caller(CallerTransformStep {
+        algorithm: "urn:test:step".into(),
+        transform: document.root_element().id(),
+        shape: CallerTransformShape {
+            input: CallerDataKind::Either,
+            output: CallerDataKind::Octets,
+        },
+    });
+    let exclusive = crate::c14n::C14nAlgorithm::from_uri("http://www.w3.org/2001/10/xml-exc-c14n#")
+        .expect("exclusive C14N");
+    let reparsed = [
+        Transform::C14n(exclusive),
+        Transform::XPath(XPathExpression::new("true()")),
+        either.clone(),
+    ];
+    let names_conversion = |chain: &[Transform]| {
+        transform_algorithms(false, chain, true).any(|uri| uri == DEFAULT_IMPLICIT_C14N_URI)
+    };
+    assert!(names_conversion(&reparsed));
+    // The document's own node set crosses as it is.
+    assert!(!names_conversion(&[either]));
+}
+
 /// A step taking octets needs the implicit C14N of a node set before the
 /// chain runs; one taking either receives a tree-backed node set as it is,
 /// so the policy is not asked to admit a conversion that may never run.

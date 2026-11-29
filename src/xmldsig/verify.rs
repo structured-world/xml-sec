@@ -5929,6 +5929,9 @@ fn manifest_reference_failure_reason(
 ) -> Result<FailureReason, ReferenceProcessingError> {
     // A spent ceiling says nothing about this Reference and would refuse every
     // later one too, so it ends the operation instead of becoming a finding.
+    // A caller's step that fails, or gives other data than it declares, fails
+    // the operation too, as for a SignedInfo Reference: the caller transform
+    // contract has no invalid-Reference outcome.
     if matches!(
         error,
         ReferenceProcessingError::SharedExecution(_)
@@ -5939,9 +5942,11 @@ fn manifest_reference_failure_reason(
             | ReferenceProcessingError::UriDereference(TransformError::Policy(
                 crate::policy::PolicyViolation::ResourceLimit { .. }
             ))
-            | ReferenceProcessingError::Transform(TransformError::Policy(
-                crate::policy::PolicyViolation::ResourceLimit { .. }
-            ))
+            | ReferenceProcessingError::Transform(
+                TransformError::Policy(crate::policy::PolicyViolation::ResourceLimit { .. })
+                    | TransformError::Caller(_)
+                    | TransformError::CallerShape { .. }
+            )
     ) {
         return Err(error);
     }

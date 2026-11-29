@@ -16,9 +16,11 @@ use xml_sec::xmldsig::{
 const REVERSE: &str = "urn:test:reverse";
 const SECRET: [u8; 32] = [0x61; 32];
 
-/// Reverses its octets, or fails when told to.
+/// Reverses its octets, or fails when told to, for running out of
+/// `exceeded` when that is set.
 struct Reverse {
     fail: bool,
+    exceeded: Option<xml_sec::xmldsig::caller::CallerLimit>,
 }
 
 impl CallerTransform for Reverse {
@@ -31,6 +33,7 @@ impl CallerTransform for Reverse {
             return Err(CallerTransformError {
                 algorithm: REVERSE.to_owned(),
                 reason: "refused by the test".to_owned(),
+                exceeded: self.exceeded,
             });
         }
         let CallerInput::Octets(bytes) = input else {
@@ -49,7 +52,10 @@ struct Registry {
 impl Registry {
     fn new() -> Self {
         Self {
-            reverse: Reverse { fail: false },
+            reverse: Reverse {
+                fail: false,
+                exceeded: None,
+            },
             resolves: true,
         }
     }
@@ -200,7 +206,10 @@ fn the_policy_decides_admission() {
 #[test]
 fn step_failures_are_typed() {
     let failing = Registry {
-        reverse: Reverse { fail: true },
+        reverse: Reverse {
+            fail: true,
+            exceeded: None,
+        },
         resolves: true,
     };
     let result = verify(
@@ -214,7 +223,10 @@ fn step_failures_are_typed() {
         "{result:?}"
     );
     let unresolved = Registry {
-        reverse: Reverse { fail: false },
+        reverse: Reverse {
+            fail: false,
+            exceeded: None,
+        },
         resolves: false,
     };
     let result = verify(
@@ -225,6 +237,87 @@ fn step_failures_are_typed() {
     assert_ne!(result, Ok(DsigStatus::Valid));
     assert!(
         format!("{result:?}").contains("not available"),
+        "{result:?}"
+    );
+}
+
+/// A step that runs out of its allowance spends the operation's budget: the
+/// operation fails with that budget's typed resource limit, as a built-in
+/// step's would, not with the caller's own failure.
+#[test]
+fn a_step_out_of_its_allowance_fails_with_the_resource_limit() {
+    use xml_sec::xmldsig::caller::CallerLimit;
+    // The resource names a PolicyViolation::ResourceLimit carries.
+    for (limit, resource) in [
+        (CallerLimit::Octets, "canonicalized bytes"),
+        (CallerLimit::NodeTests, "node-set filter work"),
+        (CallerLimit::Nodes, "node-set entries"),
+    ] {
+        let spent = Registry {
+            reverse: Reverse {
+                fail: true,
+                exceeded: Some(limit),
+            },
+            resolves: true,
+        };
+        let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+        let error = VerifyContext::new()
+            .key(&key)
+            .caller_transforms(&spent)
+            .verify(&signed(&reversed_element()))
+            .expect_err("a spent budget fails the operation");
+        let described = format!("{error:?}");
+        assert!(
+            described.contains("ResourceLimit")
+                && described.contains(&format!("{resource:?}"))
+                && !described.contains("refused by the test"),
+            "{described}"
+        );
+    }
+}
+
+/// A Manifest Reference's caller step that fails fails the operation, as a
+/// `SignedInfo` Reference's does, rather than becoming an invalid Reference.
+#[test]
+fn a_manifest_caller_failure_fails_the_operation() {
+    let template = concat!(
+        r##"<root xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><data Id="d">hello</data>"##,
+        r##"<ds:Signature><ds:SignedInfo>"##,
+        r##"<ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"##,
+        r##"<ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"##,
+        r##"<ds:Reference URI="#manifest"><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"##,
+        r##"<ds:DigestValue/></ds:Reference></ds:SignedInfo><ds:SignatureValue/>"##,
+        r##"<ds:Object><ds:Manifest Id="manifest"><ds:Reference URI="#d">"##,
+        r##"<ds:Transforms><ds:Transform Algorithm="urn:test:reverse"/></ds:Transforms>"##,
+        r##"<ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"##,
+        r##"<ds:DigestValue/></ds:Reference></ds:Manifest></ds:Object></ds:Signature></root>"##
+    );
+    let mut policy = xml_sec::policy::SigningPolicy::default();
+    policy.manifest_processing = xml_sec::policy::ManifestProcessing::Process;
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let output = SignContext::new(&signer)
+        .policy(policy)
+        .caller_transforms(&Registry::new())
+        .sign_template(template)
+        .expect("signed")
+        .output;
+    let failing = Registry {
+        reverse: Reverse {
+            fail: true,
+            exceeded: None,
+        },
+        resolves: true,
+    };
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let result = VerifyContext::new()
+        .key(&key)
+        .process_manifests(true)
+        .caller_transforms(&failing)
+        .verify(&output);
+    assert!(
+        result
+            .as_ref()
+            .is_err_and(|error| format!("{error:?}").contains("refused by the test")),
         "{result:?}"
     );
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_int;
 
 use xml_sec::document::external::ExternalNode;
-use xml_sec::xmldsig::caller::{CallerAllowance, CallerNodeSet};
+use xml_sec::xmldsig::caller::{CallerAllowance, CallerLimit, CallerNodeSet};
 
 use super::super::super::nodeset::{XmlSecNodeSet, xmlSecNodeSetContains};
 use super::super::super::tree::{XmlDoc, XmlNode, nodes};
@@ -24,8 +24,8 @@ pub(super) struct SinkState {
     /// names.
     document: *mut XmlDoc,
     pub(super) bytes: Vec<u8>,
-    /// Whether the object pushed more than the allowance takes.
-    pub(super) exceeded: bool,
+    /// The part of the allowance the object needed more of.
+    pub(super) exceeded: Option<CallerLimit>,
     /// Whether the object pushed a node set of another document.
     pub(super) foreign: bool,
     /// The node set the object pushed last, as it was at the push: a later
@@ -39,7 +39,7 @@ impl SinkState {
             allowance,
             document,
             bytes: Vec::new(),
-            exceeded: false,
+            exceeded: None,
             foreign: false,
             nodes: None,
         }
@@ -111,14 +111,16 @@ unsafe extern "C" fn sink_push_bin(
     }
     // The operation's allowance bounds what the sink holds: an object that
     // gives more is refused at the chunk that crosses it.
+    if data.is_null() {
+        return -1;
+    }
     if state
         .allowance
         .octets
         .checked_sub(state.bytes.len())
         .is_none_or(|room| size > room)
-        || data.is_null()
     {
-        state.exceeded = true;
+        state.exceeded = Some(CallerLimit::Octets);
         return -1;
     }
     // SAFETY: the object pushes `size` readable bytes.
@@ -148,12 +150,15 @@ unsafe extern "C" fn sink_push_xml(
     // null set holds every node, as libxmlsec1 reads it.
     let (tests, held) = (&mut state.allowance.node_tests, state.allowance.nodes);
     // SAFETY: a set the object pushed, live for the push.
-    if let Some(nodes) = unsafe { Membership::of(set, tests, held) } {
-        state.nodes = Some(nodes);
-        0
-    } else {
-        state.exceeded = true;
-        -1
+    match unsafe { Membership::of(set, tests, held) } {
+        Ok(nodes) => {
+            state.nodes = Some(nodes);
+            0
+        }
+        Err(limit) => {
+            state.exceeded = Some(limit);
+            -1
+        }
     }
 }
 
@@ -181,15 +186,20 @@ fn prefix_key(prefix: Option<&str>) -> Option<&str> {
 
 impl Membership {
     /// What `set` holds of its document, each membership test spent from
-    /// `tests`; `None` once reading it takes more tests than remain, or it
-    /// holds more than `nodes` members, each refused before it is tested or
-    /// stored.
+    /// `tests`. It fails with the part of the allowance it ran out of once
+    /// reading it takes more tests than remain, or it holds more than `nodes`
+    /// members, each refused before it is tested or stored; the walk keeps
+    /// no queue, so it stops there whatever the document's width.
     ///
     /// # Safety
     /// `set` is null or a live node set of a readable tree.
-    unsafe fn of(set: *mut XmlSecNodeSet, tests: &mut usize, nodes: usize) -> Option<Self> {
+    unsafe fn of(
+        set: *mut XmlSecNodeSet,
+        tests: &mut usize,
+        nodes: usize,
+    ) -> Result<Self, CallerLimit> {
         if set.is_null() {
-            return Some(Self {
+            return Ok(Self {
                 all: true,
                 ..Self::default()
             });
@@ -198,56 +208,78 @@ impl Membership {
         // libxmlsec1's visibility test: a failing check (-1) counts as
         // visible, as the C truth test does; every test and every member
         // held spends the allowance first.
-        let mut contains = |node: *mut XmlNode, parent: *mut XmlNode| -> Option<bool> {
-            *tests = tests.checked_sub(1)?;
+        let mut contains = |node: *mut XmlNode, parent: *mut XmlNode| {
+            *tests = tests.checked_sub(1).ok_or(CallerLimit::NodeTests)?;
             // SAFETY: a live set and nodes of its document.
             let contained = unsafe { xmlSecNodeSetContains(set, node, parent) } != 0;
             if contained {
-                held = held.checked_sub(1)?;
+                held = held.checked_sub(1).ok_or(CallerLimit::Nodes)?;
             }
-            Some(contained)
+            Ok(contained)
         };
         let mut membership = Self::default();
         // SAFETY: a live node set names its document.
         let document = unsafe { (*set).doc }.cast::<XmlNode>();
-        let mut pending = vec![document];
-        while let Some(node) = pending.pop() {
-            let mut child = nodes::first_child(node);
-            while !child.is_null() {
-                pending.push(child);
-                child = nodes::next(child);
+        let mut node = document;
+        loop {
+            if let Some(owner) = external_of(node) {
+                membership.read(node, owner, &mut contains)?;
             }
-            let Some(owner) = external_of(node) else {
-                continue;
-            };
-            if contains(node, nodes::parent(node))? {
-                membership.nodes.insert(owner);
-            }
-            if !nodes::is_element(node) {
+            // The next node in document order: the first child, else the
+            // next sibling of the nearest node that has one.
+            let child = nodes::first_child(node);
+            if !child.is_null() {
+                node = child;
                 continue;
             }
-            for attribute in nodes::attributes(node) {
-                if contains(attribute.cast(), node)?
-                    && let Some(name) = nodes::name(attribute)
-                {
-                    membership
-                        .attributes
-                        .entry(owner)
-                        .or_default()
-                        .push((nodes::namespace(attribute), name));
+            loop {
+                if node == document {
+                    return Ok(membership);
                 }
-            }
-            for namespace in nodes::namespace_nodes(node) {
-                let prefix = nodes::binding(namespace).and_then(|(prefix, _)| prefix);
-                let prefix = prefix_key(prefix.as_deref()).map(str::to_owned);
-                membership
-                    .namespaces
-                    .entry(owner)
-                    .or_default()
-                    .push((prefix, contains(namespace, node)?));
+                let next = nodes::next(node);
+                if !next.is_null() {
+                    node = next;
+                    break;
+                }
+                node = nodes::parent(node);
             }
         }
-        Some(membership)
+    }
+
+    /// Records what `contains` answers for `node`, named `owner`, and for
+    /// an element its attributes and namespace nodes.
+    fn read(
+        &mut self,
+        node: *mut XmlNode,
+        owner: u64,
+        contains: &mut impl FnMut(*mut XmlNode, *mut XmlNode) -> Result<bool, CallerLimit>,
+    ) -> Result<(), CallerLimit> {
+        if contains(node, nodes::parent(node))? {
+            self.nodes.insert(owner);
+        }
+        if !nodes::is_element(node) {
+            return Ok(());
+        }
+        for attribute in nodes::attributes(node) {
+            if contains(attribute.cast(), node)?
+                && let Some(name) = nodes::name(attribute)
+            {
+                self.attributes
+                    .entry(owner)
+                    .or_default()
+                    .push((nodes::namespace(attribute), name));
+            }
+        }
+        for namespace in nodes::namespace_nodes(node) {
+            let prefix = nodes::binding(namespace).and_then(|(prefix, _)| prefix);
+            let prefix = prefix_key(prefix.as_deref()).map(str::to_owned);
+            let held = contains(namespace, node)?;
+            self.namespaces
+                .entry(owner)
+                .or_default()
+                .push((prefix, held));
+        }
+        Ok(())
     }
 }
 

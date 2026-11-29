@@ -1171,7 +1171,7 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
                             error
                         }
                     })?;
-                caller_node_step(step, transform, nodes, &selected, budget)
+                caller_node_step(step, transform, nodes, &selected, (budget, context.scratch))
             }
             #[cfg(not(feature = "external-tree"))]
             Err(node_set_unavailable())
@@ -1194,7 +1194,7 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
                         error
                     }
                 })?;
-            caller_node_step(step, transform, nodes, &selected, budget)
+            caller_node_step(step, transform, nodes, &selected, (budget, context.scratch))
         }
         CallerDataKind::Octets | CallerDataKind::Either => {
             let canonical;
@@ -1236,10 +1236,38 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
                 canonical = output;
                 &canonical
             };
-            let output = transform.execute(CallerInput::Octets(bytes), caller_allowance(budget))?;
-            caller_output(step, output, input.nodes(), budget)
+            let output = transform
+                .execute(CallerInput::Octets(bytes), caller_allowance(budget))
+                .map_err(|error| caller_failure(error, budget))?;
+            caller_output(step, output, (input.nodes(), context.scratch), budget)
         }
     }
+}
+
+/// The operation's failure for a caller step's `error`: a step that ran out
+/// of its allowance spent the budget the allowance came from, so the
+/// operation fails with that budget's resource limit, as a built-in step's
+/// would; any other failure is the caller's own.
+fn caller_failure(
+    error: super::caller::CallerTransformError,
+    budget: &TransformExecutionBudget,
+) -> TransformError {
+    use super::caller::CallerLimit;
+    use crate::policy::resource_name::{
+        CANONICALIZED_BYTES, NODE_SET_ENTRIES, NODE_SET_FILTER_WORK,
+    };
+    let (resource, maximum) = match error.exceeded {
+        Some(CallerLimit::Octets) => (CANONICALIZED_BYTES, budget.c14n.max_bytes),
+        Some(CallerLimit::NodeTests) => (NODE_SET_FILTER_WORK, budget.node_filter.maximum),
+        Some(CallerLimit::Nodes) => (
+            NODE_SET_ENTRIES,
+            budget.node_set_materialization.max_entries(),
+        ),
+        None => return TransformError::Caller(error),
+    };
+    // One unit past what remained is past the maximum; a reported count,
+    // never used to size or index anything.
+    transform_resource_limit(resource, maximum, maximum.saturating_add(1))
 }
 
 /// What a caller step may still produce.
@@ -1258,18 +1286,22 @@ fn caller_node_step<'d, S: TransformScratch, D: DomStorage>(
     transform: &dyn super::caller::CallerTransform,
     nodes: &Projection<'d, S::NodeKeys, D>,
     selected: &[super::select::SelectedNode<'_>],
-    budget: &TransformExecutionBudget,
+    (budget, scratch): (&TransformExecutionBudget, &S),
 ) -> Result<ExecutionData<'d, S, D>, TransformError> {
-    let output = transform.execute(CallerInput::NodeSet(selected), caller_allowance(budget))?;
-    caller_output(step, output, Some(nodes), budget)
+    let output = transform
+        .execute(CallerInput::NodeSet(selected), caller_allowance(budget))
+        .map_err(|error| caller_failure(error, budget))?;
+    caller_output(step, output, (Some(nodes), scratch), budget)
 }
 
 /// The chain data of a caller step's `output`, charged as a built-in step's
-/// output is; a node set lands on the document of `nodes`.
+/// output is: octets to the canonicalized bytes and held in `scratch`, so a
+/// query's memory account admits them; a node set lands on the document of
+/// `nodes`.
 fn caller_output<'d, S: TransformScratch, D: DomStorage>(
     step: parameters::CallerStep<'_>,
     output: CallerData<'_>,
-    nodes: Option<&Projection<'d, S::NodeKeys, D>>,
+    (nodes, scratch): (Option<&Projection<'d, S::NodeKeys, D>>, &S),
     budget: &TransformExecutionBudget,
 ) -> Result<ExecutionData<'d, S, D>, TransformError> {
     let shape = || TransformError::CallerShape {
@@ -1281,7 +1313,7 @@ fn caller_output<'d, S: TransformScratch, D: DomStorage>(
     match output {
         CallerData::Octets(bytes) if step.shape.output == CallerDataKind::Octets => {
             budget.c14n.charge(bytes.len())?;
-            Ok(ExecutionData::NativeBinary(bytes))
+            Ok(ExecutionData::Accounted(scratch.adopt_bytes(bytes)?))
         }
         #[cfg(feature = "external-tree")]
         CallerData::NodeSet(selected) if step.shape.output == CallerDataKind::NodeSet => {
@@ -1940,6 +1972,9 @@ pub(crate) trait TransformScratch: Scratch {
         budget: &XmlParseWorkBudget,
     ) -> Result<Document<'input, Self::Dom>, TransformError>;
     fn node_keys(&self) -> Self::NodeKeys;
+    /// `bytes` held as this storage holds output: native storage keeps the
+    /// vector, an accounted one copies it into its account, which admits it.
+    fn adopt_bytes(&self, bytes: Vec<u8>) -> Result<Self::Bytes, TransformError>;
     fn decoder(&self) -> Self::Decoder;
     fn decode_error(
         error: <Self::Decoder as crate::xml_input_shared::DecodeStorage>::Error,
@@ -1993,6 +2028,9 @@ impl TransformScratch for Native {
     }
     fn node_keys(&self) -> NativeKeys {
         NativeKeys
+    }
+    fn adopt_bytes(&self, bytes: Vec<u8>) -> Result<Vec<u8>, TransformError> {
+        Ok(bytes)
     }
     #[cfg(feature = "xslt")]
     type Reservation = ();
@@ -2064,6 +2102,15 @@ impl<'w, W: structured_asn1::memory::Work> TransformScratch
     }
     fn node_keys(&self) -> Self::NodeKeys {
         PaidKeys::new(self.0)
+    }
+    fn adopt_bytes(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Result<structured_asn1::memory::OwnedVec<u8, W>, TransformError> {
+        use crate::c14n::scratch::Scratch as _;
+        let mut accounted = self.bytes();
+        accounted.append(&bytes)?;
+        Ok(accounted)
     }
     #[cfg(feature = "xslt")]
     type Reservation = structured_asn1::memory::MemoryReservation;
@@ -3448,33 +3495,43 @@ pub(crate) fn transform_chain_uses_implicit_c14n<I: Instruction>(
 /// Every transform algorithm running `transforms` executes: the explicit ones
 /// in order, then the implicit inclusive C14N 1.0 when the chain applies it.
 /// Policy admits exactly these, so audits name exactly these.
-/// A caller step taking either receives a node set as it is where the
-/// document names the caller's nodes (`caller_nodes`), and as its implicit
-/// C14N where it does not.
+/// A caller step taking either receives a node set as it is where it holds
+/// the caller's nodes (the document names them, `caller_nodes`, and the chain
+/// has not parsed octets again), and as its implicit C14N otherwise.
 pub(crate) fn transform_algorithms(
     initial_binary: bool,
     transforms: &[Transform],
     caller_nodes: bool,
 ) -> impl Iterator<Item = &str> {
     let implicit = transform_chain_uses_implicit_c14n(initial_binary, transforms)
-        || (!caller_nodes && either_step_takes_node_set(initial_binary, transforms));
+        || either_step_converts(initial_binary, transforms, caller_nodes);
     transforms
         .iter()
         .map(Transform::algorithm_uri)
         .chain(implicit.then_some(DEFAULT_IMPLICIT_C14N_URI))
 }
 
-/// Whether a caller step taking either data receives a node set in the chain.
-fn either_step_takes_node_set(initial_binary: bool, transforms: &[Transform]) -> bool {
+/// Whether a caller step taking either data receives a node set as its
+/// implicit C14N: a node set without the caller's nodes, which a document
+/// not naming them (`caller_nodes` false) gives, and which a chain gives
+/// once it parsed octets again, whatever the document.
+fn either_step_converts(
+    initial_binary: bool,
+    transforms: &[Transform],
+    caller_nodes: bool,
+) -> bool {
     let mut binary = initial_binary;
+    let mut reparsed = initial_binary || !caller_nodes;
     for transform in transforms {
         if !binary
+            && reparsed
             && let InstructionView::Caller(step) = transform.view()
             && step.shape.input == CallerDataKind::Either
         {
             return true;
         }
         binary = transform_chain_produces_binary(binary, core::slice::from_ref(transform));
+        reparsed |= binary;
     }
     false
 }
@@ -4053,6 +4110,28 @@ pub(crate) struct AdmittedCallers {
 }
 
 impl AdmittedCallers {
+    /// Admits `algorithms`, with no element of its own shape.
+    #[cfg(test)]
+    pub(crate) fn listing(algorithms: Vec<(String, super::caller::CallerTransformShape)>) -> Self {
+        Self {
+            algorithms,
+            #[cfg(feature = "external-tree")]
+            elements: Vec::new(),
+        }
+    }
+
+    /// These, with `elements` keeping their own shapes.
+    #[cfg(all(test, feature = "external-tree"))]
+    pub(crate) fn with_elements(
+        self,
+        elements: Vec<(
+            crate::document::external::ExternalNode,
+            super::caller::CallerTransformShape,
+        )>,
+    ) -> Self {
+        Self { elements, ..self }
+    }
+
     /// Reads what `callers` implements.
     pub(crate) fn read(callers: &dyn super::caller::CallerTransforms) -> Self {
         Self {
@@ -4064,7 +4143,7 @@ impl AdmittedCallers {
 
     /// The shape of the caller transform of `algorithm` for the `<Transform>`
     /// element `element`, if one is admitted.
-    fn shape(
+    pub(crate) fn shape(
         &self,
         algorithm: &str,
         element: Node<'_, '_>,
@@ -4151,10 +4230,10 @@ impl XPathSignatureParseBudget {
         self.callers = callers;
     }
 
-    /// The algorithms of the caller transforms admitted.
+    /// The caller transforms admitted, read once for the operation.
     #[cfg(feature = "xmldsig-sign")]
-    pub(crate) fn admitted_callers(&self) -> &[(String, super::caller::CallerTransformShape)] {
-        &self.callers.algorithms
+    pub(crate) fn admitted_callers(&self) -> &AdmittedCallers {
+        &self.callers
     }
 
     pub(crate) fn for_execution(

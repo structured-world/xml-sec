@@ -14,8 +14,8 @@ use std::ffi::c_int;
 
 use xml_sec::document::external::ExternalNode;
 use xml_sec::xmldsig::caller::{
-    CallerAllowance, CallerData, CallerDataKind, CallerElement, CallerInput, CallerTransform,
-    CallerTransformError, CallerTransformShape, CallerTransforms,
+    CallerAllowance, CallerData, CallerDataKind, CallerElement, CallerInput, CallerLimit,
+    CallerTransform, CallerTransformError, CallerTransformShape, CallerTransforms,
 };
 use xml_sec_libxml2::ffi::tree::xsNodeGetDoc;
 
@@ -239,6 +239,15 @@ impl KlassStep {
         CallerTransformError {
             algorithm: self.algorithm.clone(),
             reason: reason.into(),
+            exceeded: None,
+        }
+    }
+
+    /// The failure of a run that needed more of its allowance's `limit`.
+    fn exceeded(&self, limit: CallerLimit) -> CallerTransformError {
+        CallerTransformError {
+            exceeded: Some(limit),
+            ..self.failure("the klass produced more than the operation allows")
         }
     }
 
@@ -296,8 +305,8 @@ impl KlassStep {
             run.release();
             pushed
         };
-        if state.exceeded {
-            return Err(self.failure("the klass produced more than the operation allows"));
+        if let Some(limit) = state.exceeded {
+            return Err(self.exceeded(limit));
         }
         if state.foreign {
             return Err(self.failure("the klass gave nodes of another document"));
@@ -429,9 +438,7 @@ impl CallerTransform for KlassStep {
         {
             // The first run's output, held to the allowance of this one.
             if last_output.len() > allowance.octets {
-                return Err(
-                    self.failure("the klass produced more octets than the operation allows")
-                );
+                return Err(self.exceeded(CallerLimit::Octets));
             }
             return Ok(CallerData::Octets(last_output.clone()));
         }
