@@ -68,8 +68,10 @@ pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage>(
 
 /// The projection over the document of `like` holding the nodes `set`
 /// holds, read node by node and charged to `budget` as a built-in step's
-/// output is. A text node joined from adjacent tree text is held when the
-/// set holds all of its tree nodes and left out when it holds none.
+/// output is; every node, namespace and attribute tested is charged to
+/// `filter`, as a built-in filter's tests are. A text node joined from
+/// adjacent tree text is held when the set holds all of its tree nodes and
+/// left out when it holds none.
 ///
 /// # Errors
 /// A set holding part of a joined text node, which the core's node holds
@@ -77,7 +79,7 @@ pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage>(
 pub(super) fn projection_of<'d, K: Keys, D: DomStorage>(
     like: &Projection<'d, K, D>,
     set: &dyn CallerNodeSet,
-    budget: &NodeSetMaterializationBudget,
+    (budget, filter): (&NodeSetMaterializationBudget, &super::NodeFilterWorkBudget),
 ) -> Result<Projection<'d, K, D>, TransformError> {
     let document = like.document();
     like.admit_walk(document.node_count())?;
@@ -88,6 +90,8 @@ pub(super) fn projection_of<'d, K: Keys, D: DomStorage>(
     };
     let mut projection = like.empty_like();
     for node in document.root().descendants() {
+        // The node itself, then each namespace and attribute of an element.
+        filter.charge(1 + node.namespaces().len() + node.attributes().len())?;
         let held = match document.external_text_run(node.id()) {
             Some(run) => {
                 let mut verdict = None;
@@ -123,3 +127,6 @@ pub(super) fn projection_of<'d, K: Keys, D: DomStorage>(
     }
     Ok(projection)
 }
+
+#[cfg(test)]
+mod tests;

@@ -184,6 +184,88 @@ static xmlSecTransformKlass note_klass = {
     NULL,
 };
 
+/* Pushes the subtree of the Note element on with its own push method and
+ * releases that set once the push returns, keeping no output nodes. */
+static int forward_push_xml(xmlSecTransformPtr transform, xmlSecNodeSetPtr nodes,
+                            xmlSecTransformCtxPtr ctx) {
+    xmlDocPtr doc;
+    xmlSecNodeSetPtr set;
+    int ret;
+    if (nodes == NULL || transform->next == NULL) {
+        return -1;
+    }
+    doc = nodes->doc;
+    set = xmlSecNodeSetGetChildren(
+        doc, xmlSecFindNode(xsDocGetRootElement(doc), BAD_CAST "Note", BAD_CAST "urn:envelope"), 0,
+        0);
+    ret = xmlSecTransformPushXml(transform->next, set, ctx);
+    xmlSecNodeSetDestroy(set);
+    return ret;
+}
+
+static xmlSecTransformKlass forward_klass = {
+    sizeof(xmlSecTransformKlass),
+    sizeof(xmlSecTransform),
+    BAD_CAST "forward",
+    BAD_CAST "urn:test:forward",
+    xmlSecTransformUsageDSigTransform,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultGetDataType,
+    NULL,
+    NULL,
+    forward_push_xml,
+    xmlSecTransformDefaultPopXml,
+    NULL,
+    NULL,
+    NULL,
+};
+
+/* Takes octets and node sets and tells which it was pushed. */
+static int dual_push_bin(xmlSecTransformPtr transform, const xmlSecByte *data, xmlSecSize size,
+                         int final, xmlSecTransformCtxPtr ctx) {
+    (void)data;
+    (void)size;
+    if (final == 0) {
+        return 0;
+    }
+    return xmlSecTransformPushBin(transform->next, (const xmlSecByte *)"octets", 6, 1, ctx);
+}
+
+static int dual_push_xml(xmlSecTransformPtr transform, xmlSecNodeSetPtr nodes,
+                         xmlSecTransformCtxPtr ctx) {
+    (void)nodes;
+    return xmlSecTransformPushBin(transform->next, (const xmlSecByte *)"nodes", 5, 1, ctx);
+}
+
+static xmlSecTransformKlass dual_klass = {
+    sizeof(xmlSecTransformKlass),
+    sizeof(xmlSecTransform),
+    BAD_CAST "dual",
+    BAD_CAST "urn:test:dual",
+    xmlSecTransformUsageDSigTransform,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultGetDataType,
+    dual_push_bin,
+    xmlSecTransformDefaultPopBin,
+    dual_push_xml,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+};
+
 /* Fails its step without a report of its own. */
 static int fail_execute(xmlSecTransformPtr transform, int last, xmlSecTransformCtxPtr ctx) {
     (void)transform;
@@ -304,6 +386,34 @@ static const char note_signed[] =
     "</Signature>\n"
     "</Envelope>";
 
+/* The template of `template_with(&dual_klass, &forward_klass)` as
+ * libxmlsec1 signs it with the HMAC key. */
+static const char pushed_signed[] =
+    "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data><Note "
+    "Id=\"note\">second</Note><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\n"
+    "<SignedInfo>\n"
+    "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\n"
+    "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>\n"
+    "<Reference URI=\"#data\">\n"
+    "<Transforms>\n"
+    "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>\n"
+    "<Transform Algorithm=\"urn:test:dual\"/>\n"
+    "</Transforms>\n"
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\n"
+    "<DigestValue>RZeOyymWv3jwfu1b4bRSod0vKpPto67bZvOe42zLKnk=</DigestValue>\n"
+    "</Reference>\n"
+    "<Reference URI=\"#note\">\n"
+    "<Transforms>\n"
+    "<Transform Algorithm=\"urn:test:forward\"/>\n"
+    "</Transforms>\n"
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\n"
+    "<DigestValue>jmX/dzkiBW0G+qSooF1O5Woivho+PzwPs7ny+oTpyl4=</DigestValue>\n"
+    "</Reference>\n"
+    "</SignedInfo>\n"
+    "<SignatureValue>CK1AJjseny+6n/zpdFurO0gJnLVROEyVRUftz+zlLew=</SignatureValue>\n"
+    "</Signature>\n"
+    "</Envelope>";
+
 static const char aes[] = "sixteen-octets-k";
 
 static xmlSecKeyPtr aes_key(void) {
@@ -391,9 +501,22 @@ int main(void) {
         printf("crypto init failed\n");
         return 1;
     }
-    printf("register: %d %d %d %d\n", xmlSecTransformIdsRegister(&reverse_klass),
+    printf("register: %d %d %d %d %d %d\n", xmlSecTransformIdsRegister(&reverse_klass),
            xmlSecTransformIdsRegister(&upper_klass), xmlSecTransformIdsRegister(&fail_klass),
-           xmlSecTransformIdsRegister(&note_klass));
+           xmlSecTransformIdsRegister(&note_klass), xmlSecTransformIdsRegister(&forward_klass),
+           xmlSecTransformIdsRegister(&dual_klass));
+
+    /* A klass taking octets and node sets after a node set, and a klass that
+     * pushes a node set on with its own method, in a document libxmlsec1
+     * signed. */
+    printf("pushed node sets\n");
+    doc = xsReadMemory(pushed_signed, (int)strlen(pushed_signed), "pushed.xml", NULL, 0);
+    {
+        static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
+        xmlSecAddIDs(doc, NULL, ids);
+    }
+    verify("verify", doc);
+    xsFreeDoc(doc);
 
     /* A document libxmlsec1 signed with the node-set klass: the library
      * runs node-set klasses when it verifies and decrypts, over a snapshot

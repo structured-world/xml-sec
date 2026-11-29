@@ -1149,8 +1149,44 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
         .resolve(step.algorithm, &CallerElement { node: element })
         .ok_or_else(unavailable)?;
     let budget = context.budget;
-    let output = match step.shape.input {
-        CallerDataKind::Octets => {
+    let node_set_unavailable = || TransformError::CallerNodeSetUnavailable {
+        algorithm: step.algorithm.to_owned(),
+    };
+    match step.shape.input {
+        // A node set crosses as the caller's own nodes, which only a
+        // tree-backed document has; octets are never parsed for it, since
+        // the nodes of a parse would be no node of the caller's tree.
+        CallerDataKind::NodeSet => {
+            #[cfg(feature = "external-tree")]
+            {
+                let nodes = input.nodes().ok_or_else(node_set_unavailable)?;
+                let selected = caller_nodes::selected_nodes(nodes).map_err(|error| {
+                    if matches!(error, TransformError::CrossDocumentNodeSetInput) {
+                        node_set_unavailable()
+                    } else {
+                        error
+                    }
+                })?;
+                caller_node_step(step, transform, nodes, &selected, budget)
+            }
+            #[cfg(not(feature = "external-tree"))]
+            Err(node_set_unavailable())
+        }
+        // A step taking both receives a node set as it is, as libxmlsec1
+        // pushes it, when the document has the caller's nodes to name.
+        #[cfg(feature = "external-tree")]
+        CallerDataKind::Either
+            if let Some(nodes) = input.nodes()
+                && let Some(selected) = caller_nodes::selected_nodes(nodes).map(Some).or_else(
+                    |error| match error {
+                        TransformError::CrossDocumentNodeSetInput => Ok(None),
+                        error => Err(error),
+                    },
+                )? =>
+        {
+            caller_node_step(step, transform, nodes, &selected, budget)
+        }
+        CallerDataKind::Octets | CallerDataKind::Either => {
             let canonical;
             let bytes = if let Some(bytes) = input.binary() {
                 bytes
@@ -1161,6 +1197,8 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
                 let nodes = input.nodes().ok_or_else(unavailable)?;
                 let algorithm =
                     C14nAlgorithm::from_uri(DEFAULT_IMPLICIT_C14N_URI).expect("constant C14N URI");
+                // The conversion is the core's own work: a replay's account
+                // pays for it, as for a built-in canonicalization.
                 let (output, _) = c14n::canonicalize_buffer_in(
                     nodes.document(),
                     nodes,
@@ -1168,54 +1206,38 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
                     None,
                     budget.c14n.remaining(),
                     budget.xml_base_resolution(),
-                    &Native,
+                    context.scratch,
                 )
                 .map_err(|error| map_c14n_limit_error(error, &budget.c14n))?;
                 budget.c14n.charge(output.len())?;
                 canonical = output;
                 &canonical
             };
-            let allowance = CallerAllowance {
-                octets: budget.c14n.remaining(),
-                nodes: budget.node_set_materialization.max_entries(),
-            };
-            transform.execute(CallerInput::Octets(bytes), allowance)?
+            let output = transform.execute(CallerInput::Octets(bytes), caller_allowance(budget))?;
+            caller_output(step, output, input.nodes(), budget)
         }
-        // A node set crosses as the caller's own nodes, which only a
-        // tree-backed document has; octets are never parsed for it, since
-        // the nodes of a parse would be no node of the caller's tree.
-        CallerDataKind::NodeSet => {
-            #[cfg(feature = "external-tree")]
-            {
-                let nodes =
-                    input
-                        .nodes()
-                        .ok_or_else(|| TransformError::CallerNodeSetUnavailable {
-                            algorithm: step.algorithm.to_owned(),
-                        })?;
-                let selected = caller_nodes::selected_nodes(nodes).map_err(|error| {
-                    if matches!(error, TransformError::CrossDocumentNodeSetInput) {
-                        TransformError::CallerNodeSetUnavailable {
-                            algorithm: step.algorithm.to_owned(),
-                        }
-                    } else {
-                        error
-                    }
-                })?;
-                let allowance = CallerAllowance {
-                    octets: budget.c14n.remaining(),
-                    nodes: budget.node_set_materialization.max_entries(),
-                };
-                let output = transform.execute(CallerInput::NodeSet(&selected), allowance)?;
-                return caller_output(step, output, Some(nodes), budget);
-            }
-            #[cfg(not(feature = "external-tree"))]
-            return Err(TransformError::CallerNodeSetUnavailable {
-                algorithm: step.algorithm.to_owned(),
-            });
-        }
-    };
-    caller_output(step, output, input.nodes(), budget)
+    }
+}
+
+/// What a caller step may still produce.
+fn caller_allowance(budget: &TransformExecutionBudget) -> CallerAllowance {
+    CallerAllowance {
+        octets: budget.c14n.remaining(),
+        nodes: budget.node_set_materialization.max_entries(),
+    }
+}
+
+/// Run a caller step over the caller's tree nodes `selected` of `nodes`.
+#[cfg(feature = "external-tree")]
+fn caller_node_step<'d, S: TransformScratch, D: DomStorage>(
+    step: parameters::CallerStep<'_>,
+    transform: &dyn super::caller::CallerTransform,
+    nodes: &Projection<'d, S::NodeKeys, D>,
+    selected: &[super::select::SelectedNode<'_>],
+    budget: &TransformExecutionBudget,
+) -> Result<ExecutionData<'d, S, D>, TransformError> {
+    let output = transform.execute(CallerInput::NodeSet(selected), caller_allowance(budget))?;
+    caller_output(step, output, Some(nodes), budget)
 }
 
 /// The chain data of a caller step's `output`, charged as a built-in step's
@@ -1245,7 +1267,7 @@ fn caller_output<'d, S: TransformScratch, D: DomStorage>(
             Ok(ExecutionData::Nodes(caller_nodes::projection_of(
                 nodes,
                 &*selected,
-                &budget.node_set_materialization,
+                (&budget.node_set_materialization, &budget.node_filter),
             )?))
         }
         _ => Err(shape()),
@@ -3354,7 +3376,7 @@ pub(crate) fn transform_chain_uses_implicit_c14n<I: Instruction>(
         // A caller step consuming octets takes a node set as its implicit C14N.
         if !binary
             && let InstructionView::Caller(step) = transform.view()
-            && step.shape.input == CallerDataKind::Octets
+            && step.shape.input != CallerDataKind::NodeSet
         {
             return true;
         }
@@ -3983,6 +4005,12 @@ impl XPathSignatureParseBudget {
     /// this budget parses.
     pub(crate) fn admit_callers(&mut self, callers: &dyn super::caller::CallerTransforms) {
         self.callers = callers.algorithms();
+    }
+
+    /// The caller transforms admitted, read once for the operation.
+    #[cfg(feature = "xmldsig-sign")]
+    pub(crate) fn admitted_callers(&self) -> &[(String, super::caller::CallerTransformShape)] {
+        &self.callers
     }
 
     /// The shape of the caller transform of `algorithm`, if one is admitted.

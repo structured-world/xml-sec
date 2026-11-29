@@ -2371,14 +2371,14 @@ impl<'a> SignContext<'a> {
         // Validate reference inputs and build the normalization candidate only after
         // independent key output has passed its own byte boundary. The execution pass
         // revalidates the resulting document defensively after controlled mutations.
-        let callers = self
-            .caller_transforms
-            .map(super::caller::CallerTransforms::algorithms)
-            .unwrap_or_default();
+        // The caller transforms as the operation admitted them, read once.
         let generated = generated_c14n_edits(
             document,
             target_signature,
-            (&self.policy, &callers),
+            (
+                &self.policy,
+                operation.budgets().xpath_parse.admitted_callers(),
+            ),
             has_external_resources,
         )?;
         Ok((kem_mutation.unwrap_or(key_info), generated))
@@ -4777,6 +4777,7 @@ fn reference_dependency_levels(
     for dependencies in &mut analyses {
         splice_unread &= !dependencies.remove(&key_info_index);
     }
+    depend_on_caller_reads(references, &mut analyses);
     let mut remaining_dependencies = analyses.clone();
     let mut completed = vec![false; references.len()];
     let mut levels = Vec::new();
@@ -4815,6 +4816,37 @@ fn reference_dependency_levels(
         splice_unread,
         digests,
     })
+}
+
+/// Orders each Reference whose chain runs a caller's step after the other
+/// References: the step reaches the whole document through its element, so
+/// it is digested over their final values, as verification reads them.
+/// Among caller steps the earlier comes first, as libxmlsec1 runs References
+/// in order; its own value and `SignatureValue` are never final while it is
+/// digested, there or here.
+fn depend_on_caller_reads(
+    references: &[SigningReference],
+    analyses: &mut [crate::collections::Set<usize>],
+) {
+    let reads_document = |reference: &SigningReference| {
+        reference
+            .transforms
+            .iter()
+            .any(|transform| matches!(transform, Transform::Caller(_)))
+    };
+    for (index, reference) in references.iter().enumerate() {
+        if reads_document(reference) {
+            analyses[index].extend(
+                references
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, other_reference)| {
+                        *other != index && (*other < index || !reads_document(other_reference))
+                    })
+                    .map(|(other, _)| other),
+            );
+        }
+    }
 }
 
 /// Whether a failure is a refused resource or work limit of the operation.
@@ -5773,13 +5805,7 @@ fn generation_transform_uris<'a>(
                 "missing Algorithm attribute on <Transform>".into(),
             )
         })?;
-        if algorithm != ENVELOPED_SIGNATURE_URI
-            && algorithm != BASE64_TRANSFORM_URI
-            && algorithm != XPATH_TRANSFORM_URI
-            && algorithm != XPATH_FILTER2_TRANSFORM_URI
-            && algorithm != super::RELATIONSHIP_TRANSFORM_URI
-            && !(cfg!(feature = "xslt") && algorithm == super::XSLT_TRANSFORM_URI)
-            && crate::c14n::C14nAlgorithm::from_uri(algorithm).is_none()
+        if !builtin_generation_transform(algorithm)
             && !callers.iter().any(|(caller, _)| caller == algorithm)
         {
             return Err(TransformError::UnsupportedTransform(algorithm.to_owned()).into());
@@ -5795,14 +5821,28 @@ fn generation_chain_produces_binary(
     callers: &[(String, super::caller::CallerTransformShape)],
 ) -> bool {
     algorithms.last().map_or(initial_binary, |algorithm| {
+        // A built-in algorithm keeps its own transform whatever the caller
+        // lists, as the chain parser does.
+        if builtin_generation_transform(algorithm) {
+            return builtin_produces_binary(algorithm);
+        }
         callers
             .iter()
             .find(|(caller, _)| caller == algorithm)
-            .map_or_else(
-                || builtin_produces_binary(algorithm),
-                |(_, shape)| shape.output == super::caller::CallerDataKind::Octets,
-            )
+            .is_some_and(|(_, shape)| shape.output == super::caller::CallerDataKind::Octets)
     })
+}
+
+/// Whether the core implements `algorithm` as a reference transform it
+/// signs with.
+fn builtin_generation_transform(algorithm: &str) -> bool {
+    algorithm == ENVELOPED_SIGNATURE_URI
+        || algorithm == BASE64_TRANSFORM_URI
+        || algorithm == XPATH_TRANSFORM_URI
+        || algorithm == XPATH_FILTER2_TRANSFORM_URI
+        || algorithm == super::RELATIONSHIP_TRANSFORM_URI
+        || (cfg!(feature = "xslt") && algorithm == super::XSLT_TRANSFORM_URI)
+        || crate::c14n::C14nAlgorithm::from_uri(algorithm).is_some()
 }
 
 fn builtin_produces_binary(algorithm: &str) -> bool {

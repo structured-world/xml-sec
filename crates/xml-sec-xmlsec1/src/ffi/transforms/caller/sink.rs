@@ -1,0 +1,259 @@
+//! The sink a caller klass's object pushes into: octets within the
+//! operation's allowance, or the node set it gives, read at the push.
+
+use std::collections::BTreeMap;
+use std::ffi::c_int;
+
+use xml_sec::document::external::ExternalNode;
+use xml_sec::xmldsig::caller::CallerNodeSet;
+
+use super::super::super::nodeset::{XmlSecNodeSet, xmlSecNodeSetContains};
+use super::super::super::tree::{XmlNode, nodes};
+use super::super::ctx::XmlSecTransformCtx;
+use super::super::{
+    WithContext, XmlSecTransform, XmlSecTransformKlass, context, xmlSecTransformCreate,
+    xmlSecTransformDefaultGetDataType,
+};
+
+/// What a sink received.
+pub(super) struct SinkState {
+    /// The most octets the sink takes.
+    limit: usize,
+    pub(super) bytes: Vec<u8>,
+    /// Whether the object pushed more octets than `limit`.
+    pub(super) exceeded: bool,
+    /// The node set the object pushed, as it was at the push.
+    pub(super) nodes: Option<Membership>,
+}
+
+impl SinkState {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            bytes: Vec::new(),
+            exceeded: false,
+            nodes: None,
+        }
+    }
+}
+
+static SINK: XmlSecTransformKlass = XmlSecTransformKlass {
+    klass_size: size_of::<XmlSecTransformKlass>(),
+    obj_size: size_of::<WithContext<*mut SinkState>>(),
+    name: c"caller-sink".as_ptr().cast(),
+    href: std::ptr::null(),
+    usage: 0,
+    initialize: None,
+    finalize: None,
+    read_node: None,
+    write_node: None,
+    set_key_req: None,
+    set_key: None,
+    verify: None,
+    get_data_type: Some(xmlSecTransformDefaultGetDataType),
+    push_bin: Some(sink_push_bin),
+    pop_bin: None,
+    push_xml: Some(sink_push_xml),
+    pop_xml: None,
+    execute: None,
+    reserved0: std::ptr::null_mut(),
+    reserved1: std::ptr::null_mut(),
+};
+
+/// A sink object filling `state`, which outlives it; null when not created.
+///
+/// # Safety
+/// `state` outlives the object, which is destroyed before it.
+pub(super) unsafe fn create(state: &mut SinkState) -> *mut XmlSecTransform {
+    // SAFETY: the sink's own klass; its tail holds the state pointer.
+    unsafe {
+        let sink = xmlSecTransformCreate(&raw const SINK);
+        if let Some(slot) = context::<*mut SinkState>(sink, &raw const SINK) {
+            *slot = std::ptr::from_mut(state);
+        }
+        sink
+    }
+}
+
+/// The state of the sink `transform`.
+///
+/// # Safety
+/// `transform` is a sink from [`create`] whose state is live.
+unsafe fn state_of<'a>(transform: *mut XmlSecTransform) -> Option<&'a mut SinkState> {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        context::<*mut SinkState>(transform, &raw const SINK).and_then(|state| state.as_mut())
+    }
+}
+
+unsafe extern "C" fn sink_push_bin(
+    transform: *mut XmlSecTransform,
+    data: *const u8,
+    size: usize,
+    _final: c_int,
+    _ctx: *mut XmlSecTransformCtx,
+) -> c_int {
+    // SAFETY: the library pushes into its own sink, whose state is live.
+    let Some(state) = (unsafe { state_of(transform) }) else {
+        return -1;
+    };
+    if size == 0 {
+        return 0;
+    }
+    // The operation's allowance bounds what the sink holds: an object that
+    // gives more is refused at the chunk that crosses it.
+    if state
+        .limit
+        .checked_sub(state.bytes.len())
+        .is_none_or(|room| size > room)
+        || data.is_null()
+    {
+        state.exceeded = true;
+        return -1;
+    }
+    // SAFETY: the object pushes `size` readable bytes.
+    state
+        .bytes
+        .extend_from_slice(unsafe { std::slice::from_raw_parts(data, size) });
+    0
+}
+
+unsafe extern "C" fn sink_push_xml(
+    transform: *mut XmlSecTransform,
+    set: *mut XmlSecNodeSet,
+    _ctx: *mut XmlSecTransformCtx,
+) -> c_int {
+    // SAFETY: the library pushes into its own sink, whose state is live.
+    let Some(state) = (unsafe { state_of(transform) }) else {
+        return -1;
+    };
+    // The object may release the set once the push returns, so its members
+    // are read now. A null set holds every node, as libxmlsec1 reads it.
+    // SAFETY: a set the object pushed, live for the push.
+    state.nodes = Some(unsafe { Membership::of(set) });
+    0
+}
+
+/// A node set as libxmlsec1's membership test answered it for every node,
+/// attribute and namespace node of its document.
+#[derive(Default)]
+pub(super) struct Membership {
+    all: bool,
+    nodes: std::collections::BTreeSet<u64>,
+    attributes: BTreeMap<u64, Vec<(Option<String>, String)>>,
+    /// Each element's namespace nodes, by prefix, and whether the set holds
+    /// them.
+    namespaces: BTreeMap<u64, Vec<(Option<String>, bool)>>,
+}
+
+/// The tree node `node` is, as the core names it.
+fn external_of(node: *mut XmlNode) -> Option<u64> {
+    nodes::tree_node(node).map(|(_, node)| ExternalNode::from(node).0)
+}
+
+/// A namespace prefix, the default namespace as `None`.
+fn prefix_key(prefix: Option<&str>) -> Option<&str> {
+    prefix.filter(|prefix| !prefix.is_empty())
+}
+
+impl Membership {
+    /// What `set` holds of its document.
+    ///
+    /// # Safety
+    /// `set` is null or a live node set of a readable tree.
+    unsafe fn of(set: *mut XmlSecNodeSet) -> Self {
+        if set.is_null() {
+            return Self {
+                all: true,
+                ..Self::default()
+            };
+        }
+        // libxmlsec1's visibility test: a failing check (-1) counts as
+        // visible, as the C truth test does.
+        // SAFETY: a live set and nodes of its document.
+        let contains = |node: *mut XmlNode, parent: *mut XmlNode| unsafe {
+            xmlSecNodeSetContains(set, node, parent) != 0
+        };
+        let mut membership = Self::default();
+        // SAFETY: a live node set names its document.
+        let document = unsafe { (*set).doc }.cast::<XmlNode>();
+        let mut pending = vec![document];
+        while let Some(node) = pending.pop() {
+            let mut child = nodes::first_child(node);
+            while !child.is_null() {
+                pending.push(child);
+                child = nodes::next(child);
+            }
+            let Some(owner) = external_of(node) else {
+                continue;
+            };
+            if contains(node, nodes::parent(node)) {
+                membership.nodes.insert(owner);
+            }
+            if !nodes::is_element(node) {
+                continue;
+            }
+            for attribute in nodes::attributes(node) {
+                if contains(attribute.cast(), node)
+                    && let Some(name) = nodes::name(attribute)
+                {
+                    membership
+                        .attributes
+                        .entry(owner)
+                        .or_default()
+                        .push((nodes::namespace(attribute), name));
+                }
+            }
+            for namespace in nodes::namespace_nodes(node) {
+                let prefix = nodes::binding(namespace).and_then(|(prefix, _)| prefix);
+                let prefix = prefix_key(prefix.as_deref()).map(str::to_owned);
+                membership
+                    .namespaces
+                    .entry(owner)
+                    .or_default()
+                    .push((prefix, contains(namespace, node)));
+            }
+        }
+        membership
+    }
+}
+
+impl CallerNodeSet for Membership {
+    fn contains_node(&self, node: ExternalNode) -> bool {
+        self.all || self.nodes.contains(&node.0)
+    }
+
+    fn contains_attribute(
+        &self,
+        owner: ExternalNode,
+        namespace: Option<&str>,
+        local_name: &str,
+    ) -> bool {
+        self.all
+            || self.attributes.get(&owner.0).is_some_and(|held| {
+                held.iter().any(|(held_namespace, held_name)| {
+                    held_name == local_name && held_namespace.as_deref() == namespace
+                })
+            })
+    }
+
+    fn contains_namespace(&self, owner: ExternalNode, prefix: Option<&str>, _uri: &str) -> bool {
+        if self.all {
+            return true;
+        }
+        let prefix = prefix_key(prefix);
+        // An undeclared default namespace has no namespace node in the tree,
+        // and goes with its element.
+        match self.namespaces.get(&owner.0).and_then(|bindings| {
+            bindings
+                .iter()
+                .find(|(bound, _)| bound.as_deref() == prefix)
+        }) {
+            Some((_, held)) => *held,
+            None => self.nodes.contains(&owner.0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

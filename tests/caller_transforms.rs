@@ -265,9 +265,216 @@ fn signing_digests_the_step_output() {
     assert!(SignContext::new(&signer).sign_template(template).is_err());
 }
 
+/// A replayed chain converts a node set for an octet step on the replay's
+/// own account: a large element is refused by a small one before the step
+/// runs, as a built-in canonicalization would be.
+#[test]
+fn replay_charges_the_conversion_for_an_octet_step() {
+    use std::sync::Arc;
+    use structured_asn1::memory::{Memory, MemoryAccount};
+    use xml_sec::xmldsig::{
+        DsigError, ReplayError, ReplayMode, VerificationRequest, with_verified_request,
+    };
+    let template = format!(
+        concat!(
+            r##"<root xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><target Id="target">{payload}</target>"##,
+            r##"<ds:Signature><ds:SignedInfo>"##,
+            r##"<ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"##,
+            r##"<ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"##,
+            r##"<ds:Reference URI="#manifest"><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"##,
+            r##"<ds:DigestValue/></ds:Reference></ds:SignedInfo><ds:SignatureValue/>"##,
+            r##"<ds:Object><ds:Manifest Id="manifest"><ds:Reference Id="inside" URI="#target">"##,
+            r##"<ds:Transforms><ds:Transform Algorithm="urn:test:reverse"/></ds:Transforms>"##,
+            r##"<ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"##,
+            r##"<ds:DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</ds:DigestValue>"##,
+            r##"</ds:Reference></ds:Manifest></ds:Object></ds:Signature></root>"##
+        ),
+        payload = "x".repeat(65536)
+    );
+    let registry = Registry::new();
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let output = SignContext::new(&signer)
+        .caller_transforms(&registry)
+        .sign_template(&template)
+        .expect("signing")
+        .output;
+    let document = xml_sec::XmlDocument::parse(output).expect("signed document");
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let context = VerifyContext::new()
+        .key(&key)
+        .process_manifests(true)
+        .caller_transforms(&registry);
+    let account = Memory::new(Arc::new(MemoryAccount::new(1 << 22, 1 << 28)));
+    with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &account,
+        |session| {
+            let current = Memory::new(Arc::new(MemoryAccount::new(4096, 1 << 24)));
+            session
+                .with_query(
+                    session.evidence().signatures()[0].identity(),
+                    &current,
+                    |selected| {
+                        let result = selected.replay_reference(
+                            session
+                                .view()
+                                .node_for_id("inside", &[])
+                                .expect("reference"),
+                            ReplayMode::ReferenceOutput,
+                            &mut |_: &[u8]| Ok::<_, ()>(()),
+                        );
+                        assert!(
+                            matches!(
+                                result,
+                                Err(ReplayError::Processing(DsigError::SharedExecution(
+                                    structured_asn1::memory::MemoryError::LimitExceeded
+                                )))
+                            ),
+                            "{result:?}"
+                        );
+                        Ok::<_, ()>(())
+                    },
+                )
+                .expect("query");
+            Ok(())
+        },
+    )
+    .expect("session");
+}
+
+/// Gives the first `DigestValue` of the document as it reads it when
+/// resolved: a step that reaches outside its input through its element.
+struct Peek {
+    seen: std::cell::RefCell<Vec<u8>>,
+}
+
+impl CallerTransform for Peek {
+    fn execute<'a>(
+        &self,
+        _input: CallerInput<'_, 'a>,
+        _allowance: CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        Ok(CallerData::Octets(self.seen.borrow().clone()))
+    }
+}
+
+impl CallerTransforms for Peek {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        vec![(
+            "urn:test:peek".to_owned(),
+            CallerTransformShape {
+                input: CallerDataKind::Octets,
+                output: CallerDataKind::Octets,
+            },
+        )]
+    }
+
+    fn resolve(&self, _: &str, transform: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        let value = transform
+            .node
+            .document()
+            .descendants()
+            .find(|node| node.tag_name().name() == "DigestValue")
+            .and_then(xml_sec::Node::text)
+            .unwrap_or("");
+        *self.seen.borrow_mut() = value.as_bytes().to_vec();
+        Some(self)
+    }
+}
+
+/// A step that reads another reference's `DigestValue` is digested after
+/// that value is filled, so the signature verifies.
+#[test]
+fn a_caller_step_waits_for_the_values_it_can_read() {
+    let template = concat!(
+        r#"<root><data Id="d">hello</data><other Id="e">x</other>"#,
+        r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+        r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+        r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+        r##"<Reference URI="#d"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"##,
+        r#"<DigestValue/></Reference>"#,
+        r##"<Reference URI="#e"><Transforms><Transform Algorithm="urn:test:peek"/></Transforms>"##,
+        r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+        r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"#
+    );
+    let peek = Peek {
+        seen: std::cell::RefCell::new(Vec::new()),
+    };
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let document = SignContext::new(&signer)
+        .caller_transforms(&peek)
+        .sign_template(template)
+        .expect("signing")
+        .output;
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let status = VerifyContext::new()
+        .key(&key)
+        .caller_transforms(&peek)
+        .verify(&document)
+        .map(|result| result.status);
+    assert!(
+        matches!(status, Ok(DsigStatus::Valid)),
+        "{status:?}\n{document}"
+    );
+}
+
+/// Lists its algorithm on the first read only.
+struct OnceListed {
+    registry: Registry,
+    reads: std::cell::Cell<usize>,
+}
+
+impl CallerTransforms for OnceListed {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        self.reads.set(self.reads.get() + 1);
+        if self.reads.get() == 1 {
+            self.registry.algorithms()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn resolve(
+        &self,
+        algorithm: &str,
+        transform: &CallerElement<'_>,
+    ) -> Option<&dyn CallerTransform> {
+        self.registry.resolve(algorithm, transform)
+    }
+}
+
+/// A signing reads the caller's algorithms once: every stage of it sees the
+/// list it admitted, whatever a later read would return.
+#[test]
+fn signing_reads_the_algorithms_once() {
+    let template = concat!(
+        r#"<root><data Id="d">hello</data>"#,
+        r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+        r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+        r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+        r##"<Reference URI="#d"><Transforms><Transform Algorithm="urn:test:reverse"/></Transforms>"##,
+        r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+        r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"#
+    );
+    let registry = OnceListed {
+        registry: Registry::new(),
+        reads: std::cell::Cell::new(0),
+    };
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let result = SignContext::new(&signer)
+        .caller_transforms(&registry)
+        .sign_template(template);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(registry.reads.get(), 1);
+}
+
 /// Hands its node set on unchanged.
+#[cfg(feature = "external-tree")]
 struct PassNodes;
 
+#[cfg(feature = "external-tree")]
 impl CallerTransform for PassNodes {
     fn execute<'a>(
         &self,
@@ -282,8 +489,10 @@ impl CallerTransform for PassNodes {
 }
 
 /// One node-set algorithm, `urn:test:reverse` in the documents above.
+#[cfg(feature = "external-tree")]
 struct NodeSetRegistry(PassNodes);
 
+#[cfg(feature = "external-tree")]
 impl CallerTransforms for NodeSetRegistry {
     fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
         vec![(
@@ -302,6 +511,7 @@ impl CallerTransforms for NodeSetRegistry {
 
 /// A node set crosses as nodes of the caller's tree: a parsed document has
 /// none, so a node-set step is refused rather than handed other nodes.
+#[cfg(feature = "external-tree")]
 #[test]
 fn a_node_set_step_needs_a_tree_backed_document() {
     let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
