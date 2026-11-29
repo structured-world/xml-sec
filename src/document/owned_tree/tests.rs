@@ -708,6 +708,47 @@ fn a_detached_replacement_is_not_charged_to_the_document() {
     );
 }
 
+/// The byte limit of a replacement measures the document as it is written:
+/// each document child on its own line and the white space outside the
+/// document element not written at all, so a replacement producing exactly
+/// the limit passes and one byte less refuses it.
+#[cfg(feature = "xmldsig")]
+#[test]
+fn a_document_level_replacement_is_measured_as_written() {
+    let written = |source: &str, child: usize, fragment: &str| {
+        let policy = VerificationPolicy::default();
+        let mut tree = OwnedTree::parse_with_policy(source, &policy).expect("the document parses");
+        let replaced = children(&tree, tree.document_node())[child];
+        let mut spent = 0;
+        let first = tree
+            .parse_replacing_within(replaced, fragment, &policy, &mut spent)
+            .expect("the replacement parses")
+            .expect("the fragment has nodes");
+        tree.replace_with_run(replaced, first)
+            .expect("the run replaces the node");
+        tree.serialize().len()
+    };
+    // The document element replaced by two document children, and the white
+    // space after the document element replaced by a comment.
+    for (source, child, fragment) in [("<r/>", 0, "<?pi x?><r2/>"), ("<r/>\n", 1, "<!--c-->")] {
+        let exact = written(source, child, fragment);
+        for (limit, admitted) in [(exact, true), (exact - 1, false)] {
+            let mut policy = VerificationPolicy::default();
+            policy.resources.max_xml_document_bytes = limit;
+            let mut tree =
+                OwnedTree::parse_with_policy(source, &policy).expect("the document parses");
+            let replaced = children(&tree, tree.document_node())[child];
+            let mut spent = 0;
+            let result = tree.parse_replacing_within(replaced, fragment, &policy, &mut spent);
+            assert_eq!(
+                result.is_ok(),
+                admitted,
+                "{source} {fragment} under {limit}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_node_of_an_entity_expansion_is_not_replaced() {
     // The document writes `&e;`, not the expansion, so `x` has no text of its

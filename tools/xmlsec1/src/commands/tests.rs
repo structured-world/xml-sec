@@ -737,9 +737,10 @@ fn compatibility_signing_policy_includes_every_implemented_algorithm() {
             DigestAlgorithm::Sha3_512,
         ]))
     );
-    // libxmlsec1 signs with the keys it verifies with, 512-bit ones included.
+    // libxmlsec1 signs with the keys it verifies with: 512-bit RSA ones
+    // included, DSA from the smallest size the DSA provider takes.
     assert_eq!(policy.rsa_keys.minimum_modulus_bits, 512);
-    assert_eq!(policy.dsa_keys.minimum_modulus_bits, 512);
+    assert_eq!(policy.dsa_keys.minimum_modulus_bits, 1024);
 }
 
 fn testdata(name: &str) -> PathBuf {
@@ -1623,7 +1624,7 @@ fn compatibility_verification_uses_libxmlsec_here_semantics() {
         xml_sec::policy::OpcRelationshipEdition::Ecma2012
     );
     assert_eq!(policy.key_trust.rsa_keys.minimum_modulus_bits, 512);
-    assert_eq!(policy.key_trust.dsa_keys.minimum_modulus_bits, 512);
+    assert_eq!(policy.key_trust.dsa_keys.minimum_modulus_bits, 1024);
     assert_eq!(policy.hmac.minimum_key_bits, 40);
     assert_eq!(policy.uris.key_info_references, UriTypeSet::SAME_DOCUMENT);
 }

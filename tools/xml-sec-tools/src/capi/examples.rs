@@ -14,7 +14,8 @@
 
 use super::{
     Library, Mode, Program, Target, XMLSEC1_CRATE, checked, compile_step, compiler,
-    first_difference, oracle_compile_step, oracle_program_step, program_step, standard_output,
+    first_difference, keep_outputs, oracle_compile_step, oracle_program_step, program_step,
+    standard_output,
 };
 use crate::repo::{Failure, Run, root};
 use std::collections::BTreeSet;
@@ -28,6 +29,10 @@ const EXAMPLES: &str = "donors/xmlsec/examples";
 
 /// The directory of `port.h`, relative to the crate.
 const PORT: &str = "tests/examples";
+
+/// Where outputs are kept past the run, relative to the repository, as the
+/// other programs' outputs are.
+const KEPT: &str = "target/capi-xmlsec1";
 
 /// Each libxml2 tree call to the tree function it is shaped like, and each
 /// call that reads a file to the helper of `port.h` that reads it in the
@@ -353,8 +358,13 @@ pub(crate) fn qualify(
                 compare(&label, &expected, &run_ours(runner)?)?;
             }
             Check::Decrypted { decrypt, key } => {
+                // Kept where a failed comparison keeps its outputs: a random
+                // encryption cannot be produced again to inspect it.
+                let kept = root().join(KEPT);
+                std::fs::create_dir_all(&kept)
+                    .map_err(|error| format!("create {}: {error}", kept.display()))?;
                 let write = |side: &str, text: String| {
-                    let path = scratch.join(format!("example-{index}-{}-{side}.xml", case.program));
+                    let path = kept.join(format!("example-{index}-{}-{side}.xml", case.program));
                     std::fs::write(&path, text)
                         .map_err(|error| format!("write {}: {error}", path.display()))?;
                     Ok::<_, String>(path)
@@ -455,10 +465,16 @@ fn build(
 
 /// Fails with the first line where `actual` differs from `expected`.
 fn compare(label: &str, expected: &str, actual: &str) -> Result<(), Failure> {
-    match first_difference(expected, actual) {
-        None => Ok(()),
-        Some(difference) => {
-            Err(format!("example {label} prints differently from libxmlsec1: {difference}").into())
-        }
+    if expected == actual {
+        return Ok(());
     }
+    // Lines agree when only the line endings or a final newline differ.
+    let difference = first_difference(expected, actual)
+        .unwrap_or_else(|| "the outputs differ in line endings or a final newline".to_owned());
+    let name: String = label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let kept = keep_outputs(&format!("example-{name}"), expected, actual);
+    Err(format!("example {label} prints differently from libxmlsec1: {difference}{kept}").into())
 }

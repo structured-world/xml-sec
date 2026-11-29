@@ -1,4 +1,4 @@
-use super::{CASES, Check, port};
+use super::{CASES, Check, compare, port};
 
 /// The port renames each libxml2 tree call and each file read to the call
 /// of the library or of `port.h` with the same parameters, and puts
@@ -85,6 +85,19 @@ fn a_program_without_libxml2_is_refused() {
     assert_eq!(
         port("#include <xmlsec/xmlsec.h>\nint main(void) { return 0; }\n"),
         Err("the program includes no libxml2 header".into())
+    );
+}
+
+/// Outputs agree only when equal to the byte: a missing final newline is a
+/// difference even though every line reads the same.
+#[test]
+fn outputs_differing_only_in_a_final_newline_do_not_agree() {
+    assert!(compare("same-line", "<root/>\n", "<root/>\n").is_ok());
+    let error = compare("final-newline", "<root/>\n", "<root/>").expect_err("a difference");
+    assert!(
+        error.message.contains("line endings or a final newline"),
+        "{}",
+        error.message
     );
 }
 
