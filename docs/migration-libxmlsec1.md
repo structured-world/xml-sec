@@ -29,7 +29,8 @@ transforms and key data of a context narrow further on top.
 | New or ported Rust application | Compile typed policy and use `XmlSecurity` with explicit provider, keys and expected targets |
 | C calls such as `xmlSecDSigCtxVerify` | Requires an application port; source/ABI compatibility is not delivered |
 | Documents held as an `xmlDocPtr` | Port the tree calls to the tree functions of `xml-sec-libxml2` (`xmlFoo` becomes `xsFoo`, node fields are read through accessors) and use the [C API](c-api.md#tree-documents) on a tree document, which signs, verifies, encrypts and decrypts the tree in place; no libxml2 is involved |
-| Backend-specific key pointers or custom transform classes | No pointer/layout equivalence; use provider-neutral Rust handles or retain the existing integration |
+| Backend-specific key pointers | No pointer/layout equivalence; use provider-neutral Rust handles or retain the existing integration |
+| Custom transform klasses registered with `xmlSecTransformIdsRegister` | Run inside `xmlSecDSigCtxSign`, `xmlSecDSigCtxVerify` and `xmlSecEncCtxDecrypt` as steps of the core's chain, admitted by the operation's policy and charged to its budgets; each run reads a fresh object from its `Transform` element, and a klass that takes and gives node sets runs when verifying and decrypting but not while signing. In Rust, an operation context takes the same through `caller_transforms` (`xmldsig::caller`) |
 
 The [CLI guide](cli.md) owns complete option, output and exit semantics. Use a
 distinct executable path during qualification, not a system-wide replacement.
