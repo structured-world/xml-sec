@@ -124,9 +124,13 @@ pub fn serialize_with_options(doc: &Document, options: &SerializeOptions) -> Str
     // xmlDocContentDumpOutput writes them. White space outside the document
     // element is not document content (XML 1.0 section 2.8, Misc), which
     // libxml2 keeps no node for, so the white-space text the parser records
-    // there is not written.
+    // there is not written; other text a caller links there is written.
     for child in doc.children(doc.root()) {
-        if matches!(doc.node(child).kind, NodeKind::Text { .. }) {
+        if let NodeKind::Text { content } = &doc.node(child).kind
+            && content
+                .bytes()
+                .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+        {
             continue;
         }
         serialize_node(
@@ -661,6 +665,30 @@ mod tests {
                 assert_eq!(dispatched, direct);
             }
         }
+    }
+
+    #[test]
+    fn document_level_text_is_written_unless_it_is_white_space() {
+        // White space outside the document element is no document content and
+        // is not written; text a caller appends there is content and is kept.
+        let mut doc = Document::new();
+        let root = doc.root();
+        let elem = doc.create_node(NodeKind::Element {
+            name: "r".to_string(),
+            prefix: None,
+            namespace: None,
+            attributes: vec![],
+        });
+        doc.append_child(root, elem);
+        let space = doc.create_node(NodeKind::Text {
+            content: "\n  ".to_string(),
+        });
+        doc.append_child(root, space);
+        let text = doc.create_node(NodeKind::Text {
+            content: "payload".to_string(),
+        });
+        doc.append_child(root, text);
+        assert_eq!(serialize(&doc), "<?xml version=\"1.0\"?>\n<r/>\npayload\n");
     }
 
     #[test]
