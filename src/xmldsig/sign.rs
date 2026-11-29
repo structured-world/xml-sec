@@ -2067,7 +2067,9 @@ impl<'a> SignContext<'a> {
             self.xml_backend,
         );
         if let Some(callers) = self.caller_transforms {
-            budgets.xpath_parse.admit_callers(callers);
+            budgets
+                .xpath_parse
+                .admit_callers(super::transforms::AdmittedCallers::read(callers));
         }
         budgets
     }
@@ -3078,7 +3080,11 @@ impl<'a> SignContext<'a> {
             key_info_content,
             generated,
         )?;
-        record_signing_references(&operation, &analyzed.0);
+        #[cfg(feature = "external-tree")]
+        let caller_nodes = document.is_tree_backed();
+        #[cfg(not(feature = "external-tree"))]
+        let caller_nodes = false;
+        record_signing_references(&operation, &analyzed.0, caller_nodes);
         let (plan_nodes, pending_digests) = fill_analyzed_reference_digest_values(
             document,
             transform_options,
@@ -3546,18 +3552,28 @@ fn record_signing_methods(
 /// Record the URI class, digest and transforms of every Reference the
 /// operation digests, and the Manifest processing it applied, in the order
 /// verification records them; reference analysis refuses each Reference the
-/// policy denies.
-fn record_signing_references(operation: &SigningExecution<'_>, inputs: &SigningReferenceInputs) {
+/// policy denies. `caller_nodes` tells whether the document names the
+/// caller's nodes.
+fn record_signing_references(
+    operation: &SigningExecution<'_>,
+    inputs: &SigningReferenceInputs,
+    caller_nodes: bool,
+) {
     use crate::policy::{PolicyDecision, UriRole};
     for reference in &inputs.signed_info {
-        record_signing_reference(operation, reference, UriRole::Reference);
+        record_signing_reference(operation, reference, UriRole::Reference, caller_nodes);
     }
     operation.record_policy(PolicyDecision::Manifests(
         operation.policy().manifest_processing,
     ));
     if inputs.process_manifests {
         for reference in &inputs.manifests {
-            record_signing_reference(operation, reference, UriRole::ManifestReference);
+            record_signing_reference(
+                operation,
+                reference,
+                UriRole::ManifestReference,
+                caller_nodes,
+            );
         }
     }
 }
@@ -3566,6 +3582,7 @@ fn record_signing_reference(
     operation: &SigningExecution<'_>,
     reference: &SigningReference,
     role: crate::policy::UriRole,
+    caller_nodes: bool,
 ) {
     use crate::policy::{AlgorithmRole, PolicyDecision};
     let class = super::UriClass::of(&reference.uri);
@@ -3575,7 +3592,9 @@ fn record_signing_reference(
         reference.digest_method.uri(),
     ));
     let external = class == super::UriClass::External;
-    for algorithm in super::transforms::transform_algorithms(external, &reference.transforms) {
+    for algorithm in
+        super::transforms::transform_algorithms(external, &reference.transforms, caller_nodes)
+    {
         operation.record_policy(PolicyDecision::algorithm(
             AlgorithmRole::Transform,
             algorithm,

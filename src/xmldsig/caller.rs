@@ -230,6 +230,21 @@ pub trait CallerTransforms {
     /// itself keeps its own transform.
     fn algorithms(&self) -> Vec<(String, CallerTransformShape)>;
 
+    /// The shape of the transform of single `<Transform>` elements of a
+    /// tree-backed document, named by their nodes of the caller's tree, where
+    /// it differs from the shape [`Self::algorithms`] gives their algorithm
+    /// (a transform whose parameters decide what it takes or gives). The core
+    /// reads it once per operation, with the algorithms; none by default.
+    #[cfg(feature = "external-tree")]
+    fn element_shapes(
+        &self,
+    ) -> Vec<(
+        crate::document::external::ExternalNode,
+        CallerTransformShape,
+    )> {
+        Vec::new()
+    }
+
     /// The transform of `algorithm` for the `<Transform>` element
     /// `transform`, which holds its parameters; `None` when the caller has
     /// none for that element.

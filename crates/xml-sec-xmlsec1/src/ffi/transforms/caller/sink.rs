@@ -8,7 +8,7 @@ use xml_sec::document::external::ExternalNode;
 use xml_sec::xmldsig::caller::{CallerAllowance, CallerNodeSet};
 
 use super::super::super::nodeset::{XmlSecNodeSet, xmlSecNodeSetContains};
-use super::super::super::tree::{XmlNode, nodes};
+use super::super::super::tree::{XmlDoc, XmlNode, nodes};
 use super::super::ctx::XmlSecTransformCtx;
 use super::super::{
     WithContext, XmlSecTransform, XmlSecTransformKlass, context, xmlSecTransformCreate,
@@ -17,21 +17,30 @@ use super::super::{
 
 /// What a sink received.
 pub(super) struct SinkState {
-    /// The most the sink takes.
+    /// The most the sink takes; the membership tests of every push spend
+    /// one count.
     allowance: CallerAllowance,
+    /// The document of the operation, the only one whose nodes the core
+    /// names.
+    document: *mut XmlDoc,
     pub(super) bytes: Vec<u8>,
     /// Whether the object pushed more than the allowance takes.
     pub(super) exceeded: bool,
-    /// The node set the object pushed, as it was at the push.
+    /// Whether the object pushed a node set of another document.
+    pub(super) foreign: bool,
+    /// The node set the object pushed last, as it was at the push: a later
+    /// push replaces an earlier one, as it replaces a klass's input.
     pub(super) nodes: Option<Membership>,
 }
 
 impl SinkState {
-    pub(super) fn new(allowance: CallerAllowance) -> Self {
+    pub(super) fn new(allowance: CallerAllowance, document: *mut XmlDoc) -> Self {
         Self {
             allowance,
+            document,
             bytes: Vec::new(),
             exceeded: false,
+            foreign: false,
             nodes: None,
         }
     }
@@ -128,11 +137,18 @@ unsafe extern "C" fn sink_push_xml(
     let Some(state) = (unsafe { state_of(transform) }) else {
         return -1;
     };
+    // Nodes of another document have no name in the operation's document.
+    // SAFETY: a set the object pushed, live for the push.
+    if !set.is_null() && unsafe { (*set).doc } != state.document {
+        state.foreign = true;
+        return -1;
+    }
     // The object may release the set once the push returns, so its members
     // are read now, within the operation's allowance for tests and nodes. A
     // null set holds every node, as libxmlsec1 reads it.
+    let (tests, held) = (&mut state.allowance.node_tests, state.allowance.nodes);
     // SAFETY: a set the object pushed, live for the push.
-    if let Some(nodes) = unsafe { Membership::of(set, state.allowance) } {
+    if let Some(nodes) = unsafe { Membership::of(set, tests, held) } {
         state.nodes = Some(nodes);
         0
     } else {
@@ -164,25 +180,26 @@ fn prefix_key(prefix: Option<&str>) -> Option<&str> {
 }
 
 impl Membership {
-    /// What `set` holds of its document; `None` once reading it takes more
-    /// membership tests, or it holds more nodes, than `allowance` grants,
-    /// each refused before it is tested or stored.
+    /// What `set` holds of its document, each membership test spent from
+    /// `tests`; `None` once reading it takes more tests than remain, or it
+    /// holds more than `nodes` members, each refused before it is tested or
+    /// stored.
     ///
     /// # Safety
     /// `set` is null or a live node set of a readable tree.
-    unsafe fn of(set: *mut XmlSecNodeSet, allowance: CallerAllowance) -> Option<Self> {
+    unsafe fn of(set: *mut XmlSecNodeSet, tests: &mut usize, nodes: usize) -> Option<Self> {
         if set.is_null() {
             return Some(Self {
                 all: true,
                 ..Self::default()
             });
         }
-        let (mut tests, mut held) = (allowance.node_tests, allowance.nodes);
+        let mut held = nodes;
         // libxmlsec1's visibility test: a failing check (-1) counts as
         // visible, as the C truth test does; every test and every member
         // held spends the allowance first.
         let mut contains = |node: *mut XmlNode, parent: *mut XmlNode| -> Option<bool> {
-            tests = tests.checked_sub(1)?;
+            *tests = tests.checked_sub(1)?;
             // SAFETY: a live set and nodes of its document.
             let contained = unsafe { xmlSecNodeSetContains(set, node, parent) } != 0;
             if contained {

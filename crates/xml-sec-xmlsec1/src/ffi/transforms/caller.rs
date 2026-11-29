@@ -212,6 +212,15 @@ impl CallerTransforms for KlassTransforms {
         algorithms
     }
 
+    /// Objects of one klass may take or give other data than its first
+    /// object, as their parameters decide: each element keeps its own.
+    fn element_shapes(&self) -> Vec<(ExternalNode, CallerTransformShape)> {
+        self.steps
+            .iter()
+            .map(|step| (step.element, step.shape))
+            .collect()
+    }
+
     fn resolve(
         &self,
         algorithm: &str,
@@ -264,7 +273,8 @@ impl KlassStep {
     ) -> Result<CallerData<'static>, CallerTransformError> {
         let run = self.object()?;
         let object = run.pointer();
-        let mut state = sink::SinkState::new(allowance);
+        // SAFETY: a live element of the operation's tree.
+        let mut state = sink::SinkState::new(allowance, unsafe { xsNodeGetDoc(self.node) });
         // SAFETY: a live object, linked to the adapter's sink for the push
         // only; the sink is destroyed before the state.
         let pushed = unsafe {
@@ -288,6 +298,9 @@ impl KlassStep {
         };
         if state.exceeded {
             return Err(self.failure("the klass produced more than the operation allows"));
+        }
+        if state.foreign {
+            return Err(self.failure("the klass gave nodes of another document"));
         }
         if pushed < 0 {
             return Err(self.failure("the klass failed to process its input"));
@@ -329,7 +342,12 @@ impl KlassStep {
         // SAFETY: a live element; the set takes the XPath node set.
         let input = nodes::tree_node(self.node).map_or(std::ptr::null_mut(), |(slot, _)| unsafe {
             super::xpath::node_set(slot, selected).map_or(std::ptr::null_mut(), |set| {
-                xmlSecNodeSetCreate(xsNodeGetDoc(self.node), set, NORMAL)
+                let wrapper = xmlSecNodeSetCreate(xsNodeGetDoc(self.node), set, NORMAL);
+                if wrapper.is_null() {
+                    // The wrapper takes the set only when it is created.
+                    nodes::node_set_free(set);
+                }
+                wrapper
             })
         });
         if input.is_null() {
@@ -342,6 +360,11 @@ impl KlassStep {
         unsafe {
             let output = self.run(allowance, |object| {
                 let pushed = xmlSecTransformPushXml(object, input, ctx);
+                // A klass may give its input on (`outNodes = inNodes`), or
+                // extend it in place; either way the set stays ours.
+                if (*object).out_nodes == input {
+                    (*object).out_nodes = std::ptr::null_mut();
+                }
                 if (*object).in_nodes == input {
                     (*object).in_nodes = std::ptr::null_mut();
                 }

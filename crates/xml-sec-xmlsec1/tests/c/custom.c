@@ -184,6 +184,40 @@ static xmlSecTransformKlass note_klass = {
     NULL,
 };
 
+/* Gives the node set it is pushed, as it is: its output is its input. */
+static int pass_runs = 0;
+
+static int pass_execute(xmlSecTransformPtr transform, int last, xmlSecTransformCtxPtr ctx) {
+    (void)last;
+    (void)ctx;
+    ++pass_runs;
+    transform->outNodes = transform->inNodes;
+    return transform->inNodes != NULL ? 0 : -1;
+}
+
+static xmlSecTransformKlass pass_klass = {
+    sizeof(xmlSecTransformKlass),
+    sizeof(xmlSecTransform),
+    BAD_CAST "pass",
+    BAD_CAST "urn:test:pass",
+    xmlSecTransformUsageDSigTransform,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultGetDataType,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultPushXml,
+    xmlSecTransformDefaultPopXml,
+    pass_execute,
+    NULL,
+    NULL,
+};
+
 /* Pushes the subtree of the Note element on with its own push method and
  * releases that set once the push returns, keeping no output nodes. */
 static int forward_push_xml(xmlSecTransformPtr transform, xmlSecNodeSetPtr nodes,
@@ -446,6 +480,34 @@ static const char note_signed[] =
     "</Signature>\n"
     "</Envelope>";
 
+/* The template of `template_with(&reverse_klass, &pass_klass)` as
+ * libxmlsec1 signs it with the HMAC key. */
+static const char pass_signed[] =
+    "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data><Note "
+    "Id=\"note\">second</Note><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\n"
+    "<SignedInfo>\n"
+    "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\n"
+    "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>\n"
+    "<Reference URI=\"#data\">\n"
+    "<Transforms>\n"
+    "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>\n"
+    "<Transform Algorithm=\"urn:test:reverse\"/>\n"
+    "</Transforms>\n"
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\n"
+    "<DigestValue>zWqstY+8XxChcO1mj9AKwY4PhXThMk2UZzq1Yq4ZGj8=</DigestValue>\n"
+    "</Reference>\n"
+    "<Reference URI=\"#note\">\n"
+    "<Transforms>\n"
+    "<Transform Algorithm=\"urn:test:pass\"/>\n"
+    "</Transforms>\n"
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\n"
+    "<DigestValue>jmX/dzkiBW0G+qSooF1O5Woivho+PzwPs7ny+oTpyl4=</DigestValue>\n"
+    "</Reference>\n"
+    "</SignedInfo>\n"
+    "<SignatureValue>UCbY8olkZoKUUPQh/Do5rw/kU6Cf3JTxdhr1GfFCqeg=</SignatureValue>\n"
+    "</Signature>\n"
+    "</Envelope>";
+
 /* The template of `template_with(&dual_klass, &forward_klass)` as
  * libxmlsec1 signs it with the HMAC key. */
 static const char pushed_signed[] =
@@ -566,6 +628,19 @@ int main(void) {
            xmlSecTransformIdsRegister(&note_klass), xmlSecTransformIdsRegister(&forward_klass),
            xmlSecTransformIdsRegister(&dual_klass));
     printf("register salted: %d\n", xmlSecTransformIdsRegister(&salted_klass));
+    printf("register pass: %d\n", xmlSecTransformIdsRegister(&pass_klass));
+
+    /* A node-set klass giving its input on: the reference context releases
+     * the klass object, and the input set once, after the verification. */
+    printf("pass-through klass\n");
+    doc = xsReadMemory(pass_signed, (int)strlen(pass_signed), "pass.xml", NULL, 0);
+    {
+        static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
+        xmlSecAddIDs(doc, NULL, ids);
+    }
+    verify("verify", doc);
+    printf("  runs: %d\n", pass_runs);
+    xsFreeDoc(doc);
 
     /* A pre-execute callback configures the object the reference context
      * read; the signing and the verification run that object. */

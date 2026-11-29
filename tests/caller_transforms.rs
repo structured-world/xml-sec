@@ -455,12 +455,59 @@ fn a_manifest_caller_step_keeps_the_manifest_order() {
         .verify(&output)
         .expect("verification completes");
     assert!(result.status == DsigStatus::Valid, "{result:?}\n{output}");
+    assert_eq!(result.manifest_references.len(), 1, "{result:?}");
     assert!(
-        result
-            .manifest_references
-            .iter()
-            .all(|reference| reference.status == DsigStatus::Valid),
+        result.manifest_references[0].status == DsigStatus::Valid,
         "{result:?}"
+    );
+}
+
+/// The reverse step, declared as taking octets or node sets.
+struct EitherRegistry(Registry);
+
+impl CallerTransforms for EitherRegistry {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        vec![(
+            REVERSE.to_owned(),
+            CallerTransformShape {
+                input: CallerDataKind::Either,
+                output: CallerDataKind::Octets,
+            },
+        )]
+    }
+
+    fn resolve(
+        &self,
+        algorithm: &str,
+        transform: &CallerElement<'_>,
+    ) -> Option<&dyn CallerTransform> {
+        self.0.resolve(algorithm, transform)
+    }
+}
+
+/// A step taking either data receives a parsed document's node set as its
+/// implicit C14N, and the audit names that conversion as it names every
+/// transform the operation ran.
+#[test]
+fn the_audit_names_the_conversion_a_step_taking_either_runs() {
+    use xml_sec::policy::{AlgorithmRole, PolicyDecision};
+    use xml_sec::xmldsig::DEFAULT_IMPLICIT_C14N_URI;
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let registry = EitherRegistry(Registry::new());
+    let result = VerifyContext::new()
+        .key(&key)
+        .caller_transforms(&registry)
+        .verify(&signed(&reversed_element()))
+        .expect("verification completes");
+    assert!(result.status == DsigStatus::Valid, "{result:?}");
+    assert!(
+        result.policy.decisions.iter().any(|decision| matches!(
+            decision,
+            PolicyDecision::Algorithm { role: AlgorithmRole::Transform, uri }
+                if uri == DEFAULT_IMPLICIT_C14N_URI
+        )),
+        "{:?}",
+        result.policy
     );
 }
 
@@ -671,6 +718,23 @@ fn a_cipher_reference_runs_the_step() {
         decrypted.output,
         DecryptedContent::Bytes(b"reversed ciphertext".to_vec())
     );
+    // The decryption reads the algorithms once: a registry listing them on
+    // the first read only still has its step run.
+    let once = OnceListed {
+        registry: Registry::new(),
+        reads: std::cell::Cell::new(0),
+    };
+    let decrypted = DecryptContext::new(&resolver)
+        .policy(policy.clone())
+        .external_resources(&resources)
+        .caller_transforms(&once)
+        .decrypt(&xml)
+        .expect("the admitted list serves every chain of the decryption");
+    assert_eq!(
+        decrypted.output,
+        DecryptedContent::Bytes(b"reversed ciphertext".to_vec())
+    );
+    assert_eq!(once.reads.get(), 1);
     // Without the registry the algorithm is unknown to the core.
     assert!(
         DecryptContext::new(&resolver)

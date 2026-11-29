@@ -542,7 +542,10 @@ impl<'a> VerifyContext<'a> {
         let budgets =
             VerificationOperationBudgets::with_transforms(&self.policy, transforms, self.utc_facts);
         if let Some(callers) = self.caller_transforms {
-            budgets.xpath_parse.borrow_mut().admit_callers(callers);
+            budgets
+                .xpath_parse
+                .borrow_mut()
+                .admit_callers(super::transforms::AdmittedCallers::read(callers));
         }
         budgets
     }
@@ -3418,6 +3421,7 @@ fn record_signed_info_decisions(
     >,
     signed_info: &super::parse::SignedInfo,
     policy: &crate::policy::VerificationPolicy,
+    caller_nodes: bool,
 ) {
     use crate::policy::{AlgorithmRole, PolicyDecision, UriRole};
     if let Some(validity) = &policy.validity {
@@ -3432,15 +3436,17 @@ fn record_signed_info_decisions(
         signed_info.c14n_method.uri(),
     ));
     for reference in &signed_info.references {
-        record_reference_decisions(operation, reference, UriRole::Reference);
+        record_reference_decisions(operation, reference, UriRole::Reference, caller_nodes);
     }
 }
 
-/// Record the URI class, digest and transforms of one admitted Reference.
+/// Record the URI class, digest and transforms of one admitted Reference of
+/// a document that names the caller's nodes when `caller_nodes`.
 fn record_reference_decisions<P, B>(
     operation: &OperationExecutionContext<P, B>,
     reference: &Reference,
     role: crate::policy::UriRole,
+    caller_nodes: bool,
 ) {
     use crate::policy::{AlgorithmRole, PolicyDecision};
     let class = reference.uri.as_deref().map(classify_uri);
@@ -3452,7 +3458,9 @@ fn record_reference_decisions<P, B>(
         reference.digest_method.uri(),
     ));
     let external = class == Some(UriClass::External);
-    for algorithm in super::transforms::transform_algorithms(external, &reference.transforms) {
+    for algorithm in
+        super::transforms::transform_algorithms(external, &reference.transforms, caller_nodes)
+    {
         operation.record_policy(PolicyDecision::algorithm(
             AlgorithmRole::Transform,
             algorithm,
@@ -3547,7 +3555,12 @@ fn prepare_verification_signature<'a, C: VerificationCapture>(
     )?;
     capture.method(view, signed_info_node, signed_info.signature_method)?;
     validate_verification_inputs(&signed_info, ctx)?;
-    record_signed_info_decisions(operation, &signed_info, &ctx.policy);
+    record_signed_info_decisions(
+        operation,
+        &signed_info,
+        &ctx.policy,
+        super::transforms::names_caller_nodes(signed_info_node),
+    );
     let remaining_reference_capacity = ctx
         .policy
         .resources
@@ -6080,7 +6093,12 @@ fn evaluate_manifest_reference<C: VerificationCapture>(
         ctx.allowed_transform_uris(),
     ) {
         Ok(()) => {
-            record_reference_decisions(operation, reference, UriRole::ManifestReference);
+            record_reference_decisions(
+                operation,
+                reference,
+                UriRole::ManifestReference,
+                super::transforms::names_caller_nodes(signature_node),
+            );
             match process_reference_with_options(
                 reference,
                 resolver,

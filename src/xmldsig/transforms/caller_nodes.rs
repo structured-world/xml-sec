@@ -13,15 +13,20 @@ use super::super::types::{NodeSetMaterializationBudget, TransformError};
 
 /// The members of `nodes` as the caller's tree nodes, in document order: a
 /// node, then its namespace nodes, then its attributes. A text node joined
-/// from adjacent tree text is each of its tree nodes.
+/// from adjacent tree text is each of its tree nodes. Every node, namespace
+/// and attribute tested is charged to `filter`, as a built-in filter's tests
+/// are; the list holds no more than the members of `nodes`, which their
+/// projection already bounds, and the tree nodes of their joined text.
 ///
 /// # Errors
 /// A member with no node of the caller's tree (an untree-backed document,
-/// text an entity produced), or an exhausted budget of the projection.
+/// text an entity produced), or an exhausted budget.
 pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage>(
     nodes: &Projection<'d, K, D>,
+    filter: &super::NodeFilterWorkBudget,
 ) -> Result<Vec<SelectedNode<'d>>, TransformError> {
     let document = nodes.document();
+    nodes.admit_walk(document.node_count())?;
     let external = |node: Node<'d, 'd, D>| {
         document
             .external_node(node.id())
@@ -29,6 +34,8 @@ pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage>(
     };
     let mut selected = Vec::new();
     for node in document.root().descendants() {
+        // The node itself, then each namespace and attribute of an element.
+        filter.charge(1 + node.namespaces().len() + node.attributes().len())?;
         if nodes.contains_tree(node)? {
             match document.external_text_run(node.id()) {
                 Some(run) => {
@@ -90,22 +97,24 @@ pub(super) fn projection_of<'d, K: Keys, D: DomStorage>(
     };
     let mut projection = like.empty_like();
     for node in document.root().descendants() {
-        // The node itself, then each namespace and attribute of an element.
-        filter.charge(1 + node.namespaces().len() + node.attributes().len())?;
-        let held = match document.external_text_run(node.id()) {
-            Some(run) => {
-                let mut verdict = None;
-                for part in run {
-                    let contained =
-                        set.contains_node(part.ok_or(TransformError::CrossDocumentNodeSetInput)?);
-                    if verdict.is_some_and(|previous| previous != contained) {
-                        return Err(TransformError::CrossDocumentNodeSetInput);
-                    }
-                    verdict = Some(contained);
+        // Each namespace and attribute of an element; the node is charged
+        // per membership test below, once for each part of joined text.
+        filter.charge(node.namespaces().len() + node.attributes().len())?;
+        let held = if let Some(run) = document.external_text_run(node.id()) {
+            let mut verdict = None;
+            for part in run {
+                filter.charge(1)?;
+                let contained =
+                    set.contains_node(part.ok_or(TransformError::CrossDocumentNodeSetInput)?);
+                if verdict.is_some_and(|previous| previous != contained) {
+                    return Err(TransformError::CrossDocumentNodeSetInput);
                 }
-                verdict.unwrap_or(false)
+                verdict = Some(contained);
             }
-            None => set.contains_node(external(node)?),
+            verdict.unwrap_or(false)
+        } else {
+            filter.charge(1)?;
+            set.contains_node(external(node)?)
         };
         if held {
             projection.insert_tree(node, Some(budget))?;

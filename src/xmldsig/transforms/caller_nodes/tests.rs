@@ -37,6 +37,134 @@ impl ExternalTree for Tree {
     fn release(&mut self, _: usize) {}
 }
 
+/// `<r>` holding `parts` adjacent text nodes, which the core joins into one.
+struct Text {
+    parts: u64,
+}
+
+impl ExternalTree for Text {
+    fn document(&self) -> ExternalNode {
+        ExternalNode(1)
+    }
+    fn project(&self, sink: &mut TreeSink<'_>) -> Result<(), ParseError> {
+        sink.begin_element(ExternalNode(2), "r", None, None)?;
+        sink.open_element()?;
+        for part in 0..self.parts {
+            sink.text(ExternalNode(3 + part), "t")?;
+        }
+        sink.end_element()
+    }
+    fn apply(&mut self, _: &[TreeEdit<'_>]) -> Result<(), TreeEditError> {
+        Err(TreeEditError("read-only".into()))
+    }
+    fn checkpoint(&mut self) -> usize {
+        0
+    }
+    fn rollback(&mut self, _: usize) {}
+    fn release(&mut self, _: usize) {}
+}
+
+fn materialization() -> NodeSetMaterializationBudget {
+    let resources = ResourcePolicy::default();
+    NodeSetMaterializationBudget::with_limits(
+        resources.max_node_set_entries,
+        resources.max_node_set_owned_string_bytes,
+        resources.max_node_set_cumulative_owned_string_bytes,
+    )
+}
+
+fn ample() -> NodeFilterWorkBudget {
+    NodeFilterWorkBudget {
+        remaining: Cell::new(64),
+        maximum: 64,
+    }
+}
+
+/// The filter work reading a caller's set over `<r>` with `parts` text nodes.
+fn joined_text_work(parts: u64) -> usize {
+    let document = crate::XmlDocument::from_external_tree(
+        Box::new(Text { parts }),
+        &VerificationPolicy::default(),
+    )
+    .expect("tree-backed document");
+    let materialization = materialization();
+    document.with_view(|view| {
+        let like = Projection::subtree(view.document().root(), true, &materialization, NativeKeys)
+            .expect("projection");
+        let every: Vec<SelectedNode<'_>> = (2..3 + parts)
+            .map(|node| SelectedNode::Node(ExternalNode(node)))
+            .collect();
+        let filter = ample();
+        projection_of(&like, &every, (&materialization, &filter)).expect("ample work");
+        64 - filter.remaining.get()
+    })
+}
+
+/// Each tree node of joined text is one membership test of the caller's set,
+/// and each is charged: three parts cost two tests more than one.
+#[test]
+fn each_part_of_joined_text_is_charged() {
+    assert_eq!(joined_text_work(3), joined_text_work(1) + 2);
+}
+
+/// Naming a node set as the caller's nodes tests every node of the document,
+/// and the operation's filter work pays for it: an exhausted allowance
+/// refuses the walk.
+#[test]
+fn naming_a_set_for_the_caller_charges_the_filter_work() {
+    use super::selected_nodes;
+    let document =
+        crate::XmlDocument::from_external_tree(Box::new(Tree), &VerificationPolicy::default())
+            .expect("tree-backed document");
+    let materialization = materialization();
+    document.with_view(|view| {
+        let like = Projection::subtree(view.document().root(), true, &materialization, NativeKeys)
+            .expect("projection");
+        let filter = ample();
+        assert_ne!(selected_nodes(&like, &filter).expect("ample work").len(), 0);
+        assert!(filter.remaining.get() < 64);
+        let exhausted = NodeFilterWorkBudget {
+            remaining: Cell::new(1),
+            maximum: 1,
+        };
+        assert!(selected_nodes(&like, &exhausted).is_err());
+    });
+}
+
+/// Two elements of one algorithm may take or give other data, as their
+/// parameters decide: a shape the caller gives for an element is that
+/// element's, and the algorithm's shape stays every other element's.
+#[test]
+fn an_element_keeps_its_own_shape() {
+    use super::super::super::caller::{CallerDataKind, CallerTransformShape};
+    use super::super::AdmittedCallers;
+    let octets = CallerTransformShape {
+        input: CallerDataKind::Octets,
+        output: CallerDataKind::Octets,
+    };
+    let nodes = CallerTransformShape {
+        input: CallerDataKind::NodeSet,
+        output: CallerDataKind::NodeSet,
+    };
+    let admitted = AdmittedCallers {
+        algorithms: alloc::vec![("urn:test:step".into(), octets)],
+        elements: alloc::vec![(ExternalNode(3), nodes)],
+    };
+    let document =
+        crate::XmlDocument::from_external_tree(Box::new(Tree), &VerificationPolicy::default())
+            .expect("tree-backed document");
+    document.with_view(|view| {
+        let root = view.document().root_element();
+        let child = root
+            .children()
+            .find(crate::xml::dom::Node::is_element)
+            .expect("k");
+        assert_eq!(admitted.shape("urn:test:step", child), Some(nodes));
+        assert_eq!(admitted.shape("urn:test:step", root), Some(octets));
+        assert_eq!(admitted.shape("urn:test:other", child), None);
+    });
+}
+
 /// A step taking octets needs the implicit C14N of a node set before the
 /// chain runs; one taking either receives a tree-backed node set as it is,
 /// so the policy is not asked to admit a conversion that may never run.

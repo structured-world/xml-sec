@@ -1172,13 +1172,14 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
             #[cfg(feature = "external-tree")]
             {
                 let nodes = input.nodes().ok_or_else(node_set_unavailable)?;
-                let selected = caller_nodes::selected_nodes(nodes).map_err(|error| {
-                    if matches!(error, TransformError::CrossDocumentNodeSetInput) {
-                        node_set_unavailable()
-                    } else {
-                        error
-                    }
-                })?;
+                let selected =
+                    caller_nodes::selected_nodes(nodes, &budget.node_filter).map_err(|error| {
+                        if matches!(error, TransformError::CrossDocumentNodeSetInput) {
+                            node_set_unavailable()
+                        } else {
+                            error
+                        }
+                    })?;
                 caller_node_step(step, transform, nodes, &selected, budget)
             }
             #[cfg(not(feature = "external-tree"))]
@@ -1187,15 +1188,21 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
         // A step taking both receives a node set as it is, as libxmlsec1
         // pushes it, when the document has the caller's nodes to name.
         #[cfg(feature = "external-tree")]
+        // The document decides it, before the chain runs, so the audit names
+        // the conversion exactly when it runs: in a document naming the
+        // caller's nodes, a member without one is refused, not converted.
         CallerDataKind::Either
             if let Some(nodes) = input.nodes()
-                && let Some(selected) = caller_nodes::selected_nodes(nodes).map(Some).or_else(
-                    |error| match error {
-                        TransformError::CrossDocumentNodeSetInput => Ok(None),
-                        error => Err(error),
-                    },
-                )? =>
+                && names_caller_nodes(nodes.document().root()) =>
         {
+            let selected =
+                caller_nodes::selected_nodes(nodes, &budget.node_filter).map_err(|error| {
+                    if matches!(error, TransformError::CrossDocumentNodeSetInput) {
+                        node_set_unavailable()
+                    } else {
+                        error
+                    }
+                })?;
             caller_node_step(step, transform, nodes, &selected, budget)
         }
         CallerDataKind::Octets | CallerDataKind::Either => {
@@ -3453,14 +3460,50 @@ pub(crate) fn transform_chain_uses_implicit_c14n<I: Instruction>(
 /// Every transform algorithm running `transforms` executes: the explicit ones
 /// in order, then the implicit inclusive C14N 1.0 when the chain applies it.
 /// Policy admits exactly these, so audits name exactly these.
+/// A caller step taking either receives a node set as it is where the
+/// document names the caller's nodes (`caller_nodes`), and as its implicit
+/// C14N where it does not.
 pub(crate) fn transform_algorithms(
     initial_binary: bool,
     transforms: &[Transform],
+    caller_nodes: bool,
 ) -> impl Iterator<Item = &str> {
-    transforms.iter().map(Transform::algorithm_uri).chain(
-        transform_chain_uses_implicit_c14n(initial_binary, transforms)
-            .then_some(DEFAULT_IMPLICIT_C14N_URI),
-    )
+    let implicit = transform_chain_uses_implicit_c14n(initial_binary, transforms)
+        || (!caller_nodes && either_step_takes_node_set(initial_binary, transforms));
+    transforms
+        .iter()
+        .map(Transform::algorithm_uri)
+        .chain(implicit.then_some(DEFAULT_IMPLICIT_C14N_URI))
+}
+
+/// Whether a caller step taking either data receives a node set in the chain.
+fn either_step_takes_node_set(initial_binary: bool, transforms: &[Transform]) -> bool {
+    let mut binary = initial_binary;
+    for transform in transforms {
+        if !binary
+            && let InstructionView::Caller(step) = transform.view()
+            && step.shape.input == CallerDataKind::Either
+        {
+            return true;
+        }
+        binary = transform_chain_produces_binary(binary, core::slice::from_ref(transform));
+    }
+    false
+}
+
+/// Whether the document of `node` names its nodes as the caller's tree does,
+/// so a node set crosses to a caller step as those nodes.
+pub(crate) fn names_caller_nodes<D: DomStorage>(node: Node<'_, '_, D>) -> bool {
+    #[cfg(feature = "external-tree")]
+    {
+        let document = node.document();
+        document.external_node(document.root().id()).is_some()
+    }
+    #[cfg(not(feature = "external-tree"))]
+    {
+        let _ = node;
+        false
+    }
 }
 
 /// Map every C14N resource failure governed by the operation policy.
@@ -3672,7 +3715,7 @@ pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
                 None
             };
             scratch.canonicalization(algo, prefixes)
-        } else if let Some(shape) = xpath_state.signature_budget.caller_shape(uri) {
+        } else if let Some(shape) = xpath_state.signature_budget.callers.shape(uri, child) {
             // An algorithm the core does not implement runs as the caller's
             // transform of this element, which holds its parameters.
             scratch.caller(uri, child, shape)
@@ -4003,8 +4046,56 @@ pub(crate) struct XPathSignatureParseBudget {
     max_namespace_bindings: usize,
     max_namespace_bytes: usize,
     max_filters: usize,
-    /// The algorithms the operation's caller transforms implement.
-    callers: Vec<(String, super::caller::CallerTransformShape)>,
+    /// The operation's caller transforms.
+    callers: AdmittedCallers,
+}
+
+/// What an operation's caller transforms implement, read from the registry
+/// once for the whole operation.
+#[derive(Clone, Default)]
+pub(crate) struct AdmittedCallers {
+    algorithms: Vec<(String, super::caller::CallerTransformShape)>,
+    /// The shape of single elements whose transform differs from their
+    /// algorithm's.
+    #[cfg(feature = "external-tree")]
+    elements: Vec<(
+        crate::document::external::ExternalNode,
+        super::caller::CallerTransformShape,
+    )>,
+}
+
+impl AdmittedCallers {
+    /// Reads what `callers` implements.
+    pub(crate) fn read(callers: &dyn super::caller::CallerTransforms) -> Self {
+        Self {
+            algorithms: callers.algorithms(),
+            #[cfg(feature = "external-tree")]
+            elements: callers.element_shapes(),
+        }
+    }
+
+    /// The shape of the caller transform of `algorithm` for the `<Transform>`
+    /// element `element`, if one is admitted.
+    fn shape(
+        &self,
+        algorithm: &str,
+        element: Node<'_, '_>,
+    ) -> Option<super::caller::CallerTransformShape> {
+        let shape = self
+            .algorithms
+            .iter()
+            .find(|(registered, _)| registered == algorithm)
+            .map(|(_, shape)| *shape)?;
+        #[cfg(feature = "external-tree")]
+        if let Some(external) = element.document().external_node(element.id())
+            && let Some((_, own)) = self.elements.iter().find(|(node, _)| *node == external)
+        {
+            return Some(*own);
+        }
+        #[cfg(not(feature = "external-tree"))]
+        let _ = element;
+        Some(shape)
+    }
 }
 
 impl Default for XPathSignatureParseBudget {
@@ -4022,7 +4113,7 @@ impl Default for XPathSignatureParseBudget {
             max_namespace_bindings: MAX_XPATH_NAMESPACE_BINDINGS,
             max_namespace_bytes: MAX_XPATH_NAMESPACE_BYTES,
             max_filters: MAX_XPATH_FILTERS,
-            callers: Vec::new(),
+            callers: AdmittedCallers::default(),
         }
     }
 }
@@ -4062,28 +4153,20 @@ impl XPathSignatureParseBudget {
             max_namespace_bindings: resources.max_xpath_namespace_bindings,
             max_namespace_bytes: resources.max_xpath_namespace_bytes,
             max_filters: resources.max_xpath_filters,
-            callers: Vec::new(),
+            callers: AdmittedCallers::default(),
         }
     }
 
-    /// Admits the algorithms of `callers` as caller transforms of the chains
-    /// this budget parses.
-    pub(crate) fn admit_callers(&mut self, callers: &dyn super::caller::CallerTransforms) {
-        self.callers = callers.algorithms();
+    /// Admits `callers`, read once for the operation, as caller transforms of
+    /// the chains this budget parses.
+    pub(crate) fn admit_callers(&mut self, callers: AdmittedCallers) {
+        self.callers = callers;
     }
 
-    /// The caller transforms admitted, read once for the operation.
+    /// The algorithms of the caller transforms admitted.
     #[cfg(feature = "xmldsig-sign")]
     pub(crate) fn admitted_callers(&self) -> &[(String, super::caller::CallerTransformShape)] {
-        &self.callers
-    }
-
-    /// The shape of the caller transform of `algorithm`, if one is admitted.
-    fn caller_shape(&self, algorithm: &str) -> Option<super::caller::CallerTransformShape> {
-        self.callers
-            .iter()
-            .find(|(registered, _)| registered == algorithm)
-            .map(|(_, shape)| *shape)
+        &self.callers.algorithms
     }
 
     pub(crate) fn for_execution(

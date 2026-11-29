@@ -94,6 +94,8 @@ pub struct CipherReferenceContext<'a> {
     /// `CipherReference`s is resolved, however the recipient was reached.
     recipients_declined: bool,
     callers: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
+    /// What `callers` implements, read once for the operation.
+    admitted: Option<crate::xmldsig::transforms::AdmittedCallers>,
 }
 
 pub(super) trait ReferenceOperationGate {
@@ -162,20 +164,22 @@ impl<'a> CipherReferenceContext<'a> {
         // including key retrieval that recursively parses another resource.
         let mut budget =
             XPathSignatureParseBudget::for_execution(&self.policy.resources, &self.transforms);
-        if let Some(callers) = self.callers {
-            budget.admit_callers(callers);
+        if let Some(admitted) = &self.admitted {
+            budget.admit_callers(admitted.clone());
         }
         budget
     }
 
     /// Runs the transforms `callers` implements as steps of the operation's
-    /// `CipherReference` and key retrieval chains.
+    /// `CipherReference` and key retrieval chains; what they implement is
+    /// read once, for every chain of the operation.
     pub(super) fn with_callers(
         mut self,
         callers: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
     ) -> Self {
-        if let Some(callers) = callers {
-            self.parse.get_mut().admit_callers(callers);
+        self.admitted = callers.map(crate::xmldsig::transforms::AdmittedCallers::read);
+        if let Some(admitted) = &self.admitted {
+            self.parse.get_mut().admit_callers(admitted.clone());
         }
         self.callers = callers;
         self
@@ -343,6 +347,7 @@ impl<'a> CipherReferenceContext<'a> {
             operation: None,
             recipients_declined: false,
             callers: None,
+            admitted: None,
         })
     }
 
