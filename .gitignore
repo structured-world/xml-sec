@@ -5,6 +5,7 @@
 /fuzz/corpus/*/*
 !/fuzz/corpus/xmldsig_verify/signature.xml
 /fuzz/target
+/tests/wasm-smoke/target
 Cargo.lock
 *.swp
 *.swo
