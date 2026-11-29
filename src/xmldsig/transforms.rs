@@ -32,6 +32,8 @@ use alloc::{
 };
 use core::cell::Cell;
 
+#[cfg(feature = "external-tree")]
+mod caller_nodes;
 mod parameters;
 mod relationship;
 mod source;
@@ -1180,21 +1182,73 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
             transform.execute(CallerInput::Octets(bytes), allowance)?
         }
         // A node set crosses as the caller's own nodes, which only a
-        // tree-backed document has.
+        // tree-backed document has; octets are never parsed for it, since
+        // the nodes of a parse would be no node of the caller's tree.
         CallerDataKind::NodeSet => {
+            #[cfg(feature = "external-tree")]
+            {
+                let nodes =
+                    input
+                        .nodes()
+                        .ok_or_else(|| TransformError::CallerNodeSetUnavailable {
+                            algorithm: step.algorithm.to_owned(),
+                        })?;
+                let selected = caller_nodes::selected_nodes(nodes).map_err(|error| {
+                    if matches!(error, TransformError::CrossDocumentNodeSetInput) {
+                        TransformError::CallerNodeSetUnavailable {
+                            algorithm: step.algorithm.to_owned(),
+                        }
+                    } else {
+                        error
+                    }
+                })?;
+                let allowance = CallerAllowance {
+                    octets: budget.c14n.remaining(),
+                    nodes: budget.node_set_materialization.max_entries(),
+                };
+                let output = transform.execute(CallerInput::NodeSet(&selected), allowance)?;
+                return caller_output(step, output, Some(nodes), budget);
+            }
+            #[cfg(not(feature = "external-tree"))]
             return Err(TransformError::CallerNodeSetUnavailable {
                 algorithm: step.algorithm.to_owned(),
             });
         }
     };
+    caller_output(step, output, input.nodes(), budget)
+}
+
+/// The chain data of a caller step's `output`, charged as a built-in step's
+/// output is; a node set lands on the document of `nodes`.
+fn caller_output<'d, S: TransformScratch, D: DomStorage>(
+    step: parameters::CallerStep<'_>,
+    output: CallerData<'_>,
+    nodes: Option<&Projection<'d, S::NodeKeys, D>>,
+    budget: &TransformExecutionBudget,
+) -> Result<ExecutionData<'d, S, D>, TransformError> {
+    let shape = || TransformError::CallerShape {
+        algorithm: step.algorithm.to_owned(),
+    };
+    // Only a node set lands on a document, which needs the external tree.
+    #[cfg(not(feature = "external-tree"))]
+    let _ = nodes;
     match output {
         CallerData::Octets(bytes) if step.shape.output == CallerDataKind::Octets => {
             budget.c14n.charge(bytes.len())?;
             Ok(ExecutionData::NativeBinary(bytes))
         }
-        _ => Err(TransformError::CallerShape {
-            algorithm: step.algorithm.to_owned(),
-        }),
+        #[cfg(feature = "external-tree")]
+        CallerData::NodeSet(selected) if step.shape.output == CallerDataKind::NodeSet => {
+            let nodes = nodes.ok_or_else(|| TransformError::CallerNodeSetUnavailable {
+                algorithm: step.algorithm.to_owned(),
+            })?;
+            Ok(ExecutionData::Nodes(caller_nodes::projection_of(
+                nodes,
+                &*selected,
+                &budget.node_set_materialization,
+            )?))
+        }
+        _ => Err(shape()),
     }
 }
 

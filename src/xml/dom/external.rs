@@ -47,11 +47,10 @@ pub struct ExternalNode(pub u64);
 pub(crate) type TextRuns = Vec<(usize, Vec<Option<ExternalNode>>)>;
 
 /// A finished projection: the document, which knows the tree node of each
-/// arena node (`None` where none corresponds alone), the joined text runs and
-/// the projection's measurements.
+/// arena node (`None` where none corresponds alone) and the joined text runs,
+/// and the projection's measurements.
 pub(crate) struct Projection<'input> {
     pub(crate) document: Document<'input>,
-    pub(crate) runs: TextRuns,
     pub(crate) metrics: ProjectionMetrics,
 }
 
@@ -420,10 +419,9 @@ impl<'input> TreeSink<'input> {
         if !document.root().children().any(|node| node.is_element()) {
             return Err(misuse("projection has no document element"));
         }
-        document.set_external_nodes(self.nodes);
+        document.set_external_nodes(self.nodes, self.runs);
         Ok(Projection {
             document,
-            runs: self.runs,
             metrics: self.metrics,
         })
     }

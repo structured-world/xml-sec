@@ -265,6 +265,56 @@ fn signing_digests_the_step_output() {
     assert!(SignContext::new(&signer).sign_template(template).is_err());
 }
 
+/// Hands its node set on unchanged.
+struct PassNodes;
+
+impl CallerTransform for PassNodes {
+    fn execute<'a>(
+        &self,
+        input: CallerInput<'_, 'a>,
+        _allowance: CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        let CallerInput::NodeSet(nodes) = input else {
+            panic!("the step declared node-set input");
+        };
+        Ok(CallerData::NodeSet(Box::new(nodes.to_vec())))
+    }
+}
+
+/// One node-set algorithm, `urn:test:reverse` in the documents above.
+struct NodeSetRegistry(PassNodes);
+
+impl CallerTransforms for NodeSetRegistry {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        vec![(
+            REVERSE.to_owned(),
+            CallerTransformShape {
+                input: CallerDataKind::NodeSet,
+                output: CallerDataKind::NodeSet,
+            },
+        )]
+    }
+
+    fn resolve(&self, _: &str, _: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        Some(&self.0)
+    }
+}
+
+/// A node set crosses as nodes of the caller's tree: a parsed document has
+/// none, so a node-set step is refused rather than handed other nodes.
+#[test]
+fn a_node_set_step_needs_a_tree_backed_document() {
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let registry = NodeSetRegistry(PassNodes);
+    let result = VerifyContext::new()
+        .key(&key)
+        .caller_transforms(&registry)
+        .verify(&signed(&reversed_element()));
+    let message = format!("{result:?}");
+    assert!(result.is_err(), "{message}");
+    assert!(message.contains("CallerNodeSetUnavailable"), "{message}");
+}
+
 /// A `CipherReference` chain runs the step too: the resource holds the
 /// ciphertext reversed, and the step restores it before decryption.
 #[cfg(feature = "xmlenc")]

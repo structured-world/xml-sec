@@ -534,10 +534,6 @@ struct ParsedDocument<'input> {
     /// the validation parses of the mutations between them.
     #[cfg(feature = "xmldsig")]
     parse_work: usize,
-    /// For a tree-backed document, the tree nodes of each text node joined
-    /// from adjacent tree text.
-    #[cfg(feature = "external-tree")]
-    external_runs: crate::xml::dom::external::TextRuns,
     /// For a tree-backed document, the content bytes its projection read,
     /// which stand for the serialization's length in size checks.
     #[cfg(feature = "external-tree")]
@@ -3269,11 +3265,7 @@ impl<'a> DocumentView<'a> {
         self,
         node: Node<'_, '_>,
     ) -> Option<&'a [Option<crate::document::external::ExternalNode>]> {
-        let runs = &self.parsed.external_runs;
-        let position = node.id().get_usize();
-        runs.binary_search_by_key(&position, |(at, _)| *at)
-            .ok()
-            .map(|found| runs[found].1.as_slice())
+        self.parsed.document.external_text_run(node.id())
     }
 
     /// The node of this view's tree projected from `external`, if any.
@@ -3504,8 +3496,6 @@ fn build_semantic_cell(
             #[cfg(feature = "xmldsig")]
             parse_work: 0,
             #[cfg(feature = "external-tree")]
-            external_runs: Vec::new(),
-            #[cfg(feature = "external-tree")]
             external_bytes: 0,
         })
     })?;
@@ -3633,11 +3623,7 @@ fn project_external(
     let cell = DocumentCell::try_new(String::new(), |source| {
         let mut sink = TreeSink::new(source, tree.document(), limits)?;
         tree.project(&mut sink)?;
-        let crate::xml::dom::external::Projection {
-            document,
-            runs: external_runs,
-            metrics,
-        } = sink.finish()?;
+        let crate::xml::dom::external::Projection { document, metrics } = sink.finish()?;
         has_dtd = metrics.has_dtd;
         #[cfg(not(any(feature = "xmldsig", feature = "xmlenc")))]
         let _ = metrics.peak_namespace_bindings;
@@ -3651,7 +3637,6 @@ fn project_external(
             // Walking the tree is the work a parse of it would be.
             #[cfg(feature = "xmldsig")]
             parse_work: metrics.bytes,
-            external_runs,
             external_bytes: metrics.bytes,
         })
     })?;
@@ -3667,7 +3652,7 @@ fn project_external(
 ))]
 fn same_projection(current: &ParsedDocument<'_>, next: &ParsedDocument<'_>) -> bool {
     if current.external() != next.external()
-        || current.external_runs != next.external_runs
+        || current.document.external_text_runs() != next.document.external_text_runs()
         || current.external_bytes != next.external_bytes
     {
         return false;

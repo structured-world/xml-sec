@@ -445,6 +445,8 @@ impl<'input, S: Storage> TreeBuilder<'input, S> {
             xpath_nodes,
             #[cfg(feature = "external-tree")]
             external: alloc::vec::Vec::new(),
+            #[cfg(feature = "external-tree")]
+            external_runs: alloc::vec::Vec::new(),
         })
     }
 }
@@ -463,6 +465,10 @@ pub struct Document<'input, S: Storage = Native> {
     /// came from, indexed by arena position; empty for a parsed document.
     #[cfg(feature = "external-tree")]
     external: alloc::vec::Vec<Option<super::external::ExternalNode>>,
+    /// For a projection, the tree nodes of each text node joined from
+    /// adjacent tree text.
+    #[cfg(feature = "external-tree")]
+    external_runs: super::external::TextRuns,
 }
 
 #[cfg(feature = "external-tree")]
@@ -478,12 +484,34 @@ impl<S: Storage> Document<'_, S> {
         &self.external
     }
 
-    /// Records the tree node of every arena node of a projection.
+    /// The tree nodes a text node was joined from, in order, when the tree
+    /// holds that text as adjacent nodes; `None` for any other node. An
+    /// entry is `None` for text an entity expansion produced.
+    pub(crate) fn external_text_run(
+        &self,
+        node: NodeId,
+    ) -> Option<&[Option<super::external::ExternalNode>]> {
+        let position = node.get_usize();
+        self.external_runs
+            .binary_search_by_key(&position, |(at, _)| *at)
+            .ok()
+            .map(|found| self.external_runs[found].1.as_slice())
+    }
+
+    /// The joined text runs of a projection.
+    pub(crate) fn external_text_runs(&self) -> &super::external::TextRuns {
+        &self.external_runs
+    }
+
+    /// Records the tree node of every arena node of a projection and the
+    /// tree nodes of each text node joined from adjacent tree text.
     pub(crate) fn set_external_nodes(
         &mut self,
         nodes: alloc::vec::Vec<Option<super::external::ExternalNode>>,
+        runs: super::external::TextRuns,
     ) {
         self.external = nodes;
+        self.external_runs = runs;
     }
 }
 

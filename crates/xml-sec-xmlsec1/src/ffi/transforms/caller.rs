@@ -14,18 +14,22 @@ use std::ffi::c_int;
 
 use xml_sec::document::external::ExternalNode;
 use xml_sec::xmldsig::caller::{
-    CallerAllowance, CallerData, CallerDataKind, CallerElement, CallerInput, CallerTransform,
-    CallerTransformError, CallerTransformShape, CallerTransforms,
+    CallerAllowance, CallerData, CallerDataKind, CallerElement, CallerInput, CallerNodeSet,
+    CallerTransform, CallerTransformError, CallerTransformShape, CallerTransforms,
 };
+use xml_sec_libxml2::ffi::tree::xsNodeGetDoc;
 
 use super::super::buffer::{xmlSecBufferGetData, xmlSecBufferGetSize};
+use super::super::nodeset::{
+    NORMAL, XmlSecNodeSet, xmlSecNodeSetContains, xmlSecNodeSetCreate, xmlSecNodeSetDestroy,
+};
 use super::super::tree::{XmlNode, nodes};
 use super::builtin;
 use super::ctx::{XmlSecTransformCtx, xmlSecTransformNodeRead};
 use super::{
     DATA_BIN, DATA_XML, MODE_POP, MODE_PUSH, USAGE_DSIG_TRANSFORM, XmlSecTransform, valid,
     xmlSecTransformCreate, xmlSecTransformDestroy, xmlSecTransformGetDataType,
-    xmlSecTransformPushBin,
+    xmlSecTransformPushBin, xmlSecTransformPushXml,
 };
 
 /// The caller transforms of one operation: every `Transform` of its
@@ -290,19 +294,161 @@ impl KlassStep {
             let output = if pushed < 0 {
                 Err(self.failure("the klass failed to process its input"))
             } else {
-                let buffer = builtin::xmlSecTransformMemBufGetBuffer(sink);
-                let data = xmlSecBufferGetData(buffer);
-                let size = xmlSecBufferGetSize(buffer);
-                Ok(if data.is_null() || size == 0 {
-                    Vec::new()
-                } else {
-                    std::slice::from_raw_parts(data, size).to_vec()
-                })
+                Ok(sink_octets(sink))
             };
             xmlSecTransformDestroy(sink);
             xmlSecTransformDestroy(object);
             output
         }
+    }
+}
+
+impl KlassStep {
+    /// What `object` gives for the node set `selected`, pushed into it as
+    /// libxmlsec1 pushes a node set: octets through a memory-buffer sink, or
+    /// the node set it leaves, read through its membership test.
+    ///
+    /// # Safety
+    /// `object` is a valid object this adapter owns, in no chain; the tree
+    /// is readable.
+    unsafe fn push_nodes(
+        &self,
+        object: *mut XmlSecTransform,
+        selected: &[xml_sec::xmldsig::select::SelectedNode<'_>],
+    ) -> Result<CallerData<'static>, CallerTransformError> {
+        let unreadable = || self.failure("the node set is not in a readable tree");
+        let Some((slot, _)) = nodes::tree_node(self.node) else {
+            // SAFETY: an object this adapter owns.
+            unsafe { xmlSecTransformDestroy(object) };
+            return Err(unreadable());
+        };
+        // SAFETY: a live element; the set takes the XPath node set.
+        let input = unsafe {
+            super::xpath::node_set(slot, selected).map_or(std::ptr::null_mut(), |set| {
+                xmlSecNodeSetCreate(xsNodeGetDoc(self.node), set, NORMAL)
+            })
+        };
+        if input.is_null() {
+            // SAFETY: an object this adapter owns.
+            unsafe { xmlSecTransformDestroy(object) };
+            return Err(unreadable());
+        }
+        let set = KlassNodeSet {
+            object,
+            input,
+            slot,
+        };
+        if self.shape.output == CallerDataKind::Octets {
+            // SAFETY: the adapter's own objects; the sink is destroyed here
+            // and the object with `set`.
+            unsafe {
+                let sink = xmlSecTransformCreate(builtin::mem_buf());
+                if sink.is_null() {
+                    return Err(self.failure("the memory-buffer sink was not created"));
+                }
+                (*object).next = sink;
+                (*sink).prev = object;
+                let pushed = xmlSecTransformPushXml(object, input, self.ctx);
+                let output = (pushed >= 0).then(|| sink_octets(sink));
+                xmlSecTransformDestroy(sink);
+                return output
+                    .map(CallerData::Octets)
+                    .ok_or_else(|| self.failure("the klass failed to process its input"));
+            }
+        }
+        // SAFETY: the adapter's own object, without a next transform: the
+        // output nodes stay in it, owned by `set`.
+        if unsafe { xmlSecTransformPushXml(object, input, self.ctx) } < 0 {
+            return Err(self.failure("the klass failed to process its input"));
+        }
+        Ok(CallerData::NodeSet(Box::new(set)))
+    }
+}
+
+/// The octets a memory-buffer sink kept.
+///
+/// # Safety
+/// `sink` is a memory-buffer transform.
+unsafe fn sink_octets(sink: *mut XmlSecTransform) -> Vec<u8> {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let buffer = builtin::xmlSecTransformMemBufGetBuffer(sink);
+        let data = xmlSecBufferGetData(buffer);
+        let size = xmlSecBufferGetSize(buffer);
+        if data.is_null() || size == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(data, size).to_vec()
+        }
+    }
+}
+
+/// A klass object's output node set, read through libxmlsec1's membership
+/// test; it owns the object and the input set the object was pushed.
+struct KlassNodeSet {
+    object: *mut XmlSecTransform,
+    input: *mut XmlSecNodeSet,
+    slot: usize,
+}
+
+impl Drop for KlassNodeSet {
+    fn drop(&mut self) {
+        // SAFETY: the adapter's own object and set; the object releases its
+        // output nodes, never its input nodes.
+        unsafe {
+            xmlSecTransformDestroy(self.object);
+            xmlSecNodeSetDestroy(self.input);
+        }
+    }
+}
+
+impl KlassNodeSet {
+    /// libxmlsec1's visibility test of `node` under `parent`; a failing
+    /// check (-1) counts as visible, as the C truth test does.
+    fn contains(&self, node: *mut XmlNode, parent: *mut XmlNode) -> bool {
+        // SAFETY: the object is live, and so its output nodes.
+        let output = unsafe { (*self.object).out_nodes };
+        // SAFETY: a live node set or null, which holds every node.
+        output.is_null() || unsafe { xmlSecNodeSetContains(output, node, parent) } != 0
+    }
+
+    fn element(&self, owner: ExternalNode) -> Option<*mut XmlNode> {
+        let element = super::xpath::node_of(self.slot, owner);
+        (!element.is_null()).then_some(element)
+    }
+}
+
+impl CallerNodeSet for KlassNodeSet {
+    fn contains_node(&self, node: ExternalNode) -> bool {
+        self.element(node)
+            .is_some_and(|node| self.contains(node, nodes::parent(node)))
+    }
+
+    fn contains_attribute(
+        &self,
+        owner: ExternalNode,
+        namespace: Option<&str>,
+        local_name: &str,
+    ) -> bool {
+        self.element(owner).is_some_and(|element| {
+            let attribute = nodes::attribute(element, local_name, namespace);
+            !attribute.is_null() && self.contains(attribute.cast(), element)
+        })
+    }
+
+    fn contains_namespace(&self, owner: ExternalNode, prefix: Option<&str>, _uri: &str) -> bool {
+        self.element(owner).is_some_and(|element| {
+            // The binding in scope at the element is the namespace node the
+            // set is asked about; an undeclared default namespace has none,
+            // and goes with its element.
+            let prefix = prefix.filter(|prefix| !prefix.is_empty());
+            let namespace = nodes::namespace_node(element, prefix);
+            if namespace.is_null() {
+                self.contains(element, nodes::parent(element))
+            } else {
+                self.contains(namespace, element)
+            }
+        })
     }
 }
 
@@ -312,11 +458,22 @@ impl CallerTransform for KlassStep {
         input: CallerInput<'_, 'a>,
         allowance: CallerAllowance,
     ) -> Result<CallerData<'a>, CallerTransformError> {
-        let CallerInput::Octets(bytes) = input else {
-            return Err(self.failure("node-set input is not supported for this klass"));
+        let bytes = match input {
+            CallerInput::Octets(bytes) => bytes,
+            CallerInput::NodeSet(selected) => {
+                if self.prepared.is_some() {
+                    // The core holds the tree while it signs, and a node
+                    // set is read and tested in the tree.
+                    return Err(self.failure("a node-set klass cannot run while signing"));
+                }
+                let object = self.object()?;
+                // SAFETY: an object this adapter owns; nothing was prepared,
+                // so the tree is readable.
+                return unsafe { self.push_nodes(object, selected) };
+            }
         };
         if self.shape.output != CallerDataKind::Octets {
-            return Err(self.failure("node-set output is not supported for this klass"));
+            return Err(self.failure("a klass taking octets gives no node set of the document"));
         }
         if let Some((last_input, last_output)) = self.last.borrow().as_ref()
             && last_input.as_slice() == bytes

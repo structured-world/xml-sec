@@ -1,0 +1,125 @@
+//! Node sets crossing between a chain and a caller transform: the core's
+//! projection as the caller's tree nodes, and back.
+
+use alloc::vec::Vec;
+
+use crate::xml::dom::Node;
+use crate::xml::dom::storage::Storage as DomStorage;
+
+use super::super::caller::CallerNodeSet;
+use super::super::select::SelectedNode;
+use super::super::types::projection::{Keys, Projection};
+use super::super::types::{NodeSetMaterializationBudget, TransformError};
+
+/// The members of `nodes` as the caller's tree nodes, in document order: a
+/// node, then its namespace nodes, then its attributes. A text node joined
+/// from adjacent tree text is each of its tree nodes.
+///
+/// # Errors
+/// A member with no node of the caller's tree (an untree-backed document,
+/// text an entity produced), or an exhausted budget of the projection.
+pub(super) fn selected_nodes<'d, K: Keys, D: DomStorage>(
+    nodes: &Projection<'d, K, D>,
+) -> Result<Vec<SelectedNode<'d>>, TransformError> {
+    let document = nodes.document();
+    let external = |node: Node<'d, 'd, D>| {
+        document
+            .external_node(node.id())
+            .ok_or(TransformError::CrossDocumentNodeSetInput)
+    };
+    let mut selected = Vec::new();
+    for node in document.root().descendants() {
+        if nodes.contains_tree(node)? {
+            match document.external_text_run(node.id()) {
+                Some(run) => {
+                    for part in run {
+                        selected.push(SelectedNode::Node(
+                            part.ok_or(TransformError::CrossDocumentNodeSetInput)?,
+                        ));
+                    }
+                }
+                None => selected.push(SelectedNode::Node(external(node)?)),
+            }
+        }
+        if !node.is_element() {
+            continue;
+        }
+        for (ordinal, namespace) in node.namespaces().enumerate() {
+            if nodes.contains_namespace_at(node, ordinal)? {
+                selected.push(SelectedNode::Namespace {
+                    owner: external(node)?,
+                    prefix: namespace.name(),
+                    uri: namespace.uri(),
+                });
+            }
+        }
+        for (ordinal, attribute) in node.attributes().enumerate() {
+            if nodes.contains_attribute_at(node, ordinal)? {
+                selected.push(SelectedNode::Attribute {
+                    owner: external(node)?,
+                    namespace: attribute.namespace(),
+                    local_name: attribute.name(),
+                });
+            }
+        }
+    }
+    Ok(selected)
+}
+
+/// The projection over the document of `like` holding the nodes `set`
+/// holds, read node by node and charged to `budget` as a built-in step's
+/// output is. A text node joined from adjacent tree text is held when the
+/// set holds all of its tree nodes and left out when it holds none.
+///
+/// # Errors
+/// A set holding part of a joined text node, which the core's node holds
+/// whole; a node with no node of the caller's tree; an exhausted budget.
+pub(super) fn projection_of<'d, K: Keys, D: DomStorage>(
+    like: &Projection<'d, K, D>,
+    set: &dyn CallerNodeSet,
+    budget: &NodeSetMaterializationBudget,
+) -> Result<Projection<'d, K, D>, TransformError> {
+    let document = like.document();
+    like.admit_walk(document.node_count())?;
+    let external = |node: Node<'d, 'd, D>| {
+        document
+            .external_node(node.id())
+            .ok_or(TransformError::CrossDocumentNodeSetInput)
+    };
+    let mut projection = like.empty_like();
+    for node in document.root().descendants() {
+        let held = match document.external_text_run(node.id()) {
+            Some(run) => {
+                let mut verdict = None;
+                for part in run {
+                    let contained =
+                        set.contains_node(part.ok_or(TransformError::CrossDocumentNodeSetInput)?);
+                    if verdict.is_some_and(|previous| previous != contained) {
+                        return Err(TransformError::CrossDocumentNodeSetInput);
+                    }
+                    verdict = Some(contained);
+                }
+                verdict.unwrap_or(false)
+            }
+            None => set.contains_node(external(node)?),
+        };
+        if held {
+            projection.insert_tree(node, Some(budget))?;
+        }
+        if !node.is_element() {
+            continue;
+        }
+        let owner = external(node)?;
+        for (ordinal, namespace) in node.namespaces().enumerate() {
+            if set.contains_namespace(owner, namespace.name(), namespace.uri()) {
+                projection.insert_namespace_at(node, ordinal, budget)?;
+            }
+        }
+        for (ordinal, attribute) in node.attributes().enumerate() {
+            if set.contains_attribute(owner, attribute.namespace(), attribute.name()) {
+                projection.insert_attribute_at(node, ordinal, budget)?;
+            }
+        }
+    }
+    Ok(projection)
+}

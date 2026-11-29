@@ -50,16 +50,112 @@ pub enum CallerInput<'i, 'a> {
 }
 
 /// The data a caller transform returns.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerData<'a> {
     /// Octets.
     Octets(Vec<u8>),
-    /// Nodes of the caller's tree, in document order.
+    /// A node set of the operation's document, which the core reads node by
+    /// node through its membership test.
     #[cfg(feature = "external-tree")]
-    NodeSet(Vec<crate::xmldsig::select::SelectedNode<'a>>),
+    NodeSet(alloc::boxed::Box<dyn CallerNodeSet + 'a>),
     #[doc(hidden)]
     #[cfg(not(feature = "external-tree"))]
     __Nodes(core::marker::PhantomData<&'a ()>),
+}
+
+impl core::fmt::Debug for CallerData<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Octets(bytes) => formatter.debug_tuple("Octets").field(bytes).finish(),
+            #[cfg(feature = "external-tree")]
+            Self::NodeSet(_) => formatter.write_str("NodeSet(..)"),
+            #[cfg(not(feature = "external-tree"))]
+            Self::__Nodes(_) => formatter.write_str("NodeSet(..)"),
+        }
+    }
+}
+
+/// A node set a caller transform produced, as a membership test over the
+/// nodes of the caller's tree; the core asks it about every node of the
+/// operation's document, as libxmlsec1 asks its own node sets.
+#[cfg(feature = "external-tree")]
+pub trait CallerNodeSet {
+    /// Whether the set holds the document, element, text, comment or
+    /// processing-instruction node `node`.
+    fn contains_node(&self, node: crate::document::external::ExternalNode) -> bool;
+
+    /// Whether the set holds the attribute `local_name` in `namespace` of
+    /// the element `owner`.
+    fn contains_attribute(
+        &self,
+        owner: crate::document::external::ExternalNode,
+        namespace: Option<&str>,
+        local_name: &str,
+    ) -> bool;
+
+    /// Whether the set holds the namespace node binding `prefix` (`None`
+    /// for the default namespace) to `uri` in scope at the element `owner`.
+    fn contains_namespace(
+        &self,
+        owner: crate::document::external::ExternalNode,
+        prefix: Option<&str>,
+        uri: &str,
+    ) -> bool;
+}
+
+/// A list of nodes, as [`crate::xmldsig::select`] returns them, is a node set.
+#[cfg(feature = "external-tree")]
+impl CallerNodeSet for [crate::xmldsig::select::SelectedNode<'_>] {
+    fn contains_node(&self, node: crate::document::external::ExternalNode) -> bool {
+        self.contains(&crate::xmldsig::select::SelectedNode::Node(node))
+    }
+
+    fn contains_attribute(
+        &self,
+        owner: crate::document::external::ExternalNode,
+        namespace: Option<&str>,
+        local_name: &str,
+    ) -> bool {
+        self.contains(&crate::xmldsig::select::SelectedNode::Attribute {
+            owner,
+            namespace,
+            local_name,
+        })
+    }
+
+    fn contains_namespace(
+        &self,
+        owner: crate::document::external::ExternalNode,
+        prefix: Option<&str>,
+        uri: &str,
+    ) -> bool {
+        self.contains(&crate::xmldsig::select::SelectedNode::Namespace { owner, prefix, uri })
+    }
+}
+
+#[cfg(feature = "external-tree")]
+impl CallerNodeSet for Vec<crate::xmldsig::select::SelectedNode<'_>> {
+    fn contains_node(&self, node: crate::document::external::ExternalNode) -> bool {
+        self.as_slice().contains_node(node)
+    }
+
+    fn contains_attribute(
+        &self,
+        owner: crate::document::external::ExternalNode,
+        namespace: Option<&str>,
+        local_name: &str,
+    ) -> bool {
+        self.as_slice()
+            .contains_attribute(owner, namespace, local_name)
+    }
+
+    fn contains_namespace(
+        &self,
+        owner: crate::document::external::ExternalNode,
+        prefix: Option<&str>,
+        uri: &str,
+    ) -> bool {
+        self.as_slice().contains_namespace(owner, prefix, uri)
+    }
 }
 
 /// The most a caller transform may produce in one run: the operation's

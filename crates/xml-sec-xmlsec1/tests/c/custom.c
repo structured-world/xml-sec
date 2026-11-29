@@ -145,6 +145,45 @@ static xmlSecTransformKlass upper_klass = {
     NULL,
 };
 
+/* Gives the subtree of the document's Note element without comments, an
+ * independent node set, whatever node set it is pushed. */
+static int note_execute(xmlSecTransformPtr transform, int last, xmlSecTransformCtxPtr ctx) {
+    xmlDocPtr doc;
+    xmlNodePtr note;
+    (void)last;
+    (void)ctx;
+    if (transform->inNodes == NULL) {
+        return -1;
+    }
+    doc = transform->inNodes->doc;
+    note = xmlSecFindNode(xsDocGetRootElement(doc), BAD_CAST "Note", BAD_CAST "urn:envelope");
+    transform->outNodes = xmlSecNodeSetGetChildren(doc, note, 0, 0);
+    return transform->outNodes != NULL ? 0 : -1;
+}
+
+static xmlSecTransformKlass note_klass = {
+    sizeof(xmlSecTransformKlass),
+    sizeof(xmlSecTransform),
+    BAD_CAST "note",
+    BAD_CAST "urn:test:note",
+    xmlSecTransformUsageDSigTransform,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultGetDataType,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultPushXml,
+    xmlSecTransformDefaultPopXml,
+    note_execute,
+    NULL,
+    NULL,
+};
+
 /* Fails its step without a report of its own. */
 static int fail_execute(xmlSecTransformPtr transform, int last, xmlSecTransformCtxPtr ctx) {
     (void)transform;
@@ -237,6 +276,34 @@ static void verify(const char *label, xmlDocPtr doc) {
     xmlSecDSigCtxDestroy(ctx);
 }
 
+/* The template of `template_with(&reverse_klass, &note_klass)` as
+ * libxmlsec1 signs it with the HMAC key. */
+static const char note_signed[] =
+    "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data><Note "
+    "Id=\"note\">second</Note><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\n"
+    "<SignedInfo>\n"
+    "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\n"
+    "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>\n"
+    "<Reference URI=\"#data\">\n"
+    "<Transforms>\n"
+    "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>\n"
+    "<Transform Algorithm=\"urn:test:reverse\"/>\n"
+    "</Transforms>\n"
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\n"
+    "<DigestValue>zWqstY+8XxChcO1mj9AKwY4PhXThMk2UZzq1Yq4ZGj8=</DigestValue>\n"
+    "</Reference>\n"
+    "<Reference URI=\"#note\">\n"
+    "<Transforms>\n"
+    "<Transform Algorithm=\"urn:test:note\"/>\n"
+    "</Transforms>\n"
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\n"
+    "<DigestValue>jmX/dzkiBW0G+qSooF1O5Woivho+PzwPs7ny+oTpyl4=</DigestValue>\n"
+    "</Reference>\n"
+    "</SignedInfo>\n"
+    "<SignatureValue>DJHymWS2Br6F5dBZVPBRhVWeYqTsSdi/hj+Qf9PAqYI=</SignatureValue>\n"
+    "</Signature>\n"
+    "</Envelope>";
+
 static const char aes[] = "sixteen-octets-k";
 
 static xmlSecKeyPtr aes_key(void) {
@@ -324,8 +391,25 @@ int main(void) {
         printf("crypto init failed\n");
         return 1;
     }
-    printf("register: %d %d %d\n", xmlSecTransformIdsRegister(&reverse_klass),
-           xmlSecTransformIdsRegister(&upper_klass), xmlSecTransformIdsRegister(&fail_klass));
+    printf("register: %d %d %d %d\n", xmlSecTransformIdsRegister(&reverse_klass),
+           xmlSecTransformIdsRegister(&upper_klass), xmlSecTransformIdsRegister(&fail_klass),
+           xmlSecTransformIdsRegister(&note_klass));
+
+    /* A document libxmlsec1 signed with the node-set klass: the library
+     * runs node-set klasses when it verifies and decrypts, over a snapshot
+     * of the tree, but not while it signs, when the core holds the tree. */
+    printf("node-set klass\n");
+    doc = xsReadMemory(note_signed, (int)strlen(note_signed), "note.xml", NULL, 0);
+    {
+        static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
+        xmlSecAddIDs(doc, NULL, ids);
+    }
+    verify("verify", doc);
+    xsNodeSetContent(xmlSecFindNode(xsDocGetRootElement(doc), BAD_CAST "Note",
+                                    BAD_CAST "urn:envelope"),
+                     BAD_CAST "changed");
+    verify("changed note", doc);
+    xsFreeDoc(doc);
 
     printf("custom klasses\n");
     doc = template_with(&reverse_klass, &upper_klass);
