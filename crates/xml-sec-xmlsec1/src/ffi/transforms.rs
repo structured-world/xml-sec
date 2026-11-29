@@ -722,7 +722,9 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsRegisterDefault() -> c_int {
 }
 
 /// `xmlSecTransformUriTypeCheck`: 1 when the type of `uri` (empty, same
-/// document, `file://` or remote) is among `kind`'s bits.
+/// document, local or remote) is among `kind`'s bits. A URI is local when it
+/// names a local file: a `file:` URI in any case and form, or one without a
+/// scheme (a relative reference or a plain path).
 ///
 /// # Safety
 /// `uri` is null or NUL-terminated.
@@ -739,13 +741,38 @@ pub(crate) unsafe extern "C" fn xmlSecTransformUriTypeCheck(kind: c_uint, uri: *
             0x0001
         } else if text[0] == b'#' {
             0x0002
-        } else if text.starts_with(b"file://") {
+        } else if !has_scheme(text)
+            || text
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:"))
+        {
             0x0004
         } else {
             0x0008
         };
         c_int::from(uri_type & kind != 0)
     })
+}
+
+/// Whether `uri` starts with a scheme, `ALPHA *( ALPHA / DIGIT / "+" / "-" /
+/// "." ) ":"` (RFC 3986 3.1). On Windows a single letter before the colon is
+/// a drive letter (`C:/file.xml`), not a scheme.
+fn has_scheme(uri: &[u8]) -> bool {
+    let Some((&first, rest)) = uri.split_first() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    for (index, &byte) in rest.iter().enumerate() {
+        if byte == b':' {
+            return !cfg!(windows) || index > 0;
+        }
+        if !(byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')) {
+            return false;
+        }
+    }
+    false
 }
 
 /// `xmlSecTransformCreate`: a new transform of klass `id`, initialized by the
