@@ -2,8 +2,9 @@
  * libxmlsec1's default push and pop methods with its own execute step, one
  * with its own push method, and one whose step fails. A template naming
  * them is signed with an HMAC key, verified, and verified again after the
- * payload changed. Built against the libxmlsec1 oracle and against this
- * crate, both must print the same. */
+ * payload changed; an EncryptedData whose CipherReference chain runs one is
+ * decrypted. Built against the libxmlsec1 oracle and against this crate,
+ * both must print the same. */
 
 #include <stdio.h>
 #include <string.h>
@@ -16,7 +17,9 @@
 #include <xmlsec/keys.h>
 #include <xmlsec/templates.h>
 #include <xmlsec/transforms.h>
+#include <xmlsec/base64.h>
 #include <xmlsec/xmldsig.h>
+#include <xmlsec/xmlenc.h>
 #include <xmlsec/xmltree.h>
 
 /* Only the reason of a report is compared: the chain of reports above it
@@ -234,6 +237,81 @@ static void verify(const char *label, xmlDocPtr doc) {
     xmlSecDSigCtxDestroy(ctx);
 }
 
+static const char aes[] = "sixteen-octets-k";
+
+static xmlSecKeyPtr aes_key(void) {
+    xmlSecKeyInfoCtxPtr ctx = xmlSecKeyInfoCtxCreate(NULL);
+    xmlSecKeyPtr key = xmlSecKeyCreate();
+    xmlSecKeyDataBinRead(xmlSecKeyDataAesId, key, (const xmlSecByte *)aes, sizeof(aes) - 1, ctx);
+    xmlSecKeyInfoCtxDestroy(ctx);
+    return key;
+}
+
+/* The Base64 text of `plaintext` encrypted under AES-128-CBC with its octets
+ * reversed; the IV is random, so only the decryption's outcome prints. */
+static xmlChar *reversed_ciphertext(const char *plaintext) {
+    xmlDocPtr doc = xsNewDoc(BAD_CAST "1.0");
+    xmlNodePtr tmpl =
+        xmlSecTmplEncDataCreate(doc, xmlSecTransformAes128CbcId, NULL, NULL, NULL, NULL);
+    xmlSecEncCtxPtr ctx = xmlSecEncCtxCreate(NULL);
+    static xmlSecByte bytes[512];
+    xmlSecSize size = 0;
+    xmlChar *text;
+    xsDocSetRootElement(doc, tmpl);
+    xmlSecTmplEncDataEnsureCipherValue(tmpl);
+    ctx->encKey = aes_key();
+    printf("  encrypt: %d\n", xmlSecEncCtxBinaryEncrypt(ctx, tmpl, (const xmlSecByte *)plaintext,
+                                                        (xmlSecSize)strlen(plaintext)));
+    xmlSecEncCtxDestroy(ctx);
+    text = xsNodeGetContent(xmlSecFindNode(tmpl, xmlSecNodeCipherValue, xmlSecEncNs));
+    xmlSecBase64Decode_ex(text, bytes, sizeof(bytes), &size);
+    xsFree(text);
+    xsFreeDoc(doc);
+    for (xmlSecSize i = 0; i < size / 2; ++i) {
+        xmlSecByte swapped = bytes[i];
+        bytes[i] = bytes[size - 1 - i];
+        bytes[size - 1 - i] = swapped;
+    }
+    return xmlSecBase64Encode(bytes, size, 0);
+}
+
+/* An EncryptedData whose CipherReference names the Base64 text of #c,
+ * holding the ciphertext reversed: Base64 decodes it and the reverse klass
+ * restores it before the decryption. */
+static void cipher_reference(void) {
+    static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
+    char source[1024];
+    xmlChar *text;
+    xmlDocPtr doc;
+    xmlNodePtr tmpl;
+    xmlNodePtr reference;
+    xmlSecEncCtxPtr ctx;
+    xmlSecBufferPtr result;
+    printf("cipher reference\n");
+    text = reversed_ciphertext("caller klass plaintext");
+    snprintf(source, sizeof(source), "<Envelope xmlns=\"urn:envelope\"><c Id=\"c\">%s</c></Envelope>",
+             (const char *)text);
+    xsFree(text);
+    doc = xsReadMemory(source, (int)strlen(source), "enc.xml", NULL, 0);
+    xmlSecAddIDs(doc, NULL, ids);
+    tmpl = xmlSecTmplEncDataCreate(doc, xmlSecTransformAes128CbcId, NULL, NULL, NULL, NULL);
+    reference = xmlSecTmplEncDataEnsureCipherReference(tmpl, BAD_CAST "#c");
+    xmlSecTmplCipherReferenceAddTransform(reference, xmlSecTransformBase64Id);
+    xmlSecTmplCipherReferenceAddTransform(reference, &reverse_klass);
+    xmlSecAddChildNode(xsDocGetRootElement(doc), tmpl);
+    ctx = xmlSecEncCtxCreate(NULL);
+    ctx->encKey = aes_key();
+    result = xmlSecEncCtxDecryptToBuffer(ctx, tmpl);
+    if (result == NULL) {
+        printf("  decrypt: failed\n");
+    } else {
+        printf("  decrypt: %.*s\n", (int)xmlSecBufferGetSize(result),
+               (const char *)xmlSecBufferGetData(result));
+    }
+    xmlSecEncCtxDestroy(ctx);
+    xsFreeDoc(doc);
+}
+
 int main(void) {
     xmlDocPtr doc;
 
@@ -266,6 +344,8 @@ int main(void) {
     printf("  sign: %d\n", sign(doc));
     xsFreeDoc(doc);
     xmlSecErrorsSetCallback(record);
+
+    cipher_reference();
 
     xmlSecCryptoShutdown();
     xmlSecCryptoAppShutdown();

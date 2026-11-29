@@ -93,6 +93,7 @@ pub struct CipherReferenceContext<'a> {
     /// The decryption reads no `EncryptedKey` recipient, so none of their
     /// `CipherReference`s is resolved, however the recipient was reached.
     recipients_declined: bool,
+    callers: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
 }
 
 pub(super) trait ReferenceOperationGate {
@@ -159,7 +160,25 @@ impl<'a> CipherReferenceContext<'a> {
     pub(super) fn transform_parse_budget(&self) -> XPathSignatureParseBudget {
         // Descriptor capture and execution share the operation's XSLT allowance,
         // including key retrieval that recursively parses another resource.
-        XPathSignatureParseBudget::for_execution(&self.policy.resources, &self.transforms)
+        let mut budget =
+            XPathSignatureParseBudget::for_execution(&self.policy.resources, &self.transforms);
+        if let Some(callers) = self.callers {
+            budget.admit_callers(callers);
+        }
+        budget
+    }
+
+    /// Runs the transforms `callers` implements as steps of the operation's
+    /// `CipherReference` and key retrieval chains.
+    pub(super) fn with_callers(
+        mut self,
+        callers: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
+    ) -> Self {
+        if let Some(callers) = callers {
+            self.parse.get_mut().admit_callers(callers);
+        }
+        self.callers = callers;
+        self
     }
 
     pub(super) fn preflight_cipher_data(
@@ -323,6 +342,7 @@ impl<'a> CipherReferenceContext<'a> {
             backend,
             operation: None,
             recipients_declined: false,
+            callers: None,
         })
     }
 
@@ -469,7 +489,8 @@ impl<'a> CipherReferenceContext<'a> {
                         self.policy.transforms.relationship_target_mode_semantics,
                     )
                     .xslt_stylesheet_semantics(self.policy.transforms.xslt_stylesheet_semantics)
-                    .allow_internal_dtd(self.policy.xml.allow_internal_dtd),
+                    .allow_internal_dtd(self.policy.xml.allow_internal_dtd)
+                    .callers(self.callers),
                 &self.transforms,
                 xml_parse,
             )

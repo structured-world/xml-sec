@@ -728,6 +728,7 @@ pub struct DecryptContext<'a> {
     id_attributes: &'a [crate::IdAttributeRegistration],
     external_resources: Option<&'a std::collections::BTreeMap<String, Vec<u8>>>,
     default_encryption_method: Option<DataEncryptionAlgorithm>,
+    caller_transforms: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
 }
 
 /// One decryption operation, sharing its policy snapshot.
@@ -886,7 +887,21 @@ impl<'a> DecryptContext<'a> {
             id_attributes: &[],
             external_resources: None,
             default_encryption_method: None,
+            caller_transforms: None,
         }
+    }
+
+    /// Run the transforms `callers` implements as steps of the operation's
+    /// `CipherReference` and key retrieval chains: an algorithm the core does
+    /// not implement is resolved against them and admitted by the policy as a
+    /// built-in algorithm is.
+    #[must_use]
+    pub fn caller_transforms(
+        mut self,
+        callers: &'a dyn crate::xmldsig::caller::CallerTransforms,
+    ) -> Self {
+        self.caller_transforms = Some(callers);
+        self
     }
 
     /// The method an `EncryptedData` without `EncryptionMethod` was encrypted
@@ -1234,6 +1249,25 @@ impl<'a> DecryptContext<'a> {
         Ok(Some((document, node)))
     }
 
+    /// The processor of the operation's `CipherReference`s, run under
+    /// `policy` through `gate`.
+    fn cipher_references<'r>(
+        &'r self,
+        policy: &'r crate::policy::DecryptionPolicy,
+        gate: &'r dyn super::cipher_reference::ReferenceOperationGate,
+        recipients: Recipients,
+    ) -> Result<super::CipherReferenceContext<'r>, XmlEncError> {
+        Ok(super::CipherReferenceContext::new(
+            policy,
+            self.external_resources,
+            self.xml_backend,
+            self.id_attributes,
+        )?
+        .with_operation(gate)
+        .declining_recipients(recipients == Recipients::Skipped)
+        .with_callers(self.caller_transforms))
+    }
+
     fn process_decryption_input<T>(
         &self,
         input: DecryptionInput<'_>,
@@ -1256,14 +1290,8 @@ impl<'a> DecryptContext<'a> {
             ciphertext: plan_nodes.ciphertext,
         };
         let recipients = Recipients::of_resolver(self.resolver);
-        let reference_context = super::CipherReferenceContext::new(
-            operation.policy(),
-            self.external_resources,
-            self.xml_backend,
-            self.id_attributes,
-        )?
-        .with_operation(&reference_gate)
-        .declining_recipients(recipients == Recipients::Skipped);
+        let reference_context =
+            self.cipher_references(operation.policy(), &reference_gate, recipients)?;
         let parsed = operation.run(plan_nodes.ciphertext, || {
             // The graph gates parser work as well as cryptographic callbacks.
             // Typed inputs stay borrowed; XML inputs consume the same operation

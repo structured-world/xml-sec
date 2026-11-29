@@ -25,6 +25,7 @@ use super::super::keysdata::xmlSecKeyDataBinaryValueGetBuffer;
 use super::super::policy::{Pinned, Side, SlotPin};
 use super::super::strings;
 use super::super::transforms::builtin::xmlSecTransformBase64GetKlass;
+use super::super::transforms::caller::KlassTransforms;
 use super::super::transforms::ctx::{
     ReadResources, ResourceScope, charge_key_info, external_spent, leave_unspent, operation_side,
     read_resource, run_budget, run_policy, run_pre_execute, run_spent,
@@ -1840,6 +1841,23 @@ impl xml_sec::xmlenc::DecryptionKeyResolver for KeyInfoKey {
     }
 }
 
+/// Reports the core's decryption `error`: libxmlsec1 checks the padding
+/// itself and reports it as invalid data; the crypto library reports the rest.
+fn report_decryption_failure(here: errors::Here, error: &xml_sec::xmlenc::XmlEncError) {
+    let reason = if matches!(error, xml_sec::xmlenc::XmlEncError::InvalidPadding) {
+        errors::R_INVALID_DATA
+    } else {
+        errors::R_CRYPTO_FAILED
+    };
+    errors::report(
+        here,
+        std::ptr::null(),
+        std::ptr::null(),
+        reason,
+        &error.to_string(),
+    );
+}
+
 /// Runs the core decryption of the `EncryptedData` element `node` and makes
 /// the plaintext the context's result, a buffer of its method.
 ///
@@ -1915,9 +1933,16 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
         SymmetricKeyDecryptor::with_kind(key.to_vec(), algorithm.key_kind()),
         source,
     );
+    // The klasses a CipherReference's chain read run from the snapshot's
+    // tree, which stays readable.
+    // SAFETY: the context's own transform context, read from this tree.
+    let callers = unsafe { KlassTransforms::reading(std::iter::once(&raw mut ctx.transform_ctx)) };
     let mut context = DecryptContext::new(&resolver)
         .shared_policy(policy)
         .external_resources(&resources.by_key);
+    if !callers.is_empty() {
+        context = context.caller_transforms(&callers);
+    }
     // An EncryptedData without EncryptionMethod uses the context's default
     // method, which the method was read from (`read_method_and_key`).
     if ctx.enc_method_node.is_null() {
@@ -1930,20 +1955,7 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
         Ok(DecryptedContent::Xml(text)) => Zeroizing::new(text.into_bytes()),
         Ok(DecryptedContent::Bytes(bytes)) => Zeroizing::new(bytes),
         Err(error) => {
-            // libxmlsec1 checks the padding itself and reports it as invalid
-            // data; the crypto library reports the rest.
-            let reason = if matches!(error, xml_sec::xmlenc::XmlEncError::InvalidPadding) {
-                errors::R_INVALID_DATA
-            } else {
-                errors::R_CRYPTO_FAILED
-            };
-            errors::report(
-                here,
-                std::ptr::null(),
-                std::ptr::null(),
-                reason,
-                &error.to_string(),
-            );
+            report_decryption_failure(here, &error);
             return std::ptr::null_mut();
         }
     };

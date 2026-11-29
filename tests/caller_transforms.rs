@@ -264,3 +264,63 @@ fn signing_digests_the_step_output() {
     // Without the registry the template's algorithm is unknown.
     assert!(SignContext::new(&signer).sign_template(template).is_err());
 }
+
+/// A `CipherReference` chain runs the step too: the resource holds the
+/// ciphertext reversed, and the step restores it before decryption.
+#[cfg(feature = "xmlenc")]
+#[test]
+fn a_cipher_reference_runs_the_step() {
+    use std::collections::BTreeMap;
+    use xml_sec::policy::DecryptionPolicy;
+    use xml_sec::xmldsig::UriTypeSet;
+    use xml_sec::xmlenc::{
+        DataEncryptionAlgorithm, DecryptContext, DecryptedContent, EncryptedDataBuilder,
+        SymmetricKeyDecryptor,
+    };
+
+    let key = [0x31; 16];
+    let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+        .direct_key(key)
+        .encrypt_binary(b"reversed ciphertext")
+        .expect("encryption");
+    let parsed =
+        xml_sec::xmlenc::parse_encrypted_data(&encrypted.encrypted_data_xml).expect("parse");
+    let encoded = parsed.cipher_data.inline_value().expect("inline value");
+    let ciphertext = structured_base64::STANDARD
+        .decode(encoded.as_bytes())
+        .expect("base64");
+    let xml = encrypted.encrypted_data_xml.replace(
+        &format!("<xenc:CipherValue>{encoded}</xenc:CipherValue>"),
+        concat!(
+            r#"<xenc:CipherReference URI="urn:cipher"><xenc:Transforms>"#,
+            r#"<ds:Transform xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Algorithm="urn:test:reverse"/>"#,
+            r#"</xenc:Transforms></xenc:CipherReference>"#
+        ),
+    );
+    let resources = BTreeMap::from([(
+        "urn:cipher".to_owned(),
+        ciphertext.iter().rev().copied().collect::<Vec<u8>>(),
+    )]);
+    let mut policy = DecryptionPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    let resolver = SymmetricKeyDecryptor::new(key);
+    let registry = Registry::new();
+    let decrypted = DecryptContext::new(&resolver)
+        .policy(policy.clone())
+        .external_resources(&resources)
+        .caller_transforms(&registry)
+        .decrypt(&xml)
+        .expect("decryption runs the caller step");
+    assert_eq!(
+        decrypted.output,
+        DecryptedContent::Bytes(b"reversed ciphertext".to_vec())
+    );
+    // Without the registry the algorithm is unknown to the core.
+    assert!(
+        DecryptContext::new(&resolver)
+            .policy(policy)
+            .external_resources(&resources)
+            .decrypt(&xml)
+            .is_err()
+    );
+}
