@@ -914,6 +914,69 @@ fn a_node_set_step_needs_a_tree_backed_document() {
     assert!(message.contains("CallerNodeSetUnavailable"), "{message}");
 }
 
+/// On a tree-backed document a node-set step receives the Reference's nodes
+/// as the caller's own and gives a node set back by membership: what it gives
+/// reaches the digest as its implicit C14N, and each element it is resolved
+/// for names its node of the caller's tree.
+#[cfg(all(feature = "external-tree", feature = "owned-tree"))]
+#[test]
+fn a_node_set_step_runs_over_the_callers_tree() {
+    struct Named(NodeSetRegistry);
+    impl CallerTransforms for Named {
+        fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+            self.0.algorithms()
+        }
+        fn resolve(
+            &self,
+            algorithm: &str,
+            transform: &CallerElement<'_>,
+        ) -> Option<&dyn CallerTransform> {
+            assert!(
+                transform.external().is_some(),
+                "a node of the caller's tree"
+            );
+            self.0.resolve(algorithm, transform)
+        }
+    }
+    let registry = Named(NodeSetRegistry(PassNodes));
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let policy = VerificationPolicy::default();
+    for (digested, valid) in [
+        (&br#"<data Id="d">hello</data>"#[..], true),
+        (&reversed_element()[..], false),
+    ] {
+        let tree =
+            xml_sec::document::owned_tree::OwnedTree::parse_with_policy(&signed(digested), &policy)
+                .expect("the document parses");
+        let document = xml_sec::XmlDocument::from_external_tree(Box::new(tree), &policy)
+            .expect("the tree projects");
+        let status = VerifyContext::new()
+            .key(&key)
+            .caller_transforms(&registry)
+            .verify_document(&document)
+            .expect("verification completes")
+            .status;
+        assert_eq!(status == DsigStatus::Valid, valid, "{status:?}");
+    }
+}
+
+/// What a step returns names its kind and keeps a node set opaque.
+#[test]
+fn caller_data_describes_its_kind() {
+    assert_eq!(
+        format!("{:?}", CallerData::Octets(vec![1, 2])),
+        "Octets([1, 2])"
+    );
+    #[cfg(feature = "external-tree")]
+    {
+        let nodes: Vec<xml_sec::xmldsig::select::SelectedNode<'_>> = Vec::new();
+        assert_eq!(
+            format!("{:?}", CallerData::NodeSet(Box::new(nodes))),
+            "NodeSet(..)"
+        );
+    }
+}
+
 /// A `CipherReference` chain runs the step too: the resource holds the
 /// ciphertext reversed, and the step restores it before decryption.
 #[cfg(feature = "xmlenc")]

@@ -117,8 +117,9 @@ impl KlassTransforms {
                 else {
                     continue;
                 };
-                // SAFETY: a valid transform and its chain context.
-                let Some(shape) = (unsafe { shape_of(current_of(object), ctx) }) else {
+                // SAFETY: a valid transform, its successor in the chain (live
+                // or null) and its chain context.
+                let Some(shape) = (unsafe { shape_of(current_of(object), current, ctx) }) else {
                     continue;
                 };
                 steps.push(KlassStep {
@@ -146,13 +147,19 @@ fn current_of(object: &mut XmlSecTransform) -> *mut XmlSecTransform {
 
 /// What the klass of `transform` takes and gives, as libxmlsec1's push
 /// protocol decides it. A klass taking both receives what the preceding
-/// step gives, as libxmlsec1 connects it to its predecessor; it gives octets
-/// wherever it can.
+/// step gives, as libxmlsec1 connects it to its predecessor. A klass giving
+/// both gives what its successor `next` takes: libxmlsec1 connects the two
+/// directly (`xmlSecTransformConnect`), so a successor taking node sets only
+/// receives the node set the klass passes on. Before a successor taking
+/// octets, or none (the chain's digest or cipher takes octets), it gives
+/// octets.
 ///
 /// # Safety
-/// `transform` is a valid transform; `ctx` its chain context.
+/// `transform` is a valid transform; `next` is null or a valid transform;
+/// `ctx` is their chain context.
 unsafe fn shape_of(
     transform: *mut XmlSecTransform,
+    next: *mut XmlSecTransform,
     ctx: *mut XmlSecTransformCtx,
 ) -> Option<CallerTransformShape> {
     // SAFETY: by the caller's contract.
@@ -168,7 +175,16 @@ unsafe fn shape_of(
         (false, true) => CallerDataKind::NodeSet,
         (false, false) => return None,
     };
-    let output = if output & DATA_BIN != 0 {
+    let takes_nodes_only = || {
+        if next.is_null() {
+            return false;
+        }
+        // SAFETY: a valid successor in its chain context, by the caller's
+        // contract.
+        let takes = unsafe { xmlSecTransformGetDataType(next, MODE_PUSH, ctx) };
+        takes & DATA_BIN == 0 && takes & DATA_XML != 0
+    };
+    let output = if output & DATA_BIN != 0 && (output & DATA_XML == 0 || !takes_nodes_only()) {
         CallerDataKind::Octets
     } else if output & DATA_XML != 0 {
         CallerDataKind::NodeSet

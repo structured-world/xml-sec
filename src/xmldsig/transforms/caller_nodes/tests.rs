@@ -299,3 +299,106 @@ fn reading_a_caller_set_charges_the_filter_work() {
         assert!(projection_of(&like, &empty, (&materialization, &exhausted)).is_err());
     });
 }
+
+/// A step read from a document keeps its algorithm and shape, has no
+/// template form a builder could write (its parameters are the element it
+/// was read from), and a request binds the caller's resolver by identity.
+#[test]
+fn a_caller_step_read_from_a_document() {
+    use super::super::super::caller::{
+        CallerDataKind, CallerElement, CallerTransform, CallerTransformShape, CallerTransforms,
+    };
+    use super::super::{
+        AdmittedCallers, CallerBinding, Transform, XPathSignatureParseBudget,
+        parse_transforms_with_budget,
+    };
+    const SHAPE: CallerTransformShape = CallerTransformShape {
+        input: CallerDataKind::Octets,
+        output: CallerDataKind::Octets,
+    };
+    struct Listing;
+    impl CallerTransforms for Listing {
+        fn algorithms(&self) -> Vec<(alloc::string::String, CallerTransformShape)> {
+            alloc::vec![("urn:test:step".into(), SHAPE)]
+        }
+        fn resolve(&self, _: &str, _: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+            None
+        }
+    }
+    let listing = Listing;
+    let mut budget = XPathSignatureParseBudget::default();
+    budget.admit_callers(AdmittedCallers::read(&listing));
+    let document = crate::Document::parse(
+        r#"<Transforms xmlns="http://www.w3.org/2000/09/xmldsig#"><Transform Algorithm="urn:test:step"/></Transforms>"#,
+    )
+    .expect("document");
+    let transforms =
+        parse_transforms_with_budget(document.root_element(), &mut budget).expect("admitted");
+    let [Transform::Caller(step)] = transforms.as_slice() else {
+        panic!("{transforms:?}");
+    };
+    assert_eq!(step.algorithm(), "urn:test:step");
+    assert_eq!(step.shape(), SHAPE);
+    #[cfg(feature = "xmldsig-sign")]
+    {
+        use crate::xmldsig::transforms::C14nAlgorithm;
+        use crate::xmldsig::{
+            DigestAlgorithm, ReferenceBuilder, SignatureAlgorithm, SignatureBuilder,
+        };
+        let template = SignatureBuilder::new(
+            C14nAlgorithm::from_uri("http://www.w3.org/2001/10/xml-exc-c14n#").expect("C14N"),
+            SignatureAlgorithm::HmacSha256,
+        )
+        .add_reference(
+            ReferenceBuilder::new(DigestAlgorithm::Sha256)
+                .uri("#d")
+                .transform(transforms[0].clone()),
+        )
+        .build_template();
+        assert!(
+            format!("{template:?}").contains("has no template form"),
+            "{template:?}"
+        );
+    }
+    let bound = CallerBinding(Some(&listing));
+    assert_eq!(bound, bound);
+    assert_eq!(CallerBinding(None), CallerBinding(None));
+    assert_ne!(bound, CallerBinding(None));
+    assert_eq!(format!("{bound:?}"), "CallerBinding(Some)");
+    assert_eq!(format!("{:?}", CallerBinding(None)), "CallerBinding(None)");
+}
+
+/// A caller step out of its allowance spent the cumulative budget the
+/// allowance came from: the budget is exhausted, as a built-in step's overrun
+/// exhausts it, so a later Reference of the request cannot spend the same
+/// remainder again.
+#[test]
+fn a_caller_overrun_exhausts_the_cumulative_budget() {
+    use super::super::super::caller::{CallerLimit, CallerTransformError};
+    use super::super::{TransformExecutionBudget, caller_failure};
+    for limit in [CallerLimit::Octets, CallerLimit::NodeTests] {
+        let budget = TransformExecutionBudget::default();
+        let failure = caller_failure(
+            CallerTransformError {
+                algorithm: "urn:test:step".into(),
+                reason: "spent".into(),
+                exceeded: Some(limit),
+            },
+            &budget,
+        );
+        assert!(
+            matches!(failure, super::super::TransformError::Policy(_)),
+            "{failure:?}"
+        );
+        assert_eq!(
+            budget.c14n.remaining() == 0,
+            limit == CallerLimit::Octets,
+            "{limit:?}"
+        );
+        assert_eq!(
+            budget.node_filter.remaining.get() == 0,
+            limit == CallerLimit::NodeTests,
+            "{limit:?}"
+        );
+    }
+}

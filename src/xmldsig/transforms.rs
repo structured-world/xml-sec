@@ -1259,9 +1259,19 @@ fn caller_failure(
     use crate::policy::resource_name::{
         CANONICALIZED_BYTES, NODE_SET_ENTRIES, NODE_SET_FILTER_WORK,
     };
+    // The step spent what remained of a cumulative budget, which is
+    // exhausted as a built-in step's overrun exhausts it, so a later
+    // Reference of the request cannot spend the same remainder again. The
+    // node allowance bounds one node set, not the request.
     let (resource, maximum) = match error.exceeded {
-        Some(CallerLimit::Octets) => (CANONICALIZED_BYTES, budget.c14n.max_bytes),
-        Some(CallerLimit::NodeTests) => (NODE_SET_FILTER_WORK, budget.node_filter.maximum),
+        Some(CallerLimit::Octets) => {
+            budget.c14n.exhaust();
+            (CANONICALIZED_BYTES, budget.c14n.max_bytes)
+        }
+        Some(CallerLimit::NodeTests) => {
+            budget.node_filter.remaining.set(0);
+            (NODE_SET_FILTER_WORK, budget.node_filter.maximum)
+        }
         Some(CallerLimit::Nodes) => (
             NODE_SET_ENTRIES,
             budget.node_set_materialization.max_entries(),
@@ -4114,7 +4124,7 @@ pub(crate) struct AdmittedCallers {
 
 impl AdmittedCallers {
     /// Admits `algorithms`, with no element of its own shape.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "xmldsig-sign"))]
     pub(crate) fn listing(algorithms: Vec<(String, super::caller::CallerTransformShape)>) -> Self {
         Self {
             algorithms,
@@ -4124,7 +4134,7 @@ impl AdmittedCallers {
     }
 
     /// These, with `elements` keeping their own shapes.
-    #[cfg(all(test, feature = "external-tree"))]
+    #[cfg(all(test, feature = "external-tree", feature = "xmldsig-sign"))]
     pub(crate) fn with_elements(
         self,
         elements: Vec<(

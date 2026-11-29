@@ -300,6 +300,42 @@ static xmlSecTransformKlass dual_klass = {
     NULL,
 };
 
+/* Takes and gives octets and node sets, and passes on what it is pushed as
+ * it was pushed: before a step taking node sets only, libxmlsec1 connects it
+ * to that step directly, and a node set pushed to it travels on. */
+static int relay_push_bin(xmlSecTransformPtr transform, const xmlSecByte *data, xmlSecSize size,
+                          int final, xmlSecTransformCtxPtr ctx) {
+    return xmlSecTransformPushBin(transform->next, data, size, final, ctx);
+}
+
+static int relay_push_xml(xmlSecTransformPtr transform, xmlSecNodeSetPtr nodes,
+                          xmlSecTransformCtxPtr ctx) {
+    return xmlSecTransformPushXml(transform->next, nodes, ctx);
+}
+
+static xmlSecTransformKlass relay_klass = {
+    sizeof(xmlSecTransformKlass),
+    sizeof(xmlSecTransform),
+    BAD_CAST "relay",
+    BAD_CAST "urn:test:relay",
+    xmlSecTransformUsageDSigTransform,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultGetDataType,
+    relay_push_bin,
+    xmlSecTransformDefaultPopBin,
+    relay_push_xml,
+    xmlSecTransformDefaultPopXml,
+    NULL,
+    NULL,
+    NULL,
+};
+
 /* Appends the salt its object holds in its tail, which a pre-execute
  * callback sets on the object the reference context read. */
 typedef struct {
@@ -536,6 +572,27 @@ static const char pushed_signed[] =
     "</Signature>\n"
     "</Envelope>";
 
+/* #note through the relay klass and then the inclusive Canonical XML 1.0,
+ * which takes node sets only, as libxmlsec1 signs it with the HMAC key. */
+static const char relayed_signed[] =
+    "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data><Note "
+    "Id=\"note\">second</Note><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\n"
+    "<SignedInfo>\n"
+    "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\n"
+    "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>\n"
+    "<Reference URI=\"#note\">\n"
+    "<Transforms>\n"
+    "<Transform Algorithm=\"urn:test:relay\"/>\n"
+    "<Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"/>\n"
+    "</Transforms>\n"
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\n"
+    "<DigestValue>jmX/dzkiBW0G+qSooF1O5Woivho+PzwPs7ny+oTpyl4=</DigestValue>\n"
+    "</Reference>\n"
+    "</SignedInfo>\n"
+    "<SignatureValue>AbZQ9xwHQrQuoe6qLXAl9PiQA7OAETX2xewzZuZNi4M=</SignatureValue>\n"
+    "</Signature>\n"
+    "</Envelope>";
+
 static const char aes[] = "sixteen-octets-k";
 
 static xmlSecKeyPtr aes_key(void) {
@@ -629,6 +686,8 @@ int main(void) {
            xmlSecTransformIdsRegister(&dual_klass));
     printf("register salted: %d\n", xmlSecTransformIdsRegister(&salted_klass));
     printf("register pass: %d\n", xmlSecTransformIdsRegister(&pass_klass));
+    printf("register relay: %d\n", xmlSecTransformIdsRegister(&relay_klass));
+
 
     /* A node-set klass giving its input on: the reference context releases
      * the klass object, and the input set once, after the verification. */
@@ -670,6 +729,18 @@ int main(void) {
      * signed. */
     printf("pushed node sets\n");
     doc = xsReadMemory(pushed_signed, (int)strlen(pushed_signed), "pushed.xml", NULL, 0);
+    {
+        static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
+        xmlSecAddIDs(doc, NULL, ids);
+    }
+    verify("verify", doc);
+    xsFreeDoc(doc);
+
+    /* A klass giving octets and node sets before a step taking node sets
+     * only, which libxmlsec1 connects to it directly: the node set it is
+     * pushed reaches that step as a node set. */
+    printf("relayed node set\n");
+    doc = xsReadMemory(relayed_signed, (int)strlen(relayed_signed), "relayed.xml", NULL, 0);
     {
         static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
         xmlSecAddIDs(doc, NULL, ids);

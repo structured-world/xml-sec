@@ -100,6 +100,42 @@ fn reading_a_pushed_set_is_held_to_the_allowance() {
     xml_sec_libxml2::document::free(doc);
 }
 
+/// Each element's attributes and namespace nodes are answered by name, in any
+/// order the document declares them: held ones are found, a name of another
+/// namespace or prefix is not, and a default namespace the element does not
+/// declare goes with its element.
+#[test]
+fn membership_answers_each_attribute_and_binding_by_name() {
+    let doc =
+        parse(b"<r xmlns:z=\"urn:z\" xmlns:a=\"urn:a\" z:m=\"1\" b=\"2\" a:m=\"3\" a=\"4\"/>");
+    let set = subtree(doc);
+    let mut tests = AMPLE.node_tests;
+    // SAFETY: a live set of a readable tree.
+    let read = unsafe { Membership::of(set, &mut tests, AMPLE.nodes) }.expect("ample allowance");
+    let root = nodes::tree_node(nodes::root_element(doc))
+        .map(|(_, node)| xml_sec::document::external::ExternalNode::from(node))
+        .expect("tree node");
+    for (namespace, name) in [
+        (Some("urn:z"), "m"),
+        (None, "b"),
+        (Some("urn:a"), "m"),
+        (None, "a"),
+    ] {
+        assert!(
+            read.contains_attribute(root, namespace, name),
+            "{namespace:?} {name}"
+        );
+    }
+    assert!(!read.contains_attribute(root, None, "m"));
+    assert!(!read.contains_attribute(root, Some("urn:b"), "m"));
+    assert!(read.contains_namespace(root, Some("z"), "urn:z"));
+    assert!(read.contains_namespace(root, Some("a"), "urn:a"));
+    assert!(read.contains_namespace(root, None, ""));
+    // SAFETY: the set and document this test made.
+    unsafe { xmlSecNodeSetDestroy(set) };
+    xml_sec_libxml2::document::free(doc);
+}
+
 /// Every push spends the same allowance of membership tests: a klass that
 /// pushes a set twice cannot read the document twice on one allowance.
 #[test]

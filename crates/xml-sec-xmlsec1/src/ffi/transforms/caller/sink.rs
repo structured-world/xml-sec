@@ -168,9 +168,11 @@ unsafe extern "C" fn sink_push_xml(
 pub(super) struct Membership {
     all: bool,
     nodes: std::collections::BTreeSet<u64>,
+    /// Each element's held attributes, sorted by namespace and local name,
+    /// so a query costs a binary search whatever the element's width.
     attributes: BTreeMap<u64, Vec<(Option<String>, String)>>,
-    /// Each element's namespace nodes, by prefix, and whether the set holds
-    /// them.
+    /// Each element's namespace nodes, sorted by prefix, and whether the set
+    /// holds them.
     namespaces: BTreeMap<u64, Vec<(Option<String>, bool)>>,
 }
 
@@ -279,6 +281,14 @@ impl Membership {
                 .or_default()
                 .push((prefix, held));
         }
+        // An element's attribute names and in-scope prefixes are unique, so
+        // the sorted lists answer each name by a binary search.
+        if let Some(held) = self.attributes.get_mut(&owner) {
+            held.sort_unstable();
+        }
+        if let Some(bindings) = self.namespaces.get_mut(&owner) {
+            bindings.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        }
         Ok(())
     }
 }
@@ -296,9 +306,10 @@ impl CallerNodeSet for Membership {
     ) -> bool {
         self.all
             || self.attributes.get(&owner.0).is_some_and(|held| {
-                held.iter().any(|(held_namespace, held_name)| {
-                    held_name == local_name && held_namespace.as_deref() == namespace
+                held.binary_search_by(|(held_namespace, held_name)| {
+                    (held_namespace.as_deref(), held_name.as_str()).cmp(&(namespace, local_name))
                 })
+                .is_ok()
             })
     }
 
@@ -311,10 +322,11 @@ impl CallerNodeSet for Membership {
         // and goes with its element.
         match self.namespaces.get(&owner.0).and_then(|bindings| {
             bindings
-                .iter()
-                .find(|(bound, _)| bound.as_deref() == prefix)
+                .binary_search_by(|(bound, _)| bound.as_deref().cmp(&prefix))
+                .ok()
+                .map(|index| bindings[index].1)
         }) {
-            Some((_, held)) => *held,
+            Some(held) => held,
             None => self.nodes.contains(&owner.0),
         }
     }
