@@ -696,7 +696,9 @@ impl xml_sec::xmldsig::KeyInfoWriter for NameWriter {
         &self,
         _: &dyn xml_sec::xmldsig::SigningKey,
     ) -> Result<String, xml_sec::xmldsig::KeyInfoWriteError> {
-        Ok(r#"<KeyName xmlns="http://www.w3.org/2000/09/xmldsig#">signer</KeyName>"#.to_owned())
+        // No declaration of its own: the KeyInfo it joins is in the
+        // signature namespace already, so the splice is inert.
+        Ok("<KeyName>signer</KeyName>".to_owned())
     }
 }
 

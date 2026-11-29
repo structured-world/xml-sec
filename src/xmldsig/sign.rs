@@ -4047,6 +4047,11 @@ fn append_generated_c14n(references: &mut [SigningReference], generated: &[NodeI
 /// (`XMLDSig` 1.1 §6.6.2) and XSLT reads only its input octets and its own
 /// stylesheet, with no resolver; `XPath` filters can test any node or value.
 /// <https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-Base-64>
+///
+/// A caller's step is never one: it reaches the whole document through its
+/// element, so a chain holding one is analyzed over placeholders, which makes
+/// a writer's `KeyInfo` and generated canonicalization join the document as
+/// their own generation before any digest the step runs for.
 fn selects_whole_subtrees(transform: &Transform) -> bool {
     match transform {
         Transform::Enveloped
