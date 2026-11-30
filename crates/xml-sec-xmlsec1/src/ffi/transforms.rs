@@ -1003,10 +1003,17 @@ pub(crate) unsafe extern "C" fn xmlSecTransformVerifyNodeContent(
                 errors::internal(here, name, c"xmlSecBufferInitialize");
                 return -1;
             }
-            let result = if super::buffer::xmlSecBufferBase64NodeContentRead(buffer, node) < 0
-                || xmlSecBufferGetData(buffer).is_null()
-            {
+            let result = if super::buffer::xmlSecBufferBase64NodeContentRead(buffer, node) < 0 {
                 errors::internal(here, name, c"xmlSecBufferBase64NodeContentRead");
+                -1
+            } else if xmlSecBufferGetData(buffer).is_null() || xmlSecBufferGetSize(buffer) == 0 {
+                // Nothing to verify is an invalid node, not a failed read.
+                errors::invalid_node_content(
+                    here,
+                    node,
+                    name,
+                    "empty content: the base64 data produced no binary data",
+                );
                 -1
             } else if xmlSecTransformVerify(
                 transform,
@@ -1881,11 +1888,32 @@ pub(crate) unsafe extern "C" fn xmlSecTransformDefaultPushXml(
                 errors::internal(here, name, c"xmlSecTransformExecute");
                 return -1;
             }
-            if !object.next.is_null()
-                && xmlSecTransformPushXml(object.next, object.out_nodes, ctx) < 0
-            {
-                errors::internal(here, name, c"xmlSecTransformPushXml");
-                return -1;
+            if !object.next.is_null() {
+                // A transform passing nothing on fails rather than pushing a
+                // null set, which the next transform reads as every node.
+                if object.out_nodes.is_null() {
+                    errors::report(
+                        here,
+                        name,
+                        std::ptr::null(),
+                        errors::R_INVALID_TRANSFORM,
+                        &format!(
+                            "transform \"{}\" produced no output nodes",
+                            klass_text(klass.name)
+                        ),
+                    );
+                    return -1;
+                }
+                if xmlSecTransformPushXml(object.next, object.out_nodes, ctx) < 0 {
+                    let next = (*object.next).id;
+                    let next_name = if next.is_null() {
+                        std::ptr::null()
+                    } else {
+                        (*next).name.cast()
+                    };
+                    errors::internal(here, next_name, c"xmlSecTransformPushXml");
+                    return -1;
+                }
             }
         }
         0

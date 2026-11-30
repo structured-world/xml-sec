@@ -336,6 +336,38 @@ static xmlSecTransformKlass relay_klass = {
     NULL,
 };
 
+/* Runs on the default node-set methods and gives no output nodes: the
+ * default push refuses to pass nothing on rather than push an empty set. */
+static int drop_execute(xmlSecTransformPtr transform, int last, xmlSecTransformCtxPtr ctx) {
+    (void)transform;
+    (void)last;
+    (void)ctx;
+    return 0;
+}
+
+static xmlSecTransformKlass drop_klass = {
+    sizeof(xmlSecTransformKlass),
+    sizeof(xmlSecTransform),
+    BAD_CAST "drop",
+    BAD_CAST "urn:test:drop",
+    xmlSecTransformUsageDSigTransform,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultGetDataType,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultPushXml,
+    xmlSecTransformDefaultPopXml,
+    drop_execute,
+    NULL,
+    NULL,
+};
+
 /* Appends the salt its object holds in its tail, which a pre-execute
  * callback sets on the object the reference context read. */
 typedef struct {
@@ -615,6 +647,27 @@ static const char relayed_dual_signed[] =
     "</Signature>\n"
     "</Envelope>";
 
+/* #note through the drop klass and then the inclusive Canonical XML 1.0,
+ * with the HMAC of its SignedInfo; the chain fails before the digest. */
+static const char dropped_signed[] =
+    "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data><Note "
+    "Id=\"note\">second</Note><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\n"
+    "<SignedInfo>\n"
+    "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\n"
+    "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>\n"
+    "<Reference URI=\"#note\">\n"
+    "<Transforms>\n"
+    "<Transform Algorithm=\"urn:test:drop\"/>\n"
+    "<Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"/>\n"
+    "</Transforms>\n"
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\n"
+    "<DigestValue>jmX/dzkiBW0G+qSooF1O5Woivho+PzwPs7ny+oTpyl4=</DigestValue>\n"
+    "</Reference>\n"
+    "</SignedInfo>\n"
+    "<SignatureValue>GL0WpNeP1D6udO7A8IvLRoiGq6Fwf0Dsz88PuVG279I=</SignatureValue>\n"
+    "</Signature>\n"
+    "</Envelope>";
+
 static const char aes[] = "sixteen-octets-k";
 
 static xmlSecKeyPtr aes_key(void) {
@@ -777,6 +830,17 @@ int main(void) {
         xmlSecAddIDs(doc, NULL, ids);
     }
     verify("verify before both kinds", doc);
+    xsFreeDoc(doc);
+
+    /* A node-set klass that gives no output nodes fails its step. */
+    printf("no output nodes\n");
+    printf("register drop: %d\n", xmlSecTransformIdsRegister(&drop_klass));
+    doc = xsReadMemory(dropped_signed, (int)strlen(dropped_signed), "dropped.xml", NULL, 0);
+    {
+        static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
+        xmlSecAddIDs(doc, NULL, ids);
+    }
+    verify("verify", doc);
     xsFreeDoc(doc);
 
     /* A document libxmlsec1 signed with the node-set klass: the library

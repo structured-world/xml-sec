@@ -432,10 +432,18 @@ pub(crate) unsafe extern "C" fn xmlSecKeysMngrGetKey(
                     xmlSecKeyDestroy(key);
                     return std::ptr::null_mut();
                 }
-                if !(*key).value.is_null()
-                    && xmlSecKeyMatch(key, std::ptr::null(), &raw mut (*ctx).key_req) == 1
-                {
-                    return key;
+                if !(*key).value.is_null() {
+                    let matched = xmlSecKeyMatch(key, std::ptr::null(), &raw mut (*ctx).key_req);
+                    // A failed match is the operation's error, not a key
+                    // that was not found.
+                    if matched < 0 {
+                        errors::internal(here, std::ptr::null(), c"xmlSecKeyMatch");
+                        xmlSecKeyDestroy(key);
+                        return std::ptr::null_mut();
+                    }
+                    if matched == 1 {
+                        return key;
+                    }
                 }
             }
             xmlSecKeyDestroy(key);

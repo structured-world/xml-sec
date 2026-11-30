@@ -433,6 +433,27 @@ fn a_store_search_cut_short_by_the_allowance_fails_the_read() {
 }
 
 #[test]
+fn an_issuer_serial_with_one_empty_component_fails_the_read() {
+    // The writer needs both components, so one without the other would be
+    // dropped on a round trip; libxmlsec1 refuses it when it reads it, even
+    // beside a carried certificate that would give the key.
+    crate::ffi::tests::own_process();
+    limits(64, 1 << 20);
+    // SAFETY: a manager created and destroyed here.
+    unsafe {
+        let mngr = default_manager(&[]);
+        for serial in [
+            "<X509IssuerName>CN=Issuer</X509IssuerName><X509SerialNumber/>",
+            "<X509IssuerName/><X509SerialNumber>1</X509SerialNumber>",
+        ] {
+            let xml = carrying_leaf(&format!("<X509IssuerSerial>{serial}</X509IssuerSerial>"));
+            assert_eq!(read_key_info(mngr, &xml).0, -1, "{serial}");
+        }
+        xmlSecKeysMngrDestroy(mngr);
+    }
+}
+
+#[test]
 fn a_carried_crl_that_does_not_read_fails_the_read() {
     // A malformed CRL is refused when it is read, as libxmlsec1's CRL reader
     // refuses it, rather than stored to fail every path later.

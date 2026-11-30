@@ -529,7 +529,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataGenerate(
                 here!("xmlSecKeyDataGenerate"),
                 name_of(klass),
                 c"id->generate",
-                &format!("size={size_bits}"),
+                &format!("sizeBits={size_bits}"),
             );
             return -1;
         }

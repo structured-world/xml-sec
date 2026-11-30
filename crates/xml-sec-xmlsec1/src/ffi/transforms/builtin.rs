@@ -1408,7 +1408,12 @@ unsafe extern "C" fn enveloped_execute(
     unsafe {
         let name = name_of(transform);
         if !object.in_nodes.is_null() && (*object.in_nodes).doc != nodes::doc(object.here_node) {
-            errors::other(here, errors::R_TRANSFORM_SAME_DOCUMENT_REQUIRED, name, None);
+            errors::other(
+                here,
+                errors::R_TRANSFORM_SAME_DOCUMENT_REQUIRED,
+                name,
+                Some("enveloped transform input must be from the same document"),
+            );
             return -1;
         }
         let signature = xmlSecFindParent(

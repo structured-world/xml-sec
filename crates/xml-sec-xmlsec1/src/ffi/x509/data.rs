@@ -615,6 +615,21 @@ fn read_issuer_serial(
         );
         return false;
     }
+    // An empty component is skipped, but the writer needs both: one without
+    // the other would be dropped on a read and write round trip.
+    if value.issuer_name.is_null() != value.issuer_serial.is_null() {
+        // SAFETY: `node` is the live X509IssuerSerial element.
+        unsafe {
+            errors::invalid_node_content(
+                here,
+                node,
+                std::ptr::null(),
+                "only one of the X509IssuerName or X509SerialNumber child nodes is empty: \
+                 the X509IssuerSerial node will be skipped when the data is written back",
+            );
+        }
+        return false;
+    }
     true
 }
 
@@ -891,38 +906,44 @@ unsafe fn read_children(
     state: &mut X509State,
     policy: &VerificationPolicy,
 ) -> bool {
-    let mut key_found = false;
-    // SAFETY: by the caller's contract.
+    // The manager's key joins `key` only once the whole element read: a later
+    // child that fails leaves `key` as it was, as libxmlsec1 leaves it.
+    let mut found: *mut XmlSecKey = std::ptr::null_mut();
+    // SAFETY: by the caller's contract; the found key is released on every
+    // path.
     unsafe {
-        let mut cur = xmlSecGetNextElementNode(nodes_children(node));
-        while !cur.is_null() {
-            let Some(mut child) = ChildValue::new(here) else {
-                return false;
-            };
-            if !read_child(here, &mut child.value, cur, (*ctx).flags, &policy.resources) {
-                return false;
-            }
-            let mngr = (*ctx).keys_mngr;
-            if !key_found && !mngr.is_null() {
-                let found =
-                    xmlSecKeysMngrFindKeyFromX509Data(mngr, (&raw mut child.value).cast(), ctx);
-                if !found.is_null() {
-                    let swapped = xmlSecKeySwap(key, found);
-                    xmlSecKeyDestroy(found);
-                    if swapped < 0 {
-                        errors::internal(here, x509_name(), c"xmlSecKeySwap");
-                        return false;
-                    }
-                    key_found = true;
+        let mut read = || {
+            let mut cur = xmlSecGetNextElementNode(nodes_children(node));
+            while !cur.is_null() {
+                let Some(mut child) = ChildValue::new(here) else {
+                    return false;
+                };
+                if !read_child(here, &mut child.value, cur, (*ctx).flags, &policy.resources) {
+                    return false;
                 }
+                let mngr = (*ctx).keys_mngr;
+                if found.is_null() && !mngr.is_null() {
+                    found =
+                        xmlSecKeysMngrFindKeyFromX509Data(mngr, (&raw mut child.value).cast(), ctx);
+                }
+                if found.is_null() && !mngr.is_null() && !collect(here, state, &child, ctx, policy)
+                {
+                    return false;
+                }
+                cur = xmlSecGetNextElementNode(nodes::next(cur));
             }
-            if !key_found && !mngr.is_null() && !collect(here, state, &child, ctx, policy) {
-                return false;
-            }
-            cur = xmlSecGetNextElementNode(nodes::next(cur));
+            true
+        };
+        let mut done = read();
+        if done && !found.is_null() && xmlSecKeySwap(key, found) < 0 {
+            errors::internal(here, x509_name(), c"xmlSecKeySwap");
+            done = false;
         }
+        if !found.is_null() {
+            xmlSecKeyDestroy(found);
+        }
+        done
     }
-    true
 }
 
 /// The kinds of node the `X509Data` template `node` holds, each empty one
