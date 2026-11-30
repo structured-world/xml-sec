@@ -1188,11 +1188,14 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
                 .resources
                 .max_transforms_per_reference;
             self.validate_transform_container(container, allowed, maximum, &mut 0)?;
-            super::super::transforms::parse_reference_transforms_in(
+            // The replay names its input by `uri`, whatever the element
+            // around the container names.
+            super::super::transforms::parse_reference_transforms_over(
                 container,
                 namespace,
                 &mut self.session.budgets.xpath_parse.borrow_mut(),
                 &scratch,
+                classify_uri(uri) == UriClass::External,
             )
             .map_err(|error| replay_parse_failure(error.into()))?
         } else {

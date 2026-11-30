@@ -3700,11 +3700,36 @@ pub(crate) fn parse_reference_transforms_with_budget(
     )
 }
 
+/// The chain of `transforms_node` over the input its holding `Reference` or
+/// `CipherReference` names: a dereference outside the document gives octets.
 pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
     transforms_node: Node<'a, 'a>,
     container_namespace: &str,
     signature_budget: &mut XPathSignatureParseBudget,
     scratch: &S,
+) -> Result<S::Values<S::Instruction>, TransformError> {
+    let initial_binary = transforms_node
+        .parent()
+        .and_then(|reference| reference.attribute("URI"))
+        .is_some_and(|uri| !uri.is_empty() && !uri.starts_with('#'));
+    parse_reference_transforms_over(
+        transforms_node,
+        container_namespace,
+        signature_budget,
+        scratch,
+        initial_binary,
+    )
+}
+
+/// The chain of `transforms_node` over input that is octets when
+/// `initial_binary`, for a caller that names the input itself (a replay over
+/// a URI of its own).
+pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
+    transforms_node: Node<'a, 'a>,
+    container_namespace: &str,
+    signature_budget: &mut XPathSignatureParseBudget,
+    scratch: &S,
+    initial_binary: bool,
 ) -> Result<S::Values<S::Instruction>, TransformError> {
     // Validate that we received a <ds:Transforms> element.
     if !transforms_node.is_element() {
@@ -3723,12 +3748,6 @@ pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
 
     let mut chain = scratch.values();
     let mut xpath_state = XPathParseState::new(signature_budget);
-    // The Reference or CipherReference holding the chain names its input: a
-    // dereference outside the document gives octets.
-    let initial_binary = transforms_node
-        .parent()
-        .and_then(|reference| reference.attribute("URI"))
-        .is_some_and(|uri| !uri.is_empty() && !uri.starts_with('#'));
     let mut kinds = ChainKinds::start(
         initial_binary,
         names_caller_nodes(transforms_node.document().root()),
