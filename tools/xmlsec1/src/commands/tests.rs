@@ -737,6 +737,9 @@ fn compatibility_signing_policy_includes_every_implemented_algorithm() {
             DigestAlgorithm::Sha3_512,
         ]))
     );
+    // libxmlsec1 signs with the keys it verifies with: 512-bit RSA ones
+    // included, DSA from the smallest size the DSA provider takes.
+    assert_eq!(policy.rsa_keys.minimum_modulus_bits, 512);
     assert_eq!(policy.dsa_keys.minimum_modulus_bits, 1024);
 }
 
@@ -1013,17 +1016,27 @@ fn cli_lax_store_encryption_preserves_policy_denial() {
             .encode(&bytes)
             .expect("test encoding")
     };
-    let extra = format!(
-        "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><KeyName>valid-rsa</KeyName><KeyValue><RSAKeyValue><Modulus>{}</Modulus><Exponent>{}</Exponent></RSAKeyValue></KeyValue></KeyInfo>",
-        encode(public_key.n().to_be_bytes_trimmed_vartime().into_vec()),
-        encode(public_key.e().to_be_bytes_trimmed_vartime().into_vec())
-    );
-    let source =
-        fs::read_to_string(project_root().join("tests/fixtures/keys/xmlsec/mixed-keys.xml"))
-            .expect("key store fixture");
+    let key_info = |name: &str, key: &RsaPublicKey| {
+        format!(
+            "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><KeyName>{name}</KeyName><KeyValue><RSAKeyValue><Modulus>{}</Modulus><Exponent>{}</Exponent></RSAKeyValue></KeyValue></KeyInfo>",
+            encode(key.n().to_be_bytes_trimmed_vartime().into_vec()),
+            encode(key.e().to_be_bytes_trimmed_vartime().into_vec())
+        )
+    };
+    let extra = key_info("valid-rsa", &public_key);
+    // Below the compatibility boundary's floor, libxmlsec1's 512 bits.
+    let weak = {
+        use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng as _};
+        rsa::PrivateKey::new_unchecked(&mut ChaCha20Rng::seed_from_u64(0x72), 504)
+            .expect("test RSA key")
+            .to_public_key()
+    };
     fs::write(
         &store_path,
-        source.replacen("</Keys>", &format!("{extra}</Keys>"), 1),
+        format!(
+            "<Keys xmlns=\"http://www.aleksey.com/xmlsec/2002\">{}{extra}</Keys>",
+            key_info("weak-rsa", &weak)
+        ),
     )
     .expect("write key store");
     let args = [
@@ -1043,9 +1056,9 @@ fn cli_lax_store_encryption_preserves_policy_denial() {
             xml_sec::policy::PolicyViolation::KeySize {
                 operation: "encryption",
                 key_type: "RSA",
-                minimum_bits: 2048,
+                minimum_bits: 512,
                 maximum_bits: 8192,
-                actual_bits: 1024,
+                actual_bits: 504,
             }
         )))
     ));
@@ -1610,6 +1623,7 @@ fn compatibility_verification_uses_libxmlsec_here_semantics() {
         policy.transforms.opc_relationship_edition,
         xml_sec::policy::OpcRelationshipEdition::Ecma2012
     );
+    assert_eq!(policy.key_trust.rsa_keys.minimum_modulus_bits, 512);
     assert_eq!(policy.key_trust.dsa_keys.minimum_modulus_bits, 1024);
     assert_eq!(policy.hmac.minimum_key_bits, 40);
     assert_eq!(policy.uris.key_info_references, UriTypeSet::SAME_DOCUMENT);

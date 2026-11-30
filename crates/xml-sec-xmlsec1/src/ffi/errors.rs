@@ -243,12 +243,16 @@ fn current() -> Option<ErrorsCallback> {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn xmlSecErrorsInit() {}
 
-/// `xmlSecErrorsShutdown`: nothing to release.
+/// `xmlSecErrorsShutdown`: returns both callbacks to never set, so reports go
+/// to the default callback again, as libxmlsec1 resets them.
 ///
 /// # Safety
 /// Callable at any time.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn xmlSecErrorsShutdown() {}
+pub(crate) unsafe extern "C" fn xmlSecErrorsShutdown() {
+    SYSTEM.clear();
+    USER.clear();
+}
 
 /// `xmlSecErrorsSetCallback`: the application's callback, which takes
 /// priority over the system one; null disables reporting.
@@ -407,8 +411,9 @@ pub(crate) unsafe extern "C" fn xmlSecError(
         // SAFETY: the buffer holds its capacity; the caller's arguments match
         // the format.
         let written = unsafe { vsnprintf(message.as_mut_ptr(), MESSAGE_CAPACITY, msg, args) };
-        // A message that does not fit is replaced, not truncated.
-        if !usize::try_from(written).is_ok_and(|written| written < MESSAGE_CAPACITY) {
+        // A format that cannot be expanded is replaced; a message that does
+        // not fit is kept as `vsnprintf` truncated it, as libxmlsec1 keeps it.
+        if written < 0 {
             for (slot, byte) in message.iter_mut().zip(FATAL.to_bytes_with_nul()) {
                 *slot = byte.cast_signed();
             }
@@ -442,7 +447,7 @@ macro_rules! here {
 pub(crate) use here;
 
 /// Reports one failure of the library to the current callback; a `message`
-/// longer than 1023 bytes is replaced, as `xmlSecError` replaces it.
+/// longer than 1023 bytes is truncated, as `xmlSecError` truncates it.
 pub(crate) fn report(
     here: Here,
     object: *const c_char,
@@ -453,10 +458,11 @@ pub(crate) fn report(
     let Some(callback) = current() else {
         return;
     };
-    let mut bytes: Vec<u8> = message.bytes().take_while(|byte| *byte != 0).collect();
-    if bytes.len() >= MESSAGE_CAPACITY {
-        bytes = FATAL.to_bytes().to_vec();
-    }
+    let bytes: Vec<u8> = message
+        .bytes()
+        .take_while(|byte| *byte != 0)
+        .take(MESSAGE_CAPACITY - 1)
+        .collect();
     let Ok(message) = std::ffi::CString::new(bytes) else {
         return;
     };

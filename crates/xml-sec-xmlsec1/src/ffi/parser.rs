@@ -119,7 +119,8 @@ unsafe fn chunk<'a>(data: *const u8, size: usize) -> &'a [u8] {
     }
 }
 
-/// `xmlSecParseMemoryExt`: the document of the three chunks in sequence.
+/// `xmlSecParseMemoryExt`: the document of the three chunks in sequence; a
+/// chunk with a size has a pointer, so none is dropped from the document.
 ///
 /// # Safety
 /// Each chunk is null or holds its size in bytes.
@@ -133,6 +134,25 @@ pub(crate) unsafe extern "C" fn xmlSecParseMemoryExt(
     postfix_size: usize,
 ) -> *mut XmlDoc {
     contain(std::ptr::null_mut(), || {
+        for (missing, expression) in [
+            (
+                prefix.is_null() && prefix_size != 0,
+                c"(prefix != NULL) || (prefixSize == 0)",
+            ),
+            (
+                buffer.is_null() && buffer_size != 0,
+                c"(buffer != NULL) || (bufferSize == 0)",
+            ),
+            (
+                postfix.is_null() && postfix_size != 0,
+                c"(postfix != NULL) || (postfixSize == 0)",
+            ),
+        ] {
+            if missing {
+                errors::assertion(here!("xmlSecParseMemoryExt"), expression);
+                return std::ptr::null_mut();
+            }
+        }
         // SAFETY: the chunks by the caller's contract.
         let parts = unsafe {
             [

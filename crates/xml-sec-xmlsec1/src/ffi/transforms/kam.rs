@@ -714,7 +714,12 @@ unsafe fn write_role(
         let written = if xmlSecKeyInfoCtxCopyUserPref(local, parent) < 0 {
             errors::internal(here, std::ptr::null(), c"xmlSecKeyInfoCtxCopyUserPref");
             false
-        } else {
+        } else if let Some(level) = parent.cur_encrypted_key_level.checked_add(1) {
+            // The recursion counters are the operation's, carried on as the
+            // read of a role carries them; the user preferences hold none.
+            (*local).cur_retrieval_method_level = parent.cur_retrieval_method_level;
+            (*local).cur_key_info_reference_level = parent.cur_key_info_reference_level;
+            (*local).cur_encrypted_key_level = level;
             (*local).mode = MODE_WRITE;
             // Only public keys are written.
             (*local).key_req.key_type = TYPE_PUBLIC;
@@ -723,6 +728,9 @@ unsafe fn write_role(
                 errors::internal(here, std::ptr::null(), c"xmlSecKeyInfoNodeWrite");
             }
             written
+        } else {
+            errors::internal(here, std::ptr::null(), c"curEncryptedKeyLevel");
+            false
         };
         xmlSecKeyInfoCtxFinalize(local);
         written
@@ -1157,7 +1165,18 @@ unsafe fn release(object: &mut KamData) {
 unsafe extern "C" fn kam_duplicate(dst: *mut XmlSecKeyData, src: *mut XmlSecKeyData) -> c_int {
     contain(-1, || {
         let here = here!("xmlSecKeyDataKAMDuplicate");
-        // SAFETY: the registry passes key data of this klass.
+        // A self-duplicate would release the keys it copies from, and the two
+        // views below would alias: libxmlsec1 refuses it.
+        if dst == src {
+            errors::other(
+                here,
+                errors::R_INVALID_OPERATION,
+                c"ka-params".as_ptr(),
+                Some("self-duplicate is not supported"),
+            );
+            return -1;
+        }
+        // SAFETY: the registry passes key data of this klass, two objects.
         let (Some(target), Some(source)) = (unsafe { kam_data(dst) }, unsafe { kam_data(src) })
         else {
             errors::assertion(

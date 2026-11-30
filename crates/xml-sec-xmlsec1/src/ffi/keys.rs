@@ -811,7 +811,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeyCreate() -> *mut XmlSecKey {
 }
 
 /// `xmlSecKeyEmpty`: releases the value, name and data list and zeroes the
-/// key, its usage included.
+/// key, its usage back to any as a created key's.
 ///
 /// # Safety
 /// `key` is null or a key.
@@ -831,7 +831,10 @@ pub(crate) unsafe extern "C" fn xmlSecKeyEmpty(key: *mut XmlSecKey) {
             if !owned.data_list.is_null() {
                 xmlSecPtrListDestroy(owned.data_list);
             }
-            key.write(XmlSecKey::EMPTY);
+            key.write(XmlSecKey {
+                usage: USAGE_ANY,
+                ..XmlSecKey::EMPTY
+            });
         }
     });
 }
@@ -1359,6 +1362,12 @@ unsafe fn method(key: &XmlSecKey) -> Option<*const u8> {
     }
 }
 
+/// `time` as libxmlsec1's dumps print it, `%.6f` of its `difftime` from the
+/// epoch: whole seconds, exact below 2^53 where a double holds them.
+fn seconds(time: libc::time_t) -> String {
+    format!("{time}.000000")
+}
+
 /// `xmlSecKeyDebugDump`: prints the key, its value when it has one, and its
 /// data.
 ///
@@ -1385,7 +1394,8 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDebugDump(key: *mut XmlSecKey, output: 
                 output,
                 &format!(
                     "=== key not valid before: {}\n=== key not valid after: {}\n",
-                    owned.not_valid_before, owned.not_valid_after
+                    seconds(owned.not_valid_before),
+                    seconds(owned.not_valid_after)
                 ),
             );
             if !owned.value.is_null() {
@@ -1430,7 +1440,8 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDebugXmlDump(key: *mut XmlSecKey, outpu
                 output,
                 &format!(
                     "<KeyValidity notValidBefore=\"{}\" notValidAfter=\"{}\"/>\n",
-                    owned.not_valid_before, owned.not_valid_after
+                    seconds(owned.not_valid_before),
+                    seconds(owned.not_valid_after)
                 ),
             );
             if !owned.value.is_null() {

@@ -1155,7 +1155,8 @@ pub(crate) unsafe extern "C" fn xmlSecTmplEncDataEnsureEncProperties(
 }
 
 /// `xmlSecTmplEncDataAddEncProperty`: an `<EncryptionProperty>` in the
-/// `EncryptionProperties` of `enc_node`.
+/// `EncryptionProperties` of `enc_node`; a failure leaves `enc_node` as it
+/// was, without a container the call added.
 ///
 /// # Safety
 /// `enc_node` is null or a live node; the attributes null or
@@ -1176,6 +1177,14 @@ pub(crate) unsafe extern "C" fn xmlSecTmplEncDataAddEncProperty(
         let here = here!("xmlSecTmplEncDataAddEncProperty");
         // SAFETY: `enc_node` is live.
         unsafe {
+            // A container this call creates goes again with a failure, so
+            // the template is left as it was on entry.
+            let created = xmlSecFindChild(
+                enc_node,
+                name(&xmlSecNodeEncryptionProperties),
+                name(&xmlSecEncNs),
+            )
+            .is_null();
             let props = xmlSecTmplEncDataEnsureEncProperties(enc_node, std::ptr::null());
             if props.is_null() {
                 errors::internal(
@@ -1192,14 +1201,19 @@ pub(crate) unsafe extern "C" fn xmlSecTmplEncDataAddEncProperty(
                 c"xmlSecAddChild(xmlSecNodeEncryptionProperty)",
                 here,
             );
-            if !res.is_null()
-                && !optionals(
+            let failed = res.is_null()
+                || !optionals(
                     res,
                     &[(&xmlSecAttrId, id), (&xmlSecAttrTarget, target)],
                     here,
-                )
-            {
-                discard(res);
+                );
+            if failed {
+                if !res.is_null() {
+                    discard(res);
+                }
+                if created {
+                    discard(props);
+                }
                 return std::ptr::null_mut();
             }
             res
@@ -1264,8 +1278,8 @@ pub(crate) unsafe extern "C" fn xmlSecTmplEncDataEnsureCipherValue(
 }
 
 /// `xmlSecTmplEncDataEnsureCipherReference`: the `CipherReference` of the
-/// `CipherData` of `enc_node` with `URI` set when `uri` is set; refused when
-/// it holds a `CipherValue`.
+/// `CipherData` of `enc_node` with its required `URI` set to `uri`; refused
+/// when it holds a `CipherValue`.
 ///
 /// # Safety
 /// `enc_node` is null or a live node; `uri` null or NUL-terminated.
@@ -1279,6 +1293,13 @@ pub(crate) unsafe extern "C" fn xmlSecTmplEncDataEnsureCipherReference(
             !enc_node.is_null(),
             "xmlSecTmplEncDataEnsureCipherReference",
             c"encNode != NULL",
+            std::ptr::null_mut()
+        );
+        // XML Encryption 1.1 section 3.3.1 requires the `URI` attribute.
+        check!(
+            !uri.is_null(),
+            "xmlSecTmplEncDataEnsureCipherReference",
+            c"uri != NULL",
             std::ptr::null_mut()
         );
         let here = here!("xmlSecTmplEncDataEnsureCipherReference");
@@ -1380,12 +1401,12 @@ pub(crate) unsafe extern "C" fn xmlSecTmplCipherReferenceAddTransform(
     })
 }
 
-/// A reference `node` with `URI` set when `uri` is set, in the
+/// A reference `node` with its required `URI` set to `uri`, in the
 /// `ReferenceList` of `enc_node`, which is added before `CarriedKeyName`
 /// when absent. A failure may leave the added `ReferenceList`.
 ///
 /// # Safety
-/// `enc_node` is a live node; `uri` null or NUL-terminated.
+/// `enc_node` is a live node; `uri` is NUL-terminated.
 unsafe fn add_list_reference(
     enc_node: *mut XmlNode,
     node: &'static [u8],
@@ -1418,7 +1439,7 @@ unsafe fn add_list_reference(
             }
         }
         let res = add(list, node, &xmlSecEncNs, failed, here);
-        if res.is_null() || uri.is_null() {
+        if res.is_null() {
             return res;
         }
         if xsSetProp(res, name(&xmlSecAttrURI), uri).is_null() {
@@ -1445,6 +1466,13 @@ pub(crate) unsafe extern "C" fn xmlSecTmplReferenceListAddDataReference(
             !enc_node.is_null(),
             "xmlSecTmplReferenceListAddDataReference",
             c"encNode != NULL",
+            std::ptr::null_mut()
+        );
+        // XML Encryption 1.1 section 3.6 requires the `URI` attribute.
+        check!(
+            !uri.is_null(),
+            "xmlSecTmplReferenceListAddDataReference",
+            c"uri != NULL",
             std::ptr::null_mut()
         );
         // SAFETY: `enc_node` is live.
@@ -1475,6 +1503,13 @@ pub(crate) unsafe extern "C" fn xmlSecTmplReferenceListAddKeyReference(
             !enc_node.is_null(),
             "xmlSecTmplReferenceListAddKeyReference",
             c"encNode != NULL",
+            std::ptr::null_mut()
+        );
+        // XML Encryption 1.1 section 3.6 requires the `URI` attribute.
+        check!(
+            !uri.is_null(),
+            "xmlSecTmplReferenceListAddKeyReference",
+            c"uri != NULL",
             std::ptr::null_mut()
         );
         // SAFETY: `enc_node` is live.
@@ -1952,7 +1987,8 @@ pub(crate) unsafe extern "C" fn xmlSecTmplX509IssuerSerialAddSerialNumber(
 // <dsig:Transform/> content
 
 /// `xmlSecTmplTransformAddHmacOutputLength`: the only `<HMACOutputLength>`
-/// of `transform_node`, holding `bits_len` in decimal.
+/// of `transform_node`, holding `bits_len` in decimal; a failure leaves
+/// `transform_node` as it was.
 ///
 /// # Safety
 /// `transform_node` is null or a live node.
@@ -1984,7 +2020,13 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddHmacOutputLength(
                 c"xmlSecAddChild(xmlSecNodeHMACOutputLength)",
                 here,
             );
-            if cur.is_null() || !content_set(cur, &bits_len.to_string(), here) {
+            if cur.is_null() {
+                return -1;
+            }
+            // The new element goes again with a failure, so `transform_node`
+            // is left as it was on entry.
+            if !content_set(cur, &bits_len.to_string(), here) {
+                discard(cur);
                 return -1;
             }
         }
@@ -1994,7 +2036,7 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddHmacOutputLength(
 
 /// `xmlSecTmplTransformAddRsaOaepParam`: the only `<OAEPparams>` of
 /// `transform_node`, holding the Base64 of `size` bytes of `buf`, empty when
-/// `size` is 0.
+/// `size` is 0; a failure leaves `transform_node` as it was.
 ///
 /// # Safety
 /// `transform_node` is null or a live node; `buf` null or holding `size`
@@ -2034,6 +2076,8 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddRsaOaepParam(
             if node.is_null() {
                 return -1;
             }
+            // The new element goes again with a failure, so `transform_node`
+            // is left as it was on entry.
             let base64 = xmlSecBase64Encode(buf, size, 0);
             if base64.is_null() {
                 errors::internal_with(
@@ -2042,12 +2086,13 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddRsaOaepParam(
                     c"xmlSecBase64Encode",
                     &format!("size={size}"),
                 );
+                discard(node);
                 return -1;
             }
-            // The empty element stays on a failure, as libxmlsec1 leaves it.
             let set = c_text(base64).is_some_and(|text| content_set(node, text, here));
             free(base64.cast());
             if !set {
+                discard(node);
                 return -1;
             }
         }

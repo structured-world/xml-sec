@@ -7706,7 +7706,8 @@ fn lax_stored_rsa_encryption_stops_on_policy_denial() {
     let template = temp.path().join("template.xml");
     let plaintext = temp.path().join("plain.bin");
     let output = temp.path().join("encrypted.xml");
-    let weak = RsaPrivateKey::new(&mut ChaCha8Rng::from_seed([0x72; 32]), 1024)
+    // Below the compatibility boundary's floor, libxmlsec1's 512 bits.
+    let weak = RsaPrivateKey::new_unchecked(&mut ChaCha8Rng::from_seed([0x72; 32]), 504)
         .unwrap()
         .to_public_key();
     let strong = rsa_fixture_public_key(2048);
@@ -7734,7 +7735,7 @@ fn lax_stored_rsa_encryption_stops_on_policy_denial() {
     assert!(!result.status.success());
     assert!(
         String::from_utf8_lossy(&result.stderr)
-            .contains("requires RSA keys between 2048 and 8192 bits: got 1024"),
+            .contains("requires RSA keys between 512 and 8192 bits: got 504"),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
@@ -7748,8 +7749,10 @@ fn lax_rsa_encryption_skips_keys_rejected_by_policy() {
     let temp = tempfile::tempdir().unwrap();
     let template = temp.path().join("lax-recipient-policy.xml");
     let plaintext = temp.path().join("plaintext.bin");
-    let weak_public_key = temp.path().join("rsa-1024-pubkey.pem");
-    let weak_key = RsaPrivateKey::new(&mut ChaCha8Rng::from_seed([0x72; 32]), 1024).unwrap();
+    // Below the compatibility boundary's floor, libxmlsec1's 512 bits.
+    let weak_public_key = temp.path().join("rsa-504-pubkey.pem");
+    let weak_key =
+        RsaPrivateKey::new_unchecked(&mut ChaCha8Rng::from_seed([0x72; 32]), 504).unwrap();
     fs::write(
         &weak_public_key,
         RsaPublicKeyEncoding::to_public_key_pem(
@@ -7795,7 +7798,7 @@ fn lax_rsa_encryption_skips_keys_rejected_by_policy() {
     assert!(!rejected.status.success());
     assert!(
         String::from_utf8_lossy(&rejected.stderr)
-            .contains("requires RSA keys between 2048 and 8192 bits: got 1024")
+            .contains("requires RSA keys between 512 and 8192 bits: got 504")
     );
 }
 

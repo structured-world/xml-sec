@@ -9,7 +9,7 @@ use super::super::tree::{XML_ATTRIBUTE_NODE, XML_ELEMENT_NODE, XmlNode, c_text, 
 use super::super::{contain, free};
 use super::{is_space, next_element, trimmed_content, xmlSecGetNodeContentAndTrim};
 
-/// `xmlSecIsEmptyString`: 1 when `str` holds only C-locale white space,
+/// `xmlSecIsEmptyString`: 1 when `str` holds only XML white space,
 /// otherwise 0; -1 for null.
 ///
 /// # Safety
@@ -164,11 +164,6 @@ impl NotSize {
     }
 }
 
-/// C's `isspace` in the C locale, vertical tab included.
-fn c_isspace(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
-}
-
 /// `text`, which has no leading white space, as libxmlsec1 reads a size:
 /// no sign, `strtoull` over the digits, and nothing but white space after.
 fn parse_size(text: &[u8]) -> Result<u64, NotSize> {
@@ -185,7 +180,7 @@ fn parse_size(text: &[u8]) -> Result<u64, NotSize> {
         return Err(NotSize::OutOfRange);
     };
     // Without digits `strtoull` reads nothing, so the whole text is extra.
-    if digits > 0 && text[digits..].iter().all(|byte| c_isspace(*byte)) {
+    if digits > 0 && text[digits..].iter().all(|byte| is_space(*byte)) {
         Ok(value)
     } else {
         Err(NotSize::Extra)
@@ -224,7 +219,7 @@ pub(crate) unsafe extern "C" fn xmlSecGetNodeContentAsSize(
             return 0;
         };
         let text = content.as_bytes();
-        let start = text.iter().take_while(|byte| c_isspace(**byte)).count();
+        let start = text.iter().take_while(|byte| is_space(**byte)).count();
         if start == text.len() {
             // SAFETY: writable by the caller's contract.
             unsafe { res.write(def_value) };

@@ -486,9 +486,12 @@ unsafe extern "C" fn input_uri_pop_bin(
     // SAFETY: the set the transform opened with, while registered.
     let read = unsafe { state.callbacks.as_ref() }.and_then(|set| set.read);
     let Some(read) = read.filter(|_| !state.context.is_null()) else {
+        // A transform that never opened its URI has no data, not an empty
+        // resource: libxmlsec1 fails the read rather than end the input.
+        errors::internal(here, name, c"URI was not open or has no read callback");
         // SAFETY: `size` is writable.
         unsafe { size.write(0) };
-        return 0;
+        return -1;
     };
     // SAFETY: an initialized context.
     let Some((pinned, served)) = (unsafe { run_scope(ctx, here) }) else {

@@ -1067,7 +1067,7 @@ fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy
         resources: xmlsec_compatibility_resources(invocation),
         ..SigningPolicy::default()
     };
-    policy.dsa_keys.minimum_modulus_bits = 1024;
+    (policy.rsa_keys, policy.dsa_keys) = xmlsec_compatibility_key_sizes();
     if invocation.values("url-map").next().is_some() {
         policy.uris.references = UriTypeSet::ALL;
     }
@@ -1617,7 +1617,7 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
     // salt length without constructing an artificial finite parameter list.
     policy.key_trust.certificate_signature_algorithms =
         Some(xml_sec::policy::CertificateSignatureAlgorithms::AllSupported);
-    policy.key_trust.dsa_keys.minimum_modulus_bits = 1024;
+    (policy.key_trust.rsa_keys, policy.key_trust.dsa_keys) = xmlsec_compatibility_key_sizes();
     policy.hmac = HmacPolicy {
         minimum_key_bits: 40,
         minimum_output_bits: 40,
@@ -5764,6 +5764,26 @@ fn xmlsec_compatibility_resources(invocation: &Invocation) -> xml_sec::policy::R
     resources
 }
 
+/// The RSA and DSA key sizes of the `XmlSecCompatible` profile, which every
+/// command of this boundary takes in both directions, as libxmlsec1 signs,
+/// verifies and transports keys with the same keys.
+fn xmlsec_compatibility_key_sizes() -> (xml_sec::policy::RsaKeyPolicy, xml_sec::policy::DsaKeyPolicy)
+{
+    let compiler = xml_sec::policy::PolicyCompiler::new(
+        xml_sec::policy::PolicyProfile::XmlSecCompatible,
+        &xml_sec::provider::RustCryptoProvider,
+        None,
+    )
+    .expect("the compatible profile needs no grant");
+    let trust = &compiler
+        .policies()
+        .verification
+        .as_ref()
+        .expect("every profile verifies")
+        .key_trust;
+    (trust.rsa_keys, trust.dsa_keys)
+}
+
 /// The key establishment of the `XmlSecCompatible` profile's inbound
 /// ceiling, which every command of this compatibility boundary uses in both
 /// directions, as libxmlsec1 agrees, derives and transports keys alike when
@@ -6021,6 +6041,7 @@ fn xmlsec_compatibility_encryption_policy() -> EncryptionPolicy {
     // still gates every requested primitive independently of this allowlist.
     EncryptionPolicy {
         key_establishment: xmlsec_compatibility_key_establishment_policy(),
+        rsa_keys: xmlsec_compatibility_key_sizes().0,
         data_algorithms: Some(
             [
                 #[cfg(feature = "legacy-algorithms")]
@@ -6207,6 +6228,7 @@ fn xmlsec_compatibility_decryption_policy() -> DecryptionPolicy {
         data_algorithms: compatibility.data_algorithms,
         key_transport_algorithms: compatibility.key_transport_algorithms,
         key_wrap_algorithms: compatibility.key_wrap_algorithms,
+        rsa_keys: compatibility.rsa_keys,
         // A CipherReference's Relationship transform follows the same
         // command contract as signing and verification.
         transforms: TransformPolicy {

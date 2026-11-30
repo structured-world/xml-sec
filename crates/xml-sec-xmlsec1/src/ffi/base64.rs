@@ -224,7 +224,7 @@ fn report_update_failure(
                     std::ptr::null(),
                     std::ptr::null(),
                     errors::R_INVALID_SIZE,
-                    "invalid size: input base64 buffer size is too large",
+                    "invalid size: unconsumed data after end of base64 data",
                 );
                 return;
             }

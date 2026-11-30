@@ -1561,9 +1561,31 @@ unsafe fn select_fragment(
     // SAFETY: by the caller's contract.
     unsafe {
         let visa3d = (*ctx).flags & FLAGS_USE_VISA3D_HACK != 0;
-        let selected = if visa3d
-            && !(fragment.starts_with(b"#xpointer(") || fragment.starts_with(b"#xmlns("))
+        let scheme = fragment.starts_with(b"#xpointer(") || fragment.starts_with(b"#xmlns(");
+        // A bare name is an id reference, written into the XPath string
+        // literal of `xpointer(id('...'))` below: a quote would end the
+        // literal and a parenthesis or circumflex change the scheme data
+        // (XPointer Framework section 3.1, `escaped`). libxmlsec1 refuses
+        // the quote and parentheses before it consults the enabled list;
+        // the circumflex is refused alike.
+        if !scheme
+            && !visa3d
+            && fragment[1..]
+                .iter()
+                .any(|byte| matches!(byte, b'\'' | b'(' | b')' | b'^'))
         {
+            errors::other(
+                location,
+                errors::R_INVALID_FORMAT,
+                std::ptr::null(),
+                Some(&format!(
+                    "invalid character in barename xpointer fragment: uri={}",
+                    String::from_utf8_lossy(uri)
+                )),
+            );
+            return -1;
+        }
+        let selected = if visa3d && !scheme {
             xpath::visa3d_hack()
         } else {
             xpath::xpointer()
@@ -1573,57 +1595,37 @@ unsafe fn select_fragment(
         if !uri_klass_enabled(ctx, selected, location, uri) {
             return -1;
         }
-        let (expression, kind) =
-            if fragment.starts_with(b"#xpointer(") || fragment.starts_with(b"#xmlns(") {
-                (fragment[1..].to_vec(), TREE)
-            } else if visa3d {
-                let transform = xmlSecTransformCtxCreateAndPrepend(ctx, xpath::visa3d_hack());
-                let Some((_, klass)) = valid(transform) else {
-                    errors::internal(
-                        location,
-                        std::ptr::null(),
-                        c"xmlSecTransformCtxCreateAndPrepend(xmlSecTransformVisa3DHackId)",
-                    );
-                    return -1;
-                };
-                let id = duplicate(&fragment[1..]);
-                let result = xpath::xmlSecTransformVisa3DHackSetID(transform, id);
-                free(id.cast::<c_void>());
-                if result < 0 {
-                    errors::internal(
-                        location,
-                        klass.name.cast(),
-                        c"xmlSecTransformVisa3DHackSetID",
-                    );
-                }
-                return result;
-            } else {
-                // A bare name is an id reference; `xpointer(id('...'))` handles
-                // numeric and other names an XPointer shorthand cannot. The
-                // name is the content of an XPath string literal inside
-                // XPointer scheme data, so a quote would end the literal, and
-                // a parenthesis or circumflex would change the scheme data
-                // (XPointer Framework section 3.1, `escaped`); libxmlsec1
-                // copies it unchecked and selects whatever it then spells.
-                if fragment[1..]
-                    .iter()
-                    .any(|byte| matches!(byte, b'\'' | b'(' | b')' | b'^'))
-                {
-                    errors::invalid_data(
-                        location,
-                        std::ptr::null(),
-                        &format!(
-                            "id={}; reason=not an XPointer string literal",
-                            String::from_utf8_lossy(&fragment[1..])
-                        ),
-                    );
-                    return -1;
-                }
-                let mut expression = b"xpointer(id('".to_vec();
-                expression.extend_from_slice(&fragment[1..]);
-                expression.extend_from_slice(b"'))");
-                (expression, TREE_WITHOUT_COMMENTS)
+        let (expression, kind) = if scheme {
+            (fragment[1..].to_vec(), TREE)
+        } else if visa3d {
+            let transform = xmlSecTransformCtxCreateAndPrepend(ctx, xpath::visa3d_hack());
+            let Some((_, klass)) = valid(transform) else {
+                errors::internal(
+                    location,
+                    std::ptr::null(),
+                    c"xmlSecTransformCtxCreateAndPrepend(xmlSecTransformVisa3DHackId)",
+                );
+                return -1;
             };
+            let id = duplicate(&fragment[1..]);
+            let result = xpath::xmlSecTransformVisa3DHackSetID(transform, id);
+            free(id.cast::<c_void>());
+            if result < 0 {
+                errors::internal(
+                    location,
+                    klass.name.cast(),
+                    c"xmlSecTransformVisa3DHackSetID",
+                );
+            }
+            return result;
+        } else {
+            // `xpointer(id('...'))` handles numeric and other names an
+            // XPointer shorthand cannot; the name was checked above.
+            let mut expression = b"xpointer(id('".to_vec();
+            expression.extend_from_slice(&fragment[1..]);
+            expression.extend_from_slice(b"'))");
+            (expression, TREE_WITHOUT_COMMENTS)
+        };
         let transform = xmlSecTransformCtxCreateAndPrepend(ctx, xpath::xpointer());
         let Some((_, klass)) = valid(transform) else {
             errors::internal(

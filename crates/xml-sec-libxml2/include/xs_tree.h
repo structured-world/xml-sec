@@ -56,6 +56,40 @@ typedef enum {
     XML_NAMESPACE_DECL = 18
 } xmlElementType;
 
+/* The options xsReadMemory and xsParseInNodeContext take, libxml2's
+ * xmlParserOption values. None changes a parse: the library policy decides
+ * what they select in libxml2 (entities, DTDs, network, size ceilings). */
+typedef enum {
+    XML_PARSE_RECOVER = 1 << 0,
+    XML_PARSE_NOENT = 1 << 1,
+    XML_PARSE_DTDLOAD = 1 << 2,
+    XML_PARSE_DTDATTR = 1 << 3,
+    XML_PARSE_DTDVALID = 1 << 4,
+    XML_PARSE_NOERROR = 1 << 5,
+    XML_PARSE_NOWARNING = 1 << 6,
+    XML_PARSE_PEDANTIC = 1 << 7,
+    XML_PARSE_NOBLANKS = 1 << 8,
+    XML_PARSE_SAX1 = 1 << 9,
+    XML_PARSE_XINCLUDE = 1 << 10,
+    XML_PARSE_NONET = 1 << 11,
+    XML_PARSE_NODICT = 1 << 12,
+    XML_PARSE_NSCLEAN = 1 << 13,
+    XML_PARSE_NOCDATA = 1 << 14,
+    XML_PARSE_NOXINCNODE = 1 << 15,
+    XML_PARSE_COMPACT = 1 << 16,
+    XML_PARSE_OLD10 = 1 << 17,
+    XML_PARSE_NOBASEFIX = 1 << 18,
+    XML_PARSE_HUGE = 1 << 19,
+    XML_PARSE_OLDSAX = 1 << 20,
+    XML_PARSE_IGNORE_ENC = 1 << 21,
+    XML_PARSE_BIG_LINES = 1 << 22,
+    XML_PARSE_NO_XXE = 1 << 23,
+    XML_PARSE_UNZIP = 1 << 24,
+    XML_PARSE_NO_SYS_CATALOG = 1 << 25,
+    XML_PARSE_CATALOG_PI = 1 << 26,
+    XML_PARSE_SKIP_IDS = 1 << 27
+} xmlParserOption;
+
 typedef int (*xmlInputMatchCallback)(const char *filename);
 typedef void *(*xmlInputOpenCallback)(const char *filename);
 typedef int (*xmlInputReadCallback)(void *context, char *buffer, int len);

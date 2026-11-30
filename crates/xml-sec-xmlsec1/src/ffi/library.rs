@@ -55,7 +55,8 @@ fn serialized<T>(body: impl FnOnce() -> T) -> T {
 }
 
 /// `xmlSecInit`: sets up error reporting, the I/O callback list, the crypto
-/// library list and the key-data and transform registries.
+/// library list and the key-data and transform registries; a second call
+/// before a shutdown succeeds and changes nothing, as in libxmlsec1.
 ///
 /// # Safety
 /// No operation of the library runs concurrently.
@@ -64,15 +65,9 @@ pub(crate) unsafe extern "C" fn xmlSecInit() -> c_int {
     contain(-1, || {
         serialized(|| {
             let here = here!("xmlSecInit");
-            // A second initialization without a shutdown in between (two
-            // callers racing) releases the registries first: libxmlsec1
-            // overwrites them and leaks their storage, the state left is the
-            // same defaults either way.
             if INITIALIZED.load(Ordering::Relaxed) {
-                // SAFETY: no operation runs, by the caller's contract.
-                unsafe { release() };
+                return 0;
             }
-            INITIALIZED.store(true, Ordering::Relaxed);
             // SAFETY: initialization while no operation runs; libxmlsec1
             // ignores the I/O initialization's result.
             unsafe {
@@ -91,12 +86,16 @@ pub(crate) unsafe extern "C" fn xmlSecInit() -> c_int {
                     return -1;
                 }
             }
+            // Only a complete initialization counts: a failed one is run
+            // again by the next call.
+            INITIALIZED.store(true, Ordering::Relaxed);
             0
         })
     })
 }
 
-/// `xmlSecShutdown`: releases what `xmlSecInit` set up.
+/// `xmlSecShutdown`: releases what `xmlSecInit` set up; without an
+/// initialization it succeeds and changes nothing, as in libxmlsec1.
 ///
 /// # Safety
 /// No operation of the library runs concurrently, and none runs afterwards
@@ -105,6 +104,9 @@ pub(crate) unsafe extern "C" fn xmlSecInit() -> c_int {
 pub(crate) unsafe extern "C" fn xmlSecShutdown() -> c_int {
     contain(-1, || {
         serialized(|| {
+            if !INITIALIZED.load(Ordering::Relaxed) {
+                return 0;
+            }
             INITIALIZED.store(false, Ordering::Relaxed);
             // SAFETY: shutdown while no operation runs.
             unsafe { release() }
@@ -113,7 +115,8 @@ pub(crate) unsafe extern "C" fn xmlSecShutdown() -> c_int {
 }
 
 /// Releases what `xmlSecInit` set up; -1 when the crypto library list fails
-/// to shut down.
+/// to shut down. The error callbacks are reset first, so the reports of the
+/// rest of the shutdown never reach a callback the application has unloaded.
 ///
 /// # Safety
 /// Runs inside [`serialized`] while no operation runs.
@@ -121,6 +124,7 @@ unsafe fn release() -> c_int {
     let mut result = 0;
     // SAFETY: by the caller's contract.
     unsafe {
+        xmlSecErrorsShutdown();
         xmlSecTransformIdsShutdown();
         xmlSecKeyDataIdsShutdown();
         if xmlSecCryptoDLShutdown() < 0 {
@@ -132,7 +136,6 @@ unsafe fn release() -> c_int {
             result = -1;
         }
         xmlSecIOShutdown();
-        xmlSecErrorsShutdown();
     }
     result
 }

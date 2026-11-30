@@ -9,5 +9,5 @@ pub mod xml;
 
 pub use xml::{
     SerializeOptions, serialize, serialize_subtree, serialize_subtree_in_document,
-    serialize_with_options,
+    serialize_with_options, written_at_document_level,
 };
