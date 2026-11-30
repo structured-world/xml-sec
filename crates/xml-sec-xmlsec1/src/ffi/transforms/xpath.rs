@@ -604,13 +604,13 @@ pub(crate) unsafe extern "C" fn xmlSecTransformXPointerSetExpr(
 }
 
 /// The tree node of the document in `slot` a snapshot node came from.
-fn node_of(slot: usize, record: ExternalNode) -> *mut XmlNode {
+pub(super) fn node_of(slot: usize, record: ExternalNode) -> *mut XmlNode {
     TreeNode::try_from(record).map_or(std::ptr::null_mut(), |node| nodes::node_pointer(slot, node))
 }
 
 /// The `XPath` node set of the nodes `selected` names in the document in
 /// `slot`.
-fn node_set(slot: usize, selected: &[SelectedNode<'_>]) -> Option<*mut XmlNodeSet> {
+pub(super) fn node_set(slot: usize, selected: &[SelectedNode<'_>]) -> Option<*mut XmlNodeSet> {
     let set = nodes::node_set(std::ptr::null::<XmlNode>());
     if set.is_null() {
         return None;

@@ -1359,8 +1359,12 @@ pub enum GeneratedCanonicalization {
 #[cfg(feature = "xmldsig")]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransformPolicy {
-    /// Allowed transform and canonicalization URIs; `None` accepts every implemented algorithm.
+    /// Allowed transform and canonicalization URIs; `None` accepts every implemented algorithm
+    /// and every algorithm of an operation's caller transforms.
     pub allowed_algorithms: Option<BTreeSet<String>>,
+    /// Transform and canonicalization URIs refused whatever
+    /// [`Self::allowed_algorithms`] admits: a denial withdraws only these.
+    pub denied_algorithms: BTreeSet<String>,
     /// Node selected for the `XPath` `here()` extension function.
     pub xpath_here_semantics: XPathHereSemantics,
     /// Interpretation of bare same-document ID fragments.
@@ -1375,6 +1379,68 @@ pub struct TransformPolicy {
     pub empty_digest_input: EmptyDigestInput,
     /// How signing completes a Reference whose chain ends in a node set.
     pub generated_canonicalization: GeneratedCanonicalization,
+}
+
+#[cfg(feature = "xmldsig")]
+impl TransformPolicy {
+    /// Which transform and canonicalization URIs this policy admits.
+    #[must_use]
+    pub fn admission(&self) -> TransformAdmission<'_> {
+        TransformAdmission {
+            allowed: self.allowed_algorithms.as_ref(),
+            denied: &self.denied_algorithms,
+        }
+    }
+}
+
+/// The transform and canonicalization URIs a [`TransformPolicy`] admits: those
+/// its allowlist holds (every one without an allowlist) and it does not deny.
+#[cfg(feature = "xmldsig")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransformAdmission<'a> {
+    allowed: Option<&'a BTreeSet<String>>,
+    denied: &'a BTreeSet<String>,
+}
+
+#[cfg(feature = "xmldsig")]
+impl Default for TransformAdmission<'_> {
+    fn default() -> Self {
+        Self::all()
+    }
+}
+
+#[cfg(feature = "xmldsig")]
+impl<'a> TransformAdmission<'a> {
+    /// Admits every algorithm.
+    #[must_use]
+    pub fn all() -> Self {
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        Self {
+            allowed: None,
+            denied: &NONE,
+        }
+    }
+
+    /// Admits exactly `allowed`, or every algorithm with `None`.
+    #[must_use]
+    pub fn allowing(allowed: Option<&'a BTreeSet<String>>) -> Self {
+        Self {
+            allowed,
+            ..Self::all()
+        }
+    }
+
+    /// Whether `uri` is admitted.
+    #[must_use]
+    pub fn admits(&self, uri: &str) -> bool {
+        self.allowed.is_none_or(|allowed| allowed.contains(uri)) && !self.denied.contains(uri)
+    }
+
+    /// Whether every algorithm is admitted: no allowlist and no denial.
+    #[must_use]
+    pub fn is_unrestricted(&self) -> bool {
+        self.allowed.is_none() && self.denied.is_empty()
+    }
 }
 
 /// URI-class decisions shared by `XMLDSig` reference and key retrieval processing.

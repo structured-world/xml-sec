@@ -1230,6 +1230,96 @@ fn public_session_catalogue_replays_the_original_reference() {
     .unwrap();
 }
 
+/// A replay names its input by its own URI: a caller step giving what it
+/// receives, in a container whose element names no URI, gives the octets of
+/// the external input the replay reads, not a node set.
+#[cfg(all(feature = "external-tree", feature = "owned-tree"))]
+#[test]
+fn a_replay_resolves_a_caller_step_from_its_own_uri() {
+    use crate::xmldsig::caller::{
+        CallerAllowance, CallerData, CallerDataKind, CallerElement, CallerInput, CallerTransform,
+        CallerTransformError, CallerTransformShape, CallerTransforms,
+    };
+    use structured_asn1::memory::{Memory, MemoryAccount};
+    struct Relay;
+    impl CallerTransform for Relay {
+        fn execute<'a>(
+            &self,
+            input: CallerInput<'_, 'a>,
+            _: &mut CallerAllowance,
+        ) -> Result<CallerData<'a>, CallerTransformError> {
+            Ok(match input {
+                CallerInput::Octets(bytes) => CallerData::Octets(bytes.to_vec()),
+                CallerInput::NodeSet(nodes) => CallerData::NodeSet(Box::new(nodes.to_vec())),
+            })
+        }
+    }
+    impl CallerTransforms for Relay {
+        fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+            vec![(
+                "urn:test:relay".to_owned(),
+                CallerTransformShape {
+                    input: CallerDataKind::Either,
+                    output: CallerDataKind::Either,
+                },
+            )]
+        }
+        fn resolve(&self, _: &str, _: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+            Some(self)
+        }
+    }
+    let xml = signature_with_target_content(
+        "AQ==",
+        r#"<holder><ds:Transforms><ds:Transform Algorithm="urn:test:relay"/></ds:Transforms></holder>"#,
+    );
+    let mut policy = crate::policy::VerificationPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    let tree = crate::document::owned_tree::OwnedTree::parse_with_policy(&xml, &policy)
+        .expect("the document parses");
+    let document = XmlDocument::from_external_tree(Box::new(tree), &policy).expect("projects");
+    let resources = BTreeMap::from([("urn:external".to_owned(), b"octets".to_vec())]);
+    let context = VerifyContext::new()
+        .key(&AcceptingKey)
+        .policy(policy)
+        .external_resources(&resources)
+        .caller_transforms(&Relay);
+    let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 20, 1 << 24)));
+    let mut bytes = Vec::new();
+    with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &work,
+        |session| {
+            let view = session.view();
+            let named = |local: &str| {
+                let node = view
+                    .document()
+                    .descendants()
+                    .find(|node| node.is_element() && node.tag_name().name() == local)
+                    .expect("the element");
+                view.identity_of(node).expect("a node of the view")
+            };
+            let selected = session.select_signature(named("Signature"))?;
+            let outcome = selected
+                .replay_transforms(
+                    named("target"),
+                    "urn:external",
+                    Some((named("Transforms"), "http://www.w3.org/2000/09/xmldsig#")),
+                    &mut |chunk: &[u8]| {
+                        bytes.extend_from_slice(chunk);
+                        Ok::<_, ()>(())
+                    },
+                )
+                .unwrap();
+            assert_eq!(outcome, ReplayOutcome::Complete);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(bytes, b"octets");
+}
+
 #[test]
 fn public_session_resolves_original_attribute_and_fragmented_simple_content() {
     // Both schema lexical sources must resolve through the same original
@@ -3047,7 +3137,13 @@ fn manifest_reference_limit_counts_unsupported_entries() {
             next_reference_index: &mut next_index,
             xpath_parse: &mut xpath_parse,
         };
-        match parse_manifest_references(signature, &operation, view, &mut state, None) {
+        match parse_manifest_references(
+            signature,
+            &operation,
+            view,
+            &mut state,
+            crate::policy::TransformAdmission::all(),
+        ) {
             Ok(_) => panic!("unsupported references must consume the same aggregate limit"),
             Err(error) => error,
         }
@@ -3094,7 +3190,7 @@ fn unsigned_manifest_discovery_cannot_bypass_the_filter_work_budget() {
                 next_reference_index: &mut index,
                 xpath_parse: &mut xpath,
             },
-            None,
+            crate::policy::TransformAdmission::all(),
         );
         assert!(result.is_err(), "unsigned scans are not free");
     });
@@ -3142,7 +3238,7 @@ fn unsigned_manifest_remains_eligible_after_trust_expands() {
                 next_reference_index: &mut next_index,
                 xpath_parse: &mut xpath_budget,
             },
-            None,
+            crate::policy::TransformAdmission::all(),
         )
         .expect("outer Manifest must be discovered");
         assert_eq!(first.references.len(), 1);
@@ -3159,7 +3255,7 @@ fn unsigned_manifest_remains_eligible_after_trust_expands() {
                 next_reference_index: &mut next_index,
                 xpath_parse: &mut xpath_budget,
             },
-            None,
+            crate::policy::TransformAdmission::all(),
         )
         .expect("newly authenticated sibling Manifest must remain eligible");
         assert_eq!(second.references.len(), 1);
@@ -5449,8 +5545,12 @@ fn enforce_reference_policies_rejects_missing_uri_before_uri_type_checks() {
         allow_external: false,
     };
 
-    let err = enforce_reference_policies(&references, uri_types, None)
-        .expect_err("missing URI must fail before allow_empty policy is evaluated");
+    let err = enforce_reference_policies(
+        &references,
+        uri_types,
+        crate::policy::TransformAdmission::all(),
+    )
+    .expect_err("missing URI must fail before allow_empty policy is evaluated");
     assert!(matches!(
         err,
         SignatureVerificationPipelineError::Reference(ReferenceProcessingError::MissingUri)
@@ -5474,7 +5574,7 @@ fn enforce_reference_policies_checks_only_terminal_binary_output() {
         enforce_reference_policies(
             std::slice::from_ref(&reference),
             UriTypeSet::default(),
-            Some(&allowed),
+            crate::policy::TransformAdmission::allowing(Some(&allowed)),
         )
         .expect("terminal binary output must not require implicit C14N");
     }
@@ -5488,7 +5588,7 @@ fn enforce_reference_policies_checks_only_terminal_binary_output() {
     enforce_reference_policies(
         std::slice::from_ref(&terminal_base64),
         UriTypeSet::default(),
-        Some(&without_implicit_c14n),
+        crate::policy::TransformAdmission::allowing(Some(&without_implicit_c14n)),
     )
     .expect("terminal Base64 output must not require implicit C14N");
 
@@ -5496,7 +5596,7 @@ fn enforce_reference_policies_checks_only_terminal_binary_output() {
     let error = enforce_reference_policies(
         std::slice::from_ref(&no_transforms),
         UriTypeSet::default(),
-        Some(&without_implicit_c14n),
+        crate::policy::TransformAdmission::allowing(Some(&without_implicit_c14n)),
     )
     .expect_err("a node-set result must require allowlisted implicit C14N");
     assert!(matches!(
@@ -5514,7 +5614,7 @@ fn enforce_reference_policies_checks_only_terminal_binary_output() {
     enforce_reference_policies(
         std::slice::from_ref(&detached),
         UriTypeSet::ALL,
-        Some(&without_implicit_c14n),
+        crate::policy::TransformAdmission::allowing(Some(&without_implicit_c14n)),
     )
     .expect("external octets without transforms must not require implicit C14N");
 
@@ -5529,7 +5629,9 @@ fn enforce_reference_policies_checks_only_terminal_binary_output() {
     let error = enforce_reference_policies(
         std::slice::from_ref(&external_xpath),
         UriTypeSet::ALL,
-        Some(&BTreeSet::from([XPATH_TRANSFORM_URI.to_owned()])),
+        crate::policy::TransformAdmission::allowing(Some(&BTreeSet::from([
+            XPATH_TRANSFORM_URI.to_owned()
+        ]))),
     )
     .expect_err("external XML converted to a node-set must require implicit C14N");
     assert!(matches!(

@@ -93,6 +93,9 @@ pub struct CipherReferenceContext<'a> {
     /// The decryption reads no `EncryptedKey` recipient, so none of their
     /// `CipherReference`s is resolved, however the recipient was reached.
     recipients_declined: bool,
+    callers: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
+    /// What `callers` implements, read once for the operation.
+    admitted: Option<crate::xmldsig::transforms::AdmittedCallers>,
 }
 
 pub(super) trait ReferenceOperationGate {
@@ -159,7 +162,27 @@ impl<'a> CipherReferenceContext<'a> {
     pub(super) fn transform_parse_budget(&self) -> XPathSignatureParseBudget {
         // Descriptor capture and execution share the operation's XSLT allowance,
         // including key retrieval that recursively parses another resource.
-        XPathSignatureParseBudget::for_execution(&self.policy.resources, &self.transforms)
+        let mut budget =
+            XPathSignatureParseBudget::for_execution(&self.policy.resources, &self.transforms);
+        if let Some(admitted) = &self.admitted {
+            budget.admit_callers(admitted.clone());
+        }
+        budget
+    }
+
+    /// Runs the transforms `callers` implements as steps of the operation's
+    /// `CipherReference` and key retrieval chains; what they implement is
+    /// read once, for every chain of the operation.
+    pub(super) fn with_callers(
+        mut self,
+        callers: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
+    ) -> Self {
+        self.admitted = callers.map(crate::xmldsig::transforms::AdmittedCallers::read);
+        if let Some(admitted) = &self.admitted {
+            self.parse.get_mut().admit_callers(admitted.clone());
+        }
+        self.callers = callers;
+        self
     }
 
     pub(super) fn preflight_cipher_data(
@@ -235,7 +258,7 @@ impl<'a> CipherReferenceContext<'a> {
         crate::xmldsig::transforms::validate_signing_transform_policy(
             external,
             transforms,
-            self.policy.transforms.allowed_algorithms.as_ref(),
+            self.policy.transforms.admission(),
         )?;
         let resolved = if external {
             Some(
@@ -323,6 +346,8 @@ impl<'a> CipherReferenceContext<'a> {
             backend,
             operation: None,
             recipients_declined: false,
+            callers: None,
+            admitted: None,
         })
     }
 
@@ -393,7 +418,7 @@ impl<'a> CipherReferenceContext<'a> {
         crate::xmldsig::transforms::validate_signing_transform_policy(
             initial_binary,
             transforms,
-            self.policy.transforms.allowed_algorithms.as_ref(),
+            self.policy.transforms.admission(),
         )?;
         Ok(())
     }
@@ -469,7 +494,9 @@ impl<'a> CipherReferenceContext<'a> {
                         self.policy.transforms.relationship_target_mode_semantics,
                     )
                     .xslt_stylesheet_semantics(self.policy.transforms.xslt_stylesheet_semantics)
-                    .allow_internal_dtd(self.policy.xml.allow_internal_dtd),
+                    .allow_internal_dtd(self.policy.xml.allow_internal_dtd)
+                    .callers(self.callers)
+                    .admission(self.policy.transforms.admission()),
                 &self.transforms,
                 xml_parse,
             )

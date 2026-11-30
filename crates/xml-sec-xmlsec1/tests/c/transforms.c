@@ -181,6 +181,20 @@ int main(void) {
            xmlSecTransformUriTypeCheck(xmlSecTransformUriTypeSameDocument, BAD_CAST "#x"),
            xmlSecTransformUriTypeCheck(xmlSecTransformUriTypeLocal, BAD_CAST "file:///x"),
            xmlSecTransformUriTypeCheck(xmlSecTransformUriTypeLocal, BAD_CAST "http://x"));
+    /* a "file:" uri in any case and form, and a uri without a scheme, are
+     * local; "a:foo" has a one-letter scheme off Windows */
+    {
+        static const char *const uris[] = {
+            "../secret.xml", "/etc/passwd", "FILE:///x", "File:/x", "file:x",
+            "file://localhost/x", "a:foo", "x-y.z+1:foo", "1:foo", "http:x", "",
+        };
+        size_t ii;
+        printf("local uris:");
+        for (ii = 0; ii < sizeof(uris) / sizeof(uris[0]); ++ii) {
+            printf(" %d", xmlSecTransformUriTypeCheck(xmlSecTransformUriTypeLocal, BAD_CAST uris[ii]));
+        }
+        printf("\n");
+    }
 
     /* binary: decode, upper-case, encode */
     ctx = xmlSecTransformCtxCreate();

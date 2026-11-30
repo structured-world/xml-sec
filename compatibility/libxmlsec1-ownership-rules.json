@@ -263,8 +263,8 @@
     },
     {
       "id": "core-private-helpers",
-      "names": ["xmlSecEncCtxMapOperation", "xmlSecTransformCtxClearNodeRefs", "xmlSecTransformReadKeyInfoNode", "xmlSecTransformWriteKeyInfoNode"],
-      "rationale": "Helpers shared between libxmlsec1's own source files, declared without XMLSEC_EXPORT in src/transform_helpers.h and src/xmlenc_helpers.h, which are not installed. They are exported only because the library is linked without a symbol visibility list; every caller is inside libxmlsec1."
+      "names": ["xmlSecEncCtxMapOperation", "xmlSecIOFileIsLocalUri", "xmlSecTransformCtxClearNodeRefs", "xmlSecTransformReadKeyInfoNode", "xmlSecTransformWriteKeyInfoNode"],
+      "rationale": "Helpers shared between libxmlsec1's own source files, declared without XMLSEC_EXPORT in src/io_helpers.h, src/transform_helpers.h and src/xmlenc_helpers.h, which are not installed. They are exported only because the library is linked without a symbol visibility list; every caller is inside libxmlsec1."
     },
     {
       "id": "xslt-lifecycle",

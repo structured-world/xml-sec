@@ -63,6 +63,7 @@
 mod base64_stream;
 #[cfg(feature = "xmldsig-sign")]
 pub mod builder;
+pub mod caller;
 #[cfg(feature = "cms")]
 pub mod cms;
 pub mod digest;

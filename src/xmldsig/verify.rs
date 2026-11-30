@@ -16,7 +16,7 @@ use crate::xml::dom::{Node, NodeId};
 use alloc::{
     borrow::ToOwned,
     boxed::Box,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     format,
     string::{String, ToString},
     sync::Arc,
@@ -24,6 +24,9 @@ use alloc::{
     vec::Vec,
 };
 use core::cell::{Cell, RefCell};
+// The transform allowlists the tests and their helpers build.
+#[cfg(test)]
+use alloc::collections::BTreeSet;
 
 use crate::document::{
     DocumentParseSettings, DocumentView, NodeIdentity, XmlDocument, XmlDocumentError,
@@ -494,6 +497,7 @@ pub struct VerifyContext<'a> {
     external_resources: Option<ExternalResourceSet<'a>>,
     signature_selection: SignatureSelection<'a>,
     id_attributes: &'a [crate::IdAttributeRegistration],
+    caller_transforms: Option<&'a dyn super::caller::CallerTransforms>,
 }
 
 impl<'a> VerifyContext<'a> {
@@ -520,7 +524,33 @@ impl<'a> VerifyContext<'a> {
             external_resources: None,
             signature_selection: SignatureSelection::UniqueDocumentSignature,
             id_attributes: &[],
+            caller_transforms: None,
         }
+    }
+
+    /// Run the transforms `callers` implements as steps of the signature's
+    /// chains: an algorithm the core does not implement is resolved against
+    /// them and admitted by the policy as a built-in algorithm is.
+    pub fn caller_transforms(mut self, callers: &'a dyn super::caller::CallerTransforms) -> Self {
+        self.caller_transforms = Some(callers);
+        self
+    }
+
+    /// The budgets of one operation, its chains admitting the caller
+    /// transforms' algorithms.
+    fn operation_budgets(
+        &self,
+        transforms: TransformExecutionBudget,
+    ) -> VerificationOperationBudgets<'a> {
+        let budgets =
+            VerificationOperationBudgets::with_transforms(&self.policy, transforms, self.utc_facts);
+        if let Some(callers) = self.caller_transforms {
+            budgets
+                .xpath_parse
+                .borrow_mut()
+                .admit_callers(super::transforms::AdmittedCallers::read(callers));
+        }
+        budgets
     }
 
     /// Supply application-owned UTC history for certificate evidence. The
@@ -808,8 +838,8 @@ impl<'a> VerifyContext<'a> {
         crate::xmldsig::cms::CmsProvider::new(self.provider, &self.policy)
     }
 
-    fn allowed_transform_uris(&self) -> Option<&BTreeSet<String>> {
-        self.policy.transforms.allowed_algorithms.as_ref()
+    fn allowed_transform_uris(&self) -> crate::policy::TransformAdmission<'_> {
+        self.policy.transforms.admission()
     }
 
     fn transform_options(&self) -> TransformOptions<'_> {
@@ -826,6 +856,8 @@ impl<'a> VerifyContext<'a> {
             // a detached payload's completion applies the same decision to
             // the bytes the caller streams.
             .empty_digest_input(self.policy.transforms.empty_digest_input)
+            .callers(self.caller_transforms)
+            .admission(self.policy.transforms.admission())
     }
 
     /// Verify one `XMLDSig` signature using this context.
@@ -2790,11 +2822,9 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
     } else {
         ctx
     };
-    let budgets = VerificationOperationBudgets::with_transforms(
-        &ctx.policy,
+    let budgets = ctx.operation_budgets(
         TransformExecutionBudget::from_resources(&ctx.policy.resources)
             .with_xml_backend(ctx.xml_backend),
-        ctx.utc_facts,
     );
     document.with_view(|view| {
         validate_verification_request(view, request, &ctx.policy)?;
@@ -2890,8 +2920,7 @@ fn verify_signature_document_with_context_and_transforms(
     } else {
         ctx
     };
-    let budgets =
-        VerificationOperationBudgets::with_transforms(&ctx.policy, transforms, ctx.utc_facts);
+    let budgets = ctx.operation_budgets(transforms);
     let mut operation = OperationExecutionContext::new(
         &*ctx.policy,
         &budgets,
@@ -3395,6 +3424,7 @@ fn record_signed_info_decisions(
     >,
     signed_info: &super::parse::SignedInfo,
     policy: &crate::policy::VerificationPolicy,
+    caller_nodes: bool,
 ) {
     use crate::policy::{AlgorithmRole, PolicyDecision, UriRole};
     if let Some(validity) = &policy.validity {
@@ -3409,15 +3439,17 @@ fn record_signed_info_decisions(
         signed_info.c14n_method.uri(),
     ));
     for reference in &signed_info.references {
-        record_reference_decisions(operation, reference, UriRole::Reference);
+        record_reference_decisions(operation, reference, UriRole::Reference, caller_nodes);
     }
 }
 
-/// Record the URI class, digest and transforms of one admitted Reference.
+/// Record the URI class, digest and transforms of one admitted Reference of
+/// a document that names the caller's nodes when `caller_nodes`.
 fn record_reference_decisions<P, B>(
     operation: &OperationExecutionContext<P, B>,
     reference: &Reference,
     role: crate::policy::UriRole,
+    caller_nodes: bool,
 ) {
     use crate::policy::{AlgorithmRole, PolicyDecision};
     let class = reference.uri.as_deref().map(classify_uri);
@@ -3429,7 +3461,9 @@ fn record_reference_decisions<P, B>(
         reference.digest_method.uri(),
     ));
     let external = class == Some(UriClass::External);
-    for algorithm in super::transforms::transform_algorithms(external, &reference.transforms) {
+    for algorithm in
+        super::transforms::transform_algorithms(external, &reference.transforms, caller_nodes)
+    {
         operation.record_policy(PolicyDecision::algorithm(
             AlgorithmRole::Transform,
             algorithm,
@@ -3524,7 +3558,12 @@ fn prepare_verification_signature<'a, C: VerificationCapture>(
     )?;
     capture.method(view, signed_info_node, signed_info.signature_method)?;
     validate_verification_inputs(&signed_info, ctx)?;
-    record_signed_info_decisions(operation, &signed_info, &ctx.policy);
+    record_signed_info_decisions(
+        operation,
+        &signed_info,
+        &ctx.policy,
+        super::transforms::names_caller_nodes(signed_info_node),
+    );
     let remaining_reference_capacity = ctx
         .policy
         .resources
@@ -4270,7 +4309,7 @@ trait KeyInfoReferencePolicy {
     fn key_info_reference_uris(&self) -> UriTypeSet;
     fn retrieval_method_uris(&self) -> UriTypeSet;
     fn key_info_reference_source_enabled(&self) -> bool;
-    fn allowed_transforms(&self) -> Option<&BTreeSet<String>>;
+    fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_>;
 }
 
 impl KeyInfoReferencePolicy for crate::policy::SigningPolicy {
@@ -4308,8 +4347,8 @@ impl KeyInfoReferencePolicy for crate::policy::SigningPolicy {
         true
     }
 
-    fn allowed_transforms(&self) -> Option<&BTreeSet<String>> {
-        self.transforms.allowed_algorithms.as_ref()
+    fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_> {
+        self.transforms.admission()
     }
 }
 
@@ -4349,8 +4388,8 @@ impl KeyInfoReferencePolicy for crate::policy::VerificationPolicy {
             .contains(crate::policy::KeySourceKind::KeyInfoReference)
     }
 
-    fn allowed_transforms(&self) -> Option<&BTreeSet<String>> {
-        self.transforms.allowed_algorithms.as_ref()
+    fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_> {
+        self.transforms.admission()
     }
 }
 
@@ -5890,6 +5929,9 @@ fn manifest_reference_failure_reason(
 ) -> Result<FailureReason, ReferenceProcessingError> {
     // A spent ceiling says nothing about this Reference and would refuse every
     // later one too, so it ends the operation instead of becoming a finding.
+    // A caller's step that fails, or gives other data than it declares, fails
+    // the operation too, as for a SignedInfo Reference: the caller transform
+    // contract has no invalid-Reference outcome.
     if matches!(
         error,
         ReferenceProcessingError::SharedExecution(_)
@@ -5900,9 +5942,11 @@ fn manifest_reference_failure_reason(
             | ReferenceProcessingError::UriDereference(TransformError::Policy(
                 crate::policy::PolicyViolation::ResourceLimit { .. }
             ))
-            | ReferenceProcessingError::Transform(TransformError::Policy(
-                crate::policy::PolicyViolation::ResourceLimit { .. }
-            ))
+            | ReferenceProcessingError::Transform(
+                TransformError::Policy(crate::policy::PolicyViolation::ResourceLimit { .. })
+                    | TransformError::Caller(_)
+                    | TransformError::CallerShape { .. }
+            )
     ) {
         return Err(error);
     }
@@ -6057,7 +6101,12 @@ fn evaluate_manifest_reference<C: VerificationCapture>(
         ctx.allowed_transform_uris(),
     ) {
         Ok(()) => {
-            record_reference_decisions(operation, reference, UriRole::ManifestReference);
+            record_reference_decisions(
+                operation,
+                reference,
+                UriRole::ManifestReference,
+                super::transforms::names_caller_nodes(signature_node),
+            );
             match process_reference_with_options(
                 reference,
                 resolver,
@@ -6271,24 +6320,23 @@ fn unsupported_manifest_transform_reason(
         &crate::policy::VerificationPolicy,
         &VerificationOperationBudgets,
     >,
-    allowed_transforms: Option<&BTreeSet<String>>,
+    allowed_transforms: crate::policy::TransformAdmission<'_>,
     uri: &str,
     ref_index: usize,
 ) -> FailureReason {
-    if allowed_transforms.is_some_and(|allowed| !allowed.contains(uri)) {
-        // The refusal enforce_transform_allowed reports. This build does not
-        // recognize the transform, so its Algorithm is document text, not a
-        // public identifier, and stays out of the audit.
-        operation.record_policy(crate::policy::PolicyDecision::Rejected(
-            crate::policy::PolicyViolation::Algorithm {
-                operation: "verification transform",
-                algorithm: crate::policy::UNRECOGNIZED_ALGORITHM.into(),
-            },
-        ));
-        FailureReason::ReferencePolicyViolation { ref_index }
-    } else {
-        FailureReason::ReferenceProcessingFailure { ref_index }
+    if allowed_transforms.admits(uri) {
+        return FailureReason::ReferenceProcessingFailure { ref_index };
     }
+    // The refusal enforce_transform_allowed reports. This build does not
+    // recognize the transform, so its Algorithm is document text, not a
+    // public identifier, and stays out of the audit.
+    operation.record_policy(crate::policy::PolicyDecision::Rejected(
+        crate::policy::PolicyViolation::Algorithm {
+            operation: "verification transform",
+            algorithm: crate::policy::UNRECOGNIZED_ALGORITHM.into(),
+        },
+    ));
+    FailureReason::ReferencePolicyViolation { ref_index }
 }
 
 fn parse_manifest_references(
@@ -6299,7 +6347,7 @@ fn parse_manifest_references(
     >,
     view: DocumentView<'_>,
     state: &mut ManifestDiscoveryState<'_>,
-    allowed_transforms: Option<&BTreeSet<String>>,
+    allowed_transforms: crate::policy::TransformAdmission<'_>,
 ) -> Result<ParsedManifestReferences, SignatureVerificationPipelineError> {
     let mut references = Vec::new();
     let mut invalid = Vec::new();
@@ -6447,7 +6495,9 @@ fn transform_preserves_manifest_structure(transform: &Transform) -> bool {
         | Transform::XPath(_)
         | Transform::XPathFilter2(_)
         | Transform::Base64Decode
-        | Transform::Relationship(_) => false,
+        | Transform::Relationship(_)
+        // The core cannot see what a caller's transform keeps.
+        | Transform::Caller(_) => false,
         #[cfg(feature = "xslt")]
         Transform::Xslt(_) => false,
     }
@@ -6562,7 +6612,7 @@ fn require_verifying_key_candidate_capacity(
 fn enforce_reference_policies(
     references: &[Reference],
     allowed_uri_types: UriTypeSet,
-    allowed_transforms: Option<&BTreeSet<String>>,
+    allowed_transforms: crate::policy::TransformAdmission<'_>,
 ) -> Result<(), SignatureVerificationPipelineError> {
     for reference in references {
         let uri = reference
@@ -6579,10 +6629,10 @@ fn enforce_reference_policies(
             .into());
         }
 
-        if let Some(allowed) = allowed_transforms {
+        if !allowed_transforms.is_unrestricted() {
             for transform in &reference.transforms {
                 let transform_uri = transform.algorithm_uri();
-                enforce_transform_allowed(Some(allowed), transform_uri)?;
+                enforce_transform_allowed(allowed_transforms, transform_uri)?;
             }
 
             // External dereference has an octet-stream data type independent of
@@ -6593,7 +6643,7 @@ fn enforce_reference_policies(
                 classify_uri(uri) == UriClass::External,
                 &reference.transforms,
             ) {
-                enforce_transform_allowed(Some(allowed), DEFAULT_IMPLICIT_C14N_URI)?;
+                enforce_transform_allowed(allowed_transforms, DEFAULT_IMPLICIT_C14N_URI)?;
             }
         }
     }
@@ -6601,10 +6651,10 @@ fn enforce_reference_policies(
 }
 
 fn enforce_transform_allowed(
-    allowed_transforms: Option<&BTreeSet<String>>,
+    allowed_transforms: crate::policy::TransformAdmission<'_>,
     algorithm: &str,
 ) -> Result<(), SignatureVerificationPipelineError> {
-    if allowed_transforms.is_some_and(|allowed| !allowed.contains(algorithm)) {
+    if !allowed_transforms.admits(algorithm) {
         return Err(crate::policy::PolicyViolation::Algorithm {
             operation: "verification transform",
             algorithm: algorithm.to_owned(),
@@ -6616,12 +6666,12 @@ fn enforce_transform_allowed(
 
 /// Query-funded form: the attacker-sized URI is copied into `work`'s storage.
 fn enforce_current_transform_allowed<W: structured_asn1::memory::Work>(
-    allowed_transforms: Option<&BTreeSet<String>>,
+    allowed_transforms: crate::policy::TransformAdmission<'_>,
     algorithm: &str,
     work: &W,
 ) -> Result<(), SignatureVerificationPipelineError> {
     use crate::xml::dom::storage::Storage as _;
-    if allowed_transforms.is_some_and(|allowed| !allowed.contains(algorithm)) {
+    if !allowed_transforms.admits(algorithm) {
         return Err(
             match crate::xml::dom::storage::Accounted(work).formatted(format_args!("{algorithm}")) {
                 Ok(algorithm) => DsigError::AccountedPolicyAlgorithm {

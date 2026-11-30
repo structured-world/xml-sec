@@ -443,6 +443,10 @@ impl<'input, S: Storage> TreeBuilder<'input, S> {
             namespace_sets: self.namespace_sets,
             #[cfg(feature = "xmldsig")]
             xpath_nodes,
+            #[cfg(feature = "external-tree")]
+            external: alloc::vec::Vec::new(),
+            #[cfg(feature = "external-tree")]
+            external_runs: alloc::vec::Vec::new(),
         })
     }
 }
@@ -457,6 +461,58 @@ pub struct Document<'input, S: Storage = Native> {
     namespace_sets: S::Values<S::Values<NamespaceData<S>>>,
     #[cfg(feature = "xmldsig")]
     xpath_nodes: u32,
+    /// For a projection of an external tree, the tree node each arena node
+    /// came from, indexed by arena position; empty for a parsed document.
+    #[cfg(feature = "external-tree")]
+    external: alloc::vec::Vec<Option<super::external::ExternalNode>>,
+    /// For a projection, the tree nodes of each text node joined from
+    /// adjacent tree text.
+    #[cfg(feature = "external-tree")]
+    external_runs: super::external::TextRuns,
+}
+
+#[cfg(feature = "external-tree")]
+impl<S: Storage> Document<'_, S> {
+    /// The tree node the arena node `node` was projected from; `None` for a
+    /// parsed document and for a node an entity expansion produced.
+    pub(crate) fn external_node(&self, node: NodeId) -> Option<super::external::ExternalNode> {
+        self.external.get(node.get_usize()).copied().flatten()
+    }
+
+    /// The tree node of every arena node, by arena position.
+    pub(crate) fn external_nodes(&self) -> &[Option<super::external::ExternalNode>] {
+        &self.external
+    }
+
+    /// The tree nodes a text node was joined from, in order, when the tree
+    /// holds that text as adjacent nodes; `None` for any other node. An
+    /// entry is `None` for text an entity expansion produced.
+    pub(crate) fn external_text_run(
+        &self,
+        node: NodeId,
+    ) -> Option<&[Option<super::external::ExternalNode>]> {
+        let position = node.get_usize();
+        self.external_runs
+            .binary_search_by_key(&position, |(at, _)| *at)
+            .ok()
+            .map(|found| self.external_runs[found].1.as_slice())
+    }
+
+    /// The joined text runs of a projection.
+    pub(crate) fn external_text_runs(&self) -> &super::external::TextRuns {
+        &self.external_runs
+    }
+
+    /// Records the tree node of every arena node of a projection and the
+    /// tree nodes of each text node joined from adjacent tree text.
+    pub(crate) fn set_external_nodes(
+        &mut self,
+        nodes: alloc::vec::Vec<Option<super::external::ExternalNode>>,
+        runs: super::external::TextRuns,
+    ) {
+        self.external = nodes;
+        self.external_runs = runs;
+    }
 }
 
 impl<S: Storage> core::fmt::Debug for Document<'_, S> {

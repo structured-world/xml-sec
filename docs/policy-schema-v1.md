@@ -80,7 +80,8 @@ two bound the key references of its key.
 
 | `transforms` field | Value |
 | --- | --- |
-| `allowed_algorithms` | Exact transform-URI array or `"default"` |
+| `allowed_algorithms` | Exact transform-URI array or `"default"` (every implemented and caller transform) |
+| `denied_algorithms` | Transform-URI array refused whatever `allowed_algorithms` admits; a `deny` table's `transforms` add to it |
 | `xpath_here_semantics` | `Specification`, `XmlSecLegacy` |
 | `same_document_id_semantics` | `Specification`, `XmlSecBarename`, `XmlSecVisa3d` |
 | `opc_relationship_edition` | `Ecma2012`, `Ecma2021` |

@@ -113,7 +113,7 @@ pub(crate) trait Instruction: Sized {
     type Selector: Selector;
     fn view(&self) -> View<'_, Self>;
 
-    fn algorithm_uri(&self) -> &'static str {
+    fn algorithm_uri(&self) -> &str {
         match self.view() {
             View::Enveloped => super::ENVELOPED_SIGNATURE_URI,
             View::ExcludeSignatures | View::XPath(_) => super::XPATH_TRANSFORM_URI,
@@ -123,8 +123,18 @@ pub(crate) trait Instruction: Sized {
             View::Relationship(_) => super::RELATIONSHIP_TRANSFORM_URI,
             #[cfg(feature = "xslt")]
             View::Xslt(_) => super::XSLT_TRANSFORM_URI,
+            View::Caller(step) => step.algorithm,
         }
     }
+}
+
+/// A caller transform's step: its algorithm, the `<Transform>` element that
+/// holds its parameters and what it consumes and produces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CallerStep<'a> {
+    pub(crate) algorithm: &'a str,
+    pub(crate) transform: NodeId,
+    pub(crate) shape: crate::xmldsig::caller::CallerTransformShape,
 }
 
 pub(crate) enum View<'a, I: Instruction> {
@@ -138,6 +148,8 @@ pub(crate) enum View<'a, I: Instruction> {
     /// Stylesheet parameter.
     #[cfg(feature = "xslt")]
     Xslt(super::xslt::XsltParameter<'a>),
+    /// A step the caller implements.
+    Caller(CallerStep<'a>),
 }
 
 impl Instruction for Transform {
@@ -158,6 +170,7 @@ impl Instruction for Transform {
             Self::Xslt(stylesheet) => {
                 View::Xslt(super::xslt::XsltParameter::Stylesheet(stylesheet))
             }
+            Self::Caller(step) => View::Caller(step.view()),
         }
     }
 }
@@ -211,6 +224,13 @@ pub(crate) trait ParseStorage<'a>: Scratch {
         transform: Node<'a, 'a>,
         allowance: &super::xslt::Allowance,
     ) -> Result<Self::Instruction, TransformError>;
+    /// The caller's transform of `algorithm` for the element `transform`.
+    fn caller(
+        &self,
+        algorithm: &'a str,
+        transform: Node<'a, 'a>,
+        shape: crate::xmldsig::caller::CallerTransformShape,
+    ) -> Self::Instruction;
 }
 
 impl<'a> ParseStorage<'a> for Native {
@@ -313,6 +333,18 @@ impl<'a> ParseStorage<'a> for Native {
     ) -> Result<Transform, TransformError> {
         super::XsltStylesheet::from_parsed(transform, allowance).map(Transform::Xslt)
     }
+    fn caller(
+        &self,
+        algorithm: &'a str,
+        transform: Node<'a, 'a>,
+        shape: crate::xmldsig::caller::CallerTransformShape,
+    ) -> Transform {
+        Transform::Caller(super::CallerTransformStep {
+            algorithm: algorithm.to_owned(),
+            transform: transform.id(),
+            shape,
+        })
+    }
 }
 
 pub(crate) struct OriginalExpression<'a> {
@@ -383,6 +415,8 @@ pub(crate) enum OriginalInstruction<'a> {
     /// The original `<Transform>` element.
     #[cfg(feature = "xslt")]
     Xslt(Node<'a, 'a>),
+    /// A step the caller implements.
+    Caller(CallerStep<'a>),
 }
 impl<'a> Instruction for OriginalInstruction<'a> {
     type Expression = OriginalExpression<'a>;
@@ -399,6 +433,7 @@ impl<'a> Instruction for OriginalInstruction<'a> {
             Self::Canonicalization(algorithm, prefixes) => View::C14n(algorithm, *prefixes),
             #[cfg(feature = "xslt")]
             Self::Xslt(transform) => View::Xslt(super::xslt::XsltParameter::Transform(*transform)),
+            Self::Caller(step) => View::Caller(*step),
         }
     }
 }
@@ -489,6 +524,18 @@ impl<'a, W: Work> ParseStorage<'a> for Accounted<'_, W> {
     ) -> Result<Self::Instruction, TransformError> {
         // The markup and inherited declarations are read from the element when executed.
         Ok(OriginalInstruction::Xslt(transform))
+    }
+    fn caller(
+        &self,
+        algorithm: &'a str,
+        transform: Node<'a, 'a>,
+        shape: crate::xmldsig::caller::CallerTransformShape,
+    ) -> Self::Instruction {
+        OriginalInstruction::Caller(CallerStep {
+            algorithm,
+            transform: transform.id(),
+            shape,
+        })
     }
 }
 

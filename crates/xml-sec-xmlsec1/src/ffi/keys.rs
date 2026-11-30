@@ -349,21 +349,19 @@ pub(crate) unsafe extern "C" fn xmlSecKeyUseWithSet(
         let here = here!("xmlSecKeyUseWithSet");
         // SAFETY: an initialized record. Both inputs are copied before
         // either string of the record is released, since an input may be
-        // one of them; on a failed copy the record keeps nothing, as
-        // libxmlsec1's leaves it.
+        // one of them; on a failed copy the record keeps its old values, as
+        // libxmlsec1's does.
         unsafe {
             let record = &mut *key_use_with;
             let application = copy_of(application, here);
             let identifier = copy_of(identifier, here);
-            for old in [record.application, record.identifier] {
-                if !old.is_null() {
-                    free(old.cast());
-                }
-            }
-            record.application = std::ptr::null_mut();
-            record.identifier = std::ptr::null_mut();
             match (application, identifier) {
                 (Ok(application), Ok(identifier)) => {
+                    for old in [record.application, record.identifier] {
+                        if !old.is_null() {
+                            free(old.cast());
+                        }
+                    }
                     record.application = application;
                     record.identifier = identifier;
                 }
@@ -1067,7 +1065,9 @@ pub(crate) unsafe extern "C" fn xmlSecKeySetNameEx(
                 let bytes = std::slice::from_raw_parts(name, end);
                 let copy = duplicate(bytes);
                 if copy.is_null() {
-                    errors::strdup_failed(here, std::ptr::null(), bytes);
+                    // libxmlsec1 reports the allocation, not the string:
+                    // `name` need not be NUL-terminated.
+                    errors::malloc_failed(here, std::ptr::null(), name_size);
                     return -1;
                 }
                 copy
@@ -1381,15 +1381,13 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDebugDump(key: *mut XmlSecKey, output: 
                 write_stream(output, &format!("=== key name: {}\n", text(owned.name)));
             }
             write_stream(output, &format!("=== key usage: {}\n", owned.usage));
-            if owned.not_valid_before < owned.not_valid_after {
-                write_stream(
-                    output,
-                    &format!(
-                        "=== key not valid before: {}\n=== key not valid after: {}\n",
-                        owned.not_valid_before, owned.not_valid_after
-                    ),
-                );
-            }
+            write_stream(
+                output,
+                &format!(
+                    "=== key not valid before: {}\n=== key not valid after: {}\n",
+                    owned.not_valid_before, owned.not_valid_after
+                ),
+            );
             if !owned.value.is_null() {
                 xmlSecKeyDataDebugDump(owned.value, output);
             }
@@ -1428,15 +1426,13 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDebugXmlDump(key: *mut XmlSecKey, outpu
             );
             xmlSecPrintXmlString(output, owned.name);
             write_stream(output, "</KeyName>\n");
-            if owned.not_valid_before < owned.not_valid_after {
-                write_stream(
-                    output,
-                    &format!(
-                        "<KeyValidity notValidBefore=\"{}\" notValidAfter=\"{}\"/>\n",
-                        owned.not_valid_before, owned.not_valid_after
-                    ),
-                );
-            }
+            write_stream(
+                output,
+                &format!(
+                    "<KeyValidity notValidBefore=\"{}\" notValidAfter=\"{}\"/>\n",
+                    owned.not_valid_before, owned.not_valid_after
+                ),
+            );
             if !owned.value.is_null() {
                 xmlSecKeyDataDebugXmlDump(owned.value, output);
             }
@@ -1480,7 +1476,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeyGenerate(
                     here,
                     name,
                     c"xmlSecKeyDataGenerate",
-                    &format!("size={size_bits};type={key_type}"),
+                    &format!("sizeBits={size_bits};type={key_type}"),
                 );
                 xmlSecKeyDataDestroy(data);
                 return std::ptr::null_mut();

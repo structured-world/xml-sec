@@ -262,6 +262,12 @@ fn transforms(
             a.allowed_algorithms.as_ref(),
             b.allowed_algorithms.as_ref(),
         ),
+        // A layer's denial stands in every composition.
+        denied_algorithms: a
+            .denied_algorithms
+            .union(&b.denied_algorithms)
+            .cloned()
+            .collect(),
         xpath_here_semantics: equal(a.xpath_here_semantics, b.xpath_here_semantics)?,
         same_document_id_semantics: equal(
             a.same_document_id_semantics,

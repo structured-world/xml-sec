@@ -386,8 +386,18 @@ pub(crate) unsafe extern "C" fn xmlSecEnsureEmptyChild(
             let mut found = xmlSecFindChild(parent, name, ns);
             while !found.is_null() {
                 last = found;
-                if xmlSecIsEmptyNode(found) == 1 {
-                    return found;
+                // A failed emptiness check is an error, not a child to skip.
+                match xmlSecIsEmptyNode(found) {
+                    1 => return found,
+                    empty if empty < 0 => {
+                        errors::internal(
+                            here!("xmlSecEnsureEmptyChild"),
+                            std::ptr::null(),
+                            c"xmlSecIsEmptyNode",
+                        );
+                        return std::ptr::null_mut();
+                    }
+                    _ => {}
                 }
                 found = xmlSecFindSibling(nodes::next(found), name, ns);
             }

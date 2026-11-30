@@ -28582,7 +28582,7 @@
       "kind": "export-function",
       "name": "xmlSecPrintXmlString",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecPrintXmlString (FILE * fd, const xmlChar * str);",
+      "detail": "XMLSEC_EXPORT int xmlSecPrintXmlString (FILE * file, const xmlChar * str);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],

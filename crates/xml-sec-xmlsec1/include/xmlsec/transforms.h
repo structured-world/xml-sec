@@ -116,7 +116,8 @@ typedef unsigned int                            xmlSecTransformUriType;
 #define xmlSecTransformUriTypeSameDocument      0x0002
 
 /**
- * @brief The local URI ("file:///....") type.
+ * @brief The local URI type: a "file:" URI or a URI without a scheme (a relative
+ * reference or a plain path), both of which dereference to a local file.
  */
 #define xmlSecTransformUriTypeLocal             0x0004
 
@@ -639,7 +640,9 @@ typedef int             (*xmlSecTransformVerifyMethod)          (xmlSecTransform
 /**
  * @brief The transform specific method to push binary data down the chain.
  * @details The transform specific method to process data from @p data and push
- * result to the next transform in the chain.
+ * result to the next transform in the chain. A custom method must update the transform's
+ * "inTotalSize" member the way #xmlSecTransformDefaultPushBin does, otherwise the empty input
+ * check in #xmlSecTransformExecute fails closed and rejects valid non empty input.
  * @param transform the pointer to transform object.
  * @param data the input binary data.
  * @param dataSize the input data size.
@@ -657,7 +660,9 @@ typedef int             (*xmlSecTransformPushBinMethod)         (xmlSecTransform
  * @brief The transform specific method to pop binary data from the chain.
  * @details The transform specific method to pop data from the previous transform
  * in the chain and return the result in the @p data buffer. The size of returned
- * data is placed in the @p dataSize.
+ * data is placed in the @p dataSize. A custom method must update the transform's
+ * "inTotalSize" member the way #xmlSecTransformDefaultPopBin does, otherwise the empty input
+ * check in #xmlSecTransformExecute fails closed and rejects valid non empty input.
  * @param transform the pointer to transform object.
  * @param data the buffer to store result data.
  * @param maxDataSize the size of the buffer @p data.

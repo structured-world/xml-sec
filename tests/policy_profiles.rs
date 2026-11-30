@@ -2040,9 +2040,8 @@ fn a_denial_withdraws_exactly_the_named_permissions() {
         .compile(&context())
         .unwrap();
     let verification = denied.verification().unwrap();
-    let transforms = verification.transforms.allowed_algorithms.clone().unwrap();
-    assert!(!transforms.contains(FILTER2));
-    assert!(transforms.contains(XPATH));
+    assert!(!verification.transforms.admission().admits(FILTER2));
+    assert!(verification.transforms.admission().admits(XPATH));
     assert!(
         verification
             .check_signature_algorithm(SignatureAlgorithm::RsaSha1)
@@ -2056,17 +2055,11 @@ fn a_denial_withdraws_exactly_the_named_permissions() {
     assert!(verification.key_sources.contains(KeySourceKind::X509Data));
     assert!(!verification.uris.references.allows("external.xml"));
     let signing = denied.signing().unwrap();
-    assert!(
-        !signing
-            .transforms
-            .allowed_algorithms
-            .as_ref()
-            .unwrap()
-            .contains(FILTER2)
-    );
-    // Everything not named is unchanged.
+    assert!(!signing.transforms.admission().admits(FILTER2));
+    // Everything not named is unchanged: the allowlist stays as the profile
+    // wrote it and the denial is recorded beside it.
     let mut expected = full.verification().unwrap().clone();
-    expected.transforms.allowed_algorithms = Some(transforms);
+    expected.transforms.denied_algorithms = [FILTER2.to_owned()].into();
     expected.denied_signature_algorithms = [SignatureAlgorithm::RsaSha1].into();
     // Composition keeps only what both layers admit, so the list drops it too.
     if let Some(methods) = expected.signature_algorithms.as_mut() {
@@ -2216,9 +2209,9 @@ fn no_rsa_pss_family_grant_admits_a_digest_that_needs_its_own_permission() {
 
 #[test]
 fn a_denial_never_grants_and_reaches_absent_allowlists() {
-    // Denying what a profile already refuses changes nothing. A profile that
-    // admits every implemented transform (no allowlist) still loses exactly
-    // the denied one, so signing with it is a typed policy refusal.
+    // Denying what a profile already refuses admits nothing new. A profile
+    // that admits every transform (no allowlist) still loses exactly the
+    // denied one, so signing with it is a typed policy refusal.
     use xml_sec::policy::Denials;
     const XPATH: &str = "http://www.w3.org/TR/1999/REC-xpath-19991116";
     let absent = Denials {
@@ -2231,9 +2224,22 @@ fn a_denial_never_grants_and_reaches_absent_allowlists() {
         .compile(&context())
         .unwrap();
     let strict = compiler(PolicyProfile::Xades).compile(&context()).unwrap();
+    let mut expected = strict.verification().unwrap().clone();
+    expected.transforms.denied_algorithms =
+        ["http://www.w3.org/TR/1999/REC-xslt-19991116".to_owned()].into();
     assert_eq!(
         format!("{:?}", unchanged.verification()),
-        format!("{:?}", strict.verification())
+        format!("{:?}", Some(&expected))
+    );
+    // The allowlist already refused it, so the denial admits and refuses
+    // exactly what the profile did.
+    assert_eq!(
+        unchanged
+            .verification()
+            .unwrap()
+            .transforms
+            .allowed_algorithms,
+        strict.verification().unwrap().transforms.allowed_algorithms
     );
     let compatible = compiler(PolicyProfile::XmlSecCompatible)
         .deny(&Denials {
@@ -2244,10 +2250,13 @@ fn a_denial_never_grants_and_reaches_absent_allowlists() {
         .compile(&context())
         .unwrap();
     let verification = compatible.verification().unwrap();
-    let transforms = verification.transforms.allowed_algorithms.as_ref().unwrap();
-    assert!(!transforms.contains(XPATH));
-    assert!(transforms.contains("http://www.w3.org/2000/09/xmldsig#base64"));
-    assert!(transforms.contains("http://www.w3.org/2002/06/xmldsig-filter2"));
+    let transforms = verification.transforms.admission();
+    assert!(!transforms.admits(XPATH));
+    assert!(transforms.admits("http://www.w3.org/2000/09/xmldsig#base64"));
+    assert!(transforms.admits("http://www.w3.org/2002/06/xmldsig-filter2"));
+    // The profile's open allowlist stays open for the operation's caller
+    // transforms.
+    assert!(transforms.admits("urn:caller:transform"));
     let key = HmacSigningKey::new(vec![0x53; 32]).unwrap();
     let refused = SignContext::new(&key)
         .policy(compatible.signing().unwrap().clone())
