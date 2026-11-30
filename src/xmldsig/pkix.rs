@@ -2393,6 +2393,47 @@ mod tests {
     }
 
     #[test]
+    fn xml_name_selector_whitespace_and_rfc1779_forms() {
+        // XML formatting whitespace (the four XML whitespace characters) at
+        // the element's ends and around ',' and '+' is accepted, as RFC 4514
+        // 3 lets a reader recognize other representations and allows none of
+        // it in a valid string; value-end whitespace is insignificant to the
+        // RFC 4518 match anyway. RFC 1779 and RFC 2253 4 forms that RFC 4514
+        // invalidates (space or tab before '=', ';' separators, quoted values,
+        // the `OID.` prefix) are refused.
+        let session = CertificateSession::new(&ResourcePolicy::default());
+        for accepted in [
+            "CN=a, O=b",
+            "CN=a,\tO=b",
+            "CN=a,\nO=b",
+            "CN=a\n,O=b",
+            "CN=a ,O=b",
+            "CN= a,O=b",
+            "CN=\ta,O=b",
+            "\n  CN=a,O=b\n",
+        ] {
+            assert!(
+                session.names_equal(accepted, "CN=a,O=b").expect("accepted"),
+                "{accepted:?}"
+            );
+        }
+        assert!(session.names_equal("CN=a\tb,O=c", "CN=a b,O=c").unwrap());
+        for refused in [
+            "CN =a,O=b",
+            "CN\t=a,O=b",
+            "CN=a;O=b",
+            "CN=a; O=b",
+            "CN=\"a\",O=b",
+            "OID.2.5.4.3=a,O=b",
+        ] {
+            assert!(
+                session.names_equal(refused, "CN=a,O=b").is_err(),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
     fn xml_name_selector_preserves_pseudonym_case_exact_semantics() {
         // RFC 2985 5.2.9 assigns caseExactMatch, not caseIgnoreMatch.
         // https://www.rfc-editor.org/rfc/rfc2985.html#section-5.2.9
