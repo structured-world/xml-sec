@@ -2417,7 +2417,11 @@ mod tests {
                 "{accepted:?}"
             );
         }
-        assert!(session.names_equal("CN=a\tb,O=c", "CN=a b,O=c").unwrap());
+        assert!(
+            session
+                .names_equal("CN=a\tb,O=c", "CN=a b,O=c")
+                .expect("an inner tab is a value character")
+        );
         for refused in [
             "CN =a,O=b",
             "CN\t=a,O=b",
