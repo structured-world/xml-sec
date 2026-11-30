@@ -176,7 +176,7 @@ unsafe extern "C" fn keys_store_find_key_from_x509_data(
                 here,
                 &selectors,
                 eligible.iter().map(|(_, cert)| *cert),
-                &pinned.verification.resources,
+                &pinned.verification,
             ) else {
                 return std::ptr::null_mut();
             };

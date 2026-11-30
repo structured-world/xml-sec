@@ -12,7 +12,7 @@
 
 use std::ffi::{c_int, c_uint, c_void};
 
-use xml_sec::policy::{Instant, PolicyViolation, ResourcePolicy, VerificationPolicy};
+use xml_sec::policy::{Instant, PolicyViolation, VerificationPolicy};
 use xml_sec::xmldsig::{
     LeapSecondsList, ParsedX509Certificate, X509ChainError, X509ChainOptions, X509DataInfo,
     parse_x509_certificate_with_resources, verify_x509_certificate,
@@ -404,7 +404,7 @@ pub(crate) unsafe fn find(
     state: &StoreState,
     selectors: &Selectors,
     ctx: *mut XmlSecKeyInfoCtx,
-    resources: &ResourcePolicy,
+    policy: &VerificationPolicy,
 ) -> Result<Option<Vec<u8>>, ()> {
     if selectors.is_empty() {
         return Ok(None);
@@ -421,7 +421,7 @@ pub(crate) unsafe fn find(
         refused.set(!charged);
         charged.then_some(der.as_slice())
     });
-    match first_named(here, selectors, candidates, resources)? {
+    match first_named(here, selectors, candidates, policy)? {
         Some(position) => Ok(Some(state.untrusted[position].clone())),
         None if refused.get() => Err(()),
         None => Ok(None),
@@ -429,15 +429,16 @@ pub(crate) unsafe fn find(
 }
 
 /// The position of the first of `candidates` that `selectors` name, all
-/// compared under the operation's `resources` in one session; never one
-/// for empty selectors.
+/// compared under the operation's `policy` in one session, the names read
+/// in its syntax; never one for empty selectors.
 pub(crate) fn first_named<'c>(
     here: Here,
     selectors: &Selectors,
     candidates: impl IntoIterator<Item = &'c [u8]>,
-    resources: &ResourcePolicy,
+    policy: &VerificationPolicy,
 ) -> Result<Option<usize>, ()> {
     let mut info = X509DataInfo::default();
+    info.name_syntax = policy.xml.x509_name_syntax;
     info.subject_names.extend(selectors.subject.clone());
     info.issuer_serials.extend(selectors.issuer_serial.clone());
     info.skis.extend(selectors.ski.clone());
@@ -446,7 +447,7 @@ pub(crate) fn first_named<'c>(
         &info,
         candidates,
         xml_sec::provider::default_provider(),
-        resources,
+        &policy.resources,
     )
     .map_err(|error| {
         errors::internal_with(

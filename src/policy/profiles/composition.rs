@@ -315,6 +315,8 @@ fn xml(a: XmlInputPolicy, b: XmlInputPolicy) -> Result<XmlInputPolicy, PolicyVio
     Ok(XmlInputPolicy {
         allow_internal_dtd: a.allow_internal_dtd && b.allow_internal_dtd,
         key_names: equal(a.key_names, b.key_names)?,
+        // An interpretation: the syntaxes read `;` differently.
+        x509_name_syntax: equal(a.x509_name_syntax, b.x509_name_syntax)?,
     })
 }
 

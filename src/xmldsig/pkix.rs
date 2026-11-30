@@ -152,6 +152,178 @@ fn xml_name_pieces(
     Ok(changed)
 }
 
+/// `text` in the surface `syntax`, written to `emit` as RFC 4514; `false`
+/// when it does not read in that syntax, so the strict reader refuses the
+/// original. Values are written with every space, `#` and special escaped,
+/// which RFC 4514 3 `pair` allows anywhere and the RFC 4518 match reads as
+/// the same value.
+fn surface_name_pieces(
+    text: &str,
+    syntax: crate::policy::X509NameSyntax,
+    mut emit: impl FnMut(&str) -> Result<(), X509ChainError>,
+) -> Result<bool, X509ChainError> {
+    use crate::policy::X509NameSyntax;
+    let rfc1779 = syntax == X509NameSyntax::Rfc1779;
+    // libxmlsec1 reads `;` inside a value; RFC 1779 separates RDNs with it.
+    let separator = |byte: u8| byte == b',' || byte == b'+' || (rfc1779 && byte == b';');
+    let bytes = text.as_bytes();
+    let skip = |mut at: usize| {
+        while at < bytes.len() && xml_whitespace(bytes[at]) {
+            at += 1;
+        }
+        at
+    };
+    let mut at = skip(0);
+    if at == bytes.len() {
+        return Ok(false);
+    }
+    loop {
+        let start = at;
+        while at < bytes.len() && bytes[at] != b'=' {
+            if separator(bytes[at]) || bytes[at] == b'"' {
+                return Ok(false);
+            }
+            at += if bytes[at] == b'\\' { 2 } else { 1 };
+        }
+        if at >= bytes.len() {
+            return Ok(false);
+        }
+        let mut kind =
+            text[start..at].trim_matches(|c: char| c.is_ascii() && xml_whitespace(c as u8));
+        // RFC 1779 2.3 names an attribute by its dotted OID after `OID.`.
+        if rfc1779 && kind.len() > 4 && kind[..4].eq_ignore_ascii_case("oid.") {
+            kind = &kind[4..];
+        }
+        if kind.is_empty() {
+            return Ok(false);
+        }
+        emit(kind)?;
+        emit("=")?;
+        at = skip(at + 1);
+        let value = if at < bytes.len() && bytes[at] == b'"' {
+            surface_quoted_value(text, at + 1, &mut emit)?.map(skip)
+        } else {
+            surface_unquoted_value(text, at, separator, &mut emit)?
+        };
+        let Some(next) = value else {
+            return Ok(false);
+        };
+        at = next;
+        if at < bytes.len() && !separator(bytes[at]) {
+            return Ok(false);
+        }
+        if at >= bytes.len() {
+            return Ok(true);
+        }
+        emit(if bytes[at] == b'+' { "+" } else { "," })?;
+        at = skip(at + 1);
+        if at == bytes.len() {
+            return Ok(false);
+        }
+    }
+}
+
+/// The quoted value starting after its opening quote at `at` written to
+/// `emit` with every character RFC 4514 needs escaped; the position after the
+/// closing quote, or `None` when the quote or an escape is unterminated.
+fn surface_quoted_value(
+    text: &str,
+    at: usize,
+    emit: &mut impl FnMut(&str) -> Result<(), X509ChainError>,
+) -> Result<Option<usize>, X509ChainError> {
+    let mut chars = text[at..].char_indices();
+    while let Some((offset, c)) = chars.next() {
+        let c = match c {
+            '"' => return Ok(Some(at + offset + 1)),
+            '\\' => match chars.next() {
+                Some((_, next)) => next,
+                None => return Ok(None),
+            },
+            c => c,
+        };
+        if matches!(
+            c,
+            ',' | '+' | '"' | '\\' | '<' | '>' | ';' | '=' | '#' | ' '
+        ) {
+            emit("\\")?;
+        }
+        emit(c.encode_utf8(&mut [0; 4]))?;
+    }
+    Ok(None)
+}
+
+/// The unquoted value at `at`, up to the next `separator`, written to `emit`
+/// without its unescaped trailing whitespace; an escape pair is kept, and a
+/// space or `#` inside it stands for itself. The separator's position, or
+/// `None` when the value ends in an unterminated escape.
+fn surface_unquoted_value(
+    text: &str,
+    mut at: usize,
+    separator: impl Fn(u8) -> bool,
+    emit: &mut impl FnMut(&str) -> Result<(), X509ChainError>,
+) -> Result<Option<usize>, X509ChainError> {
+    let bytes = text.as_bytes();
+    let start = at;
+    let mut end = at;
+    while at < bytes.len() && !separator(bytes[at]) {
+        if bytes[at] == b'\\' {
+            at += 2;
+            end = at.min(bytes.len());
+            continue;
+        }
+        if !xml_whitespace(bytes[at]) {
+            end = at + 1;
+        }
+        at += 1;
+    }
+    if at > bytes.len() {
+        return Ok(None);
+    }
+    let mut chars = text[start..end].chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            emit("\\")?;
+            if let Some(next) = chars.next() {
+                emit(next.encode_utf8(&mut [0; 4]))?;
+            }
+            continue;
+        }
+        if matches!(c, '"' | '<' | '>' | ';') {
+            emit("\\")?;
+        }
+        emit(c.encode_utf8(&mut [0; 4]))?;
+    }
+    Ok(Some(at))
+}
+
+/// `text` in `syntax` as the RFC 4514 text the strict reader takes, or the
+/// original when it does not read in that syntax.
+fn surface_name_text<'a>(
+    text: &'a str,
+    syntax: crate::policy::X509NameSyntax,
+    memory: &Memory,
+) -> Result<XmlNameText<'a>, X509ChainError> {
+    let fail = |reason| {
+        X509ChainError::Processing(structured_pkix::Error::resource(reason, "name.selector", 0))
+    };
+    if syntax == crate::policy::X509NameSyntax::Rfc4514 {
+        return Ok(XmlNameText::Borrowed(text));
+    }
+    let work = (text.len() as u64)
+        .checked_mul(8)
+        .and_then(|work| work.checked_add(1))
+        .ok_or_else(|| fail(MemoryError::WorkExceeded))?;
+    memory.charge_work(work).map_err(fail)?;
+    if !surface_name_pieces(text, syntax, |_| Ok(()))? {
+        return Ok(XmlNameText::Borrowed(text));
+    }
+    let mut output = memory.string();
+    surface_name_pieces(text, syntax, |piece| {
+        output.try_push_str(piece).map_err(fail)
+    })?;
+    Ok(XmlNameText::Rewritten(output))
+}
+
 fn xml_name_text<'a>(text: &'a str, memory: &Memory) -> Result<XmlNameText<'a>, X509ChainError> {
     // XMLDSig 1.1 4.5.4.1 recommends RFC 4514, rather than requiring strict
     // lexical input. Preserve existing XML formatting tolerance here; the
@@ -215,15 +387,22 @@ impl CertificateSession {
             .map_err(|error| self.error(error))
     }
 
+    /// The selector `text` names, read in `syntax`.
     pub(crate) fn selector(
         &self,
         text: &str,
+        syntax: crate::policy::X509NameSyntax,
     ) -> Result<structured_pkix::name::Selector, X509ChainError> {
         let normalize = |error| match error {
             X509ChainError::Processing(error) => self.error(error),
             error => error,
         };
-        let text = xml_name_text(text, self.memory()).map_err(normalize)?;
+        let surface = surface_name_text(text, syntax, self.memory()).map_err(normalize)?;
+        let text = xml_name_text(
+            surface.text(self.memory()).map_err(normalize)?,
+            self.memory(),
+        )
+        .map_err(normalize)?;
         structured_pkix::name::Selector::parse(
             text.text(self.memory()).map_err(normalize)?,
             self.memory(),
@@ -233,8 +412,18 @@ impl CertificateSession {
 
     #[cfg(test)]
     pub(crate) fn names_equal(&self, left: &str, right: &str) -> Result<bool, X509ChainError> {
-        let left = self.selector(left)?;
-        let right = self.selector(right)?;
+        self.names_equal_in(left, right, crate::policy::X509NameSyntax::Rfc4514)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn names_equal_in(
+        &self,
+        left: &str,
+        right: &str,
+        syntax: crate::policy::X509NameSyntax,
+    ) -> Result<bool, X509ChainError> {
+        let left = self.selector(left, syntax)?;
+        let right = self.selector(right, crate::policy::X509NameSyntax::Rfc4514)?;
         left.matches(&right, self.memory())
             .map_err(|error| self.error(error))
     }
@@ -2143,6 +2332,7 @@ fn refused_as_none<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::X509NameSyntax;
     use structured_pkix::path::{EffectiveKey, Verified, Verify as _};
 
     fn dsa_projection_sources(written: Option<der::asn1::AnyRef<'_>>) -> (Vec<u8>, Vec<u8>) {
@@ -2372,7 +2562,9 @@ mod tests {
                 adapted.text(session.memory()).expect("funded text"),
                 expected
             );
-            let _ = session.selector(input).expect("strict shared selector");
+            let _ = session
+                .selector(input, X509NameSyntax::Rfc4514)
+                .expect("strict shared selector");
         }
         let canonical =
             xml_name_text("CN=Alice,O=Example", session.memory()).expect("canonical text");
@@ -2438,6 +2630,56 @@ mod tests {
     }
 
     #[test]
+    fn xml_name_selector_reads_the_policy_syntax() {
+        // XmlSec reads what libxmlsec1 reads: white space before '=', quoted
+        // values, and ';' as a character of the value. Rfc1779 reads RFC 1779
+        // 2.3 as Java does: ';' separates RDNs, `OID.` prefixes a dotted type,
+        // values may be quoted. Each names the same certificate name as its
+        // RFC 4514 rendering; what neither syntax reads stays refused.
+        // https://www.rfc-editor.org/rfc/rfc1779#section-2.3
+        use crate::policy::X509NameSyntax::{Rfc1779, XmlSec};
+        let session = CertificateSession::new(&ResourcePolicy::default());
+        let equal = |syntax, surface: &str, canonical: &str| {
+            session
+                .names_equal_in(surface, canonical, syntax)
+                .unwrap_or_else(|error| panic!("{syntax:?} {surface:?}: {error}"))
+        };
+        for (syntax, surface, canonical) in [
+            (XmlSec, "CN =a,O=b", "CN=a,O=b"),
+            (XmlSec, "CN=\"a\",O=b", "CN=a,O=b"),
+            (XmlSec, "CN=\"a, b\",O=c", "CN=a\\, b,O=c"),
+            (XmlSec, "CN=a;O=b", "CN=a\\;O=b"),
+            (XmlSec, "CN=a; O=b", "CN=a\\; O=b"),
+            (XmlSec, "CN=a,O=b", "CN=a,O=b"),
+            (Rfc1779, "CN=a;O=b", "CN=a,O=b"),
+            (Rfc1779, "CN=a; O=b", "CN=a,O=b"),
+            (Rfc1779, "CN\t=a,O=b", "CN=a,O=b"),
+            (Rfc1779, "OID.2.5.4.3=a,O=b", "CN=a,O=b"),
+            (Rfc1779, "oid.2.5.4.3=a;O=b", "CN=a,O=b"),
+            (Rfc1779, "CN=\"a;b\";O=c", "CN=a\\;b,O=c"),
+            (Rfc1779, "CN=\"a \\\" b\",O=c", "CN=a \\\" b,O=c"),
+        ] {
+            assert!(equal(syntax, surface, canonical), "{syntax:?} {surface:?}");
+        }
+        // Distinct values stay distinct after rewriting.
+        assert!(!equal(XmlSec, "CN=\"a\",O=b", "CN=b,O=b"));
+        assert!(!equal(Rfc1779, "CN=a;O=b", "CN=a\\;O=b"));
+        for (syntax, refused) in [
+            (XmlSec, "CN=\"a,O=b"),
+            (XmlSec, "CN=\"a\"x,O=b"),
+            (XmlSec, "CN=a,"),
+            (Rfc1779, "CN=a;"),
+            (Rfc1779, "OID.=a,O=b"),
+            (Rfc1779, "=a,O=b"),
+        ] {
+            assert!(
+                session.names_equal_in(refused, "CN=a,O=b", syntax).is_err(),
+                "{syntax:?} {refused:?}"
+            );
+        }
+    }
+
+    #[test]
     fn xml_name_selector_preserves_pseudonym_case_exact_semantics() {
         // RFC 2985 5.2.9 assigns caseExactMatch, not caseIgnoreMatch.
         // https://www.rfc-editor.org/rfc/rfc2985.html#section-5.2.9
@@ -2463,14 +2705,14 @@ mod tests {
         let name = session.read_name(&bytes).expect("borrowed pseudonym Name");
         assert!(
             session
-                .selector("pseudonym=Alice")
+                .selector("pseudonym=Alice", X509NameSyntax::Rfc4514)
                 .expect("same selector")
                 .matches_name(&name, session.memory())
                 .expect("same comparison")
         );
         assert!(
             !session
-                .selector("pseudonym=alice")
+                .selector("pseudonym=alice", X509NameSyntax::Rfc4514)
                 .expect("different selector")
                 .matches_name(&name, session.memory())
                 .expect("different comparison")
@@ -2492,7 +2734,9 @@ mod tests {
             text.as_str(session.memory()).expect("rendered text"),
             "CN=#0C01FF"
         );
-        let selector = session.selector("CN=#0C01FF").expect("opaque selector");
+        let selector = session
+            .selector("CN=#0C01FF", X509NameSyntax::Rfc4514)
+            .expect("opaque selector");
         assert!(
             selector
                 .matches_name(&name, session.memory())

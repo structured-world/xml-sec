@@ -1178,6 +1178,9 @@ pub struct XmlInputPolicy {
     pub allow_internal_dtd: bool,
     /// How the text of a key name element becomes the name it carries.
     pub key_names: KeyNameSemantics,
+    /// The syntax `X509SubjectName` and `X509IssuerName` lookup identifiers
+    /// are read in.
+    pub x509_name_syntax: X509NameSyntax,
 }
 
 /// How the text of `ds:KeyName`, `CarriedKeyName`, `DerivedKeyName` and
@@ -1512,6 +1515,32 @@ pub enum UnknownX509CertificateSemantics {
     /// libxmlsec1's implementation: every child that yields no certificate,
     /// an `X509CRL` and an ignored child included.
     Libxmlsec1,
+}
+
+/// The textual distinguished-name syntax an `X509SubjectName` or
+/// `X509IssuerName` lookup identifier is read in. Each form is rewritten to
+/// RFC 4514 before the one strict reader and the RFC 4518 match; the forms
+/// are exclusive where they read `;` differently.
+/// <https://www.rfc-editor.org/rfc/rfc4514.html#section-3>
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum X509NameSyntax {
+    /// RFC 4514, with the XML formatting whitespace (space, tab, CR, LF) of
+    /// the element's ends and around `,` and `+` ignored: RFC 4514 3 lets a
+    /// reader recognize other representations, and no valid RFC 4514 string
+    /// has whitespace there.
+    #[default]
+    Rfc4514,
+    /// [`Self::Rfc4514`] with libxmlsec1's additions: spaces between an
+    /// attribute type and `=`, quoted values, and `;` read as a value
+    /// character rather than a separator. A tab or line feed after a
+    /// separator, which libxmlsec1 refuses, stays accepted as the XML
+    /// formatting every syntax ignores there.
+    XmlSec,
+    /// [`Self::Rfc4514`] with the RFC 1779 forms Java's `X500Principal`
+    /// reads, as EU DSS uses it: whitespace around `=`, `;` as a separator,
+    /// quoted values and the `OID.` type prefix.
+    /// <https://www.rfc-editor.org/rfc/rfc1779.html#section-2.3>
+    Rfc1779,
 }
 
 /// How X.509 validation treats a signing certificate that is itself one of

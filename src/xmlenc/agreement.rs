@@ -67,7 +67,7 @@ impl AgreementMethod {
     ) -> Result<Self, XmlEncError> {
         let mut session = KeyInfoParsingSession::new(&policy.resources)
             .map_err(map_key_info_error)?
-            .with_key_names(policy.xml.key_names);
+            .with_xml(policy.xml);
         parse(
             node,
             &policy.resources,

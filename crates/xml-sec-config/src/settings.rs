@@ -19,7 +19,7 @@ use xml_sec::{
         RsaPssPermission, SameDocumentIdSemantics, SignatureConstraints, SigningPolicy,
         TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner,
         UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy, VerificationTrustMode,
-        XadesSyntax, XmlInputPolicy, XsltStylesheetSemantics,
+        X509NameSyntax, XadesSyntax, XmlInputPolicy, XsltStylesheetSemantics,
     },
     provider::{KeyEncapsulationAlgorithm, X509SignatureAlgorithm},
     xmldsig::{
@@ -416,6 +416,15 @@ fn xml(p: &mut XmlInputPolicy, v: &Value) -> Result<(), Error> {
                     key,
                     KeyNameSemantics::Specification,
                     KeyNameSemantics::Libxmlsec1
+                );
+            }
+            "x509_name_syntax" => {
+                p.x509_name_syntax = choice!(
+                    value,
+                    key,
+                    X509NameSyntax::Rfc4514,
+                    X509NameSyntax::XmlSec,
+                    X509NameSyntax::Rfc1779
                 );
             }
             _ => return Err(invalid(key)),
@@ -1052,6 +1061,7 @@ fn xml_snapshot(p: XmlInputPolicy) -> Value {
             Value::Boolean(p.allow_internal_dtd),
         ),
         ("key_names".into(), named(p.key_names)),
+        ("x509_name_syntax".into(), named(p.x509_name_syntax)),
     ]))
 }
 fn rsa_snapshot(p: RsaKeyPolicy) -> Value {

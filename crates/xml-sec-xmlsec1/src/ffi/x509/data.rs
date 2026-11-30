@@ -662,7 +662,7 @@ unsafe fn collect(
         };
         let selectors = child.selectors();
         // SAFETY: the read's context, by the caller's contract.
-        let Ok(found) = (unsafe { find(here, store, &selectors, ctx, resources) }) else {
+        let Ok(found) = (unsafe { find(here, store, &selectors, ctx, policy) }) else {
             return false;
         };
         // Whether a child naming no certificate is unknown is the policy's

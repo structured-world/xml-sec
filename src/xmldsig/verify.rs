@@ -50,7 +50,7 @@ use super::parse::{
 };
 use super::parse::{
     parse_reference_with_xpath_budget, parse_signed_info_with_xpath_budget,
-    parse_x509_data_dispatch_with_budget_and_provider, reference_digest_method,
+    parse_x509_data_in_session, reference_digest_method,
 };
 use super::signature::SignatureVerificationError;
 #[cfg(feature = "rustcrypto")]
@@ -3535,7 +3535,7 @@ fn prepare_verification_signature<'a, C: VerificationCapture>(
                     super::parse::SourceContext {
                         document_base: None,
                         origins: key_info_origins.as_mut(),
-                        key_names: ctx.policy.xml.key_names,
+                        xml: ctx.policy.xml,
                     },
                     ctx.policy
                         .key_trust
@@ -4530,7 +4530,7 @@ fn materialize_external_key_info<P: KeyInfoReferencePolicy>(
             super::parse::SourceContext {
                 document_base: Some(resource_uri),
                 origins: None,
-                key_names: context.policy.xml().key_names,
+                xml: *context.policy.xml(),
             },
         )?;
         let mut nested_outcome = materialize_key_info_visit(
@@ -4602,7 +4602,7 @@ fn parse_same_document_key_info<P: KeyInfoReferencePolicy>(
         super::parse::SourceContext {
             document_base: None,
             origins: origins.as_mut(),
-            key_names: context.policy.xml().key_names,
+            xml: *context.policy.xml(),
         },
     )?;
     Ok((referenced, origins))
@@ -5192,7 +5192,7 @@ fn inspect_signature_key_info_with_budgets<P: KeyInfoReferencePolicy>(
         budgets.execution.xml_base_resolution(),
         policy.resources(),
         super::parse::SourceContext {
-            key_names: policy.xml().key_names,
+            xml: *policy.xml(),
             ..super::parse::SourceContext::default()
         },
         policy.certificate_signature_algorithms(),
@@ -5239,7 +5239,7 @@ fn inspect_signature_key_info_with_budgets<P: KeyInfoReferencePolicy>(
                     budgets.execution.xml_base_resolution(),
                     policy.resources(),
                     super::parse::SourceContext {
-                        key_names: policy.xml().key_names,
+                        xml: *policy.xml(),
                         ..super::parse::SourceContext::default()
                     },
                     policy.certificate_signature_algorithms(),
@@ -5691,14 +5691,14 @@ fn materialize_x509_data<P: KeyInfoReferencePolicy>(
         policy.check_digest_algorithm(algorithm)
     })
     .map_err(map_key_info_parse_error)?;
-    let data = parse_x509_data_dispatch_with_budget_and_provider(
+    let data = parse_x509_data_in_session(
         node,
-        total_binary_len,
-        candidate_work,
+        (total_binary_len, candidate_work),
         provider,
         budgets.resources,
         budgets.certificate_signature_algorithms,
         &budgets.key_info_parse.borrow().certificates,
+        policy.xml().x509_name_syntax,
     )
     .map_err(map_key_info_parse_error)?;
     Ok((super::parse::KeyInfoSource::X509Data(data), Some(node.id())))
