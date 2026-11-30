@@ -928,17 +928,20 @@ impl OwnedTree {
         if !self.under(replacing.node, root) {
             return Ok(());
         }
-        // A child of the document takes a line of its own, and white space
-        // there is not written at all, as `serialize` writes the document;
-        // the run takes the replaced node's place, so its level.
+        // A child of the document takes a line of its own, and white-space
+        // text there is not written at all, as `serialize` writes the
+        // document and by its own test; the run takes the replaced node's
+        // place, so its level.
         let document_level = self.document.parent(replacing.node) == Some(root);
         let written = |id: NodeId| {
-            let length = xmloxide::serial::serialize_subtree_in_document(&self.document, id).len();
-            match (document_level, &self.document.node(id).kind) {
-                (false, _) => length,
-                (true, NodeKind::Text { .. }) => 0,
-                (true, _) => length + 1,
+            if !document_level {
+                return xmloxide::serial::serialize_subtree_in_document(&self.document, id).len();
             }
+            if !xmloxide::serial::written_at_document_level(&self.document, id) {
+                return 0;
+            }
+            // The line's newline after the node's text.
+            xmloxide::serial::serialize_subtree_in_document(&self.document, id).len() + 1
         };
         // The replaced node's text is a part of the document's, as no node
         // of an entity's expansion is replaced, and the unlinked run is not

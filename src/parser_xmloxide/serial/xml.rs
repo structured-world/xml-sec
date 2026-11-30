@@ -126,11 +126,7 @@ pub fn serialize_with_options(doc: &Document, options: &SerializeOptions) -> Str
     // libxml2 keeps no node for, so the white-space text the parser records
     // there is not written; other text a caller links there is written.
     for child in doc.children(doc.root()) {
-        if let NodeKind::Text { content } = &doc.node(child).kind
-            && content
-                .bytes()
-                .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
-        {
+        if !written_at_document_level(doc, child) {
             continue;
         }
         serialize_node(
@@ -163,6 +159,18 @@ pub fn serialize_with_options(doc: &Document, options: &SerializeOptions) -> Str
 #[must_use]
 pub fn serialize_subtree(doc: &Document, id: NodeId) -> String {
     serialize_subtree_reencoding(doc, id, false)
+}
+
+/// Whether [`serialize`] writes `id` as a child of the document node, on a
+/// line of its own: every node but white-space text, which is no document
+/// content there (XML 1.0 section 2.8, Misc).
+#[must_use]
+pub fn written_at_document_level(doc: &Document, id: NodeId) -> bool {
+    !matches!(
+        &doc.node(id).kind,
+        NodeKind::Text { content }
+            if content.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+    )
 }
 
 /// [`serialize_subtree`] as the node's text within [`serialize`] of its

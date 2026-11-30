@@ -729,8 +729,16 @@ fn a_document_level_replacement_is_measured_as_written() {
         tree.serialize().len()
     };
     // The document element replaced by two document children, and the white
-    // space after the document element replaced by a comment.
-    for (source, child, fragment) in [("<r/>", 0, "<?pi x?><r2/>"), ("<r/>\n", 1, "<!--c-->")] {
+    // space after the document element replaced by a comment, by text the
+    // document writes on a line of its own (escaped as written), and by
+    // white space it does not write.
+    for (source, child, fragment) in [
+        ("<r/>", 0, "<?pi x?><r2/>"),
+        ("<r/>\n", 1, "<!--c-->"),
+        ("<r/>\n", 1, "abcdefghijklmnopqrstuvwxyzabcdefghijklmn"),
+        ("<r/>\n", 1, "a&amp;b"),
+        ("<r/>\n", 1, "<!--c--> \n "),
+    ] {
         let exact = written(source, child, fragment);
         for (limit, admitted) in [(exact, true), (exact - 1, false)] {
             let mut policy = VerificationPolicy::default();
