@@ -880,6 +880,48 @@ fn a_step_spends_the_operations_filter_work() {
     assert!(given[1] + 10 <= given[0], "{given:?}");
 }
 
+/// Reports one membership test more than it was given.
+struct Overreporting;
+
+impl CallerTransform for Overreporting {
+    fn execute<'a>(
+        &self,
+        input: CallerInput<'_, 'a>,
+        allowance: &mut CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        allowance.node_tests += 1;
+        Registry::new().reverse.execute(input, allowance)
+    }
+}
+
+impl CallerTransforms for Overreporting {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        Registry::new().algorithms()
+    }
+
+    fn resolve(&self, _: &str, _: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        Some(self)
+    }
+}
+
+/// A step cannot add to the operation's filter work by reporting more tests
+/// left than it was given: the operation fails with the caller's own error.
+#[test]
+fn a_step_reporting_more_tests_than_given_fails() {
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let error = VerifyContext::new()
+        .key(&key)
+        .caller_transforms(&Overreporting)
+        .verify(&signed(&reversed_element()))
+        .expect_err("an impossible account fails the operation");
+    let described = format!("{error:?}");
+    assert!(
+        described.contains("more membership tests than it was given")
+            && described.contains(REVERSE),
+        "{described}"
+    );
+}
+
 /// Lists its algorithm on the first read only.
 struct OnceListed {
     registry: Registry,

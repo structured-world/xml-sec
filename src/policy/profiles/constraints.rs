@@ -741,3 +741,6 @@ fn xades_containers(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
