@@ -157,6 +157,12 @@ fn xml_name_pieces(
 /// original. Values are written with every space, `#` and special escaped,
 /// which RFC 4514 3 `pair` allows anywhere and the RFC 4518 match reads as
 /// the same value.
+///
+/// This is an XML input adapter, not a second name reader: the surface
+/// syntaxes are the readings of the `X509SubjectName` and `X509IssuerName`
+/// text `XMLDSig` carries (libxmlsec1's, and EU DSS's for `XAdES`), and the one
+/// shared reader, `structured_pkix::name::Selector`, parses and matches the
+/// RFC 4514 string this writes.
 fn surface_name_pieces(
     text: &str,
     syntax: crate::policy::X509NameSyntax,

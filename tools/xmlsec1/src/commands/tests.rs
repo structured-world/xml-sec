@@ -324,6 +324,66 @@ fn the_uri_read_limit_bounds_mapped_resources_only() {
 }
 
 #[test]
+fn a_uri_left_out_for_its_size_is_still_mapped_once() {
+    // A URI is mapped once whatever its file's size: a second mapping of
+    // a URI left out under the URI read limit is the duplicate it always is.
+    let directory = tempfile::tempdir().unwrap();
+    let small = directory.path().join("small");
+    let large = directory.path().join("large");
+    fs::write(&small, [b'x'; 99]).unwrap();
+    fs::write(&large, [b'x'; 100]).unwrap();
+    let request = invocation(&[
+        "xmlsec1",
+        "verify",
+        "--uri-read-bytes-limit",
+        "100",
+        "--url-map:urn:a",
+        large.to_str().unwrap(),
+        "--url-map:urn:a",
+        small.to_str().unwrap(),
+    ]);
+    assert!(matches!(
+        load_mapped_reference_resources(
+            &request,
+            &xmlsec_compatibility_resources(&request),
+            &mut ExternalMaterialBudget::new(1 << 20),
+        ),
+        Err(CommandError::Usage(_))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mapped_file_that_reads_past_the_uri_limit_is_left_out() {
+    // A file can give more than its size said (it grew, or it is a device
+    // reporting none): reading past the URI read limit leaves that mapping
+    // out, as one sized past it is, instead of failing the command for
+    // references that never name it.
+    let directory = tempfile::tempdir().unwrap();
+    let small = directory.path().join("small");
+    fs::write(&small, [b'x'; 99]).unwrap();
+    let request = invocation(&[
+        "xmlsec1",
+        "verify",
+        "--uri-read-bytes-limit",
+        "100",
+        "--url-map:urn:endless",
+        "/dev/zero",
+        "--url-map:urn:small",
+        small.to_str().unwrap(),
+    ]);
+    let mut budget = ExternalMaterialBudget::new(1 << 20);
+    let map = load_mapped_reference_resources(
+        &request,
+        &xmlsec_compatibility_resources(&request),
+        &mut budget,
+    )
+    .unwrap();
+    assert!(!map.contains_key("urn:endless"));
+    assert_eq!(map["urn:small"].len(), 99);
+}
+
+#[test]
 fn mapped_references_reject_ambiguous_or_missing_uri() {
     // A duplicate cannot replace bytes already loaded under a trusted URI;
     // malformed parameters fail before opening their file.

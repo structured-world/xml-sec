@@ -2034,8 +2034,11 @@ fn load_mapped_reference_resources(
     // explicit files are acquired; unmapped document URIs never cause I/O.
     // Payload is moved once into the map and borrowed by every reference.
     let mut mapped = BTreeMap::new();
+    // Every mapped URI, loaded or left out under the URI read limit, so a
+    // repeated one is a duplicate whatever its file's size.
+    let mut seen = std::collections::BTreeSet::new();
     let uri_most = uri_read_most(invocation);
-    for option in invocation.values("url-map") {
+    'mappings: for option in invocation.values("url-map") {
         let uri = option
             .parameter
             .as_deref()
@@ -2043,7 +2046,7 @@ fn load_mapped_reference_resources(
             .ok_or_else(|| {
                 CommandError::Usage("--url-map requires a non-empty :URL parameter".into())
             })?;
-        if mapped.contains_key(uri) {
+        if !seen.insert(uri) {
             return Err(CommandError::Usage(format!(
                 "duplicate --url-map for {uri}"
             )));
@@ -2065,7 +2068,7 @@ fn load_mapped_reference_resources(
         // fails it there once its reads reach the limit: a file past it is
         // left out of the map, so a reference to it fails and no other does.
         if uri_most.is_some_and(|most| length > u64::try_from(most).unwrap_or(u64::MAX)) {
-            continue;
+            continue 'mappings;
         }
         let maximum = resources
             .max_external_resource_bytes
@@ -2077,13 +2080,15 @@ fn load_mapped_reference_resources(
         // Metadata sizes the normal regular-file path once. It is only a hint:
         // subsequent reads still enforce limits if the file grows concurrently.
         budget.charge(length)?;
+        // What this mapping holds of the budget, released exactly: an
+        // allocation may give more capacity than was charged for it.
+        let mut charged = length;
         bytes.try_reserve_exact(length).map_err(|_| {
             CommandError::Signature("unable to allocate mapped reference bytes".into())
         })?;
         let mut chunk = [0_u8; 8192];
         loop {
             let slack = bytes.capacity() - bytes.len();
-            // A file grown past the URI limit since it was sized fails here.
             let remaining = resources
                 .max_external_resource_bytes
                 .min(uri_most.unwrap_or(usize::MAX))
@@ -2099,6 +2104,13 @@ fn load_mapped_reference_resources(
                 break;
             }
             if count > remaining {
+                // A file that gives more than its size said (it grew, or it
+                // is a device reporting none) and so reads past the URI limit
+                // is left out like one sized past it; its charge is released.
+                if uri_most.is_some_and(|most| bytes.len() + count > most) {
+                    budget.total_bytes -= charged;
+                    continue 'mappings;
+                }
                 return Err(CommandError::ExternalMaterialTooLarge {
                     maximum: resources
                         .max_external_resource_bytes
@@ -2108,9 +2120,9 @@ fn load_mapped_reference_resources(
             // Check and charge before growing, not after read_to_end has already
             // allocated. The one-byte overflow probe lives only on the stack.
             if count > slack {
-                let old_capacity = bytes.capacity();
                 let needed = bytes.len() + count;
-                let capacity = old_capacity
+                let capacity = bytes
+                    .capacity()
                     .saturating_mul(2)
                     .max(8192)
                     .max(needed)
@@ -2129,7 +2141,8 @@ fn load_mapped_reference_resources(
                     .map_err(|_| {
                         CommandError::Signature("unable to allocate mapped reference bytes".into())
                     })?;
-                budget.total_bytes -= old_capacity;
+                budget.total_bytes -= charged;
+                charged = capacity;
             }
             bytes.extend_from_slice(&chunk[..count]);
         }
