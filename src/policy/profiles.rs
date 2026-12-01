@@ -8,12 +8,12 @@ use super::{
     KeyWrapAlgorithm, OaepDigestAlgorithm,
 };
 use super::{
-    DigestAlgorithm, KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm,
-    KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind, KeySourcePolicy,
-    PolicyViolation, RelationshipTargetModeSemantics, RequestSelections, RsaPssPermission,
-    SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy, TrustAnchorSigner,
-    UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy, X509NameSyntax,
-    XadesSyntax, XsltStylesheetSemantics,
+    DhKeyValueGroup, DigestAlgorithm, KemContentAuthentication, KemSignatureTrust,
+    KeyAgreementAlgorithm, KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind,
+    KeySourcePolicy, PolicyViolation, RelationshipTargetModeSemantics, RequestSelections,
+    RsaPssPermission, SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy,
+    TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy,
+    X509NameSyntax, XadesSyntax, XsltStylesheetSemantics,
 };
 use crate::provider::{CryptoProvider, KeyEncapsulationAlgorithm, ProviderCapability};
 use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, sync::Arc};
@@ -603,6 +603,7 @@ fn verification_profile(
         verification.key_trust.unknown_x509_certificate =
             UnknownX509CertificateSemantics::Libxmlsec1;
         verification.xml.x509_name_syntax = X509NameSyntax::XmlSec;
+        verification.xml.dh_key_value_group = DhKeyValueGroup::Libxmlsec1;
         // libxmlsec1's context flags select these for one operation.
         verification.request_selections = RequestSelections::libxmlsec1();
     }
@@ -962,12 +963,18 @@ fn decryption_profile(
                 .collect(),
         ),
         oaep_digests: Some(oaep_digests),
-        // A recipient's X509Data names read as the profile's signatures do.
+        // A recipient's X509Data names read as the profile's signatures do,
+        // and an agreement party's DHKeyValue as libxmlsec1 reads it.
         xml: crate::policy::XmlInputPolicy {
             x509_name_syntax: if compatibility {
                 X509NameSyntax::XmlSec
             } else {
                 X509NameSyntax::Rfc4514
+            },
+            dh_key_value_group: if compatibility {
+                DhKeyValueGroup::Libxmlsec1
+            } else {
+                DhKeyValueGroup::Specification
             },
             ..crate::policy::XmlInputPolicy::default()
         },

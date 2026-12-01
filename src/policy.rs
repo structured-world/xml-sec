@@ -1181,6 +1181,8 @@ pub struct XmlInputPolicy {
     /// The syntax `X509SubjectName` and `X509IssuerName` lookup identifiers
     /// are read in.
     pub x509_name_syntax: X509NameSyntax,
+    /// Which `DHKeyValue` domain components travel together.
+    pub dh_key_value_group: DhKeyValueGroup,
 }
 
 /// How the text of `ds:KeyName`, `CarriedKeyName`, `DerivedKeyName` and
@@ -1541,6 +1543,21 @@ pub enum X509NameSyntax {
     /// quoted values and the `OID.` type prefix.
     /// <https://www.rfc-editor.org/rfc/rfc1779.html#section-2.3>
     Rfc1779,
+}
+
+/// Which `DHKeyValue` domain components travel together.
+/// <https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-DHKeyValue>
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DhKeyValueGroup {
+    /// XML Encryption 1.1 section 5.6.1: `P`, `Q` and `Generator` are one
+    /// optional sequence, present or absent together.
+    #[default]
+    Specification,
+    /// libxmlsec1's reading: `P` and `Generator` travel together and `Q` is
+    /// optional, as PKCS#3 domain parameters carry no `q`. The group of an
+    /// agreement and its subgroup order stay those of the local key, which
+    /// the peer's `P` and `Generator` must match.
+    Libxmlsec1,
 }
 
 /// How X.509 validation treats a signing certificate that is itself one of

@@ -2027,7 +2027,11 @@ fn parse_key_info_contents_in_session(
             }
             (Some(XMLDSIG_NS), "KeyValue") => {
                 charge_embedded_key_candidate(&mut usage.embedded_candidates, resources)?;
-                KeyInfoSource::KeyValue(parse_key_value_dispatch(child, resources)?)
+                KeyInfoSource::KeyValue(parse_key_value_dispatch(
+                    child,
+                    resources,
+                    xml.dh_key_value_group,
+                )?)
             }
             (Some(XMLDSIG_NS), "X509Data") => KeyInfoSource::X509Data(parse_x509_data_in_session(
                 child,
@@ -2347,6 +2351,7 @@ pub(crate) fn parse_replay_canonicalization_method<'a, 's, S: transforms::ParseS
 pub(crate) fn parse_key_value_dispatch(
     node: Node,
     resources: &crate::policy::ResourcePolicy,
+    dh_group: crate::policy::DhKeyValueGroup,
 ) -> Result<KeyValueInfo, ParseError> {
     verify_ds_element(node, "KeyValue")?;
     ensure_no_non_whitespace_text(node, "KeyValue")?;
@@ -2363,7 +2368,7 @@ pub(crate) fn parse_key_value_dispatch(
         ));
     }
 
-    parse_key_value_child(first_child, resources)
+    parse_key_value_child(first_child, resources, dh_group)
 }
 
 /// The octets one key value may still decode: its components together are
@@ -2401,7 +2406,8 @@ impl KeyValueBytes {
 /// caller can offer it to its own readers; an EC key on a curve this build
 /// cannot use is [`KeyValueInfo::InvalidEcKeyValue`]. The components of the
 /// key value decode to at most `resources.max_external_resource_bytes`
-/// octets together, checked before each is decoded.
+/// octets together, checked before each is decoded; `dh_group` decides
+/// which `DHKeyValue` domain components travel together.
 ///
 /// # Errors
 /// Returns [`ParseError`] for a node that is no element, a supported
@@ -2411,14 +2417,18 @@ impl KeyValueBytes {
 /// # Examples
 ///
 /// ```
-/// use xml_sec::policy::ResourcePolicy;
+/// use xml_sec::policy::{DhKeyValueGroup, ResourcePolicy};
 /// use xml_sec::xmldsig::{KeyValueInfo, parse_key_value_child};
 ///
 /// let xml = r#"<RSAKeyValue xmlns="http://www.w3.org/2000/09/xmldsig#">
 ///     <Modulus>AQID</Modulus><Exponent>AQAB</Exponent>
 /// </RSAKeyValue>"#;
 /// let doc = xml_sec::Document::parse(xml)?;
-/// let info = parse_key_value_child(doc.root_element(), &ResourcePolicy::default())?;
+/// let info = parse_key_value_child(
+///     doc.root_element(),
+///     &ResourcePolicy::default(),
+///     DhKeyValueGroup::Specification,
+/// )?;
 /// assert_eq!(
 ///     info,
 ///     KeyValueInfo::Rsa { modulus: vec![1, 2, 3], exponent: vec![1, 0, 1] }
@@ -2428,6 +2438,7 @@ impl KeyValueBytes {
 pub fn parse_key_value_child(
     node: Node,
     resources: &crate::policy::ResourcePolicy,
+    dh_group: crate::policy::DhKeyValueGroup,
 ) -> Result<KeyValueInfo, ParseError> {
     // Only an element names a key value; any other node has an empty name
     // that would read as an unsupported one.
@@ -2442,7 +2453,7 @@ pub fn parse_key_value_child(
         (Some(XMLDSIG_NS), "DSAKeyValue") => parse_dsa_key_value(node, bytes),
         (Some(XMLDSIG11_NS), "ECKeyValue") => parse_ec_key_value(node, bytes),
         (Some("http://www.w3.org/2001/04/xmlenc#"), "DHKeyValue") => {
-            parse_dh_key_value(node, bytes)
+            parse_dh_key_value(node, bytes, dh_group)
         }
         (namespace, child_name) => Ok(KeyValueInfo::Unsupported {
             namespace: namespace.map(str::to_string),
@@ -2494,6 +2505,7 @@ fn parse_dsa_key_value(
 fn parse_dh_key_value(
     node: Node<'_, '_>,
     bytes: &mut KeyValueBytes,
+    group: crate::policy::DhKeyValueGroup,
 ) -> Result<KeyValueInfo, ParseError> {
     const NS: &str = "http://www.w3.org/2001/04/xmlenc#";
     ensure_no_non_whitespace_text(node, "DHKeyValue")?;
@@ -2521,9 +2533,20 @@ fn parse_dh_key_value(
     let p = take("P")?;
     let q = take("Q")?;
     let generator = take("Generator")?;
-    if p.is_some() != q.is_some() || p.is_some() != generator.is_some() {
+    // libxmlsec1 reads Q as optional, as PKCS#3 domain parameters carry
+    // none; the group's order is then the local key's.
+    let q_travels = group == crate::policy::DhKeyValueGroup::Specification || q.is_some();
+    if p.is_some() != generator.is_some() || (q_travels && p.is_some() != q.is_some()) {
         return Err(ParseError::InvalidStructure(
-            "DHKeyValue requires P, Q and Generator together".into(),
+            match group {
+                crate::policy::DhKeyValueGroup::Specification => {
+                    "DHKeyValue requires P, Q and Generator together"
+                }
+                crate::policy::DhKeyValueGroup::Libxmlsec1 => {
+                    "DHKeyValue requires P and Generator together, with Q only beside them"
+                }
+            }
+            .into(),
         ));
     }
     let public = take("Public")?

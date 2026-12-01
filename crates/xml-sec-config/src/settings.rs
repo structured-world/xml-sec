@@ -10,8 +10,8 @@ use xml_sec::xmlenc::{
 use xml_sec::{
     policy::{
         CertificateSignatureAlgorithms, CertificateValidityModel, CompiledPolicies,
-        DetachedDigestAttestation, DsaKeyPolicy, EcdsaSignatureValueEncoding, EmptyDigestInput,
-        ExtendedKeyPurpose, GeneratedCanonicalization, HmacPolicy, Instant,
+        DetachedDigestAttestation, DhKeyValueGroup, DsaKeyPolicy, EcdsaSignatureValueEncoding,
+        EmptyDigestInput, ExtendedKeyPurpose, GeneratedCanonicalization, HmacPolicy, Instant,
         KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm,
         KeyEstablishmentPolicy, KeyNameSemantics, KeySourceKind, KeySourcePolicy, KeyTrustPolicy,
         ManifestProcessing, OpcRelationshipEdition, PolicySet, PolicyValidity,
@@ -425,6 +425,14 @@ fn xml(p: &mut XmlInputPolicy, v: &Value) -> Result<(), Error> {
                     X509NameSyntax::Rfc4514,
                     X509NameSyntax::XmlSec,
                     X509NameSyntax::Rfc1779
+                );
+            }
+            "dh_key_value_group" => {
+                p.dh_key_value_group = choice!(
+                    value,
+                    key,
+                    DhKeyValueGroup::Specification,
+                    DhKeyValueGroup::Libxmlsec1
                 );
             }
             _ => return Err(invalid(key)),
@@ -1062,6 +1070,7 @@ fn xml_snapshot(p: XmlInputPolicy) -> Value {
         ),
         ("key_names".into(), named(p.key_names)),
         ("x509_name_syntax".into(), named(p.x509_name_syntax)),
+        ("dh_key_value_group".into(), named(p.dh_key_value_group)),
     ]))
 }
 fn rsa_snapshot(p: RsaKeyPolicy) -> Value {

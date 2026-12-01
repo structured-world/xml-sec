@@ -162,13 +162,13 @@ impl<'a> Party<'a> {
         }
     }
 
-    /// The p, q and g of a DH party's group, without leading zero octets.
-    fn dh_group(self) -> Option<[&'a [u8]; 3]> {
+    /// The group of a DH party, its components without leading zero octets.
+    fn dh_group(self) -> Option<DhGroup<'a>> {
         let Self::Value(Material {
             value:
                 KeyValueInfo::Dh {
                     p: Some(p),
-                    q: Some(q),
+                    q,
                     generator: Some(generator),
                     ..
                 },
@@ -177,11 +177,38 @@ impl<'a> Party<'a> {
         else {
             return None;
         };
-        Some(
-            [p, q, generator]
-                .map(|bytes| &bytes[bytes.iter().take_while(|byte| **byte == 0).count()..]),
-        )
+        let significant =
+            |bytes: &'a [u8]| &bytes[bytes.iter().take_while(|byte| **byte == 0).count()..];
+        Some(DhGroup {
+            p: significant(p),
+            q: q.as_deref().map(significant),
+            generator: significant(generator),
+        })
     }
+
+    /// Whether `self`, the agreeing key, and `peer` are of one group: the
+    /// same p and g, and the same q when the peer's value carries one. The
+    /// agreeing key always names its q, the order the peer's value is checked
+    /// in; a peer value without Q is one the policy read as libxmlsec1 does.
+    fn same_dh_group(self, peer: Self) -> bool {
+        let (Some(mine), Some(peer)) = (self.dh_group(), peer.dh_group()) else {
+            return false;
+        };
+        let Some(order) = mine.q else {
+            return false;
+        };
+        mine.p == peer.p
+            && mine.generator == peer.generator
+            && peer.q.is_none_or(|peer_order| peer_order == order)
+    }
+}
+
+/// The domain of a DH party's key value; `q` is absent from a value the
+/// policy read without it.
+struct DhGroup<'a> {
+    p: &'a [u8],
+    q: Option<&'a [u8]>,
+    generator: &'a [u8],
 }
 
 /// The agreement object of a valid transform of these klasses, with its
@@ -1032,7 +1059,7 @@ fn peer_public<'a>(
                 value: KeyValueInfo::Dh { public, .. },
                 ..
             }),
-        ) if mine.dh_group().is_some() && party.dh_group() == mine.dh_group() => Ok(public),
+        ) if mine.same_dh_group(party) => Ok(public),
         (KeyAgreementAlgorithm::X25519, Party::Xdh(key)) => match key.public() {
             Some((Curve::X25519, public)) => Ok(public),
             _ => Err(XmlEncError::KeyNotFound),

@@ -1106,6 +1106,68 @@ fn key_names_follow_the_specification_in_every_base_profile() {
 }
 
 #[test]
+fn dh_key_value_group_follows_the_base_and_layers_must_agree() {
+    // The libxmlsec1-compatible base reads a DHKeyValue as libxmlsec1 does,
+    // the others as XML Encryption 1.1 section 5.6.1; a layer restating its
+    // base compiles, one choosing the other reading is refused, and an
+    // unknown name is a schema error.
+    use xml_sec::policy::{DhKeyValueGroup, PolicyViolation};
+    let base = |base: &str, extra: &str| {
+        Configuration::from_str(
+            &format!("schema_version = 1\n[profiles.team]\nbase = '{base}'\n{extra}"),
+            LoadLimits::default(),
+        )
+    };
+    let group = |config: &Configuration| {
+        effective(config, "team")
+            .compiled()
+            .verification()
+            .unwrap()
+            .xml
+            .dh_key_value_group
+    };
+    for (name, expected) in [
+        ("XmlSecCompatible", DhKeyValueGroup::Libxmlsec1),
+        ("Modern", DhKeyValueGroup::Specification),
+    ] {
+        assert_eq!(
+            group(&base(name, "").expect("strict config")),
+            expected,
+            "{name}"
+        );
+    }
+    let restated = base(
+        "XmlSecCompatible",
+        "[profiles.team.verification.xml]\ndh_key_value_group='Libxmlsec1'",
+    )
+    .expect("strict config");
+    assert_eq!(group(&restated), DhKeyValueGroup::Libxmlsec1);
+    let compiled = base(
+        "Modern",
+        "[profiles.team.verification.xml]\ndh_key_value_group='Libxmlsec1'",
+    )
+    .expect("strict config")
+    .compile(
+        "team",
+        default_provider(),
+        &PolicyCompileContext {
+            external_resources: false,
+            target_evidence: true,
+        },
+        None,
+    );
+    assert!(matches!(
+        compiled,
+        Err(xml_sec_config::Error::Policy(PolicyViolation::Configuration { reason }))
+            if reason.contains("incompatible interpretation semantics")
+    ));
+    assert!(matches!(
+        base("Modern", "[profiles.team.verification.xml]\ndh_key_value_group='Pkcs3'"),
+        Err(xml_sec_config::Error::Schema(message)) if message.contains("dh_key_value_group")
+    ));
+}
+
+#[test]
 fn x509_name_syntax_follows_the_base_and_layers_must_agree() {
     // The libxmlsec1-compatible base reads lookup names as libxmlsec1 does,
     // the others as RFC 4514; a layer restating its base compiles, one

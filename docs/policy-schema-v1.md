@@ -218,6 +218,16 @@ EU DSS read (`;` as a separator, quoted values, the `OID.` prefix, white space
 around `=`). The `XmlSecCompatible` and `LegacyVerify` bases select `XmlSec`;
 layers must agree on `x509_name_syntax`.
 
+`xml.dh_key_value_group` decides which `DHKeyValue` domain components travel
+together: `Specification` (the default) keeps `P`, `Q` and `Generator` one
+optional sequence, as XML Encryption 1.1 section 5.6.1 defines it;
+`Libxmlsec1` keeps `P` and `Generator` together and reads `Q` as optional, as
+PKCS#3 domain parameters carry none. An agreement's group and subgroup order
+stay those of the local key: a peer value without `Q` must match its `P` and
+`Generator`, and a `Q` it carries must match its order. The `XmlSecCompatible`
+and `LegacyVerify` bases select `Libxmlsec1`; layers must agree on
+`dh_key_value_group`.
+
 Every `resources` value is a nonnegative integer. Field names and units follow
 the public `ResourcePolicy`; they are maxima, not evidence that a deployment can
 raise a hard safety ceiling. Their complete names are grouped here for lookup:
