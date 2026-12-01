@@ -240,7 +240,7 @@ keys. Direct KEM composition requires explicit external-authentication
 permission. ChaCha20-Poly1305 provides authenticated decryption. The reader
 accepts both the unqualified parameters in RFC 9231 §§2.6.7-2.6.8 and the
 namespaced draft form; the writer emits the latter for compatibility with
-libxmlsec1 1.3.13, which does not accept the RFC example form.
+the pinned libxmlsec1, which does not accept the RFC example form.
 CLI encryption preserves a template's nonce in either accepted namespace form
 and adds a generated nonce only when the template does not contain one.
 AWS-LC FIPS and PKCS#11 do not advertise these mechanisms and never fall back
@@ -349,7 +349,7 @@ salt/context fields; xml-sec does not invent an extra nonce concatenation.
 Applications requiring fresh output with the same agreement keys must vary
 those explicit KDF inputs as well, not merely the transported nonce.
 
-Reciprocal libxmlsec1 1.3.13 tests cover all five SHA-1/SHA-2 families for PBKDF2,
+Reciprocal tests against the pinned libxmlsec1 cover all five SHA-1/SHA-2 families for PBKDF2,
 HKDFParams and byte-aligned ConcatKDF fields. The four SHA-3 ConcatKDF families
 also run reciprocally with byte-aligned fields. Non-octet-aligned ConcatKDF follows
 [XMLEnc 1.1 section 5.4.1](https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-ConcatKDF)

@@ -21,14 +21,20 @@ pub enum CallerDataKind {
     /// Octets.
     Octets,
     /// An exact node set of the operation's document, as the nodes of the
-    /// caller's tree it was projected from. A step of this kind runs only on
-    /// a tree-backed document, whose nodes the caller can address.
+    /// caller's tree it was projected from. As input, a step of this kind
+    /// runs only on a tree-backed document, whose nodes the caller can
+    /// address, and is refused before it runs on any other, also when the set
+    /// is empty. As output, the set lands on the caller's tree the chain
+    /// started on, also after a step that gave octets; it is refused on a
+    /// document without that tree and on a parse of the chain's octets.
     NodeSet,
     /// As input, whichever the preceding step gives, as libxmlsec1 pushes a
     /// node set to a klass that takes both; a node set of a document without
     /// tree nodes reaches the step as its inclusive C14N 1.0. As output, the
     /// kind the step receives, as a libxmlsec1 klass giving both passes on
-    /// what it is pushed: the core resolves it where it reads the chain.
+    /// what it is pushed: the core resolves it where it reads the chain,
+    /// where a caller step giving a node set puts the chain back on the
+    /// caller's tree.
     Either,
 }
 
