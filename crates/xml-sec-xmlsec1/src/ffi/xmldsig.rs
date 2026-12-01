@@ -37,7 +37,7 @@ use super::tree::XmlNode;
 use super::xmltree::xmlSecPrintXmlString;
 use super::{contain, free, malloc, write_stream};
 
-mod process;
+pub(super) mod process;
 #[cfg(test)]
 mod tests;
 
@@ -287,6 +287,7 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxFinalize(ctx: *mut XmlSecDSigCtx) {
                 free(context.id.cast());
             }
             process::release(context);
+            super::resources::release(&mut context.reserved1);
             ctx.cast::<u8>().write_bytes(0, size_of::<XmlSecDSigCtx>());
         }
     });

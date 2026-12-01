@@ -28,7 +28,7 @@ use super::super::transforms::builtin::xmlSecTransformBase64GetKlass;
 use super::super::transforms::caller::KlassTransforms;
 use super::super::transforms::ctx::{
     ReadResources, ResourceScope, charge_key_info, external_spent, leave_unspent, operation_side,
-    read_resource, run_budget, run_policy, run_pre_execute, run_spent,
+    read_resource, resource_keys, run_budget, run_policy, run_pre_execute, run_spent,
     xmlSecTransformCtxBinaryExecute, xmlSecTransformCtxExecute,
 };
 use super::super::transforms::ctx::{
@@ -1595,8 +1595,10 @@ unsafe fn content_key(ctx: &XmlSecEncCtx) -> Option<(DataEncryptionAlgorithm, Ze
 
 /// The octets of the external resource an `EncryptedData`'s
 /// `CipherReference` names, read through the caller's input callbacks under
-/// the decryption policy of the revision `pinned`; empty for a cipher value
-/// or a same-document reference, `None` after a report.
+/// the decryption policy of the revision `pinned`; empty for a cipher value,
+/// a same-document reference or a resource the caller `supplied`, whose key
+/// is resolved in `document`, the snapshot of `node`'s tree. `None` after a
+/// report.
 ///
 /// # Safety
 /// `node` is the read, live `EncryptedData` element of the context.
@@ -1604,6 +1606,10 @@ unsafe fn cipher_reference_resources(
     ctx: &mut XmlSecEncCtx,
     node: *mut XmlNode,
     pinned: &Pinned,
+    (document, supplied): (
+        &xml_sec::document::XmlDocument,
+        Option<&super::super::resources::Supplied>,
+    ),
 ) -> Option<ReadResources> {
     let mut resources = ReadResources::default();
     // SAFETY: live nodes and the context's own transform context.
@@ -1639,6 +1645,30 @@ unsafe fn cipher_reference_resources(
             );
             return None;
         };
+        // Bytes the caller supplied stand in for the input callbacks.
+        if let Some(supplied) = supplied {
+            let key = match resource_keys(
+                document,
+                std::iter::once((origin, uri.as_str())),
+                &pinned.decryption.resources,
+            ) {
+                Ok(mut keys) => keys.pop(),
+                Err(error) => {
+                    errors::invalid_data(
+                        here!("xmlSecTransformCtxUriExecute"),
+                        std::ptr::null(),
+                        &error,
+                    );
+                    return None;
+                }
+            };
+            // Its URI type passed the context's enabled types when the
+            // element was read (`read_cipher_reference`), so supplied bytes
+            // are held to the gate a read through the callbacks is.
+            if key.is_some_and(|key| supplied.contains_key(&key)) {
+                return Some(resources);
+            }
+        }
         let bytes = read_resource(
             &raw mut ctx.transform_ctx,
             uri.as_bytes(),
@@ -1857,6 +1887,119 @@ fn report_decryption_failure(here: errors::Here, error: &xml_sec::xmlenc::XmlEnc
     );
 }
 
+/// The resolver of a listing: the context's `KeyInfo` context finds the key
+/// itself and offers the core the content key, so the core consults no
+/// `EncryptedKey` and resolves no key while it lists.
+struct ContentKeyOffered;
+
+impl DecryptionKeyResolver for ContentKeyOffered {
+    fn consults_encrypted_keys(&self) -> bool {
+        false
+    }
+
+    fn resolve_key(
+        &self,
+        _provider: &dyn xml_sec::provider::CryptoProvider,
+        _algorithm: DataEncryptionAlgorithm,
+        _encrypted_key: Option<&xml_sec::xmlenc::EncryptedKey>,
+    ) -> Result<Vec<u8>, xml_sec::xmlenc::XmlEncError> {
+        Err(xml_sec::xmlenc::XmlEncError::KeyNotFound)
+    }
+}
+
+/// The external resources decrypting the `EncryptedData` element `node`
+/// with `ctx` hands the core and the context has no bytes for, listed by the
+/// core under the current decryption policy; `None` after a report.
+///
+/// # Safety
+/// `node` is a live node.
+pub(crate) unsafe fn decryption_resources(
+    ctx: &mut XmlSecEncCtx,
+    node: *mut XmlNode,
+) -> Option<Vec<super::super::resources::Listed>> {
+    let here = here!("xsEncCtxListResources");
+    let pinned = Pinned::current(here)?;
+    let policy = std::sync::Arc::clone(&pinned.decryption);
+    let (Some((slot, tree_node)), true) = (
+        nodes::tree_node(node),
+        // SAFETY: a live node.
+        unsafe { is(node, name!(xmlSecNodeEncryptedData), name!(xmlSecEncNs)) },
+    ) else {
+        // SAFETY: a live node.
+        unsafe { errors::invalid_node(here, node, "EncryptedData", std::ptr::null()) };
+        return None;
+    };
+    let external = ExternalNode::from(tree_node);
+    let (document, _) = match xml_sec_libxml2::document::snapshot(node, &*policy) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            errors::xml_failed_with(
+                here,
+                std::ptr::null(),
+                c"xsEncCtxListResources",
+                &error.to_string(),
+            );
+            return None;
+        }
+    };
+    let Some(target) = document.with_view(|view| {
+        let found = view.node_of_external(external)?;
+        view.identity_of(found).ok()
+    }) else {
+        errors::internal(here, std::ptr::null(), c"node identity");
+        return None;
+    };
+    let empty = super::super::resources::Supplied::new();
+    // SAFETY: the context's own supplied slot.
+    let supplied = unsafe { super::super::resources::supplied(ctx.reserved1) }.unwrap_or(&empty);
+    let mut context = DecryptContext::new(&ContentKeyOffered)
+        .shared_policy(policy)
+        .external_resources(supplied);
+    // An EncryptedData without EncryptionMethod is decrypted with the
+    // context's default method, as `read_method_and_key` reads it.
+    // SAFETY: a live node.
+    let named = unsafe {
+        is(
+            first_element(node),
+            name!(xmlSecNodeEncryptionMethod),
+            name!(xmlSecEncNs),
+        )
+    };
+    // SAFETY: null or the context's default klass, whose href is null or
+    // NUL-terminated.
+    let default_href = unsafe {
+        ctx.def_enc_method_id
+            .as_ref()
+            .and_then(|klass| c_text(klass.href))
+    };
+    if !named
+        && let Some(href) = default_href
+        && let Ok(algorithm) = DataEncryptionAlgorithm::from_uri(href)
+    {
+        context = context.default_encryption_method(algorithm);
+    }
+    let listed = match context.needed_resources(&document, target) {
+        Ok(listed) => listed,
+        Err(error) => {
+            report_decryption_failure(here, &error);
+            return None;
+        }
+    };
+    // Decryption reads a reference only when the context enables its URI
+    // type.
+    for resource in &listed {
+        if let Some(uri) = resource.uri.as_deref()
+            && !super::super::resources::uri_enabled(here, ctx.transform_ctx.enabled_uris, uri)
+        {
+            return None;
+        }
+    }
+    document
+        .with_view(|view| super::super::resources::listed_in(view, slot, listed))
+        .map_err(|error| errors::internal_with(here, std::ptr::null(), c"listed resources", &error))
+        .ok()
+}
+
 /// Runs the core decryption of the `EncryptedData` element `node` and makes
 /// the plaintext the context's result, a buffer of its method.
 ///
@@ -1867,11 +2010,6 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     // The revision the key was read under (`read_method_and_key`).
     // SAFETY: the context's own transform context.
     let Some(pinned) = (unsafe { run_policy(&raw mut ctx.transform_ctx, here) }) else {
-        return std::ptr::null_mut();
-    };
-    // SAFETY: the context's read nodes.
-    let Some(resources) = (unsafe { cipher_reference_resources(ctx, node, &pinned) }) else {
-        errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxUriExecute");
         return std::ptr::null_mut();
     };
     // SAFETY: the method and key were read.
@@ -1915,13 +2053,24 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
         errors::internal(here, std::ptr::null(), c"node identity");
         return std::ptr::null_mut();
     };
-    let resources = match resources.into_keyed(&document, &policy.resources) {
+    // SAFETY: the context's own supplied slot, untouched while it decrypts.
+    let supplied = unsafe { super::super::resources::supplied(ctx.reserved1) };
+    // The snapshot leaves the tree readable for the input callbacks.
+    // SAFETY: the context's read nodes.
+    let Some(read) =
+        (unsafe { cipher_reference_resources(ctx, node, &pinned, (&document, supplied)) })
+    else {
+        errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxUriExecute");
+        return std::ptr::null_mut();
+    };
+    let read = match read.into_keyed(&document, &policy.resources) {
         Ok(keyed) => keyed,
         Err(error) => {
             errors::invalid_data(here, std::ptr::null(), &error);
             return std::ptr::null_mut();
         }
     };
+    let resources = super::super::resources::with_supplied(read.by_key, supplied);
     // SAFETY: the context's read KeyInfo context.
     let source = unsafe { super::key_source::take(&raw mut ctx.key_info_read_ctx) };
     // SAFETY: the context's key was read.
@@ -1938,7 +2087,7 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     let callers = unsafe { KlassTransforms::reading(std::iter::once(&raw mut ctx.transform_ctx)) };
     let mut context = DecryptContext::new(&resolver)
         .shared_policy(policy)
-        .external_resources(&resources.by_key);
+        .external_resources(&resources);
     if !callers.is_empty() {
         context = context.caller_transforms(&callers);
     }

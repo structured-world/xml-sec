@@ -1172,6 +1172,170 @@ fn one_uri_under_two_bases_names_two_resources() {
     }
 }
 
+#[test]
+fn a_template_lists_its_references_and_signs_from_added_bytes() {
+    // Each external Reference is listed under the key its XML Base resolves
+    // it to, attributed to its element. Once their bytes are added nothing
+    // is listed, signing and verifying open no callback, and a verification
+    // reading the callbacks' other bytes fails: the added bytes were signed.
+    own_process();
+    let template = concat!(
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference xml:base=\"test:one/\" URI=\"payload.bin\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>",
+        "<Reference xml:base=\"test:two/\" URI=\"payload.bin\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature>"
+    );
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        serve_constant();
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let root = xsDocGetRootElement(doc);
+        let signed_info = crate::ffi::xmltree::xmlSecGetNextElementNode(
+            xml_sec_libxml2::ffi::tree::xsNodeGetChildren(root),
+        );
+        let first = crate::ffi::xmltree::xmlSecGetNextElementNode(
+            xml_sec_libxml2::ffi::tree::xsNodeGetChildren(signed_info),
+        );
+        let first = crate::ffi::xmltree::xmlSecGetNextElementNode(crate::ffi::tree::nodes::next(
+            crate::ffi::xmltree::xmlSecGetNextElementNode(crate::ffi::tree::nodes::next(first)),
+        ));
+        let second =
+            crate::ffi::xmltree::xmlSecGetNextElementNode(crate::ffi::tree::nodes::next(first));
+        let list = |ctx| {
+            let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
+            let listed = crate::ffi::resources::xsDSigCtxListResources(
+                ctx,
+                root,
+                Some(crate::ffi::resources::tests::collect),
+                (&raw mut entries).cast(),
+            );
+            assert_eq!(listed, 0, "the listing completes");
+            entries
+        };
+        let add = |ctx, key: &std::ffi::CStr, bytes: &[u8]| {
+            assert_eq!(
+                crate::ffi::resources::xsDSigCtxAddResource(
+                    ctx,
+                    key.as_ptr().cast(),
+                    bytes.as_ptr(),
+                    bytes.len()
+                ),
+                0
+            );
+        };
+
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        let written = Some("payload.bin".to_owned());
+        assert_eq!(
+            list(ctx),
+            [
+                (
+                    3,
+                    first,
+                    0,
+                    written.clone(),
+                    "test:one/payload.bin".to_owned()
+                ),
+                (3, second, 0, written, "test:two/payload.bin".to_owned()),
+            ]
+        );
+        add(ctx, c"test:one/payload.bin", b"first added payload");
+        add(ctx, c"test:two/payload.bin", b"second added payload");
+        assert!(list(ctx).is_empty(), "added resources are not listed");
+        assert_eq!(xmlSecDSigCtxSign(ctx, root), 0);
+        xmlSecDSigCtxDestroy(ctx);
+
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        add(ctx, c"test:one/payload.bin", b"first added payload");
+        add(ctx, c"test:two/payload.bin", b"second added payload");
+        assert_eq!(xmlSecDSigCtxVerify(ctx, root), 0);
+        assert_eq!((*ctx).status, STATUS_SUCCEEDED);
+        xmlSecDSigCtxDestroy(ctx);
+        assert!(
+            CONSTANT_OPENED.lock().expect("opened URIs").is_empty(),
+            "no callback was asked while the bytes were added"
+        );
+
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        assert_eq!(xmlSecDSigCtxVerify(ctx, root), 0);
+        assert_ne!(
+            (*ctx).status,
+            STATUS_SUCCEEDED,
+            "the callbacks' bytes are not the ones signed"
+        );
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
+fn a_template_listing_is_held_to_the_enabled_reference_uris() {
+    // A context that enables only same-document references refuses to list
+    // an external one, as signing would refuse to read it.
+    own_process();
+    let template = concat!(
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"test:payload\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature>"
+    );
+    // SAFETY: the library, a document and a context set up and torn down
+    // here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
+        assert_eq!(
+            crate::ffi::resources::xsDSigCtxListResources(
+                ctx,
+                xsDocGetRootElement(doc),
+                Some(crate::ffi::resources::tests::collect),
+                (&raw mut entries).cast(),
+            ),
+            -1
+        );
+        assert!(entries.is_empty());
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
 /// Octets a key lookup charges as read from an external key reference.
 const KEY_READ_OCTETS: usize = 16;
 
