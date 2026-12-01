@@ -446,8 +446,14 @@ impl CallerTransform for KlassStep {
                 return unsafe { self.push_nodes(selected, allowance) };
             }
         };
-        if self.gives(CallerDataKind::Octets) != CallerDataKind::Octets {
-            return Err(self.failure("a klass taking octets gives no node set of the document"));
+        if self.gives(CallerDataKind::Octets) == CallerDataKind::NodeSet {
+            if self.lent {
+                // The node set it gives is read and tested in the tree.
+                return Err(self.failure("a node-set klass cannot run while signing"));
+            }
+            // Its node set lands on the tree, so the octet cache, which
+            // serves a later run octets, has nothing to keep.
+            return self.push_octets(bytes, allowance);
         }
         if let Some((last_input, last_output)) = self.last.borrow().as_ref()
             && last_input.as_slice() == bytes

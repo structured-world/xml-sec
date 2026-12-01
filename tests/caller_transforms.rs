@@ -1109,6 +1109,161 @@ fn a_node_set_step_runs_over_the_callers_tree() {
     }
 }
 
+/// Counts its runs and gives back a node set of the caller's tree: the set it
+/// is handed, or an empty one when it takes octets.
+#[cfg(feature = "external-tree")]
+struct CountingNodes {
+    input: CallerDataKind,
+    runs: std::cell::Cell<usize>,
+}
+
+#[cfg(feature = "external-tree")]
+impl CallerTransform for CountingNodes {
+    fn execute<'a>(
+        &self,
+        input: CallerInput<'_, 'a>,
+        _allowance: &mut CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        self.runs.set(self.runs.get() + 1);
+        let set = match input {
+            CallerInput::NodeSet(nodes) => xml_sec::xmldsig::caller::SelectedNodeSet::from(nodes),
+            CallerInput::Octets(_) => xml_sec::xmldsig::caller::SelectedNodeSet::default(),
+        };
+        Ok(CallerData::NodeSet(Box::new(set)))
+    }
+}
+
+#[cfg(feature = "external-tree")]
+impl CallerTransforms for CountingNodes {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        vec![(
+            REVERSE.to_owned(),
+            CallerTransformShape {
+                input: self.input,
+                output: CallerDataKind::NodeSet,
+            },
+        )]
+    }
+
+    fn resolve(&self, _: &str, _: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        Some(self)
+    }
+}
+
+/// A document whose one Reference names `uri` through `transforms` and the
+/// caller step, signed with HMAC-SHA256 over a digest of `digested`; the
+/// `Signature` carries `Id="s"`.
+#[cfg(feature = "external-tree")]
+fn signed_through(uri: &str, transforms: &str, digested: &[u8]) -> String {
+    let digest = encode(&compute_digest(DigestAlgorithm::Sha256, digested));
+    let signed_info = format!(
+        concat!(
+            r#"<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">"#,
+            r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></CanonicalizationMethod>"#,
+            r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"></SignatureMethod>"#,
+            r#"<Reference URI="{uri}"><Transforms>{transforms}<Transform Algorithm="{REVERSE}"></Transform></Transforms>"#,
+            r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"></DigestMethod>"#,
+            r#"<DigestValue>{digest}</DigestValue></Reference></SignedInfo>"#
+        ),
+        uri = uri,
+        transforms = transforms,
+        REVERSE = REVERSE,
+        digest = digest
+    );
+    let value = HmacSigningKey::new(SECRET.to_vec())
+        .expect("test key")
+        .sign(SignatureAlgorithm::HmacSha256, signed_info.as_bytes())
+        .expect("HMAC");
+    let in_document = signed_info.replace(r#" xmlns="http://www.w3.org/2000/09/xmldsig#""#, "");
+    format!(
+        concat!(
+            r#"<root><data Id="d">hello</data>"#,
+            r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#" Id="s">{signed_info}"#,
+            r#"<SignatureValue>{value}</SignatureValue></Signature></root>"#
+        ),
+        signed_info = in_document,
+        value = encode(&value)
+    )
+}
+
+/// The status of verifying `xml` with `registry`, over the caller's tree
+/// when `tree_backed`, else over the parsed text.
+#[cfg(all(feature = "external-tree", feature = "owned-tree"))]
+fn verify_on(
+    xml: &str,
+    registry: &dyn CallerTransforms,
+    tree_backed: bool,
+) -> Result<DsigStatus, String> {
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let context = VerifyContext::new().key(&key).caller_transforms(registry);
+    let result = if tree_backed {
+        let policy = VerificationPolicy::default();
+        let tree = xml_sec::document::owned_tree::OwnedTree::parse_with_policy(xml, &policy)
+            .expect("the document parses");
+        let document = xml_sec::XmlDocument::from_external_tree(Box::new(tree), &policy)
+            .expect("the tree projects");
+        context.verify_document(&document)
+    } else {
+        context.verify(xml)
+    };
+    result
+        .map(|result| result.status)
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// A Reference to its own Signature through Enveloped Signature hands a
+/// node-set step the empty set: on parsed text, which has no node of the
+/// caller's tree, the step is refused before it runs, as for any other set;
+/// over the caller's tree the empty set runs and digests nothing.
+#[cfg(all(feature = "external-tree", feature = "owned-tree"))]
+#[test]
+fn an_empty_node_set_needs_the_callers_tree() {
+    let xml = signed_through(
+        "#s",
+        r#"<Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"></Transform>"#,
+        b"",
+    );
+    let registry = CountingNodes {
+        input: CallerDataKind::NodeSet,
+        runs: std::cell::Cell::new(0),
+    };
+    let refused = verify_on(&xml, &registry, false);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|message| message.contains("CallerNodeSetUnavailable")),
+        "{refused:?}"
+    );
+    assert_eq!(registry.runs.get(), 0, "the step never ran");
+    assert_eq!(verify_on(&xml, &registry, true), Ok(DsigStatus::Valid));
+    assert_eq!(registry.runs.get(), 1);
+}
+
+/// A step taking octets and giving a node set, after an explicit C14N made
+/// the chain's data octets: over the caller's tree its set lands on that
+/// tree; on parsed text there is no tree for it and the step is refused.
+#[cfg(all(feature = "external-tree", feature = "owned-tree"))]
+#[test]
+fn a_node_set_after_octets_lands_on_the_callers_tree() {
+    let xml = signed_through(
+        "#d",
+        r#"<Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></Transform>"#,
+        b"",
+    );
+    let registry = CountingNodes {
+        input: CallerDataKind::Octets,
+        runs: std::cell::Cell::new(0),
+    };
+    assert_eq!(verify_on(&xml, &registry, true), Ok(DsigStatus::Valid));
+    let refused = verify_on(&xml, &registry, false);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|message| message.contains("CallerNodeSetUnavailable")),
+        "{refused:?}"
+    );
+}
+
 /// A list of nodes answers membership whatever its order and repeats: each
 /// node, attribute and namespace node it lists is found, by name for the
 /// latter two, and nothing else is.
