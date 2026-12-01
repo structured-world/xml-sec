@@ -3,7 +3,7 @@
 
 use super::capture::VerificationCapture;
 use super::{
-    DocumentView, DsigError, ManifestVerification, OperationExecutionContext,
+    DocumentView, DsigError, ManifestVerification, MissingKeyDocument, OperationExecutionContext,
     PreparedVerificationSignature, SignatureVerificationPipelineError, SourceOrigin,
     TransformExecutionBudget, VerificationOperationBudgets, VerifyContext,
     compile_verification_operation_plan, materialize_verification_hints,
@@ -82,9 +82,7 @@ impl VerifyContext<'_> {
             &budgets,
             Some((document.identity(), document.generation())),
         );
-        document
-            .with_view(|view| list_key_resources(view, self, &mut operation))
-            .map_err(Into::into)
+        document.with_view(|view| list_key_resources(view, self, &mut operation))
     }
 }
 
@@ -120,7 +118,7 @@ fn list_key_resources(
         .budgets()
         .key_info_materialization
         .borrow_mut()
-        .list_unavailable = true;
+        .missing_documents = MissingKeyDocument::List;
     let outcome = materialize_verification_hints(
         children.key_info,
         ctx,

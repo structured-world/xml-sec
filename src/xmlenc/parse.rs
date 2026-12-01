@@ -911,7 +911,9 @@ fn parse_retrieved_key_info<'doc>(
             budget,
             depth + 1,
         )? {
-            RetrievedKey::Encrypted(key) => {
+            // A listing found the document missing: no key is read from it yet.
+            None => {}
+            Some(RetrievedKey::Encrypted(key)) => {
                 if parsed.encrypted_keys.len() >= policy.resources.max_encryption_recipients {
                     return Err(crate::policy::PolicyViolation::ResourceLimit {
                         resource: crate::policy::resource_name::ENCRYPTION_RECIPIENTS,
@@ -922,7 +924,7 @@ fn parse_retrieved_key_info<'doc>(
                 }
                 parsed.encrypted_keys.push(key);
             }
-            RetrievedKey::Derived(key) => parsed.derived_keys.push(key),
+            Some(RetrievedKey::Derived(key)) => parsed.derived_keys.push(key),
         }
         return Ok(());
     }
@@ -1131,10 +1133,10 @@ fn parse_encapsulation_key_info<'doc>(
                         .split_once('#')
                         .map_or(uri.as_str(), |(resource, _)| resource);
                     let fragment = &uri[resource.len()..];
-                    with_processed_key_reference(
+                    let referenced = with_processed_key_reference(
                         node,
+                        crate::xmldsig::ExternalResourceKind::KeyInfoReference,
                         resource,
-                        allowed,
                         &[],
                         budget,
                         |root, child| {
@@ -1147,7 +1149,12 @@ fn parse_encapsulation_key_info<'doc>(
                             require_element(target, XMLDSIG_NS, "KeyInfo")?;
                             parse_encapsulation_key_info(target, child, depth + 1)
                         },
-                    )?
+                    )?;
+                    // A listing found the document missing: it names nothing yet.
+                    let Some(referenced) = referenced else {
+                        continue;
+                    };
+                    referenced
                 };
                 sources.extend(referenced.sources);
             } else {
@@ -1211,21 +1218,15 @@ fn parse_processed_key_reference(
     allow_empty: bool,
     budget: &mut KeySourceParseBudget<'_, '_, '_>,
     depth: usize,
-) -> Result<RetrievedKey, XmlEncError> {
+) -> Result<Option<RetrievedKey>, XmlEncError> {
     budget
         .policy
         .resources
         .validate_key_info_reference_depth(depth)?;
-    let allowed = budget
-        .policy
-        .uris
-        .map_or(crate::xmldsig::UriTypeSet::SAME_DOCUMENT, |uris| {
-            uris.retrieval_methods
-        });
     with_processed_key_reference(
         source,
+        crate::xmldsig::ExternalResourceKind::RetrievalMethod,
         uri,
-        allowed,
         transforms,
         budget,
         |target, child_budget| {
@@ -1284,17 +1285,19 @@ fn parse_processed_key_reference(
     )
 }
 
+/// Reads the key document `uri` names from `source` with `consume`; `None`
+/// when a listing recorded the document as missing.
 fn with_processed_key_reference<T>(
     source: Node<'_, '_>,
+    kind: crate::xmldsig::ExternalResourceKind,
     uri: &str,
-    allowed_uris: crate::xmldsig::UriTypeSet,
     transforms: &[crate::xmldsig::transforms::Transform],
     budget: &mut KeySourceParseBudget<'_, '_, '_>,
     consume: impl for<'doc> FnOnce(
         Node<'doc, 'doc>,
         &mut KeySourceParseBudget<'_, 'doc, '_>,
     ) -> Result<T, XmlEncError>,
-) -> Result<T, XmlEncError> {
+) -> Result<Option<T>, XmlEncError> {
     use sha2::Digest as _;
     let policy = budget.policy;
     let context = budget.references.ok_or_else(|| {
@@ -1305,14 +1308,17 @@ fn with_processed_key_reference<T>(
     let parse = budget
         .xml_parse
         .ok_or_else(|| XmlEncError::OperationPlan("missing key resource parse budget".into()))?;
-    let (bytes, base) = context.resolve_key_reference(
+    let Some((bytes, base)) = context.resolve_key_reference(
         source,
+        kind,
         uri,
-        allowed_uris,
         transforms,
         budget.document_base.as_deref(),
         parse,
-    )?;
+    )?
+    else {
+        return Ok(None);
+    };
     policy.resources.validate_xml_document_len(bytes.len())?;
     // Equality is over the selected, bounded result, never a phase-local node
     // handle or a scan/hash of every unused caller resource.
@@ -1349,12 +1355,14 @@ fn with_processed_key_reference<T>(
     child_budget.references = Some(context);
     child_budget.xml_parse = Some(parse);
     child_budget.document_base = base;
-    let result = consume(document.root_element(), &mut child_budget)?;
+    let result = context.reading_through(source, || {
+        consume(document.root_element(), &mut child_budget)
+    })?;
     budget
         .origins
         .extend(child_budget.origins.iter().map(|_| None));
     budget.shared.reference_ancestry.pop();
-    Ok(result)
+    Ok(Some(result))
 }
 
 fn inventory_detached_keys<'doc>(

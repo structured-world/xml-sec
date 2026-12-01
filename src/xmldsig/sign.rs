@@ -1148,6 +1148,8 @@ pub(crate) fn decode_dsa_signing_key(
 mod dsa_import_tests;
 
 mod signature_value;
+
+mod external;
 pub use signature_value::sign_signature_value;
 
 impl SigningKey for DsaSigningKey {

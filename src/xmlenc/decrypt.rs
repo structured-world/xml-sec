@@ -24,6 +24,8 @@ use super::{
 #[cfg(test)]
 use super::parse_encrypted_data;
 
+mod external;
+
 impl XmlEncError {
     /// The failure of content decryption under a key whose RSAES-PKCS1-v1_5
     /// recovery was rejected: the one a wrong key's content work reports for

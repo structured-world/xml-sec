@@ -298,6 +298,15 @@ impl<'a> ExternalResourceSet<'a> {
         }
     }
 
+    /// Whether the caller offers octets under `uri`, without fetching them.
+    #[cfg(feature = "xmldsig-sign")]
+    fn lists(self, uri: &str) -> bool {
+        match self {
+            Self::Map(resources) => resources.contains_key(uri),
+            Self::Lazy(resources) => resources.slots.contains_key(uri),
+        }
+    }
+
     /// The octets of `uri` already at hand: supplied up front, or fetched by
     /// an earlier dereference; never fetches.
     fn at_hand(self, uri: &str) -> Option<&'a [u8]> {
@@ -426,6 +435,12 @@ impl<'a> ExternalResourceContext<'a> {
 
     pub(crate) fn is_configured(&self) -> bool {
         self.resources.is_some()
+    }
+
+    /// Whether the caller supplied bytes under `key`, without reading them.
+    pub(crate) fn has(&self, key: &str) -> bool {
+        self.resources
+            .is_some_and(|resources| resources.contains_key(key))
     }
 
     pub(crate) fn bind<'doc>(
@@ -924,6 +939,32 @@ impl<'a> UriReferenceResolver<'a> {
         let resolved = resolve_uri_from_node_with_budget(origin, uri, xml_base_budget)
             .map_err(map_xml_base_resolution_error)?;
         self.dereference_external(&resolved)
+    }
+
+    /// The key [`Self::dereference_from_with_budget`] would look the
+    /// external `uri` up by from `origin`, when the caller offers no octets
+    /// under it; `None` for a same-document URI or an offered resource.
+    /// Nothing is fetched or charged; a fragment selecting inside the
+    /// resource is refused as dereferencing refuses it.
+    #[cfg(feature = "xmldsig-sign")]
+    pub(crate) fn missing_external_from(
+        &self,
+        uri: &str,
+        origin: Node<'_, '_>,
+        xml_base_budget: &XmlBaseResolutionBudget,
+    ) -> Result<Option<String>, TransformError> {
+        if uri.is_empty() || uri.starts_with('#') {
+            return Ok(None);
+        }
+        let resolved = resolve_uri_from_node_with_budget(origin, uri, xml_base_budget)
+            .map_err(map_xml_base_resolution_error)?;
+        if selects_external_fragment(&resolved) {
+            return Err(Native.diagnostic(UriFailureKind::ExternalFragment, &[&resolved]));
+        }
+        let offered = self
+            .external_resources
+            .is_some_and(|resources| resources.lists(&resolved));
+        Ok((!offered).then_some(resolved))
     }
 
     /// Preserve an admitted external lookup's absence. Unsupported fragment

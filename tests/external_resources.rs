@@ -185,6 +185,428 @@ fn a_caller_key_needs_no_key_resource() {
     assert!(listed.is_empty(), "{listed:?}");
 }
 
+/// The resources a decryption reads before any key work: its ciphertext,
+/// the ciphertext of the recipients it consults and the key documents their
+/// `KeyInfo` retrieves.
+#[cfg(feature = "xmlenc")]
+mod decryption {
+    use std::collections::BTreeMap;
+
+    use structured_base64::STANDARD;
+    use xml_sec::XmlDocument;
+    use xml_sec::policy::DecryptionPolicy;
+    use xml_sec::xmldsig::{ExternalResource, ExternalResourceKind, UriTypeSet};
+    use xml_sec::xmlenc::{
+        DataEncryptionAlgorithm, DecryptContext, DecryptedContent, DecryptionKeyResolver,
+        EncryptedDataBuilder, KekDecryptor, KeyWrapAlgorithm, SymmetricKeyDecryptor, XmlEncError,
+    };
+
+    const ENC: &str = "http://www.w3.org/2001/04/xmlenc#";
+    const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
+    const KEK: [u8; 16] = [0x24; 16];
+
+    fn policy() -> DecryptionPolicy {
+        let mut policy = DecryptionPolicy::default();
+        policy.uris.references = UriTypeSet::ALL;
+        policy.uris.retrieval_methods = UriTypeSet::ALL;
+        policy
+    }
+
+    /// An `EncryptedData` under a key-wrapped recipient whose wrapped key and
+    /// content ciphertext are both external, under an XML Base, with the
+    /// bytes each URI names.
+    fn referenced() -> (String, BTreeMap<String, Vec<u8>>) {
+        let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+            .recipient_aes_kw(KEK, KeyWrapAlgorithm::AesKw128)
+            .encrypt_binary(b"external parts")
+            .expect("encryption succeeds");
+        let parsed = xml_sec::xmlenc::parse_encrypted_data(&encrypted.encrypted_data_xml)
+            .expect("the encryption parses");
+        let key_value = parsed.encrypted_keys[0]
+            .cipher_data
+            .inline_value()
+            .expect("an inline wrapped key")
+            .to_owned();
+        let content_value = parsed
+            .cipher_data
+            .inline_value()
+            .expect("inline content")
+            .to_owned();
+        let xml = encrypted
+            .encrypted_data_xml
+            .replacen(
+                "<xenc:EncryptedData ",
+                "<xenc:EncryptedData xml:base=\"https://example.test/enc/\" ",
+                1,
+            )
+            .replace(
+                &format!("<xenc:CipherValue>{key_value}</xenc:CipherValue>"),
+                "<xenc:CipherReference URI=\"key.bin\"/>",
+            )
+            .replace(
+                &format!("<xenc:CipherValue>{content_value}</xenc:CipherValue>"),
+                "<xenc:CipherReference URI=\"content.bin\"/>",
+            );
+        let resources = BTreeMap::from([
+            (
+                "https://example.test/enc/key.bin".to_owned(),
+                STANDARD.decode(key_value.as_bytes()).expect("base64"),
+            ),
+            (
+                "https://example.test/enc/content.bin".to_owned(),
+                STANDARD.decode(content_value.as_bytes()).expect("base64"),
+            ),
+        ]);
+        (xml, resources)
+    }
+
+    fn root(document: &XmlDocument) -> xml_sec::NodeIdentity {
+        document
+            .with_view(|view| view.identity_of(view.document().root_element()))
+            .expect("the root belongs to the document")
+    }
+
+    /// The identities of the `CipherReference` elements, in document order.
+    fn cipher_references(document: &XmlDocument) -> Vec<xml_sec::NodeIdentity> {
+        document.with_view(|view| {
+            view.document()
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().name() == "CipherReference")
+                .map(|node| view.identity_of(node).expect("a node of the document"))
+                .collect()
+        })
+    }
+
+    fn needed(
+        resolver: &dyn DecryptionKeyResolver,
+        policy: DecryptionPolicy,
+        resources: &BTreeMap<String, Vec<u8>>,
+        xml: &str,
+    ) -> Result<Vec<ExternalResource>, XmlEncError> {
+        let document = XmlDocument::parse(xml.to_owned()).expect("the document parses");
+        DecryptContext::new(resolver)
+            .policy(policy)
+            .external_resources(resources)
+            .needed_resources(&document, root(&document))
+    }
+
+    /// With nothing supplied, the recipient's wrapped key and the content are
+    /// both listed, in document order, keyed by their XML Base resolution and
+    /// attributed to their `CipherReference`s.
+    #[test]
+    fn the_recipient_key_and_the_content_are_listed() {
+        let (xml, _) = referenced();
+        let document = XmlDocument::parse(xml.clone()).expect("the document parses");
+        let listed = DecryptContext::new(&KekDecryptor::new(KEK))
+            .policy(policy())
+            .needed_resources(&document, root(&document))
+            .expect("the listing completes");
+        let kinds: Vec<_> = listed
+            .iter()
+            .map(|resource| (resource.kind, resource.key.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (
+                    ExternalResourceKind::CipherReference,
+                    "https://example.test/enc/key.bin"
+                ),
+                (
+                    ExternalResourceKind::CipherReference,
+                    "https://example.test/enc/content.bin"
+                ),
+            ]
+        );
+        let elements: Vec<_> = listed.iter().map(|resource| resource.element).collect();
+        assert_eq!(elements, cipher_references(&document));
+        assert!(listed.iter().all(|resource| !resource.through_retrieved));
+    }
+
+    /// A supplied resource is not listed again; once every one is supplied
+    /// the listing is empty and the same context decrypts.
+    #[test]
+    fn supplied_resources_are_not_listed() {
+        let (xml, resources) = referenced();
+        let content = resources["https://example.test/enc/content.bin"].clone();
+        let partial =
+            BTreeMap::from([("https://example.test/enc/content.bin".to_owned(), content)]);
+        let resolver = KekDecryptor::new(KEK);
+        let listed = needed(&resolver, policy(), &partial, &xml).expect("the listing completes");
+        let keys: Vec<_> = listed
+            .iter()
+            .map(|resource| resource.key.as_str())
+            .collect();
+        assert_eq!(keys, ["https://example.test/enc/key.bin"]);
+
+        let listed = needed(&resolver, policy(), &resources, &xml).expect("the listing completes");
+        assert!(listed.is_empty(), "{listed:?}");
+        let decrypted = DecryptContext::new(&resolver)
+            .policy(policy())
+            .external_resources(&resources)
+            .decrypt(&xml)
+            .expect("every resource is supplied");
+        assert_eq!(
+            decrypted.output,
+            DecryptedContent::Bytes(b"external parts".to_vec())
+        );
+    }
+
+    /// A resolver supplying the content key itself consults no recipient, so
+    /// only the content is needed.
+    #[test]
+    fn a_direct_key_needs_no_recipient_resource() {
+        let (xml, _) = referenced();
+        let resolver = SymmetricKeyDecryptor::new([0x31; 16]);
+        let listed =
+            needed(&resolver, policy(), &BTreeMap::new(), &xml).expect("the listing completes");
+        let keys: Vec<_> = listed
+            .iter()
+            .map(|resource| resource.key.as_str())
+            .collect();
+        assert_eq!(keys, ["https://example.test/enc/content.bin"]);
+    }
+
+    /// A recipient retrieved from an external document is listed as that
+    /// document; once it is supplied, the ciphertext it names is listed,
+    /// attributed to the `RetrievalMethod` that retrieved it.
+    #[test]
+    fn a_retrieved_recipient_document_is_listed_then_what_it_names() {
+        let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+            .direct_key([0x31; 16])
+            .encrypt_binary(b"retrieved recipient")
+            .expect("encryption succeeds");
+        let xml = encrypted.encrypted_data_xml.replacen(
+            "<xenc:CipherData>",
+            &format!(
+                "<ds:KeyInfo xmlns:ds='{DS}'><ds:RetrievalMethod URI='urn:recipient' \
+                 Type='{ENC}EncryptedKey'/></ds:KeyInfo><xenc:CipherData>"
+            ),
+            1,
+        );
+        let document = XmlDocument::parse(xml.clone()).expect("the document parses");
+        let retrieval = document.with_view(|view| {
+            let node = view
+                .document()
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "RetrievalMethod")
+                .expect("the retrieval exists");
+            view.identity_of(node).expect("a node of the document")
+        });
+        let resolver = KekDecryptor::new(KEK);
+        let needed = |resources: &BTreeMap<String, Vec<u8>>| {
+            DecryptContext::new(&resolver)
+                .policy(policy())
+                .external_resources(resources)
+                .needed_resources(&document, root(&document))
+                .expect("the listing completes")
+        };
+
+        let listed = needed(&BTreeMap::new());
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].kind, ExternalResourceKind::RetrievalMethod);
+        assert_eq!(listed[0].key, "urn:recipient");
+        assert_eq!(listed[0].element, retrieval);
+        assert!(!listed[0].through_retrieved);
+
+        let resources = BTreeMap::from([(
+            "urn:recipient".to_owned(),
+            format!(
+                "<xenc:EncryptedKey xmlns:xenc='{ENC}'><xenc:EncryptionMethod \
+                 Algorithm='{ENC}kw-aes128'/><xenc:CipherData><xenc:CipherReference \
+                 URI='urn:wrapped'/></xenc:CipherData></xenc:EncryptedKey>"
+            )
+            .into_bytes(),
+        )]);
+        let listed = needed(&resources);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].kind, ExternalResourceKind::CipherReference);
+        assert_eq!(listed[0].key, "urn:wrapped");
+        assert_eq!(listed[0].element, retrieval);
+        assert!(listed[0].through_retrieved);
+    }
+
+    /// A `CipherReference` class the policy refuses fails the listing as it
+    /// fails the decryption.
+    #[test]
+    fn a_refused_cipher_reference_class_fails_as_decryption_does() {
+        let (xml, resources) = referenced();
+        let resolver = KekDecryptor::new(KEK);
+        let error = needed(&resolver, DecryptionPolicy::default(), &resources, &xml)
+            .expect_err("the policy refuses external ciphertext");
+        assert!(matches!(error, XmlEncError::Policy(_)), "{error:?}");
+        let refused = DecryptContext::new(&resolver)
+            .policy(DecryptionPolicy::default())
+            .external_resources(&resources)
+            .decrypt(&xml)
+            .expect_err("decryption refuses it too");
+        assert_eq!(error.to_string(), refused.to_string());
+    }
+}
+
+/// The data a signing digests from outside its document: the template's
+/// external `Reference`s.
+#[cfg(feature = "xmldsig-sign")]
+mod signing {
+    use std::collections::BTreeMap;
+
+    use xml_sec::XmlDocument;
+    use xml_sec::policy::{ManifestProcessing, SigningPolicy};
+    use xml_sec::xmldsig::{
+        ExternalResourceKind, HmacSigningKey, SignContext, SigningError, UriTypeSet,
+    };
+
+    const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
+
+    /// A template signing a same-document object, a payload under an XML
+    /// Base, and a `Manifest` naming one more external file.
+    fn template() -> String {
+        format!(
+            concat!(
+                r#"<root xml:base="https://example.test/docs/"><Signature xmlns="{ds}"><SignedInfo>"#,
+                r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+                r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+                r##"<Reference URI="#object"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue/></Reference>"##,
+                r#"<Reference URI="payload.bin"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue/></Reference>"#,
+                r#"</SignedInfo><SignatureValue/><Object Id="object">"#,
+                r#"<Manifest><Reference URI="annex.bin"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue/></Reference></Manifest>"#,
+                r#"</Object></Signature></root>"#
+            ),
+            ds = DS
+        )
+    }
+
+    fn policy() -> SigningPolicy {
+        let mut policy = SigningPolicy::default();
+        policy.uris.references = UriTypeSet::ALL;
+        policy.manifest_processing = ManifestProcessing::Process;
+        policy
+    }
+
+    fn key() -> HmacSigningKey {
+        HmacSigningKey::new(vec![0x61; 32]).expect("test key")
+    }
+
+    /// The external `Reference`s of `SignedInfo` and of the processed
+    /// `Manifest` are listed, keyed by their XML Base resolution and
+    /// attributed to their `Reference`; the same-document one is not.
+    #[test]
+    fn the_external_references_of_the_template_are_listed() {
+        let document = XmlDocument::parse(template()).expect("the template parses");
+        let key = key();
+        let listed = SignContext::new(&key)
+            .policy(policy())
+            .needed_resources(&document)
+            .expect("the listing completes");
+        let kinds: Vec<_> = listed
+            .iter()
+            .map(|resource| (resource.kind, resource.key.as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (
+                    ExternalResourceKind::Reference,
+                    "https://example.test/docs/payload.bin"
+                ),
+                (
+                    ExternalResourceKind::Reference,
+                    "https://example.test/docs/annex.bin"
+                ),
+            ]
+        );
+        let references: Vec<_> = document.with_view(|view| {
+            view.document()
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().name() == "Reference")
+                .map(|node| view.identity_of(node).expect("a node of the document"))
+                .collect()
+        });
+        let elements: Vec<_> = listed.iter().map(|resource| resource.element).collect();
+        assert_eq!(elements, references[1..]);
+        assert!(listed.iter().all(|resource| !resource.through_retrieved));
+    }
+
+    /// A supplied resource is not listed; once both are supplied nothing is,
+    /// and the same context signs.
+    #[test]
+    fn supplied_references_are_not_listed() {
+        let partial = BTreeMap::from([(
+            "https://example.test/docs/payload.bin".to_owned(),
+            b"payload".to_vec(),
+        )]);
+        let document = XmlDocument::parse(template()).expect("the template parses");
+        let key = key();
+        let listed = SignContext::new(&key)
+            .policy(policy())
+            .external_resources(&partial)
+            .needed_resources(&document)
+            .expect("the listing completes");
+        let keys: Vec<_> = listed
+            .iter()
+            .map(|resource| resource.key.as_str())
+            .collect();
+        assert_eq!(keys, ["https://example.test/docs/annex.bin"]);
+
+        let mut all = partial.clone();
+        all.insert(
+            "https://example.test/docs/annex.bin".to_owned(),
+            b"annex".to_vec(),
+        );
+        let context = SignContext::new(&key)
+            .policy(policy())
+            .external_resources(&all);
+        let listed = context
+            .needed_resources(&document)
+            .expect("the listing completes");
+        assert!(listed.is_empty(), "{listed:?}");
+        context
+            .sign_template(&template())
+            .expect("every resource is supplied");
+    }
+
+    /// A `Manifest` the policy does not process is not digested, so what it
+    /// names is not needed.
+    #[test]
+    fn an_unprocessed_manifest_needs_nothing() {
+        let mut ignoring = policy();
+        ignoring.manifest_processing = ManifestProcessing::Ignore;
+        let document = XmlDocument::parse(template()).expect("the template parses");
+        let key = key();
+        let listed = SignContext::new(&key)
+            .policy(ignoring)
+            .needed_resources(&document)
+            .expect("the listing completes");
+        let keys: Vec<_> = listed
+            .iter()
+            .map(|resource| resource.key.as_str())
+            .collect();
+        assert_eq!(keys, ["https://example.test/docs/payload.bin"]);
+    }
+
+    /// A reference class the policy refuses fails the listing as it fails
+    /// the signing.
+    #[test]
+    fn a_refused_reference_class_fails_as_signing_does() {
+        let mut refusing = policy();
+        refusing.uris.references = UriTypeSet::SAME_DOCUMENT;
+        let document = XmlDocument::parse(template()).expect("the template parses");
+        let key = key();
+        let error = SignContext::new(&key)
+            .policy(refusing.clone())
+            .needed_resources(&document)
+            .expect_err("the policy refuses external references");
+        let resources = BTreeMap::new();
+        let refused = SignContext::new(&key)
+            .policy(refusing)
+            .external_resources(&resources)
+            .sign_template(&template())
+            .expect_err("signing refuses it too");
+        assert!(matches!(error, SigningError::Policy(_)), "{error:?}");
+        assert_eq!(error.to_string(), refused.to_string());
+    }
+}
+
 /// A retrieval class the policy refuses fails the listing as it fails the
 /// verification: nothing is offered for fetching that the operation refuses.
 #[test]

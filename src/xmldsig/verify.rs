@@ -4337,10 +4337,18 @@ struct KeyInfoMaterializationState {
     // resolve them against the wrong document; the top-level reference
     // attributes them.
     unread: Option<Vec<(super::parse::KeyInfoSource, Option<SourceOrigin>)>>,
-    /// Whether a missing external `KeyInfo` document is recorded and the read
-    /// goes on, as the listing of an operation's key resources reads; a
-    /// verification fails on it.
-    list_unavailable: bool,
+    missing_documents: MissingKeyDocument,
+}
+
+/// What a key read does with an external `KeyInfo` document the caller did
+/// not supply.
+#[derive(Default, Clone, Copy)]
+enum MissingKeyDocument {
+    /// Verification fails on it.
+    #[default]
+    Fail,
+    /// The listing of an operation's key resources records it and reads on.
+    List,
 }
 
 pub(crate) struct ResolvedEncapsulation {
@@ -4576,6 +4584,30 @@ fn parse_referenced_key_info<P: KeyInfoReferencePolicy>(
     .map_err(map_key_info_parse_error)
 }
 
+/// The read of an external `KeyInfo` document the caller did not supply:
+/// verification fails on it, while a listing records it and reads on, so
+/// what the document names is listed once the caller supplies it.
+fn missing_key_info_document(
+    resource_uri: &str,
+    missing: MissingKeyDocument,
+) -> Result<(KeyInfo, RetrievalMaterialization), SignatureVerificationPipelineError> {
+    match missing {
+        MissingKeyDocument::Fail => Err(SignatureVerificationPipelineError::InvalidStructure {
+            reason: "KeyInfoReference external resource is unavailable",
+        }),
+        MissingKeyDocument::List => {
+            let mut outcome = RetrievalMaterialization::default();
+            outcome.unavailable.push(UnavailableKeyResource {
+                kind: super::ExternalResourceKind::KeyInfoReference,
+                key: resource_uri.to_owned(),
+                origin: None,
+                direct: true,
+            });
+            Ok((KeyInfo::default(), outcome))
+        }
+    }
+}
+
 fn materialize_external_key_info<P: KeyInfoReferencePolicy>(
     uri: &str,
     resolver: &UriReferenceResolver<'_>,
@@ -4599,21 +4631,7 @@ fn materialize_external_key_info<P: KeyInfoReferencePolicy>(
             ))
         })?;
     let Some(bytes) = bytes else {
-        if !materialization.list_unavailable {
-            return Err(SignatureVerificationPipelineError::InvalidStructure {
-                reason: "KeyInfoReference external resource is unavailable",
-            });
-        }
-        // Listing reads on past a missing document, recording it; what it
-        // names in turn is listed once the caller supplies it.
-        let mut outcome = RetrievalMaterialization::default();
-        outcome.unavailable.push(UnavailableKeyResource {
-            kind: super::ExternalResourceKind::KeyInfoReference,
-            key: resource_uri.to_owned(),
-            origin: None,
-            direct: true,
-        });
-        return Ok((KeyInfo::default(), outcome));
+        return missing_key_info_document(resource_uri, materialization.missing_documents);
     };
     // External KeyInfo bytes share the operation's work allowance even if decoding
     // fails before a document exists. Parsing the decoded text is a separate pass.
