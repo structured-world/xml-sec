@@ -82,7 +82,8 @@ fn reading_a_pushed_set_is_held_to_the_allowance() {
     let set = subtree(doc);
     let mut tests = AMPLE.node_tests;
     // SAFETY: a live set of a readable tree.
-    let read = unsafe { Membership::of(set, &mut tests, AMPLE.nodes) }.expect("ample allowance");
+    let read =
+        unsafe { Membership::of(set, doc, &mut tests, AMPLE.nodes) }.expect("ample allowance");
     let root_node = nodes::tree_node(nodes::root_element(doc))
         .map(|(_, node)| xml_sec::document::external::ExternalNode::from(node))
         .expect("tree node");
@@ -92,7 +93,7 @@ fn reading_a_pushed_set_is_held_to_the_allowance() {
         (AMPLE.node_tests, 1, CallerLimit::Nodes),
     ] {
         // SAFETY: as above.
-        let read = unsafe { Membership::of(set, &mut tests, held) };
+        let read = unsafe { Membership::of(set, doc, &mut tests, held) };
         assert_eq!(read.err(), Some(limit));
     }
     // SAFETY: the set and document this test made.
@@ -111,7 +112,8 @@ fn membership_answers_each_attribute_and_binding_by_name() {
     let set = subtree(doc);
     let mut tests = AMPLE.node_tests;
     // SAFETY: a live set of a readable tree.
-    let read = unsafe { Membership::of(set, &mut tests, AMPLE.nodes) }.expect("ample allowance");
+    let read =
+        unsafe { Membership::of(set, doc, &mut tests, AMPLE.nodes) }.expect("ample allowance");
     let root = nodes::tree_node(nodes::root_element(doc))
         .map(|(_, node)| xml_sec::document::external::ExternalNode::from(node))
         .expect("tree node");
@@ -144,7 +146,7 @@ fn pushes_share_one_allowance_of_tests() {
     let set = subtree(doc);
     let mut tests = AMPLE.node_tests;
     // SAFETY: a live set of a readable tree.
-    unsafe { Membership::of(set, &mut tests, AMPLE.nodes) }.expect("ample allowance");
+    unsafe { Membership::of(set, doc, &mut tests, AMPLE.nodes) }.expect("ample allowance");
     let one_read = AMPLE.node_tests - tests;
     let mut state = SinkState::new(
         CallerAllowance {
@@ -157,6 +159,21 @@ fn pushes_share_one_allowance_of_tests() {
     assert_eq!(state.exceeded, Some(CallerLimit::NodeTests));
     // SAFETY: the set and document this test made.
     unsafe { xmlSecNodeSetDestroy(set) };
+    xml_sec_libxml2::document::free(doc);
+}
+
+/// A null set holds every node of the document, so it is held to the node
+/// allowance as any set is: a document larger than the allowance refuses
+/// it, one within the allowance is read whole.
+#[test]
+fn a_null_set_is_held_to_the_node_allowance() {
+    let doc = parse(b"<r a=\"1\"><k/><k/></r>");
+    let mut small = SinkState::new(CallerAllowance { nodes: 2, ..AMPLE }, doc);
+    assert_eq!(push_sets(&mut small, &[std::ptr::null_mut()]), [-1]);
+    assert_eq!(small.exceeded, Some(CallerLimit::Nodes));
+    let mut ample = SinkState::new(AMPLE, doc);
+    assert_eq!(push_sets(&mut ample, &[std::ptr::null_mut()]), [0]);
+    assert!(ample.nodes.is_some());
     xml_sec_libxml2::document::free(doc);
 }
 

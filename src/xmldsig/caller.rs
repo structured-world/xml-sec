@@ -108,11 +108,57 @@ pub trait CallerNodeSet {
     ) -> bool;
 }
 
-/// A list of nodes, as [`crate::xmldsig::select`] returns them, is a node set.
+/// A list of nodes, as [`crate::xmldsig::select`] returns them or a caller
+/// transform receives them, as a node set: sorted once, so each membership
+/// test the core asks for every node of the document is a binary search.
+///
+/// # Examples
+///
+/// ```
+/// use xml_sec::document::external::ExternalNode;
+/// use xml_sec::xmldsig::caller::{CallerNodeSet, SelectedNodeSet};
+/// use xml_sec::xmldsig::select::SelectedNode;
+///
+/// let set = SelectedNodeSet::from(vec![
+///     SelectedNode::Node(ExternalNode(7)),
+///     SelectedNode::Node(ExternalNode(3)),
+/// ]);
+/// assert!(set.contains_node(ExternalNode(3)));
+/// assert!(!set.contains_node(ExternalNode(5)));
+/// ```
 #[cfg(feature = "external-tree")]
-impl CallerNodeSet for [crate::xmldsig::select::SelectedNode<'_>] {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SelectedNodeSet<'a> {
+    sorted: Vec<crate::xmldsig::select::SelectedNode<'a>>,
+}
+
+#[cfg(feature = "external-tree")]
+impl<'a> From<Vec<crate::xmldsig::select::SelectedNode<'a>>> for SelectedNodeSet<'a> {
+    fn from(mut nodes: Vec<crate::xmldsig::select::SelectedNode<'a>>) -> Self {
+        nodes.sort_unstable();
+        nodes.dedup();
+        Self { sorted: nodes }
+    }
+}
+
+#[cfg(feature = "external-tree")]
+impl<'a> From<&[crate::xmldsig::select::SelectedNode<'a>]> for SelectedNodeSet<'a> {
+    fn from(nodes: &[crate::xmldsig::select::SelectedNode<'a>]) -> Self {
+        Self::from(nodes.to_vec())
+    }
+}
+
+#[cfg(feature = "external-tree")]
+impl SelectedNodeSet<'_> {
+    fn holds(&self, node: &crate::xmldsig::select::SelectedNode<'_>) -> bool {
+        self.sorted.binary_search(node).is_ok()
+    }
+}
+
+#[cfg(feature = "external-tree")]
+impl CallerNodeSet for SelectedNodeSet<'_> {
     fn contains_node(&self, node: crate::document::external::ExternalNode) -> bool {
-        self.contains(&crate::xmldsig::select::SelectedNode::Node(node))
+        self.holds(&crate::xmldsig::select::SelectedNode::Node(node))
     }
 
     fn contains_attribute(
@@ -121,7 +167,7 @@ impl CallerNodeSet for [crate::xmldsig::select::SelectedNode<'_>] {
         namespace: Option<&str>,
         local_name: &str,
     ) -> bool {
-        self.contains(&crate::xmldsig::select::SelectedNode::Attribute {
+        self.holds(&crate::xmldsig::select::SelectedNode::Attribute {
             owner,
             namespace,
             local_name,
@@ -134,33 +180,7 @@ impl CallerNodeSet for [crate::xmldsig::select::SelectedNode<'_>] {
         prefix: Option<&str>,
         uri: &str,
     ) -> bool {
-        self.contains(&crate::xmldsig::select::SelectedNode::Namespace { owner, prefix, uri })
-    }
-}
-
-#[cfg(feature = "external-tree")]
-impl CallerNodeSet for Vec<crate::xmldsig::select::SelectedNode<'_>> {
-    fn contains_node(&self, node: crate::document::external::ExternalNode) -> bool {
-        self.as_slice().contains_node(node)
-    }
-
-    fn contains_attribute(
-        &self,
-        owner: crate::document::external::ExternalNode,
-        namespace: Option<&str>,
-        local_name: &str,
-    ) -> bool {
-        self.as_slice()
-            .contains_attribute(owner, namespace, local_name)
-    }
-
-    fn contains_namespace(
-        &self,
-        owner: crate::document::external::ExternalNode,
-        prefix: Option<&str>,
-        uri: &str,
-    ) -> bool {
-        self.as_slice().contains_namespace(owner, prefix, uri)
+        self.holds(&crate::xmldsig::select::SelectedNode::Namespace { owner, prefix, uri })
     }
 }
 

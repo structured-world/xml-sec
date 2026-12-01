@@ -30,7 +30,7 @@ pub enum XPathForm {
 }
 
 /// One selected node, as the external tree knows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SelectedNode<'a> {
     /// A document, element, text, comment or processing-instruction node.
     Node(ExternalNode),

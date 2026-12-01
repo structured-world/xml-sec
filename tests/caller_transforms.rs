@@ -358,6 +358,40 @@ fn signing_digests_the_step_output() {
     assert!(SignContext::new(&signer).sign_template(template).is_err());
 }
 
+/// The octets a caller step returns are charged once to the canonicalized
+/// output, whether or not signing keeps them: keeping a Reference's input
+/// under the smallest limit that admits the signature still signs.
+#[test]
+fn kept_caller_octets_are_charged_once() {
+    let template = concat!(
+        r#"<root><data Id="d">hello</data>"#,
+        r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+        r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+        r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+        r##"<Reference URI="#d"><Transforms><Transform Algorithm="urn:test:reverse"/></Transforms>"##,
+        r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+        r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"#
+    );
+    let registry = Registry::new();
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let sign = |limit: usize, kept: xml_sec::xmldsig::KeptInputs| {
+        let mut policy = xml_sec::policy::SigningPolicy::default();
+        policy.resources.max_canonicalized_bytes = limit;
+        let mut document = xml_sec::XmlDocument::parse(template.to_owned()).expect("template");
+        SignContext::new(&signer)
+            .policy(policy)
+            .caller_transforms(&registry)
+            .sign_document_keeping(&mut document, kept)
+            .map(|_| ())
+    };
+    let nothing = xml_sec::xmldsig::KeptInputs::NONE;
+    let smallest = (1..=4096)
+        .find(|&limit| sign(limit, nothing).is_ok())
+        .expect("some limit admits the signature");
+    let kept = sign(smallest, nothing.with_signed_info_references());
+    assert!(kept.is_ok(), "{kept:?}");
+}
+
 /// A replayed chain converts a node set for an octet step on the replay's
 /// own account: a large element is refused by a small one before the step
 /// runs, as a built-in canonicalization would be.
@@ -986,7 +1020,9 @@ impl CallerTransform for PassNodes {
         let CallerInput::NodeSet(nodes) = input else {
             panic!("the step declared node-set input");
         };
-        Ok(CallerData::NodeSet(Box::new(nodes.to_vec())))
+        Ok(CallerData::NodeSet(Box::new(
+            xml_sec::xmldsig::caller::SelectedNodeSet::from(nodes),
+        )))
     }
 }
 
@@ -1073,6 +1109,42 @@ fn a_node_set_step_runs_over_the_callers_tree() {
     }
 }
 
+/// A list of nodes answers membership whatever its order and repeats: each
+/// node, attribute and namespace node it lists is found, by name for the
+/// latter two, and nothing else is.
+#[cfg(feature = "external-tree")]
+#[test]
+fn a_selected_node_set_answers_by_member() {
+    use xml_sec::document::external::ExternalNode;
+    use xml_sec::xmldsig::caller::{CallerNodeSet as _, SelectedNodeSet};
+    use xml_sec::xmldsig::select::SelectedNode;
+    let owner = ExternalNode(2);
+    let set = SelectedNodeSet::from(vec![
+        SelectedNode::Namespace {
+            owner,
+            prefix: Some("a"),
+            uri: "urn:a",
+        },
+        SelectedNode::Node(ExternalNode(9)),
+        SelectedNode::Attribute {
+            owner,
+            namespace: None,
+            local_name: "id",
+        },
+        SelectedNode::Node(owner),
+        SelectedNode::Node(ExternalNode(9)),
+    ]);
+    assert!(set.contains_node(owner));
+    assert!(set.contains_node(ExternalNode(9)));
+    assert!(!set.contains_node(ExternalNode(3)));
+    assert!(set.contains_attribute(owner, None, "id"));
+    assert!(!set.contains_attribute(owner, Some("urn:a"), "id"));
+    assert!(!set.contains_attribute(ExternalNode(9), None, "id"));
+    assert!(set.contains_namespace(owner, Some("a"), "urn:a"));
+    assert!(!set.contains_namespace(owner, Some("a"), "urn:b"));
+    assert!(!set.contains_namespace(owner, None, "urn:a"));
+}
+
 /// What a step returns names its kind and keeps a node set opaque.
 #[test]
 fn caller_data_describes_its_kind() {
@@ -1082,7 +1154,7 @@ fn caller_data_describes_its_kind() {
     );
     #[cfg(feature = "external-tree")]
     {
-        let nodes: Vec<xml_sec::xmldsig::select::SelectedNode<'_>> = Vec::new();
+        let nodes = xml_sec::xmldsig::caller::SelectedNodeSet::default();
         assert_eq!(
             format!("{:?}", CallerData::NodeSet(Box::new(nodes))),
             "NodeSet(..)"

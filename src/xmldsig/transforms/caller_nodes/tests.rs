@@ -2,6 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
+use super::super::super::caller::SelectedNodeSet;
 use super::super::super::select::SelectedNode;
 use super::super::super::types::NodeSetMaterializationBudget;
 use super::super::super::types::projection::{NativeKeys, Projection};
@@ -91,9 +92,11 @@ fn joined_text_work(parts: u64) -> usize {
     document.with_view(|view| {
         let like = Projection::subtree(view.document().root(), true, &materialization, NativeKeys)
             .expect("projection");
-        let every: Vec<SelectedNode<'_>> = (2..3 + parts)
-            .map(|node| SelectedNode::Node(ExternalNode(node)))
-            .collect();
+        let every = SelectedNodeSet::from(
+            (2..3 + parts)
+                .map(|node| SelectedNode::Node(ExternalNode(node)))
+                .collect::<Vec<_>>(),
+        );
         let filter = ample();
         projection_of(&like, &every, (&materialization, &filter)).expect("ample work");
         64 - filter.remaining.get()
@@ -105,6 +108,75 @@ fn joined_text_work(parts: u64) -> usize {
 #[test]
 fn each_part_of_joined_text_is_charged() {
     assert_eq!(joined_text_work(3), joined_text_work(1) + 2);
+}
+
+/// The filter work naming the whole of `<r>` with `parts` text nodes as the
+/// caller's nodes.
+fn joined_text_naming_work(parts: u64) -> usize {
+    use super::selected_nodes;
+    let document = crate::XmlDocument::from_external_tree(
+        Box::new(Text { parts }),
+        &VerificationPolicy::default(),
+    )
+    .expect("tree-backed document");
+    let materialization = materialization();
+    document.with_view(|view| {
+        let like = Projection::subtree(view.document().root(), true, &materialization, NativeKeys)
+            .expect("projection");
+        let filter = ample();
+        let named = selected_nodes(&like, &filter, &crate::c14n::scratch::Native)
+            .expect("ample work")
+            .len();
+        assert_eq!(named, usize::try_from(parts).expect("small") + 2);
+        64 - filter.remaining.get()
+    })
+}
+
+/// Naming joined text as the caller's nodes yields each of its tree nodes,
+/// and each is charged, as reading it back charges each: three parts cost
+/// two units more than one.
+#[test]
+fn each_named_part_of_joined_text_is_charged() {
+    assert_eq!(joined_text_naming_work(3), joined_text_naming_work(1) + 2);
+}
+
+/// Text an entity produced has no node of the caller's tree, so a caller's
+/// set cannot hold it: reading back a set of other nodes leaves it out
+/// instead of refusing the whole output.
+#[cfg(feature = "owned-tree")]
+#[test]
+fn text_without_a_tree_node_is_absent_from_a_callers_set() {
+    let mut policy = VerificationPolicy::default();
+    policy.xml.allow_internal_dtd = true;
+    let tree = crate::document::owned_tree::OwnedTree::parse_with_policy(
+        "<!DOCTYPE r [<!ENTITY e 'x'>]><r><a>t</a><b>&e;</b></r>",
+        &policy,
+    )
+    .expect("the document parses");
+    let document =
+        crate::XmlDocument::from_external_tree(Box::new(tree), &policy).expect("the tree projects");
+    let materialization = materialization();
+    document.with_view(|view| {
+        let tree = view.document();
+        let like = Projection::subtree(tree.root(), true, &materialization, NativeKeys)
+            .expect("projection");
+        let a = tree
+            .root()
+            .descendants()
+            .find(|node| node.is_element() && node.tag_name().name() == "a")
+            .expect("element a");
+        let named: Vec<_> = a
+            .descendants()
+            .map(|node| SelectedNode::Node(tree.external_node(node.id()).expect("tree node")))
+            .collect();
+        let read = projection_of(
+            &like,
+            &SelectedNodeSet::from(named),
+            (&materialization, &ample()),
+        )
+        .expect("a set of tree nodes reads back");
+        assert_eq!(read.len(), 2);
+    });
 }
 
 /// Naming a node set as the caller's nodes tests every node of the document,
@@ -284,7 +356,7 @@ fn reading_a_caller_set_charges_the_filter_work() {
     document.with_view(|view| {
         let like = Projection::subtree(view.document().root(), true, &materialization, NativeKeys)
             .expect("projection");
-        let empty: Vec<SelectedNode<'_>> = Vec::new();
+        let empty = SelectedNodeSet::default();
         let ample = NodeFilterWorkBudget {
             remaining: Cell::new(64),
             maximum: 64,

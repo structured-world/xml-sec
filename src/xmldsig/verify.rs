@@ -411,6 +411,65 @@ impl UriClass {
     }
 }
 
+/// Where an external URI names its resource: a local file, or elsewhere.
+/// The core resolves neither (external bytes come only from the caller);
+/// a compatibility layer that admits the two apart reads the split here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalUriLocation {
+    /// A `file:` URI in any case and form, or one without a scheme (a
+    /// relative reference or a plain path).
+    Local,
+    /// A URI with any other scheme.
+    Remote,
+}
+
+impl ExternalUriLocation {
+    /// Where the external `uri` names its resource.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::ExternalUriLocation;
+    ///
+    /// assert_eq!(ExternalUriLocation::of("data.xml"), ExternalUriLocation::Local);
+    /// assert_eq!(ExternalUriLocation::of("FILE:///d.xml"), ExternalUriLocation::Local);
+    /// assert_eq!(ExternalUriLocation::of("https://e/d"), ExternalUriLocation::Remote);
+    /// ```
+    #[must_use]
+    pub fn of(uri: &str) -> Self {
+        let bytes = uri.as_bytes();
+        let file = bytes
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:"));
+        if file || !has_scheme(bytes) {
+            Self::Local
+        } else {
+            Self::Remote
+        }
+    }
+}
+
+/// Whether `uri` starts with a scheme, `ALPHA *( ALPHA / DIGIT / "+" / "-" /
+/// "." ) ":"` (RFC 3986 section 3.1). On Windows a single letter before the
+/// colon is a drive letter (`C:/file.xml`), not a scheme.
+fn has_scheme(uri: &[u8]) -> bool {
+    let Some((&first, rest)) = uri.split_first() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    for (index, &byte) in rest.iter().enumerate() {
+        if byte == b':' {
+            return !cfg!(windows) || index > 0;
+        }
+        if !(byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')) {
+            return false;
+        }
+    }
+    false
+}
+
 fn classify_uri(uri: &str) -> UriClass {
     if uri.is_empty() {
         UriClass::Empty
