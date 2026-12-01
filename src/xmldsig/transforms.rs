@@ -1009,7 +1009,7 @@ fn apply_transform_with_options_and_state<'s, 'd>(
         xml_parse,
         source_has_signature: true,
     };
-    apply_transform_with_context(signature_node, transform, input.into(), &context)
+    apply_transform_with_context(signature_node, transform, input.into(), None, &context)
         .map(ExecutionData::into_native)
 }
 
@@ -1136,10 +1136,14 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
 }
 
 /// Run the caller's transform of `step` over `input`: the input converted to
-/// what the step consumes, its output charged as a built-in step's is.
+/// what the step consumes, its output charged as a built-in step's is. A node
+/// set it gives lands on `caller_tree`, the operation's document, which an
+/// earlier step giving octets does not take away; without one, on the
+/// document of `input`.
 fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
     step: parameters::CallerStep<'_>,
     input: &ExecutionData<'d, S, D>,
+    caller_tree: Option<&Projection<'d, S::NodeKeys, D>>,
     context: &TransformExecutionContext<'_, S>,
 ) -> Result<ExecutionData<'d, S, D>, TransformError> {
     let unavailable = || TransformError::CallerUnavailable {
@@ -1164,7 +1168,12 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
         CallerDataKind::NodeSet => {
             #[cfg(feature = "external-tree")]
             {
-                let nodes = input.nodes().ok_or_else(node_set_unavailable)?;
+                // Decided by the document, not by the members: an empty set
+                // of a parsed document names no caller node either.
+                let nodes = input
+                    .nodes()
+                    .filter(|nodes| names_caller_nodes(nodes.document().root()))
+                    .ok_or_else(node_set_unavailable)?;
                 let selected =
                     caller_nodes::selected_nodes(nodes, &budget.node_filter, context.scratch)
                         .map_err(|error| {
@@ -1242,7 +1251,8 @@ fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
                 &canonical
             };
             let output = run_caller(step, transform, CallerInput::Octets(bytes), budget)?;
-            caller_output(step, output, (input.nodes(), context.scratch), budget)
+            let tree = caller_tree.or_else(|| input.nodes());
+            caller_output(step, output, (tree, context.scratch), budget)
         }
     }
 }
@@ -1355,9 +1365,13 @@ fn caller_output<'d, S: TransformScratch, D: DomStorage>(
         }
         #[cfg(feature = "external-tree")]
         CallerData::NodeSet(selected) if step.shape.output == CallerDataKind::NodeSet => {
-            let nodes = nodes.ok_or_else(|| TransformError::CallerNodeSetUnavailable {
-                algorithm: step.algorithm.to_owned(),
-            })?;
+            // A set of the caller's nodes lands only on a document naming
+            // them; on any other, none of its nodes could be found.
+            let nodes = nodes
+                .filter(|nodes| names_caller_nodes(nodes.document().root()))
+                .ok_or_else(|| TransformError::CallerNodeSetUnavailable {
+                    algorithm: step.algorithm.to_owned(),
+                })?;
             Ok(ExecutionData::Nodes(caller_nodes::projection_of(
                 nodes,
                 &*selected,
@@ -1407,6 +1421,7 @@ fn apply_transform_with_context<
     signature_node: Node<'s, 's, G>,
     transform: &I,
     input: ExecutionData<'d, S, D>,
+    caller_tree: Option<&Projection<'d, S::NodeKeys, D>>,
     context: &TransformExecutionContext<'_, S>,
 ) -> Result<ExecutionData<'d, S, D>, TransformError> {
     let options = context.options;
@@ -1418,7 +1433,7 @@ fn apply_transform_with_context<
         }
         #[cfg(feature = "xslt")]
         InstructionView::Xslt(stylesheet) => apply_xslt_transform(&stylesheet, &input, context),
-        InstructionView::Caller(step) => apply_caller_transform(step, &input, context),
+        InstructionView::Caller(step) => apply_caller_transform(step, &input, caller_tree, context),
         InstructionView::Enveloped => {
             let mut nodes = input.into_nodes()?;
             // Exclude the Signature element and all its descendants from
@@ -3073,6 +3088,7 @@ fn apply_chain_step<'e, 'd, S: TransformScratch, D: DomStorage, I: Instruction>(
     step: ChainStep<'e, 'd, S, D>,
     transform: &I,
     mut dependency_tracking: Option<&mut DependencyTracking>,
+    caller_tree: Option<&Projection<'d, S::NodeKeys, D>>,
     context: &TransformExecutionContext<'_, S>,
 ) -> Result<ChainStep<'e, 'd, S, D>, TransformError> {
     let ChainStep {
@@ -3143,7 +3159,7 @@ fn apply_chain_step<'e, 'd, S: TransformScratch, D: DomStorage, I: Instruction>(
             };
             return Ok(ChainStep::untracked(None, data));
         };
-        let data = apply_transform_with_context(signature, transform, data, context)?;
+        let data = apply_transform_with_context(signature, transform, data, caller_tree, context)?;
         return Ok(ChainStep::untracked(Some(signature), data));
     }
 
@@ -3157,7 +3173,8 @@ fn apply_chain_step<'e, 'd, S: TransformScratch, D: DomStorage, I: Instruction>(
         retain_visible_dependencies(nodes, tracking)?;
         tracking.dormant_indexes.clear();
     }
-    let data = apply_transform_with_context(source_signature, transform, data, context)?;
+    let data =
+        apply_transform_with_context(source_signature, transform, data, caller_tree, context)?;
     if let Some(tracking) = dependency_tracking {
         if let ExecutionData::Nodes(nodes) = &data {
             tracking.retain_after_node_set(nodes, transform_may_read_mutable_data(transform))?;
@@ -3171,7 +3188,11 @@ fn apply_chain_step<'e, 'd, S: TransformScratch, D: DomStorage, I: Instruction>(
 /// The analysis output for a caller's `transform`, which runs once, in the
 /// digest pass, as libxmlsec1 runs a chain once (a klass object may hold
 /// state configured for that run): every tracked node its input holds is a
-/// dependency, and the digest is left to that pass.
+/// dependency, and the digest is left to that pass. A step also reaches what
+/// its input does not hold (the document through its element, or nodes of
+/// the caller's tree a node set it gives names, after an explicit C14N too):
+/// signing orders its `Reference` after every other one for that, whatever
+/// this analysis records.
 fn caller_left_to_digest<
     S: TransformScratch,
     D: DomStorage,
@@ -3295,7 +3316,53 @@ fn execute_transform_chain<
     source_signature: Node<'s, 's>,
     step: ChainStep<'_, '_, S, D>,
     transforms: &[I],
+    dependency_tracking: Option<DependencyTracking>,
+    context: &TransformExecutionContext<'_, S>,
+    finalize: F,
+) -> Result<TransformChainOutput<T>, E>
+where
+    E: From<TransformError>,
+    F: TransformTerminal<S, Output = T, Error = E>,
+{
+    // The caller's tree the chain starts on stays the document a caller
+    // step's node set lands on, also after a step gave octets. Only a chain
+    // with a caller step needs it; an empty set allocates nothing.
+    let caller_tree = step
+        .data
+        .nodes()
+        .filter(|nodes| {
+            transforms
+                .iter()
+                .any(|transform| matches!(transform.view(), InstructionView::Caller(_)))
+                && names_caller_nodes(nodes.document().root())
+        })
+        .map(Projection::empty_like);
+    run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
+        source_signature,
+        step,
+        transforms,
+        dependency_tracking,
+        caller_tree.as_ref(),
+        context,
+        finalize,
+    )
+}
+
+fn run_transform_chain<
+    's,
+    const STREAM_FINAL_C14N: bool,
+    T,
+    E,
+    F,
+    S: TransformScratch,
+    D: DomStorage,
+    I: Instruction,
+>(
+    source_signature: Node<'s, 's>,
+    step: ChainStep<'_, '_, S, D>,
+    transforms: &[I],
     mut dependency_tracking: Option<DependencyTracking>,
+    caller_tree: Option<&Projection<'_, S::NodeKeys, D>>,
     context: &TransformExecutionContext<'_, S>,
     mut finalize: F,
 ) -> Result<TransformChainOutput<T>, E>
@@ -3317,12 +3384,9 @@ where
         return Ok(chain_output(output, &mut dependency_tracking));
     };
 
-    let binary = if transform_requires_node_set(transform) {
-        data.binary()
-    } else {
-        None
-    };
-    if let Some(bytes) = binary {
+    if transform_requires_node_set(transform)
+        && let Some(bytes) = data.binary()
+    {
         if matches!(provenance, SignatureProvenance::Untracked) {
             reject_untracked_enveloped(transforms, context)?;
         }
@@ -3350,11 +3414,14 @@ where
             tracking.remap_reparsed(&document);
         }
         let remapped = remap_enveloped_signature(&document, provenance, enveloped_signature)?;
-        return execute_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
+        return run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
             source_signature,
             ChainStep::untracked(remapped, ExecutionData::Nodes(nodes)),
             transforms,
             dependency_tracking,
+            // The chain left the caller's tree for a parse of its octets,
+            // whose nodes no caller node set names.
+            None,
             context,
             finalize,
         );
@@ -3401,13 +3468,15 @@ where
         },
         transform,
         dependency_tracking.as_mut(),
+        caller_tree,
         context,
     )?;
-    execute_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
+    run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
         source_signature,
         next,
         remaining,
         dependency_tracking,
+        caller_tree,
         context,
         finalize,
     )
@@ -3581,10 +3650,7 @@ fn either_step_converts(
         {
             return true;
         }
-        kinds.advance(transform_chain_produces_binary(
-            kinds.binary,
-            core::slice::from_ref(transform),
-        ));
+        kinds.advance_past(transform);
     }
     false
 }
@@ -3816,7 +3882,7 @@ pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
                 xpath_state.signature_budget,
                 scratch,
             )?)?;
-            kinds.advance(true);
+            kinds.advance(true, false);
             continue;
         }
         let transform = if uri == ENVELOPED_SIGNATURE_URI {
@@ -3850,10 +3916,7 @@ pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
         } else {
             return Err(scratch.unsupported(format_args!("{uri}")));
         };
-        kinds.advance(transform_chain_produces_binary(
-            kinds.binary(),
-            core::slice::from_ref(&transform),
-        ));
+        kinds.advance_past(&transform);
         chain.push(transform)?;
     }
 
@@ -4263,6 +4326,9 @@ pub(crate) struct ChainKinds {
     /// Whether a node set here is no longer one of the caller's tree: the
     /// document names none, or the chain parsed octets again.
     reparsed: bool,
+    /// Whether the chain starts on the caller's tree, which a caller step
+    /// giving a node set lands on again, whatever ran before it.
+    caller_tree: bool,
 }
 
 impl ChainKinds {
@@ -4270,13 +4336,16 @@ impl ChainKinds {
     /// document (`initial_binary`), else a node set, of the caller's tree
     /// when the document names its nodes (`caller_nodes`).
     pub(crate) const fn start(initial_binary: bool, caller_nodes: bool) -> Self {
+        let caller_tree = !initial_binary && caller_nodes;
         Self {
             binary: initial_binary,
-            reparsed: initial_binary || !caller_nodes,
+            reparsed: !caller_tree,
+            caller_tree,
         }
     }
 
     /// Whether the data here is octets.
+    #[cfg(feature = "xmldsig-sign")]
     pub(crate) const fn binary(self) -> bool {
         self.binary
     }
@@ -4305,10 +4374,30 @@ impl ChainKinds {
         }
     }
 
-    /// Past a step whose output is octets when `binary`.
-    pub(crate) fn advance(&mut self, binary: bool) {
+    /// Past a step whose output is octets when `binary`; `caller_nodes` says
+    /// the step is the caller's and gives a node set. That set is of the
+    /// caller's tree the chain started on, as it runs: a step giving one on a
+    /// parse of the chain's octets, or on a document without the tree, is
+    /// refused when it runs.
+    pub(crate) fn advance(&mut self, binary: bool, caller_nodes: bool) {
         self.binary = binary;
-        self.reparsed |= binary;
+        self.reparsed = if caller_nodes && self.caller_tree {
+            false
+        } else {
+            self.reparsed | binary
+        };
+    }
+
+    /// Past `transform` of a parsed chain.
+    fn advance_past<I: Instruction>(&mut self, transform: &I) {
+        let caller_nodes = matches!(
+            transform.view(),
+            InstructionView::Caller(step) if step.shape.output == CallerDataKind::NodeSet
+        );
+        self.advance(
+            transform_chain_produces_binary(self.binary, core::slice::from_ref(transform)),
+            caller_nodes,
+        );
     }
 }
 
@@ -4755,6 +4844,7 @@ mod tests {
             document.root_element(),
             &Transform::XpathExcludeAllSignatures,
             ExecutionData::Nodes(nodes),
+            None,
             &context,
         );
         assert!(matches!(

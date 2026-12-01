@@ -471,7 +471,7 @@ fn replay_charges_the_conversion_for_an_octet_step() {
     .expect("session");
 }
 
-/// Gives the first `DigestValue` of the document as it reads it when
+/// Gives the first `DigestValue` of another `Reference` as it reads it when
 /// resolved: a step that reaches outside its input through its element.
 struct Peek {
     seen: std::cell::RefCell<Vec<u8>>,
@@ -499,11 +499,15 @@ impl CallerTransforms for Peek {
     }
 
     fn resolve(&self, _: &str, transform: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        let own = transform
+            .node
+            .ancestors()
+            .find(|node| node.tag_name().name() == "Reference");
         let value = transform
             .node
             .document()
             .descendants()
-            .find(|node| node.tag_name().name() == "DigestValue")
+            .find(|node| node.tag_name().name() == "DigestValue" && node.parent() != own)
             .and_then(xml_sec::Node::text)
             .unwrap_or("");
         *self.seen.borrow_mut() = value.as_bytes().to_vec();
@@ -545,6 +549,55 @@ fn a_caller_step_waits_for_the_values_it_can_read() {
         matches!(status, Ok(DsigStatus::Valid)),
         "{status:?}\n{document}"
     );
+}
+
+/// The order holds for a caller step that comes first in `SignedInfo` and
+/// follows an explicit C14N, which leaves the chain no tracked node: the
+/// step can still reach the other `DigestValue`, so it waits for it.
+#[test]
+fn a_caller_step_after_c14n_waits_for_a_later_reference() {
+    let template = concat!(
+        r#"<root><data Id="d">hello</data><other Id="e">x</other>"#,
+        r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+        r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+        r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+        r##"<Reference URI="#e"><Transforms>"##,
+        r#"<Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+        r#"<Transform Algorithm="urn:test:peek"/></Transforms>"#,
+        r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+        r#"<DigestValue/></Reference>"#,
+        r##"<Reference URI="#d"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"##,
+        r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"#
+    );
+    let peek = Peek {
+        seen: std::cell::RefCell::new(Vec::new()),
+    };
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let document = SignContext::new(&signer)
+        .caller_transforms(&peek)
+        .sign_template(template)
+        .expect("signing")
+        .output;
+    let digest = encode(&compute_digest(
+        DigestAlgorithm::Sha256,
+        b"<data Id=\"d\">hello</data>",
+    ));
+    assert!(
+        document.contains(&format!("<DigestValue>{digest}</DigestValue>")),
+        "{document}"
+    );
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let status = VerifyContext::new()
+        .key(&key)
+        .caller_transforms(&peek)
+        .verify(&document)
+        .map(|result| result.status);
+    assert!(
+        matches!(status, Ok(DsigStatus::Valid)),
+        "{status:?}\n{document}"
+    );
+    // The step read the filled value, not the template's empty one.
+    assert_eq!(&*peek.seen.borrow(), digest.as_bytes());
 }
 
 /// A Manifest Reference running a caller step is signed before the
@@ -1107,6 +1160,282 @@ fn a_node_set_step_runs_over_the_callers_tree() {
             .status;
         assert_eq!(status == DsigStatus::Valid, valid, "{status:?}");
     }
+}
+
+/// Counts its runs and gives back a node set of the caller's tree: the set it
+/// is handed, or an empty one when it takes octets.
+#[cfg(feature = "external-tree")]
+struct CountingNodes {
+    input: CallerDataKind,
+    runs: std::cell::Cell<usize>,
+}
+
+#[cfg(feature = "external-tree")]
+impl CallerTransform for CountingNodes {
+    fn execute<'a>(
+        &self,
+        input: CallerInput<'_, 'a>,
+        _allowance: &mut CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        self.runs.set(self.runs.get() + 1);
+        let set = match input {
+            CallerInput::NodeSet(nodes) => xml_sec::xmldsig::caller::SelectedNodeSet::from(nodes),
+            CallerInput::Octets(_) => xml_sec::xmldsig::caller::SelectedNodeSet::default(),
+        };
+        Ok(CallerData::NodeSet(Box::new(set)))
+    }
+}
+
+#[cfg(feature = "external-tree")]
+impl CallerTransforms for CountingNodes {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        vec![(
+            REVERSE.to_owned(),
+            CallerTransformShape {
+                input: self.input,
+                output: CallerDataKind::NodeSet,
+            },
+        )]
+    }
+
+    fn resolve(&self, _: &str, _: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        Some(self)
+    }
+}
+
+/// A document whose one Reference names `uri` through `transforms` and the
+/// caller step, signed with HMAC-SHA256 over a digest of `digested`; the
+/// `Signature` carries `Id="s"`.
+#[cfg(feature = "external-tree")]
+fn signed_through(uri: &str, transforms: &str, digested: &[u8]) -> String {
+    let digest = encode(&compute_digest(DigestAlgorithm::Sha256, digested));
+    let signed_info = format!(
+        concat!(
+            r#"<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#">"#,
+            r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></CanonicalizationMethod>"#,
+            r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"></SignatureMethod>"#,
+            r#"<Reference URI="{uri}"><Transforms>{transforms}<Transform Algorithm="{REVERSE}"></Transform></Transforms>"#,
+            r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"></DigestMethod>"#,
+            r#"<DigestValue>{digest}</DigestValue></Reference></SignedInfo>"#
+        ),
+        uri = uri,
+        transforms = transforms,
+        REVERSE = REVERSE,
+        digest = digest
+    );
+    let value = HmacSigningKey::new(SECRET.to_vec())
+        .expect("test key")
+        .sign(SignatureAlgorithm::HmacSha256, signed_info.as_bytes())
+        .expect("HMAC");
+    let in_document = signed_info.replace(r#" xmlns="http://www.w3.org/2000/09/xmldsig#""#, "");
+    format!(
+        concat!(
+            r#"<root><data Id="d">hello</data>"#,
+            r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#" Id="s">{signed_info}"#,
+            r#"<SignatureValue>{value}</SignatureValue></Signature></root>"#
+        ),
+        signed_info = in_document,
+        value = encode(&value)
+    )
+}
+
+/// The status of verifying `xml` with `registry`, over the caller's tree
+/// when `tree_backed`, else over the parsed text.
+#[cfg(all(feature = "external-tree", feature = "owned-tree"))]
+fn verify_on(
+    xml: &str,
+    registry: &dyn CallerTransforms,
+    tree_backed: bool,
+) -> Result<DsigStatus, String> {
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let context = VerifyContext::new().key(&key).caller_transforms(registry);
+    let result = if tree_backed {
+        let policy = VerificationPolicy::default();
+        let tree = xml_sec::document::owned_tree::OwnedTree::parse_with_policy(xml, &policy)
+            .expect("the document parses");
+        let document = xml_sec::XmlDocument::from_external_tree(Box::new(tree), &policy)
+            .expect("the tree projects");
+        context.verify_document(&document)
+    } else {
+        context.verify(xml)
+    };
+    result
+        .map(|result| result.status)
+        .map_err(|error| format!("{error:?}"))
+}
+
+/// A Reference to its own Signature through Enveloped Signature hands a
+/// node-set step the empty set: on parsed text, which has no node of the
+/// caller's tree, the step is refused before it runs, as for any other set;
+/// over the caller's tree the empty set runs and digests nothing.
+#[cfg(all(feature = "external-tree", feature = "owned-tree"))]
+#[test]
+fn an_empty_node_set_needs_the_callers_tree() {
+    let xml = signed_through(
+        "#s",
+        r#"<Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"></Transform>"#,
+        b"",
+    );
+    let registry = CountingNodes {
+        input: CallerDataKind::NodeSet,
+        runs: std::cell::Cell::new(0),
+    };
+    let refused = verify_on(&xml, &registry, false);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|message| message.contains("CallerNodeSetUnavailable")),
+        "{refused:?}"
+    );
+    assert_eq!(registry.runs.get(), 0, "the step never ran");
+    assert_eq!(verify_on(&xml, &registry, true), Ok(DsigStatus::Valid));
+    assert_eq!(registry.runs.get(), 1);
+}
+
+/// A step taking octets and giving a node set, after an explicit C14N made
+/// the chain's data octets: over the caller's tree its set lands on that
+/// tree; on parsed text there is no tree for it and the step is refused.
+#[cfg(all(feature = "external-tree", feature = "owned-tree"))]
+#[test]
+fn a_node_set_after_octets_lands_on_the_callers_tree() {
+    let xml = signed_through(
+        "#d",
+        r#"<Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></Transform>"#,
+        b"",
+    );
+    let registry = CountingNodes {
+        input: CallerDataKind::Octets,
+        runs: std::cell::Cell::new(0),
+    };
+    assert_eq!(verify_on(&xml, &registry, true), Ok(DsigStatus::Valid));
+    let refused = verify_on(&xml, &registry, false);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|message| message.contains("CallerNodeSetUnavailable")),
+        "{refused:?}"
+    );
+}
+
+/// Three caller steps around an explicit C14N: `urn:test:record` keeps the
+/// nodes of the set it is handed and passes it on, `urn:test:restore` takes
+/// octets and gives those nodes back, and `urn:test:reverse` passes on
+/// whichever kind it receives.
+#[cfg(feature = "external-tree")]
+#[derive(Default)]
+struct Restoring {
+    recorded: std::cell::RefCell<Vec<xml_sec::document::external::ExternalNode>>,
+}
+
+#[cfg(feature = "external-tree")]
+const RECORD: &str = "urn:test:record";
+#[cfg(feature = "external-tree")]
+const RESTORE: &str = "urn:test:restore";
+
+#[cfg(feature = "external-tree")]
+struct RestoringStep<'r>(&'r Restoring, &'static str);
+
+#[cfg(feature = "external-tree")]
+impl CallerTransform for RestoringStep<'_> {
+    fn execute<'a>(
+        &self,
+        input: CallerInput<'_, 'a>,
+        _allowance: &mut CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        use xml_sec::xmldsig::caller::SelectedNodeSet;
+        use xml_sec::xmldsig::select::SelectedNode;
+        Ok(match (self.1, input) {
+            (RECORD, CallerInput::NodeSet(nodes)) => {
+                *self.0.recorded.borrow_mut() = nodes
+                    .iter()
+                    .filter_map(|node| match node {
+                        SelectedNode::Node(node) => Some(*node),
+                        _ => None,
+                    })
+                    .collect();
+                CallerData::NodeSet(Box::new(SelectedNodeSet::from(nodes)))
+            }
+            (RESTORE, CallerInput::Octets(_)) => {
+                let nodes: Vec<_> = self
+                    .0
+                    .recorded
+                    .borrow()
+                    .iter()
+                    .map(|node| SelectedNode::Node(*node))
+                    .collect();
+                CallerData::NodeSet(Box::new(SelectedNodeSet::from(nodes)))
+            }
+            (_, CallerInput::NodeSet(nodes)) => {
+                CallerData::NodeSet(Box::new(SelectedNodeSet::from(nodes)))
+            }
+            (_, CallerInput::Octets(bytes)) => CallerData::Octets(bytes.to_vec()),
+        })
+    }
+}
+
+#[cfg(feature = "external-tree")]
+struct RestoringRegistry {
+    steps: [RestoringStep<'static>; 3],
+}
+
+#[cfg(feature = "external-tree")]
+impl CallerTransforms for RestoringRegistry {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        let shape = |input, output| CallerTransformShape { input, output };
+        vec![
+            (
+                RECORD.to_owned(),
+                shape(CallerDataKind::NodeSet, CallerDataKind::NodeSet),
+            ),
+            (
+                RESTORE.to_owned(),
+                shape(CallerDataKind::Octets, CallerDataKind::NodeSet),
+            ),
+            (
+                REVERSE.to_owned(),
+                shape(CallerDataKind::Either, CallerDataKind::Either),
+            ),
+        ]
+    }
+
+    fn resolve(&self, algorithm: &str, _: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        self.steps
+            .iter()
+            .find(|step| step.1 == algorithm)
+            .map(|step| step as &dyn CallerTransform)
+    }
+}
+
+/// A node set a step gives after octets is the caller's tree again: a later
+/// step giving the kind it receives is read as giving a node set, as it runs,
+/// and the digest covers the nodes given back, so changing their text no
+/// longer verifies.
+#[cfg(all(feature = "external-tree", feature = "owned-tree"))]
+#[test]
+fn a_chain_restored_to_the_callers_tree_reads_as_it_runs() {
+    let restoring: &'static Restoring = Box::leak(Box::default());
+    let registry = RestoringRegistry {
+        steps: [
+            RestoringStep(restoring, RECORD),
+            RestoringStep(restoring, RESTORE),
+            RestoringStep(restoring, REVERSE),
+        ],
+    };
+    let transforms = concat!(
+        r#"<Transform Algorithm="urn:test:record"></Transform>"#,
+        r#"<Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></Transform>"#,
+        r#"<Transform Algorithm="urn:test:restore"></Transform>"#,
+    );
+    // The element and its text, without the Id attribute the set does not
+    // hold, as the implicit C14N writes them.
+    let xml = signed_through("#d", transforms, b"<data>hello</data>");
+    assert_eq!(verify_on(&xml, &registry, true), Ok(DsigStatus::Valid));
+    let changed = xml.replace(">hello<", ">jello<");
+    let status = verify_on(&changed, &registry, true);
+    assert!(
+        matches!(status, Ok(ref status) if *status != DsigStatus::Valid),
+        "{status:?}"
+    );
 }
 
 /// A list of nodes answers membership whatever its order and repeats: each

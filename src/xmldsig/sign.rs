@@ -5885,10 +5885,10 @@ fn generation_transform_uris<'a>(
                 ))
             };
         let step = GenerationStep { algorithm, caller };
-        kinds.advance(generation_chain_produces_binary(
-            kinds.binary(),
-            core::slice::from_ref(&step),
-        ));
+        kinds.advance(
+            generation_chain_produces_binary(kinds.binary(), core::slice::from_ref(&step)),
+            caller.is_some_and(|shape| shape.output == super::caller::CallerDataKind::NodeSet),
+        );
         algorithms.push(step);
     }
     Ok(algorithms)

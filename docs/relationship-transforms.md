@@ -96,7 +96,9 @@ Traversal is iterative and charged to operation limits.
 `ResourcePolicy.max_opc_parameter_bytes` bounds cumulative parameter allocations;
 `max_opc_workspace_bytes` bounds cumulative normalization workspace. Shared XML,
 node-filter work, and canonical output limits also apply. Node-set input respects
-its visibility mask; byte input uses the selected XML backend and shared decoder,
+its visibility mask, a subset included, where libxmlsec1 refuses every set it
+does not recognize as the whole document ([migration guide](migration-libxmlsec1.md));
+byte input uses the selected XML backend and shared decoder,
 including UTF-16. Relationship parts permit only UTF-8 or UTF-16, with declaration
 labels limited to `UTF-8` and `UTF-16`, and reject DTDs even when the operation's
 generic XML policy permits them (Part 2:2012 §9.1.4; Part 2:2021 §6.2.5).

@@ -6,8 +6,9 @@ use std::ffi::CStr;
 use super::{
     XmlSecKeyReq, XmlSecKeyUseWith, xmlSecKeyAdoptData, xmlSecKeyCopy, xmlSecKeyCreate,
     xmlSecKeyDestroy, xmlSecKeyGetName, xmlSecKeyGetValue, xmlSecKeyReqCopy, xmlSecKeyReqFinalize,
-    xmlSecKeyReqInitialize, xmlSecKeySetName, xmlSecKeySetNameEx, xmlSecKeySetValue,
-    xmlSecKeyUseWithCopy, xmlSecKeyUseWithCreate, xmlSecKeyUseWithDestroy, xmlSecKeyUseWithSet,
+    xmlSecKeyReqInitialize, xmlSecKeyReqReset, xmlSecKeySetName, xmlSecKeySetNameEx,
+    xmlSecKeySetValue, xmlSecKeyUseWithCopy, xmlSecKeyUseWithCreate, xmlSecKeyUseWithDestroy,
+    xmlSecKeyUseWithSet,
 };
 use crate::ffi::keysdata::{xmlSecKeyDataBinaryValueSetBuffer, xmlSecKeyDataCreate};
 use crate::ffi::list::{xmlSecPtrListAdd, xmlSecPtrListGetSize};
@@ -115,21 +116,28 @@ fn a_use_with_record_copied_onto_itself_keeps_its_strings() {
 }
 
 #[test]
-fn requirements_copied_onto_themselves_keep_their_records() {
-    // Copying a list into itself would append to it while reading it.
+fn the_deprecated_use_with_list_is_left_unset() {
+    // libxmlsec1 deprecated `keyUseWithList`: requirements are initialized,
+    // copied and finalized without it, so the list stays zeroed and refuses
+    // a record, as an uninitialized list does.
     // SAFETY: requirements initialized and finalized here.
     unsafe {
-        let mut req = std::mem::MaybeUninit::<XmlSecKeyReq>::uninit();
-        let req = req.as_mut_ptr();
-        assert_eq!(xmlSecKeyReqInitialize(req), 0);
+        let mut dst = std::mem::MaybeUninit::<XmlSecKeyReq>::uninit();
+        let mut src = std::mem::MaybeUninit::<XmlSecKeyReq>::uninit();
+        let (dst, src) = (dst.as_mut_ptr(), src.as_mut_ptr());
+        assert_eq!(xmlSecKeyReqInitialize(dst), 0);
+        assert_eq!(xmlSecKeyReqInitialize(src), 0);
+        assert!((*dst).key_use_with_list.id.is_null());
         let record = xmlSecKeyUseWithCreate(c"a".as_ptr().cast(), c"b".as_ptr().cast());
-        assert_eq!(
-            xmlSecPtrListAdd(&raw mut (*req).key_use_with_list, record.cast()),
-            0
-        );
-        assert_eq!(xmlSecKeyReqCopy(req, req), 0);
-        assert_eq!(xmlSecPtrListGetSize(&raw mut (*req).key_use_with_list), 1);
-        xmlSecKeyReqFinalize(req);
+        assert!(xmlSecPtrListAdd(&raw mut (*src).key_use_with_list, record.cast()) < 0);
+        xmlSecKeyUseWithDestroy(record);
+        (*src).key_bits_size = 128;
+        assert_eq!(xmlSecKeyReqCopy(dst, src), 0);
+        assert_eq!((*dst).key_bits_size, 128);
+        assert!((*dst).key_use_with_list.id.is_null());
+        xmlSecKeyReqReset(dst);
+        xmlSecKeyReqFinalize(dst);
+        xmlSecKeyReqFinalize(src);
     }
 }
 
@@ -208,34 +216,6 @@ fn a_bounded_name_reads_only_up_to_its_nul() {
         assert_eq!(xmlSecKeySetNameEx(key, name.as_ptr(), 1024), 0);
         assert_eq!(CStr::from_ptr(xmlSecKeyGetName(key).cast()), c"ab");
         xmlSecKeyDestroy(key);
-    }
-}
-
-#[test]
-fn copied_requirements_replace_the_destination_records() {
-    // The destination ends with the source's records only, as libxmlsec1
-    // empties it before copying.
-    // SAFETY: requirements initialized and finalized here.
-    unsafe {
-        let mut dst = std::mem::MaybeUninit::<XmlSecKeyReq>::uninit();
-        let mut src = std::mem::MaybeUninit::<XmlSecKeyReq>::uninit();
-        let (dst, src) = (dst.as_mut_ptr(), src.as_mut_ptr());
-        assert_eq!(xmlSecKeyReqInitialize(dst), 0);
-        assert_eq!(xmlSecKeyReqInitialize(src), 0);
-        let old = xmlSecKeyUseWithCreate(c"a".as_ptr().cast(), c"1".as_ptr().cast());
-        let new = xmlSecKeyUseWithCreate(c"b".as_ptr().cast(), c"2".as_ptr().cast());
-        assert_eq!(
-            xmlSecPtrListAdd(&raw mut (*dst).key_use_with_list, old.cast()),
-            0
-        );
-        assert_eq!(
-            xmlSecPtrListAdd(&raw mut (*src).key_use_with_list, new.cast()),
-            0
-        );
-        assert_eq!(xmlSecKeyReqCopy(dst, src), 0);
-        assert_eq!(xmlSecPtrListGetSize(&raw mut (*dst).key_use_with_list), 1);
-        xmlSecKeyReqFinalize(dst);
-        xmlSecKeyReqFinalize(src);
     }
 }
 

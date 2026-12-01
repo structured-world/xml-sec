@@ -184,6 +184,64 @@ static xmlSecTransformKlass note_klass = {
     NULL,
 };
 
+/* Takes octets and gives the subtree of the document's Note element without
+ * comments once its input ends; the document is the one its Transform
+ * element was read from. */
+typedef struct {
+    xmlSecTransform transform;
+    xmlDocPtr doc;
+} binnote_object;
+
+static int binnote_read(xmlSecTransformPtr transform, xmlNodePtr node, xmlSecTransformCtxPtr ctx) {
+    (void)ctx;
+    ((binnote_object *)transform)->doc = xsNodeGetDoc(node);
+    return 0;
+}
+
+static int binnote_push_bin(xmlSecTransformPtr transform, const xmlSecByte *data, xmlSecSize size,
+                            int final, xmlSecTransformCtxPtr ctx) {
+    xmlDocPtr doc = ((binnote_object *)transform)->doc;
+    xmlSecNodeSetPtr set;
+    int ret;
+    (void)data;
+    (void)size;
+    if (final == 0) {
+        return 0;
+    }
+    if (doc == NULL || transform->next == NULL) {
+        return -1;
+    }
+    set = xmlSecNodeSetGetChildren(
+        doc, xmlSecFindNode(xsDocGetRootElement(doc), BAD_CAST "Note", BAD_CAST "urn:envelope"), 0,
+        0);
+    ret = xmlSecTransformPushXml(transform->next, set, ctx);
+    xmlSecNodeSetDestroy(set);
+    return ret;
+}
+
+static xmlSecTransformKlass binnote_klass = {
+    sizeof(xmlSecTransformKlass),
+    sizeof(binnote_object),
+    BAD_CAST "binnote",
+    BAD_CAST "urn:test:binnote",
+    xmlSecTransformUsageDSigTransform,
+    NULL,
+    NULL,
+    binnote_read,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultGetDataType,
+    binnote_push_bin,
+    NULL,
+    NULL,
+    xmlSecTransformDefaultPopXml,
+    NULL,
+    NULL,
+    NULL,
+};
+
 /* Gives the node set it is pushed, as it is: its output is its input. */
 static int pass_runs = 0;
 
@@ -548,6 +606,26 @@ static const char note_signed[] =
     "</Signature>\n"
     "</Envelope>";
 
+/* #note through the binnote klass, which takes the octets of the node set and
+ * gives the Note subtree, as libxmlsec1 signs it with the HMAC key. */
+static const char binnote_signed[] =
+    "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data><Note "
+    "Id=\"note\">second</Note><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\n"
+    "<SignedInfo>\n"
+    "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\n"
+    "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>\n"
+    "<Reference URI=\"#note\">\n"
+    "<Transforms>\n"
+    "<Transform Algorithm=\"urn:test:binnote\"/>\n"
+    "</Transforms>\n"
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>\n"
+    "<DigestValue>jmX/dzkiBW0G+qSooF1O5Woivho+PzwPs7ny+oTpyl4=</DigestValue>\n"
+    "</Reference>\n"
+    "</SignedInfo>\n"
+    "<SignatureValue>4M3k+s1JvUMtldrXXw7DQeBDD0QFy6pWxhsX69IjrA0=</SignatureValue>\n"
+    "</Signature>\n"
+    "</Envelope>";
+
 /* The template of `template_with(&reverse_klass, &pass_klass)` as
  * libxmlsec1 signs it with the HMAC key. */
 static const char pass_signed[] =
@@ -848,6 +926,22 @@ int main(void) {
      * of the tree, but not while it signs, when the core holds the tree. */
     printf("node-set klass\n");
     doc = xsReadMemory(note_signed, (int)strlen(note_signed), "note.xml", NULL, 0);
+    {
+        static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
+        xmlSecAddIDs(doc, NULL, ids);
+    }
+    verify("verify", doc);
+    xsNodeSetContent(xmlSecFindNode(xsDocGetRootElement(doc), BAD_CAST "Note",
+                                    BAD_CAST "urn:envelope"),
+                     BAD_CAST "changed");
+    verify("changed note", doc);
+    xsFreeDoc(doc);
+
+    /* A klass taking octets and giving a node set of the document: the
+     * library runs it when it verifies, over a snapshot of the tree. */
+    printf("octets to node set\n");
+    printf("register binnote: %d\n", xmlSecTransformIdsRegister(&binnote_klass));
+    doc = xsReadMemory(binnote_signed, (int)strlen(binnote_signed), "binnote.xml", NULL, 0);
     {
         static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
         xmlSecAddIDs(doc, NULL, ids);

@@ -37347,7 +37347,7 @@
       "kind": "macro",
       "name": "XMLSEC_BN_FROM_STRING_MAX_LEN",
       "source": "include/xmlsec/private.h",
-      "detail": "#define XMLSEC_BN_FROM_STRING_MAX_LEN ((xmlSecSize)64)",
+      "detail": "#define XMLSEC_BN_FROM_STRING_MAX_LEN ((xmlSecSize)2048)",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_H",
         "#ifndef XMLSEC_BN_FROM_STRING_MAX_LEN"
@@ -37368,7 +37368,7 @@
       "kind": "macro",
       "name": "XMLSEC_BN_TO_STRING_MAX_SIZE",
       "source": "include/xmlsec/private.h",
-      "detail": "#define XMLSEC_BN_TO_STRING_MAX_SIZE ((xmlSecSize)32)",
+      "detail": "#define XMLSEC_BN_TO_STRING_MAX_SIZE ((xmlSecSize)1024)",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_H",
         "#ifndef XMLSEC_BN_TO_STRING_MAX_SIZE"

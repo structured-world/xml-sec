@@ -643,6 +643,24 @@ fn certificate_method(algorithm: super::X509SignatureAlgorithm) -> Option<Signat
         X::Ecdsa(D::Sha512) => A::EcdsaSha512,
         X::Ecdsa(D::Sha3_384) => A::EcdsaSha3_384,
         X::Ecdsa(D::Sha3_512) => A::EcdsaSha3_512,
+        // RFC 4055 §3.1 parameters map onto the XMLDSig PSS method; only the
+        // profiles AWS-LC's PSS verifiers implement are this provider's, so
+        // any other is unsupported here rather than verified elsewhere.
+        X::RsaPss {
+            digest,
+            mgf_digest,
+            salt_len,
+        } => {
+            let method = A::RsaPss(crate::xmldsig::RsaPssParameters {
+                digest,
+                mgf_digest,
+                salt_len,
+            });
+            if !signing_supported(method) {
+                return None;
+            }
+            method
+        }
         _ => return None,
     })
 }

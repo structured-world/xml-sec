@@ -72,6 +72,9 @@ static inline xmlChar *xsNodeGetNsPrefix(const xmlNode *node) {
 static inline xmlNodePtr xsNodeGetParent(const xmlNode *node) {
     return node != NULL ? node->parent : NULL;
 }
+static inline xmlDocPtr xsNodeGetDoc(const xmlNode *node) {
+    return node != NULL ? node->doc : NULL;
+}
 static inline int xsNodeGetType(const xmlNode *node) {
     return node != NULL ? (int)node->type : 0;
 }

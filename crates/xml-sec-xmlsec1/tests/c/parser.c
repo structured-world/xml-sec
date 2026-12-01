@@ -131,7 +131,9 @@ int main(void) {
     ctx = xmlSecTransformCtxCreate();
     ret = xmlSecTransformCtxNodesListRead(ctx, xsDocGetRootElement(transformsDoc), xmlSecTransformUsageDSigTransform);
     printf("relationship read: %d\n", ret);
-    nodes = xmlSecNodeSetGetChildren(relsDoc, NULL, 1, 0);
+    /* The whole document, in the one shape libxmlsec1 takes as such: it
+     * refuses any other set, because it serializes the whole document. */
+    nodes = xmlSecNodeSetCreate(relsDoc, NULL, xmlSecNodeSetTree);
     ret = xmlSecTransformCtxXmlExecute(ctx, nodes);
     result("relationship", ctx, ret);
     xmlSecNodeSetDestroy(nodes);

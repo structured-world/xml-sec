@@ -30,7 +30,7 @@ transforms and key data of a context narrow further on top.
 | C calls such as `xmlSecDSigCtxVerify` | Requires an application port; source/ABI compatibility is not delivered |
 | Documents held as an `xmlDocPtr` | Port the tree calls to the tree functions of `xml-sec-libxml2` (`xmlFoo` becomes `xsFoo`, node fields are read through accessors) and use the [C API](c-api.md#tree-documents) on a tree document, which signs, verifies, encrypts and decrypts the tree in place; no libxml2 is involved |
 | Backend-specific key pointers | No pointer/layout equivalence; use provider-neutral Rust handles or retain the existing integration |
-| Custom transform klasses registered with `xmlSecTransformIdsRegister` | Run inside `xmlSecDSigCtxSign`, `xmlSecDSigCtxVerify` and `xmlSecEncCtxDecrypt` as steps of the core's chain, admitted by the operation's policy and charged to its budgets; each klass runs once, on the object its reference context read as the pre-execute callbacks left it, and a klass that takes and gives node sets runs when verifying and decrypting but not while signing. In Rust, an operation context takes the same through `caller_transforms` (`xmldsig::caller`), where a node-set step also runs while signing a tree-backed document and is refused on a parsed one |
+| Custom transform klasses registered with `xmlSecTransformIdsRegister` | Run inside `xmlSecDSigCtxSign`, `xmlSecDSigCtxVerify` and `xmlSecEncCtxDecrypt` as steps of the core's chain, admitted by the operation's policy and charged to its budgets; each klass runs once, on the object its reference context read as the pre-execute callbacks left it, and a klass that takes or gives node sets, one taking octets and giving a node set included, runs when verifying and decrypting but not while signing. In Rust, an operation context takes the same through `caller_transforms` (`xmldsig::caller`), where a node-set step also runs while signing a tree-backed document and is refused on a parsed one, also for an empty set; a node set a step gives lands on the caller's tree the chain started on, also after a step that gave octets |
 
 The [CLI guide](cli.md) owns complete option, output and exit semantics. Use a
 distinct executable path during qualification, not a system-wide replacement.
@@ -62,6 +62,11 @@ be accepted even when every cryptographic signature is valid.
   Do not copy CLI permissions into a production library profile indiscriminately.
 - `XmlSecCompatible` preserves specific documented reading semantics; it does
   not mean every native backend, option, callback or struct is supported.
+- The OPC Relationship transform reads the inclusive C14N of the node set it
+  is given (XMLDSig 1.1 section 4.4.3.2). libxmlsec1 serializes the whole
+  document instead, so it refuses any node set it cannot see covers the
+  document, including a set listing the document node itself; this library
+  processes such a set, and a subset, as the octets they stand for.
 - Certificate discovery and X.509 signature verification are not application
   trust. Keep anchors, purpose, time, revocation and selected-key provenance explicit.
 - SAML audience/recipient/replay and SOAP/XAdES application semantics remain

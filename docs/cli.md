@@ -46,7 +46,7 @@ as `help-sign`, `help-verify`, `help-encrypt`, and `help-keys`.
 Successful operations exit `0`. Invalid arguments, unavailable capabilities,
 policy violations, invalid signatures, decryption failures, and I/O errors all
 exit `1`; the current CLI does not assign category-specific failure statuses.
-Commands absent from the pinned 1.3.13 surface are not advertised;
+Commands absent from the pinned libxmlsec1 surface are not advertised;
 historical `sign-tmpl` spellings are rejected instead of being routed to `sign`
 without template-generation semantics.
 
@@ -528,7 +528,7 @@ implicit network access, and unsupported CLI policy knobs fail rather than
 weakening policy or falling back.
 
 The compatibility CLI accepts `--X509-skip-strict-checks` at the explicit donor
-boundary. In libxmlsec1 1.3.13 the OpenSSL backend selected by the compatibility
+boundary. In the pinned libxmlsec1 the OpenSSL backend selected by the compatibility
 target does not consume this flag; only GnuTLS/NSS adapters apply
 backend-specific relaxations. RustCrypto has no corresponding security-level
 switch and already verifies every certificate signature algorithm implemented
