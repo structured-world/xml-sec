@@ -66,11 +66,9 @@ pub(crate) fn listed_in(
         .into_iter()
         .map(|resource| {
             let kind = kind_code(resource.kind).ok_or("an unknown resource kind")?;
-            // A listing names few elements, each found by its identity.
             let element = view
-                .document()
-                .descendants()
-                .find(|node| view.identity_of(*node).ok() == Some(resource.element))
+                .node_of_identity(resource.element)
+                .ok()
                 .and_then(|node| view.external_node_of(node))
                 .and_then(|external| TreeNode::try_from(external).ok())
                 .map(|node| nodes::node_pointer(slot, node))
