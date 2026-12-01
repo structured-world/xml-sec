@@ -228,6 +228,12 @@ cycles and ambiguous IDs, and share the nested key-indirection budget.
 documents retain their resource URI as the base for relative `CipherReference`
 resolution. Parsing and transform budgets are shared across these documents;
 each selected resource joins the same execution graph before processing.
+`DecryptContext::needed_resources` lists the external resources decrypting an
+`EncryptedData` reads that the caller has not supplied: its `CipherReference`,
+those of the `EncryptedKey`s the resolver consults, and the key documents their
+`RetrievalMethod`s and `KeyInfoReference`s name, under the same XML Base
+resolution and policy as decryption. A resource inside a supplied key document
+is attributed to the retrieval that reached it and listed by the next call.
 Containing syntax, identifiers and content-algorithm policy are checked before
 key retrieval. Repeated key references charge each retained `CipherValue` copy
 against the operation's aggregate allowance, before allocation.

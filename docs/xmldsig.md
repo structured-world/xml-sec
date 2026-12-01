@@ -616,7 +616,15 @@ time as their references are digested, each within what the aggregate limit leav
 an external `KeyInfoReference` or `RetrievalMethod` names is read before the signature is
 checked, so it never comes from that source. The two sources are alternatives, and the one set
 last replaces the other: a verifier that needs external key material supplies every resource,
-payloads included, with `VerifyContext::external_resources`. Individual resources are limited to 8 MiB and the
+payloads included, with `VerifyContext::external_resources`. A caller that fetches resources
+itself asks the operation which ones it needs: `VerifyContext::key_resources` lists the external
+`RetrievalMethod` and `KeyInfoReference` resources the selected signature's `KeyInfo` reads before
+the signature value is checked, and `SignContext::needed_resources` the external `Reference`s of
+the template (also on a `SignContext::without_key`, before the signer chose its key). Each
+`ExternalResource` names its kind, its element, the URI as written and the key the bytes are
+supplied under; a supplied external `KeyInfo` document is read, so what it names is listed by the
+next call. A verified signature's `Reference`s are never listed before the signature value
+verified. Individual resources are limited to 8 MiB and the
 complete map to 32 MiB. The same aggregate ceiling is charged again per successful dereference,
 so repeatedly referencing one map entry cannot multiply transform work or retained diagnostics
 without bound. Signing dependency analysis and actual digest execution share that aggregate

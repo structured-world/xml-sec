@@ -20,6 +20,16 @@ name of a profile whose inheritance root is `base = "XmlSecCompatible"`: every
 operation's policy is replaced at once, only ever narrowed, and the enabled
 transforms and key data of a context narrow further on top.
 
+Beside the input callbacks, a C caller may fetch external resources itself
+(`xmlsec/xs_resources.h`): `xsDSigCtxListResources` lists the external
+References signing a template reads, `xsEncCtxListResources` the
+`CipherReference` of an `EncryptedData`, each with its element, the URI as
+written and the key to add its bytes under; `xsDSigCtxAddResource` and
+`xsEncCtxAddResource` keep those bytes on the context, read instead of the
+callbacks (by verification only after the signature value verified). A
+verification needs nothing from outside before that: the context reads
+`KeyInfo` under the library policy's same-document key retrieval.
+
 ## Choose A Migration Boundary
 
 | Existing integration | Current migration |
@@ -45,7 +55,7 @@ Do not overwrite an existing installation merely because the command name matche
 | Trusted keys and key manager | Caller-owned `KeyInventory`, usage constraints and explicit trusted-key/path validation |
 | `KeyInfo` lookup | Untrusted candidate discovery; not a trust-anchor grant |
 | Registered ID attributes / start node | Explicit `IdAttributeRegistration`, retained identities and request target selection |
-| URI callbacks | Caller-provided resource maps/resolvers within compiled URI and work limits |
+| URI callbacks | Caller-provided resource maps/resolvers within compiled URI and work limits; the operation lists what it needs (`key_resources`, `needed_resources`) |
 | Signature status | Typed processing result plus authenticated expected-target evidence |
 | In-place DOM changes | `XmlDocument` generation-aware sign/encrypt/decrypt commit; in a C program, edits of a tree document through the tree functions of `xml-sec-libxml2` |
 | Debug/global error queue | Typed errors; no shared OpenSSL error queue or credential-bearing token diagnostics |
