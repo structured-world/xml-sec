@@ -438,6 +438,7 @@ impl<'a> ExternalResourceContext<'a> {
     }
 
     /// Whether the caller supplied bytes under `key`, without reading them.
+    #[cfg(feature = "xmlenc")]
     pub(crate) fn has(&self, key: &str) -> bool {
         self.resources
             .is_some_and(|resources| resources.contains_key(key))
