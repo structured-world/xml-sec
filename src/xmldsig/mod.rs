@@ -70,6 +70,7 @@ pub mod digest;
 #[cfg(feature = "dstu4145")]
 pub(crate) mod dstu4145;
 pub mod extension;
+pub mod external;
 pub mod keys;
 #[cfg(feature = "rustcrypto")]
 mod mac;
@@ -112,6 +113,7 @@ pub use digest::{
     DigestAlgorithm, DigestOutput, IncrementalDigest, MAX_DIGEST_OUTPUT,
     compute_digest_with_provider, constant_time_eq,
 };
+pub use external::{ExternalResource, ExternalResourceKind};
 pub use keys::{
     DefaultKeyResolver, HmacSha1VerificationKey, HmacVerificationKey, InspectedKeyCandidateBudget,
     KeyResolutionError, KeyResolverConfig, VerificationKey,

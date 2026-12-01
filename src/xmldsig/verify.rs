@@ -74,6 +74,7 @@ use super::whitespace::{is_xml_whitespace_only, normalize_xml_base64_bytes};
 mod session;
 pub use session::*;
 mod capture;
+mod external;
 pub use capture::SelectedSignatureMethod;
 mod signature_value;
 use capture::{CapturedOperation, ScopedCapture, VerificationCapture};
@@ -2998,17 +2999,45 @@ fn verify_signature_view(
 ) -> Result<VerifyResult, SignatureVerificationPipelineError> {
     ctx.policy.validate()?;
     ctx.policy.signature_constraints.require_targets(false)?;
-    let doc = view.document();
+    let resolver = verification_resolver(view, ctx);
+    let signature_node = selected_signature(view, ctx, &resolver)?;
+    verify_signature_node(
+        view,
+        ctx,
+        ctx.key,
+        operation,
+        &resolver,
+        signature_node,
+        &(),
+    )
+}
+
+/// The resolver of a verification over `view`: the context's ID
+/// registrations and same-document semantics, its external resources within
+/// the policy's external-resource limits.
+fn verification_resolver<'v, 'a: 'v>(
+    view: DocumentView<'v>,
+    ctx: &VerifyContext<'a>,
+) -> UriReferenceResolver<'v> {
     let resolver = UriReferenceResolver::with_document_view(view, ctx.id_attributes)
         .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
         .with_external_resource_limits(
             ctx.policy.resources.max_external_resource_bytes,
             ctx.policy.resources.max_external_resource_total_bytes,
         );
-    let resolver = match ctx.external_resources {
+    match ctx.external_resources {
         Some(resources) => resolver.with_external_resource_set(resources),
         None => resolver,
-    };
+    }
+}
+
+/// The `Signature` element the context's selection names in `view`.
+fn selected_signature<'v>(
+    view: DocumentView<'v>,
+    ctx: &VerifyContext<'_>,
+    resolver: &UriReferenceResolver<'v>,
+) -> Result<Node<'v, 'v>, SignatureVerificationPipelineError> {
+    let doc = view.document();
     let start_node = match ctx.signature_selection {
         SignatureSelection::FirstSignatureUnderId(id) => {
             resolver.node_for_id(id).ok_or_else(|| {
@@ -3022,7 +3051,7 @@ fn verify_signature_view(
                     reason: "the selected node is not a Signature element",
                 });
             }
-            return verify_signature_node(view, ctx, ctx.key, operation, &resolver, node, &());
+            return Ok(node);
         }
         SignatureSelection::UniqueDocumentSignature
         | SignatureSelection::FirstDocumentSignature => doc.root(),
@@ -3058,16 +3087,7 @@ fn verify_signature_view(
             });
         }
     };
-
-    verify_signature_node(
-        view,
-        ctx,
-        ctx.key,
-        operation,
-        &resolver,
-        signature_node,
-        &(),
-    )
+    Ok(signature_node)
 }
 
 fn canonicalize_verification_signed_info(
@@ -4238,12 +4258,50 @@ impl VerifyingKey for PolicyVerifyingKey<'_, '_> {
 #[derive(Debug, Default)]
 struct RetrievalMaterialization {
     deferred_error: Option<SignatureVerificationPipelineError>,
+    /// External key material the read asked for and the caller did not
+    /// supply, in the order it was asked for.
+    unavailable: Vec<UnavailableKeyResource>,
 }
 
 impl RetrievalMaterialization {
     fn merge(&mut self, other: Self) {
         if self.deferred_error.is_none() {
             self.deferred_error = other.deferred_error;
+        }
+        self.unavailable.extend(other.unavailable);
+    }
+}
+
+/// External key material a `KeyInfo` read needed and did not have.
+#[derive(Debug)]
+struct UnavailableKeyResource {
+    kind: super::ExternalResourceKind,
+    /// The resource identity the read looked the bytes up by.
+    key: String,
+    /// The element of the operation's document it is attributed to, once
+    /// known: a read inside a retrieved document knows none, and the
+    /// instruction that retrieved the document attributes it.
+    origin: Option<SourceOrigin>,
+    /// Whether the instruction holding `origin` asked for it itself, rather
+    /// than the document it retrieved.
+    direct: bool,
+}
+
+impl RetrievalMaterialization {
+    /// Attributes the entries from `from` on that know no element to
+    /// `origin`, the instruction whose read produced them. Without one the
+    /// read ran inside a retrieved document, whose instructions are not
+    /// tracked: its entries are left to the instruction that retrieved it.
+    fn attribute(&mut self, from: usize, origin: Option<SourceOrigin>) {
+        for entry in self.unavailable[from..]
+            .iter_mut()
+            .filter(|entry| entry.origin.is_none())
+        {
+            match origin {
+                Some(origin) if entry.direct => entry.origin = Some(origin),
+                Some(origin) => entry.origin = Some(origin.retrieved()),
+                None => entry.direct = false,
+            }
         }
     }
 }
@@ -4279,6 +4337,10 @@ struct KeyInfoMaterializationState {
     // resolve them against the wrong document; the top-level reference
     // attributes them.
     unread: Option<Vec<(super::parse::KeyInfoSource, Option<SourceOrigin>)>>,
+    /// Whether a missing external `KeyInfo` document is recorded and the read
+    /// goes on, as the listing of an operation's key resources reads; a
+    /// verification fails on it.
+    list_unavailable: bool,
 }
 
 pub(crate) struct ResolvedEncapsulation {
@@ -4535,10 +4597,24 @@ fn materialize_external_key_info<P: KeyInfoReferencePolicy>(
             SignatureVerificationPipelineError::from(ReferenceProcessingError::UriDereference(
                 error,
             ))
-        })?
-        .ok_or(SignatureVerificationPipelineError::InvalidStructure {
-            reason: "KeyInfoReference external resource is unavailable",
         })?;
+    let Some(bytes) = bytes else {
+        if !materialization.list_unavailable {
+            return Err(SignatureVerificationPipelineError::InvalidStructure {
+                reason: "KeyInfoReference external resource is unavailable",
+            });
+        }
+        // Listing reads on past a missing document, recording it; what it
+        // names in turn is listed once the caller supplies it.
+        let mut outcome = RetrievalMaterialization::default();
+        outcome.unavailable.push(UnavailableKeyResource {
+            kind: super::ExternalResourceKind::KeyInfoReference,
+            key: resource_uri.to_owned(),
+            origin: None,
+            direct: true,
+        });
+        return Ok((KeyInfo::default(), outcome));
+    };
     // External KeyInfo bytes share the operation's work allowance even if decoding
     // fails before a document exists. Parsing the decoded text is a separate pass.
     context
@@ -4682,8 +4758,9 @@ fn materialize_attributed_external_key_info<P: KeyInfoReferencePolicy>(
     SignatureVerificationPipelineError,
 > {
     let unread_before = materialization.unread.as_ref().map_or(0, Vec::len);
-    let (referenced, outcome) =
+    let (referenced, mut outcome) =
         materialize_external_key_info(uri, resolver, context, materialization, depth)?;
+    outcome.attribute(0, origin);
     let origins = origin.map(|origin| {
         if let Some(unread) = materialization.unread.as_mut() {
             for (_, unread) in &mut unread[unread_before..] {
@@ -5631,6 +5708,12 @@ fn materialize_raw_certificate<P: KeyInfoReferencePolicy>(
                 super::TransformError::UnsupportedUri(resolved_uri.clone()),
             ))
         });
+        outcome.unavailable.push(UnavailableKeyResource {
+            kind: super::ExternalResourceKind::RetrievalMethod,
+            key: resolved_uri.clone(),
+            origin: None,
+            direct: true,
+        });
         return Ok(super::parse::KeyInfoSource::RetrievalMethod {
             uri: resolved_uri,
             resource_type,
@@ -5824,6 +5907,7 @@ fn materialize_retrieval_methods_with_budgets<P: KeyInfoReferencePolicy>(
             provider,
             budgets,
         };
+        let unavailable_before = outcome.unavailable.len();
         let mut usage = RetrievalUsage {
             total_binary_len: &mut total_binary_len,
             candidate_work,
@@ -5850,6 +5934,9 @@ fn materialize_retrieval_methods_with_budgets<P: KeyInfoReferencePolicy>(
                 None,
             )
         };
+        // A certificate this read could not have is attributed to its
+        // RetrievalMethod, as the material it yields would be.
+        outcome.attribute(unavailable_before, origin);
         // A selected X509Data element of this document is the source; a raw
         // external certificate is attributed to its RetrievalMethod.
         materialized_origins.extend(origin.map(|origin| match (&source, element) {
