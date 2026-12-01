@@ -191,7 +191,9 @@ fn surface_name_pieces(
         let mut kind =
             text[start..at].trim_matches(|c: char| c.is_ascii() && xml_whitespace(c as u8));
         // RFC 1779 2.3 names an attribute by its dotted OID after `OID.`.
-        if rfc1779 && kind.len() > 4 && kind[..4].eq_ignore_ascii_case("oid.") {
+        // Compared as bytes: the type is untrusted text, and an ASCII prefix
+        // ends on a character boundary, so slicing after it is sound.
+        if rfc1779 && kind.len() > 4 && kind.as_bytes()[..4].eq_ignore_ascii_case(b"oid.") {
             kind = &kind[4..];
         }
         if kind.is_empty() {
@@ -226,6 +228,11 @@ fn surface_name_pieces(
 /// The quoted value starting after its opening quote at `at` written to
 /// `emit` with every character RFC 4514 needs escaped; the position after the
 /// closing quote, or `None` when the quote or an escape is unterminated.
+///
+/// A backslash before two hexadecimal digits names an octet and is kept as
+/// the RFC 4514 3 `hexpair` it is; libxmlsec1's escaped-string reader and
+/// Java's `sun.security.x509.AVA` read it so inside quotes too. A backslash before one
+/// hexadecimal digit and anything else is refused, as libxmlsec1 refuses it.
 fn surface_quoted_value(
     text: &str,
     at: usize,
@@ -236,6 +243,16 @@ fn surface_quoted_value(
         let c = match c {
             '"' => return Ok(Some(at + offset + 1)),
             '\\' => match chars.next() {
+                Some((_, high)) if high.is_ascii_hexdigit() => {
+                    let Some((_, low)) = chars.next().filter(|(_, low)| low.is_ascii_hexdigit())
+                    else {
+                        return Ok(None);
+                    };
+                    emit("\\")?;
+                    emit(high.encode_utf8(&mut [0; 4]))?;
+                    emit(low.encode_utf8(&mut [0; 4]))?;
+                    continue;
+                }
                 Some((_, next)) => next,
                 None => return Ok(None),
             },
@@ -2658,6 +2675,11 @@ mod tests {
             (Rfc1779, "oid.2.5.4.3=a;O=b", "CN=a,O=b"),
             (Rfc1779, "CN=\"a;b\";O=c", "CN=a\\;b,O=c"),
             (Rfc1779, "CN=\"a \\\" b\",O=c", "CN=a \\\" b,O=c"),
+            // A hexadecimal pair inside quotes is the octet it names, as
+            // libxmlsec1's escaped-string reader and OpenJDK's AVA read it.
+            (Rfc1779, "CN=\"\\41\",O=b", "CN=A,O=b"),
+            (XmlSec, "CN=\"\\41\",O=b", "CN=A,O=b"),
+            (XmlSec, "CN=\"\\c3\\a9\",O=b", "CN=é,O=b"),
         ] {
             assert!(equal(syntax, surface, canonical), "{syntax:?} {surface:?}");
         }
@@ -2671,6 +2693,11 @@ mod tests {
             (Rfc1779, "CN=a;"),
             (Rfc1779, "OID.=a,O=b"),
             (Rfc1779, "=a,O=b"),
+            // An attribute type whose fourth byte falls inside a character
+            // is refused, not sliced through.
+            (Rfc1779, "abcé=value"),
+            (Rfc1779, "€€=a"),
+            (XmlSec, "CN=\"\\4x\",O=b"),
         ] {
             assert!(
                 session.names_equal_in(refused, "CN=a,O=b", syntax).is_err(),

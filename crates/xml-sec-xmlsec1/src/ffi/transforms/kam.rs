@@ -162,53 +162,14 @@ impl<'a> Party<'a> {
         }
     }
 
-    /// The group of a DH party, its components without leading zero octets.
-    fn dh_group(self) -> Option<DhGroup<'a>> {
-        let Self::Value(Material {
-            value:
-                KeyValueInfo::Dh {
-                    p: Some(p),
-                    q,
-                    generator: Some(generator),
-                    ..
-                },
-            ..
-        }) = self
-        else {
-            return None;
-        };
-        let significant =
-            |bytes: &'a [u8]| &bytes[bytes.iter().take_while(|byte| **byte == 0).count()..];
-        Some(DhGroup {
-            p: significant(p),
-            q: q.as_deref().map(significant),
-            generator: significant(generator),
-        })
-    }
-
-    /// Whether `self`, the agreeing key, and `peer` are of one group: the
-    /// same p and g, and the same q when the peer's value carries one. The
-    /// agreeing key always names its q, the order the peer's value is checked
-    /// in; a peer value without Q is one the policy read as libxmlsec1 does.
+    /// Whether `self`, the agreeing key, and `peer` are of one DH group, as
+    /// the core decides it.
     fn same_dh_group(self, peer: Self) -> bool {
-        let (Some(mine), Some(peer)) = (self.dh_group(), peer.dh_group()) else {
+        let (Self::Value(mine), Self::Value(peer)) = (self, peer) else {
             return false;
         };
-        let Some(order) = mine.q else {
-            return false;
-        };
-        mine.p == peer.p
-            && mine.generator == peer.generator
-            && peer.q.is_none_or(|peer_order| peer_order == order)
+        mine.value.admits_dh_peer(&peer.value)
     }
-}
-
-/// The domain of a DH party's key value; `q` is absent from a value the
-/// policy read without it.
-struct DhGroup<'a> {
-    p: &'a [u8],
-    q: Option<&'a [u8]>,
-    generator: &'a [u8],
 }
 
 /// The agreement object of a valid transform of these klasses, with its

@@ -192,6 +192,41 @@ fn prefix_key(prefix: Option<&str>) -> Option<&str> {
     prefix.filter(|prefix| !prefix.is_empty())
 }
 
+/// Visits every tree node of `document` in document order, with the name
+/// the core gives it, keeping no queue.
+///
+/// # Safety
+/// `document` is a live readable document node.
+unsafe fn walk(
+    document: *mut XmlNode,
+    mut visit: impl FnMut(*mut XmlNode, u64) -> Result<(), CallerLimit>,
+) -> Result<(), CallerLimit> {
+    let mut node = document;
+    loop {
+        if let Some(owner) = external_of(node) {
+            visit(node, owner)?;
+        }
+        // The next node in document order: the first child, else the next
+        // sibling of the nearest node that has one.
+        let child = nodes::first_child(node);
+        if !child.is_null() {
+            node = child;
+            continue;
+        }
+        loop {
+            if node == document {
+                return Ok(());
+            }
+            let next = nodes::next(node);
+            if !next.is_null() {
+                node = next;
+                break;
+            }
+            node = nodes::parent(node);
+        }
+    }
+}
+
 impl Membership {
     /// What `set` holds of its document, each membership test spent from
     /// `tests`. It fails with the part of the allowance it ran out of once
@@ -212,15 +247,29 @@ impl Membership {
     ) -> Result<Self, CallerLimit> {
         let mut held = nodes;
         if set.is_null() {
-            // Each node is counted as held; the walk records none of them,
-            // `all` answering for every one.
-            let mut every = |_: *mut XmlNode, _: *mut XmlNode| {
-                held = held.checked_sub(1).ok_or(CallerLimit::Nodes)?;
-                Ok(false)
+            // Each node, attribute and namespace node is counted as held and
+            // none is recorded: `all` answers for every one, so no snapshot
+            // is built only to be dropped.
+            let mut count = || {
+                held.checked_sub(1)
+                    .map(|left| held = left)
+                    .ok_or(CallerLimit::Nodes)
             };
-            let mut counted = Self::default();
             // SAFETY: the live document, by the caller's contract.
-            unsafe { counted.walk(document.cast(), &mut every) }?;
+            unsafe {
+                walk(document.cast(), |node, _| {
+                    count()?;
+                    if nodes::is_element(node) {
+                        for _ in nodes::attributes(node) {
+                            count()?;
+                        }
+                        for _ in nodes::namespace_nodes(node) {
+                            count()?;
+                        }
+                    }
+                    Ok(())
+                })
+            }?;
             return Ok(Self {
                 all: true,
                 ..Self::default()
@@ -240,44 +289,12 @@ impl Membership {
         };
         let mut membership = Self::default();
         // SAFETY: a live node set names its readable document.
-        unsafe { membership.walk((*set).doc.cast(), &mut contains) }?;
+        unsafe {
+            walk((*set).doc.cast(), |node, owner| {
+                membership.read(node, owner, &mut contains)
+            })
+        }?;
         Ok(membership)
-    }
-
-    /// Reads every node of `document` in document order through
-    /// `contains`, keeping no queue.
-    ///
-    /// # Safety
-    /// `document` is a live readable document node.
-    unsafe fn walk(
-        &mut self,
-        document: *mut XmlNode,
-        contains: &mut impl FnMut(*mut XmlNode, *mut XmlNode) -> Result<bool, CallerLimit>,
-    ) -> Result<(), CallerLimit> {
-        let mut node = document;
-        loop {
-            if let Some(owner) = external_of(node) {
-                self.read(node, owner, contains)?;
-            }
-            // The next node in document order: the first child, else the
-            // next sibling of the nearest node that has one.
-            let child = nodes::first_child(node);
-            if !child.is_null() {
-                node = child;
-                continue;
-            }
-            loop {
-                if node == document {
-                    return Ok(());
-                }
-                let next = nodes::next(node);
-                if !next.is_null() {
-                    node = next;
-                    break;
-                }
-                node = nodes::parent(node);
-            }
-        }
     }
 
     /// Records what `contains` answers for `node`, named `owner`, and for

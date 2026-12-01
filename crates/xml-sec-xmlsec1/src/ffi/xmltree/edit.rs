@@ -73,6 +73,19 @@ fn add_line_feed(parent: *mut XmlNode, here: errors::Here, refused: &CStr) -> bo
     true
 }
 
+/// Unlinks and frees `node`, a node an edit added and takes back; nothing
+/// for null.
+fn take_back(node: *mut XmlNode) {
+    if node.is_null() {
+        return;
+    }
+    // SAFETY: a node of the tree the edit linked; unlinked, it is ours.
+    unsafe {
+        xsUnlinkNode(node);
+        xsFreeNode(node);
+    }
+}
+
 /// The namespace an added element `cur` uses for `ns`: one in scope whose
 /// prefix is not redeclared below it, otherwise a new default declaration on
 /// `cur`; null when none can be declared.
@@ -126,9 +139,15 @@ pub(crate) unsafe extern "C" fn xmlSecAddChild(
         );
         // A parent that takes no children refuses the line feed; libxml2
         // merges it into a text parent and fails at `xmlNewChild` instead.
-        if nodes::first_child(parent).is_null() && !add_line_feed(parent, here, c"xmlNewChild") {
+        let empty = nodes::first_child(parent).is_null();
+        if empty && !add_line_feed(parent, here, c"xmlNewChild") {
             return std::ptr::null_mut();
         }
+        let leading = if empty {
+            nodes::first_child(parent)
+        } else {
+            std::ptr::null_mut()
+        };
         // SAFETY: handles are validated by each call; the names are
         // NUL-terminated by the caller's contract.
         unsafe {
@@ -150,6 +169,7 @@ pub(crate) unsafe extern "C" fn xmlSecAddChild(
                 if !created.is_null() {
                     xsFreeNode(created);
                 }
+                take_back(leading);
                 return std::ptr::null_mut();
             }
             if !ns.is_null() {
@@ -157,13 +177,17 @@ pub(crate) unsafe extern "C" fn xmlSecAddChild(
                 if declared.is_null() {
                     // libxmlsec1 takes the element back.
                     errors::xml_failed(here, std::ptr::null(), c"xmlNewNs");
-                    xsUnlinkNode(cur);
-                    xsFreeNode(cur);
+                    take_back(cur);
+                    take_back(leading);
                     return std::ptr::null_mut();
                 }
                 xsSetNs(cur, declared);
             }
+            // The edit is taken back whole, as a sibling edit is: a null
+            // result leaves `parent` as it was.
             if !add_line_feed(parent, here, c"xmlAddChild") {
+                take_back(cur);
+                take_back(leading);
                 return std::ptr::null_mut();
             }
             cur
@@ -197,16 +221,28 @@ pub(crate) unsafe extern "C" fn xmlSecAddChildNode(
             c"child != NULL",
             std::ptr::null_mut()
         );
-        if nodes::first_child(parent).is_null() && !add_line_feed(parent, here, c"xmlAddChild") {
+        let empty = nodes::first_child(parent).is_null();
+        if empty && !add_line_feed(parent, here, c"xmlAddChild") {
             return std::ptr::null_mut();
         }
+        let leading = if empty {
+            nodes::first_child(parent)
+        } else {
+            std::ptr::null_mut()
+        };
         // SAFETY: handles are validated by the call.
         let added = unsafe { xsAddChild(parent, child) };
         if added.is_null() {
             errors::xml_failed(here, std::ptr::null(), c"xmlAddChild");
+            take_back(leading);
             return std::ptr::null_mut();
         }
         if !add_line_feed(parent, here, c"xmlAddChild") {
+            // The caller keeps its child, detached again, and `parent` is
+            // left as it was.
+            // SAFETY: `added` is the caller's child, linked by this call.
+            unsafe { xsUnlinkNode(added) };
+            take_back(leading);
             return std::ptr::null_mut();
         }
         added

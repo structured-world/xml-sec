@@ -180,6 +180,41 @@ fn a_node_that_is_no_element_is_no_key_value() {
     }
 }
 
+/// A DH key value of group `(p, q, g)`, with a public value of its own.
+fn dh(p: &[u8], q: Option<&[u8]>, g: &[u8]) -> KeyValueInfo {
+    KeyValueInfo::Dh {
+        p: Some(p.to_vec()),
+        q: q.map(<[u8]>::to_vec),
+        generator: Some(g.to_vec()),
+        public: vec![7],
+        seed: None,
+        pgen_counter: None,
+    }
+}
+
+#[test]
+fn a_dh_peer_is_admitted_only_in_the_agreeing_keys_group() {
+    // The agreeing key fixes the group and the subgroup order the peer's
+    // public value is checked in: a peer value must name the same P and
+    // Generator, and a Q only when it is that order. A peer value without
+    // Q, which only libxmlsec1's reading yields, is of the key's group when
+    // its P and Generator are. Leading zero octets carry no value.
+    let mine = dh(&[0x17], Some(&[0x0b]), &[0x02]);
+    assert!(mine.admits_dh_peer(&dh(&[0x17], Some(&[0x0b]), &[0x02])));
+    assert!(mine.admits_dh_peer(&dh(&[0x00, 0x17], None, &[0x02])));
+    assert!(!mine.admits_dh_peer(&dh(&[0x17], Some(&[0x05]), &[0x02])));
+    assert!(!mine.admits_dh_peer(&dh(&[0x13], None, &[0x02])));
+    assert!(!mine.admits_dh_peer(&dh(&[0x17], None, &[0x03])));
+    // A key without its own order cannot check a peer's value.
+    assert!(!dh(&[0x17], None, &[0x02]).admits_dh_peer(&mine));
+    // Only DH values have a group.
+    let rsa = KeyValueInfo::Rsa {
+        modulus: vec![0xc5],
+        exponent: vec![3],
+    };
+    assert!(!mine.admits_dh_peer(&rsa));
+}
+
 #[test]
 fn a_dh_key_value_without_q_follows_the_group_reading() {
     // XML Encryption 1.1 section 5.6.1 keeps P, Q and Generator together;
