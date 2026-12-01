@@ -546,16 +546,21 @@ unsafe extern "C" fn input_uri_pop_bin(
         name: "max_external_resource_total_bytes",
         max: resources.max_external_resource_total_bytes,
     };
-    // This resource's count stays within its limit, every charge below being
-    // checked; the run may start past the aggregate one, having taken what an
+    // The run may start past the aggregate limit, having taken what an
     // earlier part of its operation (a key read) spent under that part's own
-    // limits.
+    // limits; this resource may stand past its own once the caller lowers
+    // the context's limit between reads. Either is a refusal.
     let Some(left) = per_run.max.checked_sub(budget.external_resources) else {
         errors::limit_exceeded(here, name, per_run.name, per_run.max);
         budget.refused_by.get_or_insert(per_run);
         return -1;
     };
-    let allowance = (per_resource.max - state.read).min(left);
+    let Some(left_here) = per_resource.max.checked_sub(state.read) else {
+        errors::limit_exceeded(here, name, per_resource.name, per_resource.max);
+        budget.refused_by.get_or_insert(per_resource);
+        return -1;
+    };
+    let allowance = left_here.min(left);
     let wanted = allowance
         .checked_add(1)
         .map_or(max_size, |room| room.min(max_size));

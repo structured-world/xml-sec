@@ -163,6 +163,43 @@ fn the_context_limit_fails_a_uri_that_reaches_it() {
     assert_eq!(read_resource_within(0), Some(10));
 }
 
+/// A limit lowered below what a URI already gave refuses its next read
+/// instead of computing an allowance below zero.
+#[test]
+fn a_limit_lowered_below_the_octets_read_refuses_the_next_read() {
+    use crate::ffi::transforms::{xmlSecTransformCreate, xmlSecTransformDestroy};
+    own_process();
+    LEFT.store(usize::MAX, Ordering::Relaxed);
+    // SAFETY: the callback list, the transform and the context are used by
+    // this test alone and released here.
+    unsafe {
+        assert_eq!(xmlSecIOInit(), 0);
+        let registered =
+            xmlSecIORegisterCallbacks(Some(matches), Some(open), Some(read), Some(close));
+        assert_eq!(registered, 0);
+        let ctx = xmlSecTransformCtxCreate();
+        let transform = xmlSecTransformCreate(super::input_uri());
+        assert_eq!(
+            super::xmlSecTransformInputURIOpen(transform, c"test:resource".as_ptr().cast()),
+            0
+        );
+        let pop = (*super::input_uri()).pop_bin.expect("the input klass pops");
+        let mut data = [0_u8; 20];
+        let mut size = 0;
+        (*ctx).uri_read_bytes_limit = 100;
+        assert_eq!(pop(transform, data.as_mut_ptr(), 20, &raw mut size, ctx), 0);
+        assert_eq!(size, 20);
+        (*ctx).uri_read_bytes_limit = 10;
+        assert_eq!(
+            pop(transform, data.as_mut_ptr(), 20, &raw mut size, ctx),
+            -1
+        );
+        xmlSecTransformDestroy(transform);
+        xmlSecTransformCtxDestroy(ctx);
+        xmlSecIOShutdown();
+    }
+}
+
 /// Contexts take the default limit set before they are initialized, and a
 /// copy of a context's preferences carries it; 0 by default, as libxmlsec1.
 #[test]

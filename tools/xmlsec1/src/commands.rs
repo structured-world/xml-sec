@@ -1605,6 +1605,9 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
         resources: xmlsec_compatibility_resources(invocation),
         ..VerificationPolicy::default()
     };
+    let reading = xmlsec_compatibility_xml_reading();
+    policy.xml.x509_name_syntax = reading.x509_name_syntax;
+    policy.xml.dh_key_value_group = reading.dh_key_value_group;
     policy.key_trust.allowed_legacy_signature_algorithms = BTreeSet::from([
         SignatureAlgorithm::RsaSha1,
         SignatureAlgorithm::RsaPssSha1,
@@ -2031,6 +2034,7 @@ fn load_mapped_reference_resources(
     // explicit files are acquired; unmapped document URIs never cause I/O.
     // Payload is moved once into the map and borrowed by every reference.
     let mut mapped = BTreeMap::new();
+    let uri_most = uri_read_most(invocation);
     for option in invocation.values("url-map") {
         let uri = option
             .parameter
@@ -2057,6 +2061,12 @@ fn load_mapped_reference_resources(
                 source,
             })?
             .len();
+        // libxmlsec1 reads a mapped URI only when a reference names it and
+        // fails it there once its reads reach the limit: a file past it is
+        // left out of the map, so a reference to it fails and no other does.
+        if uri_most.is_some_and(|most| length > u64::try_from(most).unwrap_or(u64::MAX)) {
+            continue;
+        }
         let maximum = resources
             .max_external_resource_bytes
             .min(budget.remaining());
@@ -2073,8 +2083,10 @@ fn load_mapped_reference_resources(
         let mut chunk = [0_u8; 8192];
         loop {
             let slack = bytes.capacity() - bytes.len();
+            // A file grown past the URI limit since it was sized fails here.
             let remaining = resources
                 .max_external_resource_bytes
+                .min(uri_most.unwrap_or(usize::MAX))
                 .saturating_sub(bytes.len())
                 .min(slack.saturating_add(budget.remaining()));
             let count = file
@@ -5800,14 +5812,21 @@ fn xmlsec_compatibility_resources(invocation: &Invocation) -> xml_sec::policy::R
     {
         resources.max_xpath_evaluation_work = resources.max_xpath_evaluation_work.min(limit);
     }
-    // libxmlsec1 fails a URI once the octets read from it reach the limit:
-    // one resource gives at most one octet less.
-    if let Ok(Some(limit)) = count_option(invocation, "uri-read-bytes-limit")
-        && let Some(most) = limit.checked_sub(1)
-    {
-        resources.max_external_resource_bytes = resources.max_external_resource_bytes.min(most);
-    }
+    // --uri-read-bytes-limit bounds the URIs this command reads, its mapped
+    // files (see `load_mapped_reference_resources`), not the material limit
+    // embedded keys and certificates share.
     resources
+}
+
+/// The most octets one URI may give under `--uri-read-bytes-limit`: one less
+/// than the limit, as libxmlsec1 fails a URI once the octets read from it
+/// reach it; `None` without a limit or for 0, which lifts it.
+fn uri_read_most(invocation: &Invocation) -> Option<usize> {
+    // Validated before the command ran.
+    count_option(invocation, "uri-read-bytes-limit")
+        .ok()
+        .flatten()
+        .and_then(|limit| limit.checked_sub(1))
 }
 
 /// The RSA and DSA key sizes of the `XmlSecCompatible` profile, which every
@@ -6267,9 +6286,32 @@ fn configure_wrapping_recipients(
     Ok(builder)
 }
 
+/// The `XmlSecCompatible` profile's XML input policy, whose libxmlsec1
+/// readings of X509 lookup names and `DHKeyValue` groups every command of
+/// this boundary takes from the profile itself.
+fn xmlsec_compatibility_xml_reading() -> XmlInputPolicy {
+    xml_sec::policy::PolicyCompiler::new(
+        xml_sec::policy::PolicyProfile::XmlSecCompatible,
+        &xml_sec::provider::RustCryptoProvider,
+        None,
+    )
+    .expect("the compatible profile needs no grant")
+    .policies()
+    .verification
+    .as_ref()
+    .expect("every profile verifies")
+    .xml
+}
+
 fn xmlsec_compatibility_decryption_policy() -> DecryptionPolicy {
     let compatibility = xmlsec_compatibility_encryption_policy();
+    let reading = xmlsec_compatibility_xml_reading();
     DecryptionPolicy {
+        xml: XmlInputPolicy {
+            x509_name_syntax: reading.x509_name_syntax,
+            dh_key_value_group: reading.dh_key_value_group,
+            ..XmlInputPolicy::default()
+        },
         key_establishment: compatibility.key_establishment,
         data_algorithms: compatibility.data_algorithms,
         key_transport_algorithms: compatibility.key_transport_algorithms,

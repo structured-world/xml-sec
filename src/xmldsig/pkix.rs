@@ -204,7 +204,7 @@ fn surface_name_pieces(
         emit("=")?;
         at = skip(at + 1);
         let value = if at < bytes.len() && bytes[at] == b'"' {
-            surface_quoted_value(text, at + 1, &mut emit)?.map(skip)
+            surface_quoted_value(text, at + 1, eu_dss, &mut emit)?.map(skip)
         } else {
             surface_unquoted_value(text, at, separator, &mut emit)?
         };
@@ -234,9 +234,13 @@ fn surface_name_pieces(
 /// the RFC 4514 3 `hexpair` it is; libxmlsec1's escaped-string reader and
 /// Java's `sun.security.x509.AVA` read it so inside quotes too. A backslash before one
 /// hexadecimal digit and anything else is refused, as libxmlsec1 refuses it.
+/// Before any other character libxmlsec1 drops the backslash, while Java,
+/// which EU DSS (`eu_dss`) reads with, takes only an RFC 1779 special there
+/// and refuses the rest.
 fn surface_quoted_value(
     text: &str,
     at: usize,
+    eu_dss: bool,
     emit: &mut impl FnMut(&str) -> Result<(), X509ChainError>,
 ) -> Result<Option<usize>, X509ChainError> {
     let mut chars = text[at..].char_indices();
@@ -253,6 +257,16 @@ fn surface_quoted_value(
                     emit(high.encode_utf8(&mut [0; 4]))?;
                     emit(low.encode_utf8(&mut [0; 4]))?;
                     continue;
+                }
+                // Java's `AVA` specialChars1779.
+                Some((_, next))
+                    if eu_dss
+                        && !matches!(
+                            next,
+                            ',' | '=' | '\n' | '+' | '<' | '>' | '#' | ';' | '\\' | '"'
+                        ) =>
+                {
+                    return Ok(None);
                 }
                 Some((_, next)) => next,
                 None => return Ok(None),
@@ -2681,6 +2695,10 @@ mod tests {
             (EuDss, "CN=\"\\41\",O=b", "CN=A,O=b"),
             (XmlSec, "CN=\"\\41\",O=b", "CN=A,O=b"),
             (XmlSec, "CN=\"\\c3\\a9\",O=b", "CN=é,O=b"),
+            // libxmlsec1 drops a backslash before any other character; Java,
+            // which EU DSS reads with, takes only an RFC 1779 special there.
+            (XmlSec, "CN=\"\\q\",O=b", "CN=q,O=b"),
+            (EuDss, "CN=\"a\\,b\",O=c", "CN=a\\,b,O=c"),
         ] {
             assert!(equal(syntax, surface, canonical), "{syntax:?} {surface:?}");
         }
@@ -2698,6 +2716,7 @@ mod tests {
             // is refused, not sliced through.
             (EuDss, "abcé=value"),
             (EuDss, "€€=a"),
+            (EuDss, "CN=\"\\q\",O=b"),
             (XmlSec, "CN=\"\\4x\",O=b"),
         ] {
             assert!(

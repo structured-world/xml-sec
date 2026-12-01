@@ -50,15 +50,10 @@ fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
         resources(&["--xpath-ops-limit", "0"]).max_xpath_evaluation_work,
         canonical.max_xpath_evaluation_work
     );
-    // libxmlsec1 fails a URI once the octets read from it reach the limit,
-    // so the most one resource may give is one octet less; zero leaves the
-    // profile's own per-resource limit.
+    // The URI read limit bounds what the command reads from its mapped URIs,
+    // not the material limit embedded keys and certificates share.
     assert_eq!(
         resources(&["--uri-read-bytes-limit", "100"]).max_external_resource_bytes,
-        99
-    );
-    assert_eq!(
-        resources(&["--uri-read-bytes-limit", "0"]).max_external_resource_bytes,
         defaults.max_external_resource_bytes
     );
     assert!(matches!(
@@ -265,6 +260,67 @@ fn mapped_references_enforce_individual_and_aggregate_limits() {
         load_mapped_reference_resources(&request, &resources, &mut ExternalMaterialBudget::new(5)),
         Err(CommandError::ExternalMaterialTooLarge { .. })
     ));
+}
+
+#[test]
+fn the_command_reads_xml_as_the_compatible_profile_does() {
+    // The command runs under the XmlSecCompatible profile: X509 lookup names
+    // in libxmlsec1's syntax and a DHKeyValue without Q are read as that
+    // profile reads them, for verification and decryption alike.
+    let request = invocation(&["xmlsec1", "verify", "input.xml"]);
+    let verification = xmlsec_compatibility_verification_policy(&request);
+    assert_eq!(
+        verification.xml.x509_name_syntax,
+        xml_sec::policy::X509NameSyntax::XmlSec
+    );
+    assert_eq!(
+        verification.xml.dh_key_value_group,
+        xml_sec::policy::DhKeyValueGroup::Libxmlsec1
+    );
+    let decryption = xmlsec_compatibility_decryption_policy();
+    assert_eq!(
+        decryption.xml.dh_key_value_group,
+        xml_sec::policy::DhKeyValueGroup::Libxmlsec1
+    );
+}
+
+#[test]
+fn the_uri_read_limit_bounds_mapped_resources_only() {
+    // libxmlsec1 applies --uri-read-bytes-limit to the octets read from a
+    // data source URI, failing it once they reach the limit. The command
+    // reads its URIs from --url-map files, so a file of the limit or more is
+    // not mapped and a reference to it fails, while one octet less is read;
+    // embedded keys and certificates keep the profile's material limit.
+    let directory = tempfile::tempdir().unwrap();
+    let small = directory.path().join("small");
+    let large = directory.path().join("large");
+    fs::write(&small, [b'x'; 99]).unwrap();
+    fs::write(&large, [b'x'; 100]).unwrap();
+    let request = invocation(&[
+        "xmlsec1",
+        "verify",
+        "--uri-read-bytes-limit",
+        "100",
+        "--url-map:urn:small",
+        small.to_str().unwrap(),
+        "--url-map:urn:large",
+        large.to_str().unwrap(),
+    ]);
+    let resources = xmlsec_compatibility_resources(&request);
+    assert_eq!(
+        resources.max_external_resource_bytes,
+        xmlsec_compatibility_resources(&invocation(&["xmlsec1", "verify", "input.xml"]))
+            .max_external_resource_bytes,
+        "the material limit is not the URI limit"
+    );
+    let map = load_mapped_reference_resources(
+        &request,
+        &resources,
+        &mut ExternalMaterialBudget::new(1 << 20),
+    )
+    .unwrap();
+    assert_eq!(map["urn:small"].len(), 99);
+    assert!(!map.contains_key("urn:large"));
 }
 
 #[test]
