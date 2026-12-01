@@ -30,7 +30,7 @@ impl SignContext<'_> {
     /// ```
     /// use xml_sec::XmlDocument;
     /// use xml_sec::policy::SigningPolicy;
-    /// use xml_sec::xmldsig::{ExternalResourceKind, HmacSigningKey, SignContext, UriTypeSet};
+    /// use xml_sec::xmldsig::{ExternalResourceKind, SignContext, UriTypeSet};
     ///
     /// let template = concat!(
     ///     r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
@@ -42,8 +42,8 @@ impl SignContext<'_> {
     /// let mut policy = SigningPolicy::default();
     /// policy.uris.references = UriTypeSet::ALL;
     /// let document = XmlDocument::parse(template)?;
-    /// let key = HmacSigningKey::new(vec![0x61; 32])?;
-    /// let needed = SignContext::new(&key)
+    /// // The signer may list what it needs before choosing its key.
+    /// let needed = SignContext::without_key()
     ///     .policy(policy)
     ///     .needed_resources(&document)?;
     /// assert_eq!(needed.len(), 1);

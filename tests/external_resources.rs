@@ -543,8 +543,8 @@ mod signing {
     #[test]
     fn the_external_references_of_the_template_are_listed() {
         let document = XmlDocument::parse(template()).expect("the template parses");
-        let key = key();
-        let listed = SignContext::new(&key)
+        // Listing reads the template alone: the signer may not have a key yet.
+        let listed = SignContext::without_key()
             .policy(policy())
             .needed_resources(&document)
             .expect("the listing completes");
