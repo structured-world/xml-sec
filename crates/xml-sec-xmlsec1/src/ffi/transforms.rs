@@ -23,7 +23,7 @@ use super::list::{
 };
 use super::nodeset::{XmlSecNodeSet, xmlSecNodeSetDestroy};
 use super::tree::xmlStrEqual;
-use super::{contain, free, malloc, write_stream};
+use super::{ALLOC_MODE_DOUBLE, contain, free, malloc, write_stream};
 use xml_sec::policy::{EmptyDigestInput, PolicyViolation};
 use xml_sec::xmldsig::{ExternalUriLocation, UriClass};
 
@@ -813,6 +813,9 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCreate(
                 xmlSecTransformDestroy(transform);
                 return null;
             }
+            // Input and output grow by appends: libxmlsec1 doubles them.
+            (*transform).in_buf.alloc_mode = ALLOC_MODE_DOUBLE;
+            (*transform).out_buf.alloc_mode = ALLOC_MODE_DOUBLE;
             // A key derivation or agreement takes a shared secret in and
             // gives a key out: both buffers hold secrets.
             if klass.usage & (USAGE_KEY_DERIVATION_METHOD | USAGE_AGREEMENT_METHOD) != 0 {

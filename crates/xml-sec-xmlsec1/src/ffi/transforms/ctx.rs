@@ -62,6 +62,7 @@ pub(crate) struct XmlSecTransformCtx {
     pub(crate) flags: c_uint,
     pub(crate) max_depth: c_uint,
     pub(crate) binary_chunk_size: usize,
+    pub(crate) uri_read_bytes_limit: usize,
     pub(crate) xpath_ops_limit: usize,
     pub(crate) enabled_uris: c_uint,
     pub(crate) enabled_transforms: XmlSecPtrList,
@@ -505,6 +506,32 @@ static DEFAULT_MAX_DEPTH: AtomicU32 = AtomicU32::new(16);
 /// `max_xpath_evaluation_work`, and 0 leaves the policy's alone.
 static DEFAULT_XPATH_OPS_LIMIT: AtomicUsize = AtomicUsize::new(1_000_000);
 
+/// The `uriReadBytesLimit` of contexts initialized from now on, the
+/// documented initial value of the libxmlsec1 ABI: 0, no limit of the
+/// context's own. Like the `XPath` operations limit it is not a policy
+/// default: a context's limit only narrows the pinned policy's
+/// `max_external_resource_bytes`.
+static DEFAULT_URI_READ_BYTES_LIMIT: AtomicUsize = AtomicUsize::new(0);
+
+/// `xmlSecTransformCtxGetDefaultUriReadBytesLimit`.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformCtxGetDefaultUriReadBytesLimit() -> usize {
+    DEFAULT_URI_READ_BYTES_LIMIT.load(Ordering::Relaxed)
+}
+
+/// `xmlSecTransformCtxSetDefaultUriReadBytesLimit`: 0 lifts the context's
+/// own limit.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformCtxSetDefaultUriReadBytesLimit(limit: usize) {
+    DEFAULT_URI_READ_BYTES_LIMIT.store(limit, Ordering::Relaxed);
+}
+
 /// `xmlSecTransformCtxGetDefaultXpathOpsLimit`.
 ///
 /// # Safety
@@ -817,6 +844,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxInitialize(
             (*ctx).enabled_uris = URI_TYPES_DEFAULT;
             (*ctx).binary_chunk_size = xmlSecTransformCtxGetDefaultBinaryChunkSize();
             (*ctx).max_depth = xmlSecTransformCtxGetDefaultMaxDepth();
+            (*ctx).uri_read_bytes_limit = xmlSecTransformCtxGetDefaultUriReadBytesLimit();
             (*ctx).xpath_ops_limit = xmlSecTransformCtxGetDefaultXpathOpsLimit();
         }
         0
@@ -881,7 +909,8 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxReset(ctx: *mut XmlSecTransfor
 }
 
 /// `xmlSecTransformCtxCopyUserPref`: copies the user settings (user data,
-/// flags, depth, enabled URIs and transforms, pre-execute callback).
+/// flags, depth, chunk size, URI read and `XPath` limits, enabled URIs and
+/// transforms, pre-execute callback).
 ///
 /// # Safety
 /// Each pointer is null or an initialized context.
@@ -914,6 +943,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxCopyUserPref(
             target.flags = source.flags;
             target.max_depth = source.max_depth;
             target.binary_chunk_size = source.binary_chunk_size;
+            target.uri_read_bytes_limit = source.uri_read_bytes_limit;
             target.xpath_ops_limit = source.xpath_ops_limit;
             target.enabled_uris = source.enabled_uris;
             target.pre_exec_callback = source.pre_exec_callback;

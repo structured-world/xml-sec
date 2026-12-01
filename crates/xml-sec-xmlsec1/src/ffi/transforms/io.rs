@@ -162,10 +162,23 @@ pub(crate) unsafe extern "C" fn xmlSecIORegisterCallbacks(
     close: CloseCallback,
 ) -> c_int {
     contain(-1, || {
+        let here = here!("xmlSecIORegisterCallbacks");
+        // Every callback is required, as libxmlsec1 asserts: a set that
+        // opens a resource must read and close it too.
         let Some(matches) = matches else {
-            errors::assertion(here!("xmlSecIORegisterCallbacks"), c"matchFunc != NULL");
+            errors::assertion(here, c"matchFunc != NULL");
             return -1;
         };
+        for (missing, assertion) in [
+            (open.is_none(), c"openFunc != NULL"),
+            (read.is_none(), c"readFunc != NULL"),
+            (close.is_none(), c"closeFunc != NULL"),
+        ] {
+            if missing {
+                errors::assertion(here, assertion);
+                return -1;
+            }
+        }
         let item = Box::into_raw(Box::new(IoCallbacks {
             matches,
             open,
@@ -357,8 +370,9 @@ pub(crate) unsafe fn open(
             io_failed(format!("no matching handler for URI='{shown}'"));
             return -1;
         };
+        // Registration requires every callback.
         let Some(open) = found.open else {
-            io_failed(format!("no open callback for URI='{shown}'"));
+            errors::assertion(here, c"callbacks->opencallback != NULL");
             return -1;
         };
         let callbacks = *found;
@@ -394,9 +408,16 @@ pub(crate) unsafe extern "C" fn xmlSecTransformInputURIClose(
         let state = input_uri_or!(transform, "xmlSecTransformInputURIClose", -1);
         let mut result = 0;
         // SAFETY: the transform's own copy of the set it opened with.
-        let close = unsafe { state.callbacks.as_ref() }.and_then(|set| set.close);
-        if let Some(close) = close
-            && !state.context.is_null()
+        let set = unsafe { state.callbacks.as_ref() }.filter(|_| !state.context.is_null());
+        // Registration requires every callback.
+        if set.is_some_and(|set| set.close.is_none()) {
+            errors::assertion(
+                here!("xmlSecTransformInputURIClose"),
+                c"ctx->clbks->closecallback != NULL",
+            );
+            return -1;
+        }
+        if let Some(close) = set.and_then(|set| set.close)
             // SAFETY: the context the open callback returned.
             && unsafe { close(state.context) } != 0
         {
@@ -411,6 +432,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformInputURIClose(
             result = -1;
         }
         state.context = std::ptr::null_mut();
+        state.read = 0;
         if !state.callbacks.is_null() {
             // SAFETY: the copy `open` leaked.
             drop(unsafe { Box::from_raw(state.callbacks) });
@@ -484,13 +506,18 @@ unsafe extern "C" fn input_uri_pop_bin(
     let here = here!("xmlSecTransformInputURIPopBin");
     let name = c"input-uri".as_ptr();
     // SAFETY: the set the transform opened with, while registered.
-    let read = unsafe { state.callbacks.as_ref() }.and_then(|set| set.read);
-    let Some(read) = read.filter(|_| !state.context.is_null()) else {
+    let Some(set) = (unsafe { state.callbacks.as_ref() }).filter(|_| !state.context.is_null())
+    else {
         // A transform that never opened its URI has no data, not an empty
         // resource: libxmlsec1 fails the read rather than end the input.
-        errors::internal(here, name, c"URI was not open or has no read callback");
+        errors::internal(here, name, c"URI was not open");
         // SAFETY: `size` is writable.
         unsafe { size.write(0) };
+        return -1;
+    };
+    // Registration requires every callback.
+    let Some(read) = set.read else {
+        errors::assertion(here, c"ctx->clbks->readcallback != NULL");
         return -1;
     };
     // SAFETY: an initialized context.
@@ -498,11 +525,22 @@ unsafe extern "C" fn input_uri_pop_bin(
         return -1;
     };
     let resources = pinned.of(served).resources();
+    // libxmlsec1 fails a URI once the octets read from it reach the
+    // context's `uriReadBytesLimit`: one octet less is the most it gives, and
+    // a context limit only narrows the policy's per-resource one.
+    // SAFETY: an initialized context.
+    let narrowed = unsafe { (*ctx).uri_read_bytes_limit }
+        .checked_sub(1)
+        .filter(|most| *most < resources.max_external_resource_bytes);
     // SAFETY: the context's run budget.
     let budget = unsafe { run_budget(ctx) };
     let per_resource = Limit {
-        name: "max_external_resource_bytes",
-        max: resources.max_external_resource_bytes,
+        name: if narrowed.is_some() {
+            "uriReadBytesLimit"
+        } else {
+            "max_external_resource_bytes"
+        },
+        max: narrowed.unwrap_or(resources.max_external_resource_bytes),
     };
     let per_run = Limit {
         name: "max_external_resource_total_bytes",
@@ -921,8 +959,16 @@ pub(crate) unsafe extern "C" fn xmlSecBufferCreateOutputBuffer(
     buf: *mut XmlSecBuffer,
 ) -> *mut OutputBuffer {
     contain(std::ptr::null_mut(), || {
-        // SAFETY: the buffer keeps `buf` as the callbacks' context only.
+        check!(
+            !buf.is_null(),
+            "xmlSecBufferCreateOutputBuffer",
+            c"buf != NULL",
+            std::ptr::null_mut()
+        );
+        // SAFETY: the buffer keeps `buf` as the callbacks' context only; the
+        // output is appended to it, so it doubles, as libxmlsec1 sets it.
         unsafe {
+            (*buf).alloc_mode = crate::ffi::ALLOC_MODE_DOUBLE;
             xmlOutputBufferCreateIO(
                 Some(buffer_write),
                 Some(buffer_close),

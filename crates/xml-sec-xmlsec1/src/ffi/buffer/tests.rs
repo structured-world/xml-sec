@@ -124,11 +124,14 @@ fn creation_allocates_like_libxmlsec1() {
 }
 
 /// Appending and prepending keep the order, and growth follows the
-/// buffer's mode: double mode grows to twice the needed size plus 32.
+/// buffer's mode: double mode, which a buffer that grows by appends sets
+/// itself, grows to twice the needed size plus 32.
 #[test]
 fn append_and_prepend_grow_by_the_mode() {
     let _defaults = defaults();
     let buf = Buffer::new(0);
+    // SAFETY: the buffer is live.
+    unsafe { (*buf.0).alloc_mode = ALLOC_MODE_DOUBLE };
     assert_eq!(buf.append(b"world"), 0);
     // SAFETY: the buffer is live and the slice readable.
     let prepended = unsafe { xmlSecBufferPrepend(buf.0, b"hello ".as_ptr(), 6) };
@@ -173,6 +176,26 @@ fn default_mode_applies_to_new_buffers() {
     // SAFETY: as above.
     unsafe { xmlSecBufferSetDefaultAllocMode(ALLOC_MODE_DOUBLE, 0) };
     assert_eq!(Buffer::new(100).max_size(), 108);
+}
+
+/// A buffer sized from input grows exactly unless asked otherwise:
+/// libxmlsec1 defaults to `xmlSecAllocModeExact`, so a size derived from
+/// untrusted input carries no doubling.
+#[test]
+fn a_new_buffer_allocates_exactly_by_default() {
+    let _defaults = defaults();
+    let buf = Buffer::new(2000);
+    // SAFETY: the buffer is live.
+    assert_eq!(unsafe { (*buf.0).alloc_mode }, ALLOC_MODE_EXACT);
+    assert_eq!(buf.max_size(), 2008);
+    // Nothing removed is nothing done, also from a buffer with no data.
+    let empty = Buffer::new(0);
+    // SAFETY: the buffers are live.
+    unsafe {
+        assert_eq!(xmlSecBufferRemoveHead(empty.0, 0), 0);
+        assert_eq!(xmlSecBufferRemoveTail(empty.0, 0), 0);
+        assert_eq!(xmlSecBufferRemoveHead(empty.0, 4), 0);
+    }
 }
 
 /// Removed bytes are zeroed, as callers read the data up to `maxSize`.

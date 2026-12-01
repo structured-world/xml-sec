@@ -50,6 +50,27 @@ fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
         resources(&["--xpath-ops-limit", "0"]).max_xpath_evaluation_work,
         canonical.max_xpath_evaluation_work
     );
+    // libxmlsec1 fails a URI once the octets read from it reach the limit,
+    // so the most one resource may give is one octet less; zero leaves the
+    // profile's own per-resource limit.
+    assert_eq!(
+        resources(&["--uri-read-bytes-limit", "100"]).max_external_resource_bytes,
+        99
+    );
+    assert_eq!(
+        resources(&["--uri-read-bytes-limit", "0"]).max_external_resource_bytes,
+        defaults.max_external_resource_bytes
+    );
+    assert!(matches!(
+        validate_resource_options(&invocation(&[
+            "xmlsec1",
+            "verify",
+            "--uri-read-bytes-limit",
+            "-1",
+            "input.xml"
+        ])),
+        Err(CommandError::Usage(_))
+    ));
     for invalid in ["-1", "many"] {
         assert!(matches!(
             validate_resource_options(&invocation(&[

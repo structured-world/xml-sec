@@ -55,6 +55,7 @@ const GENERIC_OPTIONS: &[&str] = &[
     "crypto",
     "crypto-config",
     "xpath-ops-limit",
+    "uri-read-bytes-limit",
     "verbose",
     "print-crypto-library-errors",
     "help",
@@ -5757,11 +5758,12 @@ fn count_option(invocation: &Invocation, option: &str) -> Result<Option<usize>, 
         .transpose()
 }
 
-/// Refuses a `--max-key-info-children` or `--xpath-ops-limit` that is not a
-/// count, before any input is read.
+/// Refuses a `--max-key-info-children`, `--xpath-ops-limit` or
+/// `--uri-read-bytes-limit` that is not a count, before any input is read.
 fn validate_resource_options(invocation: &Invocation) -> Result<(), CommandError> {
     count_option(invocation, "max-key-info-children")?;
     count_option(invocation, "xpath-ops-limit")?;
+    count_option(invocation, "uri-read-bytes-limit")?;
     Ok(())
 }
 
@@ -5797,6 +5799,13 @@ fn xmlsec_compatibility_resources(invocation: &Invocation) -> xml_sec::policy::R
         && limit != 0
     {
         resources.max_xpath_evaluation_work = resources.max_xpath_evaluation_work.min(limit);
+    }
+    // libxmlsec1 fails a URI once the octets read from it reach the limit:
+    // one resource gives at most one octet less.
+    if let Ok(Some(limit)) = count_option(invocation, "uri-read-bytes-limit")
+        && let Some(most) = limit.checked_sub(1)
+    {
+        resources.max_external_resource_bytes = resources.max_external_resource_bytes.min(most);
     }
     resources
 }

@@ -190,6 +190,8 @@ unsafe extern "C" fn mem_buf_initialize(transform: *mut XmlSecTransform) -> c_in
         );
         return -1;
     }
+    // The store grows by appends of the output: libxmlsec1 doubles it.
+    buffer.alloc_mode = super::super::ALLOC_MODE_DOUBLE;
     0
 }
 

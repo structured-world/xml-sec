@@ -815,7 +815,9 @@ unsafe extern "C" fn der_xml_read(
         // SAFETY: a zeroed buffer is initialized here and finalized below;
         // the node is a live element.
         unsafe {
-            if xmlSecBufferInitialize(buffer, 256) < 0 {
+            // libxmlsec1's initial room for a DER-encoded key value; the
+            // buffer now grows exactly, so it starts large enough for a key.
+            if xmlSecBufferInitialize(buffer, 2048) < 0 {
                 errors::internal(here, object_name, c"xmlSecBufferInitialize");
                 return -1;
             }

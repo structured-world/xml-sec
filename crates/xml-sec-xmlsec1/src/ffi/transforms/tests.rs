@@ -19,6 +19,24 @@ use crate::ffi::list::{xmlSecPtrListGetItem, xmlSecPtrListGetSize};
 use crate::ffi::tree::nodes;
 use std::ffi::{CStr, c_int};
 
+/// The buffers a transform grows by appends double, as libxmlsec1 sets
+/// them, while a buffer sized from input stays exact by default: a
+/// transform's input and output and the memory buffer transform's store.
+#[test]
+fn the_buffers_a_transform_appends_to_double() {
+    use crate::ffi::ALLOC_MODE_DOUBLE;
+    // SAFETY: a built-in klass; the transform is destroyed once.
+    unsafe {
+        let transform = xmlSecTransformCreate(mem_buf());
+        assert!(!transform.is_null());
+        assert_eq!((*transform).in_buf.alloc_mode, ALLOC_MODE_DOUBLE);
+        assert_eq!((*transform).out_buf.alloc_mode, ALLOC_MODE_DOUBLE);
+        let store = super::builtin::xmlSecTransformMemBufGetBuffer(transform);
+        assert_eq!((*store).alloc_mode, ALLOC_MODE_DOUBLE);
+        xmlSecTransformDestroy(transform);
+    }
+}
+
 fn name(klass: *const XmlSecTransformKlass) -> String {
     // SAFETY: built-in klass names are static NUL-terminated strings.
     unsafe { CStr::from_ptr((*klass).name.cast()) }

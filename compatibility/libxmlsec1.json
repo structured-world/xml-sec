@@ -131,7 +131,7 @@
     },
     "native-cli-resource-options": {
       "outcome": "compatibility-profile-only",
-      "rationale": "The native CLI maps this libxmlsec1 limit onto the compatibility profile's typed resource policy: the KeyInfo child count, which the core takes over every child before selecting a key (libxmlsec1 stops at the child that yields it) and caps at its own ceiling, so the profile keeps that ceiling rather than libxmlsec1's default of 10; and the XPath evaluation work, which the core measures itself rather than in libxml2 operations.",
+      "rationale": "The native CLI maps this libxmlsec1 limit onto the compatibility profile's typed resource policy: the KeyInfo child count, which the core takes over every child before selecting a key (libxmlsec1 stops at the child that yields it) and caps at its own ceiling, so the profile keeps that ceiling rather than libxmlsec1's default of 10; the XPath evaluation work, which the core measures itself rather than in libxml2 operations; and the octets one external resource may give, one less than the URI read limit because libxmlsec1 fails a URI once the octets read reach it, never widening the profile's own per-resource limit.",
       "evidence": "native-cli-tests"
     },
     "native-rsa-pss-uri": {
@@ -24814,6 +24814,13 @@
     },
     {
       "kind": "cli-option",
+      "name": "--uri-read-bytes-limit",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam uriReadBytesLimitParam = { xmlSecAppCmdLineTopicCryptoConfig, \"--uri-read-bytes-limit\", NULL, \"--uri-read-bytes-limit <limit>\" \"\\n\\tsets the limit on the total number of bytes read from a data source uri to <limit>; \" \"\\n\\tset to 0 to disable the limit (default)\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "classification": "native-cli-resource-options"
+    },
+    {
+      "kind": "cli-option",
       "name": "--url-map",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam urlMapParam = { xmlSecAppCmdLineTopicDSigCommon | xmlSecAppCmdLineTopicEncCommon, \"--url-map\", NULL, \"--url-map:<url> <file>\" \"\\n\\tmaps a given <url> to the given <file> for loading external resources\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
@@ -29932,6 +29939,16 @@
     },
     {
       "kind": "export-function",
+      "name": "xmlSecTransformCtxGetDefaultUriReadBytesLimit",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "XMLSEC_EXPORT xmlSecSize xmlSecTransformCtxGetDefaultUriReadBytesLimit(void);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "export-function",
       "name": "xmlSecTransformCtxGetDefaultXpathOpsLimit",
       "source": "include/xmlsec/transforms.h",
       "detail": "XMLSEC_EXPORT xmlSecSize xmlSecTransformCtxGetDefaultXpathOpsLimit(void);",
@@ -30015,6 +30032,16 @@
       "name": "xmlSecTransformCtxSetDefaultMaxDepth",
       "source": "include/xmlsec/transforms.h",
       "detail": "XMLSEC_EXPORT void xmlSecTransformCtxSetDefaultMaxDepth(unsigned int maxDepth);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecTransformCtxSetDefaultUriReadBytesLimit",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "XMLSEC_EXPORT void xmlSecTransformCtxSetDefaultUriReadBytesLimit(xmlSecSize uriReadBytesLimit);",
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
@@ -40318,6 +40345,17 @@
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_H",
         "#if !defined(XMLSEC_TRANSFORM_CTX_DEFAULT_MAX_DEPTH)"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_TRANSFORM_CTX_DEFAULT_URI_READ_BYTES_LIMIT",
+      "source": "include/xmlsec/private.h",
+      "detail": "#define XMLSEC_TRANSFORM_CTX_DEFAULT_URI_READ_BYTES_LIMIT ((xmlSecSize)0)",
+      "conditions": [
+        "#ifndef XMLSEC_PRIVATE_H",
+        "#if !defined(XMLSEC_TRANSFORM_CTX_DEFAULT_URI_READ_BYTES_LIMIT)"
       ],
       "classification": "binary-c-surface"
     },
@@ -56164,7 +56202,7 @@
       "kind": "struct-layout",
       "name": "_xmlSecTransformCtx",
       "source": "include/xmlsec/transforms.h",
-      "detail": "struct _xmlSecTransformCtx { void* userData; unsigned int flags; unsigned int maxDepth; xmlSecSize binaryChunkSize; xmlSecSize xpathOpsLimit; xmlSecTransformUriType enabledUris; xmlSecPtrList enabledTransforms; xmlSecTransformCtxPreExecuteCallback preExecCallback; xmlSecKeyInfoCtxPtr parentKeyInfoCtx; xmlSecBufferPtr result; xmlSecTransformStatus status; xmlChar* uri; xmlChar* xptrExpr; xmlSecTransformPtr first; xmlSecTransformPtr last; xmlSecPtrListPtr extraKeyData; void* reserved0; };",
+      "detail": "struct _xmlSecTransformCtx { void* userData; unsigned int flags; unsigned int maxDepth; xmlSecSize binaryChunkSize; xmlSecSize uriReadBytesLimit; xmlSecSize xpathOpsLimit; xmlSecTransformUriType enabledUris; xmlSecPtrList enabledTransforms; xmlSecTransformCtxPreExecuteCallback preExecCallback; xmlSecKeyInfoCtxPtr parentKeyInfoCtx; xmlSecBufferPtr result; xmlSecTransformStatus status; xmlChar* uri; xmlChar* xptrExpr; xmlSecTransformPtr first; xmlSecTransformPtr last; xmlSecPtrListPtr extraKeyData; void* reserved0; };",
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
