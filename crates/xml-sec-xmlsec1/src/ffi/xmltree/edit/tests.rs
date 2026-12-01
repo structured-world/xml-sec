@@ -294,6 +294,43 @@ fn an_element_whose_namespace_cannot_be_declared_is_not_left_linked() {
 }
 
 #[test]
+fn a_child_whose_line_feed_cannot_follow_it_is_taken_back() {
+    // A line feed the tree refuses fails the edit after the element is
+    // linked: the call takes the element back, so a null result leaves the
+    // parent with exactly the children it had and a caller-owned child
+    // detached, as the sibling edits already do.
+    let xml = "<r><s/></r>";
+    let bad = b"\xff\0";
+    // SAFETY: handles are validated by each call; the document is freed once;
+    // the default line feed is restored before the strings go.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        let root = xsDocGetRootElement(doc);
+        let before = nodes::first_child(root);
+        let saved = super::xmlSecGetDefaultLineFeed();
+        super::xmlSecSetDefaultLineFeed(bad.as_ptr());
+        let added = xmlSecAddChild(root, c"c".as_ptr().cast(), std::ptr::null());
+        let orphan = xsNewDocNode(
+            doc,
+            std::ptr::null_mut(),
+            c"o".as_ptr().cast(),
+            std::ptr::null(),
+        );
+        let linked = xmlSecAddChildNode(root, orphan);
+        super::xmlSecSetDefaultLineFeed(saved);
+        assert!(added.is_null() && linked.is_null());
+        assert_eq!(nodes::first_child(root), before);
+        assert!(nodes::next(before).is_null(), "no child was left behind");
+        assert!(
+            nodes::parent(orphan).is_null(),
+            "the caller's child is detached"
+        );
+        xsFreeNode(orphan);
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
 fn content_is_kept_when_the_replacement_is_not_a_tree_node() {
     // An attribute cannot become content: the call fails before the old
     // children are released.

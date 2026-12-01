@@ -761,8 +761,8 @@ pub(crate) unsafe extern "C" fn xmlSecDSigReferenceCtxDestroy(ctx: *mut XmlSecDS
 }
 
 /// `xmlSecDSigReferenceCtxInitialize`: a context of a `Reference` of
-/// `dsig_ctx`, with its enabled transforms, URIs, callback, user data and
-/// transform flags.
+/// `dsig_ctx`, with the user settings of its transform context, then its
+/// reference transforms, URIs, callback, user data and transform flags.
 ///
 /// # Safety
 /// `ctx` is null or writable; `dsig_ctx` null or an initialized context.
@@ -798,6 +798,17 @@ pub(crate) unsafe extern "C" fn xmlSecDSigReferenceCtxInitialize(
                 errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxInitialize");
                 return -1;
             }
+            // The application's transform settings (flags, limits, chunk
+            // size) reach every Reference; the per-reference ones follow.
+            if super::transforms::ctx::xmlSecTransformCtxCopyUserPref(
+                &raw mut context.transform_ctx,
+                &raw mut parent.transform_ctx,
+            ) < 0
+            {
+                errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxCopyUserPref");
+                return -1;
+            }
+            super::list::xmlSecPtrListEmpty(&raw mut context.transform_ctx.enabled_transforms);
             if !parent.enabled_reference_transforms.is_null()
                 && xmlSecPtrListCopy(
                     &raw mut context.transform_ctx.enabled_transforms,

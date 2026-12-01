@@ -23,8 +23,9 @@ use super::list::{
 };
 use super::nodeset::{XmlSecNodeSet, xmlSecNodeSetDestroy};
 use super::tree::xmlStrEqual;
-use super::{contain, free, malloc, write_stream};
+use super::{ALLOC_MODE_DOUBLE, contain, free, malloc, write_stream};
 use xml_sec::policy::{EmptyDigestInput, PolicyViolation};
+use xml_sec::xmldsig::{ExternalUriLocation, UriClass};
 
 pub(crate) mod builtin;
 pub(crate) mod caller;
@@ -737,42 +738,20 @@ pub(crate) unsafe extern "C" fn xmlSecTransformUriTypeCheck(kind: c_uint, uri: *
             // SAFETY: a NUL-terminated string.
             unsafe { std::ffi::CStr::from_ptr(uri.cast()) }.to_bytes()
         };
-        let uri_type: c_uint = if text.is_empty() {
-            0x0001
-        } else if text[0] == b'#' {
-            0x0002
-        } else if !has_scheme(text)
-            || text
-                .get(..5)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:"))
-        {
-            0x0004
-        } else {
-            0x0008
+        // The core classifies the URI; this maps the class to libxmlsec1's
+        // bits. The lossy reading keeps every ASCII byte, which are all the
+        // classification reads.
+        let text = String::from_utf8_lossy(text);
+        let uri_type: c_uint = match UriClass::of(&text) {
+            UriClass::Empty => 0x0001,
+            UriClass::SameDocument => 0x0002,
+            UriClass::External => match ExternalUriLocation::of(&text) {
+                ExternalUriLocation::Local => 0x0004,
+                ExternalUriLocation::Remote => 0x0008,
+            },
         };
         c_int::from(uri_type & kind != 0)
     })
-}
-
-/// Whether `uri` starts with a scheme, `ALPHA *( ALPHA / DIGIT / "+" / "-" /
-/// "." ) ":"` (RFC 3986 3.1). On Windows a single letter before the colon is
-/// a drive letter (`C:/file.xml`), not a scheme.
-fn has_scheme(uri: &[u8]) -> bool {
-    let Some((&first, rest)) = uri.split_first() else {
-        return false;
-    };
-    if !first.is_ascii_alphabetic() {
-        return false;
-    }
-    for (index, &byte) in rest.iter().enumerate() {
-        if byte == b':' {
-            return !cfg!(windows) || index > 0;
-        }
-        if !(byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')) {
-            return false;
-        }
-    }
-    false
 }
 
 /// `xmlSecTransformCreate`: a new transform of klass `id`, initialized by the
@@ -834,6 +813,9 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCreate(
                 xmlSecTransformDestroy(transform);
                 return null;
             }
+            // Input and output grow by appends: libxmlsec1 doubles them.
+            (*transform).in_buf.alloc_mode = ALLOC_MODE_DOUBLE;
+            (*transform).out_buf.alloc_mode = ALLOC_MODE_DOUBLE;
             // A key derivation or agreement takes a shared secret in and
             // gives a key out: both buffers hold secrets.
             if klass.usage & (USAGE_KEY_DERIVATION_METHOD | USAGE_AGREEMENT_METHOD) != 0 {

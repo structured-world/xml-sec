@@ -96,7 +96,7 @@ impl<'a> SharedKeySourceParseBudget<'a> {
             },
             key_info: crate::xmldsig::parse::KeyInfoParsingSession::new(resources)
                 .map_err(super::agreement::map_key_info_error)?
-                .with_key_names(policy.xml.key_names),
+                .with_xml(*policy.xml),
             reference_ancestry: Vec::new(),
         })
     }

@@ -703,6 +703,31 @@ fn a_dh_peer_of_another_group_is_no_party() {
                 agree_with(&other, &admitting, &mut usage),
                 Err(XmlEncError::KeyNotFound)
             ));
+            // A peer value without Q, as libxmlsec1's reading admits it, is of
+            // the recipient's group when its P and Generator are: the order
+            // is the recipient's own. A Q it does carry must be that order.
+            let mut orderless = peer_material.clone();
+            let KeyValueInfo::Dh { q, .. } = &mut orderless.value else {
+                panic!("a DH key value with its group");
+            };
+            let order = q.take().expect("the peer's order");
+            assert_eq!(
+                agree_with(&orderless, &admitting, &mut usage)
+                    .expect("the order is the recipient's")
+                    .as_slice(),
+                derived.as_slice()
+            );
+            let mut wrong_order = peer_material.clone();
+            let KeyValueInfo::Dh { q, .. } = &mut wrong_order.value else {
+                panic!("a DH key value with its group");
+            };
+            let mut other_order = order;
+            other_order[0] ^= 1;
+            *q = Some(other_order);
+            assert!(matches!(
+                agree_with(&wrong_order, &admitting, &mut usage),
+                Err(XmlEncError::KeyNotFound)
+            ));
             let default = xml_sec::policy::KeyEstablishmentPolicy::default();
             assert!(matches!(
                 agree_with(peer_material, &default, &mut usage),

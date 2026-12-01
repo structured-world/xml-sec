@@ -548,6 +548,21 @@ impl OaepDigestAlgorithm {
             _ => false,
         }
     }
+
+    /// Octets of the digest output, `hLen` of RFC 8017.
+    pub(crate) const fn output_len(self) -> usize {
+        match self {
+            #[cfg(feature = "legacy-algorithms")]
+            Self::Md5 => 16,
+            #[cfg(feature = "legacy-algorithms")]
+            Self::Ripemd160 => 20,
+            Self::Sha1 => 20,
+            Self::Sha224 | Self::Sha3_224 => 28,
+            Self::Sha256 | Self::Sha3_256 => 32,
+            Self::Sha384 | Self::Sha3_384 => 48,
+            Self::Sha512 | Self::Sha3_512 => 64,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1239,6 +1254,21 @@ pub enum XmlEncError {
     /// Authenticated content decryption failed (GCM or ChaCha20-Poly1305).
     #[error("AEAD authentication failed")]
     AeadAuthenticationFailed,
+    /// A transport key's modulus cannot carry the content key under the
+    /// transport's encoding (RFC 8017 sections 7.1.1 and 7.2.1).
+    #[error(
+        "{transport:?} needs {overhead} encoding bytes beside a {content_key_len}-byte content key, more than a {modulus_len}-byte modulus holds"
+    )]
+    KeyTransportCapacity {
+        /// Transport method encoding the content key.
+        transport: KeyTransportAlgorithm,
+        /// Octets of the recipient's RSA modulus.
+        modulus_len: usize,
+        /// Octets the encoding adds to the message it carries.
+        overhead: usize,
+        /// Octets of the content key to carry.
+        content_key_len: usize,
+    },
     /// A supplied content key is not the expected size.
     #[error("{algorithm:?} requires a {expected}-byte key, got {actual}")]
     InvalidKeySize {

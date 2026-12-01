@@ -1250,7 +1250,9 @@ fn a_replay_resolves_a_caller_step_from_its_own_uri() {
         ) -> Result<CallerData<'a>, CallerTransformError> {
             Ok(match input {
                 CallerInput::Octets(bytes) => CallerData::Octets(bytes.to_vec()),
-                CallerInput::NodeSet(nodes) => CallerData::NodeSet(Box::new(nodes.to_vec())),
+                CallerInput::NodeSet(nodes) => CallerData::NodeSet(Box::new(
+                    crate::xmldsig::caller::SelectedNodeSet::from(nodes),
+                )),
             })
         }
     }

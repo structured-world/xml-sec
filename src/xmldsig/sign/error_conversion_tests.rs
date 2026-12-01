@@ -59,6 +59,47 @@ fn dsa_q_width_mismatch_is_candidate_incompatibility() {
     ));
 }
 
+/// A 512-bit RSA key, which a policy may admit.
+struct SmallRsaSigningKey;
+
+impl SigningKey for SmallRsaSigningKey {
+    fn sign(
+        &self,
+        _algorithm: SignatureAlgorithm,
+        _canonical_signed_info: &[u8],
+    ) -> Result<Vec<u8>, SigningKeyError> {
+        unreachable!("preflight must reject this candidate")
+    }
+
+    fn public_key_info(&self) -> Result<SigningPublicKeyInfo, SigningKeyError> {
+        Ok(SigningPublicKeyInfo::Rsa {
+            spki_der: Vec::new(),
+            modulus: vec![0xc5; 64],
+            exponent: vec![1, 0, 1],
+        })
+    }
+}
+
+#[test]
+fn an_rsa_modulus_too_small_for_the_pkcs1_encoding_is_candidate_incompatibility() {
+    // RFC 8017 section 9.2: EMSA-PKCS1-v1_5 needs the DigestInfo plus 11
+    // octets. A 512-bit modulus holds SHA-256's 51-octet DigestInfo but not
+    // SHA-512's 83, so a lax search skips it for RSA-SHA512 instead of
+    // choosing a key that cannot sign.
+    let mut policy = crate::policy::SigningPolicy::default();
+    policy.rsa_keys.minimum_modulus_bits = 512;
+    policy.signature_algorithms =
+        Some([SignatureAlgorithm::RsaSha256, SignatureAlgorithm::RsaSha512].into());
+    let error = validate_signing_key(&SmallRsaSigningKey, SignatureAlgorithm::RsaSha512, &policy)
+        .expect_err("SHA-512's DigestInfo does not fit");
+    assert!(matches!(
+        error,
+        SigningError::Key(SigningKeyError::UnsupportedAlgorithm { .. })
+    ));
+    validate_signing_key(&SmallRsaSigningKey, SignatureAlgorithm::RsaSha256, &policy)
+        .expect("SHA-256's DigestInfo fits");
+}
+
 impl SigningKey for FixedRsaSigningKey {
     fn sign(
         &self,

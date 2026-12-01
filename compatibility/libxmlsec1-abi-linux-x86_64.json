@@ -5034,6 +5034,11 @@
           "declaration": "export-function"
         },
         {
+          "name": "xmlSecTransformCtxGetDefaultUriReadBytesLimit",
+          "kind": "function",
+          "declaration": "export-function"
+        },
+        {
           "name": "xmlSecTransformCtxGetDefaultXpathOpsLimit",
           "kind": "function",
           "declaration": "export-function"
@@ -5075,6 +5080,11 @@
         },
         {
           "name": "xmlSecTransformCtxSetDefaultMaxDepth",
+          "kind": "function",
+          "declaration": "export-function"
+        },
+        {
+          "name": "xmlSecTransformCtxSetDefaultUriReadBytesLimit",
           "kind": "function",
           "declaration": "export-function"
         },
@@ -7870,7 +7880,7 @@
     },
     {
       "name": "_xmlSecDSigCtx",
-      "size": 1544,
+      "size": 1584,
       "align": 8,
       "fields": [
         {
@@ -7891,123 +7901,123 @@
         {
           "name": "keyInfoReadCtx",
           "offset": 16,
-          "size": 576
+          "size": 592
         },
         {
           "name": "keyInfoWriteCtx",
-          "offset": 592,
-          "size": 576
+          "offset": 608,
+          "size": 592
         },
         {
           "name": "transformCtx",
-          "offset": 1168,
-          "size": 160
+          "offset": 1200,
+          "size": 168
         },
         {
           "name": "enabledReferenceUris",
-          "offset": 1328,
+          "offset": 1368,
           "size": 4
         },
         {
           "name": "enabledReferenceTransforms",
-          "offset": 1336,
-          "size": 8
-        },
-        {
-          "name": "referencePreExecuteCallback",
-          "offset": 1344,
-          "size": 8
-        },
-        {
-          "name": "defSignMethodId",
-          "offset": 1352,
-          "size": 8
-        },
-        {
-          "name": "defC14NMethodId",
-          "offset": 1360,
-          "size": 8
-        },
-        {
-          "name": "defDigestMethodId",
-          "offset": 1368,
-          "size": 8
-        },
-        {
-          "name": "signKey",
           "offset": 1376,
           "size": 8
         },
         {
-          "name": "operation",
+          "name": "referencePreExecuteCallback",
           "offset": 1384,
-          "size": 4
+          "size": 8
         },
         {
-          "name": "result",
+          "name": "defSignMethodId",
           "offset": 1392,
           "size": 8
         },
         {
-          "name": "status",
+          "name": "defC14NMethodId",
           "offset": 1400,
-          "size": 4
+          "size": 8
         },
         {
-          "name": "failureReason",
-          "offset": 1404,
-          "size": 4
-        },
-        {
-          "name": "signMethod",
+          "name": "defDigestMethodId",
           "offset": 1408,
           "size": 8
         },
         {
-          "name": "c14nMethod",
+          "name": "signKey",
           "offset": 1416,
           "size": 8
         },
         {
-          "name": "preSignMemBufMethod",
+          "name": "operation",
           "offset": 1424,
-          "size": 8
+          "size": 4
         },
         {
-          "name": "signValueNode",
+          "name": "result",
           "offset": 1432,
           "size": 8
         },
         {
-          "name": "id",
+          "name": "status",
           "offset": 1440,
+          "size": 4
+        },
+        {
+          "name": "failureReason",
+          "offset": 1444,
+          "size": 4
+        },
+        {
+          "name": "signMethod",
+          "offset": 1448,
+          "size": 8
+        },
+        {
+          "name": "c14nMethod",
+          "offset": 1456,
+          "size": 8
+        },
+        {
+          "name": "preSignMemBufMethod",
+          "offset": 1464,
+          "size": 8
+        },
+        {
+          "name": "signValueNode",
+          "offset": 1472,
+          "size": 8
+        },
+        {
+          "name": "id",
+          "offset": 1480,
           "size": 8
         },
         {
           "name": "signedInfoReferences",
-          "offset": 1448,
-          "size": 40
-        },
-        {
-          "name": "manifestReferences",
           "offset": 1488,
           "size": 40
         },
         {
-          "name": "reserved0",
+          "name": "manifestReferences",
           "offset": 1528,
+          "size": 40
+        },
+        {
+          "name": "reserved0",
+          "offset": 1568,
           "size": 8
         },
         {
           "name": "reserved1",
-          "offset": 1536,
+          "offset": 1576,
           "size": 8
         }
       ]
     },
     {
       "name": "_xmlSecDSigReferenceCtx",
-      "size": 256,
+      "size": 264,
       "align": 8,
       "fields": [
         {
@@ -8028,58 +8038,58 @@
         {
           "name": "transformCtx",
           "offset": 24,
-          "size": 160
+          "size": 168
         },
         {
           "name": "digestMethod",
-          "offset": 184,
-          "size": 8
-        },
-        {
-          "name": "result",
           "offset": 192,
           "size": 8
         },
         {
-          "name": "status",
+          "name": "result",
           "offset": 200,
+          "size": 8
+        },
+        {
+          "name": "status",
+          "offset": 208,
           "size": 4
         },
         {
           "name": "preDigestMemBufMethod",
-          "offset": 208,
-          "size": 8
-        },
-        {
-          "name": "id",
           "offset": 216,
           "size": 8
         },
         {
-          "name": "uri",
+          "name": "id",
           "offset": 224,
           "size": 8
         },
         {
-          "name": "type",
+          "name": "uri",
           "offset": 232,
           "size": 8
         },
         {
-          "name": "reserved0",
+          "name": "type",
           "offset": 240,
           "size": 8
         },
         {
-          "name": "reserved1",
+          "name": "reserved0",
           "offset": 248,
+          "size": 8
+        },
+        {
+          "name": "reserved1",
+          "offset": 256,
           "size": 8
         }
       ]
     },
     {
       "name": "_xmlSecEncCtx",
-      "size": 1488,
+      "size": 1528,
       "align": 8,
       "fields": [
         {
@@ -8105,116 +8115,116 @@
         {
           "name": "keyInfoReadCtx",
           "offset": 24,
-          "size": 576
+          "size": 592
         },
         {
           "name": "keyInfoWriteCtx",
-          "offset": 600,
-          "size": 576
+          "offset": 616,
+          "size": 592
         },
         {
           "name": "transformCtx",
-          "offset": 1176,
-          "size": 160
+          "offset": 1208,
+          "size": 168
         },
         {
           "name": "defEncMethodId",
-          "offset": 1336,
-          "size": 8
-        },
-        {
-          "name": "encKey",
-          "offset": 1344,
-          "size": 8
-        },
-        {
-          "name": "operation",
-          "offset": 1352,
-          "size": 4
-        },
-        {
-          "name": "result",
-          "offset": 1360,
-          "size": 8
-        },
-        {
-          "name": "resultBase64Encoded",
-          "offset": 1368,
-          "size": 4
-        },
-        {
-          "name": "resultReplaced",
-          "offset": 1372,
-          "size": 4
-        },
-        {
-          "name": "encMethod",
           "offset": 1376,
           "size": 8
         },
         {
-          "name": "failureReason",
+          "name": "encKey",
           "offset": 1384,
-          "size": 4
-        },
-        {
-          "name": "id",
-          "offset": 1392,
           "size": 8
         },
         {
-          "name": "type",
+          "name": "operation",
+          "offset": 1392,
+          "size": 4
+        },
+        {
+          "name": "result",
           "offset": 1400,
           "size": 8
         },
         {
-          "name": "mimeType",
+          "name": "resultBase64Encoded",
           "offset": 1408,
-          "size": 8
+          "size": 4
         },
         {
-          "name": "encoding",
+          "name": "resultReplaced",
+          "offset": 1412,
+          "size": 4
+        },
+        {
+          "name": "encMethod",
           "offset": 1416,
           "size": 8
         },
         {
-          "name": "recipient",
+          "name": "failureReason",
           "offset": 1424,
-          "size": 8
+          "size": 4
         },
         {
-          "name": "carriedKeyName",
+          "name": "id",
           "offset": 1432,
           "size": 8
         },
         {
-          "name": "encDataNode",
+          "name": "type",
           "offset": 1440,
           "size": 8
         },
         {
-          "name": "encMethodNode",
+          "name": "mimeType",
           "offset": 1448,
           "size": 8
         },
         {
-          "name": "keyInfoNode",
+          "name": "encoding",
           "offset": 1456,
           "size": 8
         },
         {
-          "name": "cipherValueNode",
+          "name": "recipient",
           "offset": 1464,
           "size": 8
         },
         {
-          "name": "replacedNodeList",
+          "name": "carriedKeyName",
           "offset": 1472,
           "size": 8
         },
         {
-          "name": "reserved1",
+          "name": "encDataNode",
           "offset": 1480,
+          "size": 8
+        },
+        {
+          "name": "encMethodNode",
+          "offset": 1488,
+          "size": 8
+        },
+        {
+          "name": "keyInfoNode",
+          "offset": 1496,
+          "size": 8
+        },
+        {
+          "name": "cipherValueNode",
+          "offset": 1504,
+          "size": 8
+        },
+        {
+          "name": "replacedNodeList",
+          "offset": 1512,
+          "size": 8
+        },
+        {
+          "name": "reserved1",
+          "offset": 1520,
           "size": 8
         }
       ]
@@ -8461,7 +8471,7 @@
     },
     {
       "name": "_xmlSecKeyInfoCtx",
-      "size": 576,
+      "size": 592,
       "align": 8,
       "fields": [
         {
@@ -8507,81 +8517,81 @@
         {
           "name": "retrievalMethodCtx",
           "offset": 88,
-          "size": 160
+          "size": 168
         },
         {
           "name": "maxRetrievalMethodLevel",
-          "offset": 248,
+          "offset": 256,
           "size": 4
         },
         {
           "name": "keyInfoReferenceCtx",
-          "offset": 256,
-          "size": 160
+          "offset": 264,
+          "size": 168
         },
         {
           "name": "maxKeyInfoReferenceLevel",
-          "offset": 416,
-          "size": 4
-        },
-        {
-          "name": "encCtx",
-          "offset": 424,
-          "size": 8
-        },
-        {
-          "name": "maxEncryptedKeyLevel",
           "offset": 432,
           "size": 4
         },
         {
-          "name": "certsVerificationTime",
+          "name": "encCtx",
           "offset": 440,
           "size": 8
         },
         {
-          "name": "certsVerificationDepth",
+          "name": "maxEncryptedKeyLevel",
           "offset": 448,
           "size": 4
         },
         {
-          "name": "deprecated0",
+          "name": "certsVerificationTime",
           "offset": 456,
           "size": 8
         },
         {
-          "name": "curRetrievalMethodLevel",
+          "name": "certsVerificationDepth",
           "offset": 464,
           "size": 4
         },
         {
+          "name": "deprecated0",
+          "offset": 472,
+          "size": 8
+        },
+        {
+          "name": "curRetrievalMethodLevel",
+          "offset": 480,
+          "size": 4
+        },
+        {
           "name": "curKeyInfoReferenceLevel",
-          "offset": 468,
+          "offset": 484,
           "size": 4
         },
         {
           "name": "curEncryptedKeyLevel",
-          "offset": 472,
+          "offset": 488,
           "size": 4
         },
         {
           "name": "operation",
-          "offset": 476,
+          "offset": 492,
           "size": 4
         },
         {
           "name": "keyReq",
-          "offset": 480,
+          "offset": 496,
           "size": 80
         },
         {
           "name": "reserved0",
-          "offset": 560,
+          "offset": 576,
           "size": 8
         },
         {
           "name": "reserved1",
-          "offset": 568,
+          "offset": 584,
           "size": 8
         }
       ]
@@ -9027,7 +9037,7 @@
     },
     {
       "name": "_xmlSecTransformCtx",
-      "size": 160,
+      "size": 168,
       "align": 8,
       "fields": [
         {
@@ -9051,68 +9061,73 @@
           "size": 8
         },
         {
-          "name": "xpathOpsLimit",
+          "name": "uriReadBytesLimit",
           "offset": 24,
           "size": 8
         },
         {
-          "name": "enabledUris",
+          "name": "xpathOpsLimit",
           "offset": 32,
+          "size": 8
+        },
+        {
+          "name": "enabledUris",
+          "offset": 40,
           "size": 4
         },
         {
           "name": "enabledTransforms",
-          "offset": 40,
+          "offset": 48,
           "size": 40
         },
         {
           "name": "preExecCallback",
-          "offset": 80,
-          "size": 8
-        },
-        {
-          "name": "parentKeyInfoCtx",
           "offset": 88,
           "size": 8
         },
         {
-          "name": "result",
+          "name": "parentKeyInfoCtx",
           "offset": 96,
           "size": 8
         },
         {
-          "name": "status",
+          "name": "result",
           "offset": 104,
+          "size": 8
+        },
+        {
+          "name": "status",
+          "offset": 112,
           "size": 4
         },
         {
           "name": "uri",
-          "offset": 112,
-          "size": 8
-        },
-        {
-          "name": "xptrExpr",
           "offset": 120,
           "size": 8
         },
         {
-          "name": "first",
+          "name": "xptrExpr",
           "offset": 128,
           "size": 8
         },
         {
-          "name": "last",
+          "name": "first",
           "offset": 136,
           "size": 8
         },
         {
-          "name": "extraKeyData",
+          "name": "last",
           "offset": 144,
           "size": 8
         },
         {
-          "name": "reserved0",
+          "name": "extraKeyData",
           "offset": 152,
+          "size": 8
+        },
+        {
+          "name": "reserved0",
+          "offset": 160,
           "size": 8
         }
       ]
@@ -13968,6 +13983,12 @@
       }
     },
     {
+      "name": "xmlSecTransformCtxGetDefaultUriReadBytesLimit",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
       "name": "xmlSecTransformCtxGetDefaultXpathOpsLimit",
       "returns": {
         "kind": "value"
@@ -14021,6 +14042,12 @@
     },
     {
       "name": "xmlSecTransformCtxSetDefaultMaxDepth",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecTransformCtxSetDefaultUriReadBytesLimit",
       "returns": {
         "kind": "value"
       }

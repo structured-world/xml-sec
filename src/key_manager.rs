@@ -2814,8 +2814,13 @@ impl KeyInventory {
                     || key.has_tag_name((XMLDSIG11_NS, "ECKeyValue"))
                 {
                     ParsedMaterial::Public(
-                        crate::xmldsig::parse::parse_key_value_dispatch(child, resources)
-                            .map_err(|error| KeyStoreError::Invalid(error.to_string()))?,
+                        // An RSA or EC key value: no DH domain is read here.
+                        crate::xmldsig::parse::parse_key_value_dispatch(
+                            child,
+                            resources,
+                            crate::policy::DhKeyValueGroup::Specification,
+                        )
+                        .map_err(|error| KeyStoreError::Invalid(error.to_string()))?,
                     )
                 } else {
                     ParsedMaterial::Unsupported

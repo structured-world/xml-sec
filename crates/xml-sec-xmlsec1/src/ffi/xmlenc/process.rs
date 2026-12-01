@@ -1039,11 +1039,10 @@ pub(super) unsafe fn encrypt_or_decrypt_to_buffer(
         } else {
             let data = xmlSecGetNodeContentAndTrim(ctx.cipher_value_node);
             if data.is_null() {
-                errors::invalid_node_content(
+                errors::internal(
                     here,
-                    ctx.cipher_value_node,
-                    std::ptr::null(),
-                    "empty",
+                    xml_sec_libxml2::ffi::tree::xsNodeName(ctx.cipher_value_node).cast(),
+                    c"xmlSecGetNodeContentAndTrim",
                 );
                 return std::ptr::null_mut();
             }

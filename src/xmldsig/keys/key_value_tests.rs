@@ -170,9 +170,81 @@ fn a_node_that_is_no_element_is_no_key_value() {
     let text = doc.root_element().first_child().expect("a text node");
     for node in [text, doc.root()] {
         assert!(matches!(
-            crate::xmldsig::parse_key_value_child(node, &ResourcePolicy::default()),
+            crate::xmldsig::parse_key_value_child(
+                node,
+                &ResourcePolicy::default(),
+                crate::policy::DhKeyValueGroup::Specification
+            ),
             Err(crate::xmldsig::ParseError::InvalidStructure(_))
         ));
+    }
+}
+
+/// A DH key value of group `(p, q, g)`, with a public value of its own.
+fn dh(p: &[u8], q: Option<&[u8]>, g: &[u8]) -> KeyValueInfo {
+    KeyValueInfo::Dh {
+        p: Some(p.to_vec()),
+        q: q.map(<[u8]>::to_vec),
+        generator: Some(g.to_vec()),
+        public: vec![7],
+        seed: None,
+        pgen_counter: None,
+    }
+}
+
+#[test]
+fn a_dh_peer_is_admitted_only_in_the_agreeing_keys_group() {
+    // The agreeing key fixes the group and the subgroup order the peer's
+    // public value is checked in: a peer value must name the same P and
+    // Generator, and a Q only when it is that order. A peer value without
+    // Q, which only libxmlsec1's reading yields, is of the key's group when
+    // its P and Generator are. Leading zero octets carry no value.
+    let mine = dh(&[0x17], Some(&[0x0b]), &[0x02]);
+    assert!(mine.admits_dh_peer(&dh(&[0x17], Some(&[0x0b]), &[0x02])));
+    assert!(mine.admits_dh_peer(&dh(&[0x00, 0x17], None, &[0x02])));
+    assert!(!mine.admits_dh_peer(&dh(&[0x17], Some(&[0x05]), &[0x02])));
+    assert!(!mine.admits_dh_peer(&dh(&[0x13], None, &[0x02])));
+    assert!(!mine.admits_dh_peer(&dh(&[0x17], None, &[0x03])));
+    // A key without its own order cannot check a peer's value.
+    assert!(!dh(&[0x17], None, &[0x02]).admits_dh_peer(&mine));
+    // Only DH values have a group.
+    let rsa = KeyValueInfo::Rsa {
+        modulus: vec![0xc5],
+        exponent: vec![3],
+    };
+    assert!(!mine.admits_dh_peer(&rsa));
+}
+
+#[test]
+fn a_dh_key_value_without_q_follows_the_group_reading() {
+    // XML Encryption 1.1 section 5.6.1 keeps P, Q and Generator together;
+    // libxmlsec1 reads Q as optional beside P and Generator. Either reading
+    // refuses P without Generator, and a Q without P.
+    use crate::policy::DhKeyValueGroup::{Libxmlsec1, Specification};
+    const ENC: &str = "http://www.w3.org/2001/04/xmlenc#";
+    let read = |children: &str, group| {
+        let xml =
+            format!("<DHKeyValue xmlns=\"{ENC}\">{children}<Public>AQID</Public></DHKeyValue>");
+        let doc = crate::Document::parse(&xml).expect("a key value");
+        crate::xmldsig::parse_key_value_child(doc.root_element(), &ResourcePolicy::default(), group)
+    };
+    let without_q = "<P>AQID</P><Generator>AQID</Generator>";
+    assert!(read(without_q, Specification).is_err());
+    assert!(matches!(
+        read(without_q, Libxmlsec1),
+        Ok(KeyValueInfo::Dh {
+            p: Some(_),
+            q: None,
+            generator: Some(_),
+            ..
+        })
+    ));
+    let complete = "<P>AQID</P><Q>AQID</Q><Generator>AQID</Generator>";
+    for group in [Specification, Libxmlsec1] {
+        assert!(read(complete, group).is_ok(), "{group:?}");
+        assert!(read("", group).is_ok(), "{group:?}");
+        assert!(read("<P>AQID</P>", group).is_err(), "{group:?}");
+        assert!(read("<Q>AQID</Q>", group).is_err(), "{group:?}");
     }
 }
 
@@ -216,7 +288,11 @@ fn key_value_components_past_the_resource_limit_are_refused() {
         };
         assert!(
             matches!(
-                crate::xmldsig::parse_key_value_child(doc.root_element(), &resources),
+                crate::xmldsig::parse_key_value_child(
+                    doc.root_element(),
+                    &resources,
+                    crate::policy::DhKeyValueGroup::Specification
+                ),
                 Err(crate::xmldsig::ParseError::Policy(
                     crate::policy::PolicyViolation::ResourceLimitExceeded { resource, .. }
                 )) if resource == crate::policy::resource_name::EXTERNAL_RESOURCE_BYTES
@@ -224,7 +300,11 @@ fn key_value_components_past_the_resource_limit_are_refused() {
             "{xml}"
         );
         resources.max_external_resource_bytes = decoded;
-        let read = crate::xmldsig::parse_key_value_child(doc.root_element(), &resources);
+        let read = crate::xmldsig::parse_key_value_child(
+            doc.root_element(),
+            &resources,
+            crate::policy::DhKeyValueGroup::Specification,
+        );
         assert!(
             matches!(
                 read,

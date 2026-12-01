@@ -33,7 +33,7 @@ use xml_sec::{
         EncryptedDataBuilder, EncryptedDataType, EncryptedKey, EncryptionMethod,
         EncryptionRecipient, KekDecryptor, KeyCandidateBudget, KeyTransportAlgorithm,
         KeyWrapAlgorithm, OaepDigestAlgorithm, PrivateKeyDecryptor, RsaOaepParameters, XmlEncError,
-        validate_rsa_recipient_key,
+        validate_encryption_recipient, validate_rsa_recipient_key,
     },
 };
 use xml_sec::{
@@ -55,6 +55,7 @@ const GENERIC_OPTIONS: &[&str] = &[
     "crypto",
     "crypto-config",
     "xpath-ops-limit",
+    "uri-read-bytes-limit",
     "verbose",
     "print-crypto-library-errors",
     "help",
@@ -1067,7 +1068,7 @@ fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy
         resources: xmlsec_compatibility_resources(invocation),
         ..SigningPolicy::default()
     };
-    policy.dsa_keys.minimum_modulus_bits = 1024;
+    (policy.rsa_keys, policy.dsa_keys) = xmlsec_compatibility_key_sizes();
     if invocation.values("url-map").next().is_some() {
         policy.uris.references = UriTypeSet::ALL;
     }
@@ -1604,6 +1605,9 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
         resources: xmlsec_compatibility_resources(invocation),
         ..VerificationPolicy::default()
     };
+    let reading = xmlsec_compatibility_xml_reading();
+    policy.xml.x509_name_syntax = reading.x509_name_syntax;
+    policy.xml.dh_key_value_group = reading.dh_key_value_group;
     policy.key_trust.allowed_legacy_signature_algorithms = BTreeSet::from([
         SignatureAlgorithm::RsaSha1,
         SignatureAlgorithm::RsaPssSha1,
@@ -1617,7 +1621,7 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
     // salt length without constructing an artificial finite parameter list.
     policy.key_trust.certificate_signature_algorithms =
         Some(xml_sec::policy::CertificateSignatureAlgorithms::AllSupported);
-    policy.key_trust.dsa_keys.minimum_modulus_bits = 1024;
+    (policy.key_trust.rsa_keys, policy.key_trust.dsa_keys) = xmlsec_compatibility_key_sizes();
     policy.hmac = HmacPolicy {
         minimum_key_bits: 40,
         minimum_output_bits: 40,
@@ -2030,7 +2034,11 @@ fn load_mapped_reference_resources(
     // explicit files are acquired; unmapped document URIs never cause I/O.
     // Payload is moved once into the map and borrowed by every reference.
     let mut mapped = BTreeMap::new();
-    for option in invocation.values("url-map") {
+    // Every mapped URI, loaded or left out under the URI read limit, so a
+    // repeated one is a duplicate whatever its file's size.
+    let mut seen = std::collections::BTreeSet::new();
+    let uri_most = uri_read_most(invocation);
+    'mappings: for option in invocation.values("url-map") {
         let uri = option
             .parameter
             .as_deref()
@@ -2038,7 +2046,7 @@ fn load_mapped_reference_resources(
             .ok_or_else(|| {
                 CommandError::Usage("--url-map requires a non-empty :URL parameter".into())
             })?;
-        if mapped.contains_key(uri) {
+        if !seen.insert(uri) {
             return Err(CommandError::Usage(format!(
                 "duplicate --url-map for {uri}"
             )));
@@ -2056,6 +2064,12 @@ fn load_mapped_reference_resources(
                 source,
             })?
             .len();
+        // libxmlsec1 reads a mapped URI only when a reference names it and
+        // fails it there once its reads reach the limit: a file past it is
+        // left out of the map, so a reference to it fails and no other does.
+        if uri_most.is_some_and(|most| length > u64::try_from(most).unwrap_or(u64::MAX)) {
+            continue 'mappings;
+        }
         let maximum = resources
             .max_external_resource_bytes
             .min(budget.remaining());
@@ -2066,6 +2080,9 @@ fn load_mapped_reference_resources(
         // Metadata sizes the normal regular-file path once. It is only a hint:
         // subsequent reads still enforce limits if the file grows concurrently.
         budget.charge(length)?;
+        // What this mapping holds of the budget, released exactly: an
+        // allocation may give more capacity than was charged for it.
+        let mut charged = length;
         bytes.try_reserve_exact(length).map_err(|_| {
             CommandError::Signature("unable to allocate mapped reference bytes".into())
         })?;
@@ -2074,6 +2091,7 @@ fn load_mapped_reference_resources(
             let slack = bytes.capacity() - bytes.len();
             let remaining = resources
                 .max_external_resource_bytes
+                .min(uri_most.unwrap_or(usize::MAX))
                 .saturating_sub(bytes.len())
                 .min(slack.saturating_add(budget.remaining()));
             let count = file
@@ -2086,6 +2104,13 @@ fn load_mapped_reference_resources(
                 break;
             }
             if count > remaining {
+                // A file that gives more than its size said (it grew, or it
+                // is a device reporting none) and so reads past the URI limit
+                // is left out like one sized past it; its charge is released.
+                if uri_most.is_some_and(|most| bytes.len() + count > most) {
+                    budget.total_bytes -= charged;
+                    continue 'mappings;
+                }
                 return Err(CommandError::ExternalMaterialTooLarge {
                     maximum: resources
                         .max_external_resource_bytes
@@ -2095,9 +2120,9 @@ fn load_mapped_reference_resources(
             // Check and charge before growing, not after read_to_end has already
             // allocated. The one-byte overflow probe lives only on the stack.
             if count > slack {
-                let old_capacity = bytes.capacity();
                 let needed = bytes.len() + count;
-                let capacity = old_capacity
+                let capacity = bytes
+                    .capacity()
                     .saturating_mul(2)
                     .max(8192)
                     .max(needed)
@@ -2116,7 +2141,8 @@ fn load_mapped_reference_resources(
                     .map_err(|_| {
                         CommandError::Signature("unable to allocate mapped reference bytes".into())
                     })?;
-                budget.total_bytes -= old_capacity;
+                budget.total_bytes -= charged;
+                charged = capacity;
             }
             bytes.extend_from_slice(&chunk[..count]);
         }
@@ -3017,22 +3043,17 @@ impl<'s> StoreRecipientPool<'s> {
     }
 
     /// The exact entry for one recipient, or under lax search the first
-    /// unreserved entry whose key matches the recipient metadata.
+    /// unreserved entry whose key matches the recipient metadata, with the
+    /// recipient it configures; either can carry the content key.
     fn select(
         &mut self,
         command: &EncryptCommand<'_>,
-        key_name: Option<&str>,
-        metadata: Option<&ParsedRecipientKeyMetadata>,
+        request: RecipientRequest<'_>,
         reserved: bool,
         budget: &mut KeyCandidateBudget,
         parsing: &mut xml_sec::xmldsig::parse::KeyInfoParsingSession<'_>,
-    ) -> Result<
-        (
-            &'s key_manager::StoredPublicKey,
-            RecipientPublicKeyCandidate,
-        ),
-        CommandError,
-    > {
+    ) -> Result<(&'s key_manager::StoredPublicKey, EncryptionRecipient), CommandError> {
+        let key_name = request.template.key_name.as_deref();
         let lax = command.lax();
         let exact = match key_name {
             Some(name) => self.available.get(name).map(|available| available.entry),
@@ -3086,16 +3107,21 @@ impl<'s> StoreRecipientPool<'s> {
                 // before reservation. Do not repeat its conversions.
                 if !(lax && reserved && is_exact) {
                     validate_recipient_key_metadata(
-                        metadata,
+                        request.metadata,
                         &candidate,
                         command.provider,
                         parsing,
                     )?;
                 }
-                Ok(candidate)
+                admit_template_recipient(
+                    command,
+                    candidate.public_key,
+                    request.template,
+                    request.algorithm,
+                )
             });
             match candidate {
-                Ok(candidate) => return Ok((entry, candidate)),
+                Ok(recipient) => return Ok((entry, recipient)),
                 Err(error) if !lax_candidate_error_is_recoverable(&error) => return Err(error),
                 Err(error) => last_error = Some(error),
             }
@@ -3110,6 +3136,7 @@ fn stored_rsa_recipients(
     command: &EncryptCommand<'_>,
     mut builder: EncryptedDataBuilder,
     recipients: Vec<EncryptionTemplateRecipient>,
+    algorithm: DataEncryptionAlgorithm,
 ) -> Result<EncryptedDataBuilder, CommandError> {
     let store = load_xml_key_stores(
         command.invocation,
@@ -3139,10 +3166,13 @@ fn stored_rsa_recipients(
         {
             available.reservations -= 1;
         }
-        let (entry, candidate) = pool.select(
+        let (entry, configured) = pool.select(
             command,
-            recipient.key_name.as_deref(),
-            metadata.as_ref(),
+            RecipientRequest {
+                template: &recipient,
+                metadata: metadata.as_ref(),
+                algorithm,
+            },
             reserved,
             &mut budget,
             &mut parsing,
@@ -3152,13 +3182,7 @@ fn stored_rsa_recipients(
         if lax {
             pool.available.remove(entry.name.as_str());
         }
-        let mut configured =
-            configured_template_recipient(candidate.public_key, recipient.transport)
-                .key_name(&entry.name);
-        if let Some(parameters) = recipient.oaep_parameters {
-            configured = configured.oaep_parameters(parameters);
-        }
-        builder = builder.add_recipient(configured);
+        builder = builder.add_recipient(configured.key_name(&entry.name));
     }
     Ok(builder)
 }
@@ -3168,27 +3192,65 @@ fn stored_rsa_recipients(
 type LoadedRecipientKeys =
     HashMap<*const crate::OptionValue, Result<RecipientPublicKeyCandidate, String>>;
 
+/// The recipient the template asks for with `public_key`, if that key can
+/// carry a content key of `algorithm` under the template's transport; a
+/// refusal is a candidate miss a lax search passes over.
+fn admit_template_recipient(
+    command: &EncryptCommand<'_>,
+    public_key: RsaPublicKey,
+    template: &EncryptionTemplateRecipient,
+    algorithm: DataEncryptionAlgorithm,
+) -> Result<EncryptionRecipient, CommandError> {
+    let mut recipient = configured_template_recipient(public_key, template.transport);
+    if let Some(parameters) = &template.oaep_parameters {
+        // Each candidate gets its own copy: a refused one leaves the
+        // template's parameters to the next.
+        recipient = recipient.oaep_parameters(parameters.clone());
+    }
+    validate_encryption_recipient(&recipient, algorithm, command.policy)
+        .map_err(|error| CommandError::Encryption(error.to_string()))?;
+    Ok(recipient)
+}
+
+/// One template recipient a key is sought for: what the template asks of
+/// it, what its `KeyInfo` says of the key, and the content key it carries.
+#[derive(Clone, Copy)]
+struct RecipientRequest<'a> {
+    template: &'a EncryptionTemplateRecipient,
+    metadata: Option<&'a ParsedRecipientKeyMetadata>,
+    algorithm: DataEncryptionAlgorithm,
+}
+
 /// The first available explicit RSA key, named as the recipient requests,
-/// whose key matches the recipient metadata.
+/// whose key matches the recipient metadata and can carry the content key.
 fn select_explicit_rsa_recipient<'o>(
     command: &EncryptCommand<'_>,
     available: &[(&'o crate::OptionValue, bool)],
-    names: &[String],
-    metadata: Option<&ParsedRecipientKeyMetadata>,
+    request: RecipientRequest<'_>,
     loaded: &mut LoadedRecipientKeys,
     budget: &mut ExternalMaterialBudget,
     parsing: &mut xml_sec::xmldsig::parse::KeyInfoParsingSession<'_>,
-) -> Result<(&'o crate::OptionValue, bool, RsaPublicKey), CommandError> {
-    let candidates =
-        named_candidate_search(available, names, command.lax(), true, "RSA recipient key")?;
+) -> Result<(&'o crate::OptionValue, bool, EncryptionRecipient), CommandError> {
+    let candidates = named_candidate_search(
+        available,
+        request.template.key_name.as_slice(),
+        command.lax(),
+        true,
+        "RSA recipient key",
+    )?;
     let mut last_error = None;
     for (option, certificate) in candidates {
         match cached_rsa_recipient_candidate(loaded, option, certificate, command.policy, budget)
             .and_then(|key| {
-                validate_recipient_key_metadata(metadata, &key, command.provider, parsing)?;
-                Ok(key)
+                validate_recipient_key_metadata(request.metadata, &key, command.provider, parsing)?;
+                admit_template_recipient(
+                    command,
+                    key.public_key,
+                    request.template,
+                    request.algorithm,
+                )
             }) {
-            Ok(key) => return Ok((option, certificate, key.public_key)),
+            Ok(recipient) => return Ok((option, certificate, recipient)),
             Err(error) if !lax_candidate_error_is_recoverable(&error) => return Err(error),
             Err(error) => last_error = Some(error),
         }
@@ -3204,6 +3266,7 @@ fn explicit_rsa_recipients(
     mut builder: EncryptedDataBuilder,
     recipients: Vec<EncryptionTemplateRecipient>,
     public_keys: &[(&crate::OptionValue, bool)],
+    algorithm: DataEncryptionAlgorithm,
 ) -> Result<EncryptedDataBuilder, CommandError> {
     let mut parsing =
         xml_sec::xmldsig::parse::KeyInfoParsingSession::new(&command.policy.resources)
@@ -3219,11 +3282,14 @@ fn explicit_rsa_recipients(
     let mut selected_recipients = Vec::with_capacity(recipients.len());
     let metadata = command.recipient_metadata(recipients.len(), &mut parsing)?;
     for (recipient, metadata) in recipients.into_iter().zip(metadata) {
-        let (option, certificate, public_key) = select_explicit_rsa_recipient(
+        let (option, certificate, configured) = select_explicit_rsa_recipient(
             command,
             &available,
-            recipient.key_name.as_slice(),
-            metadata.as_ref(),
+            RecipientRequest {
+                template: &recipient,
+                metadata: metadata.as_ref(),
+                algorithm,
+            },
             &mut loaded,
             &mut certificate_budget,
             &mut parsing,
@@ -3242,18 +3308,9 @@ fn explicit_rsa_recipients(
             available.remove(index);
         }
         let key_name = recipient.key_name.or_else(|| option.parameter.clone());
-        selected_recipients.push((
-            public_key,
-            recipient.transport,
-            recipient.oaep_parameters,
-            key_name,
-        ));
+        selected_recipients.push((configured, key_name));
     }
-    for (public_key, transport, parameters, key_name) in selected_recipients {
-        let mut recipient = configured_template_recipient(public_key, transport);
-        if let Some(parameters) = parameters {
-            recipient = recipient.oaep_parameters(parameters);
-        }
+    for (mut recipient, key_name) in selected_recipients {
         if let Some(key_name) = key_name {
             recipient = recipient.key_name(key_name);
         }
@@ -3343,9 +3400,15 @@ fn configure_encryption_keys(
     } else if has_key_store && !request.has_encrypted_key_recipient {
         stored_content_key(command, builder, names, request.algorithm)
     } else if has_key_store {
-        stored_rsa_recipients(command, builder, request.recipients)
+        stored_rsa_recipients(command, builder, request.recipients, request.algorithm)
     } else if !public_keys.is_empty() {
-        explicit_rsa_recipients(command, builder, request.recipients, &public_keys)
+        explicit_rsa_recipients(
+            command,
+            builder,
+            request.recipients,
+            &public_keys,
+            request.algorithm,
+        )
     } else {
         Err(CommandError::Usage(
             "encrypt requires --aes-key, an RSA public key, or an RSA certificate".into(),
@@ -5720,11 +5783,12 @@ fn count_option(invocation: &Invocation, option: &str) -> Result<Option<usize>, 
         .transpose()
 }
 
-/// Refuses a `--max-key-info-children` or `--xpath-ops-limit` that is not a
-/// count, before any input is read.
+/// Refuses a `--max-key-info-children`, `--xpath-ops-limit` or
+/// `--uri-read-bytes-limit` that is not a count, before any input is read.
 fn validate_resource_options(invocation: &Invocation) -> Result<(), CommandError> {
     count_option(invocation, "max-key-info-children")?;
     count_option(invocation, "xpath-ops-limit")?;
+    count_option(invocation, "uri-read-bytes-limit")?;
     Ok(())
 }
 
@@ -5761,7 +5825,41 @@ fn xmlsec_compatibility_resources(invocation: &Invocation) -> xml_sec::policy::R
     {
         resources.max_xpath_evaluation_work = resources.max_xpath_evaluation_work.min(limit);
     }
+    // --uri-read-bytes-limit bounds the URIs this command reads, its mapped
+    // files (see `load_mapped_reference_resources`), not the material limit
+    // embedded keys and certificates share.
     resources
+}
+
+/// The most octets one URI may give under `--uri-read-bytes-limit`: one less
+/// than the limit, as libxmlsec1 fails a URI once the octets read from it
+/// reach it; `None` without a limit or for 0, which lifts it.
+fn uri_read_most(invocation: &Invocation) -> Option<usize> {
+    // Validated before the command ran.
+    count_option(invocation, "uri-read-bytes-limit")
+        .ok()
+        .flatten()
+        .and_then(|limit| limit.checked_sub(1))
+}
+
+/// The RSA and DSA key sizes of the `XmlSecCompatible` profile, which every
+/// command of this boundary takes in both directions, as libxmlsec1 signs,
+/// verifies and transports keys with the same keys.
+fn xmlsec_compatibility_key_sizes() -> (xml_sec::policy::RsaKeyPolicy, xml_sec::policy::DsaKeyPolicy)
+{
+    let compiler = xml_sec::policy::PolicyCompiler::new(
+        xml_sec::policy::PolicyProfile::XmlSecCompatible,
+        &xml_sec::provider::RustCryptoProvider,
+        None,
+    )
+    .expect("the compatible profile needs no grant");
+    let trust = &compiler
+        .policies()
+        .verification
+        .as_ref()
+        .expect("every profile verifies")
+        .key_trust;
+    (trust.rsa_keys, trust.dsa_keys)
 }
 
 /// The key establishment of the `XmlSecCompatible` profile's inbound
@@ -6021,6 +6119,7 @@ fn xmlsec_compatibility_encryption_policy() -> EncryptionPolicy {
     // still gates every requested primitive independently of this allowlist.
     EncryptionPolicy {
         key_establishment: xmlsec_compatibility_key_establishment_policy(),
+        rsa_keys: xmlsec_compatibility_key_sizes().0,
         data_algorithms: Some(
             [
                 #[cfg(feature = "legacy-algorithms")]
@@ -6200,13 +6299,37 @@ fn configure_wrapping_recipients(
     Ok(builder)
 }
 
+/// The `XmlSecCompatible` profile's XML input policy, whose libxmlsec1
+/// readings of X509 lookup names and `DHKeyValue` groups every command of
+/// this boundary takes from the profile itself.
+fn xmlsec_compatibility_xml_reading() -> XmlInputPolicy {
+    xml_sec::policy::PolicyCompiler::new(
+        xml_sec::policy::PolicyProfile::XmlSecCompatible,
+        &xml_sec::provider::RustCryptoProvider,
+        None,
+    )
+    .expect("the compatible profile needs no grant")
+    .policies()
+    .verification
+    .as_ref()
+    .expect("every profile verifies")
+    .xml
+}
+
 fn xmlsec_compatibility_decryption_policy() -> DecryptionPolicy {
     let compatibility = xmlsec_compatibility_encryption_policy();
+    let reading = xmlsec_compatibility_xml_reading();
     DecryptionPolicy {
+        xml: XmlInputPolicy {
+            x509_name_syntax: reading.x509_name_syntax,
+            dh_key_value_group: reading.dh_key_value_group,
+            ..XmlInputPolicy::default()
+        },
         key_establishment: compatibility.key_establishment,
         data_algorithms: compatibility.data_algorithms,
         key_transport_algorithms: compatibility.key_transport_algorithms,
         key_wrap_algorithms: compatibility.key_wrap_algorithms,
+        rsa_keys: compatibility.rsa_keys,
         // A CipherReference's Relationship transform follows the same
         // command contract as signing and verification.
         transforms: TransformPolicy {

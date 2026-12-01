@@ -4849,14 +4849,14 @@
 -                    .input
 -                    .fatal("unexpected end of input in internal subset"));
 -            }
--
++            let subset_text = self.scan_internal_subset()?;
+ 
 -            // Extract the internal subset text (between '[' and ']').
 -            let end = self.input.pos() - 1; // exclude the closing ']'
 -            let subset_text = std::str::from_utf8(self.input.slice(start, end))
 -                .ok()
 -                .map(str::to_string);
-+            let subset_text = self.scan_internal_subset()?;
- 
+-
 -            if let Some(subset_text) = subset_text {
 +            {
                  // Detect parameter entity references in the internal subset.
@@ -5634,10 +5634,10 @@
 +            let had_ws = self.input.skip_whitespace()?;
 +            if self.input.peek() == Some(b'>') || self.input.looking_at(b"/>") {
 +                break;
-+            }
+             }
 +            if !had_ws {
 +                return Err(self.input.fatal("whitespace required between attributes"));
-             }
++            }
 +            let attr = self.parse_attribute()?;
 +            attributes.push(attr)?;
          }
@@ -6815,16 +6815,27 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1702,7 +2075,7 @@
+@@ -1702,15 +2075,25 @@
      fn test_roundtrip_pi() {
          let input = "<?target data?><root/>";
          let doc = parse(input);
 -        let output = crate::serial::serialize(&doc);
+-        assert_eq!(output, format!("{DECL}{input}\n"));
 +        let output = crate::parser_xmloxide::serial::serialize(&doc);
-         assert_eq!(output, format!("{DECL}{input}\n"));
++        assert_eq!(output, format!("{DECL}<?target data?>\n<root/>\n"));
++    }
++
++    /// libxml2's `xmlDocContentDumpOutput` writes each child of the document
++    /// followed by one newline and keeps no white space outside the document
++    /// element, so blank lines around it do not reach the output.
++    #[test]
++    fn document_level_nodes_are_written_one_per_line() {
++        let doc = parse("\n<!-- c -->\n\n<root/>\n\n<?pi x?>\n\n");
++        let output = crate::parser_xmloxide::serial::serialize(&doc);
++        assert_eq!(output, format!("{DECL}<!-- c -->\n<root/>\n<?pi x?>\n"));
      }
  
-@@ -1710,7 +2083,7 @@
+     #[test]
      fn test_roundtrip_xml_declaration() {
          let input = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><root/>";
          let doc = parse(input);
@@ -6833,13 +6844,19 @@
          assert_eq!(
              output,
              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root/>\n"
-@@ -1898,13 +2271,13 @@
-         // Simple DOCTYPE (no whitespace between DOCTYPE and root in input)
+@@ -1895,31 +2278,32 @@
+ 
+     #[test]
+     fn test_roundtrip_doctype() {
+-        // Simple DOCTYPE (no whitespace between DOCTYPE and root in input)
++        // Simple DOCTYPE: each document child takes its own line, as libxml2
++        // writes them, whatever the input put between them.
          let input = "<!DOCTYPE html><html/>";
          let doc = parse(input);
 -        let output = crate::serial::serialize(&doc);
+-        assert_eq!(output, format!("{DECL}<!DOCTYPE html><html/>\n"));
 +        let output = crate::parser_xmloxide::serial::serialize(&doc);
-         assert_eq!(output, format!("{DECL}<!DOCTYPE html><html/>\n"));
++        assert_eq!(output, format!("{DECL}<!DOCTYPE html>\n<html/>\n"));
  
          // DOCTYPE with SYSTEM
          let input = "<!DOCTYPE root SYSTEM \"root.dtd\"><root/>";
@@ -6848,8 +6865,11 @@
 +        let output = crate::parser_xmloxide::serial::serialize(&doc);
          assert_eq!(
              output,
-             format!("{DECL}<!DOCTYPE root SYSTEM \"root.dtd\"><root/>\n")
-@@ -1914,7 +2287,7 @@
+-            format!("{DECL}<!DOCTYPE root SYSTEM \"root.dtd\"><root/>\n")
++            format!("{DECL}<!DOCTYPE root SYSTEM \"root.dtd\">\n<root/>\n")
+         );
+ 
+         // DOCTYPE with PUBLIC
          let input = "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0//EN\" \
                        \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\"><html/>";
          let doc = parse(input);
@@ -6858,7 +6878,13 @@
          assert_eq!(
              output,
              format!(
-@@ -2061,7 +2434,7 @@
+                 "{DECL}<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0//EN\" \
+-                 \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\"><html/>\n"
++                 \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html/>\n"
+             )
+         );
+     }
+@@ -2061,7 +2445,7 @@
          let element = doc.first_child(entity_ref).unwrap();
          assert_eq!(doc.node_name(element), Some("b"));
          // Serialization re-emits the entity reference, preserving roundtrip.
@@ -6867,7 +6893,7 @@
          assert!(
              out.contains("<d>&e;</d>"),
              "unexpected serialization: {out}"
-@@ -2069,6 +2442,20 @@
+@@ -2069,6 +2453,20 @@
      }
  
      #[test]
@@ -6888,7 +6914,7 @@
      fn test_parse_entity_charref_markup() {
          // "&#60;b>hi&#60;/b>" expands to "<b>hi</b>" at declaration time
          // (§4.5) and must be parsed as markup at reference time.
-@@ -2086,7 +2473,7 @@
+@@ -2086,7 +2484,7 @@
          // inside the entity expansion.
          let input = "<!DOCTYPE d [<!ENTITY e \"<b>hi</b>\">]><d>&e;</d>";
          let doc = parse(input);
@@ -6897,7 +6923,7 @@
          let doc2 = parse(&out);
          let root2 = doc2.root_element().unwrap();
          assert_eq!(doc2.text_content(root2), "hi");
-@@ -2144,9 +2531,9 @@
+@@ -2144,9 +2542,9 @@
              panic!("expected depth-limited parse to fail");
          };
          assert!(
@@ -6909,7 +6935,7 @@
          );
      }
  
-@@ -2169,9 +2556,10 @@
+@@ -2169,9 +2567,10 @@
              panic!("expected amplification attack to be rejected");
          };
          assert!(
@@ -11484,7 +11510,7 @@
 -pub use xml::{serialize, serialize_with_options, SerializeOptions};
 +pub use xml::{
 +    SerializeOptions, serialize, serialize_subtree, serialize_subtree_in_document,
-+    serialize_with_options,
++    serialize_with_options, written_at_document_level,
 +};
 --- a/xmloxide/src/serial/xml.rs
 +++ b/xmloxide/src/serial/xml.rs
@@ -11524,10 +11550,35 @@
  /// use xmloxide::Document;
  /// use xmloxide::serial::{serialize_with_options, SerializeOptions};
  ///
-@@ -137,6 +139,52 @@
-     output
- }
+@@ -118,8 +120,15 @@
+     // re-encoded as hex character references (matches libxml2 behavior).
+     let reencode_non_ascii = doc.encoding.is_none();
  
+-    // Serialize children of the document root
++    // Each child of the document followed by a newline, as libxml2's
++    // xmlDocContentDumpOutput writes them. White space outside the document
++    // element is not document content (XML 1.0 section 2.8, Misc), which
++    // libxml2 keeps no node for, so the white-space text the parser records
++    // there is not written; other text a caller links there is written.
+     for child in doc.children(doc.root()) {
++        if !written_at_document_level(doc, child) {
++            continue;
++        }
+         serialize_node(
+             doc,
+             child,
+@@ -129,11 +138,67 @@
+             0,
+             false,
+         );
++        output.push('\n');
+     }
+ 
+-    // Trailing newline (matches libxml2 output convention)
+-    output.push('\n');
++    output
++}
++
 +/// Serializes the node `id` and its subtree as libxml2's `xmlNodeDumpOutput`
 +/// writes it unformatted with no encoding named: UTF-8, no XML declaration,
 +/// and only the namespace declarations the nodes themselves carry. The
@@ -11545,6 +11596,18 @@
 +    serialize_subtree_reencoding(doc, id, false)
 +}
 +
++/// Whether [`serialize`] writes `id` as a child of the document node, on a
++/// line of its own: every node but white-space text, which is no document
++/// content there (XML 1.0 section 2.8, Misc).
++#[must_use]
++pub fn written_at_document_level(doc: &Document, id: NodeId) -> bool {
++    !matches!(
++        &doc.node(id).kind,
++        NodeKind::Text { content }
++            if content.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
++    )
++}
++
 +/// [`serialize_subtree`] as the node's text within [`serialize`] of its
 +/// document: non-ASCII characters are character references when the
 +/// document declares no encoding, as there.
@@ -11556,7 +11619,7 @@
 +pub fn serialize_subtree_in_document(doc: &Document, id: NodeId) -> String {
 +    serialize_subtree_reencoding(doc, id, doc.encoding.is_none())
 +}
-+
+ 
 +fn serialize_subtree_reencoding(doc: &Document, id: NodeId, reencode_non_ascii: bool) -> String {
 +    if id == doc.root() {
 +        return serialize(doc);
@@ -11571,13 +11634,10 @@
 +        0,
 +        false,
 +    );
-+    output
-+}
-+
- /// Returns `true` if the element contains only other elements (and optional
- /// whitespace text), meaning it's safe to add indentation.
- fn is_element_only(doc: &Document, id: NodeId) -> bool {
-@@ -154,7 +202,6 @@
+     output
+ }
+ 
+@@ -154,7 +219,6 @@
      has_element_child
  }
  
@@ -11585,7 +11645,7 @@
  fn serialize_node(
      doc: &Document,
      id: NodeId,
-@@ -166,93 +213,23 @@
+@@ -166,93 +230,23 @@
  ) {
      let indent = options.indent;
      match &doc.node(id).kind {
@@ -11691,7 +11751,7 @@
              out.push_str("]]>");
          }
          NodeKind::Comment { content } => {
-@@ -313,7 +290,7 @@
+@@ -313,7 +307,7 @@
                  }
                  _ => {}
              }
@@ -11700,7 +11760,7 @@
                  out.push_str(" [");
                  out.push_str(subset);
                  out.push_str("]>");
-@@ -327,17 +304,118 @@
+@@ -327,17 +321,118 @@
      }
  }
  
@@ -11822,7 +11882,7 @@
  /// - `\t` and `\n` are passed through
  /// - Control characters below 0x20 (other than `\t`, `\n`, `\r`) are hex-encoded
  /// - Non-ASCII characters are passed through as raw UTF-8
-@@ -347,7 +425,7 @@
+@@ -347,7 +442,7 @@
              '&' => out.push_str("&amp;"),
              '<' => out.push_str("&lt;"),
              '>' => out.push_str("&gt;"),
@@ -11831,7 +11891,7 @@
              '\t' | '\n' => out.push(ch),
              c if (c as u32) < 0x20 => write_hex_char_ref(out, c),
              c if reencode_non_ascii && (c as u32) >= 0x80 => write_hex_char_ref(out, c),
-@@ -372,7 +450,7 @@
+@@ -372,7 +467,7 @@
          let b = bytes[i];
          if b == b'&' {
              // Check if this starts a valid reference
@@ -11840,7 +11900,7 @@
                  let ref_str = &text[i..=ref_end];
                  if ref_str.starts_with("&#") {
                      // Character reference — decode to char, then escape normally
-@@ -468,7 +546,8 @@
+@@ -468,7 +563,8 @@
  }
  
  /// Finds the end of an entity/character reference in attribute raw value.
@@ -11850,7 +11910,7 @@
      if start >= bytes.len() || bytes[start] != b'&' {
          return None;
      }
-@@ -501,23 +580,20 @@
+@@ -501,23 +597,20 @@
          }
          Some(i)
      } else {
@@ -11885,7 +11945,7 @@
      }
  }
  
-@@ -549,7 +625,38 @@
+@@ -549,7 +642,62 @@
  #[allow(clippy::unwrap_used)]
  mod tests {
      use super::*;
@@ -11922,10 +11982,34 @@
 +            }
 +        }
 +    }
++
++    #[test]
++    fn document_level_text_is_written_unless_it_is_white_space() {
++        // White space outside the document element is no document content and
++        // is not written; text a caller appends there is content and is kept.
++        let mut doc = Document::new();
++        let root = doc.root();
++        let elem = doc.create_node(NodeKind::Element {
++            name: "r".to_string(),
++            prefix: None,
++            namespace: None,
++            attributes: vec![],
++        });
++        doc.append_child(root, elem);
++        let space = doc.create_node(NodeKind::Text {
++            content: "\n  ".to_string(),
++        });
++        doc.append_child(root, space);
++        let text = doc.create_node(NodeKind::Text {
++            content: "payload".to_string(),
++        });
++        doc.append_child(root, text);
++        assert_eq!(serialize(&doc), "<?xml version=\"1.0\"?>\n<r/>\npayload\n");
++    }
  
      #[test]
      fn test_serialize_empty_element() {
-@@ -765,4 +872,19 @@
+@@ -765,4 +913,19 @@
          let xml2 = serialize_with_options(&doc, &SerializeOptions::default());
          assert_eq!(xml1, xml2);
      }

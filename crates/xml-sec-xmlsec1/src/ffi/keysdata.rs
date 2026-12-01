@@ -261,7 +261,33 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsShutdown() {
     });
 }
 
-/// `xmlSecKeyDataIdsRegister`: registers `id` and enables it.
+/// Whether `id` is a klass the registry may hold, reporting the first of
+/// libxmlsec1's registration assertions it fails.
+///
+/// # Safety
+/// `id` is null or a klass.
+unsafe fn registrable(id: *const XmlSecKeyDataKlass, here: errors::Here) -> bool {
+    if id.is_null() {
+        errors::assertion(here, c"id != xmlSecKeyDataIdUnknown");
+        return false;
+    }
+    // SAFETY: a klass by the caller's contract.
+    let klass = unsafe { &*id };
+    let failed = if klass.klass_size < size_of::<XmlSecKeyDataKlass>() {
+        c"id->klassSize >= sizeof(xmlSecKeyDataKlass)"
+    } else if klass.obj_size < size_of::<XmlSecKeyData>() {
+        c"id->objSize >= sizeof(xmlSecKeyData)"
+    } else if klass.name.is_null() {
+        c"id->name != NULL"
+    } else {
+        return true;
+    };
+    errors::assertion(here, failed);
+    false
+}
+
+/// `xmlSecKeyDataIdsRegister`: registers `id` and enables it; a failure to
+/// enable it takes it back out of the registry.
 ///
 /// # Safety
 /// Called during initialization; `id` is a klass that outlives the
@@ -269,22 +295,26 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsShutdown() {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsRegister(id: *const XmlSecKeyDataKlass) -> c_int {
     contain(-1, || {
-        check!(
-            !id.is_null(),
-            "xmlSecKeyDataIdsRegister",
-            c"id != xmlSecKeyDataIdUnknown",
-            -1
-        );
         let here = here!("xmlSecKeyDataIdsRegister");
+        // SAFETY: by the caller's contract.
+        if !unsafe { registrable(id, here) } {
+            return -1;
+        }
         // SAFETY: the registries have fixed addresses; the klass is static.
         unsafe {
             let name = (*id).name.cast();
-            if xmlSecPtrListAdd(xmlSecKeyDataIdsGet(), id.cast_mut().cast()) < 0 {
+            let all = xmlSecKeyDataIdsGet();
+            if xmlSecPtrListAdd(all, id.cast_mut().cast()) < 0 {
                 errors::internal(here, name, c"xmlSecPtrListAdd(&xmlSecAllKeyDataIds)");
                 return -1;
             }
             if xmlSecPtrListAdd(xmlSecKeyDataIdsGetEnabled(), id.cast_mut().cast()) < 0 {
                 errors::internal(here, name, c"xmlSecPtrListAdd(&xmlSecEnabledKeyDataIds)");
+                // The klass was just appended: it is the last item.
+                let last = super::list::xmlSecPtrListGetSize(all) - 1;
+                if super::list::xmlSecPtrListRemove(all, last) < 0 {
+                    errors::internal(here, name, c"xmlSecPtrListRemove(&xmlSecAllKeyDataIds)");
+                }
                 return -1;
             }
         }
@@ -301,12 +331,10 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataIdsRegisterDisabled(
     id: *const XmlSecKeyDataKlass,
 ) -> c_int {
     contain(-1, || {
-        check!(
-            !id.is_null(),
-            "xmlSecKeyDataIdsRegisterDisabled",
-            c"id != xmlSecKeyDataIdUnknown",
-            -1
-        );
+        // SAFETY: by the caller's contract.
+        if !unsafe { registrable(id, here!("xmlSecKeyDataIdsRegisterDisabled")) } {
+            return -1;
+        }
         // SAFETY: the registry has a fixed address; the klass is static.
         unsafe {
             if xmlSecPtrListAdd(xmlSecKeyDataIdsGet(), id.cast_mut().cast()) < 0 {
@@ -596,21 +624,35 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataDebugDump(
 ) {
     contain((), || {
         let klass = key_data_or!(data, "xmlSecKeyDataDebugDump");
-        let Some(dump) = klass.debug_dump else {
-            errors::assertion(
-                here!("xmlSecKeyDataDebugDump"),
-                c"data->id->debugDump != NULL",
-            );
-            return;
-        };
         check!(
             !output.is_null(),
             "xmlSecKeyDataDebugDump",
             c"output != NULL"
         );
         // SAFETY: by the caller's contract.
-        unsafe { dump(data, output) };
+        unsafe {
+            match klass.debug_dump {
+                Some(dump) => dump(data, output),
+                // The method is optional: libxmlsec1 prints a placeholder.
+                None => write_stream(
+                    output,
+                    &format!(
+                        "=== key data \"{}\": debug dump is not available\n",
+                        klass_name(klass)
+                    ),
+                ),
+            }
+        }
     });
+}
+
+/// The klass's name as libxmlsec1's dump placeholders print it.
+fn klass_name(klass: &XmlSecKeyDataKlass) -> std::borrow::Cow<'_, str> {
+    if klass.name.is_null() {
+        return "unknown".into();
+    }
+    // SAFETY: a klass name is a NUL-terminated string.
+    unsafe { CStr::from_ptr(klass.name.cast()) }.to_string_lossy()
 }
 
 /// `xmlSecKeyDataDebugXmlDump`.
@@ -624,20 +666,25 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataDebugXmlDump(
 ) {
     contain((), || {
         let klass = key_data_or!(data, "xmlSecKeyDataDebugXmlDump");
-        let Some(dump) = klass.debug_xml_dump else {
-            errors::assertion(
-                here!("xmlSecKeyDataDebugXmlDump"),
-                c"data->id->debugXmlDump != NULL",
-            );
-            return;
-        };
         check!(
             !output.is_null(),
             "xmlSecKeyDataDebugXmlDump",
             c"output != NULL"
         );
         // SAFETY: by the caller's contract.
-        unsafe { dump(data, output) };
+        unsafe {
+            match klass.debug_xml_dump {
+                Some(dump) => dump(data, output),
+                // The method is optional: libxmlsec1 prints a placeholder.
+                None => write_stream(
+                    output,
+                    &format!(
+                        "<!-- key data \"{}\": debug xml dump is not available -->\n",
+                        klass_name(klass)
+                    ),
+                ),
+            }
+        }
     });
 }
 
@@ -662,11 +709,13 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataXmlRead(
         };
         check!(!key.is_null(), "xmlSecKeyDataXmlRead", c"key != NULL", -1);
         check!(!node.is_null(), "xmlSecKeyDataXmlRead", c"node != NULL", -1);
+        check!(
+            !ctx.is_null(),
+            "xmlSecKeyDataXmlRead",
+            c"keyInfoCtx != NULL",
+            -1
+        );
         let info = ctx.cast::<super::keyinfo::XmlSecKeyInfoCtx>();
-        if info.is_null() {
-            // SAFETY: by the caller's contract; the klass checks the context.
-            return unsafe { read(id, key, node, ctx) };
-        }
         let here = here!("xmlSecKeyDataXmlRead");
         // SAFETY: a KeyInfo context by the caller's contract; its reserved
         // slot holds this read's policy revision while the guard lives.
@@ -712,6 +761,12 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataXmlWrite(
             c"node != NULL",
             -1
         );
+        check!(
+            !ctx.is_null(),
+            "xmlSecKeyDataXmlWrite",
+            c"keyInfoCtx != NULL",
+            -1
+        );
         // SAFETY: by the caller's contract.
         unsafe { write(id, key, node, ctx) }
     })
@@ -739,6 +794,12 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataBinRead(
         };
         check!(!key.is_null(), "xmlSecKeyDataBinRead", c"key != NULL", -1);
         check!(!buf.is_null(), "xmlSecKeyDataBinRead", c"buf != NULL", -1);
+        check!(
+            !ctx.is_null(),
+            "xmlSecKeyDataBinRead",
+            c"keyInfoCtx != NULL",
+            -1
+        );
         // SAFETY: by the caller's contract.
         unsafe { read(id, key, buf, size, ctx) }
     })
@@ -766,6 +827,18 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataBinWrite(
         };
         check!(!key.is_null(), "xmlSecKeyDataBinWrite", c"key != NULL", -1);
         check!(!buf.is_null(), "xmlSecKeyDataBinWrite", c"buf != NULL", -1);
+        check!(
+            !size.is_null(),
+            "xmlSecKeyDataBinWrite",
+            c"bufSize != NULL",
+            -1
+        );
+        check!(
+            !ctx.is_null(),
+            "xmlSecKeyDataBinWrite",
+            c"keyInfoCtx != NULL",
+            -1
+        );
         // SAFETY: by the caller's contract.
         unsafe { write(id, key, buf, size, ctx) }
     })
@@ -816,7 +889,7 @@ static KEY_DATA_ID_LIST_KLASS: XmlSecPtrListKlass = XmlSecPtrListKlass {
 };
 
 static STORE_LIST_KLASS: XmlSecPtrListKlass = XmlSecPtrListKlass {
-    name: c"keys-data-store-list".as_ptr().cast(),
+    name: c"key-data-store-list".as_ptr().cast(),
     duplicate_item: None,
     destroy_item: Some(destroy_store),
     debug_dump_item: None,

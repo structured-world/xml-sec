@@ -62,6 +62,7 @@ pub(crate) struct XmlSecTransformCtx {
     pub(crate) flags: c_uint,
     pub(crate) max_depth: c_uint,
     pub(crate) binary_chunk_size: usize,
+    pub(crate) uri_read_bytes_limit: usize,
     pub(crate) xpath_ops_limit: usize,
     pub(crate) enabled_uris: c_uint,
     pub(crate) enabled_transforms: XmlSecPtrList,
@@ -505,6 +506,32 @@ static DEFAULT_MAX_DEPTH: AtomicU32 = AtomicU32::new(16);
 /// `max_xpath_evaluation_work`, and 0 leaves the policy's alone.
 static DEFAULT_XPATH_OPS_LIMIT: AtomicUsize = AtomicUsize::new(1_000_000);
 
+/// The `uriReadBytesLimit` of contexts initialized from now on, the
+/// documented initial value of the libxmlsec1 ABI: 0, no limit of the
+/// context's own. Like the `XPath` operations limit it is not a policy
+/// default: a context's limit only narrows the pinned policy's
+/// `max_external_resource_bytes`.
+static DEFAULT_URI_READ_BYTES_LIMIT: AtomicUsize = AtomicUsize::new(0);
+
+/// `xmlSecTransformCtxGetDefaultUriReadBytesLimit`.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformCtxGetDefaultUriReadBytesLimit() -> usize {
+    DEFAULT_URI_READ_BYTES_LIMIT.load(Ordering::Relaxed)
+}
+
+/// `xmlSecTransformCtxSetDefaultUriReadBytesLimit`: 0 lifts the context's
+/// own limit.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformCtxSetDefaultUriReadBytesLimit(limit: usize) {
+    DEFAULT_URI_READ_BYTES_LIMIT.store(limit, Ordering::Relaxed);
+}
+
 /// `xmlSecTransformCtxGetDefaultXpathOpsLimit`.
 ///
 /// # Safety
@@ -817,6 +844,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxInitialize(
             (*ctx).enabled_uris = URI_TYPES_DEFAULT;
             (*ctx).binary_chunk_size = xmlSecTransformCtxGetDefaultBinaryChunkSize();
             (*ctx).max_depth = xmlSecTransformCtxGetDefaultMaxDepth();
+            (*ctx).uri_read_bytes_limit = xmlSecTransformCtxGetDefaultUriReadBytesLimit();
             (*ctx).xpath_ops_limit = xmlSecTransformCtxGetDefaultXpathOpsLimit();
         }
         0
@@ -881,7 +909,8 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxReset(ctx: *mut XmlSecTransfor
 }
 
 /// `xmlSecTransformCtxCopyUserPref`: copies the user settings (user data,
-/// flags, depth, enabled URIs and transforms, pre-execute callback).
+/// flags, depth, chunk size, URI read and `XPath` limits, enabled URIs and
+/// transforms, pre-execute callback).
 ///
 /// # Safety
 /// Each pointer is null or an initialized context.
@@ -914,6 +943,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxCopyUserPref(
             target.flags = source.flags;
             target.max_depth = source.max_depth;
             target.binary_chunk_size = source.binary_chunk_size;
+            target.uri_read_bytes_limit = source.uri_read_bytes_limit;
             target.xpath_ops_limit = source.xpath_ops_limit;
             target.enabled_uris = source.enabled_uris;
             target.pre_exec_callback = source.pre_exec_callback;
@@ -1561,9 +1591,31 @@ unsafe fn select_fragment(
     // SAFETY: by the caller's contract.
     unsafe {
         let visa3d = (*ctx).flags & FLAGS_USE_VISA3D_HACK != 0;
-        let selected = if visa3d
-            && !(fragment.starts_with(b"#xpointer(") || fragment.starts_with(b"#xmlns("))
+        let scheme = fragment.starts_with(b"#xpointer(") || fragment.starts_with(b"#xmlns(");
+        // A bare name is an id reference, written into the XPath string
+        // literal of `xpointer(id('...'))` below: a quote would end the
+        // literal and a parenthesis or circumflex change the scheme data
+        // (XPointer Framework section 3.1, `escaped`). libxmlsec1 refuses
+        // the quote and parentheses before it consults the enabled list;
+        // the circumflex is refused alike.
+        if !scheme
+            && !visa3d
+            && fragment[1..]
+                .iter()
+                .any(|byte| matches!(byte, b'\'' | b'(' | b')' | b'^'))
         {
+            errors::other(
+                location,
+                errors::R_INVALID_FORMAT,
+                std::ptr::null(),
+                Some(&format!(
+                    "invalid character in barename xpointer fragment: uri={}",
+                    String::from_utf8_lossy(uri)
+                )),
+            );
+            return -1;
+        }
+        let selected = if visa3d && !scheme {
             xpath::visa3d_hack()
         } else {
             xpath::xpointer()
@@ -1573,57 +1625,37 @@ unsafe fn select_fragment(
         if !uri_klass_enabled(ctx, selected, location, uri) {
             return -1;
         }
-        let (expression, kind) =
-            if fragment.starts_with(b"#xpointer(") || fragment.starts_with(b"#xmlns(") {
-                (fragment[1..].to_vec(), TREE)
-            } else if visa3d {
-                let transform = xmlSecTransformCtxCreateAndPrepend(ctx, xpath::visa3d_hack());
-                let Some((_, klass)) = valid(transform) else {
-                    errors::internal(
-                        location,
-                        std::ptr::null(),
-                        c"xmlSecTransformCtxCreateAndPrepend(xmlSecTransformVisa3DHackId)",
-                    );
-                    return -1;
-                };
-                let id = duplicate(&fragment[1..]);
-                let result = xpath::xmlSecTransformVisa3DHackSetID(transform, id);
-                free(id.cast::<c_void>());
-                if result < 0 {
-                    errors::internal(
-                        location,
-                        klass.name.cast(),
-                        c"xmlSecTransformVisa3DHackSetID",
-                    );
-                }
-                return result;
-            } else {
-                // A bare name is an id reference; `xpointer(id('...'))` handles
-                // numeric and other names an XPointer shorthand cannot. The
-                // name is the content of an XPath string literal inside
-                // XPointer scheme data, so a quote would end the literal, and
-                // a parenthesis or circumflex would change the scheme data
-                // (XPointer Framework section 3.1, `escaped`); libxmlsec1
-                // copies it unchecked and selects whatever it then spells.
-                if fragment[1..]
-                    .iter()
-                    .any(|byte| matches!(byte, b'\'' | b'(' | b')' | b'^'))
-                {
-                    errors::invalid_data(
-                        location,
-                        std::ptr::null(),
-                        &format!(
-                            "id={}; reason=not an XPointer string literal",
-                            String::from_utf8_lossy(&fragment[1..])
-                        ),
-                    );
-                    return -1;
-                }
-                let mut expression = b"xpointer(id('".to_vec();
-                expression.extend_from_slice(&fragment[1..]);
-                expression.extend_from_slice(b"'))");
-                (expression, TREE_WITHOUT_COMMENTS)
+        let (expression, kind) = if scheme {
+            (fragment[1..].to_vec(), TREE)
+        } else if visa3d {
+            let transform = xmlSecTransformCtxCreateAndPrepend(ctx, xpath::visa3d_hack());
+            let Some((_, klass)) = valid(transform) else {
+                errors::internal(
+                    location,
+                    std::ptr::null(),
+                    c"xmlSecTransformCtxCreateAndPrepend(xmlSecTransformVisa3DHackId)",
+                );
+                return -1;
             };
+            let id = duplicate(&fragment[1..]);
+            let result = xpath::xmlSecTransformVisa3DHackSetID(transform, id);
+            free(id.cast::<c_void>());
+            if result < 0 {
+                errors::internal(
+                    location,
+                    klass.name.cast(),
+                    c"xmlSecTransformVisa3DHackSetID",
+                );
+            }
+            return result;
+        } else {
+            // `xpointer(id('...'))` handles numeric and other names an
+            // XPointer shorthand cannot; the name was checked above.
+            let mut expression = b"xpointer(id('".to_vec();
+            expression.extend_from_slice(&fragment[1..]);
+            expression.extend_from_slice(b"'))");
+            (expression, TREE_WITHOUT_COMMENTS)
+        };
         let transform = xmlSecTransformCtxCreateAndPrepend(ctx, xpath::xpointer());
         let Some((_, klass)) = valid(transform) else {
             errors::internal(

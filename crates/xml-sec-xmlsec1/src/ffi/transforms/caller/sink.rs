@@ -154,8 +154,9 @@ unsafe extern "C" fn sink_push_xml(
     // are read now, within the operation's allowance for tests and nodes. A
     // null set holds every node, as libxmlsec1 reads it.
     let (tests, held) = (&mut state.allowance.node_tests, state.allowance.nodes);
-    // SAFETY: a set the object pushed, live for the push.
-    match unsafe { Membership::of(set, tests, held) } {
+    // SAFETY: a set the object pushed, live for the push, or null for the
+    // operation's live document.
+    match unsafe { Membership::of(set, state.document, tests, held) } {
         Ok(nodes) => {
             state.nodes = Some(nodes);
             0
@@ -191,27 +192,89 @@ fn prefix_key(prefix: Option<&str>) -> Option<&str> {
     prefix.filter(|prefix| !prefix.is_empty())
 }
 
+/// Visits every tree node of `document` in document order, with the name
+/// the core gives it, keeping no queue.
+///
+/// # Safety
+/// `document` is a live readable document node.
+unsafe fn walk(
+    document: *mut XmlNode,
+    mut visit: impl FnMut(*mut XmlNode, u64) -> Result<(), CallerLimit>,
+) -> Result<(), CallerLimit> {
+    let mut node = document;
+    loop {
+        if let Some(owner) = external_of(node) {
+            visit(node, owner)?;
+        }
+        // The next node in document order: the first child, else the next
+        // sibling of the nearest node that has one.
+        let child = nodes::first_child(node);
+        if !child.is_null() {
+            node = child;
+            continue;
+        }
+        loop {
+            if node == document {
+                return Ok(());
+            }
+            let next = nodes::next(node);
+            if !next.is_null() {
+                node = next;
+                break;
+            }
+            node = nodes::parent(node);
+        }
+    }
+}
+
 impl Membership {
     /// What `set` holds of its document, each membership test spent from
     /// `tests`. It fails with the part of the allowance it ran out of once
     /// reading it takes more tests than remain, or it holds more than `nodes`
     /// members, each refused before it is tested or stored; the walk keeps
-    /// no queue, so it stops there whatever the document's width.
+    /// no queue, so it stops there whatever the document's width. A null set
+    /// holds every node of `document`, each counted against `nodes` with no
+    /// test, as libxmlsec1 tests none.
     ///
     /// # Safety
-    /// `set` is null or a live node set of a readable tree.
+    /// `set` is null or a live node set of a readable tree; `document` is the
+    /// live document a null set stands for.
     unsafe fn of(
         set: *mut XmlSecNodeSet,
+        document: *mut XmlDoc,
         tests: &mut usize,
         nodes: usize,
     ) -> Result<Self, CallerLimit> {
+        let mut held = nodes;
         if set.is_null() {
+            // Each node, attribute and namespace node is counted as held and
+            // none is recorded: `all` answers for every one, so no snapshot
+            // is built only to be dropped.
+            let mut count = || {
+                held.checked_sub(1)
+                    .map(|left| held = left)
+                    .ok_or(CallerLimit::Nodes)
+            };
+            // SAFETY: the live document, by the caller's contract.
+            unsafe {
+                walk(document.cast(), |node, _| {
+                    count()?;
+                    if nodes::is_element(node) {
+                        for _ in nodes::attributes(node) {
+                            count()?;
+                        }
+                        for _ in nodes::namespace_nodes(node) {
+                            count()?;
+                        }
+                    }
+                    Ok(())
+                })
+            }?;
             return Ok(Self {
                 all: true,
                 ..Self::default()
             });
         }
-        let mut held = nodes;
         // libxmlsec1's visibility test: a failing check (-1) counts as
         // visible, as the C truth test does; every test and every member
         // held spends the allowance first.
@@ -225,32 +288,13 @@ impl Membership {
             Ok(contained)
         };
         let mut membership = Self::default();
-        // SAFETY: a live node set names its document.
-        let document = unsafe { (*set).doc }.cast::<XmlNode>();
-        let mut node = document;
-        loop {
-            if let Some(owner) = external_of(node) {
-                membership.read(node, owner, &mut contains)?;
-            }
-            // The next node in document order: the first child, else the
-            // next sibling of the nearest node that has one.
-            let child = nodes::first_child(node);
-            if !child.is_null() {
-                node = child;
-                continue;
-            }
-            loop {
-                if node == document {
-                    return Ok(membership);
-                }
-                let next = nodes::next(node);
-                if !next.is_null() {
-                    node = next;
-                    break;
-                }
-                node = nodes::parent(node);
-            }
-        }
+        // SAFETY: a live node set names its readable document.
+        unsafe {
+            walk((*set).doc.cast(), |node, owner| {
+                membership.read(node, owner, &mut contains)
+            })
+        }?;
+        Ok(membership)
     }
 
     /// Records what `contains` answers for `node`, named `owner`, and for

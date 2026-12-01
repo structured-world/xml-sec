@@ -367,6 +367,7 @@ unsafe fn read_value(
         parse_key_value_child(
             view.document().root_element(),
             &pinned.verification.resources,
+            pinned.verification.xml.dh_key_value_group,
         )
         .map_err(|error| error.to_string())
     })
@@ -430,7 +431,18 @@ unsafe extern "C" fn xml_read(
                 return -1;
             }
         };
-        if let Err(error) = value.to_spki_der() {
+        // A DH value without Q, which the policy admitted, has no SPKI: its
+        // group's order is the agreeing key's, and its components were
+        // checked as they were read.
+        let orderless = matches!(
+            value,
+            KeyValueInfo::Dh {
+                q: None,
+                p: Some(_),
+                ..
+            }
+        );
+        if !orderless && let Err(error) = value.to_spki_der() {
             errors::internal_with(
                 here,
                 object_name,
@@ -803,7 +815,9 @@ unsafe extern "C" fn der_xml_read(
         // SAFETY: a zeroed buffer is initialized here and finalized below;
         // the node is a live element.
         unsafe {
-            if xmlSecBufferInitialize(buffer, 256) < 0 {
+            // libxmlsec1's initial room for a DER-encoded key value; the
+            // buffer now grows exactly, so it starts large enough for a key.
+            if xmlSecBufferInitialize(buffer, 2048) < 0 {
                 errors::internal(here, object_name, c"xmlSecBufferInitialize");
                 return -1;
             }

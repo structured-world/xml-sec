@@ -20,13 +20,14 @@ pub(crate) use edit::{
     xmlSecReplaceContentAndReturn, xmlSecReplaceNodeAndReturn,
 };
 
-/// C `isspace` in the "C" locale, which libxmlsec1 trims and tests with.
-const fn is_space(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+/// XML white space (XML 1.0 section 2.3 `S`), libxml2's `xmlIsBlank_ch`,
+/// which libxmlsec1 trims and tests content with.
+pub(crate) const fn is_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
-/// The text content of `cur` without leading and trailing C-locale white
-/// space, as libxmlsec1 reads element values.
+/// The text content of `cur` without leading and trailing XML white space,
+/// as libxmlsec1 reads element values.
 pub(crate) fn trimmed_content(cur: *const XmlNode) -> Option<String> {
     let content = nodes::content(cur)?;
     Some(
@@ -52,7 +53,7 @@ pub(crate) fn key_name_content(
 }
 
 /// `xmlSecGetNodeContentAndTrim`: the text content of `cur` without leading
-/// and trailing C-locale white space, which the caller frees with `xmlFree`.
+/// and trailing XML white space, which the caller frees with `xmlFree`.
 ///
 /// # Safety
 /// Callable with any pointer.
@@ -70,7 +71,7 @@ pub(crate) fn namespace_of(cur: *const XmlNode) -> Option<String> {
 }
 
 /// `xmlSecGetNodeNsHref`: the namespace of `cur` as [`namespace_of`] reads
-/// it; the string lives as long as the document.
+/// it, none for a document node; the string lives as long as the document.
 ///
 /// # Safety
 /// Callable with any pointer.
@@ -83,6 +84,10 @@ pub(crate) unsafe extern "C" fn xmlSecGetNodeNsHref(cur: *mut XmlNode) -> *const
             c"cur != NULL",
             std::ptr::null()
         );
+        // A document node has no namespace.
+        if nodes::kind(cur) == XML_DOCUMENT_NODE {
+            return std::ptr::null();
+        }
         match (namespace_of(cur), nodes::document_of(cur)) {
             (Some(uri), Some(document)) => xml_sec_libxml2::handles::intern(document, &uri),
             _ => std::ptr::null(),
@@ -179,8 +184,8 @@ pub(crate) unsafe extern "C" fn xmlSecFindChild(
     })
 }
 
-/// `xmlSecFindParent`: `cur` or its nearest ancestor with the name and
-/// namespace.
+/// `xmlSecFindParent`: `cur` or its nearest ancestor element with the name
+/// and namespace.
 ///
 /// # Safety
 /// As for [`xmlSecFindSibling`].
@@ -205,8 +210,10 @@ pub(crate) unsafe extern "C" fn xmlSecFindParent(
         );
         let mut node = cur;
         while !node.is_null() {
+            // Only an element matches: the walk reaches the document node,
+            // which has no name of its own.
             // SAFETY: by the caller's contract.
-            if unsafe { has_name(node, name, ns) } {
+            if nodes::is_element(node) && unsafe { has_name(node, name, ns) } {
                 return node;
             }
             node = nodes::parent(node);

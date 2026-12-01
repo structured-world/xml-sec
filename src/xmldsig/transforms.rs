@@ -1111,7 +1111,9 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
     };
     let input = match input {
         ExecutionData::NativeBinary(bytes) => octets(bytes, bytes.capacity(), None),
-        ExecutionData::Accounted(bytes) => octets(bytes, bytes.capacity(), None),
+        ExecutionData::Accounted(bytes) | ExecutionData::Canonical(bytes) => {
+            octets(bytes, bytes.capacity(), None)
+        }
         ExecutionData::BorrowedBinary(bytes) => octets(bytes, 0, None),
         ExecutionData::Resource { bytes, uri } => octets(bytes, 0, Some(*uri)),
         // XMLDSig 1.1 section 6.6.5 consumes octets; section 4.4.3.2 converts a
@@ -1349,7 +1351,7 @@ fn caller_output<'d, S: TransformScratch, D: DomStorage>(
     match output {
         CallerData::Octets(bytes) if step.shape.output == CallerDataKind::Octets => {
             budget.c14n.charge(bytes.len())?;
-            Ok(ExecutionData::Accounted(scratch.adopt_bytes(bytes)?))
+            Ok(ExecutionData::Canonical(scratch.adopt_bytes(bytes)?))
         }
         #[cfg(feature = "external-tree")]
         CallerData::NodeSet(selected) if step.shape.output == CallerDataKind::NodeSet => {
@@ -2182,6 +2184,9 @@ pub(crate) enum ExecutionData<'a, S: TransformScratch, D: DomStorage = NativeDom
         uri: &'a str,
     },
     Accounted(S::Bytes),
+    /// Octets in the query's storage already charged to the canonicalized
+    /// output, which keeping them for the caller does not charge again.
+    Canonical(S::Bytes),
 }
 
 impl<'a> From<TransformData<'a>> for ExecutionData<'a, Native> {
@@ -2217,7 +2222,7 @@ impl<'a, S: TransformScratch, D: DomStorage> ExecutionData<'a, S, D> {
             Self::BorrowedBinary(bytes) => Some(bytes),
             #[cfg(feature = "xslt")]
             Self::Resource { bytes, .. } => Some(bytes),
-            Self::Accounted(bytes) => Some(bytes),
+            Self::Accounted(bytes) | Self::Canonical(bytes) => Some(bytes),
             Self::Nodes(_) => None,
         }
     }
@@ -2282,7 +2287,9 @@ impl TransformTerminal<Native> for CollectTerminal {
         budget: &TransformExecutionBudget,
     ) -> Result<Vec<u8>, TransformError> {
         match data {
-            ExecutionData::NativeBinary(bytes) | ExecutionData::Accounted(bytes) => Ok(bytes),
+            ExecutionData::NativeBinary(bytes)
+            | ExecutionData::Accounted(bytes)
+            | ExecutionData::Canonical(bytes) => Ok(bytes),
             ExecutionData::BorrowedBinary(bytes) => Ok(bytes.to_vec()),
             #[cfg(feature = "xslt")]
             ExecutionData::Resource { bytes, .. } => Ok(bytes.to_vec()),
@@ -2544,7 +2551,10 @@ impl TransformTerminal<Native> for DigestTerminal<'_> {
             retention,
         );
         if let Some(bytes) = data.binary() {
-            if retain_pre_digest && retention.uncanonicalized() {
+            // Octets a step already charged to the canonicalized output are
+            // charged there once, kept or not.
+            let charged = matches!(data, ExecutionData::Canonical(_));
+            if retain_pre_digest && retention.uncanonicalized() && !charged {
                 budget
                     .c14n
                     .charge(bytes.len())
@@ -2675,7 +2685,9 @@ impl<'a> ExecutionData<'a, Native> {
     fn into_native(self) -> TransformData<'a> {
         match self {
             Self::Nodes(projection) => TransformData::NodeSet(super::types::NodeSet { projection }),
-            Self::NativeBinary(bytes) | Self::Accounted(bytes) => TransformData::Binary(bytes),
+            Self::NativeBinary(bytes) | Self::Accounted(bytes) | Self::Canonical(bytes) => {
+                TransformData::Binary(bytes)
+            }
             Self::BorrowedBinary(bytes) => TransformData::BorrowedBinary(bytes),
             #[cfg(feature = "xslt")]
             Self::Resource { bytes, uri } => TransformData::Resource { bytes, uri },
@@ -3501,8 +3513,8 @@ pub(crate) fn transform_chain_produces_binary<I: Instruction>(
 }
 
 /// Whether running `transforms` applies the implicit inclusive C14N 1.0: to a
-/// node-set left at the end of the chain, or to one given to an XSLT transform
-/// (`XMLDSig` 1.1 section 4.4.3.2).
+/// node-set left at the end of the chain, or to one given to an XSLT or a
+/// Relationship transform, which read octets (`XMLDSig` 1.1 section 4.4.3.2).
 /// <https://www.w3.org/TR/xmldsig-core1/#sec-ReferenceProcessingModel>
 pub(crate) fn transform_chain_uses_implicit_c14n<I: Instruction>(
     initial_binary: bool,
@@ -3512,6 +3524,10 @@ pub(crate) fn transform_chain_uses_implicit_c14n<I: Instruction>(
     for transform in transforms {
         #[cfg(feature = "xslt")]
         if !binary && matches!(transform.view(), InstructionView::Xslt(_)) {
+            return true;
+        }
+        // `apply_relationship_transform` renders a node set with it.
+        if !binary && matches!(transform.view(), InstructionView::Relationship(_)) {
             return true;
         }
         // A caller step consuming octets takes a node set as its implicit C14N.

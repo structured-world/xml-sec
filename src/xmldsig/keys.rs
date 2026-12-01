@@ -2781,7 +2781,75 @@ fn validate_ec_spki_point(
     Ok(())
 }
 
+/// The domain of a DH key value, its components without leading zero
+/// octets; `q` is absent from a value read without it.
+struct DhGroup<'a> {
+    p: &'a [u8],
+    q: Option<&'a [u8]>,
+    generator: &'a [u8],
+}
+
+impl<'a> DhGroup<'a> {
+    /// The group of a DH value that carries its `P` and `Generator`.
+    fn of(value: &'a KeyValueInfo) -> Option<Self> {
+        let KeyValueInfo::Dh {
+            p: Some(p),
+            q,
+            generator: Some(generator),
+            ..
+        } = value
+        else {
+            return None;
+        };
+        let significant =
+            |bytes: &'a [u8]| &bytes[bytes.iter().take_while(|byte| **byte == 0).count()..];
+        Some(Self {
+            p: significant(p),
+            q: q.as_deref().map(significant),
+            generator: significant(generator),
+        })
+    }
+}
+
 impl KeyValueInfo {
+    /// Whether `peer`, the other party's DH key value, is of this DH key's
+    /// group, the one an agreement with this key computes in.
+    ///
+    /// This key fixes the group and the subgroup order the peer's public
+    /// value is checked in (XML Encryption 1.1 section 5.6.1), so it must
+    /// name its own `Q`. The peer must name the same `P` and `Generator`, and
+    /// a `Q` only when it is that order; a peer value without `Q` comes from
+    /// the libxmlsec1 reading of
+    /// [`DhKeyValueGroup`](crate::policy::DhKeyValueGroup). Leading zero
+    /// octets carry no value. Any other key pairing is no DH group.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::KeyValueInfo;
+    ///
+    /// let dh = |q: Option<u8>| KeyValueInfo::Dh {
+    ///     p: Some(vec![0x17]),
+    ///     q: q.map(|q| vec![q]),
+    ///     generator: Some(vec![0x02]),
+    ///     public: vec![0x07],
+    ///     seed: None,
+    ///     pgen_counter: None,
+    /// };
+    /// assert!(dh(Some(0x0b)).admits_dh_peer(&dh(None)));
+    /// assert!(!dh(Some(0x0b)).admits_dh_peer(&dh(Some(0x05))));
+    /// ```
+    #[must_use]
+    pub fn admits_dh_peer(&self, peer: &Self) -> bool {
+        let (Some(mine), Some(peer)) = (DhGroup::of(self), DhGroup::of(peer)) else {
+            return false;
+        };
+        let Some(order) = mine.q else {
+            return false;
+        };
+        mine.p == peer.p && mine.generator == peer.generator && peer.q.is_none_or(|q| q == order)
+    }
+
     /// The DER `SubjectPublicKeyInfo` (RFC 5280 section 4.1.2.7) of an RSA,
     /// DSA, EC or DH key value, with its components validated as key
     /// resolution validates them; key strength is the operation policy's

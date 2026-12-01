@@ -439,6 +439,65 @@ fn relationships_namespace_attributes_follow_the_policy() {
     );
 }
 
+#[test]
+fn node_set_input_to_relationship_needs_the_implicit_c14n_permission() {
+    // The Relationship transform renders a node-set input with inclusive
+    // C14N 1.0 before it reads the part, as an XSLT step does (XMLDSig 1.1
+    // section 4.4.3.2), so that algorithm runs and must be admitted even
+    // though every explicit transform is.
+    use xml_sec::policy::PolicyViolation;
+    use xml_sec::xmldsig::{SigningError, XPathExpression};
+    let key = RsaSigningKey::from_pkcs8_pem(
+        &std::fs::read_to_string("tests/fixtures/keys/rsa/rsa-2048-key.pem").unwrap(),
+    )
+    .unwrap();
+    let part = format!(
+        "<Relationships xmlns=\"{REL}\"><Relationship Id=\"rid\" Type=\"urn:t\" Target=\"a\"/></Relationships>"
+    );
+    let resources =
+        std::collections::BTreeMap::from([("_rels/.rels".to_owned(), part.into_bytes())]);
+    let with_comments = C14nAlgorithm::new(C14nMode::Inclusive1_0, true);
+    let builder = SignatureBuilder::new(
+        C14nAlgorithm::new(C14nMode::Exclusive1_0, false),
+        SignatureAlgorithm::RsaSha256,
+    )
+    .add_reference(
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("_rels/.rels")
+            .transform(Transform::XPath(XPathExpression::new("true()")))
+            .transform(Transform::Relationship(vec![
+                RelationshipSelector::SourceId("rid".into()),
+            ]))
+            .transform(Transform::C14n(with_comments)),
+    );
+    let mut policy = SigningPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    policy.transforms.allowed_algorithms = Some(
+        [
+            "http://www.w3.org/TR/1999/REC-xpath-19991116",
+            URI,
+            "http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments",
+            "http://www.w3.org/2001/10/xml-exc-c14n#",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+    );
+    let error = SignContext::new(&key)
+        .policy(policy)
+        .external_resources(&resources)
+        .sign_with_builder("<root/>", &builder)
+        .expect_err("inclusive C14N 1.0 is excluded");
+    assert!(
+        matches!(
+            &error,
+            SigningError::Policy(PolicyViolation::Algorithm { algorithm, .. })
+                if algorithm == xml_sec::xmldsig::DEFAULT_IMPLICIT_C14N_URI
+        ),
+        "{error:?}"
+    );
+}
+
 /// A part whose only relationship carries a Relationships-namespace `TargetMode`.
 fn qualified_target_mode_part() -> String {
     format!(

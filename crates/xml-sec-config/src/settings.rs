@@ -10,8 +10,8 @@ use xml_sec::xmlenc::{
 use xml_sec::{
     policy::{
         CertificateSignatureAlgorithms, CertificateValidityModel, CompiledPolicies,
-        DetachedDigestAttestation, DsaKeyPolicy, EcdsaSignatureValueEncoding, EmptyDigestInput,
-        ExtendedKeyPurpose, GeneratedCanonicalization, HmacPolicy, Instant,
+        DetachedDigestAttestation, DhKeyValueGroup, DsaKeyPolicy, EcdsaSignatureValueEncoding,
+        EmptyDigestInput, ExtendedKeyPurpose, GeneratedCanonicalization, HmacPolicy, Instant,
         KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm,
         KeyEstablishmentPolicy, KeyNameSemantics, KeySourceKind, KeySourcePolicy, KeyTrustPolicy,
         ManifestProcessing, OpcRelationshipEdition, PolicySet, PolicyValidity,
@@ -19,7 +19,7 @@ use xml_sec::{
         RsaPssPermission, SameDocumentIdSemantics, SignatureConstraints, SigningPolicy,
         TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner,
         UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy, VerificationTrustMode,
-        XadesSyntax, XmlInputPolicy, XsltStylesheetSemantics,
+        X509NameSyntax, XadesSyntax, XmlInputPolicy, XsltStylesheetSemantics,
     },
     provider::{KeyEncapsulationAlgorithm, X509SignatureAlgorithm},
     xmldsig::{
@@ -416,6 +416,23 @@ fn xml(p: &mut XmlInputPolicy, v: &Value) -> Result<(), Error> {
                     key,
                     KeyNameSemantics::Specification,
                     KeyNameSemantics::Libxmlsec1
+                );
+            }
+            "x509_name_syntax" => {
+                p.x509_name_syntax = choice!(
+                    value,
+                    key,
+                    X509NameSyntax::Rfc4514,
+                    X509NameSyntax::XmlSec,
+                    X509NameSyntax::EuDss
+                );
+            }
+            "dh_key_value_group" => {
+                p.dh_key_value_group = choice!(
+                    value,
+                    key,
+                    DhKeyValueGroup::Specification,
+                    DhKeyValueGroup::Libxmlsec1
                 );
             }
             _ => return Err(invalid(key)),
@@ -1052,6 +1069,8 @@ fn xml_snapshot(p: XmlInputPolicy) -> Value {
             Value::Boolean(p.allow_internal_dtd),
         ),
         ("key_names".into(), named(p.key_names)),
+        ("x509_name_syntax".into(), named(p.x509_name_syntax)),
+        ("dh_key_value_group".into(), named(p.dh_key_value_group)),
     ]))
 }
 fn rsa_snapshot(p: RsaKeyPolicy) -> Value {

@@ -2076,7 +2076,17 @@ mod tests {
         let input = "<?target data?><root/>";
         let doc = parse(input);
         let output = crate::parser_xmloxide::serial::serialize(&doc);
-        assert_eq!(output, format!("{DECL}{input}\n"));
+        assert_eq!(output, format!("{DECL}<?target data?>\n<root/>\n"));
+    }
+
+    /// libxml2's `xmlDocContentDumpOutput` writes each child of the document
+    /// followed by one newline and keeps no white space outside the document
+    /// element, so blank lines around it do not reach the output.
+    #[test]
+    fn document_level_nodes_are_written_one_per_line() {
+        let doc = parse("\n<!-- c -->\n\n<root/>\n\n<?pi x?>\n\n");
+        let output = crate::parser_xmloxide::serial::serialize(&doc);
+        assert_eq!(output, format!("{DECL}<!-- c -->\n<root/>\n<?pi x?>\n"));
     }
 
     #[test]
@@ -2268,11 +2278,12 @@ mod tests {
 
     #[test]
     fn test_roundtrip_doctype() {
-        // Simple DOCTYPE (no whitespace between DOCTYPE and root in input)
+        // Simple DOCTYPE: each document child takes its own line, as libxml2
+        // writes them, whatever the input put between them.
         let input = "<!DOCTYPE html><html/>";
         let doc = parse(input);
         let output = crate::parser_xmloxide::serial::serialize(&doc);
-        assert_eq!(output, format!("{DECL}<!DOCTYPE html><html/>\n"));
+        assert_eq!(output, format!("{DECL}<!DOCTYPE html>\n<html/>\n"));
 
         // DOCTYPE with SYSTEM
         let input = "<!DOCTYPE root SYSTEM \"root.dtd\"><root/>";
@@ -2280,7 +2291,7 @@ mod tests {
         let output = crate::parser_xmloxide::serial::serialize(&doc);
         assert_eq!(
             output,
-            format!("{DECL}<!DOCTYPE root SYSTEM \"root.dtd\"><root/>\n")
+            format!("{DECL}<!DOCTYPE root SYSTEM \"root.dtd\">\n<root/>\n")
         );
 
         // DOCTYPE with PUBLIC
@@ -2292,7 +2303,7 @@ mod tests {
             output,
             format!(
                 "{DECL}<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0//EN\" \
-                 \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\"><html/>\n"
+                 \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html/>\n"
             )
         );
     }

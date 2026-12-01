@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use super::tree::XmlNode;
 
 use super::errors::{self, check, here};
-use super::{ALLOC_MODE_DOUBLE, contain, free, grown, malloc, report_growth};
+use super::{ALLOC_MODE_EXACT, contain, free, grown, malloc, report_growth};
 
 #[cfg(test)]
 mod tests;
@@ -30,8 +30,10 @@ pub(crate) struct XmlSecBuffer {
 /// `XMLSEC_BUFFER_FLAG_SECURE`.
 const FLAG_SECURE: c_int = 0x0001;
 
-/// The allocation mode of buffers initialized from now on.
-static DEFAULT_ALLOC_MODE: AtomicI32 = AtomicI32::new(ALLOC_MODE_DOUBLE);
+/// The allocation mode of buffers initialized from now on; exact, as in
+/// libxmlsec1, so a size derived from untrusted input is not doubled. A
+/// buffer that grows by appends sets doubling itself.
+static DEFAULT_ALLOC_MODE: AtomicI32 = AtomicI32::new(ALLOC_MODE_EXACT);
 /// The smallest allocation of a buffer.
 static DEFAULT_INITIAL_SIZE: AtomicUsize = AtomicUsize::new(1024);
 
@@ -538,6 +540,9 @@ pub(crate) unsafe extern "C" fn xmlSecBufferRemoveHead(
         check!(!buf.is_null(), "xmlSecBufferRemoveHead", c"buf != NULL", -1);
         // SAFETY: the caller passes a valid buffer.
         let buf = unsafe { &mut *buf };
+        if size == 0 {
+            return 0;
+        }
         if size < buf.size {
             check!(
                 !buf.data.is_null(),
@@ -546,23 +551,49 @@ pub(crate) unsafe extern "C" fn xmlSecBufferRemoveHead(
                 -1
             );
             buf.size -= size;
-            // SAFETY: both ranges lie inside the old `size` bytes of data.
-            unsafe { buf.data.add(size).copy_to(buf.data, buf.size) };
-        } else {
-            buf.size = 0;
-        }
-        if buf.size < buf.max_size {
-            check!(
-                !buf.data.is_null(),
-                "xmlSecBufferRemoveHead",
-                c"buf->data != NULL",
-                -1
-            );
-            // SAFETY: data holds `maxSize > size` bytes.
-            unsafe { zero_tail(buf) };
+            // SAFETY: both ranges lie inside the old `size` bytes of data;
+            // the `size` stale bytes the shift leaves are wiped, the capacity
+            // beyond them already being zero.
+            unsafe {
+                buf.data.add(size).copy_to(buf.data, buf.size);
+                wipe_removed(buf, buf.size, size);
+            }
+        // SAFETY: a valid buffer.
+        } else if !unsafe { empty_contents(buf, here!("xmlSecBufferRemoveHead")) } {
+            return -1;
         }
         0
     })
+}
+
+/// Wipes the `len` bytes of `buf` at `at`, removed from its contents, as
+/// libxmlsec1's `xmlSecBufferWipe` does: cleansed for a secure buffer,
+/// zeroed otherwise, both kept by the compiler.
+///
+/// # Safety
+/// `at + len` lies inside the data of `buf`.
+unsafe fn wipe_removed(buf: &XmlSecBuffer, at: usize, len: usize) {
+    // SAFETY: by the caller's contract.
+    unsafe { wipe(buf.data.add(at), len) };
+}
+
+/// Empties `buf`, wiping its old contents; false for a buffer without data
+/// that is not empty, which libxmlsec1 asserts at `here`.
+///
+/// # Safety
+/// `buf` is a valid buffer.
+unsafe fn empty_contents(buf: &mut XmlSecBuffer, here: errors::Here) -> bool {
+    if buf.data.is_null() {
+        if buf.size != 0 {
+            errors::assertion(here, c"buf->size == 0");
+            return false;
+        }
+        return true;
+    }
+    // SAFETY: the old contents lie inside the data.
+    unsafe { wipe_removed(buf, 0, buf.size) };
+    buf.size = 0;
+    true
 }
 
 /// `xmlSecBufferRemoveTail`: drops `size` bytes from the end; dropping more
@@ -579,18 +610,24 @@ pub(crate) unsafe extern "C" fn xmlSecBufferRemoveTail(
         check!(!buf.is_null(), "xmlSecBufferRemoveTail", c"buf != NULL", -1);
         // SAFETY: the caller passes a valid buffer.
         let buf = unsafe { &mut *buf };
-        // libxmlsec1's contract: removing more than the contents empties the
-        // buffer, so clamping at zero is the specified result.
-        buf.size = buf.size.saturating_sub(size);
-        if buf.size < buf.max_size {
+        if size == 0 {
+            return 0;
+        }
+        if size < buf.size {
             check!(
                 !buf.data.is_null(),
                 "xmlSecBufferRemoveTail",
                 c"buf->data != NULL",
                 -1
             );
-            // SAFETY: data holds `maxSize > size` bytes.
-            unsafe { zero_tail(buf) };
+            buf.size -= size;
+            // SAFETY: the removed bytes lie inside the old contents.
+            unsafe { wipe_removed(buf, buf.size, size) };
+        // Removing more than the contents empties the buffer, as libxmlsec1
+        // specifies.
+        // SAFETY: a valid buffer.
+        } else if !unsafe { empty_contents(buf, here!("xmlSecBufferRemoveTail")) } {
+            return -1;
         }
         0
     })

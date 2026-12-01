@@ -8,12 +8,12 @@ use super::{
     KeyWrapAlgorithm, OaepDigestAlgorithm,
 };
 use super::{
-    DigestAlgorithm, KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm,
-    KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind, KeySourcePolicy,
-    PolicyViolation, RelationshipTargetModeSemantics, RequestSelections, RsaPssPermission,
-    SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy, TrustAnchorSigner,
-    UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy, XadesSyntax,
-    XsltStylesheetSemantics,
+    DhKeyValueGroup, DigestAlgorithm, KemContentAuthentication, KemSignatureTrust,
+    KeyAgreementAlgorithm, KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind,
+    KeySourcePolicy, PolicyViolation, RelationshipTargetModeSemantics, RequestSelections,
+    RsaPssPermission, SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy,
+    TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy,
+    X509NameSyntax, XadesSyntax, XsltStylesheetSemantics,
 };
 use crate::provider::{CryptoProvider, KeyEncapsulationAlgorithm, ProviderCapability};
 use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, sync::Arc};
@@ -455,6 +455,22 @@ fn profile_policies(
     if let Some(policy) = decryption.as_mut() {
         policy.key_establishment = key_establishment_profile(provider, compatibility);
     }
+    // Keys libxmlsec1 signs, verifies and transports with stay usable in
+    // both directions; a restricting layer raises the floor again.
+    if compatibility {
+        signing.rsa_keys.minimum_modulus_bits = LIBXMLSEC1_MODULUS_FLOOR_BITS;
+        signing.dsa_keys.minimum_modulus_bits = LIBXMLSEC1_DSA_MODULUS_FLOOR_BITS;
+        #[cfg(feature = "xmlenc")]
+        for rsa_keys in [
+            encryption.as_mut().map(|policy| &mut policy.rsa_keys),
+            decryption.as_mut().map(|policy| &mut policy.rsa_keys),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            rsa_keys.minimum_modulus_bits = LIBXMLSEC1_MODULUS_FLOOR_BITS;
+        }
+    }
     // The compatibility profiles keep the canonical `max_key_info_children`
     // rather than libxmlsec1's ten: libxmlsec1 stops counting at the child
     // that yields the key, while the core reads every child before selecting
@@ -469,6 +485,20 @@ fn profile_policies(
         decryption,
     }
 }
+
+/// The smallest RSA modulus the compatibility profiles take: what libxmlsec1
+/// accepts through OpenSSL, which refuses RSA keys below
+/// `RSA_MIN_MODULUS_BITS` (512, `include/openssl/rsa.h`) and has no larger
+/// floor for XML signatures, so libxmlsec1's own examples sign with a
+/// 512-bit key (owner decision 2026-11-29).
+const LIBXMLSEC1_MODULUS_FLOOR_BITS: usize = 512;
+
+/// The smallest DSA modulus the compatibility profiles take: the smallest
+/// the provider handles, as the same decision sets it. The DSA provider
+/// takes the FIPS 186-4 section 4.2 sizes only (1024/160, 2048/224,
+/// 2048/256, 3072/256), which are also every DSA key libxmlsec1's own test
+/// suite holds; a smaller floor would admit keys no operation can use.
+const LIBXMLSEC1_DSA_MODULUS_FLOOR_BITS: usize = 1024;
 
 /// How far a modern profile reaches beyond its strict permissions. Each step
 /// only adds values of existing policy fields, so the narrower profile is the
@@ -562,8 +592,8 @@ fn verification_profile(
             .signature_algorithms
             .clone()
             .unwrap_or_default();
-        verification.key_trust.rsa_keys.minimum_modulus_bits = 1024;
-        verification.key_trust.dsa_keys.minimum_modulus_bits = 1024;
+        verification.key_trust.rsa_keys.minimum_modulus_bits = LIBXMLSEC1_MODULUS_FLOOR_BITS;
+        verification.key_trust.dsa_keys.minimum_modulus_bits = LIBXMLSEC1_DSA_MODULUS_FLOOR_BITS;
         verification.hmac.minimum_output_bits = 80;
         // Verification resolves a bare-name fragment as libxmlsec1 does, so it
         // accepts the documents libxmlsec1 signs; signing keeps to the
@@ -572,6 +602,8 @@ fn verification_profile(
             SameDocumentIdSemantics::XmlSecBarename;
         verification.key_trust.unknown_x509_certificate =
             UnknownX509CertificateSemantics::Libxmlsec1;
+        verification.xml.x509_name_syntax = X509NameSyntax::XmlSec;
+        verification.xml.dh_key_value_group = DhKeyValueGroup::Libxmlsec1;
         // libxmlsec1's context flags select these for one operation.
         verification.request_selections = RequestSelections::libxmlsec1();
     }
@@ -931,6 +963,21 @@ fn decryption_profile(
                 .collect(),
         ),
         oaep_digests: Some(oaep_digests),
+        // A recipient's X509Data names read as the profile's signatures do,
+        // and an agreement party's DHKeyValue as libxmlsec1 reads it.
+        xml: crate::policy::XmlInputPolicy {
+            x509_name_syntax: if compatibility {
+                X509NameSyntax::XmlSec
+            } else {
+                X509NameSyntax::Rfc4514
+            },
+            dh_key_value_group: if compatibility {
+                DhKeyValueGroup::Libxmlsec1
+            } else {
+                DhKeyValueGroup::Specification
+            },
+            ..crate::policy::XmlInputPolicy::default()
+        },
         // A CipherReference's transforms read as the profile's signatures do.
         transforms: if compatibility {
             profile_transforms(true, Breadth::Strict)

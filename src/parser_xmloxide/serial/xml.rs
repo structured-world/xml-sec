@@ -120,8 +120,15 @@ pub fn serialize_with_options(doc: &Document, options: &SerializeOptions) -> Str
     // re-encoded as hex character references (matches libxml2 behavior).
     let reencode_non_ascii = doc.encoding.is_none();
 
-    // Serialize children of the document root
+    // Each child of the document followed by a newline, as libxml2's
+    // xmlDocContentDumpOutput writes them. White space outside the document
+    // element is not document content (XML 1.0 section 2.8, Misc), which
+    // libxml2 keeps no node for, so the white-space text the parser records
+    // there is not written; other text a caller links there is written.
     for child in doc.children(doc.root()) {
+        if !written_at_document_level(doc, child) {
+            continue;
+        }
         serialize_node(
             doc,
             child,
@@ -131,10 +138,8 @@ pub fn serialize_with_options(doc: &Document, options: &SerializeOptions) -> Str
             0,
             false,
         );
+        output.push('\n');
     }
-
-    // Trailing newline (matches libxml2 output convention)
-    output.push('\n');
 
     output
 }
@@ -154,6 +159,18 @@ pub fn serialize_with_options(doc: &Document, options: &SerializeOptions) -> Str
 #[must_use]
 pub fn serialize_subtree(doc: &Document, id: NodeId) -> String {
     serialize_subtree_reencoding(doc, id, false)
+}
+
+/// Whether [`serialize`] writes `id` as a child of the document node, on a
+/// line of its own: every node but white-space text, which is no document
+/// content there (XML 1.0 section 2.8, Misc).
+#[must_use]
+pub fn written_at_document_level(doc: &Document, id: NodeId) -> bool {
+    !matches!(
+        &doc.node(id).kind,
+        NodeKind::Text { content }
+            if content.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+    )
 }
 
 /// [`serialize_subtree`] as the node's text within [`serialize`] of its
@@ -656,6 +673,30 @@ mod tests {
                 assert_eq!(dispatched, direct);
             }
         }
+    }
+
+    #[test]
+    fn document_level_text_is_written_unless_it_is_white_space() {
+        // White space outside the document element is no document content and
+        // is not written; text a caller appends there is content and is kept.
+        let mut doc = Document::new();
+        let root = doc.root();
+        let elem = doc.create_node(NodeKind::Element {
+            name: "r".to_string(),
+            prefix: None,
+            namespace: None,
+            attributes: vec![],
+        });
+        doc.append_child(root, elem);
+        let space = doc.create_node(NodeKind::Text {
+            content: "\n  ".to_string(),
+        });
+        doc.append_child(root, space);
+        let text = doc.create_node(NodeKind::Text {
+            content: "payload".to_string(),
+        });
+        doc.append_child(root, text);
+        assert_eq!(serialize(&doc), "<?xml version=\"1.0\"?>\n<r/>\npayload\n");
     }
 
     #[test]

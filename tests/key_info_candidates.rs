@@ -214,6 +214,44 @@ fn a_key_name_is_read_as_the_policy_reads_key_names() {
 }
 
 #[test]
+fn an_x509_subject_name_is_read_in_the_policy_syntax() {
+    // The certificate's subject written as libxmlsec1 reads it (space before
+    // '=', a quoted value) and as RFC 1779 2.3 writes it (';' separators),
+    // which EU DSS reads, names the embedded certificate only under the
+    // syntax that reads it; RFC 4514, the default, reads neither.
+    use xml_sec::policy::X509NameSyntax::{EuDss, Rfc4514, XmlSec};
+    let issuer = "O=XML Security Library (http://www.aleksey.com/xmlsec)";
+    let xmlsec = format!("CN = \"Test Key rsa-2048\",{issuer},ST=California,C=US");
+    let rfc1779 = format!("CN=Test Key rsa-2048; {issuer}; ST=California; C=US");
+    let canonical = format!("CN=Test Key rsa-2048,{issuer},ST=California,C=US");
+    let verifies = |subject: &str, syntax| {
+        let document = signed_with(
+            &format!(
+                "<KeyInfo xmlns=\"{DS}\"><X509Data><X509SubjectName>{subject}</X509SubjectName>{}</X509Data></KeyInfo>",
+                certificate_element("leaf", &signing_certificate()),
+            ),
+            "",
+        );
+        let resolver = DefaultKeyResolver::default();
+        let mut policy = cryptographic_only();
+        policy.xml.x509_name_syntax = syntax;
+        VerifyContext::new()
+            .policy(policy)
+            .key_resolver(&resolver)
+            .verify_document(&document)
+            .is_ok_and(|result| result.status == DsigStatus::Valid)
+    };
+    for syntax in [Rfc4514, XmlSec, EuDss] {
+        assert!(verifies(&canonical, syntax), "{syntax:?}");
+    }
+    assert!(verifies(&xmlsec, XmlSec));
+    assert!(!verifies(&xmlsec, Rfc4514));
+    assert!(verifies(&rfc1779, EuDss));
+    assert!(!verifies(&rfc1779, XmlSec));
+    assert!(!verifies(&rfc1779, Rfc4514));
+}
+
+#[test]
 fn referenced_and_retrieved_same_document_material_keeps_its_element() {
     // A same-document KeyInfoReference and an X509Data RetrievalMethod read
     // elements of this document: each certificate names its own element.

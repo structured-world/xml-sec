@@ -79,17 +79,26 @@ fn defaults() -> usize {
     crate::ffi::transforms::builtin::defaults().len()
 }
 
-/// A second initialization without a shutdown in between leaves the
-/// registries holding the defaults once and releases the storage of the
-/// first, which the leak checker of the sanitizer run verifies.
+/// A second initialization without a shutdown in between succeeds and
+/// changes nothing, as libxmlsec1's does: a klass the application registered
+/// after the first stays registered. A shutdown without an initialization
+/// succeeds and changes nothing too.
 #[test]
-fn repeated_init_releases_the_previous_registries() {
+fn repeated_init_and_shutdown_change_nothing() {
     own_process();
-    // SAFETY: init and shutdown run on this thread alone.
+    // SAFETY: init and shutdown run on this thread alone; the item added is
+    // a registered klass.
     unsafe {
         assert_eq!(xmlSecInit(), 0);
+        let ids = xmlSecTransformIdsGet();
+        let first = crate::ffi::list::xmlSecPtrListGetItem(ids, 0);
+        assert_eq!(crate::ffi::list::xmlSecPtrListAdd(ids, first), 0);
         assert_eq!(xmlSecInit(), 0);
-        assert_eq!(xmlSecPtrListGetSize(xmlSecTransformIdsGet()), defaults());
+        assert_eq!(
+            xmlSecPtrListGetSize(xmlSecTransformIdsGet()),
+            defaults() + 1
+        );
+        assert_eq!(xmlSecShutdown(), 0);
         assert_eq!(xmlSecShutdown(), 0);
     }
 }

@@ -375,6 +375,24 @@ impl SignatureAlgorithm {
         }
     }
 
+    /// Octets of the DER `DigestInfo` an RSASSA-PKCS1-v1_5 method encodes
+    /// (RFC 8017 section 9.2, note 1); `None` for every other method.
+    #[cfg(feature = "xmldsig-sign")]
+    pub(crate) const fn pkcs1_digest_info_len(self) -> Option<usize> {
+        match self {
+            #[cfg(feature = "legacy-algorithms")]
+            Self::RsaMd5 => Some(34),
+            #[cfg(feature = "legacy-algorithms")]
+            Self::RsaRipemd160 => Some(35),
+            Self::RsaSha1 => Some(35),
+            Self::RsaSha224 => Some(47),
+            Self::RsaSha256 => Some(51),
+            Self::RsaSha384 => Some(67),
+            Self::RsaSha512 => Some(83),
+            _ => None,
+        }
+    }
+
     /// Fixed pure `EdDSA` signature width from RFC 8032 sections 5.1 and 5.2.
     pub(crate) const fn eddsa_signature_len(self) -> Option<usize> {
         match self {
@@ -821,6 +839,9 @@ pub struct X509DataInfo {
     pub parsed_certificates: Vec<ParsedX509Certificate>,
     /// Ordered certificate indexes, starting with the signing certificate.
     pub certificate_chain: Vec<usize>,
+    /// The syntax `subject_names` and the issuer names of `issuer_serials`
+    /// are read in, which the operation's policy selected.
+    pub name_syntax: crate::policy::X509NameSyntax,
 }
 
 /// Parsed X.509 certificate details extracted from DER.
@@ -1663,7 +1684,7 @@ pub struct KeyInfoParsingSession<'a> {
     resources: &'a crate::policy::ResourcePolicy,
     xml_base: XmlBaseResolutionBudget,
     usage: KeyInfoParseUsage,
-    key_names: crate::policy::KeyNameSemantics,
+    xml: crate::policy::XmlInputPolicy,
 }
 
 pub(crate) struct KeyInfoParseUsage {
@@ -1705,7 +1726,7 @@ impl<'a> KeyInfoParsingSession<'a> {
                 certificates: certificates.share(),
             },
             // Writes certificates for signing and reads no KeyName.
-            key_names: crate::policy::KeyNameSemantics::default(),
+            xml: crate::policy::XmlInputPolicy::default(),
         })
     }
     /// Inspect original certificate SPKI without constructing display metadata
@@ -1819,14 +1840,15 @@ impl<'a> KeyInfoParsingSession<'a> {
                 resources.effective_xml_base_resolution_bytes(),
             ),
             usage: KeyInfoParseUsage::new(resources),
-            key_names: crate::policy::KeyNameSemantics::default(),
+            xml: crate::policy::XmlInputPolicy::default(),
         })
     }
 
-    /// This session reading `KeyName` under the operation's `key_names`.
+    /// This session reading key names and `X509Data` lookup names as the
+    /// operation's `xml` policy reads them.
     #[cfg(feature = "xmlenc")]
-    pub(crate) fn with_key_names(mut self, key_names: crate::policy::KeyNameSemantics) -> Self {
-        self.key_names = key_names;
+    pub(crate) fn with_xml(mut self, xml: crate::policy::XmlInputPolicy) -> Self {
+        self.xml = xml;
         self
     }
 
@@ -1867,7 +1889,7 @@ impl<'a> KeyInfoParsingSession<'a> {
             SourceContext {
                 document_base,
                 origins: None,
-                key_names: self.key_names,
+                xml: self.xml,
             },
             None,
             &mut self.usage,
@@ -1897,7 +1919,7 @@ impl<'a> KeyInfoParsingSession<'a> {
             &self.xml_base,
             self.resources,
             SourceContext {
-                key_names: self.key_names,
+                xml: self.xml,
                 ..SourceContext::default()
             },
             None,
@@ -1964,8 +1986,8 @@ pub(crate) struct SourceContext<'a> {
     pub(crate) document_base: Option<&'a str>,
     /// Receives the element of each returned source, index for index.
     pub(crate) origins: Option<&'a mut Vec<SourceOrigin>>,
-    /// How `KeyName` text becomes the name it carries.
-    pub(crate) key_names: crate::policy::KeyNameSemantics,
+    /// How `KeyName` text and `X509Data` lookup names are read.
+    pub(crate) xml: crate::policy::XmlInputPolicy,
 }
 
 pub(crate) fn parse_key_info_in_session(
@@ -2002,8 +2024,9 @@ fn parse_key_info_contents_in_session(
     let SourceContext {
         document_base,
         mut origins,
-        key_names,
+        xml,
     } = context;
+    let (key_names, x509_name_syntax) = (xml.key_names, xml.x509_name_syntax);
     let mut sources = Vec::new();
     // KeyInfo is parsed before source selection, so preflight the cardinality
     // of every embedded key before decoding or algorithm-specific parsing.
@@ -2022,16 +2045,20 @@ fn parse_key_info_contents_in_session(
             }
             (Some(XMLDSIG_NS), "KeyValue") => {
                 charge_embedded_key_candidate(&mut usage.embedded_candidates, resources)?;
-                KeyInfoSource::KeyValue(parse_key_value_dispatch(child, resources)?)
+                KeyInfoSource::KeyValue(parse_key_value_dispatch(
+                    child,
+                    resources,
+                    xml.dh_key_value_group,
+                )?)
             }
             (Some(XMLDSIG_NS), "X509Data") => KeyInfoSource::X509Data(parse_x509_data_in_session(
                 child,
-                &mut usage.x509_binary_bytes,
-                &mut usage.embedded_candidates,
+                (&mut usage.x509_binary_bytes, &mut usage.embedded_candidates),
                 provider,
                 resources,
                 allowed,
                 &usage.certificates,
+                x509_name_syntax,
             )?),
             (Some(XMLDSIG_NS), "RetrievalMethod") => {
                 ensure_no_non_whitespace_text(child, "RetrievalMethod")?;
@@ -2342,6 +2369,7 @@ pub(crate) fn parse_replay_canonicalization_method<'a, 's, S: transforms::ParseS
 pub(crate) fn parse_key_value_dispatch(
     node: Node,
     resources: &crate::policy::ResourcePolicy,
+    dh_group: crate::policy::DhKeyValueGroup,
 ) -> Result<KeyValueInfo, ParseError> {
     verify_ds_element(node, "KeyValue")?;
     ensure_no_non_whitespace_text(node, "KeyValue")?;
@@ -2358,7 +2386,7 @@ pub(crate) fn parse_key_value_dispatch(
         ));
     }
 
-    parse_key_value_child(first_child, resources)
+    parse_key_value_child(first_child, resources, dh_group)
 }
 
 /// The octets one key value may still decode: its components together are
@@ -2396,7 +2424,8 @@ impl KeyValueBytes {
 /// caller can offer it to its own readers; an EC key on a curve this build
 /// cannot use is [`KeyValueInfo::InvalidEcKeyValue`]. The components of the
 /// key value decode to at most `resources.max_external_resource_bytes`
-/// octets together, checked before each is decoded.
+/// octets together, checked before each is decoded; `dh_group` decides
+/// which `DHKeyValue` domain components travel together.
 ///
 /// # Errors
 /// Returns [`ParseError`] for a node that is no element, a supported
@@ -2406,14 +2435,18 @@ impl KeyValueBytes {
 /// # Examples
 ///
 /// ```
-/// use xml_sec::policy::ResourcePolicy;
+/// use xml_sec::policy::{DhKeyValueGroup, ResourcePolicy};
 /// use xml_sec::xmldsig::{KeyValueInfo, parse_key_value_child};
 ///
 /// let xml = r#"<RSAKeyValue xmlns="http://www.w3.org/2000/09/xmldsig#">
 ///     <Modulus>AQID</Modulus><Exponent>AQAB</Exponent>
 /// </RSAKeyValue>"#;
 /// let doc = xml_sec::Document::parse(xml)?;
-/// let info = parse_key_value_child(doc.root_element(), &ResourcePolicy::default())?;
+/// let info = parse_key_value_child(
+///     doc.root_element(),
+///     &ResourcePolicy::default(),
+///     DhKeyValueGroup::Specification,
+/// )?;
 /// assert_eq!(
 ///     info,
 ///     KeyValueInfo::Rsa { modulus: vec![1, 2, 3], exponent: vec![1, 0, 1] }
@@ -2423,6 +2456,7 @@ impl KeyValueBytes {
 pub fn parse_key_value_child(
     node: Node,
     resources: &crate::policy::ResourcePolicy,
+    dh_group: crate::policy::DhKeyValueGroup,
 ) -> Result<KeyValueInfo, ParseError> {
     // Only an element names a key value; any other node has an empty name
     // that would read as an unsupported one.
@@ -2437,7 +2471,7 @@ pub fn parse_key_value_child(
         (Some(XMLDSIG_NS), "DSAKeyValue") => parse_dsa_key_value(node, bytes),
         (Some(XMLDSIG11_NS), "ECKeyValue") => parse_ec_key_value(node, bytes),
         (Some("http://www.w3.org/2001/04/xmlenc#"), "DHKeyValue") => {
-            parse_dh_key_value(node, bytes)
+            parse_dh_key_value(node, bytes, dh_group)
         }
         (namespace, child_name) => Ok(KeyValueInfo::Unsupported {
             namespace: namespace.map(str::to_string),
@@ -2489,6 +2523,7 @@ fn parse_dsa_key_value(
 fn parse_dh_key_value(
     node: Node<'_, '_>,
     bytes: &mut KeyValueBytes,
+    group: crate::policy::DhKeyValueGroup,
 ) -> Result<KeyValueInfo, ParseError> {
     const NS: &str = "http://www.w3.org/2001/04/xmlenc#";
     ensure_no_non_whitespace_text(node, "DHKeyValue")?;
@@ -2516,9 +2551,20 @@ fn parse_dh_key_value(
     let p = take("P")?;
     let q = take("Q")?;
     let generator = take("Generator")?;
-    if p.is_some() != q.is_some() || p.is_some() != generator.is_some() {
+    // libxmlsec1 reads Q as optional, as PKCS#3 domain parameters carry
+    // none; the group's order is then the local key's.
+    let q_travels = group == crate::policy::DhKeyValueGroup::Specification || q.is_some();
+    if p.is_some() != generator.is_some() || (q_travels && p.is_some() != q.is_some()) {
         return Err(ParseError::InvalidStructure(
-            "DHKeyValue requires P, Q and Generator together".into(),
+            match group {
+                crate::policy::DhKeyValueGroup::Specification => {
+                    "DHKeyValue requires P, Q and Generator together"
+                }
+                crate::policy::DhKeyValueGroup::Libxmlsec1 => {
+                    "DHKeyValue requires P and Generator together, with Q only beside them"
+                }
+            }
+            .into(),
         ));
     }
     let public = take("Public")?
@@ -2732,39 +2778,24 @@ fn decode_crypto_binary(
         .map_err(|reason| ParseError::Base64(format!("{element_name}: {reason}")))
 }
 
-pub(crate) fn parse_x509_data_dispatch_with_budget_and_provider(
+/// `X509Data` read within the operation's certificate session; the counts are
+/// the operation's X.509 binary bytes and embedded key candidates so far.
+pub(crate) fn parse_x509_data_in_session(
     node: Node,
-    total_binary_len: &mut usize,
-    embedded_key_candidates: &mut usize,
+    (total_binary_len, embedded_key_candidates): (&mut usize, &mut usize),
     provider: &dyn crate::provider::CryptoProvider,
     resources: &crate::policy::ResourcePolicy,
     allowed: Option<&crate::policy::CertificateSignatureAlgorithms>,
     certificates: &super::pkix::CertificateSession,
-) -> Result<X509DataInfo, ParseError> {
-    parse_x509_data_in_session(
-        node,
-        total_binary_len,
-        embedded_key_candidates,
-        provider,
-        resources,
-        allowed,
-        certificates,
-    )
-}
-
-fn parse_x509_data_in_session(
-    node: Node,
-    total_binary_len: &mut usize,
-    embedded_key_candidates: &mut usize,
-    provider: &dyn crate::provider::CryptoProvider,
-    resources: &crate::policy::ResourcePolicy,
-    allowed: Option<&crate::policy::CertificateSignatureAlgorithms>,
-    certificates: &super::pkix::CertificateSession,
+    name_syntax: crate::policy::X509NameSyntax,
 ) -> Result<X509DataInfo, ParseError> {
     verify_ds_element(node, "X509Data")?;
     ensure_no_non_whitespace_text(node, "X509Data")?;
 
-    let mut info = X509DataInfo::default();
+    let mut info = X509DataInfo {
+        name_syntax,
+        ..X509DataInfo::default()
+    };
     for child in element_children(node) {
         match (child.tag_name().namespace(), child.tag_name().name()) {
             (Some(XMLDSIG_NS), "X509Certificate") => {
@@ -3496,7 +3527,9 @@ pub(crate) fn x509_certificate_matches_any_selector(
         .map_err(ParseError::from)?;
     let mut subject_match = false;
     for subject in &info.subject_names {
-        let selector = certificates.selector(subject).map_err(ParseError::from)?;
+        let selector = certificates
+            .selector(subject, info.name_syntax)
+            .map_err(ParseError::from)?;
         subject_match |= selector
             .matches_name(decoded.tbs().subject(), certificates.memory())
             .map_err(|error| certificates.parse_failure(error))?;
@@ -3504,7 +3537,9 @@ pub(crate) fn x509_certificate_matches_any_selector(
     let mut issuer_serial_match = false;
     for (issuer, serial) in &info.issuer_serials {
         let serial = selector_serial(serial, certificates)?;
-        let selector = certificates.selector(issuer).map_err(ParseError::from)?;
+        let selector = certificates
+            .selector(issuer, info.name_syntax)
+            .map_err(ParseError::from)?;
         issuer_serial_match |= selector
             .matches_name(decoded.tbs().issuer(), certificates.memory())
             .map_err(|error| certificates.parse_failure(error))?
@@ -3638,7 +3673,9 @@ pub(crate) fn x509_selector_categories_match_candidates<'a>(
     }
     let mut subject_match = true;
     for subject in &info.subject_names {
-        let selector = certificates.selector(subject).map_err(ParseError::from)?;
+        let selector = certificates
+            .selector(subject, info.name_syntax)
+            .map_err(ParseError::from)?;
         let mut matched = false;
         for certificate in &decoded {
             if selector
@@ -3655,7 +3692,9 @@ pub(crate) fn x509_selector_categories_match_candidates<'a>(
     let mut issuer_serial_match = true;
     for (issuer, serial) in &info.issuer_serials {
         let serial = selector_serial(serial, certificates)?;
-        let selector = certificates.selector(issuer).map_err(ParseError::from)?;
+        let selector = certificates
+            .selector(issuer, info.name_syntax)
+            .map_err(ParseError::from)?;
         let mut matched = false;
         for certificate in &decoded {
             if source_serial_matches(&serial, certificate, certificates)?
@@ -6268,7 +6307,7 @@ BA== </Modulus>
                 assert!(session.names_equal(&escaped, &escaped).unwrap());
             } else {
                 assert!(
-                    matches!(session.selector(&escaped), Err(super::super::X509ChainError::Processing(error))
+                    matches!(session.selector(&escaped, crate::policy::X509NameSyntax::Rfc4514), Err(super::super::X509ChainError::Processing(error))
                     if error.code() == structured_pkix::ErrorCode::MalformedValue)
                 );
             }

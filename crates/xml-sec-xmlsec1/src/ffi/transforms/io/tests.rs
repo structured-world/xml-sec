@@ -53,6 +53,11 @@ unsafe extern "C" fn close(_context: *mut c_void) -> c_int {
 /// Executes a context on one URI read by the test's callbacks; the result's
 /// size, or `None` when the execution fails.
 fn read_resource() -> Option<usize> {
+    read_resource_within(0)
+}
+
+/// [`read_resource`] with the context's `uriReadBytesLimit` set to `limit`.
+fn read_resource_within(limit: usize) -> Option<usize> {
     own_process();
     // SAFETY: the callback list and the context are used by this test alone.
     unsafe {
@@ -62,6 +67,7 @@ fn read_resource() -> Option<usize> {
         assert_eq!(registered, 0);
         let ctx = xmlSecTransformCtxCreate();
         assert!(!ctx.is_null());
+        (*ctx).uri_read_bytes_limit = limit;
         let executed = xmlSecTransformCtxUriExecute(ctx, c"test:resource".as_ptr().cast());
         let size = (executed == 0).then(|| xmlSecBufferGetSize((*ctx).result));
         xmlSecTransformCtxDestroy(ctx);
@@ -142,6 +148,106 @@ fn resource_of_the_limit_is_read_and_one_more_refused() {
     assert_eq!(read_resource(), Some(limit));
     LEFT.store(limit + 1, Ordering::Relaxed);
     assert_eq!(read_resource(), None);
+}
+
+/// A context's `uriReadBytesLimit` fails a URI once the octets read from it
+/// reach the limit, as libxmlsec1 checks it after each read: one octet less
+/// is read whole. Zero leaves the policy's limit alone.
+#[test]
+fn the_context_limit_fails_a_uri_that_reaches_it() {
+    LEFT.store(9, Ordering::Relaxed);
+    assert_eq!(read_resource_within(10), Some(9));
+    LEFT.store(10, Ordering::Relaxed);
+    assert_eq!(read_resource_within(10), None);
+    LEFT.store(10, Ordering::Relaxed);
+    assert_eq!(read_resource_within(0), Some(10));
+}
+
+/// A limit lowered below what a URI already gave refuses its next read
+/// instead of computing an allowance below zero.
+#[test]
+fn a_limit_lowered_below_the_octets_read_refuses_the_next_read() {
+    use crate::ffi::transforms::{xmlSecTransformCreate, xmlSecTransformDestroy};
+    own_process();
+    LEFT.store(usize::MAX, Ordering::Relaxed);
+    // SAFETY: the callback list, the transform and the context are used by
+    // this test alone and released here.
+    unsafe {
+        assert_eq!(xmlSecIOInit(), 0);
+        let registered =
+            xmlSecIORegisterCallbacks(Some(matches), Some(open), Some(read), Some(close));
+        assert_eq!(registered, 0);
+        let ctx = xmlSecTransformCtxCreate();
+        let transform = xmlSecTransformCreate(super::input_uri());
+        assert_eq!(
+            super::xmlSecTransformInputURIOpen(transform, c"test:resource".as_ptr().cast()),
+            0
+        );
+        let pop = (*super::input_uri()).pop_bin.expect("the input klass pops");
+        let mut data = [0_u8; 20];
+        let mut size = 0;
+        (*ctx).uri_read_bytes_limit = 100;
+        assert_eq!(pop(transform, data.as_mut_ptr(), 20, &raw mut size, ctx), 0);
+        assert_eq!(size, 20);
+        (*ctx).uri_read_bytes_limit = 10;
+        assert_eq!(
+            pop(transform, data.as_mut_ptr(), 20, &raw mut size, ctx),
+            -1
+        );
+        xmlSecTransformDestroy(transform);
+        xmlSecTransformCtxDestroy(ctx);
+        xmlSecIOShutdown();
+    }
+}
+
+/// Contexts take the default limit set before they are initialized, and a
+/// copy of a context's preferences carries it; 0 by default, as libxmlsec1.
+#[test]
+fn contexts_take_the_default_uri_read_limit() {
+    use crate::ffi::transforms::ctx::{
+        xmlSecTransformCtxCopyUserPref, xmlSecTransformCtxGetDefaultUriReadBytesLimit,
+        xmlSecTransformCtxSetDefaultUriReadBytesLimit,
+    };
+    own_process();
+    // SAFETY: the default and the contexts are used by this test alone.
+    unsafe {
+        assert_eq!(xmlSecTransformCtxGetDefaultUriReadBytesLimit(), 0);
+        xmlSecTransformCtxSetDefaultUriReadBytesLimit(100);
+        let source = xmlSecTransformCtxCreate();
+        assert_eq!((*source).uri_read_bytes_limit, 100);
+        xmlSecTransformCtxSetDefaultUriReadBytesLimit(0);
+        (*source).uri_read_bytes_limit = 7;
+        let copy = xmlSecTransformCtxCreate();
+        assert_eq!((*copy).uri_read_bytes_limit, 0);
+        assert_eq!(xmlSecTransformCtxCopyUserPref(copy, source), 0);
+        assert_eq!((*copy).uri_read_bytes_limit, 7);
+        xmlSecTransformCtxDestroy(copy);
+        xmlSecTransformCtxDestroy(source);
+    }
+}
+
+/// Every callback of a set is required, as libxmlsec1 asserts: a set that
+/// could open a resource it never reads or closes is refused.
+#[test]
+fn a_callback_set_needs_every_callback() {
+    own_process();
+    // SAFETY: the callback list is used by this test alone.
+    unsafe {
+        assert_eq!(xmlSecIOInit(), 0);
+        assert_eq!(
+            xmlSecIORegisterCallbacks(Some(matches), None, Some(read), Some(close)),
+            -1
+        );
+        assert_eq!(
+            xmlSecIORegisterCallbacks(Some(matches), Some(open), None, Some(close)),
+            -1
+        );
+        assert_eq!(
+            xmlSecIORegisterCallbacks(Some(matches), Some(open), Some(read), None),
+            -1
+        );
+        xmlSecIOShutdown();
+    }
 }
 
 /// Reads `size` octets of one external resource for the operation `scope`,
