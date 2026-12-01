@@ -3188,7 +3188,11 @@ fn apply_chain_step<'e, 'd, S: TransformScratch, D: DomStorage, I: Instruction>(
 /// The analysis output for a caller's `transform`, which runs once, in the
 /// digest pass, as libxmlsec1 runs a chain once (a klass object may hold
 /// state configured for that run): every tracked node its input holds is a
-/// dependency, and the digest is left to that pass.
+/// dependency, and the digest is left to that pass. A step also reaches what
+/// its input does not hold (the document through its element, or nodes of
+/// the caller's tree a node set it gives names, after an explicit C14N too):
+/// signing orders its `Reference` after every other one for that, whatever
+/// this analysis records.
 fn caller_left_to_digest<
     S: TransformScratch,
     D: DomStorage,

@@ -471,7 +471,7 @@ fn replay_charges_the_conversion_for_an_octet_step() {
     .expect("session");
 }
 
-/// Gives the first `DigestValue` of the document as it reads it when
+/// Gives the first `DigestValue` of another `Reference` as it reads it when
 /// resolved: a step that reaches outside its input through its element.
 struct Peek {
     seen: std::cell::RefCell<Vec<u8>>,
@@ -499,11 +499,15 @@ impl CallerTransforms for Peek {
     }
 
     fn resolve(&self, _: &str, transform: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        let own = transform
+            .node
+            .ancestors()
+            .find(|node| node.tag_name().name() == "Reference");
         let value = transform
             .node
             .document()
             .descendants()
-            .find(|node| node.tag_name().name() == "DigestValue")
+            .find(|node| node.tag_name().name() == "DigestValue" && node.parent() != own)
             .and_then(xml_sec::Node::text)
             .unwrap_or("");
         *self.seen.borrow_mut() = value.as_bytes().to_vec();
@@ -545,6 +549,55 @@ fn a_caller_step_waits_for_the_values_it_can_read() {
         matches!(status, Ok(DsigStatus::Valid)),
         "{status:?}\n{document}"
     );
+}
+
+/// The order holds for a caller step that comes first in `SignedInfo` and
+/// follows an explicit C14N, which leaves the chain no tracked node: the
+/// step can still reach the other `DigestValue`, so it waits for it.
+#[test]
+fn a_caller_step_after_c14n_waits_for_a_later_reference() {
+    let template = concat!(
+        r#"<root><data Id="d">hello</data><other Id="e">x</other>"#,
+        r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+        r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+        r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+        r##"<Reference URI="#e"><Transforms>"##,
+        r#"<Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+        r#"<Transform Algorithm="urn:test:peek"/></Transforms>"#,
+        r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+        r#"<DigestValue/></Reference>"#,
+        r##"<Reference URI="#d"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"##,
+        r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"#
+    );
+    let peek = Peek {
+        seen: std::cell::RefCell::new(Vec::new()),
+    };
+    let signer = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let document = SignContext::new(&signer)
+        .caller_transforms(&peek)
+        .sign_template(template)
+        .expect("signing")
+        .output;
+    let digest = encode(&compute_digest(
+        DigestAlgorithm::Sha256,
+        b"<data Id=\"d\">hello</data>",
+    ));
+    assert!(
+        document.contains(&format!("<DigestValue>{digest}</DigestValue>")),
+        "{document}"
+    );
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let status = VerifyContext::new()
+        .key(&key)
+        .caller_transforms(&peek)
+        .verify(&document)
+        .map(|result| result.status);
+    assert!(
+        matches!(status, Ok(DsigStatus::Valid)),
+        "{status:?}\n{document}"
+    );
+    // The step read the filled value, not the template's empty one.
+    assert_eq!(&*peek.seen.borrow(), digest.as_bytes());
 }
 
 /// A Manifest Reference running a caller step is signed before the

@@ -193,7 +193,14 @@ static void requirements(void) {
     req.keyUsage = xmlSecKeyUsageVerify;
     printf("  match: %d\n", xmlSecKeyReqMatchKey(&req, key));
     printf("  value: %d\n", xmlSecKeyReqMatchKeyValue(&req, key->value));
-    xmlSecPtrListAdd(&req.keyUseWithList, xmlSecKeyUseWithCreate(BAD_CAST "a", BAD_CAST "b"));
+    /* The deprecated use-with list is left uninitialized, so it refuses the
+     * record, which stays the caller's to release. */
+    {
+        xmlSecKeyUseWithPtr use = xmlSecKeyUseWithCreate(BAD_CAST "a", BAD_CAST "b");
+        if (xmlSecPtrListAdd(&req.keyUseWithList, use) < 0) {
+            xmlSecKeyUseWithDestroy(use);
+        }
+    }
     xmlSecKeyReqInitialize(&copy);
     ret = xmlSecKeyReqCopy(&copy, &req);
     printf("  copy: %d uses=%d\n", ret, (int)xmlSecPtrListGetSize(&copy.keyUseWithList));
