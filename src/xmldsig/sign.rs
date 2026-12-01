@@ -384,6 +384,16 @@ fn expected_rsa_signature_len(
     let width = policy
         .rsa_keys
         .validate_components("signing", modulus, exponent)?;
+    // RFC 8017 section 9.2 step 3: emLen < tLen + 11 is "intended encoded
+    // message length too short"; such a key cannot sign with this method.
+    if let Some(digest_info) = method.pkcs1_digest_info_len()
+        && width < digest_info + 11
+    {
+        return Err(SigningKeyError::UnsupportedAlgorithm {
+            uri: method.uri().to_owned(),
+        }
+        .into());
+    }
     if let Some(parameters) = method.rsa_pss_parameters() {
         let normalized = modulus
             .iter()

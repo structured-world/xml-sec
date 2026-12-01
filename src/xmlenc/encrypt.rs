@@ -63,6 +63,76 @@ pub fn validate_key_transport_recipient(
     Ok(())
 }
 
+/// Check a wrapped recipient against the compiled encryption policy and
+/// whether it can carry a content key of `algorithm`.
+///
+/// Key searches use this preflight before choosing a candidate, so a key the
+/// operation would refuse, or one whose RSA modulus is too small for the
+/// transport's encoding of the content key, is skipped for the next one.
+/// [`EncryptedDataBuilder`] applies the same check.
+///
+/// # Examples
+/// ```
+/// use rsa::PublicKey as RsaPublicKey;
+/// use xml_sec::rsa_encoding::RsaPublicKeyEncoding as _;
+/// use xml_sec::xmlenc::{
+///     DataEncryptionAlgorithm, EncryptionRecipient, validate_encryption_recipient,
+/// };
+///
+/// let key = RsaPublicKey::from_public_key_pem(include_str!(
+///     "../../tests/fixtures/keys/rsa/rsa-2048-pubkey.pem"
+/// ))?;
+/// validate_encryption_recipient(
+///     &EncryptionRecipient::rsa_oaep(key),
+///     DataEncryptionAlgorithm::Aes256Gcm,
+///     &xml_sec::policy::EncryptionPolicy::default(),
+/// )?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+/// Returns the policy's refusal of the recipient's methods, key or metadata,
+/// or [`XmlEncError::KeyTransportCapacity`] for a modulus too small.
+pub fn validate_encryption_recipient(
+    recipient: &EncryptionRecipient,
+    algorithm: DataEncryptionAlgorithm,
+    policy: &crate::policy::EncryptionPolicy,
+) -> Result<(), XmlEncError> {
+    validate_recipient(recipient, policy)?;
+    let (public_key, transport, overhead) = match recipient {
+        // RFC 8017 section 7.2.1: mLen <= k - 11.
+        #[cfg(feature = "legacy-algorithms")]
+        EncryptionRecipient::RsaPkcs1v15 { public_key, .. } => {
+            (public_key, super::KeyTransportAlgorithm::RsaPkcs1v15, 11)
+        }
+        // RFC 8017 section 7.1.1: mLen <= k - 2hLen - 2.
+        EncryptionRecipient::RsaOaep {
+            public_key,
+            parameters,
+            ..
+        } => (
+            public_key,
+            parameters.algorithm,
+            2 * parameters.digest.output_len() + 2,
+        ),
+        EncryptionRecipient::AesKeyWrap { .. } => return Ok(()),
+    };
+    // mLen <= k - overhead, compared without the subtraction: a modulus
+    // (reported without leading zero octets) shorter than the overhead
+    // carries nothing. Both sums are a few hundred octets at most.
+    let modulus_len = public_key.rsa_modulus().len();
+    let content_key_len = algorithm.key_len();
+    if modulus_len < overhead + content_key_len {
+        return Err(XmlEncError::KeyTransportCapacity {
+            transport,
+            modulus_len,
+            overhead,
+            content_key_len,
+        });
+    }
+    Ok(())
+}
+
 /// Builder for complete `EncryptedData` fragments and document replacement.
 #[derive(Clone)]
 pub struct EncryptedDataBuilder {
@@ -1057,7 +1127,7 @@ impl BoundEncryption<'_> {
             metadata_limit,
         )?;
         for recipient in &self.recipients {
-            validate_recipient(recipient, policy)?;
+            validate_encryption_recipient(recipient, self.algorithm, policy)?;
         }
         match (self.direct_key.is_some(), self.recipients.is_empty()) {
             (false, true) => Err(XmlEncError::InvalidEncryptionConfig(

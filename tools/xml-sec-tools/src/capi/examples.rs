@@ -202,7 +202,7 @@ const fn case(program: &'static str, args: &'static [&'static str], check: Check
 }
 
 /// The runs of the donor's `make check`, in its order.
-pub(crate) const CASES: [Case; 20] = [
+pub(crate) const CASES: [Case; 21] = [
     case(
         "sign1",
         &["sign1-tmpl.xml", "rsakey.pem", "test-key-name"],
@@ -304,6 +304,7 @@ pub(crate) const CASES: [Case; 20] = [
     ),
     case("decrypt3", &["encrypt1-res.xml"], Check::Oracle),
     case("decrypt3", &["encrypt2-res.xml"], Check::Oracle),
+    case("decrypt3", &["encrypt3-res.xml"], Check::Oracle),
 ];
 
 /// The two builds of one example.

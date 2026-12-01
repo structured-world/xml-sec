@@ -169,6 +169,34 @@ unsafe fn discard(node: *mut XmlNode) {
     }
 }
 
+/// The children of `parent`, none for null.
+fn children_of(parent: *mut XmlNode) -> Vec<*mut XmlNode> {
+    let mut found = Vec::new();
+    if parent.is_null() {
+        return found;
+    }
+    let mut child = nodes::first_child(parent);
+    while !child.is_null() {
+        found.push(child);
+        child = nodes::next(child);
+    }
+    found
+}
+
+/// Takes back every child of `parent` not among `before`, the children it
+/// had when a call began: what the call added, its line feeds included.
+///
+/// # Safety
+/// `parent` is a live node; `before` holds pointers taken from it.
+unsafe fn take_back_added(parent: *mut XmlNode, before: &[*mut XmlNode]) {
+    for child in children_of(parent) {
+        if !before.contains(&child) {
+            // SAFETY: a child of a live node, added by this call.
+            unsafe { discard(child) };
+        }
+    }
+}
+
 /// Whether `parent` already has the child `node` in namespace `ns`, which
 /// libxmlsec1 reports.
 ///
@@ -1177,14 +1205,16 @@ pub(crate) unsafe extern "C" fn xmlSecTmplEncDataAddEncProperty(
         let here = here!("xmlSecTmplEncDataAddEncProperty");
         // SAFETY: `enc_node` is live.
         unsafe {
-            // A container this call creates goes again with a failure, so
-            // the template is left as it was on entry.
-            let created = xmlSecFindChild(
+            // Every node this call adds (the container, the property and the
+            // line feeds beside them) goes again with a failure, so the
+            // template is left as it was on entry.
+            let existing = xmlSecFindChild(
                 enc_node,
                 name(&xmlSecNodeEncryptionProperties),
                 name(&xmlSecEncNs),
-            )
-            .is_null();
+            );
+            let before = children_of(enc_node);
+            let before_props = children_of(existing);
             let props = xmlSecTmplEncDataEnsureEncProperties(enc_node, std::ptr::null());
             if props.is_null() {
                 errors::internal(
@@ -1192,6 +1222,7 @@ pub(crate) unsafe extern "C" fn xmlSecTmplEncDataAddEncProperty(
                     std::ptr::null(),
                     c"xmlSecTmplEncDataEnsureEncProperties",
                 );
+                take_back_added(enc_node, &before);
                 return props;
             }
             let res = add(
@@ -1208,12 +1239,8 @@ pub(crate) unsafe extern "C" fn xmlSecTmplEncDataAddEncProperty(
                     here,
                 );
             if failed {
-                if !res.is_null() {
-                    discard(res);
-                }
-                if created {
-                    discard(props);
-                }
+                take_back_added(props, &before_props);
+                take_back_added(enc_node, &before);
                 return std::ptr::null_mut();
             }
             res
@@ -2013,6 +2040,9 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddHmacOutputLength(
         let here = here!("xmlSecTmplTransformAddHmacOutputLength");
         // SAFETY: `transform_node` is live; the content is NUL-terminated.
         unsafe {
+            // The new element and its line feeds go again with a failure,
+            // so `transform_node` is left as it was on entry.
+            let before = children_of(transform_node);
             let cur = add_once(
                 transform_node,
                 &xmlSecNodeHMACOutputLength,
@@ -2023,10 +2053,8 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddHmacOutputLength(
             if cur.is_null() {
                 return -1;
             }
-            // The new element goes again with a failure, so `transform_node`
-            // is left as it was on entry.
             if !content_set(cur, &bits_len.to_string(), here) {
-                discard(cur);
+                take_back_added(transform_node, &before);
                 return -1;
             }
         }
@@ -2066,6 +2094,9 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddRsaOaepParam(
         // SAFETY: `transform_node` is live and `buf` holds `size` bytes; the
         // encoding is freed here.
         unsafe {
+            // The new element and its line feeds go again with a failure,
+            // so `transform_node` is left as it was on entry.
+            let before = children_of(transform_node);
             let node = add_once(
                 transform_node,
                 &xmlSecNodeRsaOAEPparams,
@@ -2076,8 +2107,6 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddRsaOaepParam(
             if node.is_null() {
                 return -1;
             }
-            // The new element goes again with a failure, so `transform_node`
-            // is left as it was on entry.
             let base64 = xmlSecBase64Encode(buf, size, 0);
             if base64.is_null() {
                 errors::internal_with(
@@ -2086,13 +2115,13 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddRsaOaepParam(
                     c"xmlSecBase64Encode",
                     &format!("size={size}"),
                 );
-                discard(node);
+                take_back_added(transform_node, &before);
                 return -1;
             }
             let set = c_text(base64).is_some_and(|text| content_set(node, text, here));
             free(base64.cast());
             if !set {
-                discard(node);
+                take_back_added(transform_node, &before);
                 return -1;
             }
         }

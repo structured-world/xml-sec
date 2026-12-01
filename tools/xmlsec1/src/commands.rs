@@ -33,7 +33,7 @@ use xml_sec::{
         EncryptedDataBuilder, EncryptedDataType, EncryptedKey, EncryptionMethod,
         EncryptionRecipient, KekDecryptor, KeyCandidateBudget, KeyTransportAlgorithm,
         KeyWrapAlgorithm, OaepDigestAlgorithm, PrivateKeyDecryptor, RsaOaepParameters, XmlEncError,
-        validate_rsa_recipient_key,
+        validate_encryption_recipient, validate_rsa_recipient_key,
     },
 };
 use xml_sec::{
@@ -3017,22 +3017,17 @@ impl<'s> StoreRecipientPool<'s> {
     }
 
     /// The exact entry for one recipient, or under lax search the first
-    /// unreserved entry whose key matches the recipient metadata.
+    /// unreserved entry whose key matches the recipient metadata, with the
+    /// recipient it configures; either can carry the content key.
     fn select(
         &mut self,
         command: &EncryptCommand<'_>,
-        key_name: Option<&str>,
-        metadata: Option<&ParsedRecipientKeyMetadata>,
+        request: RecipientRequest<'_>,
         reserved: bool,
         budget: &mut KeyCandidateBudget,
         parsing: &mut xml_sec::xmldsig::parse::KeyInfoParsingSession<'_>,
-    ) -> Result<
-        (
-            &'s key_manager::StoredPublicKey,
-            RecipientPublicKeyCandidate,
-        ),
-        CommandError,
-    > {
+    ) -> Result<(&'s key_manager::StoredPublicKey, EncryptionRecipient), CommandError> {
+        let key_name = request.template.key_name.as_deref();
         let lax = command.lax();
         let exact = match key_name {
             Some(name) => self.available.get(name).map(|available| available.entry),
@@ -3086,16 +3081,21 @@ impl<'s> StoreRecipientPool<'s> {
                 // before reservation. Do not repeat its conversions.
                 if !(lax && reserved && is_exact) {
                     validate_recipient_key_metadata(
-                        metadata,
+                        request.metadata,
                         &candidate,
                         command.provider,
                         parsing,
                     )?;
                 }
-                Ok(candidate)
+                admit_template_recipient(
+                    command,
+                    candidate.public_key,
+                    request.template,
+                    request.algorithm,
+                )
             });
             match candidate {
-                Ok(candidate) => return Ok((entry, candidate)),
+                Ok(recipient) => return Ok((entry, recipient)),
                 Err(error) if !lax_candidate_error_is_recoverable(&error) => return Err(error),
                 Err(error) => last_error = Some(error),
             }
@@ -3110,6 +3110,7 @@ fn stored_rsa_recipients(
     command: &EncryptCommand<'_>,
     mut builder: EncryptedDataBuilder,
     recipients: Vec<EncryptionTemplateRecipient>,
+    algorithm: DataEncryptionAlgorithm,
 ) -> Result<EncryptedDataBuilder, CommandError> {
     let store = load_xml_key_stores(
         command.invocation,
@@ -3139,10 +3140,13 @@ fn stored_rsa_recipients(
         {
             available.reservations -= 1;
         }
-        let (entry, candidate) = pool.select(
+        let (entry, configured) = pool.select(
             command,
-            recipient.key_name.as_deref(),
-            metadata.as_ref(),
+            RecipientRequest {
+                template: &recipient,
+                metadata: metadata.as_ref(),
+                algorithm,
+            },
             reserved,
             &mut budget,
             &mut parsing,
@@ -3152,13 +3156,7 @@ fn stored_rsa_recipients(
         if lax {
             pool.available.remove(entry.name.as_str());
         }
-        let mut configured =
-            configured_template_recipient(candidate.public_key, recipient.transport)
-                .key_name(&entry.name);
-        if let Some(parameters) = recipient.oaep_parameters {
-            configured = configured.oaep_parameters(parameters);
-        }
-        builder = builder.add_recipient(configured);
+        builder = builder.add_recipient(configured.key_name(&entry.name));
     }
     Ok(builder)
 }
@@ -3168,27 +3166,65 @@ fn stored_rsa_recipients(
 type LoadedRecipientKeys =
     HashMap<*const crate::OptionValue, Result<RecipientPublicKeyCandidate, String>>;
 
+/// The recipient the template asks for with `public_key`, if that key can
+/// carry a content key of `algorithm` under the template's transport; a
+/// refusal is a candidate miss a lax search passes over.
+fn admit_template_recipient(
+    command: &EncryptCommand<'_>,
+    public_key: RsaPublicKey,
+    template: &EncryptionTemplateRecipient,
+    algorithm: DataEncryptionAlgorithm,
+) -> Result<EncryptionRecipient, CommandError> {
+    let mut recipient = configured_template_recipient(public_key, template.transport);
+    if let Some(parameters) = &template.oaep_parameters {
+        // Each candidate gets its own copy: a refused one leaves the
+        // template's parameters to the next.
+        recipient = recipient.oaep_parameters(parameters.clone());
+    }
+    validate_encryption_recipient(&recipient, algorithm, command.policy)
+        .map_err(|error| CommandError::Encryption(error.to_string()))?;
+    Ok(recipient)
+}
+
+/// One template recipient a key is sought for: what the template asks of
+/// it, what its `KeyInfo` says of the key, and the content key it carries.
+#[derive(Clone, Copy)]
+struct RecipientRequest<'a> {
+    template: &'a EncryptionTemplateRecipient,
+    metadata: Option<&'a ParsedRecipientKeyMetadata>,
+    algorithm: DataEncryptionAlgorithm,
+}
+
 /// The first available explicit RSA key, named as the recipient requests,
-/// whose key matches the recipient metadata.
+/// whose key matches the recipient metadata and can carry the content key.
 fn select_explicit_rsa_recipient<'o>(
     command: &EncryptCommand<'_>,
     available: &[(&'o crate::OptionValue, bool)],
-    names: &[String],
-    metadata: Option<&ParsedRecipientKeyMetadata>,
+    request: RecipientRequest<'_>,
     loaded: &mut LoadedRecipientKeys,
     budget: &mut ExternalMaterialBudget,
     parsing: &mut xml_sec::xmldsig::parse::KeyInfoParsingSession<'_>,
-) -> Result<(&'o crate::OptionValue, bool, RsaPublicKey), CommandError> {
-    let candidates =
-        named_candidate_search(available, names, command.lax(), true, "RSA recipient key")?;
+) -> Result<(&'o crate::OptionValue, bool, EncryptionRecipient), CommandError> {
+    let candidates = named_candidate_search(
+        available,
+        request.template.key_name.as_slice(),
+        command.lax(),
+        true,
+        "RSA recipient key",
+    )?;
     let mut last_error = None;
     for (option, certificate) in candidates {
         match cached_rsa_recipient_candidate(loaded, option, certificate, command.policy, budget)
             .and_then(|key| {
-                validate_recipient_key_metadata(metadata, &key, command.provider, parsing)?;
-                Ok(key)
+                validate_recipient_key_metadata(request.metadata, &key, command.provider, parsing)?;
+                admit_template_recipient(
+                    command,
+                    key.public_key,
+                    request.template,
+                    request.algorithm,
+                )
             }) {
-            Ok(key) => return Ok((option, certificate, key.public_key)),
+            Ok(recipient) => return Ok((option, certificate, recipient)),
             Err(error) if !lax_candidate_error_is_recoverable(&error) => return Err(error),
             Err(error) => last_error = Some(error),
         }
@@ -3204,6 +3240,7 @@ fn explicit_rsa_recipients(
     mut builder: EncryptedDataBuilder,
     recipients: Vec<EncryptionTemplateRecipient>,
     public_keys: &[(&crate::OptionValue, bool)],
+    algorithm: DataEncryptionAlgorithm,
 ) -> Result<EncryptedDataBuilder, CommandError> {
     let mut parsing =
         xml_sec::xmldsig::parse::KeyInfoParsingSession::new(&command.policy.resources)
@@ -3219,11 +3256,14 @@ fn explicit_rsa_recipients(
     let mut selected_recipients = Vec::with_capacity(recipients.len());
     let metadata = command.recipient_metadata(recipients.len(), &mut parsing)?;
     for (recipient, metadata) in recipients.into_iter().zip(metadata) {
-        let (option, certificate, public_key) = select_explicit_rsa_recipient(
+        let (option, certificate, configured) = select_explicit_rsa_recipient(
             command,
             &available,
-            recipient.key_name.as_slice(),
-            metadata.as_ref(),
+            RecipientRequest {
+                template: &recipient,
+                metadata: metadata.as_ref(),
+                algorithm,
+            },
             &mut loaded,
             &mut certificate_budget,
             &mut parsing,
@@ -3242,18 +3282,9 @@ fn explicit_rsa_recipients(
             available.remove(index);
         }
         let key_name = recipient.key_name.or_else(|| option.parameter.clone());
-        selected_recipients.push((
-            public_key,
-            recipient.transport,
-            recipient.oaep_parameters,
-            key_name,
-        ));
+        selected_recipients.push((configured, key_name));
     }
-    for (public_key, transport, parameters, key_name) in selected_recipients {
-        let mut recipient = configured_template_recipient(public_key, transport);
-        if let Some(parameters) = parameters {
-            recipient = recipient.oaep_parameters(parameters);
-        }
+    for (mut recipient, key_name) in selected_recipients {
         if let Some(key_name) = key_name {
             recipient = recipient.key_name(key_name);
         }
@@ -3343,9 +3374,15 @@ fn configure_encryption_keys(
     } else if has_key_store && !request.has_encrypted_key_recipient {
         stored_content_key(command, builder, names, request.algorithm)
     } else if has_key_store {
-        stored_rsa_recipients(command, builder, request.recipients)
+        stored_rsa_recipients(command, builder, request.recipients, request.algorithm)
     } else if !public_keys.is_empty() {
-        explicit_rsa_recipients(command, builder, request.recipients, &public_keys)
+        explicit_rsa_recipients(
+            command,
+            builder,
+            request.recipients,
+            &public_keys,
+            request.algorithm,
+        )
     } else {
         Err(CommandError::Usage(
             "encrypt requires --aes-key, an RSA public key, or an RSA certificate".into(),

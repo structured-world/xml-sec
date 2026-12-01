@@ -21,6 +21,67 @@ const RSA_2048_PUBLIC: &str = "tests/fixtures/keys/rsa/rsa-2048-pubkey.pem";
 const RSA_4096_PRIVATE: &str = "tests/fixtures/keys/rsa/rsa-4096-key.pem";
 const RSA_4096_PUBLIC: &str = "tests/fixtures/keys/rsa/rsa-4096-pubkey.pem";
 
+/// A 512-bit RSA public key: its modulus only, as a provider handle reports it.
+struct SmallTransportKey;
+
+impl xml_sec::provider::KeyTransportKey for SmallTransportKey {
+    fn rsa_modulus(&self) -> std::borrow::Cow<'_, [u8]> {
+        std::borrow::Cow::Owned(vec![0xc5; 64])
+    }
+
+    fn rsa_exponent(&self) -> std::borrow::Cow<'_, [u8]> {
+        std::borrow::Cow::Borrowed(&[1, 0, 1])
+    }
+
+    fn transport_with_provider(
+        &self,
+        _provider: &dyn xml_sec::provider::CryptoProvider,
+        _parameters: &RsaOaepParameters,
+        _plaintext: &[u8],
+    ) -> Result<Vec<u8>, xml_sec::provider::ProviderError> {
+        unreachable!("the preflight decides without transporting")
+    }
+}
+
+#[test]
+fn a_recipient_key_too_small_for_the_content_key_is_refused_before_transport() {
+    // RFC 8017 section 7.1.1: OAEP carries at most k - 2hLen - 2 octets. A
+    // 64-octet modulus carries 22 with SHA-1, enough for an AES-128 key but
+    // not an AES-256 one, and none with SHA-256; a key search tries the
+    // next key instead of choosing one that cannot carry the content key.
+    let mut policy = xml_sec::policy::EncryptionPolicy::default();
+    policy.rsa_keys.minimum_modulus_bits = 512;
+    let recipient = |parameters| {
+        EncryptionRecipient::provider_key_transport(std::sync::Arc::new(SmallTransportKey))
+            .oaep_parameters(parameters)
+    };
+    let sha1 = RsaOaepParameters::legacy();
+    xml_sec::xmlenc::validate_encryption_recipient(
+        &recipient(sha1.clone()),
+        DataEncryptionAlgorithm::Aes128Cbc,
+        &policy,
+    )
+    .expect("an AES-128 key fits OAEP with SHA-1");
+    for (parameters, algorithm) in [
+        (sha1, DataEncryptionAlgorithm::Aes256Cbc),
+        (
+            RsaOaepParameters::default(),
+            DataEncryptionAlgorithm::Aes128Cbc,
+        ),
+    ] {
+        let error = xml_sec::xmlenc::validate_encryption_recipient(
+            &recipient(parameters),
+            algorithm,
+            &policy,
+        )
+        .expect_err("the content key does not fit");
+        assert!(
+            matches!(error, XmlEncError::KeyTransportCapacity { .. }),
+            "{error:?}"
+        );
+    }
+}
+
 #[cfg(feature = "legacy-algorithms")]
 #[test]
 fn direct_aes_key_cannot_be_used_for_tripledes() {

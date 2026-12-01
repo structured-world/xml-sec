@@ -51,6 +51,46 @@ fn a_refused_attribute_fails_the_template_call() {
     }
 }
 
+/// The children of `parent`, in order.
+fn children(parent: *mut crate::ffi::tree::XmlNode) -> Vec<*mut crate::ffi::tree::XmlNode> {
+    use crate::ffi::tree::nodes;
+    let mut found = Vec::new();
+    let mut child = nodes::first_child(parent);
+    while !child.is_null() {
+        found.push(child);
+        child = nodes::next(child);
+    }
+    found
+}
+
+#[test]
+fn a_refused_encryption_property_leaves_the_template_as_it_was() {
+    // A failed EncryptionProperty takes back the EncryptionProperties it
+    // created and the line feed added beside it: the EncryptedData keeps
+    // exactly the children it had, its own white space included.
+    let xml = "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">\n<CipherData/>\n</EncryptedData>";
+    // SAFETY: the bytes and their length; every object is released here.
+    unsafe {
+        let doc = xsReadMemory(
+            xml.as_ptr().cast(),
+            i32::try_from(xml.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null(), "the document parses");
+        let encrypted = xsDocGetRootElement(doc);
+        let before = children(encrypted);
+        assert!(
+            super::xmlSecTmplEncDataAddEncProperty(encrypted, REFUSED.as_ptr(), std::ptr::null())
+                .is_null(),
+            "an EncryptionProperty without the Id it was asked for"
+        );
+        assert_eq!(children(encrypted), before);
+        xsFreeDoc(doc);
+    }
+}
+
 #[test]
 fn a_refused_transform_attribute_fails_and_takes_its_child_back() {
     // An InclusiveNamespaces whose PrefixList, or an XPath2 filter whose

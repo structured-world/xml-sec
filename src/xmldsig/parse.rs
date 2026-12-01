@@ -375,6 +375,24 @@ impl SignatureAlgorithm {
         }
     }
 
+    /// Octets of the DER `DigestInfo` an RSASSA-PKCS1-v1_5 method encodes
+    /// (RFC 8017 section 9.2, note 1); `None` for every other method.
+    #[cfg(feature = "xmldsig-sign")]
+    pub(crate) const fn pkcs1_digest_info_len(self) -> Option<usize> {
+        match self {
+            #[cfg(feature = "legacy-algorithms")]
+            Self::RsaMd5 => Some(34),
+            #[cfg(feature = "legacy-algorithms")]
+            Self::RsaRipemd160 => Some(35),
+            Self::RsaSha1 => Some(35),
+            Self::RsaSha224 => Some(47),
+            Self::RsaSha256 => Some(51),
+            Self::RsaSha384 => Some(67),
+            Self::RsaSha512 => Some(83),
+            _ => None,
+        }
+    }
+
     /// Fixed pure `EdDSA` signature width from RFC 8032 sections 5.1 and 5.2.
     pub(crate) const fn eddsa_signature_len(self) -> Option<usize> {
         match self {
