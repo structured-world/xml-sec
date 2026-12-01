@@ -1538,11 +1538,12 @@ pub enum X509NameSyntax {
     /// separator, which libxmlsec1 refuses, stays accepted as the XML
     /// formatting every syntax ignores there.
     XmlSec,
-    /// [`Self::Rfc4514`] with the RFC 1779 forms Java's `X500Principal`
-    /// reads, as EU DSS uses it: whitespace around `=`, `;` as a separator,
-    /// quoted values and the `OID.` type prefix.
+    /// [`Self::Rfc4514`] read as EU DSS reads it: DSS parses a lookup name
+    /// with Java's `X500Principal`, which also takes the RFC 1779 forms
+    /// (whitespace around `=`, `;` as a separator, quoted values and the
+    /// `OID.` type prefix).
     /// <https://www.rfc-editor.org/rfc/rfc1779.html#section-2.3>
-    Rfc1779,
+    EuDss,
 }
 
 /// Which `DHKeyValue` domain components travel together.

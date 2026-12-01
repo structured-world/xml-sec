@@ -216,10 +216,10 @@ fn a_key_name_is_read_as_the_policy_reads_key_names() {
 #[test]
 fn an_x509_subject_name_is_read_in_the_policy_syntax() {
     // The certificate's subject written as libxmlsec1 reads it (space before
-    // '=', a quoted value) and as RFC 1779 2.3 writes it (';' separators)
-    // names the embedded certificate only under the syntax that reads it;
-    // RFC 4514, the default, reads neither.
-    use xml_sec::policy::X509NameSyntax::{Rfc1779, Rfc4514, XmlSec};
+    // '=', a quoted value) and as RFC 1779 2.3 writes it (';' separators),
+    // which EU DSS reads, names the embedded certificate only under the
+    // syntax that reads it; RFC 4514, the default, reads neither.
+    use xml_sec::policy::X509NameSyntax::{EuDss, Rfc4514, XmlSec};
     let issuer = "O=XML Security Library (http://www.aleksey.com/xmlsec)";
     let xmlsec = format!("CN = \"Test Key rsa-2048\",{issuer},ST=California,C=US");
     let rfc1779 = format!("CN=Test Key rsa-2048; {issuer}; ST=California; C=US");
@@ -241,12 +241,12 @@ fn an_x509_subject_name_is_read_in_the_policy_syntax() {
             .verify_document(&document)
             .is_ok_and(|result| result.status == DsigStatus::Valid)
     };
-    for syntax in [Rfc4514, XmlSec, Rfc1779] {
+    for syntax in [Rfc4514, XmlSec, EuDss] {
         assert!(verifies(&canonical, syntax), "{syntax:?}");
     }
     assert!(verifies(&xmlsec, XmlSec));
     assert!(!verifies(&xmlsec, Rfc4514));
-    assert!(verifies(&rfc1779, Rfc1779));
+    assert!(verifies(&rfc1779, EuDss));
     assert!(!verifies(&rfc1779, XmlSec));
     assert!(!verifies(&rfc1779, Rfc4514));
 }

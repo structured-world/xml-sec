@@ -163,9 +163,10 @@ fn surface_name_pieces(
     mut emit: impl FnMut(&str) -> Result<(), X509ChainError>,
 ) -> Result<bool, X509ChainError> {
     use crate::policy::X509NameSyntax;
-    let rfc1779 = syntax == X509NameSyntax::Rfc1779;
-    // libxmlsec1 reads `;` inside a value; RFC 1779 separates RDNs with it.
-    let separator = |byte: u8| byte == b',' || byte == b'+' || (rfc1779 && byte == b';');
+    let eu_dss = syntax == X509NameSyntax::EuDss;
+    // libxmlsec1 reads `;` inside a value; RFC 1779, which EU DSS reads,
+    // separates RDNs with it.
+    let separator = |byte: u8| byte == b',' || byte == b'+' || (eu_dss && byte == b';');
     let bytes = text.as_bytes();
     let skip = |mut at: usize| {
         while at < bytes.len() && xml_whitespace(bytes[at]) {
@@ -193,7 +194,7 @@ fn surface_name_pieces(
         // RFC 1779 2.3 names an attribute by its dotted OID after `OID.`.
         // Compared as bytes: the type is untrusted text, and an ASCII prefix
         // ends on a character boundary, so slicing after it is sound.
-        if rfc1779 && kind.len() > 4 && kind.as_bytes()[..4].eq_ignore_ascii_case(b"oid.") {
+        if eu_dss && kind.len() > 4 && kind.as_bytes()[..4].eq_ignore_ascii_case(b"oid.") {
             kind = &kind[4..];
         }
         if kind.is_empty() {
@@ -2649,12 +2650,12 @@ mod tests {
     #[test]
     fn xml_name_selector_reads_the_policy_syntax() {
         // XmlSec reads what libxmlsec1 reads: white space before '=', quoted
-        // values, and ';' as a character of the value. Rfc1779 reads RFC 1779
-        // 2.3 as Java does: ';' separates RDNs, `OID.` prefixes a dotted type,
+        // values, and ';' as a character of the value. EuDss reads RFC 1779
+        // 2.3 as Java's X500Principal does for EU DSS: ';' separates RDNs, `OID.` prefixes a dotted type,
         // values may be quoted. Each names the same certificate name as its
         // RFC 4514 rendering; what neither syntax reads stays refused.
         // https://www.rfc-editor.org/rfc/rfc1779#section-2.3
-        use crate::policy::X509NameSyntax::{Rfc1779, XmlSec};
+        use crate::policy::X509NameSyntax::{EuDss, XmlSec};
         let session = CertificateSession::new(&ResourcePolicy::default());
         let equal = |syntax, surface: &str, canonical: &str| {
             session
@@ -2668,16 +2669,16 @@ mod tests {
             (XmlSec, "CN=a;O=b", "CN=a\\;O=b"),
             (XmlSec, "CN=a; O=b", "CN=a\\; O=b"),
             (XmlSec, "CN=a,O=b", "CN=a,O=b"),
-            (Rfc1779, "CN=a;O=b", "CN=a,O=b"),
-            (Rfc1779, "CN=a; O=b", "CN=a,O=b"),
-            (Rfc1779, "CN\t=a,O=b", "CN=a,O=b"),
-            (Rfc1779, "OID.2.5.4.3=a,O=b", "CN=a,O=b"),
-            (Rfc1779, "oid.2.5.4.3=a;O=b", "CN=a,O=b"),
-            (Rfc1779, "CN=\"a;b\";O=c", "CN=a\\;b,O=c"),
-            (Rfc1779, "CN=\"a \\\" b\",O=c", "CN=a \\\" b,O=c"),
+            (EuDss, "CN=a;O=b", "CN=a,O=b"),
+            (EuDss, "CN=a; O=b", "CN=a,O=b"),
+            (EuDss, "CN\t=a,O=b", "CN=a,O=b"),
+            (EuDss, "OID.2.5.4.3=a,O=b", "CN=a,O=b"),
+            (EuDss, "oid.2.5.4.3=a;O=b", "CN=a,O=b"),
+            (EuDss, "CN=\"a;b\";O=c", "CN=a\\;b,O=c"),
+            (EuDss, "CN=\"a \\\" b\",O=c", "CN=a \\\" b,O=c"),
             // A hexadecimal pair inside quotes is the octet it names, as
             // libxmlsec1's escaped-string reader and OpenJDK's AVA read it.
-            (Rfc1779, "CN=\"\\41\",O=b", "CN=A,O=b"),
+            (EuDss, "CN=\"\\41\",O=b", "CN=A,O=b"),
             (XmlSec, "CN=\"\\41\",O=b", "CN=A,O=b"),
             (XmlSec, "CN=\"\\c3\\a9\",O=b", "CN=é,O=b"),
         ] {
@@ -2685,18 +2686,18 @@ mod tests {
         }
         // Distinct values stay distinct after rewriting.
         assert!(!equal(XmlSec, "CN=\"a\",O=b", "CN=b,O=b"));
-        assert!(!equal(Rfc1779, "CN=a;O=b", "CN=a\\;O=b"));
+        assert!(!equal(EuDss, "CN=a;O=b", "CN=a\\;O=b"));
         for (syntax, refused) in [
             (XmlSec, "CN=\"a,O=b"),
             (XmlSec, "CN=\"a\"x,O=b"),
             (XmlSec, "CN=a,"),
-            (Rfc1779, "CN=a;"),
-            (Rfc1779, "OID.=a,O=b"),
-            (Rfc1779, "=a,O=b"),
+            (EuDss, "CN=a;"),
+            (EuDss, "OID.=a,O=b"),
+            (EuDss, "=a,O=b"),
             // An attribute type whose fourth byte falls inside a character
             // is refused, not sliced through.
-            (Rfc1779, "abcé=value"),
-            (Rfc1779, "€€=a"),
+            (EuDss, "abcé=value"),
+            (EuDss, "€€=a"),
             (XmlSec, "CN=\"\\4x\",O=b"),
         ] {
             assert!(

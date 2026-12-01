@@ -1205,7 +1205,7 @@ fn x509_name_syntax_follows_the_base_and_layers_must_agree() {
     assert_eq!(syntax(&restated), X509NameSyntax::XmlSec);
     let compiled = base(
         "Modern",
-        "[profiles.team.verification.xml]\nx509_name_syntax='Rfc1779'",
+        "[profiles.team.verification.xml]\nx509_name_syntax='EuDss'",
     )
     .expect("strict config")
     .compile(

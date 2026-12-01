@@ -213,9 +213,9 @@ the RFC 4514 string form XMLDSig 1.1 section 4.5.4.1 recommends, with XML
 formatting white space at the ends and around `,` and `+`; `XmlSec` also
 accepts what libxmlsec1 reads (white space before `=`, quoted values, `;` as a
 character of the value) and keeps accepting the tab or line feed after a
-separator that libxmlsec1 refuses; `Rfc1779` also accepts the RFC 1779 forms Java and
-EU DSS read (`;` as a separator, quoted values, the `OID.` prefix, white space
-around `=`). The `XmlSecCompatible` and `LegacyVerify` bases select `XmlSec`;
+separator that libxmlsec1 refuses; `EuDss` reads as EU DSS does, through
+Java's `X500Principal`, which also accepts the RFC 1779 forms (`;` as a
+separator, quoted values, the `OID.` prefix, white space around `=`). The `XmlSecCompatible` and `LegacyVerify` bases select `XmlSec`;
 layers must agree on `x509_name_syntax`.
 
 `xml.dh_key_value_group` decides which `DHKeyValue` domain components travel

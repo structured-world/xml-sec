@@ -424,7 +424,7 @@ fn xml(p: &mut XmlInputPolicy, v: &Value) -> Result<(), Error> {
                     key,
                     X509NameSyntax::Rfc4514,
                     X509NameSyntax::XmlSec,
-                    X509NameSyntax::Rfc1779
+                    X509NameSyntax::EuDss
                 );
             }
             "dh_key_value_group" => {
