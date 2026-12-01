@@ -170,15 +170,15 @@ fn complete_surface_categories_are_stable() {
             ("class-id", 1_128),
             ("cli-command", 24),
             ("cli-exit-status", 3),
-            ("cli-option", 79),
+            ("cli-option", 80),
             ("deprecated-api", 17),
             ("enum", 15),
-            ("export-function", 627),
+            ("export-function", 629),
             ("export-variable", 427),
             ("header", 59),
             ("internal-export", 70),
             ("key-format", 11),
-            ("macro", 1_678),
+            ("macro", 1_679),
             ("registry", 15),
             ("struct-layout", 25),
             ("test-family", 29),
@@ -731,6 +731,7 @@ fn legacy_algorithm_claims_are_policy_gated() {
             // libxmlsec1 limits the command maps onto the profile's resources.
             "--max-key-info-children",
             "--xpath-ops-limit",
+            "--uri-read-bytes-limit",
         ])
     );
 
@@ -1313,7 +1314,13 @@ fn expected_cli_outcome(
         "behavior-compatible"
     } else if provider_limited.contains(option) {
         "provider-limited"
-    } else if ["max-key-info-children", "xpath-ops-limit"].contains(&option) {
+    } else if [
+        "max-key-info-children",
+        "xpath-ops-limit",
+        "uri-read-bytes-limit",
+    ]
+    .contains(&option)
+    {
         "compatibility-profile-only"
     } else {
         "planned"
