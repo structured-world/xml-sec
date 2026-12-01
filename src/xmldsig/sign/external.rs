@@ -102,20 +102,21 @@ impl SignContext<'_> {
                     )
                     .map_err(super::SigningDigestError::from)?;
                 if let Some(key) = missing {
-                    listed.push((origin.id(), view.node_identity(origin), key));
+                    listed.push((
+                        origin.id(),
+                        ExternalResource::named_by(
+                            ExternalResourceKind::Reference,
+                            origin,
+                            view.node_identity(origin),
+                            false,
+                            key,
+                        ),
+                    ));
                 }
             }
             // Arena ids follow document order.
-            listed.sort_by_key(|(node, ..)| *node);
-            Ok(listed
-                .into_iter()
-                .map(|(_, element, key)| ExternalResource {
-                    kind: ExternalResourceKind::Reference,
-                    element,
-                    through_retrieved: false,
-                    key,
-                })
-                .collect())
+            listed.sort_by_key(|(node, _)| *node);
+            Ok(listed.into_iter().map(|(_, resource)| resource).collect())
         })
     }
 }

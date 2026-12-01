@@ -94,6 +94,15 @@ fn key_retrievals_are_listed_and_references_are_not() {
     assert_eq!(listed[0].element, identity(&document, "RetrievalMethod"));
     assert_eq!(listed[1].element, identity(&document, "KeyInfoReference"));
     assert!(listed.iter().all(|resource| !resource.through_retrieved));
+    // The URI as written keeps the fragment the key leaves out.
+    let written: Vec<_> = listed
+        .iter()
+        .map(|resource| resource.uri.as_deref())
+        .collect();
+    assert_eq!(
+        written,
+        [Some("certs/leaf.der"), Some("keys/outer.xml#outer")]
+    );
 }
 
 /// The merlin vector naming its signing certificate by an external raw
@@ -173,6 +182,8 @@ fn a_supplied_key_info_document_lists_what_it_names() {
         ]
     );
     assert_eq!(listed[1].element, identity(&document, "KeyInfoReference"));
+    // The retrieved document writes its URI relative to itself.
+    assert_eq!(listed[1].uri, None);
 }
 
 /// A key the caller supplies makes verification read no `KeyInfo`, so
@@ -321,6 +332,11 @@ mod decryption {
         let elements: Vec<_> = listed.iter().map(|resource| resource.element).collect();
         assert_eq!(elements, cipher_references(&document));
         assert!(listed.iter().all(|resource| !resource.through_retrieved));
+        let written: Vec<_> = listed
+            .iter()
+            .map(|resource| resource.uri.as_deref())
+            .collect();
+        assert_eq!(written, [Some("key.bin"), Some("content.bin")]);
     }
 
     /// A supplied resource is not listed again; once every one is supplied
@@ -408,6 +424,7 @@ mod decryption {
         assert_eq!(listed[0].key, "urn:recipient");
         assert_eq!(listed[0].element, retrieval);
         assert!(!listed[0].through_retrieved);
+        assert_eq!(listed[0].uri.as_deref(), Some("urn:recipient"));
 
         let resources = BTreeMap::from([(
             "urn:recipient".to_owned(),
@@ -424,6 +441,39 @@ mod decryption {
         assert_eq!(listed[0].key, "urn:wrapped");
         assert_eq!(listed[0].element, retrieval);
         assert!(listed[0].through_retrieved);
+        assert_eq!(listed[0].uri, None);
+    }
+
+    /// The merlin vector whose `CipherReference` selects ciphertext of its
+    /// own document through transforms needs nothing from outside: the
+    /// listing runs that reference as decryption does and lists none.
+    #[cfg(feature = "legacy-algorithms")]
+    #[test]
+    fn the_merlin_same_document_cipher_reference_needs_nothing() {
+        let xml = std::fs::read_to_string(
+            "tests/fixtures/xmlenc/merlin-xmlenc-five/encrypt-element-aes192-cbc-ref.xml",
+        )
+        .expect("the donor vector is readable");
+        let mut policy = DecryptionPolicy {
+            data_algorithms: Some([DataEncryptionAlgorithm::Aes192Cbc].into()),
+            ..Default::default()
+        };
+        policy.xml.allow_internal_dtd = true;
+        let document =
+            XmlDocument::parse_with_policy(xml, &policy).expect("the donor vector parses");
+        let encrypted = document.with_view(|view| {
+            let node = view
+                .document()
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "EncryptedData")
+                .expect("the EncryptedData exists");
+            view.identity_of(node).expect("a node of the document")
+        });
+        let listed = DecryptContext::new(&SymmetricKeyDecryptor::new([0x31; 24]))
+            .policy(policy)
+            .needed_resources(&document, encrypted)
+            .expect("the listing completes");
+        assert!(listed.is_empty(), "{listed:?}");
     }
 
     /// A `CipherReference` class the policy refuses fails the listing as it
@@ -525,6 +575,11 @@ mod signing {
         let elements: Vec<_> = listed.iter().map(|resource| resource.element).collect();
         assert_eq!(elements, references[1..]);
         assert!(listed.iter().all(|resource| !resource.through_retrieved));
+        let written: Vec<_> = listed
+            .iter()
+            .map(|resource| resource.uri.as_deref())
+            .collect();
+        assert_eq!(written, [Some("payload.bin"), Some("annex.bin")]);
     }
 
     /// A supplied resource is not listed; once both are supplied nothing is,

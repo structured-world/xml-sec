@@ -8,9 +8,35 @@
 //! completion of a verified session, so a forged signature makes the caller
 //! fetch none of them.
 
+use alloc::borrow::ToOwned;
 use alloc::string::String;
 
 use crate::NodeIdentity;
+use crate::xml::dom::Node;
+
+impl ExternalResource {
+    /// The entry for `key`, named by `element` itself or, `through_retrieved`,
+    /// by the document `element` retrieved.
+    pub(crate) fn named_by(
+        kind: ExternalResourceKind,
+        node: Node<'_, '_>,
+        element: NodeIdentity,
+        through_retrieved: bool,
+        key: String,
+    ) -> Self {
+        Self {
+            kind,
+            element,
+            through_retrieved,
+            uri: if through_retrieved {
+                None
+            } else {
+                node.attribute("URI").map(ToOwned::to_owned)
+            },
+            key,
+        }
+    }
+}
 
 /// The element kind that names an external resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +67,11 @@ pub struct ExternalResource {
     /// Whether a retrieved external document names the resource rather than
     /// the operation's document.
     pub through_retrieved: bool,
+    /// The `URI` attribute as [`Self::element`] writes it, when that element
+    /// names the resource itself; `None` for a resource a retrieved document
+    /// names, whose URI is relative to that document and resolved in
+    /// [`Self::key`].
+    pub uri: Option<String>,
     /// The key the operation looks the bytes up by: the URI resolved against
     /// the XML Base its element inherits (RFC 3986 section 5.2), without the
     /// fragment that selects inside the resource.

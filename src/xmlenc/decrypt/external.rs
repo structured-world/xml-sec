@@ -124,20 +124,18 @@ impl DecryptContext<'_> {
             missing
                 .into_iter()
                 .map(|entry| {
-                    let element = source
-                        .get_node(entry.element)
-                        .map(|node| view.node_identity(node))
-                        .ok_or_else(|| {
-                            XmlEncError::OperationPlan(
-                                "a missing resource names no element of the document".into(),
-                            )
-                        })?;
-                    Ok(ExternalResource {
-                        kind: entry.kind,
-                        element,
-                        through_retrieved: entry.through_retrieved,
-                        key: entry.key,
-                    })
+                    let node = source.get_node(entry.element).ok_or_else(|| {
+                        XmlEncError::OperationPlan(
+                            "a missing resource names no element of the document".into(),
+                        )
+                    })?;
+                    Ok(ExternalResource::named_by(
+                        entry.kind,
+                        node,
+                        view.node_identity(node),
+                        entry.through_retrieved,
+                        entry.key,
+                    ))
                 })
                 .collect()
         })

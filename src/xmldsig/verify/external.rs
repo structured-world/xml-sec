@@ -149,18 +149,18 @@ fn list_key_resources(
     attributed.sort_by_key(|(node, ..)| *node);
     let mut listed = Vec::with_capacity(attributed.len());
     for (node, through_retrieved, kind, key) in attributed {
-        let element = document
-            .get_node(node)
-            .map(|node| view.node_identity(node))
-            .ok_or(SignatureVerificationPipelineError::InvalidStructure {
+        let node = document.get_node(node).ok_or(
+            SignatureVerificationPipelineError::InvalidStructure {
                 reason: "an unavailable key resource names no element of the document",
-            })?;
-        listed.push(ExternalResource {
+            },
+        )?;
+        listed.push(ExternalResource::named_by(
             kind,
-            element,
+            node,
+            view.node_identity(node),
             through_retrieved,
             key,
-        });
+        ));
     }
     Ok(listed)
 }
