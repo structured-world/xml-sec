@@ -469,10 +469,24 @@ fn a_step_giving_what_it_receives_resolves_by_position() {
         CallerDataKind::Octets
     );
     let mut reparsed = nodes;
-    reparsed.advance(true);
-    reparsed.advance(false);
+    reparsed.advance(true, false);
+    reparsed.advance(false, false);
     assert_eq!(
         gives(reparsed, CallerDataKind::Either),
+        CallerDataKind::Octets
+    );
+    // A caller step giving a node set after octets lands on the caller's
+    // tree again, which only a chain started on that tree has.
+    let mut restored = reparsed;
+    restored.advance(false, true);
+    assert_eq!(
+        gives(restored, CallerDataKind::Either),
+        CallerDataKind::NodeSet
+    );
+    let mut unrestored = parsed;
+    unrestored.advance(false, true);
+    assert_eq!(
+        gives(unrestored, CallerDataKind::Either),
         CallerDataKind::Octets
     );
     // A declared output is kept as it is.

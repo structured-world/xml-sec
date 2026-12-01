@@ -3646,10 +3646,7 @@ fn either_step_converts(
         {
             return true;
         }
-        kinds.advance(transform_chain_produces_binary(
-            kinds.binary,
-            core::slice::from_ref(transform),
-        ));
+        kinds.advance_past(transform);
     }
     false
 }
@@ -3881,7 +3878,7 @@ pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
                 xpath_state.signature_budget,
                 scratch,
             )?)?;
-            kinds.advance(true);
+            kinds.advance(true, false);
             continue;
         }
         let transform = if uri == ENVELOPED_SIGNATURE_URI {
@@ -3915,10 +3912,7 @@ pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
         } else {
             return Err(scratch.unsupported(format_args!("{uri}")));
         };
-        kinds.advance(transform_chain_produces_binary(
-            kinds.binary(),
-            core::slice::from_ref(&transform),
-        ));
+        kinds.advance_past(&transform);
         chain.push(transform)?;
     }
 
@@ -4328,6 +4322,9 @@ pub(crate) struct ChainKinds {
     /// Whether a node set here is no longer one of the caller's tree: the
     /// document names none, or the chain parsed octets again.
     reparsed: bool,
+    /// Whether the chain starts on the caller's tree, which a caller step
+    /// giving a node set lands on again, whatever ran before it.
+    caller_tree: bool,
 }
 
 impl ChainKinds {
@@ -4335,13 +4332,16 @@ impl ChainKinds {
     /// document (`initial_binary`), else a node set, of the caller's tree
     /// when the document names its nodes (`caller_nodes`).
     pub(crate) const fn start(initial_binary: bool, caller_nodes: bool) -> Self {
+        let caller_tree = !initial_binary && caller_nodes;
         Self {
             binary: initial_binary,
-            reparsed: initial_binary || !caller_nodes,
+            reparsed: !caller_tree,
+            caller_tree,
         }
     }
 
     /// Whether the data here is octets.
+    #[cfg(feature = "xmldsig-sign")]
     pub(crate) const fn binary(self) -> bool {
         self.binary
     }
@@ -4370,10 +4370,30 @@ impl ChainKinds {
         }
     }
 
-    /// Past a step whose output is octets when `binary`.
-    pub(crate) fn advance(&mut self, binary: bool) {
+    /// Past a step whose output is octets when `binary`; `caller_nodes` says
+    /// the step is the caller's and gives a node set. That set is of the
+    /// caller's tree the chain started on, as it runs: a step giving one on a
+    /// parse of the chain's octets, or on a document without the tree, is
+    /// refused when it runs.
+    pub(crate) fn advance(&mut self, binary: bool, caller_nodes: bool) {
         self.binary = binary;
-        self.reparsed |= binary;
+        self.reparsed = if caller_nodes && self.caller_tree {
+            false
+        } else {
+            self.reparsed | binary
+        };
+    }
+
+    /// Past `transform` of a parsed chain.
+    fn advance_past<I: Instruction>(&mut self, transform: &I) {
+        let caller_nodes = matches!(
+            transform.view(),
+            InstructionView::Caller(step) if step.shape.output == CallerDataKind::NodeSet
+        );
+        self.advance(
+            transform_chain_produces_binary(self.binary, core::slice::from_ref(transform)),
+            caller_nodes,
+        );
     }
 }
 

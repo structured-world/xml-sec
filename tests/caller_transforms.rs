@@ -1264,6 +1264,127 @@ fn a_node_set_after_octets_lands_on_the_callers_tree() {
     );
 }
 
+/// Three caller steps around an explicit C14N: `urn:test:record` keeps the
+/// nodes of the set it is handed and passes it on, `urn:test:restore` takes
+/// octets and gives those nodes back, and `urn:test:reverse` passes on
+/// whichever kind it receives.
+#[cfg(feature = "external-tree")]
+#[derive(Default)]
+struct Restoring {
+    recorded: std::cell::RefCell<Vec<xml_sec::document::external::ExternalNode>>,
+}
+
+#[cfg(feature = "external-tree")]
+const RECORD: &str = "urn:test:record";
+#[cfg(feature = "external-tree")]
+const RESTORE: &str = "urn:test:restore";
+
+#[cfg(feature = "external-tree")]
+struct RestoringStep<'r>(&'r Restoring, &'static str);
+
+#[cfg(feature = "external-tree")]
+impl CallerTransform for RestoringStep<'_> {
+    fn execute<'a>(
+        &self,
+        input: CallerInput<'_, 'a>,
+        _allowance: &mut CallerAllowance,
+    ) -> Result<CallerData<'a>, CallerTransformError> {
+        use xml_sec::xmldsig::caller::SelectedNodeSet;
+        use xml_sec::xmldsig::select::SelectedNode;
+        Ok(match (self.1, input) {
+            (RECORD, CallerInput::NodeSet(nodes)) => {
+                *self.0.recorded.borrow_mut() = nodes
+                    .iter()
+                    .filter_map(|node| match node {
+                        SelectedNode::Node(node) => Some(*node),
+                        _ => None,
+                    })
+                    .collect();
+                CallerData::NodeSet(Box::new(SelectedNodeSet::from(nodes)))
+            }
+            (RESTORE, CallerInput::Octets(_)) => {
+                let nodes: Vec<_> = self
+                    .0
+                    .recorded
+                    .borrow()
+                    .iter()
+                    .map(|node| SelectedNode::Node(*node))
+                    .collect();
+                CallerData::NodeSet(Box::new(SelectedNodeSet::from(nodes)))
+            }
+            (_, CallerInput::NodeSet(nodes)) => {
+                CallerData::NodeSet(Box::new(SelectedNodeSet::from(nodes)))
+            }
+            (_, CallerInput::Octets(bytes)) => CallerData::Octets(bytes.to_vec()),
+        })
+    }
+}
+
+#[cfg(feature = "external-tree")]
+struct RestoringRegistry {
+    steps: [RestoringStep<'static>; 3],
+}
+
+#[cfg(feature = "external-tree")]
+impl CallerTransforms for RestoringRegistry {
+    fn algorithms(&self) -> Vec<(String, CallerTransformShape)> {
+        let shape = |input, output| CallerTransformShape { input, output };
+        vec![
+            (
+                RECORD.to_owned(),
+                shape(CallerDataKind::NodeSet, CallerDataKind::NodeSet),
+            ),
+            (
+                RESTORE.to_owned(),
+                shape(CallerDataKind::Octets, CallerDataKind::NodeSet),
+            ),
+            (
+                REVERSE.to_owned(),
+                shape(CallerDataKind::Either, CallerDataKind::Either),
+            ),
+        ]
+    }
+
+    fn resolve(&self, algorithm: &str, _: &CallerElement<'_>) -> Option<&dyn CallerTransform> {
+        self.steps
+            .iter()
+            .find(|step| step.1 == algorithm)
+            .map(|step| step as &dyn CallerTransform)
+    }
+}
+
+/// A node set a step gives after octets is the caller's tree again: a later
+/// step giving the kind it receives is read as giving a node set, as it runs,
+/// and the digest covers the nodes given back, so changing their text no
+/// longer verifies.
+#[cfg(all(feature = "external-tree", feature = "owned-tree"))]
+#[test]
+fn a_chain_restored_to_the_callers_tree_reads_as_it_runs() {
+    let restoring: &'static Restoring = Box::leak(Box::default());
+    let registry = RestoringRegistry {
+        steps: [
+            RestoringStep(restoring, RECORD),
+            RestoringStep(restoring, RESTORE),
+            RestoringStep(restoring, REVERSE),
+        ],
+    };
+    let transforms = concat!(
+        r#"<Transform Algorithm="urn:test:record"></Transform>"#,
+        r#"<Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></Transform>"#,
+        r#"<Transform Algorithm="urn:test:restore"></Transform>"#,
+    );
+    // The element and its text, without the Id attribute the set does not
+    // hold, as the implicit C14N writes them.
+    let xml = signed_through("#d", transforms, b"<data>hello</data>");
+    assert_eq!(verify_on(&xml, &registry, true), Ok(DsigStatus::Valid));
+    let changed = xml.replace(">hello<", ">jello<");
+    let status = verify_on(&changed, &registry, true);
+    assert!(
+        matches!(status, Ok(ref status) if *status != DsigStatus::Valid),
+        "{status:?}"
+    );
+}
+
 /// A list of nodes answers membership whatever its order and repeats: each
 /// node, attribute and namespace node it lists is found, by name for the
 /// latter two, and nothing else is.
