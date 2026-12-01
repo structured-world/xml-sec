@@ -62,6 +62,11 @@ be accepted even when every cryptographic signature is valid.
   Do not copy CLI permissions into a production library profile indiscriminately.
 - `XmlSecCompatible` preserves specific documented reading semantics; it does
   not mean every native backend, option, callback or struct is supported.
+- The OPC Relationship transform reads the inclusive C14N of the node set it
+  is given (XMLDSig 1.1 section 4.4.3.2). libxmlsec1 serializes the whole
+  document instead, so it refuses any node set it cannot see covers the
+  document, including a set listing the document node itself; this library
+  processes such a set, and a subset, as the octets they stand for.
 - Certificate discovery and X.509 signature verification are not application
   trust. Keep anchors, purpose, time, revocation and selected-key provenance explicit.
 - SAML audience/recipient/replay and SOAP/XAdES application semantics remain
