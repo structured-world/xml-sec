@@ -1172,6 +1172,62 @@ fn one_uri_under_two_bases_names_two_resources() {
     }
 }
 
+/// The two `Reference` elements of the `SignedInfo` of the `Signature`
+/// `root`, after its two method elements.
+///
+/// # Safety
+/// `root` is a live `Signature` element with two references.
+unsafe fn two_references(root: *mut XmlNode) -> (*mut XmlNode, *mut XmlNode) {
+    use crate::ffi::tree::nodes::next;
+    use crate::ffi::xmltree::xmlSecGetNextElementNode as element;
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let signed_info = element(xml_sec_libxml2::ffi::tree::xsNodeGetChildren(root));
+        let canonicalization = element(xml_sec_libxml2::ffi::tree::xsNodeGetChildren(signed_info));
+        let first = element(next(element(next(canonicalization))));
+        (first, element(next(first)))
+    }
+}
+
+/// What `xsDSigCtxListResources` reports for the template `tmpl` of `ctx`.
+///
+/// # Safety
+/// `ctx` is a live context and `tmpl` a live node.
+unsafe fn listed_resources(
+    ctx: *mut XmlSecDSigCtx,
+    tmpl: *mut XmlNode,
+) -> Vec<crate::ffi::resources::tests::Entry> {
+    let mut entries = Vec::new();
+    // SAFETY: by the caller's contract; the test's own vector.
+    let listed = unsafe {
+        crate::ffi::resources::xsDSigCtxListResources(
+            ctx,
+            tmpl,
+            Some(crate::ffi::resources::tests::collect),
+            (&raw mut entries).cast(),
+        )
+    };
+    assert_eq!(listed, 0, "the listing completes");
+    entries
+}
+
+/// Adds `bytes` under `key` to `ctx`.
+///
+/// # Safety
+/// `ctx` is a live context.
+unsafe fn add_resource(ctx: *mut XmlSecDSigCtx, key: &std::ffi::CStr, bytes: &[u8]) {
+    // SAFETY: by the caller's contract.
+    let added = unsafe {
+        crate::ffi::resources::xsDSigCtxAddResource(
+            ctx,
+            key.as_ptr().cast(),
+            bytes.as_ptr(),
+            bytes.len(),
+        )
+    };
+    assert_eq!(added, 0);
+}
+
 #[test]
 fn a_template_lists_its_references_and_signs_from_added_bytes() {
     // Each external Reference is listed under the key its XML Base resolves
@@ -1207,39 +1263,9 @@ fn a_template_lists_its_references_and_signs_from_added_bytes() {
         );
         assert!(!doc.is_null());
         let root = xsDocGetRootElement(doc);
-        let signed_info = crate::ffi::xmltree::xmlSecGetNextElementNode(
-            xml_sec_libxml2::ffi::tree::xsNodeGetChildren(root),
-        );
-        let first = crate::ffi::xmltree::xmlSecGetNextElementNode(
-            xml_sec_libxml2::ffi::tree::xsNodeGetChildren(signed_info),
-        );
-        let first = crate::ffi::xmltree::xmlSecGetNextElementNode(crate::ffi::tree::nodes::next(
-            crate::ffi::xmltree::xmlSecGetNextElementNode(crate::ffi::tree::nodes::next(first)),
-        ));
-        let second =
-            crate::ffi::xmltree::xmlSecGetNextElementNode(crate::ffi::tree::nodes::next(first));
-        let list = |ctx| {
-            let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
-            let listed = crate::ffi::resources::xsDSigCtxListResources(
-                ctx,
-                root,
-                Some(crate::ffi::resources::tests::collect),
-                (&raw mut entries).cast(),
-            );
-            assert_eq!(listed, 0, "the listing completes");
-            entries
-        };
-        let add = |ctx, key: &std::ffi::CStr, bytes: &[u8]| {
-            assert_eq!(
-                crate::ffi::resources::xsDSigCtxAddResource(
-                    ctx,
-                    key.as_ptr().cast(),
-                    bytes.as_ptr(),
-                    bytes.len()
-                ),
-                0
-            );
-        };
+        let (first, second) = two_references(root);
+        let list = |ctx| listed_resources(ctx, root);
+        let add = |ctx, key: &std::ffi::CStr, bytes: &[u8]| add_resource(ctx, key, bytes);
 
         let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
         (*ctx).sign_key = hmac_key(ctx);
@@ -1329,7 +1355,7 @@ fn a_template_listing_is_held_to_the_enabled_reference_uris() {
             ),
             -1
         );
-        assert!(entries.is_empty());
+        assert!(entries.is_empty(), "nothing is listed before the refusal");
         xmlSecDSigCtxDestroy(ctx);
         xsFreeDoc(doc);
         assert_eq!(xmlSecShutdown(), 0);

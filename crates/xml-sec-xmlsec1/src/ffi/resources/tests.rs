@@ -17,8 +17,8 @@ pub(crate) unsafe extern "C" fn collect(
     key: *const u8,
 ) -> c_int {
     let text = |pointer: *const u8| {
-        // SAFETY: the listing passes null or NUL-terminated strings.
         (!pointer.is_null()).then(|| {
+            // SAFETY: the listing passes null or NUL-terminated strings.
             unsafe { CStr::from_ptr(pointer.cast()) }
                 .to_string_lossy()
                 .into_owned()
@@ -120,7 +120,7 @@ fn added_bytes_replace_and_are_released() {
         );
         let map = supplied(slot).expect("bytes were added");
         assert_eq!(map["k"], b"two!");
-        assert!(map["e"].is_empty());
+        assert_eq!(map["e"], b"", "an empty resource keeps no bytes");
         release(&mut slot);
     }
     assert!(slot.is_null());
