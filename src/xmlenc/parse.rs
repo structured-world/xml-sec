@@ -797,9 +797,85 @@ fn parse_indirect_key_info<'doc>(
         .into());
     }
     budget.charge()?;
+    if !uri.is_empty() && !uri.starts_with('#') {
+        // A listing found the document missing: it names nothing yet.
+        let Some(info) =
+            parse_external_key_info(child, uri, allow_empty_cipher_values, budget, depth)?
+        else {
+            return Ok(());
+        };
+        return merge_indirect_key_info(parsed, info, policy.resources);
+    }
     let target = budget.referenced_node(child, uri)?;
     let info = parse_key_info(target, policy, allow_empty_cipher_values, budget, depth + 1)?;
     merge_indirect_key_info(parsed, info, policy.resources)
+}
+
+/// The `KeyInfo` an external `KeyInfoReference` `child` names by `uri`,
+/// read from the caller's bytes of its resource, the fragment selecting the
+/// `KeyInfo` inside it (XMLDSig 1.1 section 4.5.10); `None` when a listing
+/// found the document missing. The `CipherReference`s of its `EncryptedKey`s
+/// are resolved in that document, as a retrieved `EncryptedKey`'s are.
+/// https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-KeyInfoReference
+fn parse_external_key_info<'doc>(
+    child: Node<'doc, 'doc>,
+    uri: &str,
+    allow_empty_cipher_values: bool,
+    budget: &mut KeySourceParseBudget<'_, 'doc, '_>,
+    depth: usize,
+) -> Result<Option<ParsedKeyInfo>, XmlEncError> {
+    budget
+        .policy
+        .resources
+        .validate_key_info_reference_depth(depth + 1)?;
+    let resource = uri.split_once('#').map_or(uri, |(resource, _)| resource);
+    let fragment = &uri[resource.len()..];
+    with_processed_key_reference(
+        child,
+        crate::xmldsig::ExternalResourceKind::KeyInfoReference,
+        resource,
+        &[],
+        budget,
+        |root, child_budget| {
+            let target = if fragment.is_empty() || fragment == "#" {
+                root
+            } else {
+                child_budget.referenced_node(root, fragment)?
+            };
+            require_element(target, XMLDSIG_NS, "KeyInfo")?;
+            let mut info = parse_key_info(
+                target,
+                child_budget.policy,
+                allow_empty_cipher_values,
+                child_budget,
+                depth + 1,
+            )?;
+            let context = child_budget
+                .references
+                .expect("processed reference context");
+            // A recipient the decryption does not read needs no ciphertext.
+            if !context.recipients_declined() {
+                let parse = child_budget
+                    .xml_parse
+                    .expect("processed reference parse budget");
+                let bound = context.bind_document_with_base(
+                    target.document(),
+                    child_budget.document_base.as_deref(),
+                );
+                let mut origins = child_budget.origins.iter();
+                super::decrypt::resolve_nested_cipher_references(
+                    &mut info.encrypted_keys,
+                    target.document(),
+                    &mut origins,
+                    &bound,
+                    parse,
+                )?;
+            }
+            // Nodes of the retrieved document name nothing in the operation's.
+            info.source_nodes.clear();
+            Ok(info)
+        },
+    )
 }
 
 struct KeyRetrieval<'a> {
@@ -1102,8 +1178,16 @@ fn parse_encapsulation_key_info<'doc>(
         .any(|source| matches!(source, KeyInfoSource::KeyInfoReference { .. }))
     {
         let mut sources = Vec::new();
+        // The parsed sources keep the document order of the KeyInfo's
+        // children, so the n-th reference source is the n-th element.
+        let mut elements = node.children().filter(|child| {
+            child.has_tag_name((crate::xmldsig::parse::XMLDSIG11_NS, "KeyInfoReference"))
+        });
         for source in std::mem::take(&mut info.sources) {
             if let KeyInfoSource::KeyInfoReference { uri } = source {
+                let element = elements.next().ok_or_else(|| {
+                    XmlEncError::OperationPlan("a KeyInfoReference source has no element".into())
+                })?;
                 // XMLDSig 1.1 §4.5.10 also applies inside the mechanism's KeyInfo.
                 // Resolve before recipient selection, sharing ancestry and work.
                 // https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-KeyInfoReference
@@ -1134,7 +1218,7 @@ fn parse_encapsulation_key_info<'doc>(
                         .map_or(uri.as_str(), |(resource, _)| resource);
                     let fragment = &uri[resource.len()..];
                     let referenced = with_processed_key_reference(
-                        node,
+                        element,
                         crate::xmldsig::ExternalResourceKind::KeyInfoReference,
                         resource,
                         &[],

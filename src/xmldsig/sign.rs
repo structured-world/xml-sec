@@ -2326,6 +2326,14 @@ impl<'a> SignContext<'a> {
         let Some(writer) = self.key_info_writer else {
             return Ok::<_, SigningError>((None, None));
         };
+        // A keyless context (`without_key`) has no key for the writer to
+        // describe: the refusal signing reports later, reported first.
+        let Some(signing_key) = self.signing_key else {
+            return Err(crate::key_establishment::KeyEstablishmentError::Structure(
+                "missing signing key",
+            )
+            .into());
+        };
         let certificates = budgets
             .certificates
             .get_or_insert_with(|| super::pkix::CertificateSession::new(&self.policy.resources));
@@ -2335,11 +2343,7 @@ impl<'a> SignContext<'a> {
         )
         .map_err(SigningError::from)?;
         let key_info_content = writer
-            .write_key_info_in_session(
-                self.signing_key.expect("ordinary signing request"),
-                self.provider,
-                &mut parsing,
-            )
+            .write_key_info_in_session(signing_key, self.provider, &mut parsing)
             .map_err(|error| match error {
                 KeyInfoWriteError::Policy(error) => SigningError::Policy(error),
                 error => SigningError::KeyInfo(error),

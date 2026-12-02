@@ -90,6 +90,20 @@ fn selects_external_fragment(uri: &str) -> bool {
         .is_some_and(|(_, fragment)| !fragment.is_empty())
 }
 
+/// The refusal dereferencing gives the resolved external `uri` when it
+/// selects part of its resource, so a listing never asks for bytes the
+/// operation could not take.
+///
+/// # Errors
+/// [`TransformError`] for a non-empty fragment.
+#[cfg(feature = "xmlenc")]
+pub(crate) fn refuse_external_fragment(uri: &str) -> Result<(), TransformError> {
+    if selects_external_fragment(uri) {
+        return Err(Native.diagnostic(UriFailureKind::ExternalFragment, &[uri]));
+    }
+    Ok(())
+}
+
 pub(crate) enum UriFailureKind {
     MissingId,
     Unsupported,

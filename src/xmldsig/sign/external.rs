@@ -3,7 +3,7 @@
 
 use super::{
     BTreeMap, ExternalResourceContext, SignContext, SigningError, SigningReferenceRequest,
-    XmlDocument, collect_signing_reference_inputs, signing_reference_origin,
+    XmlDocument, collect_signing_reference_inputs, generated_c14n_edits, signing_reference_origin,
     signing_signature_index,
 };
 use crate::xmldsig::external::{ExternalResource, ExternalResourceKind};
@@ -82,6 +82,14 @@ impl SignContext<'_> {
             speculative: false,
             provider: self.provider,
         };
+        // The canonicalization signing generates for a chain left as a node
+        // set is admitted as signing admits it, before anything is fetched.
+        generated_c14n_edits(
+            document,
+            target_signature,
+            (&self.policy, budgets.xpath_parse.admitted_callers()),
+            true,
+        )?;
         let inputs =
             collect_signing_reference_inputs(document, &self.policy, &mut budgets, request)?;
         document.with_view(|view| {

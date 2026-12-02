@@ -476,6 +476,115 @@ mod decryption {
         assert!(listed.is_empty(), "{listed:?}");
     }
 
+    /// The external `KeyInfoReference` of an ML-KEM recipient's `KeyInfo` is
+    /// listed on the `KeyInfoReference` element itself, with its URI as
+    /// written.
+    #[cfg(feature = "experimental-pq")]
+    #[test]
+    fn an_encapsulated_recipients_key_info_reference_names_its_element() {
+        let xml = std::fs::read_to_string(
+            "tests/fixtures/xmlenc/aleksey-xmlenc-01/enc-aes128gcm-kt-ml-kem-512.xml",
+        )
+        .expect("the donor vector is readable")
+        .replace(
+            "<ds:KeyName>TestKeyName-ml-kem-512</ds:KeyName>",
+            "<dsig11:KeyInfoReference xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\" \
+             URI=\"recipient.xml\"/>",
+        );
+        let mut policy = policy();
+        policy.uris.key_info_references = UriTypeSet::ALL;
+        policy
+            .key_establishment
+            .encapsulation_algorithms
+            .insert(xml_sec::provider::KeyEncapsulationAlgorithm::MlKem512);
+        let document = XmlDocument::parse(xml).expect("the vector parses");
+        let (data, reference) = document.with_view(|view| {
+            let find = |name: &str| {
+                let node = view
+                    .document()
+                    .descendants()
+                    .find(|node| node.is_element() && node.tag_name().name() == name)
+                    .expect("the element exists");
+                view.identity_of(node).expect("a node of the document")
+            };
+            (find("EncryptedData"), find("KeyInfoReference"))
+        });
+        let listed = DecryptContext::new(&KekDecryptor::new(KEK))
+            .policy(policy)
+            .needed_resources(&document, data)
+            .expect("the listing completes");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].kind, ExternalResourceKind::KeyInfoReference);
+        assert_eq!(listed[0].element, reference);
+        assert_eq!(listed[0].uri.as_deref(), Some("recipient.xml"));
+        assert_eq!(listed[0].key, "recipient.xml");
+    }
+
+    /// An external `KeyInfoReference` in a recipient's `KeyInfo` is listed;
+    /// once its document is supplied, the decryption reads the recipient it
+    /// holds.
+    #[test]
+    fn a_recipients_external_key_info_reference_is_listed_then_read() {
+        let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+            .recipient_aes_kw(KEK, KeyWrapAlgorithm::AesKw128)
+            .encrypt_binary(b"referenced recipient")
+            .expect("encryption succeeds");
+        let xml = encrypted.encrypted_data_xml;
+        let start = xml.find("<xenc:EncryptedKey").expect("an EncryptedKey");
+        let end = xml.find("</xenc:EncryptedKey>").expect("its end") + "</xenc:EncryptedKey>".len();
+        let recipient = xml[start..end].to_owned();
+        let xml = format!(
+            "{}<dsig11:KeyInfoReference xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\" \
+             URI=\"keys.xml#ki\"/>{}",
+            &xml[..start],
+            &xml[end..]
+        );
+        let keys = format!(
+            "<ds:KeyInfo xmlns:ds=\"{DS}\" xmlns:xenc=\"{ENC}\" Id=\"ki\">{recipient}</ds:KeyInfo>"
+        );
+        let mut policy = policy();
+        policy.uris.key_info_references = UriTypeSet::ALL;
+        let resolver = KekDecryptor::new(KEK);
+
+        let listed = needed(&resolver, policy.clone(), &BTreeMap::new(), &xml)
+            .expect("the listing completes");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].kind, ExternalResourceKind::KeyInfoReference);
+        assert_eq!(listed[0].key, "keys.xml");
+        assert_eq!(listed[0].uri.as_deref(), Some("keys.xml#ki"));
+
+        let resources = BTreeMap::from([("keys.xml".to_owned(), keys.into_bytes())]);
+        let listed =
+            needed(&resolver, policy.clone(), &resources, &xml).expect("the listing completes");
+        assert!(listed.is_empty(), "{listed:?}");
+        let decrypted = DecryptContext::new(&resolver)
+            .policy(policy)
+            .external_resources(&resources)
+            .decrypt(&xml)
+            .expect("the referenced recipient decrypts");
+        assert_eq!(
+            decrypted.output,
+            DecryptedContent::Bytes(b"referenced recipient".to_vec())
+        );
+    }
+
+    /// An external `CipherReference` selecting part of its resource is
+    /// refused as decrypting refuses it, rather than listed under a key no
+    /// supplied bytes could satisfy.
+    #[test]
+    fn an_external_fragment_is_refused_not_listed() {
+        let (xml, _) = referenced();
+        let xml = xml.replace("URI=\"content.bin\"", "URI=\"content.xml#part\"");
+        let error = needed(
+            &SymmetricKeyDecryptor::new([0x31; 16]),
+            policy(),
+            &BTreeMap::new(),
+            &xml,
+        )
+        .expect_err("a fragment of an external resource is refused");
+        assert!(matches!(error, XmlEncError::Transform(_)), "{error:?}");
+    }
+
     /// A `CipherReference` class the policy refuses fails the listing as it
     /// fails the decryption.
     #[test]
@@ -639,6 +748,63 @@ mod signing {
         assert_eq!(keys, ["https://example.test/docs/payload.bin"]);
     }
 
+    /// A keyless context that writes `KeyInfo` refuses to sign rather than
+    /// panic: the writer has no key to describe.
+    #[test]
+    fn a_keyless_context_with_a_key_info_writer_fails_to_sign() {
+        let writer = xml_sec::xmldsig::KeyValueInfoWriter;
+        let template = format!(
+            concat!(
+                r#"<Signature xmlns="{ds}"><SignedInfo>"#,
+                r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+                r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+                r#"<Reference URI=""><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+                r#"<DigestValue/></Reference></SignedInfo><SignatureValue/><KeyInfo/></Signature>"#
+            ),
+            ds = DS
+        );
+        let result = SignContext::without_key()
+            .key_info_writer(&writer)
+            .sign_template(&template);
+        assert!(result.is_err(), "a keyless context signs nothing");
+    }
+
+    /// A reference whose chain leaves a node set needs the generated
+    /// canonicalization; with no transform left for it under the policy,
+    /// the listing refuses the template as signing does.
+    #[test]
+    fn a_refused_generated_canonicalization_fails_as_signing_does() {
+        let template = format!(
+            concat!(
+                r#"<Signature xmlns="{ds}"><SignedInfo>"#,
+                r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+                r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+                r#"<Reference URI="payload.xml"><Transforms>"#,
+                r#"<Transform Algorithm="http://www.w3.org/TR/1999/REC-xpath-19991116"><XPath>true()</XPath></Transform>"#,
+                r#"</Transforms><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+                r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature>"#
+            ),
+            ds = DS
+        );
+        let mut policy = policy();
+        policy.resources.max_transforms_per_reference = 1;
+        policy.transforms.generated_canonicalization =
+            xml_sec::policy::GeneratedCanonicalization::ExplicitExclusiveC14n;
+        let document = XmlDocument::parse(template.clone()).expect("the template parses");
+        let error = SignContext::without_key()
+            .policy(policy.clone())
+            .needed_resources(&document)
+            .expect_err("the generated canonicalization has no room");
+        let key = key();
+        let resources = BTreeMap::from([("payload.xml".to_owned(), b"<p/>".to_vec())]);
+        let refused = SignContext::new(&key)
+            .policy(policy)
+            .external_resources(&resources)
+            .sign_template(&template)
+            .expect_err("signing refuses it too");
+        assert_eq!(error.to_string(), refused.to_string());
+    }
+
     /// A reference class the policy refuses fails the listing as it fails
     /// the signing.
     #[test]
@@ -660,6 +826,66 @@ mod signing {
         assert!(matches!(error, SigningError::Policy(_)), "{error:?}");
         assert_eq!(error.to_string(), refused.to_string());
     }
+}
+
+/// An ML-KEM mechanism in an external `KeyInfo` document is read before the
+/// signature value is checked, so a missing document is listed on the
+/// `KeyInfoReference` that names it.
+#[cfg(feature = "experimental-pq")]
+#[test]
+fn a_missing_mechanism_document_is_listed() {
+    use xml_sec::provider::KeyEncapsulationAlgorithm;
+    let vector = std::fs::read_to_string(
+        "tests/fixtures/xmldsig/aleksey-xmldsig-01/enveloping-sha256-hmac-sha256-kt-ml-kem-512.xml",
+    )
+    .expect("the donor vector is readable");
+    let start = vector.find("<enc:EncryptedKey").expect("an EncryptedKey");
+    let end = vector.find("</enc:EncryptedKey>").expect("its end") + "</enc:EncryptedKey>".len();
+    let xml = format!(
+        "{}<dsig11:KeyInfoReference xmlns:dsig11=\"{DS11}\" URI=\"mechanism.xml\"/>{}",
+        &vector[..start],
+        &vector[end..]
+    );
+    let mut policy = policy();
+    policy
+        .key_establishment
+        .encapsulation_algorithms
+        .insert(KeyEncapsulationAlgorithm::MlKem512);
+    // KEM/HMAC authenticates no sender, so only a cryptographic-only
+    // verification takes it.
+    policy.key_trust.mode = xml_sec::policy::VerificationTrustMode::CryptographicOnly;
+    let pem = std::fs::read("tests/fixtures/xmldsig/keys/ml-kem/ml-kem-512-key.pem")
+        .expect("the recipient key is readable");
+    let pkcs8 = xml_sec::key_manager::pem_block_der(&pem, "PRIVATE KEY", &policy.resources)
+        .expect("a PKCS#8 block");
+    let key = xml_sec::provider::default_provider()
+        .import_decapsulation_key(KeyEncapsulationAlgorithm::MlKem512, &pkcs8)
+        .expect("the recipient key imports");
+    let document = XmlDocument::parse(xml).expect("the document parses");
+    let listed = VerifyContext::new()
+        .policy(policy)
+        .decapsulation_key(key.as_ref())
+        .key_resources(&document)
+        .expect("the listing completes");
+    let kinds: Vec<_> = listed
+        .iter()
+        .map(|resource| {
+            (
+                resource.kind,
+                resource.key.as_str(),
+                resource.uri.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [(
+            ExternalResourceKind::KeyInfoReference,
+            "mechanism.xml",
+            Some("mechanism.xml")
+        )]
+    );
+    assert_eq!(listed[0].element, identity(&document, "KeyInfoReference"));
 }
 
 /// A retrieval class the policy refuses fails the listing as it fails the

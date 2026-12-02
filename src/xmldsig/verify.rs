@@ -3416,9 +3416,15 @@ fn materialize_verification_hints(
             &mut retrieval_budgets,
             &mut materialization.candidate_work,
         )?);
+        outcome
+            .unavailable
+            .append(&mut materialization.probe_missing);
         Ok::<_, SignatureVerificationPipelineError>(outcome)
     } else {
-        Ok(RetrievalMaterialization::default())
+        Ok(RetrievalMaterialization {
+            unavailable: core::mem::take(&mut materialization.probe_missing),
+            ..RetrievalMaterialization::default()
+        })
     }
 }
 
@@ -4338,6 +4344,9 @@ struct KeyInfoMaterializationState {
     // attributes them.
     unread: Option<Vec<(super::parse::KeyInfoSource, Option<SourceOrigin>)>>,
     missing_documents: MissingKeyDocument,
+    /// Mechanism documents the encapsulation probe found missing while
+    /// listing, handed to the listing with the read's own.
+    probe_missing: Vec<UnavailableKeyResource>,
 }
 
 /// What a key read does with an external `KeyInfo` document the caller did
@@ -5000,6 +5009,10 @@ struct DiscoveryState<'a> {
     path: [Option<(usize, NodeId)>; crate::hard_limits::KEY_INFO_REFERENCE_DEPTH_CEILING + 1],
     work: usize,
     materialization: Option<&'a mut KeyInfoMaterializationState>,
+    /// The `KeyInfoReference` of the operation's document whose retrieved
+    /// document the probe is in, which a missing document deeper is
+    /// attributed to.
+    reached_through: Option<NodeId>,
 }
 
 fn discover_encapsulation_with_budget<P: KeyInfoReferencePolicy>(
@@ -5028,6 +5041,7 @@ fn discover_encapsulation_with_budget<P: KeyInfoReferencePolicy>(
             path: [None; crate::hard_limits::KEY_INFO_REFERENCE_DEPTH_CEILING + 1],
             work: 0,
             materialization,
+            reached_through: None,
         },
         0,
         execution,
@@ -5153,10 +5167,14 @@ fn visit_external_encapsulation<P: KeyInfoReferencePolicy>(
     }
     let bytes = match resolver.key_material_resource(resource) {
         Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            record_missing_mechanism_document(child, resource, context, state);
+            return Ok(false);
+        }
         Err(TransformError::Policy(violation)) => {
             return Err(DsigError::Policy(violation));
         }
-        _ => return Ok(false),
+        Err(_) => return Ok(false),
     };
     execution.xml_parse_work().charge_policy(bytes.len())?;
     let xml = crate::encoding::decode_xml_octets(bytes, resources.max_xml_document_bytes)
@@ -5186,7 +5204,13 @@ fn visit_external_encapsulation<P: KeyInfoReferencePolicy>(
         if !target.has_tag_name((XMLDSIG_NS, "KeyInfo")) {
             return Ok(false);
         }
-        visit_encapsulation(
+        // A document the operation's document retrieves is attributed to the
+        // KeyInfoReference that retrieved it, however deep the probe goes.
+        let outermost = context.external_path.is_none();
+        if outermost {
+            state.reached_through = Some(child.id());
+        }
+        let found = visit_encapsulation(
             target,
             &external_resolver,
             &ProbeContext {
@@ -5198,8 +5222,41 @@ fn visit_external_encapsulation<P: KeyInfoReferencePolicy>(
             state,
             depth + 1,
             execution,
-        )
+        );
+        if outermost {
+            state.reached_through = None;
+        }
+        found
     })
+}
+
+/// Records, for a listing, the external document `resource` the
+/// `KeyInfoReference` `child` names and the caller has not supplied: the
+/// mechanism it may hold is read before the signature value is checked.
+/// Verification reads on and fails for want of the mechanism.
+fn record_missing_mechanism_document<P: KeyInfoReferencePolicy>(
+    child: Node<'_, '_>,
+    resource: &str,
+    context: &ProbeContext<'_, P>,
+    state: &mut DiscoveryState<'_>,
+) {
+    let Some(materialization) = state.materialization.as_deref_mut() else {
+        return;
+    };
+    if !matches!(materialization.missing_documents, MissingKeyDocument::List) {
+        return;
+    }
+    let origin = match (context.external_path, state.reached_through) {
+        (None, _) => Some(SourceOrigin::Element(child.id())),
+        (Some(_), Some(instruction)) => Some(SourceOrigin::Retrieved(instruction)),
+        (Some(_), None) => None,
+    };
+    materialization.probe_missing.push(UnavailableKeyResource {
+        kind: super::ExternalResourceKind::KeyInfoReference,
+        key: resource.to_owned(),
+        origin,
+        direct: context.external_path.is_none(),
+    });
 }
 
 fn visit_encapsulation<P: KeyInfoReferencePolicy>(

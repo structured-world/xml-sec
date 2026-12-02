@@ -297,10 +297,13 @@ impl<'a> CipherReferenceContext<'a> {
         } else {
             document_base.map(str::to_owned)
         };
-        if let Some(key) = resolved.as_deref().filter(|_| external)
-            && self.listed_missing(kind, key, node)
-        {
-            return Ok(None);
+        if let Some(key) = resolved.as_deref().filter(|_| external) {
+            // Dereferencing refuses a fragment of an external key document
+            // whatever the bytes, so a listing does not ask for them.
+            crate::xmldsig::uri::refuse_external_fragment(key)?;
+            if self.listed_missing(kind, key, node) {
+                return Ok(None);
+            }
         }
         let uri_resolver = self.external.bind(
             node.document(),
@@ -536,7 +539,9 @@ impl<'a> CipherReferenceContext<'a> {
                     XmlEncError::InvalidStructure(format!("cipher reference XML Base: {error}"))
                 })?;
             // A listing reads no ciphertext; one the caller has not supplied
-            // is recorded and stands empty.
+            // is recorded and stands empty, unless dereferencing would refuse
+            // it whatever the bytes.
+            crate::xmldsig::uri::refuse_external_fragment(&absolute)?;
             if self.listed_missing(
                 crate::xmldsig::ExternalResourceKind::CipherReference,
                 &absolute,
