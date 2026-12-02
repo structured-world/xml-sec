@@ -74,22 +74,26 @@ impl SignContext<'_> {
             self.policy.resources.max_external_resource_bytes,
             self.policy.resources.max_external_resource_total_bytes,
         );
-        let request = SigningReferenceRequest {
-            target_signature,
-            id_attributes: self.id_attributes,
-            external_resources: &external,
-            generated: &[],
-            speculative: false,
-            provider: self.provider,
-        };
         // The canonicalization signing generates for a chain left as a node
-        // set is admitted as signing admits it, before anything is fetched.
-        generated_c14n_edits(
+        // set is admitted as signing admits it, before anything is fetched,
+        // and ends the chains checked here as it ends those signing checks.
+        let generated = generated_c14n_edits(
             document,
             target_signature,
             (&self.policy, budgets.xpath_parse.admitted_callers()),
             true,
-        )?;
+        )?
+        .iter()
+        .map(|edit| edit.digest_value)
+        .collect::<Vec<_>>();
+        let request = SigningReferenceRequest {
+            target_signature,
+            id_attributes: self.id_attributes,
+            external_resources: &external,
+            generated: &generated,
+            speculative: false,
+            provider: self.provider,
+        };
         let inputs =
             collect_signing_reference_inputs(document, &self.policy, &mut budgets, request)?;
         document.with_view(|view| {

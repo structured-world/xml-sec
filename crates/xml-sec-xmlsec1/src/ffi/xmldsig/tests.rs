@@ -1362,6 +1362,61 @@ fn a_template_listing_is_held_to_the_enabled_reference_uris() {
     }
 }
 
+#[test]
+fn a_template_listing_refuses_a_stray_child_before_reading_later_objects() {
+    // Signing refuses a child of Signature it does not expect where its walk
+    // reaches it, before any Object after it is read; the listing walks the
+    // template the same way, so the Manifest behind the stray child is never
+    // read and the refusal is the unexpected node, not that Manifest.
+    own_process();
+    let template = concat!(
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"test:payload\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/>",
+        "<Stray/>",
+        "<Object><Manifest><Reference URI=\"test:other\"><Transforms>",
+        "<Transform Algorithm=\"urn:test:unknown\"/></Transforms>",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></Manifest></Object></Signature>"
+    );
+    // SAFETY: the library, a document and a context set up and torn down
+    // here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
+        let (listed, reasons) = reported(|| {
+            crate::ffi::resources::xsDSigCtxListResources(
+                ctx,
+                xsDocGetRootElement(doc),
+                Some(crate::ffi::resources::tests::collect),
+                (&raw mut entries).cast(),
+            )
+        });
+        assert_eq!(listed, -1);
+        assert_eq!(
+            reasons.first(),
+            Some(&crate::ffi::errors::R_UNEXPECTED_NODE),
+            "{reasons:?}"
+        );
+        assert!(entries.is_empty(), "nothing is listed before the refusal");
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
 /// Octets a key lookup charges as read from an external key reference.
 const KEY_READ_OCTETS: usize = 16;
 

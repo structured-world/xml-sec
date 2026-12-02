@@ -197,46 +197,75 @@ impl SuppliedBytes {
     }
 }
 
-/// The bytes an operation handed to the runs of its chain context, read
-/// until the operation ends, when the runs stop seeing them.
+/// An operation's hold on its context's supplied bytes: the context takes no
+/// bytes until it ends, and its runs see the bytes it handed them until then.
 pub(crate) struct Handed {
-    _reading: Option<Reading>,
+    _reading: Reading,
     transforms: *mut super::transforms::ctx::XmlSecTransformCtx,
+    /// The operation handed its runs bytes of its own.
+    installed: bool,
+    /// What the runs saw before, restored when the operation ends: the bytes
+    /// of an enclosing operation, or none.
+    previous: Option<SuppliedBytes>,
 }
 
 impl Drop for Handed {
     fn drop(&mut self) {
         // SAFETY: the operation's own chain context outlives the operation;
-        // a run already forgotten holds nothing to clear.
+        // a run already forgotten holds nothing to restore.
         unsafe {
-            if !(*self.transforms).reserved0.is_null() {
-                super::transforms::ctx::run_budget(self.transforms).supplied = None;
+            if self.installed && !(*self.transforms).reserved0.is_null() {
+                super::transforms::ctx::run_budget(self.transforms).supplied = self.previous;
             }
         }
     }
 }
 
-/// Starts reading the bytes supplied to the context whose slot is `slot` for
-/// an operation whose chain context is `transforms`, handing them to its runs,
-/// nested `KeyInfo` work included, which take them in place of the input
-/// callbacks; the operation holds the result until it ends.
+/// Starts an operation of the context whose slot is `slot` and whose chain
+/// context is `transforms`: the context takes no bytes until the operation
+/// ends, whether or not it holds any now, and the bytes it holds are handed
+/// to its runs, nested `KeyInfo` work included, which take them in place of
+/// the input callbacks. A context holding none leaves its runs the bytes an
+/// enclosing operation handed them (an `EncryptedKey` its `KeyInfo` context
+/// decrypts). The operation holds the result until it ends.
 ///
 /// # Safety
-/// As for [`supplied`]; `transforms` is an initialized context that outlives
-/// the result.
+/// `slot` holds null or a context's supplied slot; `transforms` is an
+/// initialized context that outlives the result.
 pub(crate) unsafe fn hand_to_run(
-    slot: *mut c_void,
+    slot: &mut *mut c_void,
     transforms: *mut super::transforms::ctx::XmlSecTransformCtx,
 ) -> Handed {
-    // SAFETY: by the caller's contract.
-    let reading = unsafe { supplied(slot) };
-    // SAFETY: by the caller's contract.
-    unsafe { super::transforms::ctx::run_budget(transforms) }.supplied =
-        reading.as_ref().map(SuppliedBytes::of);
+    let held = ensure_slot(slot);
+    // SAFETY: a slot `ensure_slot` boxed or found.
+    let reading = unsafe { supplied(held) }.expect("the slot exists");
+    let installed = !reading.map().is_empty();
+    let previous = if installed {
+        // SAFETY: by the caller's contract.
+        let run = unsafe { super::transforms::ctx::run_budget(transforms) };
+        run.supplied.replace(SuppliedBytes::of(&reading))
+    } else {
+        None
+    };
     Handed {
         _reading: reading,
         transforms,
+        installed,
+        previous,
     }
+}
+
+/// The slot `slot` holds, boxed empty when it holds none.
+fn ensure_slot(slot: &mut *mut c_void) -> *mut c_void {
+    if slot.is_null() {
+        *slot = Box::into_raw(Box::new(SuppliedSlot {
+            map: Supplied::new(),
+            readers: std::cell::Cell::new(0),
+            released: std::cell::Cell::new(false),
+        }))
+        .cast();
+    }
+    *slot
 }
 
 /// The bytes supplied to the context whose slot is `slot`, read until the
@@ -319,16 +348,8 @@ unsafe fn add(
         // SAFETY: the caller's `size` bytes.
         unsafe { std::slice::from_raw_parts(data, size) }.to_vec()
     };
-    if slot.is_null() {
-        *slot = Box::into_raw(Box::new(SuppliedSlot {
-            map: Supplied::new(),
-            readers: std::cell::Cell::new(0),
-            released: std::cell::Cell::new(false),
-        }))
-        .cast();
-    }
-    // SAFETY: the slot `add` boxed, read by no operation.
-    let held = unsafe { &mut *slot.cast::<SuppliedSlot>() };
+    // SAFETY: the slot `ensure_slot` boxed or found, read by no operation.
+    let held = unsafe { &mut *ensure_slot(slot).cast::<SuppliedSlot>() };
     held.map.insert(key.to_owned(), bytes);
     0
 }

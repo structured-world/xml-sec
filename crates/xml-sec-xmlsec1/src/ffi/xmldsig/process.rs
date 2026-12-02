@@ -187,7 +187,62 @@ unsafe fn begin_run(ctx: &mut XmlSecDSigCtx, pinned: &Pinned) -> super::super::r
     // SAFETY: by the caller's contract; the context's own slot and chain.
     unsafe {
         super::super::transforms::ctx::restart_run(&raw mut ctx.transform_ctx, pinned);
-        super::super::resources::hand_to_run(ctx.reserved1, &raw mut ctx.transform_ctx)
+        super::super::resources::hand_to_run(&mut ctx.reserved1, &raw mut ctx.transform_ctx)
+    }
+}
+
+/// Walks the children of the `Signature` element `node` as libxmlsec1's
+/// `xmlSecDSigCtxProcessSignatureNode` does: `SignedInfo`, `SignatureValue`,
+/// an optional `KeyInfo`, then `Object`s, each read as it is reached (its
+/// `Manifest`s when `manifests` processes them), and nothing else, refused
+/// where the walk reaches it. Returns the `SignedInfo`, `SignatureValue` and
+/// `KeyInfo` (or null), or `None` after a report.
+///
+/// # Safety
+/// `node` is a live `Signature` element.
+unsafe fn walk_signature(
+    ctx: &mut XmlSecDSigCtx,
+    node: *mut XmlNode,
+    (max_references, pinned): (usize, &Pinned),
+    manifests: ManifestProcessing,
+) -> Option<(*mut XmlNode, *mut XmlNode, *mut XmlNode)> {
+    let here = here!("xmlSecDSigCtxProcessSignatureNode");
+    // SAFETY: live nodes of the caller's tree throughout.
+    unsafe {
+        let signed_info = first_element(node);
+        if !is(signed_info, name!(xmlSecNodeSignedInfo)) {
+            errors::invalid_node(here, signed_info, "SignedInfo", std::ptr::null());
+            return None;
+        }
+        let sign_value = next_element(signed_info);
+        if !is(sign_value, name!(xmlSecNodeSignatureValue)) {
+            errors::invalid_node(here, sign_value, "SignatureValue", std::ptr::null());
+            return None;
+        }
+        let mut cur = next_element(sign_value);
+        let key_info = if is(cur, name!(xmlSecNodeKeyInfo)) {
+            let found = cur;
+            cur = next_element(cur);
+            found
+        } else {
+            std::ptr::null_mut()
+        };
+        while is(cur, name!(xmlSecNodeObject)) {
+            // The effective policy, the context's flag applied, decides: the
+            // core never processes an ignored Manifest, so none is read.
+            if manifests == ManifestProcessing::Process
+                && read_object(ctx, cur, (max_references, pinned)) < 0
+            {
+                errors::internal(here, std::ptr::null(), c"xmlSecDSigCtxProcessObjectNode");
+                return None;
+            }
+            cur = next_element(cur);
+        }
+        if !cur.is_null() {
+            errors::unexpected_node(here, cur, std::ptr::null());
+            return None;
+        }
+        Some((signed_info, sign_value, key_info))
     }
 }
 
@@ -251,40 +306,12 @@ unsafe fn process_signature_node(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) ->
         }
         ctx.id = attribute(node, "Id");
 
-        let signed_info = first_element(node);
-        if !is(signed_info, name!(xmlSecNodeSignedInfo)) {
-            errors::invalid_node(here, signed_info, "SignedInfo", std::ptr::null());
+        let Some((signed_info, sign_value, key_info)) =
+            walk_signature(ctx, node, (max_references, &pinned), manifests)
+        else {
             return -1;
-        }
-        let mut cur = next_element(signed_info);
-        if !is(cur, name!(xmlSecNodeSignatureValue)) {
-            errors::invalid_node(here, cur, "SignatureValue", std::ptr::null());
-            return -1;
-        }
-        ctx.sign_value_node = cur;
-        cur = next_element(cur);
-        let key_info = if is(cur, name!(xmlSecNodeKeyInfo)) {
-            let found = cur;
-            cur = next_element(cur);
-            found
-        } else {
-            std::ptr::null_mut()
         };
-        while is(cur, name!(xmlSecNodeObject)) {
-            // The effective policy, the context's flag applied, decides: the
-            // core never processes an ignored Manifest, so none is read.
-            if manifests == ManifestProcessing::Process
-                && read_object(ctx, cur, (max_references, &pinned)) < 0
-            {
-                errors::internal(here, std::ptr::null(), c"xmlSecDSigCtxProcessObjectNode");
-                return -1;
-            }
-            cur = next_element(cur);
-        }
-        if !cur.is_null() {
-            errors::unexpected_node(here, cur, std::ptr::null());
-            return -1;
-        }
+        ctx.sign_value_node = sign_value;
 
         let Some(first_reference) = read_signed_info(ctx, signed_info) else {
             errors::internal(
@@ -1687,21 +1714,13 @@ unsafe fn read_template_references(
             errors::invalid_node(here, tmpl, "Signature", std::ptr::null());
             return -1;
         }
-        let signed_info = first_element(tmpl);
-        if !is(signed_info, name!(xmlSecNodeSignedInfo)) {
-            errors::invalid_node(here, signed_info, "SignedInfo", std::ptr::null());
+        // The template is walked as signing walks it: a child signing
+        // refuses is refused before any Object after it is read.
+        let Some((signed_info, _, _)) =
+            walk_signature(ctx, tmpl, (max_references, pinned), manifests)
+        else {
             return -1;
-        }
-        let mut cur = next_element(signed_info);
-        while !cur.is_null() {
-            if is(cur, name!(xmlSecNodeObject))
-                && manifests == ManifestProcessing::Process
-                && read_object(ctx, cur, (max_references, pinned)) < 0
-            {
-                return -1;
-            }
-            cur = next_element(cur);
-        }
+        };
         // The references follow SignedInfo's two method elements.
         let mut first = first_element(signed_info);
         while !first.is_null() && !is(first, name!(xmlSecNodeReference)) {

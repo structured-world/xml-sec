@@ -977,15 +977,16 @@ pub(super) unsafe fn decrypt_to_buffer(
     }
     // SAFETY: a live node.
     unsafe {
+        // The bytes the caller added are read for the whole decryption, an
+        // EncryptedKey decrypted on its own included, and its KeyInfo work
+        // (an EncryptedKey's CipherReference) takes them in place of the
+        // callbacks.
+        let _handed =
+            super::super::resources::hand_to_run(&mut ctx.reserved1, &raw mut ctx.transform_ctx);
         if ctx.mode == MODE_ENCRYPTED_KEY {
             return encrypt_or_decrypt_to_buffer(ctx, node);
         }
         add_ids(node);
-        // The bytes the caller added are read for the whole decryption, and
-        // its KeyInfo work (an EncryptedKey's CipherReference) takes them in
-        // place of the callbacks.
-        let _reading =
-            super::super::resources::hand_to_run(ctx.reserved1, &raw mut ctx.transform_ctx);
         if read_enc_data(ctx, node, false) < 0 {
             errors::internal(here, std::ptr::null(), c"xmlSecEncCtxEncDataNodeRead");
             return std::ptr::null_mut();
@@ -1951,11 +1952,20 @@ pub(crate) unsafe fn decryption_resources(
         return None;
     }
     // The reference is read into a chain of its own as decryption reads it
-    // into the context's: its URI type through the context's enabled types,
-    // its transforms through the registered klasses.
+    // into the context's: under the context's preferences, so its URI type
+    // and its transforms (the fragment's implied XPointer included) meet the
+    // enabled types and klasses, and its klasses are the registered ones.
     // SAFETY: a fresh chain context and live nodes.
     let listed = unsafe {
-        (*chain).enabled_uris = ctx.transform_ctx.enabled_uris;
+        if super::super::transforms::ctx::xmlSecTransformCtxCopyUserPref(
+            chain,
+            &raw mut ctx.transform_ctx,
+        ) < 0
+        {
+            errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxCopyUserPref");
+            super::super::transforms::ctx::xmlSecTransformCtxDestroy(chain);
+            return None;
+        }
         super::super::transforms::ctx::pin_run(chain, &pinned);
         if reference.is_null() || read_cipher_reference_into(chain, reference) == 0 {
             list_decryption(ctx, node, &pinned, chain)

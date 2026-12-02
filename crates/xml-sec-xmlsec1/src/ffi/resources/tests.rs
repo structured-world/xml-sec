@@ -160,6 +160,36 @@ fn bytes_an_operation_reads_are_neither_changed_nor_freed() {
 }
 
 #[test]
+fn an_operation_started_without_bytes_takes_none_until_it_ends() {
+    // A context holding no bytes when its operation starts takes none from a
+    // callback of that operation either, so the operation never reads bytes
+    // that arrived while it ran; once it ended, adding works again.
+    let mut slot = std::ptr::null_mut();
+    let here = here!("xsDSigCtxAddResource");
+    // SAFETY: a slot and a chain context owned by this test, NUL-terminated
+    // keys.
+    unsafe {
+        let chain = super::super::transforms::ctx::xmlSecTransformCtxCreate();
+        assert!(!chain.is_null());
+        let handed = hand_to_run(&mut slot, chain);
+        assert_eq!(
+            add(here, &mut slot, c"k".as_ptr().cast(), b"late".as_ptr(), 4),
+            -1,
+            "the running operation started without bytes"
+        );
+        drop(handed);
+        assert_eq!(
+            add(here, &mut slot, c"k".as_ptr().cast(), b"next".as_ptr(), 4),
+            0,
+            "the operation ended"
+        );
+        release(&mut slot);
+        super::super::transforms::ctx::xmlSecTransformCtxDestroy(chain);
+    }
+    assert!(slot.is_null());
+}
+
+#[test]
 fn with_supplied_lends_the_supplied_map_when_nothing_was_read() {
     // Supplied bytes stand in for a read and win over it; with nothing read
     // the context's map is lent, not copied.

@@ -1214,10 +1214,14 @@ fn parse_encapsulation_key_info<'doc>(
                     let target = budget.referenced_node(node, &uri)?;
                     parse_encapsulation_key_info(target, budget, depth + 1)?
                 } else {
-                    let resource = uri
+                    // `uri` is already resolved against the element's XML
+                    // Base; the reference read resolves the URI as written,
+                    // so a relative base is applied once.
+                    let written = element.attribute("URI").unwrap_or_default();
+                    let resource = written
                         .split_once('#')
-                        .map_or(uri.as_str(), |(resource, _)| resource);
-                    let fragment = &uri[resource.len()..];
+                        .map_or(written, |(resource, _)| resource);
+                    let fragment = &written[resource.len()..];
                     let referenced = with_processed_key_reference(
                         element,
                         crate::xmldsig::ExternalResourceKind::KeyInfoReference,

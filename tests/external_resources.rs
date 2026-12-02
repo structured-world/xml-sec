@@ -520,6 +520,44 @@ mod decryption {
         assert_eq!(listed[0].key, "recipient.xml");
     }
 
+    /// The URI of an ML-KEM recipient's external `KeyInfoReference` resolves
+    /// against its XML Base once: a relative base is not applied twice.
+    #[cfg(feature = "experimental-pq")]
+    #[test]
+    fn an_encapsulated_recipients_key_info_reference_resolves_its_base_once() {
+        let xml = std::fs::read_to_string(
+            "tests/fixtures/xmlenc/aleksey-xmlenc-01/enc-aes128gcm-kt-ml-kem-512.xml",
+        )
+        .expect("the donor vector is readable")
+        .replace(
+            "<ds:KeyName>TestKeyName-ml-kem-512</ds:KeyName>",
+            "<dsig11:KeyInfoReference xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\" \
+             xml:base=\"keys/\" URI=\"recipient.xml\"/>",
+        );
+        let mut policy = policy();
+        policy.uris.key_info_references = UriTypeSet::ALL;
+        policy
+            .key_establishment
+            .encapsulation_algorithms
+            .insert(xml_sec::provider::KeyEncapsulationAlgorithm::MlKem512);
+        let document = XmlDocument::parse(xml).expect("the vector parses");
+        let data = document.with_view(|view| {
+            let node = view
+                .document()
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "EncryptedData")
+                .expect("the element exists");
+            view.identity_of(node).expect("a node of the document")
+        });
+        let listed = DecryptContext::new(&KekDecryptor::new(KEK))
+            .policy(policy)
+            .needed_resources(&document, data)
+            .expect("the listing completes");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].uri.as_deref(), Some("recipient.xml"));
+        assert_eq!(listed[0].key, "keys/recipient.xml");
+    }
+
     /// An external `KeyInfoReference` in a recipient's `KeyInfo` is listed;
     /// once its document is supplied, the decryption reads the recipient it
     /// holds.
@@ -803,6 +841,47 @@ mod signing {
             .sign_template(&template)
             .expect_err("signing refuses it too");
         assert_eq!(error.to_string(), refused.to_string());
+    }
+
+    /// A reference whose chain leaves a node set is checked with the
+    /// Exclusive C14N signing appends to it, not the implicit inclusive
+    /// conversion: a policy denying inclusive C14N lists what it signs.
+    #[test]
+    fn a_listing_checks_the_generated_canonicalization_signing_appends() {
+        let template = format!(
+            concat!(
+                r#"<Signature xmlns="{ds}"><SignedInfo>"#,
+                r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+                r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+                r#"<Reference URI="payload.xml"><Transforms>"#,
+                r#"<Transform Algorithm="http://www.w3.org/TR/1999/REC-xpath-19991116"><XPath>true()</XPath></Transform>"#,
+                r#"</Transforms><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+                r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature>"#
+            ),
+            ds = DS
+        );
+        let mut policy = policy();
+        policy
+            .transforms
+            .denied_algorithms
+            .insert("http://www.w3.org/TR/2001/REC-xml-c14n-20010315".to_owned());
+        let document = XmlDocument::parse(template.clone()).expect("the template parses");
+        let listed = SignContext::without_key()
+            .policy(policy.clone())
+            .needed_resources(&document)
+            .expect("the listing completes");
+        let keys: Vec<_> = listed
+            .iter()
+            .map(|resource| resource.key.as_str())
+            .collect();
+        assert_eq!(keys, ["payload.xml"]);
+        let key = key();
+        let resources = BTreeMap::from([("payload.xml".to_owned(), b"<p/>".to_vec())]);
+        SignContext::new(&key)
+            .policy(policy)
+            .external_resources(&resources)
+            .sign_template(&template)
+            .expect("signing takes the same chain");
     }
 
     /// A reference class the policy refuses fails the listing as it fails
