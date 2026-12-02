@@ -262,32 +262,13 @@ pub(crate) fn probe_program(exports: &[Export], strings: &BTreeSet<String>) -> S
         ]
         .map(str::to_owned),
     );
-    for getter in &getters {
-        lines.push("    {".to_owned());
-        if getter.ends_with("ListGetKlass") {
-            lines.push(format!(
-                "        const struct abi_list_klass *k = {getter}();"
-            ));
-            lines.push(format!(
-                "        if (k == NULL) printf(\"{getter} null\\n\"); else printf(\"{getter} same=%d \
-                 name=%s\\n\", k == {getter}(), k->name);"
-            ));
-        } else {
-            lines.push(format!("        const struct abi_klass *k = {getter}();"));
-            lines.push(format!(
-                "        if (k == NULL) printf(\"{getter} null\\n\"); else printf(\"{getter} same=%d \
-                 klassSize=%lu objSize=%lu name=%s\\n\", k == {getter}(), \
-                 (unsigned long)k->klassSize, (unsigned long)k->objSize, k->name);"
-            ));
-        }
-        lines.push("    }".to_owned());
-    }
-    for name in &data {
-        lines.push(format!(
+    lines.extend(getters.iter().flat_map(|getter| klass_probe(getter)));
+    lines.extend(data.iter().map(|name| {
+        format!(
             "    printf(\"{name} size=%lu value=%s\\n\", \
              (unsigned long)strlen((const char *){name}) + 1, (const char *){name});"
-        ));
-    }
+        )
+    }));
     lines.extend(
         [
             "    printf(\"shutdown %d\\n\", xmlSecShutdown());",
@@ -298,6 +279,31 @@ pub(crate) fn probe_program(exports: &[Export], strings: &BTreeSet<String>) -> S
         .map(str::to_owned),
     );
     lines.join("\n")
+}
+
+/// The statements recording the klass `getter` returns: null, or whether a
+/// second call returns the same klass, with its sizes and name (a list
+/// klass begins with its name).
+fn klass_probe(getter: &str) -> [String; 4] {
+    let (declaration, report) = if getter.ends_with("ListGetKlass") {
+        (
+            format!("        const struct abi_list_klass *k = {getter}();"),
+            format!(
+                "        if (k == NULL) printf(\"{getter} null\\n\"); else printf(\"{getter} same=%d \
+                 name=%s\\n\", k == {getter}(), k->name);"
+            ),
+        )
+    } else {
+        (
+            format!("        const struct abi_klass *k = {getter}();"),
+            format!(
+                "        if (k == NULL) printf(\"{getter} null\\n\"); else printf(\"{getter} same=%d \
+                 klassSize=%lu objSize=%lu name=%s\\n\", k == {getter}(), \
+                 (unsigned long)k->klassSize, (unsigned long)k->objSize, k->name);"
+            ),
+        )
+    };
+    ["    {".to_owned(), declaration, report, "    }".to_owned()]
 }
 
 /// The snapshot of a tuple: its name, the library's format and architecture,
@@ -586,15 +592,7 @@ pub(crate) fn execute(options: &Options, runner: &mut impl Run) -> Result<(), Fa
     std::fs::write(&layout_source, abi_layout_program(&baseline)?)
         .map_err(|error| format!("write {}: {error}", layout_source.display()))?;
     let probe_source = scratch.path().join("abi_probe.c");
-    // Every variable the library exports is one of `strings.h`'s
-    // `const xmlChar name[]`.
-    let strings_header = root().join(XMLSEC1_CRATE).join("include/xmlsec/strings.h");
-    let strings = declared_variables(
-        &std::fs::read_to_string(&strings_header)
-            .map_err(|error| format!("read {}: {error}", strings_header.display()))?,
-        "xmlSec",
-    );
-    std::fs::write(&probe_source, probe_program(&exports, &strings))
+    std::fs::write(&probe_source, probe_program(&exports, &exported_strings()?))
         .map_err(|error| format!("write {}: {error}", probe_source.display()))?;
     let libraries = (&shared, archive.as_path(), native.as_slice());
     let both = (defines.as_slice(), static_defines.as_slice());
@@ -667,6 +665,15 @@ pub(crate) fn line_difference(
         }
     }
     None
+}
+
+/// The strings the headers export: every variable the library exports is
+/// one of `strings.h`'s `const xmlChar name[]`.
+fn exported_strings() -> Result<BTreeSet<String>, String> {
+    let header = root().join(XMLSEC1_CRATE).join("include/xmlsec/strings.h");
+    let text = std::fs::read_to_string(&header)
+        .map_err(|error| format!("read {}: {error}", header.display()))?;
+    Ok(declared_variables(&text, "xmlSec"))
 }
 
 /// Keeps the generated snapshot under `target/capi-abi` for review or upload.
