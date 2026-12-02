@@ -9,8 +9,8 @@
 
 use super::{
     ABI_BASELINE, Library, Mode, Program, Target, XMLSEC1_CRATE, checked, compile_step, compiler,
-    compiler_step, declarations, host, host_args, is_archive, layout_program, library,
-    program_step, standard_output, template_defines, xmlsec1_declarations,
+    compiler_step, declarations, declared_variables, host, host_args, is_archive, layout_program,
+    library, program_step, standard_output, template_defines, xmlsec1_declarations,
 };
 use crate::repo::{Failure, Run, Step, require, root};
 use object::{
@@ -18,6 +18,7 @@ use object::{
     SectionKind, SymbolKind, SymbolScope,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -179,7 +180,10 @@ pub(crate) fn abi_layout_program(baseline: &str) -> Result<String, String> {
 /// every call, and the klass's size fields and name (or a list klass's name)
 /// are its observable identity. Getters are declared here, not taken from the
 /// headers, so every exported one is called whatever the build's defines.
-pub(crate) fn probe_program(exports: &[Export]) -> String {
+/// Each exported string (a data export `strings` declares as one) is recorded
+/// with its storage size and value: PE and Mach-O exports carry no object
+/// size, so the program measures what every format can.
+pub(crate) fn probe_program(exports: &[Export], strings: &BTreeSet<String>) -> String {
     let getters: Vec<&str> = exports
         .iter()
         .filter(|export| {
@@ -189,10 +193,22 @@ pub(crate) fn probe_program(exports: &[Export]) -> String {
         })
         .map(|export| export.name.as_str())
         .collect();
+    let data: Vec<&str> = exports
+        .iter()
+        .filter(|export| !export.function && strings.contains(&export.name))
+        .map(|export| export.name.as_str())
+        .collect();
     let mut lines: Vec<String> = [
         "#include <stdio.h>",
         "#include <stddef.h>",
+        "#include <string.h>",
         "#include <xmlsec/version.h>",
+        "/* A DLL's data is reached through its import, which MSVC must be told. */",
+        "#if defined(_WIN32) && !defined(XMLSEC_STATIC)",
+        "#define ABI_IMPORT __declspec(dllimport)",
+        "#else",
+        "#define ABI_IMPORT",
+        "#endif",
         "/* The leading fields of a transform, key data or store klass. */",
         "struct abi_klass { size_t klassSize; size_t objSize; const char *name; };",
         "/* The leading field of a list klass. */",
@@ -209,6 +225,9 @@ pub(crate) fn probe_program(exports: &[Export]) -> String {
     ]
     .map(str::to_owned)
     .into();
+    for name in &data {
+        lines.push(format!("ABI_IMPORT extern const unsigned char {name}[];"));
+    }
     for getter in &getters {
         let klass = if getter.ends_with("ListGetKlass") {
             "abi_list_klass"
@@ -262,6 +281,12 @@ pub(crate) fn probe_program(exports: &[Export]) -> String {
             ));
         }
         lines.push("    }".to_owned());
+    }
+    for name in &data {
+        lines.push(format!(
+            "    printf(\"{name} size=%lu value=%s\\n\", \
+             (unsigned long)strlen((const char *){name}) + 1, (const char *){name});"
+        ));
     }
     lines.extend(
         [
@@ -561,7 +586,15 @@ pub(crate) fn execute(options: &Options, runner: &mut impl Run) -> Result<(), Fa
     std::fs::write(&layout_source, abi_layout_program(&baseline)?)
         .map_err(|error| format!("write {}: {error}", layout_source.display()))?;
     let probe_source = scratch.path().join("abi_probe.c");
-    std::fs::write(&probe_source, probe_program(&exports))
+    // Every variable the library exports is one of `strings.h`'s
+    // `const xmlChar name[]`.
+    let strings_header = root().join(XMLSEC1_CRATE).join("include/xmlsec/strings.h");
+    let strings = declared_variables(
+        &std::fs::read_to_string(&strings_header)
+            .map_err(|error| format!("read {}: {error}", strings_header.display()))?,
+        "xmlSec",
+    );
+    std::fs::write(&probe_source, probe_program(&exports, &strings))
         .map_err(|error| format!("write {}: {error}", probe_source.display()))?;
     let libraries = (&shared, archive.as_path(), native.as_slice());
     let both = (defines.as_slice(), static_defines.as_slice());

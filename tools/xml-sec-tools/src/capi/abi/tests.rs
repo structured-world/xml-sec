@@ -151,7 +151,7 @@ fn the_probe_calls_every_exported_klass_getter_by_its_shape() {
         export("xmlSecNameGetKlass", false),
         export("xsTreeGetKlass", true),
     ];
-    let program = probe_program(&exports);
+    let program = probe_program(&exports, &BTreeSet::new());
     assert!(program.contains("const struct abi_klass *xmlSecTransformBase64GetKlass(void);"));
     assert!(program.contains("const struct abi_list_klass *xmlSecStringListGetKlass(void);"));
     assert!(program.contains("k == xmlSecTransformBase64GetKlass()"));
@@ -179,6 +179,37 @@ fn the_probe_calls_every_exported_klass_getter_by_its_shape() {
                 .unwrap()
     );
     assert!(!program.contains("%zu"));
+}
+
+#[test]
+fn the_probe_records_every_exported_string_on_every_format() {
+    // PE and Mach-O exports carry no object size, so the probe measures the
+    // exported strings themselves: their storage size (length and its NUL)
+    // and value, the same on every tuple. Only data exports the headers
+    // declare as strings are read; a function of the same prefix is not.
+    let exports = [
+        export("xmlSecNs", false),
+        export("xmlSecNodeSignature", false),
+        export("xmlSecInit", true),
+        export("xmlSecOther", false),
+    ];
+    let strings: BTreeSet<String> = ["xmlSecNs", "xmlSecNodeSignature", "xmlSecInit"]
+        .map(str::to_owned)
+        .into();
+    let program = probe_program(&exports, &strings);
+    assert!(program.contains("ABI_IMPORT extern const unsigned char xmlSecNs[];"));
+    assert!(program.contains(
+        "printf(\"xmlSecNs size=%lu value=%s\\n\", \
+         (unsigned long)strlen((const char *)xmlSecNs) + 1, (const char *)xmlSecNs);"
+    ));
+    assert!(program.contains("xmlSecNodeSignature size="));
+    assert!(!program.contains("xmlSecInit size="));
+    assert!(!program.contains("xmlSecOther"));
+    // A DLL's data is reached through its import, which MSVC declares;
+    // a static library's directly.
+    assert!(program.contains("#if defined(_WIN32) && !defined(XMLSEC_STATIC)"));
+    assert!(program.contains("#define ABI_IMPORT __declspec(dllimport)"));
+    assert!(program.contains("#include <string.h>"));
 }
 
 #[test]
