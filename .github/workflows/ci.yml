@@ -262,6 +262,9 @@ jobs:
             cc: gcc
             target: i686-unknown-linux-gnu
             packages: gcc-multilib
+            # The host's mold flags reach the i686 build too, where turning
+            # off the self-contained linker is unstable.
+            mold: 'false'
           - name: macos-aarch64
             os: macos-latest
           - name: windows-x86_64-msvc
@@ -285,6 +288,7 @@ jobs:
         with:
           domain: ordinary
           save: 'false'
+          mold: ${{ matrix.mold || 'true' }}
       - name: Check the library ABI against its snapshot
         shell: bash
         env:

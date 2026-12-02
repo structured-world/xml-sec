@@ -340,13 +340,9 @@ fn target_args<'a>(target: &'a str, host: &str) -> Vec<&'a str> {
     }
 }
 
-/// The static library and the native libraries a program linking it needs,
-/// as rustc prints them for the crate.
-fn static_library(
-    runner: &mut impl Run,
-    target: &str,
-    host: &str,
-) -> Result<(PathBuf, Vec<String>), Failure> {
+/// The build of the static library, printing the native libraries a program
+/// linking it needs.
+pub(crate) fn static_build_step(target: &str, host: &str) -> Step {
     let mut args = vec![
         "rustc",
         "-p",
@@ -357,10 +353,23 @@ fn static_library(
         "--features",
         "legacy-algorithms",
         "--message-format=json-render-diagnostics",
+        // The libraries are read from the rendered note, which colour would
+        // end with an escape sequence glued to the last name.
+        "--color=never",
     ];
     args.extend(target_args(target, host));
     args.extend(["--", "--print", "native-static-libs"]);
-    let output = checked(runner, &Step::new("build static library", "cargo", &args))?;
+    Step::new("build static library", "cargo", &args)
+}
+
+/// The static library and the native libraries a program linking it needs,
+/// as rustc prints them for the crate.
+fn static_library(
+    runner: &mut impl Run,
+    target: &str,
+    host: &str,
+) -> Result<(PathBuf, Vec<String>), Failure> {
+    let output = checked(runner, &static_build_step(target, host))?;
     let archive = library_archive(&output)?;
     let native = native_libraries(&output)?;
     Ok((archive, native))

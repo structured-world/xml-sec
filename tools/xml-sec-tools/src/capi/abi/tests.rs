@@ -1,6 +1,6 @@
 use super::{
     Export, abi_layout_program, line_difference, native_libraries, probe_program, snapshot_path,
-    tuple_name, undeclared,
+    static_build_step, tuple_name, undeclared,
 };
 use crate::capi::{abi_options, is_archive};
 use crate::test_support::read;
@@ -80,6 +80,28 @@ fn an_import_library_is_not_the_static_library() {
     ] {
         assert!(!is_archive(Path::new(other)), "{other}");
     }
+}
+
+#[test]
+fn the_static_build_prints_its_native_libraries_without_colour() {
+    // The native libraries are read from rustc's rendered note, which a
+    // coloured terminal setting (CI's `CARGO_TERM_COLOR=always`) ends with
+    // an escape sequence that would become part of the last library name.
+    let step = static_build_step("x86_64-unknown-linux-gnu", "x86_64-unknown-linux-gnu");
+    assert_eq!(step.program, "cargo");
+    assert!(
+        step.args.contains(&"--color=never".to_owned()),
+        "{:?}",
+        step.args
+    );
+    assert!(step.args.ends_with(&[
+        "--".to_owned(),
+        "--print".to_owned(),
+        "native-static-libs".to_owned()
+    ]));
+    assert!(!step.args.contains(&"--target".to_owned()));
+    let cross = static_build_step("i686-unknown-linux-gnu", "x86_64-unknown-linux-gnu");
+    assert!(cross.args.contains(&"i686-unknown-linux-gnu".to_owned()));
 }
 
 #[test]
