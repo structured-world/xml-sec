@@ -1,0 +1,5656 @@
+{
+  "schema_version": 1,
+  "generated_by": "xml-sec-tools capi --abi",
+  "tuple": {
+    "name": "linux-x86_64-gnu",
+    "object_format": "elf",
+    "architecture": "x86_64"
+  },
+  "exports": [
+    {
+      "name": "xmlSecAddChild",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecAddChildNode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecAddIDs",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecAddNextSibling",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecAddPrevSibling",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecAttrAlgorithm",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecAttrConcatKDFAlgorithmID",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecAttrConcatKDFPartyUInfo",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecAttrConcatKDFPartyVInfo",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecAttrConcatKDFSuppPrivInfo",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecAttrConcatKDFSuppPubInfo",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecAttrEncoding",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecAttrFilter",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecAttrId",
+      "kind": "data",
+      "size": 3
+    },
+    {
+      "name": "xmlSecAttrMimeType",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecAttrPrefixList",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecAttrRecipient",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecAttrTarget",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecAttrType",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecAttrURI",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecBase64CtxCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBase64CtxDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBase64CtxFinal_ex",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBase64CtxFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBase64CtxInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBase64CtxUpdate_ex",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBase64DecodeInPlace",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBase64Decode_ex",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBase64Encode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBase64GetDefaultLineSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBase64SetDefaultLineSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferAppend",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferBase64NodeContentRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferBase64NodeContentWrite",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferCreateOutputBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferDebugHexDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferEmpty",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferGetData",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferGetMaxSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferGetSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferHexRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferIsEmpty",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferIsSecure",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferMakeSecure",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferPrepend",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferRemoveHead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferRemoveTail",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferReverse",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferSetData",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferSetDefaultAllocMode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferSetMaxSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferSetSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBufferSwap",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCheckNodeName",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCheckVersionExt",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCreateTree",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppDefaultKeysMngrAdoptKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppDefaultKeysMngrInit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppDefaultKeysMngrLoad",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppDefaultKeysMngrSave",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppDefaultKeysMngrVerifyKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppGetDefaultPwdCallback",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppInit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppKeyCertLoad",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppKeyCertLoadMemory",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppKeyLoadEx",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppKeyLoadMemory",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppKeysMngrCertLoad",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppKeysMngrCertLoadMemory",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppKeysMngrCrlLoad",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppKeysMngrCrlLoadAndVerify",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppKeysMngrCrlLoadMemory",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppPkcs12Load",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppPkcs12LoadMemory",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoAppShutdown",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoDLFunctionsRegisterKeyDataAndTransforms",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoDLGetFunctions",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoDLGetLibraryFunctions",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoDLInit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoDLLoadLibrary",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoDLSetFunctions",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoDLShutdown",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoDLUnloadLibrary",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoInit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoKeysMngrInit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecCryptoShutdown",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSig11Ns",
+      "kind": "data",
+      "size": 34
+    },
+    {
+      "name": "xmlSecDSig2021MoreNs",
+      "kind": "data",
+      "size": 40
+    },
+    {
+      "name": "xmlSecDSigCtxCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxEnableReferenceTransform",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxEnableSignatureTransform",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxGetFailureReasonString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxGetPreSignBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxGetStatusString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxSign",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigCtxVerify",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigNs",
+      "kind": "data",
+      "size": 35
+    },
+    {
+      "name": "xmlSecDSigReferenceCtxCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigReferenceCtxDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigReferenceCtxDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigReferenceCtxDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigReferenceCtxFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigReferenceCtxGetPreDigestBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigReferenceCtxInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigReferenceCtxListGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDSigReferenceCtxProcessNode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecDepthFirstTreeWalk",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEnc11Ns",
+      "kind": "data",
+      "size": 33
+    },
+    {
+      "name": "xmlSecEncCtxAgreementMethodGenerate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxAgreementMethodXmlWrite",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxBinaryEncrypt",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxCopyUserPref",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxDecrypt",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxDecryptToBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxDerivedKeyGenerate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxEncryptedKeyXmlRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxEncryptedKeyXmlWrite",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxGetFailureReasonString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxReset",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxUriEncrypt",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncCtxXmlEncrypt",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecEncNs",
+      "kind": "data",
+      "size": 34
+    },
+    {
+      "name": "xmlSecEnsureEmptyChild",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecError",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecErrorsClearCallback",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecErrorsDefaultCallback",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecErrorsDefaultCallbackEnableOutput",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecErrorsGetCode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecErrorsGetMsg",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecErrorsInit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecErrorsPrintCryptoLibraryLogOnExitSet",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecErrorsSetCallback",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecErrorsSetSystemCallback",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecErrorsShutdown",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecFindChild",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecFindNode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecFindParent",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecFindSibling",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecGetDefaultCrypto",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecGetDefaultLineFeed",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecGetNextElementNode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecGetNodeContentAndTrim",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecGetNodeContentAsHex",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecGetNodeContentAsSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecGetNodeNsHref",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecGetQName",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecHrefAESKeyValue",
+      "kind": "data",
+      "size": 47
+    },
+    {
+      "name": "xmlSecHrefAes128Cbc",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecHrefAes128Gcm",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefAes192Cbc",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecHrefAes192Gcm",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefAes256Cbc",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecHrefAes256Gcm",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefAgreementMethod",
+      "kind": "data",
+      "size": 49
+    },
+    {
+      "name": "xmlSecHrefBase64",
+      "kind": "data",
+      "size": 41
+    },
+    {
+      "name": "xmlSecHrefC14N",
+      "kind": "data",
+      "size": 48
+    },
+    {
+      "name": "xmlSecHrefC14N11",
+      "kind": "data",
+      "size": 37
+    },
+    {
+      "name": "xmlSecHrefC14N11WithComments",
+      "kind": "data",
+      "size": 50
+    },
+    {
+      "name": "xmlSecHrefC14NWithComments",
+      "kind": "data",
+      "size": 61
+    },
+    {
+      "name": "xmlSecHrefCamellia128Cbc",
+      "kind": "data",
+      "size": 55
+    },
+    {
+      "name": "xmlSecHrefCamellia192Cbc",
+      "kind": "data",
+      "size": 55
+    },
+    {
+      "name": "xmlSecHrefCamellia256Cbc",
+      "kind": "data",
+      "size": 55
+    },
+    {
+      "name": "xmlSecHrefCamelliaKeyValue",
+      "kind": "data",
+      "size": 52
+    },
+    {
+      "name": "xmlSecHrefChaCha20",
+      "kind": "data",
+      "size": 48
+    },
+    {
+      "name": "xmlSecHrefChaCha20KeyValue",
+      "kind": "data",
+      "size": 52
+    },
+    {
+      "name": "xmlSecHrefChaCha20Poly1305",
+      "kind": "data",
+      "size": 56
+    },
+    {
+      "name": "xmlSecHrefConcatKdf",
+      "kind": "data",
+      "size": 42
+    },
+    {
+      "name": "xmlSecHrefDEREncodedKeyValue",
+      "kind": "data",
+      "size": 52
+    },
+    {
+      "name": "xmlSecHrefDESKeyValue",
+      "kind": "data",
+      "size": 47
+    },
+    {
+      "name": "xmlSecHrefDHKeyValue",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecHrefDSAKeyValue",
+      "kind": "data",
+      "size": 46
+    },
+    {
+      "name": "xmlSecHrefDerivedKey",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefDes3Cbc",
+      "kind": "data",
+      "size": 47
+    },
+    {
+      "name": "xmlSecHrefDhEs",
+      "kind": "data",
+      "size": 38
+    },
+    {
+      "name": "xmlSecHrefDsaSha1",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefDsaSha256",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecHrefECKeyValue",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecHrefEcdh",
+      "kind": "data",
+      "size": 40
+    },
+    {
+      "name": "xmlSecHrefEcdsaRipemd160",
+      "kind": "data",
+      "size": 55
+    },
+    {
+      "name": "xmlSecHrefEcdsaSha1",
+      "kind": "data",
+      "size": 50
+    },
+    {
+      "name": "xmlSecHrefEcdsaSha224",
+      "kind": "data",
+      "size": 52
+    },
+    {
+      "name": "xmlSecHrefEcdsaSha256",
+      "kind": "data",
+      "size": 52
+    },
+    {
+      "name": "xmlSecHrefEcdsaSha384",
+      "kind": "data",
+      "size": 52
+    },
+    {
+      "name": "xmlSecHrefEcdsaSha3_224",
+      "kind": "data",
+      "size": 54
+    },
+    {
+      "name": "xmlSecHrefEcdsaSha3_256",
+      "kind": "data",
+      "size": 54
+    },
+    {
+      "name": "xmlSecHrefEcdsaSha3_384",
+      "kind": "data",
+      "size": 54
+    },
+    {
+      "name": "xmlSecHrefEcdsaSha3_512",
+      "kind": "data",
+      "size": 54
+    },
+    {
+      "name": "xmlSecHrefEcdsaSha512",
+      "kind": "data",
+      "size": 52
+    },
+    {
+      "name": "xmlSecHrefEdDSAEd25519",
+      "kind": "data",
+      "size": 53
+    },
+    {
+      "name": "xmlSecHrefEdDSAEd25519ctx",
+      "kind": "data",
+      "size": 56
+    },
+    {
+      "name": "xmlSecHrefEdDSAEd25519ph",
+      "kind": "data",
+      "size": 55
+    },
+    {
+      "name": "xmlSecHrefEdDSAEd448",
+      "kind": "data",
+      "size": 51
+    },
+    {
+      "name": "xmlSecHrefEdDSAEd448ph",
+      "kind": "data",
+      "size": 53
+    },
+    {
+      "name": "xmlSecHrefEncryptedKey",
+      "kind": "data",
+      "size": 46
+    },
+    {
+      "name": "xmlSecHrefEnveloped",
+      "kind": "data",
+      "size": 54
+    },
+    {
+      "name": "xmlSecHrefExcC14N",
+      "kind": "data",
+      "size": 40
+    },
+    {
+      "name": "xmlSecHrefExcC14NWithComments",
+      "kind": "data",
+      "size": 52
+    },
+    {
+      "name": "xmlSecHrefGOST2001KeyValue",
+      "kind": "data",
+      "size": 63
+    },
+    {
+      "name": "xmlSecHrefGost2001GostR3411_94",
+      "kind": "data",
+      "size": 63
+    },
+    {
+      "name": "xmlSecHrefGostR3410_2012GostR3411_2012_256",
+      "kind": "data",
+      "size": 75
+    },
+    {
+      "name": "xmlSecHrefGostR3410_2012GostR3411_2012_512",
+      "kind": "data",
+      "size": 75
+    },
+    {
+      "name": "xmlSecHrefGostR3410_2012_256KeyValue",
+      "kind": "data",
+      "size": 61
+    },
+    {
+      "name": "xmlSecHrefGostR3410_2012_512KeyValue",
+      "kind": "data",
+      "size": 61
+    },
+    {
+      "name": "xmlSecHrefGostR3411_2012_256",
+      "kind": "data",
+      "size": 61
+    },
+    {
+      "name": "xmlSecHrefGostR3411_2012_512",
+      "kind": "data",
+      "size": 61
+    },
+    {
+      "name": "xmlSecHrefGostR3411_94",
+      "kind": "data",
+      "size": 49
+    },
+    {
+      "name": "xmlSecHrefHMACKeyValue",
+      "kind": "data",
+      "size": 48
+    },
+    {
+      "name": "xmlSecHrefHkdf",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecHrefHmacMd5",
+      "kind": "data",
+      "size": 48
+    },
+    {
+      "name": "xmlSecHrefHmacRipemd160",
+      "kind": "data",
+      "size": 54
+    },
+    {
+      "name": "xmlSecHrefHmacSha1",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecHrefHmacSha224",
+      "kind": "data",
+      "size": 51
+    },
+    {
+      "name": "xmlSecHrefHmacSha256",
+      "kind": "data",
+      "size": 51
+    },
+    {
+      "name": "xmlSecHrefHmacSha384",
+      "kind": "data",
+      "size": 51
+    },
+    {
+      "name": "xmlSecHrefHmacSha512",
+      "kind": "data",
+      "size": 51
+    },
+    {
+      "name": "xmlSecHrefKWAes128",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefKWAes192",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefKWAes256",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefKWCamellia128",
+      "kind": "data",
+      "size": 54
+    },
+    {
+      "name": "xmlSecHrefKWCamellia192",
+      "kind": "data",
+      "size": 54
+    },
+    {
+      "name": "xmlSecHrefKWCamellia256",
+      "kind": "data",
+      "size": 54
+    },
+    {
+      "name": "xmlSecHrefKWDes3",
+      "kind": "data",
+      "size": 46
+    },
+    {
+      "name": "xmlSecHrefMLDSA44",
+      "kind": "data",
+      "size": 49
+    },
+    {
+      "name": "xmlSecHrefMLDSA65",
+      "kind": "data",
+      "size": 49
+    },
+    {
+      "name": "xmlSecHrefMLDSA87",
+      "kind": "data",
+      "size": 49
+    },
+    {
+      "name": "xmlSecHrefMLKEM1024",
+      "kind": "data",
+      "size": 51
+    },
+    {
+      "name": "xmlSecHrefMLKEM512",
+      "kind": "data",
+      "size": 50
+    },
+    {
+      "name": "xmlSecHrefMLKEM768",
+      "kind": "data",
+      "size": 50
+    },
+    {
+      "name": "xmlSecHrefMd5",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefMgf1Sha1",
+      "kind": "data",
+      "size": 41
+    },
+    {
+      "name": "xmlSecHrefMgf1Sha224",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefMgf1Sha256",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefMgf1Sha384",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefMgf1Sha512",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefPGPData",
+      "kind": "data",
+      "size": 42
+    },
+    {
+      "name": "xmlSecHrefPbkdf2",
+      "kind": "data",
+      "size": 39
+    },
+    {
+      "name": "xmlSecHrefRSAKeyValue",
+      "kind": "data",
+      "size": 46
+    },
+    {
+      "name": "xmlSecHrefRawX509Cert",
+      "kind": "data",
+      "size": 53
+    },
+    {
+      "name": "xmlSecHrefRelationship",
+      "kind": "data",
+      "size": 69
+    },
+    {
+      "name": "xmlSecHrefRipemd160",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefRsaMd5",
+      "kind": "data",
+      "size": 47
+    },
+    {
+      "name": "xmlSecHrefRsaOaep",
+      "kind": "data",
+      "size": 48
+    },
+    {
+      "name": "xmlSecHrefRsaOaepEnc11",
+      "kind": "data",
+      "size": 41
+    },
+    {
+      "name": "xmlSecHrefRsaPkcs1",
+      "kind": "data",
+      "size": 41
+    },
+    {
+      "name": "xmlSecHrefRsaPssSha1",
+      "kind": "data",
+      "size": 53
+    },
+    {
+      "name": "xmlSecHrefRsaPssSha224",
+      "kind": "data",
+      "size": 55
+    },
+    {
+      "name": "xmlSecHrefRsaPssSha256",
+      "kind": "data",
+      "size": 55
+    },
+    {
+      "name": "xmlSecHrefRsaPssSha384",
+      "kind": "data",
+      "size": 55
+    },
+    {
+      "name": "xmlSecHrefRsaPssSha3_224",
+      "kind": "data",
+      "size": 57
+    },
+    {
+      "name": "xmlSecHrefRsaPssSha3_256",
+      "kind": "data",
+      "size": 57
+    },
+    {
+      "name": "xmlSecHrefRsaPssSha3_384",
+      "kind": "data",
+      "size": 57
+    },
+    {
+      "name": "xmlSecHrefRsaPssSha3_512",
+      "kind": "data",
+      "size": 57
+    },
+    {
+      "name": "xmlSecHrefRsaPssSha512",
+      "kind": "data",
+      "size": 55
+    },
+    {
+      "name": "xmlSecHrefRsaRipemd160",
+      "kind": "data",
+      "size": 53
+    },
+    {
+      "name": "xmlSecHrefRsaSha1",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefRsaSha224",
+      "kind": "data",
+      "size": 50
+    },
+    {
+      "name": "xmlSecHrefRsaSha256",
+      "kind": "data",
+      "size": 50
+    },
+    {
+      "name": "xmlSecHrefRsaSha384",
+      "kind": "data",
+      "size": 50
+    },
+    {
+      "name": "xmlSecHrefRsaSha512",
+      "kind": "data",
+      "size": 50
+    },
+    {
+      "name": "xmlSecHrefSLHDSA_SHA2_128f",
+      "kind": "data",
+      "size": 57
+    },
+    {
+      "name": "xmlSecHrefSLHDSA_SHA2_128s",
+      "kind": "data",
+      "size": 57
+    },
+    {
+      "name": "xmlSecHrefSLHDSA_SHA2_192f",
+      "kind": "data",
+      "size": 57
+    },
+    {
+      "name": "xmlSecHrefSLHDSA_SHA2_192s",
+      "kind": "data",
+      "size": 57
+    },
+    {
+      "name": "xmlSecHrefSLHDSA_SHA2_256f",
+      "kind": "data",
+      "size": 57
+    },
+    {
+      "name": "xmlSecHrefSLHDSA_SHA2_256s",
+      "kind": "data",
+      "size": 57
+    },
+    {
+      "name": "xmlSecHrefSPKIData",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefSha1",
+      "kind": "data",
+      "size": 39
+    },
+    {
+      "name": "xmlSecHrefSha224",
+      "kind": "data",
+      "size": 46
+    },
+    {
+      "name": "xmlSecHrefSha256",
+      "kind": "data",
+      "size": 40
+    },
+    {
+      "name": "xmlSecHrefSha384",
+      "kind": "data",
+      "size": 46
+    },
+    {
+      "name": "xmlSecHrefSha3_224",
+      "kind": "data",
+      "size": 48
+    },
+    {
+      "name": "xmlSecHrefSha3_256",
+      "kind": "data",
+      "size": 48
+    },
+    {
+      "name": "xmlSecHrefSha3_384",
+      "kind": "data",
+      "size": 48
+    },
+    {
+      "name": "xmlSecHrefSha3_512",
+      "kind": "data",
+      "size": 48
+    },
+    {
+      "name": "xmlSecHrefSha512",
+      "kind": "data",
+      "size": 40
+    },
+    {
+      "name": "xmlSecHrefX25519",
+      "kind": "data",
+      "size": 46
+    },
+    {
+      "name": "xmlSecHrefX448",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecHrefX509Data",
+      "kind": "data",
+      "size": 43
+    },
+    {
+      "name": "xmlSecHrefXDHKeyValue",
+      "kind": "data",
+      "size": 55
+    },
+    {
+      "name": "xmlSecHrefXslt",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecIOCleanupCallbacks",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecIOInit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecIORegisterCallbacks",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecIORegisterDefaultCallbacks",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecIOShutdown",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecImportGetPersistKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecImportSetPersistKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecInit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecIsEmptyNode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecIsEmptyString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyAdoptData",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyCopy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataAesGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataAgreementMethodGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataBinRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataBinWrite",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataBinaryValueGetBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataBinaryValueGetSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataBinaryValueSetBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataCamelliaGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataChaCha20GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataConcatKdfGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataDEREncodedKeyValueGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataDerivedKeyGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataDesGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataDhGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataDsaGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataDuplicate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataEcGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataEdDSAGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataEncryptedKeyGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataGenerate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataGetIdentifier",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataGetSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataGetType",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataGost2001GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataGostR3410_2012_256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataGostR3410_2012_512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataHkdfGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataHmacGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdListDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdListDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdListFind",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdListFindByHref",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdListFindByName",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdListFindByNode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdListGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdsGet",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdsGetEnabled",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdsInit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdsRegister",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdsRegisterDefault",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdsRegisterDisabled",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataIdsShutdown",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataKeyInfoReferenceGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataListGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataMLDSAGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataMLKEMGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataNameGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataPbkdf2GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataRawX509CertGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataRetrievalMethodGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataRsaGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataSLHDSAGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataStoreCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataStoreDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataStorePtrListGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataValueGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataX509GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataXdhGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataXmlRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDataXmlWrite",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyDuplicate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyEmpty",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyEnsureData",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyGenerate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyGenerateByName",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyGetData",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyGetName",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyGetSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyGetType",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyGetValue",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxCopyUserPref",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxCreateEncCtx",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoCtxReset",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoNodeRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyInfoNodeWrite",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyMatch",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyPtrListGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyReadBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyReadMemory",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyReqCopy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyReqDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyReqDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyReqFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyReqInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyReqMatchKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyReqMatchKeyValue",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyReqReset",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeySetName",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeySetNameEx",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeySetValue",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyStoreCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyStoreDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyStoreFindKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyStoreFindKeyFromX509Data",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeySwap",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithCopy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithDuplicate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithPtrListGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithReset",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeyUseWithSet",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeysMngrAdoptDataStore",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeysMngrAdoptKeysStore",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeysMngrCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeysMngrDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeysMngrFindKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeysMngrFindKeyFromX509Data",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeysMngrGetDataStore",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeysMngrGetKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecKeysMngrGetKeysStore",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecMemCleanse",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecMemEqual",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNameAESKeyValue",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNameAes128Cbc",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameAes128Gcm",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameAes192Cbc",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameAes192Gcm",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameAes256Cbc",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameAes256Gcm",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameAgreementMethod",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNameBase64",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameC14N",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNameC14N11",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameC14N11WithComments",
+      "kind": "data",
+      "size": 21
+    },
+    {
+      "name": "xmlSecNameC14NWithComments",
+      "kind": "data",
+      "size": 19
+    },
+    {
+      "name": "xmlSecNameCamellia128Cbc",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNameCamellia192Cbc",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNameCamellia256Cbc",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNameCamelliaKeyValue",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameChaCha20",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameChaCha20KeyValue",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameChaCha20Poly1305",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameConcatKdf",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameDEREncodedKeyValue",
+      "kind": "data",
+      "size": 22
+    },
+    {
+      "name": "xmlSecNameDESKeyValue",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNameDHKeyValue",
+      "kind": "data",
+      "size": 3
+    },
+    {
+      "name": "xmlSecNameDSAKeyValue",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNameDerivedKey",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNameDes3Cbc",
+      "kind": "data",
+      "size": 14
+    },
+    {
+      "name": "xmlSecNameDhEs",
+      "kind": "data",
+      "size": 6
+    },
+    {
+      "name": "xmlSecNameDsaSha1",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameDsaSha256",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameECKeyValue",
+      "kind": "data",
+      "size": 3
+    },
+    {
+      "name": "xmlSecNameEcdh",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNameEcdsaRipemd160",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNameEcdsaSha1",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameEcdsaSha224",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNameEcdsaSha256",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNameEcdsaSha384",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNameEcdsaSha3_224",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameEcdsaSha3_256",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameEcdsaSha3_384",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameEcdsaSha3_512",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameEcdsaSha512",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNameEdDSAEd25519",
+      "kind": "data",
+      "size": 14
+    },
+    {
+      "name": "xmlSecNameEdDSAEd25519ctx",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNameEdDSAEd25519ph",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNameEdDSAEd448",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNameEdDSAEd448ph",
+      "kind": "data",
+      "size": 14
+    },
+    {
+      "name": "xmlSecNameEdDSAKeyValue",
+      "kind": "data",
+      "size": 6
+    },
+    {
+      "name": "xmlSecNameEncryptedKey",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNameEnveloped",
+      "kind": "data",
+      "size": 20
+    },
+    {
+      "name": "xmlSecNameExcC14N",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameExcC14NWithComments",
+      "kind": "data",
+      "size": 23
+    },
+    {
+      "name": "xmlSecNameGOST2001KeyValue",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameGost2001GostR3411_94",
+      "kind": "data",
+      "size": 24
+    },
+    {
+      "name": "xmlSecNameGostR3410_2012GostR3411_2012_256",
+      "kind": "data",
+      "size": 32
+    },
+    {
+      "name": "xmlSecNameGostR3410_2012GostR3411_2012_512",
+      "kind": "data",
+      "size": 32
+    },
+    {
+      "name": "xmlSecNameGostR3410_2012_256KeyValue",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameGostR3410_2012_512KeyValue",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameGostR3411_2012_256",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameGostR3411_2012_512",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameGostR3411_94",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameHMACKeyValue",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNameHkdf",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNameHmacMd5",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameHmacRipemd160",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameHmacSha1",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameHmacSha224",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNameHmacSha256",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNameHmacSha384",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNameHmacSha512",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNameKWAes128",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameKWAes192",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameKWAes256",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameKWCamellia128",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameKWCamellia192",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameKWCamellia256",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameKWDes3",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNameKeyInfoReference",
+      "kind": "data",
+      "size": 19
+    },
+    {
+      "name": "xmlSecNameKeyName",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameKeyValue",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameMLDSA44",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameMLDSA65",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameMLDSA87",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameMLDSAKeyValue",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameMLKEM1024",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNameMLKEM512",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameMLKEM768",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameMLKEMKeyValue",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameMd5",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNameMemBuf",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNamePGPData",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNamePbkdf2",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameRSAKeyValue",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNameRawX509Cert",
+      "kind": "data",
+      "size": 14
+    },
+    {
+      "name": "xmlSecNameRelationship",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNameRetrievalMethod",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNameRipemd160",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNameRsaMd5",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNameRsaOaep",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameRsaOaepEnc11",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameRsaPkcs1",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNameRsaPssSha1",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNameRsaPssSha224",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameRsaPssSha256",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameRsaPssSha384",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameRsaPssSha3_224",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNameRsaPssSha3_256",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNameRsaPssSha3_384",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNameRsaPssSha3_512",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNameRsaPssSha512",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNameRsaRipemd160",
+      "kind": "data",
+      "size": 14
+    },
+    {
+      "name": "xmlSecNameRsaSha1",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameRsaSha224",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameRsaSha256",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameRsaSha384",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameRsaSha512",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameSLHDSAKeyValue",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNameSLHDSA_SHA2_128f",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameSLHDSA_SHA2_128s",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameSLHDSA_SHA2_192f",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameSLHDSA_SHA2_192s",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameSLHDSA_SHA2_256f",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameSLHDSA_SHA2_256s",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNameSPKIData",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNameSha1",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNameSha224",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameSha256",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameSha384",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameSha3_224",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameSha3_256",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameSha3_384",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameSha3_512",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameSha512",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameX25519",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameX448",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNameX509Data",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNameX509Store",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNameXDHKeyValue",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNameXPath",
+      "kind": "data",
+      "size": 6
+    },
+    {
+      "name": "xmlSecNameXPath2",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNameXPointer",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNameXPointerLegacy",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNameXslt",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNodeAESKeyValue",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNodeAgreementMethod",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNodeCamelliaKeyValue",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeCanonicalizationMethod",
+      "kind": "data",
+      "size": 23
+    },
+    {
+      "name": "xmlSecNodeCarriedKeyName",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNodeChaCha20Counter",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNodeChaCha20KeyValue",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeChaCha20Nonce",
+      "kind": "data",
+      "size": 6
+    },
+    {
+      "name": "xmlSecNodeChaCha20Poly1305AAD",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNodeCipherData",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNodeCipherReference",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNodeCipherValue",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNodeConcatKDFParams",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNodeDEREncodedKeyValue",
+      "kind": "data",
+      "size": 19
+    },
+    {
+      "name": "xmlSecNodeDESKeyValue",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNodeDHGenerator",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNodeDHKeyValue",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNodeDHP",
+      "kind": "data",
+      "size": 2
+    },
+    {
+      "name": "xmlSecNodeDHPgenCounter",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNodeDHPublic",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNodeDHQ",
+      "kind": "data",
+      "size": 2
+    },
+    {
+      "name": "xmlSecNodeDHSeed",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNodeDSAG",
+      "kind": "data",
+      "size": 2
+    },
+    {
+      "name": "xmlSecNodeDSAJ",
+      "kind": "data",
+      "size": 2
+    },
+    {
+      "name": "xmlSecNodeDSAKeyValue",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNodeDSAP",
+      "kind": "data",
+      "size": 2
+    },
+    {
+      "name": "xmlSecNodeDSAPgenCounter",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNodeDSAQ",
+      "kind": "data",
+      "size": 2
+    },
+    {
+      "name": "xmlSecNodeDSASeed",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNodeDSAX",
+      "kind": "data",
+      "size": 2
+    },
+    {
+      "name": "xmlSecNodeDSAY",
+      "kind": "data",
+      "size": 2
+    },
+    {
+      "name": "xmlSecNodeDataReference",
+      "kind": "data",
+      "size": 14
+    },
+    {
+      "name": "xmlSecNodeDerivedKey",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNodeDerivedKeyName",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNodeDigestMethod",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNodeDigestValue",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNodeECKeyValue",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNodeEdDSAContextString",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeEncodeAndSetContent",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeEncryptedData",
+      "kind": "data",
+      "size": 14
+    },
+    {
+      "name": "xmlSecNodeEncryptedKey",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNodeEncryptionMethod",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeEncryptionProperties",
+      "kind": "data",
+      "size": 21
+    },
+    {
+      "name": "xmlSecNodeEncryptionProperty",
+      "kind": "data",
+      "size": 19
+    },
+    {
+      "name": "xmlSecNodeGOST2001KeyValue",
+      "kind": "data",
+      "size": 24
+    },
+    {
+      "name": "xmlSecNodeGostR3410_2012_256KeyValue",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNodeGostR3410_2012_512KeyValue",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNodeHMACKeyValue",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNodeHMACOutputLength",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeHkdfInfo",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNodeHkdfKeyLength",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNodeHkdfPRF",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNodeHkdfParams",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNodeHkdfSalt",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNodeInclusiveNamespaces",
+      "kind": "data",
+      "size": 20
+    },
+    {
+      "name": "xmlSecNodeKANonce",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNodeKeyDerivationMethod",
+      "kind": "data",
+      "size": 20
+    },
+    {
+      "name": "xmlSecNodeKeyInfo",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNodeKeyInfoReference",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeKeyName",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNodeKeyReference",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNodeKeyValue",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNodeMLDSAContextString",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeManifest",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNodeMasterKeyName",
+      "kind": "data",
+      "size": 14
+    },
+    {
+      "name": "xmlSecNodeNamedCurve",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNodeObject",
+      "kind": "data",
+      "size": 7
+    },
+    {
+      "name": "xmlSecNodeOriginatorKeyInfo",
+      "kind": "data",
+      "size": 18
+    },
+    {
+      "name": "xmlSecNodePGPData",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNodePbkdf2IterationCount",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNodePbkdf2KeyLength",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNodePbkdf2PRF",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNodePbkdf2Params",
+      "kind": "data",
+      "size": 14
+    },
+    {
+      "name": "xmlSecNodePbkdf2Salt",
+      "kind": "data",
+      "size": 5
+    },
+    {
+      "name": "xmlSecNodePbkdf2SaltSpecified",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNodePublicKey",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNodeRSAExponent",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNodeRSAKeyValue",
+      "kind": "data",
+      "size": 12
+    },
+    {
+      "name": "xmlSecNodeRSAModulus",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNodeRSAPrivateExponent",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNodeRecipientKeyInfo",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeReference",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNodeReferenceList",
+      "kind": "data",
+      "size": 14
+    },
+    {
+      "name": "xmlSecNodeRelationship",
+      "kind": "data",
+      "size": 13
+    },
+    {
+      "name": "xmlSecNodeRelationshipReference",
+      "kind": "data",
+      "size": 22
+    },
+    {
+      "name": "xmlSecNodeRetrievalMethod",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNodeRsaMGF",
+      "kind": "data",
+      "size": 4
+    },
+    {
+      "name": "xmlSecNodeRsaOAEPparams",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNodeSLHDSAContextString",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeSPKIData",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNodeSetAdd",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetAddList",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetContains",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetDocDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetDumpTextNodes",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetGetChildren",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetWalk",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSignature",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNodeSignatureMethod",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNodeSignatureProperties",
+      "kind": "data",
+      "size": 20
+    },
+    {
+      "name": "xmlSecNodeSignatureValue",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNodeSignedInfo",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNodeTransform",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecNodeTransforms",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNodeX509CRL",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNodeX509Certificate",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNodeX509Data",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNodeX509Digest",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecNodeX509IssuerName",
+      "kind": "data",
+      "size": 15
+    },
+    {
+      "name": "xmlSecNodeX509IssuerSerial",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeX509SKI",
+      "kind": "data",
+      "size": 8
+    },
+    {
+      "name": "xmlSecNodeX509SerialNumber",
+      "kind": "data",
+      "size": 17
+    },
+    {
+      "name": "xmlSecNodeX509SubjectName",
+      "kind": "data",
+      "size": 16
+    },
+    {
+      "name": "xmlSecNodeXPath",
+      "kind": "data",
+      "size": 6
+    },
+    {
+      "name": "xmlSecNodeXPath2",
+      "kind": "data",
+      "size": 6
+    },
+    {
+      "name": "xmlSecNodeXPointer",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecNs",
+      "kind": "data",
+      "size": 35
+    },
+    {
+      "name": "xmlSecNsEdDSAContextString",
+      "kind": "data",
+      "size": 40
+    },
+    {
+      "name": "xmlSecNsExcC14N",
+      "kind": "data",
+      "size": 40
+    },
+    {
+      "name": "xmlSecNsMLDSAContextString",
+      "kind": "data",
+      "size": 40
+    },
+    {
+      "name": "xmlSecNsSLHDSAContextString",
+      "kind": "data",
+      "size": 40
+    },
+    {
+      "name": "xmlSecParseMemory",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecParseMemoryExt",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecParserGetDefaultOptions",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecParserSetDefaultOptions",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPrintXmlString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListAdd",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListCopy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListDuplicate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListEmpty",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListGetItem",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListGetSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListInsert",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListPopLast",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListRemove",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListRemoveAndReturn",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListSet",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListSetDefaultAllocMode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPtrListSort",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2BitMaskDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2BitMaskDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2BitMaskGetBitMask",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2BitMaskGetBitMaskFromString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2BitMaskGetInfo",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2BitMaskGetStringFromBitMask",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2BitMaskNodesRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2BitMaskNodesWrite",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2IntegerAttributeRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2IntegerAttributeWrite",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2IntegerDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2IntegerDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2IntegerGetInfo",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2IntegerGetInteger",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2IntegerGetIntegerFromString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2IntegerGetStringFromInteger",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2IntegerNodeRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecQName2IntegerNodeWrite",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecRelationshipAttrId",
+      "kind": "data",
+      "size": 3
+    },
+    {
+      "name": "xmlSecRelationshipAttrSourceId",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecRelationshipAttrTargetMode",
+      "kind": "data",
+      "size": 11
+    },
+    {
+      "name": "xmlSecRelationshipReferenceNs",
+      "kind": "data",
+      "size": 65
+    },
+    {
+      "name": "xmlSecRelationshipsNs",
+      "kind": "data",
+      "size": 61
+    },
+    {
+      "name": "xmlSecReplaceContent",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecReplaceContentAndReturn",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecReplaceNode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecReplaceNodeAndReturn",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecReplaceNodeBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecReplaceNodeBufferAndReturn",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecSetDefaultLineFeed",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecSetNodeContentAsHex",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecShutdown",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecSimpleKeysStoreAdoptKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecSimpleKeysStoreGetKeys",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecSimpleKeysStoreGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecStringCR",
+      "kind": "data",
+      "size": 2
+    },
+    {
+      "name": "xmlSecStringEmpty",
+      "kind": "data",
+      "size": 1
+    },
+    {
+      "name": "xmlSecStringLF",
+      "kind": "data",
+      "size": 2
+    },
+    {
+      "name": "xmlSecStringListGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecStrlen",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplCipherReferenceAddTransform",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplEncDataAddEncProperty",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplEncDataCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplEncDataEnsureCipherReference",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplEncDataEnsureCipherValue",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplEncDataEnsureEncProperties",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplEncDataEnsureKeyInfo",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplEncDataGetEncMethodNode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplKeyInfoAddEncryptedKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplKeyInfoAddKeyName",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplKeyInfoAddKeyValue",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplKeyInfoAddRetrievalMethod",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplKeyInfoAddX509Data",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplManifestAddReference",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplObjectAddManifest",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplObjectAddSignProperties",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplReferenceAddTransform",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplReferenceListAddDataReference",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplReferenceListAddKeyReference",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplRetrievalMethodAddTransform",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplSignatureAddObject",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplSignatureAddReference",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplSignatureCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplSignatureCreateNsPref",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplSignatureEnsureKeyInfo",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplSignatureGetC14NMethodNode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplSignatureGetSignMethodNode",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplTransformAddC14NInclNamespaces",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplTransformAddHmacOutputLength",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplTransformAddRsaDigest",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplTransformAddRsaMgf",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplTransformAddRsaOaepParam",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplTransformAddXPath",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplTransformAddXPath2",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplTransformAddXPointer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplTransformAddXsltStylesheet",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplX509DataAddCRL",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplX509DataAddCertificate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplX509DataAddDigest",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplX509DataAddIssuerSerial",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplX509DataAddSKI",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplX509DataAddSubjectName",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplX509IssuerSerialAddIssuerName",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTmplX509IssuerSerialAddSerialNumber",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformAes128CbcGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformAes128GcmGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformAes192CbcGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformAes192GcmGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformAes256CbcGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformAes256GcmGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformBase64GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformBase64SetLineSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCamellia128CbcGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCamellia192CbcGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCamellia256CbcGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformChaCha20GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformChaCha20Poly1305GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformConcatKdfGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformConnect",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCreateInputBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCreateOutputBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxAppend",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxBinaryExecute",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxCopyUserPref",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxCreateAndAppend",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxCreateAndPrepend",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxExecute",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxExtraKeyDataAdopt",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxExtraKeyDataEnsure",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxExtraKeyDataGet",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxGetDefaultBinaryChunkSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxGetDefaultMaxDepth",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxGetDefaultUriReadBytesLimit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxGetDefaultXpathOpsLimit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxNodeRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxNodesListRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxPrepare",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxPrepend",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxReset",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxSetDefaultBinaryChunkSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxSetDefaultMaxDepth",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxSetDefaultUriReadBytesLimit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxSetDefaultXpathOpsLimit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxSetUri",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxUriExecute",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformCtxXmlExecute",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDefaultGetDataType",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDefaultPopBin",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDefaultPopXml",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDefaultPushBin",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDefaultPushXml",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDes3CbcGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDhEsGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDsaSha1GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformDsaSha256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdhGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdsaRipemd160GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdsaSha1GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdsaSha224GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdsaSha256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdsaSha384GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdsaSha3_224GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdsaSha3_256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdsaSha3_384GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdsaSha3_512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEcdsaSha512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEdDSAEd25519GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEdDSAEd25519ctxGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEdDSAEd25519phGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEdDSAEd448GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEdDSAEd448phGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformEnvelopedGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformExclC14NGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformExclC14NWithCommentsGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformExecute",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformGetDataType",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformGost2001GostR3411_94GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformGostR3410_2012GostR3411_2012_256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformGostR3410_2012GostR3411_2012_512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformGostR3411_2012_256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformGostR3411_2012_512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformGostR3411_94GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformHkdfGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformHmacGetMinOutputBitsSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformHmacMd5GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformHmacRipemd160GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformHmacSetMinOutputBitsSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformHmacSha1GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformHmacSha224GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformHmacSha256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformHmacSha384GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformHmacSha512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdListDebugDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdListDebugXmlDump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdListFind",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdListFindByHref",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdListFindByName",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdListGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdsGet",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdsInit",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdsRegister",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdsRegisterDefault",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformIdsShutdown",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformInclC14N11GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformInclC14N11WithCommentsGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformInclC14NGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformInclC14NWithCommentsGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformInputURIClose",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformInputURIGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformInputURIOpen",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformKWAes128GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformKWAes192GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformKWAes256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformKWCamellia128GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformKWCamellia192GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformKWCamellia256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformKWDes3GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformMLDSA44GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformMLDSA65GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformMLDSA87GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformMLKEM1024GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformMLKEM512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformMLKEM768GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformMd5GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformMemBufGetBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformMemBufGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformNodeRead",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformPbkdf2GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformPopBin",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformPopXml",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformPump",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformPushBin",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformPushXml",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRelationshipGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRemove",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRemoveXmlTagsC14NGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRipemd160GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaMd5GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaOaepEnc11GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaOaepGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaPkcs1GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaPssSha1GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaPssSha224GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaPssSha256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaPssSha384GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaPssSha3_224GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaPssSha3_256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaPssSha3_384GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaPssSha3_512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaPssSha512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaRipemd160GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaSha1GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaSha224GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaSha256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaSha384GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformRsaSha512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSLHDSA_SHA2_128fGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSLHDSA_SHA2_128sGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSLHDSA_SHA2_192fGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSLHDSA_SHA2_192sGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSLHDSA_SHA2_256fGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSLHDSA_SHA2_256sGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSetKey",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSetKeyReq",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSha1GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSha224GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSha256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSha384GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSha3_224GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSha3_256GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSha3_384GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSha3_512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformSha512GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformUriTypeCheck",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformVerify",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformVerifyNodeContent",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformVisa3DHackGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformVisa3DHackSetID",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformX25519GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformX448GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformXPath2GetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformXPathGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformXPointerGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformXPointerLegacyGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformXPointerSetExpr",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformXmlParserGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTypeEncContent",
+      "kind": "data",
+      "size": 41
+    },
+    {
+      "name": "xmlSecTypeEncElement",
+      "kind": "data",
+      "size": 41
+    },
+    {
+      "name": "xmlSecX509StoreGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecXPath2FilterIntersect",
+      "kind": "data",
+      "size": 10
+    },
+    {
+      "name": "xmlSecXPath2FilterSubtract",
+      "kind": "data",
+      "size": 9
+    },
+    {
+      "name": "xmlSecXPath2FilterUnion",
+      "kind": "data",
+      "size": 6
+    },
+    {
+      "name": "xmlSecXPath2Ns",
+      "kind": "data",
+      "size": 42
+    },
+    {
+      "name": "xmlSecXPathNs",
+      "kind": "data",
+      "size": 45
+    },
+    {
+      "name": "xmlSecXPointerLegacyNs",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xmlSecXPointerNs",
+      "kind": "data",
+      "size": 44
+    },
+    {
+      "name": "xsAddChild",
+      "kind": "function"
+    },
+    {
+      "name": "xsAddID",
+      "kind": "function"
+    },
+    {
+      "name": "xsAddNextSibling",
+      "kind": "function"
+    },
+    {
+      "name": "xsAddPrevSibling",
+      "kind": "function"
+    },
+    {
+      "name": "xsAllocOutputBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xsAttrGetNext",
+      "kind": "function"
+    },
+    {
+      "name": "xsDSigCtxAddResource",
+      "kind": "function"
+    },
+    {
+      "name": "xsDSigCtxListResources",
+      "kind": "function"
+    },
+    {
+      "name": "xsDocCopyNode",
+      "kind": "function"
+    },
+    {
+      "name": "xsDocDumpMemory",
+      "kind": "function"
+    },
+    {
+      "name": "xsDocGetRootElement",
+      "kind": "function"
+    },
+    {
+      "name": "xsDocSetRootElement",
+      "kind": "function"
+    },
+    {
+      "name": "xsEncCtxAddResource",
+      "kind": "function"
+    },
+    {
+      "name": "xsEncCtxListResources",
+      "kind": "function"
+    },
+    {
+      "name": "xsFree",
+      "kind": "function"
+    },
+    {
+      "name": "xsFreeDoc",
+      "kind": "function"
+    },
+    {
+      "name": "xsFreeNode",
+      "kind": "function"
+    },
+    {
+      "name": "xsFreeNodeList",
+      "kind": "function"
+    },
+    {
+      "name": "xsFreeParserInputBuffer",
+      "kind": "function"
+    },
+    {
+      "name": "xsGetID",
+      "kind": "function"
+    },
+    {
+      "name": "xsGetNsProp",
+      "kind": "function"
+    },
+    {
+      "name": "xsGetProp",
+      "kind": "function"
+    },
+    {
+      "name": "xsHasNsProp",
+      "kind": "function"
+    },
+    {
+      "name": "xsHasProp",
+      "kind": "function"
+    },
+    {
+      "name": "xsKeysMngrUtcFactsLoadMemory",
+      "kind": "function"
+    },
+    {
+      "name": "xsMalloc",
+      "kind": "function"
+    },
+    {
+      "name": "xsNewDoc",
+      "kind": "function"
+    },
+    {
+      "name": "xsNewDocComment",
+      "kind": "function"
+    },
+    {
+      "name": "xsNewDocNode",
+      "kind": "function"
+    },
+    {
+      "name": "xsNewDocText",
+      "kind": "function"
+    },
+    {
+      "name": "xsNewNs",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeAddContent",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetChildren",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetContent",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetDoc",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetLast",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetName",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetNext",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetNsDef",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetNsHref",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetNsPrefix",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetParent",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetPrev",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetProperties",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeGetType",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeName",
+      "kind": "function"
+    },
+    {
+      "name": "xsNodeSetContent",
+      "kind": "function"
+    },
+    {
+      "name": "xsNsGetHref",
+      "kind": "function"
+    },
+    {
+      "name": "xsNsGetNext",
+      "kind": "function"
+    },
+    {
+      "name": "xsNsGetPrefix",
+      "kind": "function"
+    },
+    {
+      "name": "xsOutputBufferClose",
+      "kind": "function"
+    },
+    {
+      "name": "xsOutputBufferCreateIO",
+      "kind": "function"
+    },
+    {
+      "name": "xsOutputBufferFlush",
+      "kind": "function"
+    },
+    {
+      "name": "xsOutputBufferGetContent",
+      "kind": "function"
+    },
+    {
+      "name": "xsOutputBufferGetSize",
+      "kind": "function"
+    },
+    {
+      "name": "xsOutputBufferWrite",
+      "kind": "function"
+    },
+    {
+      "name": "xsOutputBufferWriteString",
+      "kind": "function"
+    },
+    {
+      "name": "xsParseInNodeContext",
+      "kind": "function"
+    },
+    {
+      "name": "xsParserInputBufferCreateIO",
+      "kind": "function"
+    },
+    {
+      "name": "xsParserInputBufferGetContent",
+      "kind": "function"
+    },
+    {
+      "name": "xsParserInputBufferGetSize",
+      "kind": "function"
+    },
+    {
+      "name": "xsParserInputBufferRead",
+      "kind": "function"
+    },
+    {
+      "name": "xsPolicyRestrict",
+      "kind": "function"
+    },
+    {
+      "name": "xsReadMemory",
+      "kind": "function"
+    },
+    {
+      "name": "xsRealloc",
+      "kind": "function"
+    },
+    {
+      "name": "xsReplaceNode",
+      "kind": "function"
+    },
+    {
+      "name": "xsSearchNs",
+      "kind": "function"
+    },
+    {
+      "name": "xsSearchNsByHref",
+      "kind": "function"
+    },
+    {
+      "name": "xsSetGenericErrorFunc",
+      "kind": "function"
+    },
+    {
+      "name": "xsSetNs",
+      "kind": "function"
+    },
+    {
+      "name": "xsSetNsProp",
+      "kind": "function"
+    },
+    {
+      "name": "xsSetProp",
+      "kind": "function"
+    },
+    {
+      "name": "xsStrEqual",
+      "kind": "function"
+    },
+    {
+      "name": "xsStrdup",
+      "kind": "function"
+    },
+    {
+      "name": "xsUnlinkNode",
+      "kind": "function"
+    },
+    {
+      "name": "xsUnsetProp",
+      "kind": "function"
+    },
+    {
+      "name": "xsXPathCmpNodes",
+      "kind": "function"
+    },
+    {
+      "name": "xsXPathFreeNodeSet",
+      "kind": "function"
+    },
+    {
+      "name": "xsXPathNodeSetAdd",
+      "kind": "function"
+    },
+    {
+      "name": "xsXPathNodeSetAddNs",
+      "kind": "function"
+    },
+    {
+      "name": "xsXPathNodeSetContains",
+      "kind": "function"
+    },
+    {
+      "name": "xsXPathNodeSetCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xsXPathNodeSetGetLength",
+      "kind": "function"
+    },
+    {
+      "name": "xsXPathNodeSetItem",
+      "kind": "function"
+    },
+    {
+      "name": "xs_abi_version",
+      "kind": "function"
+    },
+    {
+      "name": "xs_audit_decision",
+      "kind": "function"
+    },
+    {
+      "name": "xs_audit_decision_count",
+      "kind": "function"
+    },
+    {
+      "name": "xs_audit_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_audit_policy_identity",
+      "kind": "function"
+    },
+    {
+      "name": "xs_buffer_free",
+      "kind": "function"
+    },
+    {
+      "name": "xs_decrypt",
+      "kind": "function"
+    },
+    {
+      "name": "xs_decryptor_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_decryptor_new",
+      "kind": "function"
+    },
+    {
+      "name": "xs_document_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_document_parse",
+      "kind": "function"
+    },
+    {
+      "name": "xs_document_serialize",
+      "kind": "function"
+    },
+    {
+      "name": "xs_encrypt",
+      "kind": "function"
+    },
+    {
+      "name": "xs_encryptor_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_encryptor_new",
+      "kind": "function"
+    },
+    {
+      "name": "xs_error_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_error_message",
+      "kind": "function"
+    },
+    {
+      "name": "xs_error_policy_violation",
+      "kind": "function"
+    },
+    {
+      "name": "xs_error_status",
+      "kind": "function"
+    },
+    {
+      "name": "xs_evidence_accepted",
+      "kind": "function"
+    },
+    {
+      "name": "xs_evidence_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_evidence_policy_identity",
+      "kind": "function"
+    },
+    {
+      "name": "xs_evidence_signature",
+      "kind": "function"
+    },
+    {
+      "name": "xs_evidence_signature_audit",
+      "kind": "function"
+    },
+    {
+      "name": "xs_evidence_signature_count",
+      "kind": "function"
+    },
+    {
+      "name": "xs_keys_add_private_pem",
+      "kind": "function"
+    },
+    {
+      "name": "xs_keys_add_public_pem",
+      "kind": "function"
+    },
+    {
+      "name": "xs_keys_add_symmetric",
+      "kind": "function"
+    },
+    {
+      "name": "xs_keys_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_keys_new",
+      "kind": "function"
+    },
+    {
+      "name": "xs_policy_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_policy_identity",
+      "kind": "function"
+    },
+    {
+      "name": "xs_policy_store_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_policy_store_load",
+      "kind": "function"
+    },
+    {
+      "name": "xs_policy_store_new",
+      "kind": "function"
+    },
+    {
+      "name": "xs_policy_store_replace",
+      "kind": "function"
+    },
+    {
+      "name": "xs_provider_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_provider_new_rustcrypto",
+      "kind": "function"
+    },
+    {
+      "name": "xs_sign",
+      "kind": "function"
+    },
+    {
+      "name": "xs_signer_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_signer_new",
+      "kind": "function"
+    },
+    {
+      "name": "xs_tree_document",
+      "kind": "function"
+    },
+    {
+      "name": "xs_verifier_destroy",
+      "kind": "function"
+    },
+    {
+      "name": "xs_verifier_new",
+      "kind": "function"
+    },
+    {
+      "name": "xs_verify",
+      "kind": "function"
+    }
+  ],
+  "layout": [
+    "data-model pointer 8",
+    "data-model long 8",
+    "data-model size_t 8",
+    "data-model time_t 8",
+    "_xmlSecBuffer 32 8",
+    "_xmlSecBuffer.data 0 8",
+    "_xmlSecBuffer.size 8 8",
+    "_xmlSecBuffer.maxSize 16 8",
+    "_xmlSecBuffer.allocMode 24 4",
+    "_xmlSecBuffer.flags 28 4",
+    "_xmlSecCryptoDLFunctions 1160 8",
+    "_xmlSecCryptoDLFunctions.cryptoInit 0 8",
+    "_xmlSecCryptoDLFunctions.cryptoShutdown 8 8",
+    "_xmlSecCryptoDLFunctions.cryptoKeysMngrInit 16 8",
+    "_xmlSecCryptoDLFunctions.keyDataAesGetKlass 24 8",
+    "_xmlSecCryptoDLFunctions.keyDataCamelliaGetKlass 32 8",
+    "_xmlSecCryptoDLFunctions.keyDataChaCha20GetKlass 40 8",
+    "_xmlSecCryptoDLFunctions.keyDataConcatKdfGetKlass 48 8",
+    "_xmlSecCryptoDLFunctions.keyDataDesGetKlass 56 8",
+    "_xmlSecCryptoDLFunctions.keyDataDhGetKlass 64 8",
+    "_xmlSecCryptoDLFunctions.keyDataDsaGetKlass 72 8",
+    "_xmlSecCryptoDLFunctions.keyDataEcGetKlass 80 8",
+    "_xmlSecCryptoDLFunctions.keyDataGost2001GetKlass 88 8",
+    "_xmlSecCryptoDLFunctions.keyDataGostR3410_2012_256GetKlass 96 8",
+    "_xmlSecCryptoDLFunctions.keyDataGostR3410_2012_512GetKlass 104 8",
+    "_xmlSecCryptoDLFunctions.keyDataHkdfGetKlass 112 8",
+    "_xmlSecCryptoDLFunctions.keyDataHmacGetKlass 120 8",
+    "_xmlSecCryptoDLFunctions.keyDataMLDSAGetKlass 128 8",
+    "_xmlSecCryptoDLFunctions.keyDataMLKEMGetKlass 136 8",
+    "_xmlSecCryptoDLFunctions.keyDataPbkdf2GetKlass 144 8",
+    "_xmlSecCryptoDLFunctions.keyDataRsaGetKlass 152 8",
+    "_xmlSecCryptoDLFunctions.keyDataSLHDSAGetKlass 160 8",
+    "_xmlSecCryptoDLFunctions.keyDataEdDSAGetKlass 168 8",
+    "_xmlSecCryptoDLFunctions.keyDataXdhGetKlass 176 8",
+    "_xmlSecCryptoDLFunctions.keyDataX509GetKlass 184 8",
+    "_xmlSecCryptoDLFunctions.keyDataRawX509CertGetKlass 192 8",
+    "_xmlSecCryptoDLFunctions.keyDataDEREncodedKeyValueGetKlass 200 8",
+    "_xmlSecCryptoDLFunctions.x509StoreGetKlass 208 8",
+    "_xmlSecCryptoDLFunctions.transformAes128CbcGetKlass 216 8",
+    "_xmlSecCryptoDLFunctions.transformAes192CbcGetKlass 224 8",
+    "_xmlSecCryptoDLFunctions.transformAes256CbcGetKlass 232 8",
+    "_xmlSecCryptoDLFunctions.transformAes128GcmGetKlass 240 8",
+    "_xmlSecCryptoDLFunctions.transformAes192GcmGetKlass 248 8",
+    "_xmlSecCryptoDLFunctions.transformAes256GcmGetKlass 256 8",
+    "_xmlSecCryptoDLFunctions.transformKWAes128GetKlass 264 8",
+    "_xmlSecCryptoDLFunctions.transformKWAes192GetKlass 272 8",
+    "_xmlSecCryptoDLFunctions.transformKWAes256GetKlass 280 8",
+    "_xmlSecCryptoDLFunctions.transformCamellia128CbcGetKlass 288 8",
+    "_xmlSecCryptoDLFunctions.transformCamellia192CbcGetKlass 296 8",
+    "_xmlSecCryptoDLFunctions.transformCamellia256CbcGetKlass 304 8",
+    "_xmlSecCryptoDLFunctions.transformKWCamellia128GetKlass 312 8",
+    "_xmlSecCryptoDLFunctions.transformKWCamellia192GetKlass 320 8",
+    "_xmlSecCryptoDLFunctions.transformKWCamellia256GetKlass 328 8",
+    "_xmlSecCryptoDLFunctions.transformChaCha20GetKlass 336 8",
+    "_xmlSecCryptoDLFunctions.transformChaCha20Poly1305GetKlass 344 8",
+    "_xmlSecCryptoDLFunctions.transformConcatKdfGetKlass 352 8",
+    "_xmlSecCryptoDLFunctions.transformDes3CbcGetKlass 360 8",
+    "_xmlSecCryptoDLFunctions.transformKWDes3GetKlass 368 8",
+    "_xmlSecCryptoDLFunctions.transformDhEsGetKlass 376 8",
+    "_xmlSecCryptoDLFunctions.transformDsaSha1GetKlass 384 8",
+    "_xmlSecCryptoDLFunctions.transformDsaSha256GetKlass 392 8",
+    "_xmlSecCryptoDLFunctions.transformEcdhGetKlass 400 8",
+    "_xmlSecCryptoDLFunctions.transformEcdsaRipemd160GetKlass 408 8",
+    "_xmlSecCryptoDLFunctions.transformEcdsaSha1GetKlass 416 8",
+    "_xmlSecCryptoDLFunctions.transformEcdsaSha224GetKlass 424 8",
+    "_xmlSecCryptoDLFunctions.transformEcdsaSha256GetKlass 432 8",
+    "_xmlSecCryptoDLFunctions.transformEcdsaSha384GetKlass 440 8",
+    "_xmlSecCryptoDLFunctions.transformEcdsaSha512GetKlass 448 8",
+    "_xmlSecCryptoDLFunctions.transformEcdsaSha3_224GetKlass 456 8",
+    "_xmlSecCryptoDLFunctions.transformEcdsaSha3_256GetKlass 464 8",
+    "_xmlSecCryptoDLFunctions.transformEcdsaSha3_384GetKlass 472 8",
+    "_xmlSecCryptoDLFunctions.transformEcdsaSha3_512GetKlass 480 8",
+    "_xmlSecCryptoDLFunctions.transformGost2001GostR3411_94GetKlass 488 8",
+    "_xmlSecCryptoDLFunctions.transformGostR3410_2012GostR3411_2012_256GetKlass 496 8",
+    "_xmlSecCryptoDLFunctions.transformGostR3410_2012GostR3411_2012_512GetKlass 504 8",
+    "_xmlSecCryptoDLFunctions.transformGostR3411_94GetKlass 512 8",
+    "_xmlSecCryptoDLFunctions.transformGostR3411_2012_256GetKlass 520 8",
+    "_xmlSecCryptoDLFunctions.transformGostR3411_2012_512GetKlass 528 8",
+    "_xmlSecCryptoDLFunctions.transformHkdfGetKlass 536 8",
+    "_xmlSecCryptoDLFunctions.transformHmacMd5GetKlass 544 8",
+    "_xmlSecCryptoDLFunctions.transformHmacRipemd160GetKlass 552 8",
+    "_xmlSecCryptoDLFunctions.transformHmacSha1GetKlass 560 8",
+    "_xmlSecCryptoDLFunctions.transformHmacSha224GetKlass 568 8",
+    "_xmlSecCryptoDLFunctions.transformHmacSha256GetKlass 576 8",
+    "_xmlSecCryptoDLFunctions.transformHmacSha384GetKlass 584 8",
+    "_xmlSecCryptoDLFunctions.transformHmacSha512GetKlass 592 8",
+    "_xmlSecCryptoDLFunctions.transformMLDSA44GetKlass 600 8",
+    "_xmlSecCryptoDLFunctions.transformMLDSA65GetKlass 608 8",
+    "_xmlSecCryptoDLFunctions.transformMLDSA87GetKlass 616 8",
+    "_xmlSecCryptoDLFunctions.transformMLKEM512GetKlass 624 8",
+    "_xmlSecCryptoDLFunctions.transformMLKEM768GetKlass 632 8",
+    "_xmlSecCryptoDLFunctions.transformMLKEM1024GetKlass 640 8",
+    "_xmlSecCryptoDLFunctions.transformMd5GetKlass 648 8",
+    "_xmlSecCryptoDLFunctions.transformPbkdf2GetKlass 656 8",
+    "_xmlSecCryptoDLFunctions.transformRipemd160GetKlass 664 8",
+    "_xmlSecCryptoDLFunctions.transformRsaMd5GetKlass 672 8",
+    "_xmlSecCryptoDLFunctions.transformRsaRipemd160GetKlass 680 8",
+    "_xmlSecCryptoDLFunctions.transformRsaSha1GetKlass 688 8",
+    "_xmlSecCryptoDLFunctions.transformRsaSha224GetKlass 696 8",
+    "_xmlSecCryptoDLFunctions.transformRsaSha256GetKlass 704 8",
+    "_xmlSecCryptoDLFunctions.transformRsaSha384GetKlass 712 8",
+    "_xmlSecCryptoDLFunctions.transformRsaSha512GetKlass 720 8",
+    "_xmlSecCryptoDLFunctions.transformRsaPssSha1GetKlass 728 8",
+    "_xmlSecCryptoDLFunctions.transformRsaPssSha224GetKlass 736 8",
+    "_xmlSecCryptoDLFunctions.transformRsaPssSha256GetKlass 744 8",
+    "_xmlSecCryptoDLFunctions.transformRsaPssSha384GetKlass 752 8",
+    "_xmlSecCryptoDLFunctions.transformRsaPssSha512GetKlass 760 8",
+    "_xmlSecCryptoDLFunctions.transformRsaPssSha3_224GetKlass 768 8",
+    "_xmlSecCryptoDLFunctions.transformRsaPssSha3_256GetKlass 776 8",
+    "_xmlSecCryptoDLFunctions.transformRsaPssSha3_384GetKlass 784 8",
+    "_xmlSecCryptoDLFunctions.transformRsaPssSha3_512GetKlass 792 8",
+    "_xmlSecCryptoDLFunctions.transformRsaPkcs1GetKlass 800 8",
+    "_xmlSecCryptoDLFunctions.transformRsaOaepGetKlass 808 8",
+    "_xmlSecCryptoDLFunctions.transformRsaOaepEnc11GetKlass 816 8",
+    "_xmlSecCryptoDLFunctions.transformSLHDSA_SHA2_128fGetKlass 824 8",
+    "_xmlSecCryptoDLFunctions.transformSLHDSA_SHA2_128sGetKlass 832 8",
+    "_xmlSecCryptoDLFunctions.transformSLHDSA_SHA2_192fGetKlass 840 8",
+    "_xmlSecCryptoDLFunctions.transformSLHDSA_SHA2_192sGetKlass 848 8",
+    "_xmlSecCryptoDLFunctions.transformSLHDSA_SHA2_256fGetKlass 856 8",
+    "_xmlSecCryptoDLFunctions.transformSLHDSA_SHA2_256sGetKlass 864 8",
+    "_xmlSecCryptoDLFunctions.transformEdDSAEd25519GetKlass 872 8",
+    "_xmlSecCryptoDLFunctions.transformEdDSAEd25519ctxGetKlass 880 8",
+    "_xmlSecCryptoDLFunctions.transformEdDSAEd25519phGetKlass 888 8",
+    "_xmlSecCryptoDLFunctions.transformEdDSAEd448GetKlass 896 8",
+    "_xmlSecCryptoDLFunctions.transformEdDSAEd448phGetKlass 904 8",
+    "_xmlSecCryptoDLFunctions.transformSha1GetKlass 912 8",
+    "_xmlSecCryptoDLFunctions.transformSha224GetKlass 920 8",
+    "_xmlSecCryptoDLFunctions.transformSha256GetKlass 928 8",
+    "_xmlSecCryptoDLFunctions.transformSha384GetKlass 936 8",
+    "_xmlSecCryptoDLFunctions.transformSha512GetKlass 944 8",
+    "_xmlSecCryptoDLFunctions.transformSha3_224GetKlass 952 8",
+    "_xmlSecCryptoDLFunctions.transformSha3_256GetKlass 960 8",
+    "_xmlSecCryptoDLFunctions.transformSha3_384GetKlass 968 8",
+    "_xmlSecCryptoDLFunctions.transformSha3_512GetKlass 976 8",
+    "_xmlSecCryptoDLFunctions.transformX25519GetKlass 984 8",
+    "_xmlSecCryptoDLFunctions.transformX448GetKlass 992 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppInit 1000 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppShutdown 1008 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppDefaultKeysMngrInit 1016 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppDefaultKeysMngrAdoptKey 1024 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppDefaultKeysMngrVerifyKey 1032 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppDefaultKeysMngrLoad 1040 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppDefaultKeysMngrSave 1048 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppKeysMngrCertLoad 1056 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppKeysMngrCertLoadMemory 1064 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppKeysMngrCrlLoad 1072 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppKeysMngrCrlLoadAndVerify 1080 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppKeysMngrCrlLoadMemory 1088 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppKeyLoad 1096 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppKeyLoadEx 1104 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppKeyLoadMemory 1112 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppPkcs12Load 1120 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppPkcs12LoadMemory 1128 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppKeyCertLoad 1136 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppKeyCertLoadMemory 1144 8",
+    "_xmlSecCryptoDLFunctions.cryptoAppDefaultPwdCallback 1152 8",
+    "_xmlSecDSigCtx 1584 8",
+    "_xmlSecDSigCtx.userData 0 8",
+    "_xmlSecDSigCtx.flags 8 4",
+    "_xmlSecDSigCtx.flags2 12 4",
+    "_xmlSecDSigCtx.keyInfoReadCtx 16 592",
+    "_xmlSecDSigCtx.keyInfoWriteCtx 608 592",
+    "_xmlSecDSigCtx.transformCtx 1200 168",
+    "_xmlSecDSigCtx.enabledReferenceUris 1368 4",
+    "_xmlSecDSigCtx.enabledReferenceTransforms 1376 8",
+    "_xmlSecDSigCtx.referencePreExecuteCallback 1384 8",
+    "_xmlSecDSigCtx.defSignMethodId 1392 8",
+    "_xmlSecDSigCtx.defC14NMethodId 1400 8",
+    "_xmlSecDSigCtx.defDigestMethodId 1408 8",
+    "_xmlSecDSigCtx.signKey 1416 8",
+    "_xmlSecDSigCtx.operation 1424 4",
+    "_xmlSecDSigCtx.result 1432 8",
+    "_xmlSecDSigCtx.status 1440 4",
+    "_xmlSecDSigCtx.failureReason 1444 4",
+    "_xmlSecDSigCtx.signMethod 1448 8",
+    "_xmlSecDSigCtx.c14nMethod 1456 8",
+    "_xmlSecDSigCtx.preSignMemBufMethod 1464 8",
+    "_xmlSecDSigCtx.signValueNode 1472 8",
+    "_xmlSecDSigCtx.id 1480 8",
+    "_xmlSecDSigCtx.signedInfoReferences 1488 40",
+    "_xmlSecDSigCtx.manifestReferences 1528 40",
+    "_xmlSecDSigCtx.reserved0 1568 8",
+    "_xmlSecDSigCtx.reserved1 1576 8",
+    "_xmlSecDSigReferenceCtx 264 8",
+    "_xmlSecDSigReferenceCtx.userData 0 8",
+    "_xmlSecDSigReferenceCtx.dsigCtx 8 8",
+    "_xmlSecDSigReferenceCtx.origin 16 4",
+    "_xmlSecDSigReferenceCtx.transformCtx 24 168",
+    "_xmlSecDSigReferenceCtx.digestMethod 192 8",
+    "_xmlSecDSigReferenceCtx.result 200 8",
+    "_xmlSecDSigReferenceCtx.status 208 4",
+    "_xmlSecDSigReferenceCtx.preDigestMemBufMethod 216 8",
+    "_xmlSecDSigReferenceCtx.id 224 8",
+    "_xmlSecDSigReferenceCtx.uri 232 8",
+    "_xmlSecDSigReferenceCtx.type 240 8",
+    "_xmlSecDSigReferenceCtx.reserved0 248 8",
+    "_xmlSecDSigReferenceCtx.reserved1 256 8",
+    "_xmlSecEncCtx 1528 8",
+    "_xmlSecEncCtx.userData 0 8",
+    "_xmlSecEncCtx.flags 8 4",
+    "_xmlSecEncCtx.flags2 12 4",
+    "_xmlSecEncCtx.mode 16 4",
+    "_xmlSecEncCtx.keyInfoReadCtx 24 592",
+    "_xmlSecEncCtx.keyInfoWriteCtx 616 592",
+    "_xmlSecEncCtx.transformCtx 1208 168",
+    "_xmlSecEncCtx.defEncMethodId 1376 8",
+    "_xmlSecEncCtx.encKey 1384 8",
+    "_xmlSecEncCtx.operation 1392 4",
+    "_xmlSecEncCtx.result 1400 8",
+    "_xmlSecEncCtx.resultBase64Encoded 1408 4",
+    "_xmlSecEncCtx.resultReplaced 1412 4",
+    "_xmlSecEncCtx.encMethod 1416 8",
+    "_xmlSecEncCtx.failureReason 1424 4",
+    "_xmlSecEncCtx.id 1432 8",
+    "_xmlSecEncCtx.type 1440 8",
+    "_xmlSecEncCtx.mimeType 1448 8",
+    "_xmlSecEncCtx.encoding 1456 8",
+    "_xmlSecEncCtx.recipient 1464 8",
+    "_xmlSecEncCtx.carriedKeyName 1472 8",
+    "_xmlSecEncCtx.encDataNode 1480 8",
+    "_xmlSecEncCtx.encMethodNode 1488 8",
+    "_xmlSecEncCtx.keyInfoNode 1496 8",
+    "_xmlSecEncCtx.cipherValueNode 1504 8",
+    "_xmlSecEncCtx.replacedNodeList 1512 8",
+    "_xmlSecEncCtx.reserved1 1520 8",
+    "_xmlSecKey 48 8",
+    "_xmlSecKey.name 0 8",
+    "_xmlSecKey.value 8 8",
+    "_xmlSecKey.dataList 16 8",
+    "_xmlSecKey.usage 24 4",
+    "_xmlSecKey.notValidBefore 32 8",
+    "_xmlSecKey.notValidAfter 40 8",
+    "_xmlSecKeyData 24 8",
+    "_xmlSecKeyData.id 0 8",
+    "_xmlSecKeyData.reserved0 8 8",
+    "_xmlSecKeyData.reserved1 16 8",
+    "_xmlSecKeyDataKlass 176 8",
+    "_xmlSecKeyDataKlass.klassSize 0 8",
+    "_xmlSecKeyDataKlass.objSize 8 8",
+    "_xmlSecKeyDataKlass.name 16 8",
+    "_xmlSecKeyDataKlass.usage 24 4",
+    "_xmlSecKeyDataKlass.href 32 8",
+    "_xmlSecKeyDataKlass.dataNodeName 40 8",
+    "_xmlSecKeyDataKlass.dataNodeNs 48 8",
+    "_xmlSecKeyDataKlass.initialize 56 8",
+    "_xmlSecKeyDataKlass.duplicate 64 8",
+    "_xmlSecKeyDataKlass.finalize 72 8",
+    "_xmlSecKeyDataKlass.generate 80 8",
+    "_xmlSecKeyDataKlass.getType 88 8",
+    "_xmlSecKeyDataKlass.getSize 96 8",
+    "_xmlSecKeyDataKlass.deprecated0 104 8",
+    "_xmlSecKeyDataKlass.xmlRead 112 8",
+    "_xmlSecKeyDataKlass.xmlWrite 120 8",
+    "_xmlSecKeyDataKlass.binRead 128 8",
+    "_xmlSecKeyDataKlass.binWrite 136 8",
+    "_xmlSecKeyDataKlass.debugDump 144 8",
+    "_xmlSecKeyDataKlass.debugXmlDump 152 8",
+    "_xmlSecKeyDataKlass.reserved0 160 8",
+    "_xmlSecKeyDataKlass.reserved1 168 8",
+    "_xmlSecKeyDataStore 24 8",
+    "_xmlSecKeyDataStore.id 0 8",
+    "_xmlSecKeyDataStore.reserved0 8 8",
+    "_xmlSecKeyDataStore.reserved1 16 8",
+    "_xmlSecKeyDataStoreKlass 56 8",
+    "_xmlSecKeyDataStoreKlass.klassSize 0 8",
+    "_xmlSecKeyDataStoreKlass.objSize 8 8",
+    "_xmlSecKeyDataStoreKlass.name 16 8",
+    "_xmlSecKeyDataStoreKlass.initialize 24 8",
+    "_xmlSecKeyDataStoreKlass.finalize 32 8",
+    "_xmlSecKeyDataStoreKlass.reserved0 40 8",
+    "_xmlSecKeyDataStoreKlass.reserved1 48 8",
+    "_xmlSecKeyInfoCtx 592 8",
+    "_xmlSecKeyInfoCtx.userData 0 8",
+    "_xmlSecKeyInfoCtx.flags 8 4",
+    "_xmlSecKeyInfoCtx.flags2 12 4",
+    "_xmlSecKeyInfoCtx.keysMngr 16 8",
+    "_xmlSecKeyInfoCtx.mode 24 4",
+    "_xmlSecKeyInfoCtx.enabledKeyData 32 40",
+    "_xmlSecKeyInfoCtx.base64LineSize 72 4",
+    "_xmlSecKeyInfoCtx.maxKeyInfoChildren 80 8",
+    "_xmlSecKeyInfoCtx.retrievalMethodCtx 88 168",
+    "_xmlSecKeyInfoCtx.maxRetrievalMethodLevel 256 4",
+    "_xmlSecKeyInfoCtx.keyInfoReferenceCtx 264 168",
+    "_xmlSecKeyInfoCtx.maxKeyInfoReferenceLevel 432 4",
+    "_xmlSecKeyInfoCtx.encCtx 440 8",
+    "_xmlSecKeyInfoCtx.maxEncryptedKeyLevel 448 4",
+    "_xmlSecKeyInfoCtx.certsVerificationTime 456 8",
+    "_xmlSecKeyInfoCtx.certsVerificationDepth 464 4",
+    "_xmlSecKeyInfoCtx.deprecated0 472 8",
+    "_xmlSecKeyInfoCtx.curRetrievalMethodLevel 480 4",
+    "_xmlSecKeyInfoCtx.curKeyInfoReferenceLevel 484 4",
+    "_xmlSecKeyInfoCtx.curEncryptedKeyLevel 488 4",
+    "_xmlSecKeyInfoCtx.operation 492 4",
+    "_xmlSecKeyInfoCtx.keyReq 496 80",
+    "_xmlSecKeyInfoCtx.reserved0 576 8",
+    "_xmlSecKeyInfoCtx.reserved1 584 8",
+    "_xmlSecKeyReq 80 8",
+    "_xmlSecKeyReq.keyId 0 8",
+    "_xmlSecKeyReq.keyType 8 4",
+    "_xmlSecKeyReq.keyUsage 12 4",
+    "_xmlSecKeyReq.keyBitsSize 16 8",
+    "_xmlSecKeyReq.keyUseWithList 24 40",
+    "_xmlSecKeyReq.reserved1 64 8",
+    "_xmlSecKeyReq.reserved2 72 8",
+    "_xmlSecKeyStore 24 8",
+    "_xmlSecKeyStore.id 0 8",
+    "_xmlSecKeyStore.reserved0 8 8",
+    "_xmlSecKeyStore.reserved1 16 8",
+    "_xmlSecKeyStoreKlass 64 8",
+    "_xmlSecKeyStoreKlass.klassSize 0 8",
+    "_xmlSecKeyStoreKlass.objSize 8 8",
+    "_xmlSecKeyStoreKlass.name 16 8",
+    "_xmlSecKeyStoreKlass.initialize 24 8",
+    "_xmlSecKeyStoreKlass.finalize 32 8",
+    "_xmlSecKeyStoreKlass.findKey 40 8",
+    "_xmlSecKeyStoreKlass.findKeyFromX509Data 48 8",
+    "_xmlSecKeyStoreKlass.reserved0 56 8",
+    "_xmlSecKeyUseWith 32 8",
+    "_xmlSecKeyUseWith.application 0 8",
+    "_xmlSecKeyUseWith.identifier 8 8",
+    "_xmlSecKeyUseWith.reserved1 16 8",
+    "_xmlSecKeyUseWith.reserved2 24 8",
+    "_xmlSecKeyX509DataValue 160 8",
+    "_xmlSecKeyX509DataValue.cert 0 32",
+    "_xmlSecKeyX509DataValue.crl 32 32",
+    "_xmlSecKeyX509DataValue.ski 64 32",
+    "_xmlSecKeyX509DataValue.subject 96 8",
+    "_xmlSecKeyX509DataValue.issuerName 104 8",
+    "_xmlSecKeyX509DataValue.issuerSerial 112 8",
+    "_xmlSecKeyX509DataValue.digestAlgorithm 120 8",
+    "_xmlSecKeyX509DataValue.digest 128 32",
+    "_xmlSecKeysMngr 56 8",
+    "_xmlSecKeysMngr.keysStore 0 8",
+    "_xmlSecKeysMngr.storesList 8 40",
+    "_xmlSecKeysMngr.getKey 48 8",
+    "_xmlSecNodeSet 56 8",
+    "_xmlSecNodeSet.nodes 0 8",
+    "_xmlSecNodeSet.doc 8 8",
+    "_xmlSecNodeSet.destroyDoc 16 4",
+    "_xmlSecNodeSet.type 20 4",
+    "_xmlSecNodeSet.op 24 4",
+    "_xmlSecNodeSet.next 32 8",
+    "_xmlSecNodeSet.prev 40 8",
+    "_xmlSecNodeSet.reserved 48 8",
+    "_xmlSecPtrList 40 8",
+    "_xmlSecPtrList.id 0 8",
+    "_xmlSecPtrList.data 8 8",
+    "_xmlSecPtrList.use 16 8",
+    "_xmlSecPtrList.max 24 8",
+    "_xmlSecPtrList.allocMode 32 4",
+    "_xmlSecPtrListKlass 40 8",
+    "_xmlSecPtrListKlass.name 0 8",
+    "_xmlSecPtrListKlass.duplicateItem 8 8",
+    "_xmlSecPtrListKlass.destroyItem 16 8",
+    "_xmlSecPtrListKlass.debugDumpItem 24 8",
+    "_xmlSecPtrListKlass.debugXmlDumpItem 32 8",
+    "_xmlSecQName2BitMaskInfo 24 8",
+    "_xmlSecQName2BitMaskInfo.qnameHref 0 8",
+    "_xmlSecQName2BitMaskInfo.qnameLocalPart 8 8",
+    "_xmlSecQName2BitMaskInfo.mask 16 4",
+    "_xmlSecQName2IntegerInfo 24 8",
+    "_xmlSecQName2IntegerInfo.qnameHref 0 8",
+    "_xmlSecQName2IntegerInfo.qnameLocalPart 8 8",
+    "_xmlSecQName2IntegerInfo.intValue 16 4",
+    "_xmlSecTransform 152 8",
+    "_xmlSecTransform.id 0 8",
+    "_xmlSecTransform.operation 8 4",
+    "_xmlSecTransform.status 12 4",
+    "_xmlSecTransform.hereNode 16 8",
+    "_xmlSecTransform.next 24 8",
+    "_xmlSecTransform.prev 32 8",
+    "_xmlSecTransform.inBuf 40 32",
+    "_xmlSecTransform.outBuf 72 32",
+    "_xmlSecTransform.inNodes 104 8",
+    "_xmlSecTransform.outNodes 112 8",
+    "_xmlSecTransform.expectedOutputSize 120 8",
+    "_xmlSecTransform.flags 128 8",
+    "_xmlSecTransform.inTotalSize 136 8",
+    "_xmlSecTransform.reserved0 144 8",
+    "_xmlSecTransformCtx 168 8",
+    "_xmlSecTransformCtx.userData 0 8",
+    "_xmlSecTransformCtx.flags 8 4",
+    "_xmlSecTransformCtx.maxDepth 12 4",
+    "_xmlSecTransformCtx.binaryChunkSize 16 8",
+    "_xmlSecTransformCtx.uriReadBytesLimit 24 8",
+    "_xmlSecTransformCtx.xpathOpsLimit 32 8",
+    "_xmlSecTransformCtx.enabledUris 40 4",
+    "_xmlSecTransformCtx.enabledTransforms 48 40",
+    "_xmlSecTransformCtx.preExecCallback 88 8",
+    "_xmlSecTransformCtx.parentKeyInfoCtx 96 8",
+    "_xmlSecTransformCtx.result 104 8",
+    "_xmlSecTransformCtx.status 112 4",
+    "_xmlSecTransformCtx.uri 120 8",
+    "_xmlSecTransformCtx.xptrExpr 128 8",
+    "_xmlSecTransformCtx.first 136 8",
+    "_xmlSecTransformCtx.last 144 8",
+    "_xmlSecTransformCtx.extraKeyData 152 8",
+    "_xmlSecTransformCtx.reserved0 160 8",
+    "_xmlSecTransformKlass 160 8",
+    "_xmlSecTransformKlass.klassSize 0 8",
+    "_xmlSecTransformKlass.objSize 8 8",
+    "_xmlSecTransformKlass.name 16 8",
+    "_xmlSecTransformKlass.href 24 8",
+    "_xmlSecTransformKlass.usage 32 4",
+    "_xmlSecTransformKlass.initialize 40 8",
+    "_xmlSecTransformKlass.finalize 48 8",
+    "_xmlSecTransformKlass.readNode 56 8",
+    "_xmlSecTransformKlass.writeNode 64 8",
+    "_xmlSecTransformKlass.setKeyReq 72 8",
+    "_xmlSecTransformKlass.setKey 80 8",
+    "_xmlSecTransformKlass.verify 88 8",
+    "_xmlSecTransformKlass.getDataType 96 8",
+    "_xmlSecTransformKlass.pushBin 104 8",
+    "_xmlSecTransformKlass.popBin 112 8",
+    "_xmlSecTransformKlass.pushXml 120 8",
+    "_xmlSecTransformKlass.popXml 128 8",
+    "_xmlSecTransformKlass.execute 136 8",
+    "_xmlSecTransformKlass.reserved0 144 8",
+    "_xmlSecTransformKlass.reserved1 152 8",
+    "xmlSecAllocModeExact 0",
+    "xmlSecAllocModeDouble 1",
+    "xmlSecBnBase64 0",
+    "xmlSecBnHex 1",
+    "xmlSecBnDec 2",
+    "xmlSecCheckVersionExactMatch 0",
+    "xmlSecCheckVersionABICompatible 1",
+    "xmlSecDSigFailureReasonUnknown 0",
+    "xmlSecDSigFailureReasonReference 1",
+    "xmlSecDSigFailureReasonSignature 2",
+    "xmlSecDSigFailureReasonKeyNotFound 3",
+    "xmlSecDSigReferenceOriginSignedInfo 0",
+    "xmlSecDSigReferenceOriginManifest 1",
+    "xmlSecDSigStatusUnknown 0",
+    "xmlSecDSigStatusSucceeded 1",
+    "xmlSecDSigStatusInvalid 2",
+    "xmlSecEncCtxModeEncryptedData 0",
+    "xmlSecEncCtxModeEncryptedKey 1",
+    "xmlSecEncFailureReasonUnknown 0",
+    "xmlSecEncFailureReasonKeyNotFound 1",
+    "xmlSecKeyDataFormatUnknown 0",
+    "xmlSecKeyDataFormatBinary 1",
+    "xmlSecKeyDataFormatPem 2",
+    "xmlSecKeyDataFormatDer 3",
+    "xmlSecKeyDataFormatPkcs8Pem 4",
+    "xmlSecKeyDataFormatPkcs8Der 5",
+    "xmlSecKeyDataFormatPkcs12 6",
+    "xmlSecKeyDataFormatCertPem 7",
+    "xmlSecKeyDataFormatCertDer 8",
+    "xmlSecKeyDataFormatEngine 9",
+    "xmlSecKeyDataFormatStore 10",
+    "xmlSecKeyInfoModeRead 0",
+    "xmlSecKeyInfoModeWrite 1",
+    "xmlSecNodeSetIntersection 0",
+    "xmlSecNodeSetSubtraction 1",
+    "xmlSecNodeSetUnion 2",
+    "xmlSecNodeSetNormal 0",
+    "xmlSecNodeSetInvert 1",
+    "xmlSecNodeSetTree 2",
+    "xmlSecNodeSetTreeWithoutComments 3",
+    "xmlSecNodeSetTreeInvert 4",
+    "xmlSecNodeSetTreeWithoutCommentsInvert 5",
+    "xmlSecNodeSetList 6",
+    "xmlSecTransformModeNone 0",
+    "xmlSecTransformModePush 1",
+    "xmlSecTransformModePop 2",
+    "xmlSecTransformOperationNone 0",
+    "xmlSecTransformOperationEncode 1",
+    "xmlSecTransformOperationDecode 2",
+    "xmlSecTransformOperationSign 3",
+    "xmlSecTransformOperationVerify 4",
+    "xmlSecTransformOperationEncrypt 5",
+    "xmlSecTransformOperationDecrypt 6",
+    "xmlSecTransformStatusNone 0",
+    "xmlSecTransformStatusWorking 1",
+    "xmlSecTransformStatusFinished 2",
+    "xmlSecTransformStatusOk 3",
+    "xmlSecTransformStatusFail 4"
+  ],
+  "probes": [
+    "version 1.3.14 1.3.14",
+    "init 0",
+    "crypto 0 0 0",
+    "check exact 1 abi 1",
+    "xmlSecDSigReferenceCtxListGetKlass same=1 name=dsig-reference-list",
+    "xmlSecKeyDataAesGetKlass same=1 klassSize=176 objSize=56 name=aes",
+    "xmlSecKeyDataAgreementMethodGetKlass same=1 klassSize=176 objSize=24 name=agreement-method",
+    "xmlSecKeyDataCamelliaGetKlass same=1 klassSize=176 objSize=56 name=camellia",
+    "xmlSecKeyDataChaCha20GetKlass same=1 klassSize=176 objSize=56 name=chacha20",
+    "xmlSecKeyDataConcatKdfGetKlass same=1 klassSize=176 objSize=56 name=concatkdf",
+    "xmlSecKeyDataDEREncodedKeyValueGetKlass same=1 klassSize=176 objSize=24 name=der-encoded-key-value",
+    "xmlSecKeyDataDerivedKeyGetKlass same=1 klassSize=176 objSize=24 name=derived-key",
+    "xmlSecKeyDataDesGetKlass null",
+    "xmlSecKeyDataDhGetKlass same=1 klassSize=176 objSize=32 name=dh",
+    "xmlSecKeyDataDsaGetKlass same=1 klassSize=176 objSize=32 name=dsa",
+    "xmlSecKeyDataEcGetKlass same=1 klassSize=176 objSize=32 name=ec",
+    "xmlSecKeyDataEdDSAGetKlass null",
+    "xmlSecKeyDataEncryptedKeyGetKlass same=1 klassSize=176 objSize=24 name=enc-key",
+    "xmlSecKeyDataGost2001GetKlass null",
+    "xmlSecKeyDataGostR3410_2012_256GetKlass null",
+    "xmlSecKeyDataGostR3410_2012_512GetKlass null",
+    "xmlSecKeyDataHkdfGetKlass same=1 klassSize=176 objSize=56 name=hkdf",
+    "xmlSecKeyDataHmacGetKlass same=1 klassSize=176 objSize=56 name=hmac",
+    "xmlSecKeyDataIdListGetKlass same=1 name=key-data-ids-list",
+    "xmlSecKeyDataKeyInfoReferenceGetKlass same=1 klassSize=176 objSize=24 name=key-info-reference",
+    "xmlSecKeyDataListGetKlass same=1 name=key-data-list",
+    "xmlSecKeyDataMLDSAGetKlass null",
+    "xmlSecKeyDataMLKEMGetKlass same=1 klassSize=176 objSize=32 name=ml-kem",
+    "xmlSecKeyDataNameGetKlass same=1 klassSize=176 objSize=24 name=key-name",
+    "xmlSecKeyDataPbkdf2GetKlass same=1 klassSize=176 objSize=56 name=pbkdf2",
+    "xmlSecKeyDataRawX509CertGetKlass same=1 klassSize=176 objSize=24 name=raw-x509-cert",
+    "xmlSecKeyDataRetrievalMethodGetKlass same=1 klassSize=176 objSize=24 name=retrieval-method",
+    "xmlSecKeyDataRsaGetKlass same=1 klassSize=176 objSize=32 name=rsa",
+    "xmlSecKeyDataSLHDSAGetKlass null",
+    "xmlSecKeyDataStorePtrListGetKlass same=1 name=key-data-store-list",
+    "xmlSecKeyDataValueGetKlass same=1 klassSize=176 objSize=24 name=key-value",
+    "xmlSecKeyDataX509GetKlass same=1 klassSize=176 objSize=32 name=x509",
+    "xmlSecKeyDataXdhGetKlass same=1 klassSize=176 objSize=32 name=xdh",
+    "xmlSecKeyPtrListGetKlass same=1 name=keys-list",
+    "xmlSecKeyUseWithPtrListGetKlass same=1 name=key-use-with-list",
+    "xmlSecSimpleKeysStoreGetKlass same=1 klassSize=64 objSize=64 name=simple-keys-store",
+    "xmlSecStringListGetKlass same=1 name=strings-list",
+    "xmlSecTransformAes128CbcGetKlass same=1 klassSize=160 objSize=288 name=aes128-cbc",
+    "xmlSecTransformAes128GcmGetKlass same=1 klassSize=160 objSize=288 name=aes128-gcm",
+    "xmlSecTransformAes192CbcGetKlass same=1 klassSize=160 objSize=288 name=aes192-cbc",
+    "xmlSecTransformAes192GcmGetKlass same=1 klassSize=160 objSize=288 name=aes192-gcm",
+    "xmlSecTransformAes256CbcGetKlass same=1 klassSize=160 objSize=288 name=aes256-cbc",
+    "xmlSecTransformAes256GcmGetKlass same=1 klassSize=160 objSize=288 name=aes256-gcm",
+    "xmlSecTransformBase64GetKlass same=1 klassSize=160 objSize=200 name=base64",
+    "xmlSecTransformCamellia128CbcGetKlass same=1 klassSize=160 objSize=288 name=camellia128-cbc",
+    "xmlSecTransformCamellia192CbcGetKlass same=1 klassSize=160 objSize=288 name=camellia192-cbc",
+    "xmlSecTransformCamellia256CbcGetKlass same=1 klassSize=160 objSize=288 name=camellia256-cbc",
+    "xmlSecTransformChaCha20GetKlass same=1 klassSize=160 objSize=288 name=chacha20",
+    "xmlSecTransformChaCha20Poly1305GetKlass same=1 klassSize=160 objSize=288 name=chacha20-poly1305",
+    "xmlSecTransformConcatKdfGetKlass same=1 klassSize=160 objSize=440 name=concatkdf",
+    "xmlSecTransformDes3CbcGetKlass null",
+    "xmlSecTransformDhEsGetKlass same=1 klassSize=160 objSize=432 name=dh-es",
+    "xmlSecTransformDsaSha1GetKlass same=1 klassSize=160 objSize=320 name=dsa-sha1",
+    "xmlSecTransformDsaSha256GetKlass same=1 klassSize=160 objSize=320 name=dsa-sha256",
+    "xmlSecTransformEcdhGetKlass same=1 klassSize=160 objSize=432 name=ecdh-es",
+    "xmlSecTransformEcdsaRipemd160GetKlass same=1 klassSize=160 objSize=320 name=ecdsa-ripemd160",
+    "xmlSecTransformEcdsaSha1GetKlass same=1 klassSize=160 objSize=320 name=ecdsa-sha1",
+    "xmlSecTransformEcdsaSha224GetKlass same=1 klassSize=160 objSize=320 name=ecdsa-sha224",
+    "xmlSecTransformEcdsaSha256GetKlass same=1 klassSize=160 objSize=320 name=ecdsa-sha256",
+    "xmlSecTransformEcdsaSha384GetKlass same=1 klassSize=160 objSize=320 name=ecdsa-sha384",
+    "xmlSecTransformEcdsaSha3_224GetKlass same=1 klassSize=160 objSize=320 name=ecdsa-sha3-224",
+    "xmlSecTransformEcdsaSha3_256GetKlass same=1 klassSize=160 objSize=320 name=ecdsa-sha3-256",
+    "xmlSecTransformEcdsaSha3_384GetKlass same=1 klassSize=160 objSize=320 name=ecdsa-sha3-384",
+    "xmlSecTransformEcdsaSha3_512GetKlass same=1 klassSize=160 objSize=320 name=ecdsa-sha3-512",
+    "xmlSecTransformEcdsaSha512GetKlass same=1 klassSize=160 objSize=320 name=ecdsa-sha512",
+    "xmlSecTransformEdDSAEd25519GetKlass null",
+    "xmlSecTransformEdDSAEd25519ctxGetKlass null",
+    "xmlSecTransformEdDSAEd25519phGetKlass null",
+    "xmlSecTransformEdDSAEd448GetKlass null",
+    "xmlSecTransformEdDSAEd448phGetKlass null",
+    "xmlSecTransformEnvelopedGetKlass same=1 klassSize=160 objSize=152 name=enveloped-signature",
+    "xmlSecTransformExclC14NGetKlass same=1 klassSize=160 objSize=192 name=exc-c14n",
+    "xmlSecTransformExclC14NWithCommentsGetKlass same=1 klassSize=160 objSize=192 name=exc-c14n-with-comments",
+    "xmlSecTransformGost2001GostR3411_94GetKlass null",
+    "xmlSecTransformGostR3410_2012GostR3411_2012_256GetKlass null",
+    "xmlSecTransformGostR3410_2012GostR3411_2012_512GetKlass null",
+    "xmlSecTransformGostR3411_2012_256GetKlass null",
+    "xmlSecTransformGostR3411_2012_512GetKlass null",
+    "xmlSecTransformGostR3411_94GetKlass null",
+    "xmlSecTransformHkdfGetKlass same=1 klassSize=160 objSize=440 name=hkdf",
+    "xmlSecTransformHmacMd5GetKlass same=1 klassSize=160 objSize=296 name=hmac-md5",
+    "xmlSecTransformHmacRipemd160GetKlass same=1 klassSize=160 objSize=296 name=hmac-ripemd160",
+    "xmlSecTransformHmacSha1GetKlass same=1 klassSize=160 objSize=296 name=hmac-sha1",
+    "xmlSecTransformHmacSha224GetKlass same=1 klassSize=160 objSize=296 name=hmac-sha224",
+    "xmlSecTransformHmacSha256GetKlass same=1 klassSize=160 objSize=296 name=hmac-sha256",
+    "xmlSecTransformHmacSha384GetKlass same=1 klassSize=160 objSize=296 name=hmac-sha384",
+    "xmlSecTransformHmacSha512GetKlass same=1 klassSize=160 objSize=296 name=hmac-sha512",
+    "xmlSecTransformIdListGetKlass same=1 name=transform-ids-list",
+    "xmlSecTransformInclC14N11GetKlass same=1 klassSize=160 objSize=192 name=c14n11",
+    "xmlSecTransformInclC14N11WithCommentsGetKlass same=1 klassSize=160 objSize=192 name=c14n11-with-comments",
+    "xmlSecTransformInclC14NGetKlass same=1 klassSize=160 objSize=192 name=c14n",
+    "xmlSecTransformInclC14NWithCommentsGetKlass same=1 klassSize=160 objSize=192 name=c14n-with-comments",
+    "xmlSecTransformInputURIGetKlass same=1 klassSize=160 objSize=176 name=input-uri",
+    "xmlSecTransformKWAes128GetKlass same=1 klassSize=160 objSize=288 name=kw-aes128",
+    "xmlSecTransformKWAes192GetKlass same=1 klassSize=160 objSize=288 name=kw-aes192",
+    "xmlSecTransformKWAes256GetKlass same=1 klassSize=160 objSize=288 name=kw-aes256",
+    "xmlSecTransformKWCamellia128GetKlass same=1 klassSize=160 objSize=288 name=kw-camellia128",
+    "xmlSecTransformKWCamellia192GetKlass same=1 klassSize=160 objSize=288 name=kw-camellia192",
+    "xmlSecTransformKWCamellia256GetKlass same=1 klassSize=160 objSize=288 name=kw-camellia256",
+    "xmlSecTransformKWDes3GetKlass null",
+    "xmlSecTransformMLDSA44GetKlass null",
+    "xmlSecTransformMLDSA65GetKlass null",
+    "xmlSecTransformMLDSA87GetKlass null",
+    "xmlSecTransformMLKEM1024GetKlass same=1 klassSize=160 objSize=200 name=ml-kem-1024",
+    "xmlSecTransformMLKEM512GetKlass same=1 klassSize=160 objSize=200 name=ml-kem-512",
+    "xmlSecTransformMLKEM768GetKlass same=1 klassSize=160 objSize=200 name=ml-kem-768",
+    "xmlSecTransformMd5GetKlass same=1 klassSize=160 objSize=200 name=md5",
+    "xmlSecTransformMemBufGetKlass same=1 klassSize=160 objSize=184 name=membuf-transform",
+    "xmlSecTransformPbkdf2GetKlass same=1 klassSize=160 objSize=440 name=pbkdf2",
+    "xmlSecTransformRelationshipGetKlass same=1 klassSize=160 objSize=160 name=relationship",
+    "xmlSecTransformRemoveXmlTagsC14NGetKlass same=1 klassSize=160 objSize=192 name=remove-xml-tags-transform",
+    "xmlSecTransformRipemd160GetKlass same=1 klassSize=160 objSize=200 name=ripemd160",
+    "xmlSecTransformRsaMd5GetKlass same=1 klassSize=160 objSize=320 name=rsa-md5",
+    "xmlSecTransformRsaOaepEnc11GetKlass same=1 klassSize=160 objSize=432 name=rsa-oaep-enc11",
+    "xmlSecTransformRsaOaepGetKlass same=1 klassSize=160 objSize=432 name=rsa-oaep-mgf1p",
+    "xmlSecTransformRsaPkcs1GetKlass same=1 klassSize=160 objSize=432 name=rsa-1_5",
+    "xmlSecTransformRsaPssSha1GetKlass same=1 klassSize=160 objSize=320 name=rsa-pss-sha1",
+    "xmlSecTransformRsaPssSha224GetKlass same=1 klassSize=160 objSize=320 name=rsa-pss-sha224",
+    "xmlSecTransformRsaPssSha256GetKlass same=1 klassSize=160 objSize=320 name=rsa-pss-sha256",
+    "xmlSecTransformRsaPssSha384GetKlass same=1 klassSize=160 objSize=320 name=rsa-pss-sha384",
+    "xmlSecTransformRsaPssSha3_224GetKlass same=1 klassSize=160 objSize=320 name=rsa-pss-sha3-224",
+    "xmlSecTransformRsaPssSha3_256GetKlass same=1 klassSize=160 objSize=320 name=rsa-pss-sha3-256",
+    "xmlSecTransformRsaPssSha3_384GetKlass same=1 klassSize=160 objSize=320 name=rsa-pss-sha3-384",
+    "xmlSecTransformRsaPssSha3_512GetKlass same=1 klassSize=160 objSize=320 name=rsa-pss-sha3-512",
+    "xmlSecTransformRsaPssSha512GetKlass same=1 klassSize=160 objSize=320 name=rsa-pss-sha512",
+    "xmlSecTransformRsaRipemd160GetKlass same=1 klassSize=160 objSize=320 name=rsa-ripemd160",
+    "xmlSecTransformRsaSha1GetKlass same=1 klassSize=160 objSize=320 name=rsa-sha1",
+    "xmlSecTransformRsaSha224GetKlass same=1 klassSize=160 objSize=320 name=rsa-sha224",
+    "xmlSecTransformRsaSha256GetKlass same=1 klassSize=160 objSize=320 name=rsa-sha256",
+    "xmlSecTransformRsaSha384GetKlass same=1 klassSize=160 objSize=320 name=rsa-sha384",
+    "xmlSecTransformRsaSha512GetKlass same=1 klassSize=160 objSize=320 name=rsa-sha512",
+    "xmlSecTransformSLHDSA_SHA2_128fGetKlass null",
+    "xmlSecTransformSLHDSA_SHA2_128sGetKlass null",
+    "xmlSecTransformSLHDSA_SHA2_192fGetKlass null",
+    "xmlSecTransformSLHDSA_SHA2_192sGetKlass null",
+    "xmlSecTransformSLHDSA_SHA2_256fGetKlass null",
+    "xmlSecTransformSLHDSA_SHA2_256sGetKlass null",
+    "xmlSecTransformSha1GetKlass same=1 klassSize=160 objSize=200 name=sha1",
+    "xmlSecTransformSha224GetKlass same=1 klassSize=160 objSize=200 name=sha224",
+    "xmlSecTransformSha256GetKlass same=1 klassSize=160 objSize=200 name=sha256",
+    "xmlSecTransformSha384GetKlass same=1 klassSize=160 objSize=200 name=sha384",
+    "xmlSecTransformSha3_224GetKlass same=1 klassSize=160 objSize=200 name=sha3-224",
+    "xmlSecTransformSha3_256GetKlass same=1 klassSize=160 objSize=200 name=sha3-256",
+    "xmlSecTransformSha3_384GetKlass same=1 klassSize=160 objSize=200 name=sha3-384",
+    "xmlSecTransformSha3_512GetKlass same=1 klassSize=160 objSize=200 name=sha3-512",
+    "xmlSecTransformSha512GetKlass same=1 klassSize=160 objSize=200 name=sha512",
+    "xmlSecTransformVisa3DHackGetKlass same=1 klassSize=160 objSize=160 name=Visa3DHackTransform",
+    "xmlSecTransformX25519GetKlass same=1 klassSize=160 objSize=432 name=x25519",
+    "xmlSecTransformX448GetKlass same=1 klassSize=160 objSize=432 name=x448",
+    "xmlSecTransformXPath2GetKlass same=1 klassSize=160 objSize=192 name=xpath2",
+    "xmlSecTransformXPathGetKlass same=1 klassSize=160 objSize=192 name=xpath",
+    "xmlSecTransformXPointerGetKlass same=1 klassSize=160 objSize=192 name=xpointer",
+    "xmlSecTransformXPointerLegacyGetKlass same=1 klassSize=160 objSize=192 name=xpointer-legacy",
+    "xmlSecTransformXmlParserGetKlass same=1 klassSize=160 objSize=160 name=xml-parser",
+    "xmlSecX509StoreGetKlass same=1 klassSize=56 objSize=32 name=x509-store",
+    "shutdown 0"
+  ]
+}
