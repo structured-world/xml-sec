@@ -21,6 +21,9 @@
 #include <xmlsec/xmldsig.h>
 #include <xmlsec/xmlenc.h>
 #include <xmlsec/xmltree.h>
+#ifndef XS_ORACLE
+#include <xmlsec/xs_resources.h>
+#endif
 
 /* Only the reason of a report is compared: the chain of reports above it
  * names the functions each library is built from. */
@@ -821,6 +824,61 @@ static void cipher_reference(void) {
     xsFreeDoc(doc);
 }
 
+#ifndef XS_ORACLE
+static int print_listed(void *userData, xsExternalResourceKind kind, xmlNodePtr element,
+                        int throughRetrieved, const xmlChar *uri, const xmlChar *key) {
+    xmlChar *name = xsNodeGetName(element);
+    (void)userData;
+    printf("  listed: kind=%d element=%s through=%d uri=%s key=%s\n", (int)kind,
+           (const char *)name, throughRetrieved, uri != NULL ? (const char *)uri : "(null)",
+           (const char *)key);
+    xsFree(name);
+    return 0;
+}
+#endif
+
+/* External resources read through a registered klass are listed: a
+ * Reference and a CipherReference whose chains run the reverse klass. The
+ * listing reads them as the operations do, the klass included. libxmlsec1
+ * has no listing: built against it, the program prints the listing this
+ * library is expected to make. */
+static void listed_through_klass(void) {
+    static const char envelope[] = "<Envelope xmlns=\"urn:envelope\"/>";
+    xmlDocPtr doc = xsReadMemory(envelope, (int)strlen(envelope), "listed.xml", NULL, 0);
+    xmlNodePtr signature =
+        xmlSecTmplSignatureCreate(doc, xmlSecTransformExclC14NId, xmlSecTransformHmacSha256Id, NULL);
+    xmlNodePtr reference;
+    xmlNodePtr tmpl;
+    xmlSecDSigCtxPtr dsig = xmlSecDSigCtxCreate(NULL);
+    xmlSecEncCtxPtr enc = xmlSecEncCtxCreate(NULL);
+    printf("listed through a klass\n");
+    xmlSecAddChildNode(xsDocGetRootElement(doc), signature);
+    reference = xmlSecTmplSignatureAddReference(signature, xmlSecTransformSha256Id, NULL,
+                                                BAD_CAST "example:payload", NULL);
+    xmlSecTmplReferenceAddTransform(reference, &reverse_klass);
+    dsig->enabledReferenceUris = xmlSecTransformUriTypeAny;
+    tmpl = xmlSecTmplEncDataCreate(doc, xmlSecTransformAes128CbcId, NULL, NULL, NULL, NULL);
+    reference = xmlSecTmplEncDataEnsureCipherReference(tmpl, BAD_CAST "example:cipher");
+    xmlSecTmplCipherReferenceAddTransform(reference, &reverse_klass);
+    xmlSecAddChildNode(xsDocGetRootElement(doc), tmpl);
+    enc->encKey = aes_key();
+    enc->transformCtx.enabledUris = xmlSecTransformUriTypeAny;
+#ifdef XS_ORACLE
+    printf("  listed: kind=3 element=Reference through=0 uri=example:payload "
+           "key=example:payload\n");
+    printf("  signing: 0\n");
+    printf("  listed: kind=2 element=CipherReference through=0 uri=example:cipher "
+           "key=example:cipher\n");
+    printf("  decryption: 0\n");
+#else
+    printf("  signing: %d\n", xsDSigCtxListResources(dsig, signature, print_listed, NULL));
+    printf("  decryption: %d\n", xsEncCtxListResources(enc, tmpl, print_listed, NULL));
+#endif
+    xmlSecEncCtxDestroy(enc);
+    xmlSecDSigCtxDestroy(dsig);
+    xsFreeDoc(doc);
+}
+
 int main(void) {
     xmlDocPtr doc;
 
@@ -971,6 +1029,7 @@ int main(void) {
     xsFreeDoc(doc);
     xmlSecErrorsSetCallback(record);
 
+    listed_through_klass();
     cipher_reference();
 
     xmlSecCryptoShutdown();

@@ -6,7 +6,10 @@
  * the input callbacks (xmlsec/io.h), a caller may list what an operation of
  * a signature or encryption context reads from outside its document, read
  * those resources itself and add their bytes to the context, which uses them
- * before asking the input callbacks.
+ * before asking the input callbacks, in its KeyInfo work as well.
+ *
+ * Bytes an operation reads cannot change under it: adding bytes from a
+ * callback of a running operation of the same context fails.
  */
 #ifndef __XS_RESOURCES_H__
 #define __XS_RESOURCES_H__
@@ -54,7 +57,9 @@ typedef int (*xsExternalResourceCallback)(void* userData,
  * Lists the external data signing the template tmpl with dsigCtx reads: the
  * external References of its SignedInfo, and of its Manifests unless the
  * context ignores them, under the library policy, the context's flags and
- * enabled reference URIs. A resource whose bytes were added is not listed.
+ * enabled reference URIs, their transforms read as signing reads them,
+ * registered klasses included. A resource whose bytes were added is not
+ * listed.
  *
  * Verification needs nothing from outside before the signature value
  * verified: the context reads KeyInfo itself, under the library policy's
@@ -85,10 +90,10 @@ XMLSEC_EXPORT int xsDSigCtxAddResource(xmlSecDSigCtxPtr dsigCtx,
 
 /*
  * Lists the external data decrypting the EncryptedData element node with
- * encCtx reads: its CipherReference, under the library policy. The
- * EncryptedKey, DerivedKey and AgreementMethod children of its KeyInfo are
- * read by the context's KeyInfo context through the input callbacks, as
- * libxmlsec1 reads them, and are not listed. A resource whose bytes were
+ * encCtx reads, under the library policy: its CipherReference, read as
+ * decryption reads it (the context's enabled URI types, registered klasses
+ * included), and, when the context has no encKey, the CipherReferences of
+ * the EncryptedKeys its KeyInfo context reads. A resource whose bytes were
  * added is not listed.
  *
  * Returns 0 on success or a negative value after an error report.
@@ -101,7 +106,7 @@ XMLSEC_EXPORT int xsEncCtxListResources(xmlSecEncCtxPtr encCtx,
 /*
  * Adds the dataSize bytes at data as the external resource key names (the
  * key a listing reports) for the decryptions of encCtx, read in place of the
- * input callbacks. A later call for the same key replaces the bytes. The
+ * input callbacks, an EncryptedKey's CipherReference included. A later call for the same key replaces the bytes. The
  * context keeps its own copy until xmlSecEncCtxReset or xmlSecEncCtxFinalize.
  *
  * Returns 0 on success or a negative value after an error report.

@@ -134,49 +134,141 @@ unsafe fn report_all(
     0
 }
 
-/// Whether the URI types `enabled` (a context's `xmlSecTransformUriType`
-/// mask) admit `uri`, as `xmlSecTransformCtxSetUri` checks when the
-/// operation reads the element; false after its report. A listing reads no
-/// element into the context, so it checks here.
-pub(crate) fn uri_enabled(here: Here, enabled: std::ffi::c_uint, uri: &str) -> bool {
-    let Ok(text) = CString::new(uri) else {
-        errors::invalid_data(here, std::ptr::null(), "a URI holding a NUL octet");
-        return false;
-    };
-    // SAFETY: a NUL-terminated URI.
-    let admitted =
-        unsafe { super::transforms::xmlSecTransformUriTypeCheck(enabled, text.as_ptr().cast()) };
-    if admitted != 1 {
-        errors::report(
-            here,
-            std::ptr::null(),
-            std::ptr::null(),
-            errors::R_INVALID_URI_TYPE,
-            &format!("uri={uri}"),
-        );
-        return false;
-    }
-    true
+/// What a context's supplied slot holds: the bytes, and whether an
+/// operation reads them now. A callback of that operation may reenter the
+/// library with the context, so the map is never changed or freed while it
+/// is read.
+struct SuppliedSlot {
+    map: Supplied,
+    /// The operations of the context reading the map now.
+    readers: std::cell::Cell<usize>,
+    /// The context released the bytes while an operation read them: the
+    /// last reader frees them.
+    released: std::cell::Cell<bool>,
 }
 
-/// The bytes supplied to the context whose slot is `slot`, if any.
+/// An operation's reading of a context's supplied bytes: the map stays as
+/// it is until the reading ends.
+pub(crate) struct Reading {
+    slot: std::ptr::NonNull<SuppliedSlot>,
+}
+
+impl Reading {
+    /// The bytes, for as long as the reading lasts.
+    pub(crate) fn map(&self) -> &Supplied {
+        // SAFETY: a live slot, neither changed nor freed while read.
+        unsafe { &self.slot.as_ref().map }
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        // SAFETY: a live slot; the last reader of a released one frees it.
+        unsafe {
+            let slot = self.slot.as_ref();
+            let readers = slot.readers.get() - 1;
+            slot.readers.set(readers);
+            if readers == 0 && slot.released.get() {
+                drop(Box::from_raw(self.slot.as_ptr()));
+            }
+        }
+    }
+}
+
+/// The bytes a caller added to the context an operation runs on, handed with
+/// the operation's state to the runs it drives, nested `KeyInfo` work
+/// included, which take them in place of the input callbacks.
+#[derive(Clone, Copy)]
+pub(crate) struct SuppliedBytes(std::ptr::NonNull<Supplied>);
+
+impl SuppliedBytes {
+    /// The bytes `reading` reads, for runs of the operation holding it.
+    pub(crate) fn of(reading: &Reading) -> Self {
+        Self(std::ptr::NonNull::from(reading.map()))
+    }
+
+    /// The bytes.
+    ///
+    /// # Safety
+    /// The operation that handed them on still holds its reading.
+    pub(crate) unsafe fn map<'a>(self) -> &'a Supplied {
+        // SAFETY: by the caller's contract.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+/// The bytes an operation handed to the runs of its chain context, read
+/// until the operation ends, when the runs stop seeing them.
+pub(crate) struct Handed {
+    _reading: Option<Reading>,
+    transforms: *mut super::transforms::ctx::XmlSecTransformCtx,
+}
+
+impl Drop for Handed {
+    fn drop(&mut self) {
+        // SAFETY: the operation's own chain context outlives the operation;
+        // a run already forgotten holds nothing to clear.
+        unsafe {
+            if !(*self.transforms).reserved0.is_null() {
+                super::transforms::ctx::run_budget(self.transforms).supplied = None;
+            }
+        }
+    }
+}
+
+/// Starts reading the bytes supplied to the context whose slot is `slot` for
+/// an operation whose chain context is `transforms`, handing them to its runs,
+/// nested `KeyInfo` work included, which take them in place of the input
+/// callbacks; the operation holds the result until it ends.
+///
+/// # Safety
+/// As for [`supplied`]; `transforms` is an initialized context that outlives
+/// the result.
+pub(crate) unsafe fn hand_to_run(
+    slot: *mut c_void,
+    transforms: *mut super::transforms::ctx::XmlSecTransformCtx,
+) -> Handed {
+    // SAFETY: by the caller's contract.
+    let reading = unsafe { supplied(slot) };
+    // SAFETY: by the caller's contract.
+    unsafe { super::transforms::ctx::run_budget(transforms) }.supplied =
+        reading.as_ref().map(SuppliedBytes::of);
+    Handed {
+        _reading: reading,
+        transforms,
+    }
+}
+
+/// The bytes supplied to the context whose slot is `slot`, read until the
+/// returned reading ends; `None` when nothing was supplied.
 ///
 /// # Safety
 /// `slot` is null or a context's supplied slot.
-pub(crate) unsafe fn supplied<'a>(slot: *mut c_void) -> Option<&'a Supplied> {
-    // SAFETY: by the caller's contract, a map `add` boxed.
-    unsafe { slot.cast::<Supplied>().as_ref() }
+pub(crate) unsafe fn supplied(slot: *mut c_void) -> Option<Reading> {
+    let slot = std::ptr::NonNull::new(slot.cast::<SuppliedSlot>())?;
+    // SAFETY: by the caller's contract, a slot `add` boxed.
+    let readers = unsafe { &slot.as_ref().readers };
+    readers.set(readers.get() + 1);
+    Some(Reading { slot })
 }
 
-/// Drops the bytes supplied to the context whose slot is `slot`.
+/// Releases the bytes supplied to the context whose slot is `slot`; an
+/// operation still reading them frees them when it ends.
 ///
 /// # Safety
-/// `slot` holds null or a context's supplied map.
+/// `slot` holds null or a context's supplied slot.
 pub(crate) unsafe fn release(slot: &mut *mut c_void) {
-    if !slot.is_null() {
-        // SAFETY: the map `add` boxed, released once.
-        drop(unsafe { Box::from_raw(slot.cast::<Supplied>()) });
-        *slot = std::ptr::null_mut();
+    let Some(held) = std::ptr::NonNull::new(slot.cast::<SuppliedSlot>()) else {
+        return;
+    };
+    *slot = std::ptr::null_mut();
+    // SAFETY: the slot `add` boxed, released once by its context.
+    unsafe {
+        if held.as_ref().readers.get() == 0 {
+            drop(Box::from_raw(held.as_ptr()));
+        } else {
+            held.as_ref().released.set(true);
+        }
     }
 }
 
@@ -206,6 +298,21 @@ unsafe fn add(
         errors::invalid_data(here, std::ptr::null(), "a key that is not UTF-8");
         return -1;
     };
+    // SAFETY: null or a slot `add` boxed.
+    if let Some(held) = unsafe { slot.cast::<SuppliedSlot>().as_ref() }
+        && held.readers.get() > 0
+    {
+        // A callback of the context's running operation: the operation
+        // reads the bytes it started with.
+        errors::report(
+            here,
+            std::ptr::null(),
+            std::ptr::null(),
+            errors::R_INVALID_STATUS,
+            "an operation of the context reads its resources",
+        );
+        return -1;
+    }
     let bytes = if size == 0 {
         Vec::new()
     } else {
@@ -213,11 +320,16 @@ unsafe fn add(
         unsafe { std::slice::from_raw_parts(data, size) }.to_vec()
     };
     if slot.is_null() {
-        *slot = Box::into_raw(Box::<Supplied>::default()).cast();
+        *slot = Box::into_raw(Box::new(SuppliedSlot {
+            map: Supplied::new(),
+            readers: std::cell::Cell::new(0),
+            released: std::cell::Cell::new(false),
+        }))
+        .cast();
     }
-    // SAFETY: the map `add` boxed.
-    let map = unsafe { &mut *slot.cast::<Supplied>() };
-    map.insert(key.to_owned(), bytes);
+    // SAFETY: the slot `add` boxed, read by no operation.
+    let held = unsafe { &mut *slot.cast::<SuppliedSlot>() };
+    held.map.insert(key.to_owned(), bytes);
     0
 }
 

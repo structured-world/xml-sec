@@ -118,12 +118,45 @@ fn added_bytes_replace_and_are_released() {
             -1,
             "a key is required"
         );
-        let map = supplied(slot).expect("bytes were added");
-        assert_eq!(map["k"], b"two!");
-        assert_eq!(map["e"], b"", "an empty resource keeps no bytes");
+        let reading = supplied(slot).expect("bytes were added");
+        assert_eq!(reading.map()["k"], b"two!");
+        assert_eq!(reading.map()["e"], b"", "an empty resource keeps no bytes");
+        drop(reading);
         release(&mut slot);
     }
     assert!(slot.is_null());
+}
+
+#[test]
+fn bytes_an_operation_reads_are_neither_changed_nor_freed() {
+    // A callback of a running operation may reenter the library with its
+    // context: adding bytes is refused while the operation reads them, and
+    // releasing them leaves them to the operation, which frees them when it
+    // ends, so the map it reads never changes under it.
+    let mut slot = std::ptr::null_mut();
+    let here = here!("xsDSigCtxAddResource");
+    // SAFETY: a slot owned by this test and NUL-terminated keys.
+    unsafe {
+        assert_eq!(
+            add(here, &mut slot, c"k".as_ptr().cast(), b"read".as_ptr(), 4),
+            0
+        );
+        let reading = supplied(slot).expect("bytes were added");
+        assert_eq!(
+            add(here, &mut slot, c"k".as_ptr().cast(), b"late".as_ptr(), 4),
+            -1,
+            "the operation reads the bytes"
+        );
+        assert_eq!(reading.map()["k"], b"read");
+        release(&mut slot);
+        assert!(slot.is_null(), "the context holds nothing more");
+        assert_eq!(
+            reading.map()["k"],
+            b"read",
+            "the operation still reads them"
+        );
+        drop(reading);
+    }
 }
 
 #[test]

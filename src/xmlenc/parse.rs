@@ -813,10 +813,11 @@ fn parse_indirect_key_info<'doc>(
 
 /// The `KeyInfo` an external `KeyInfoReference` `child` names by `uri`,
 /// read from the caller's bytes of its resource, the fragment selecting the
-/// `KeyInfo` inside it (XMLDSig 1.1 section 4.5.10); `None` when a listing
+/// `KeyInfo` inside it ([XMLDSig 1.1 section 4.5.10]); `None` when a listing
 /// found the document missing. The `CipherReference`s of its `EncryptedKey`s
 /// are resolved in that document, as a retrieved `EncryptedKey`'s are.
-/// https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-KeyInfoReference
+///
+/// [XMLDSig 1.1 section 4.5.10]: https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-KeyInfoReference
 fn parse_external_key_info<'doc>(
     child: Node<'doc, 'doc>,
     uri: &str,

@@ -534,6 +534,104 @@ fn an_encrypted_key_with_a_cipher_reference_carries_the_content_key() {
 }
 
 #[test]
+fn an_encrypted_keys_cipher_reference_is_listed_and_read_from_added_bytes() {
+    // The KeyInfo context reads the EncryptedKey of a context with no key,
+    // so its CipherReference is listed beside the content's; once both are
+    // added, the decryption reads them without opening any callback, the
+    // EncryptedKey's chain included.
+    own_process();
+    let plaintext = b"both parts added";
+    // SAFETY: the library, documents, contexts, keys and a manager set up and
+    // released here, on this thread alone.
+    unsafe {
+        start_up();
+        let (_, wrapped) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x5a; 16]);
+        let (_, cipher) = encrypted(aes128_cbc(), plaintext);
+        serve_by_uri(Vec::new());
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+            "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
+            "<CipherData><CipherReference URI=\"test:wrapped\"/></CipherData>",
+            "</EncryptedKey>",
+            "</KeyInfo>",
+            "<CipherData><CipherReference URI=\"test:cipher\"/></CipherData>",
+            "</EncryptedData>"
+        ));
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+        let mngr = xmlSecKeysMngrCreate();
+        (*mngr).get_key = Some(kek_or_read);
+        let ctx = xmlSecEncCtxCreate(mngr);
+        (*ctx).transform_ctx.enabled_uris = 0xFFFF;
+        let read = &raw mut (*ctx).key_info_read_ctx;
+        assert_eq!(encrypted_key::xmlSecKeyInfoCtxCreateEncCtx(read), 0);
+        (*(*read).enc_ctx.cast::<XmlSecEncCtx>())
+            .transform_ctx
+            .enabled_uris = 0xFFFF;
+        let list = |ctx| {
+            let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
+            let listed = crate::ffi::resources::xsEncCtxListResources(
+                ctx,
+                root,
+                Some(crate::ffi::resources::tests::collect),
+                (&raw mut entries).cast(),
+            );
+            assert_eq!(listed, 0, "the listing completes");
+            entries
+                .into_iter()
+                .map(|(kind, _, through, uri, key)| (kind, through, uri, key))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list(ctx),
+            [
+                (
+                    2,
+                    0,
+                    Some("test:wrapped".to_owned()),
+                    "test:wrapped".to_owned()
+                ),
+                (
+                    2,
+                    0,
+                    Some("test:cipher".to_owned()),
+                    "test:cipher".to_owned()
+                ),
+            ]
+        );
+        for (key, bytes) in [(c"test:wrapped", &wrapped), (c"test:cipher", &cipher)] {
+            assert_eq!(
+                crate::ffi::resources::xsEncCtxAddResource(
+                    ctx,
+                    key.as_ptr().cast(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                ),
+                0
+            );
+        }
+        assert!(list(ctx).is_empty(), "added resources are not listed");
+        let (result, reasons) = reported(|| xmlSecEncCtxDecryptToBuffer(ctx, root));
+        assert!(!result.is_null(), "the added parts decrypt: {reasons:?}");
+        assert_eq!(
+            std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result)),
+            plaintext
+        );
+        assert_eq!(
+            OPENS.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "no callback was asked"
+        );
+        xmlSecEncCtxDestroy(ctx);
+        xmlSecKeysMngrDestroy(mngr);
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
+#[test]
 fn an_encrypted_key_veto_comes_before_its_resource_is_read() {
     // A pre-execute callback refusing an EncryptedKey's chain runs before
     // its CipherReference is read, as libxmlsec1 runs it before pumping the

@@ -981,6 +981,11 @@ pub(super) unsafe fn decrypt_to_buffer(
             return encrypt_or_decrypt_to_buffer(ctx, node);
         }
         add_ids(node);
+        // The bytes the caller added are read for the whole decryption, and
+        // its KeyInfo work (an EncryptedKey's CipherReference) takes them in
+        // place of the callbacks.
+        let _reading =
+            super::super::resources::hand_to_run(ctx.reserved1, &raw mut ctx.transform_ctx);
         if read_enc_data(ctx, node, false) < 0 {
             errors::internal(here, std::ptr::null(), c"xmlSecEncCtxEncDataNodeRead");
             return std::ptr::null_mut();
@@ -1533,8 +1538,19 @@ unsafe fn read_cipher_data(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> c_int 
 /// # Safety
 /// `node` is a live node.
 unsafe fn read_cipher_reference(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> c_int {
+    // SAFETY: by the caller's contract; the context's own transform context.
+    unsafe { read_cipher_reference_into(&raw mut ctx.transform_ctx, node) }
+}
+
+/// [`read_cipher_reference`] into the chain context `transforms`.
+///
+/// # Safety
+/// `node` is a live node; `transforms` an initialized context.
+unsafe fn read_cipher_reference_into(
+    transforms: *mut super::super::transforms::ctx::XmlSecTransformCtx,
+    node: *mut XmlNode,
+) -> c_int {
     let here = here!("xmlSecEncCtxCipherReferenceNodeRead");
-    let transforms = &raw mut ctx.transform_ctx;
     let uri = attribute(node, "URI");
     // SAFETY: live nodes, the context's own transform context and the
     // copy freed here.
@@ -1887,14 +1903,18 @@ fn report_decryption_failure(here: errors::Here, error: &xml_sec::xmlenc::XmlEnc
     );
 }
 
-/// The resolver of a listing: the context's `KeyInfo` context finds the key
-/// itself and offers the core the content key, so the core consults no
-/// `EncryptedKey` and resolves no key while it lists.
-struct ContentKeyOffered;
+/// The resolver of a listing, which resolves no key: the context's `KeyInfo`
+/// context finds the key itself, reading the `EncryptedKey`s of the element
+/// when the caller set none, so the listing names theirs exactly then.
+struct ContentKeyOffered {
+    /// The `KeyInfo` context reads the `EncryptedKey`s of the element, as it
+    /// does unless the caller set the context's key.
+    consults: bool,
+}
 
 impl DecryptionKeyResolver for ContentKeyOffered {
     fn consults_encrypted_keys(&self) -> bool {
-        false
+        self.consults
     }
 
     fn resolve_key(
@@ -1908,8 +1928,11 @@ impl DecryptionKeyResolver for ContentKeyOffered {
 }
 
 /// The external resources decrypting the `EncryptedData` element `node`
-/// with `ctx` hands the core and the context has no bytes for, listed by the
-/// core under the current decryption policy; `None` after a report.
+/// with `ctx` reads and the context has no bytes for, listed by the core
+/// under the current decryption policy: its `CipherReference`, read as
+/// decryption reads it (the context's enabled URI types, its registered
+/// klasses), and the `CipherReference`s of the `EncryptedKey`s its `KeyInfo`
+/// context reads when the caller set no key; `None` after a report.
 ///
 /// # Safety
 /// `node` is a live node.
@@ -1919,6 +1942,72 @@ pub(crate) unsafe fn decryption_resources(
 ) -> Option<Vec<super::super::resources::Listed>> {
     let here = here!("xsEncCtxListResources");
     let pinned = Pinned::current(here)?;
+    // SAFETY: a live node.
+    let reference = unsafe { cipher_reference_of(node) };
+    // SAFETY: creates a context the listing owns.
+    let chain = unsafe { super::super::transforms::ctx::xmlSecTransformCtxCreate() };
+    if chain.is_null() {
+        errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxCreate");
+        return None;
+    }
+    // The reference is read into a chain of its own as decryption reads it
+    // into the context's: its URI type through the context's enabled types,
+    // its transforms through the registered klasses.
+    // SAFETY: a fresh chain context and live nodes.
+    let listed = unsafe {
+        (*chain).enabled_uris = ctx.transform_ctx.enabled_uris;
+        super::super::transforms::ctx::pin_run(chain, &pinned);
+        if reference.is_null() || read_cipher_reference_into(chain, reference) == 0 {
+            list_decryption(ctx, node, &pinned, chain)
+        } else {
+            None
+        }
+    };
+    // SAFETY: the chain created above, read by nothing after the listing.
+    unsafe { super::super::transforms::ctx::xmlSecTransformCtxDestroy(chain) };
+    listed
+}
+
+/// The `CipherReference` of the `EncryptedData` element `node`, or null.
+///
+/// # Safety
+/// `node` is a live node.
+unsafe fn cipher_reference_of(node: *mut XmlNode) -> *mut XmlNode {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let mut cur = first_element(node);
+        while !cur.is_null() && !is(cur, name!(xmlSecNodeCipherData), name!(xmlSecEncNs)) {
+            cur = next_element(cur);
+        }
+        let reference = if cur.is_null() {
+            cur
+        } else {
+            first_element(cur)
+        };
+        if is(
+            reference,
+            name!(xmlSecNodeCipherReference),
+            name!(xmlSecEncNs),
+        ) {
+            reference
+        } else {
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// The core's listing of the `EncryptedData` element `node`, whose
+/// `CipherReference` `chain` read.
+///
+/// # Safety
+/// `node` is a live node; `chain` a chain context read from its tree.
+unsafe fn list_decryption(
+    ctx: &mut XmlSecEncCtx,
+    node: *mut XmlNode,
+    pinned: &Pinned,
+    chain: *mut super::super::transforms::ctx::XmlSecTransformCtx,
+) -> Option<Vec<super::super::resources::Listed>> {
+    let here = here!("xsEncCtxListResources");
     let policy = std::sync::Arc::clone(&pinned.decryption);
     let (Some((slot, tree_node)), true) = (
         nodes::tree_node(node),
@@ -1951,10 +2040,22 @@ pub(crate) unsafe fn decryption_resources(
     };
     let empty = super::super::resources::Supplied::new();
     // SAFETY: the context's own supplied slot.
-    let supplied = unsafe { super::super::resources::supplied(ctx.reserved1) }.unwrap_or(&empty);
-    let mut context = DecryptContext::new(&ContentKeyOffered)
+    let reading = unsafe { super::super::resources::supplied(ctx.reserved1) };
+    let supplied = reading
+        .as_ref()
+        .map_or(&empty, super::super::resources::Reading::map);
+    let resolver = ContentKeyOffered {
+        consults: ctx.enc_key.is_null(),
+    };
+    // The snapshot leaves the tree readable for the klasses' objects.
+    // SAFETY: the chain read from this tree.
+    let callers = unsafe { KlassTransforms::reading(std::iter::once(chain)) };
+    let mut context = DecryptContext::new(&resolver)
         .shared_policy(policy)
         .external_resources(supplied);
+    if !callers.is_empty() {
+        context = context.caller_transforms(&callers);
+    }
     // An EncryptedData without EncryptionMethod is decrypted with the
     // context's default method, as `read_method_and_key` reads it.
     // SAFETY: a live node.
@@ -1985,15 +2086,6 @@ pub(crate) unsafe fn decryption_resources(
             return None;
         }
     };
-    // Decryption reads a reference only when the context enables its URI
-    // type.
-    for resource in &listed {
-        if let Some(uri) = resource.uri.as_deref()
-            && !super::super::resources::uri_enabled(here, ctx.transform_ctx.enabled_uris, uri)
-        {
-            return None;
-        }
-    }
     document
         .with_view(|view| super::super::resources::listed_in(view, slot, listed))
         .map_err(|error| errors::internal_with(here, std::ptr::null(), c"listed resources", &error))
@@ -2054,7 +2146,8 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
         return std::ptr::null_mut();
     };
     // SAFETY: the context's own supplied slot, untouched while it decrypts.
-    let supplied = unsafe { super::super::resources::supplied(ctx.reserved1) };
+    let reading = unsafe { super::super::resources::supplied(ctx.reserved1) };
+    let supplied = reading.as_ref().map(super::super::resources::Reading::map);
     // The snapshot leaves the tree readable for the input callbacks.
     // SAFETY: the context's read nodes.
     let Some(read) =

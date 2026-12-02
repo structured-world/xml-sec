@@ -23,10 +23,13 @@ transforms and key data of a context narrow further on top.
 Beside the input callbacks, a C caller may fetch external resources itself
 (`xmlsec/xs_resources.h`): `xsDSigCtxListResources` lists the external
 References signing a template reads, `xsEncCtxListResources` the
-`CipherReference` of an `EncryptedData`, each with its element, the URI as
-written and the key to add its bytes under; `xsDSigCtxAddResource` and
-`xsEncCtxAddResource` keep those bytes on the context, read instead of the
-callbacks (by verification only after the signature value verified). A
+`CipherReference` of an `EncryptedData` and, when the context has no key, those
+of the `EncryptedKey`s its `KeyInfo` context reads, each with its element, the
+URI as written and the key to add its bytes under; a listing reads the
+transforms as the operation does, registered klasses included.
+`xsDSigCtxAddResource` and `xsEncCtxAddResource` keep those bytes on the
+context, read instead of the callbacks, in the `KeyInfo` work as well (by
+verification only after the signature value verified). A
 verification needs nothing from outside before that: the context reads
 `KeyInfo` under the library policy's same-document key retrieval.
 
