@@ -96,6 +96,32 @@ pub struct CipherReferenceContext<'a> {
     callers: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
     /// What `callers` implements, read once for the operation.
     admitted: Option<crate::xmldsig::transforms::AdmittedCallers>,
+    /// Present while the operation lists what it needs instead of running:
+    /// a resource the caller did not supply is recorded and read as absent.
+    listing: Option<std::cell::RefCell<ResourceListing>>,
+}
+
+/// The external resources a listing found missing, and the element of the
+/// operation's document each retrieved document was reached through.
+#[derive(Default)]
+pub(super) struct ResourceListing {
+    pub(super) missing: Vec<MissingResource>,
+    /// The instructions of the operation's document whose retrieved documents
+    /// are being read, innermost last.
+    reached_through: Vec<crate::NodeId>,
+}
+
+/// A retrieved key document: its bytes and the base its relative URIs
+/// resolve against.
+pub(super) type KeyDocument = (Vec<u8>, Option<String>);
+
+/// One external resource a listing found missing.
+pub(super) struct MissingResource {
+    pub(super) kind: crate::xmldsig::ExternalResourceKind,
+    pub(super) key: String,
+    /// The element of the operation's document it is attributed to.
+    pub(super) element: crate::NodeId,
+    pub(super) through_retrieved: bool,
 }
 
 pub(super) trait ReferenceOperationGate {
@@ -238,22 +264,18 @@ impl<'a> CipherReferenceContext<'a> {
     pub(super) fn backend(&self) -> crate::XmlBackend {
         self.backend
     }
+    /// The bytes and base of the key document `uri` names from `node`, a
+    /// `kind` instruction whose URI class the caller already admitted;
+    /// `None` when a listing recorded it as missing.
     pub(super) fn resolve_key_reference(
         &self,
         node: Node<'_, '_>,
+        kind: crate::xmldsig::ExternalResourceKind,
         uri: &str,
-        allowed_uris: crate::xmldsig::UriTypeSet,
         transforms: &[crate::xmldsig::transforms::Transform],
         document_base: Option<&str>,
         xml_parse: &crate::document::XmlParseWorkBudget,
-    ) -> Result<(Vec<u8>, Option<String>), XmlEncError> {
-        if !allowed_uris.allows(uri) {
-            return Err(crate::policy::PolicyViolation::Algorithm {
-                operation: "encryption key retrieval URI",
-                algorithm: uri.into(),
-            }
-            .into());
-        }
+    ) -> Result<Option<KeyDocument>, XmlEncError> {
         let external = !uri.is_empty() && !uri.starts_with('#');
         crate::xmldsig::transforms::validate_signing_transform_policy(
             external,
@@ -275,6 +297,14 @@ impl<'a> CipherReferenceContext<'a> {
         } else {
             document_base.map(str::to_owned)
         };
+        if let Some(key) = resolved.as_deref().filter(|_| external) {
+            // Dereferencing refuses a fragment of an external key document
+            // whatever the bytes, so a listing does not ask for them.
+            crate::xmldsig::uri::refuse_external_fragment(key)?;
+            if self.listed_missing(kind, key, node) {
+                return Ok(None);
+            }
+        }
         let uri_resolver = self.external.bind(
             node.document(),
             self.id_attributes,
@@ -294,7 +324,7 @@ impl<'a> CipherReferenceContext<'a> {
             xml_parse,
             &uri_resolver,
         )?;
-        Ok((bytes, resolved))
+        Ok(Some((bytes, resolved)))
     }
 
     pub(super) fn bind_document<'doc>(
@@ -348,7 +378,70 @@ impl<'a> CipherReferenceContext<'a> {
             recipients_declined: false,
             callers: None,
             admitted: None,
+            listing: None,
         })
+    }
+
+    /// Lists the external resources the operation needs rather than failing
+    /// on the first one the caller did not supply.
+    pub(super) fn listing(mut self) -> Self {
+        self.listing = Some(std::cell::RefCell::default());
+        self
+    }
+
+    /// What the listing found missing, in the order the operation asked.
+    pub(super) fn take_missing(&self) -> Vec<MissingResource> {
+        self.listing
+            .as_ref()
+            .map(|listing| core::mem::take(&mut listing.borrow_mut().missing))
+            .unwrap_or_default()
+    }
+
+    /// Whether a listing records `key` as missing: the caller supplied no
+    /// bytes under it. `node` names it in the operation's document, or in a
+    /// retrieved document, when the instruction that retrieved that document
+    /// is the element it is attributed to.
+    fn listed_missing(
+        &self,
+        kind: crate::xmldsig::ExternalResourceKind,
+        key: &str,
+        node: Node<'_, '_>,
+    ) -> bool {
+        let Some(listing) = &self.listing else {
+            return false;
+        };
+        if self.external.has(key) {
+            return false;
+        }
+        let mut listing = listing.borrow_mut();
+        let (element, through_retrieved) = match listing.reached_through.first() {
+            Some(instruction) => (*instruction, true),
+            None => (node.id(), false),
+        };
+        listing.missing.push(MissingResource {
+            kind,
+            key: key.to_owned(),
+            element,
+            through_retrieved,
+        });
+        true
+    }
+
+    /// Runs `read` over the document `instruction` retrieved, so what the
+    /// listing finds missing inside it is attributed to the instruction of
+    /// the operation's document that the retrieval chain started from.
+    pub(super) fn reading_through<T>(
+        &self,
+        instruction: Node<'_, '_>,
+        read: impl FnOnce() -> T,
+    ) -> T {
+        let Some(listing) = &self.listing else {
+            return read();
+        };
+        listing.borrow_mut().reached_through.push(instruction.id());
+        let result = read();
+        listing.borrow_mut().reached_through.pop();
+        result
     }
 
     /// Resolve an original `xenc:CipherReference` without serializing its
@@ -445,6 +538,17 @@ impl<'a> CipherReferenceContext<'a> {
                 .map_err(|error| {
                     XmlEncError::InvalidStructure(format!("cipher reference XML Base: {error}"))
                 })?;
+            // A listing reads no ciphertext; one the caller has not supplied
+            // is recorded and stands empty, unless dereferencing would refuse
+            // it whatever the bytes.
+            crate::xmldsig::uri::refuse_external_fragment(&absolute)?;
+            if self.listed_missing(
+                crate::xmldsig::ExternalResourceKind::CipherReference,
+                &absolute,
+                node,
+            ) {
+                return Ok(Vec::new());
+            }
             self.execute_resolved_reference(node, &absolute, transforms, xml_parse, resolver)
         }
     }

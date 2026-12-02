@@ -394,6 +394,88 @@ pub(crate) unsafe fn open(
     })
 }
 
+/// Bytes the caller added for a resource, read in place of its callbacks.
+struct AddedResource {
+    data: *const u8,
+    len: usize,
+    sent: usize,
+}
+
+unsafe extern "C" fn added_matches(_uri: *const c_char) -> c_int {
+    0
+}
+
+unsafe extern "C" fn added_read(context: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int {
+    // SAFETY: the resource `open_bytes` boxed, its bytes live while the
+    // operation that added them reads them.
+    let resource = unsafe { &mut *context.cast::<AddedResource>() };
+    let wanted = usize::try_from(len).unwrap_or(0);
+    let count = (resource.len - resource.sent).min(wanted);
+    // SAFETY: `count` bytes of the resource and of the caller's buffer.
+    unsafe {
+        std::ptr::copy_nonoverlapping(resource.data.add(resource.sent), buffer.cast(), count);
+    }
+    resource.sent += count;
+    // At most `len`, a `c_int`.
+    c_int::try_from(count).unwrap_or(0)
+}
+
+unsafe extern "C" fn added_close(context: *mut c_void) -> c_int {
+    // SAFETY: the resource `open_bytes` boxed, closed once.
+    drop(unsafe { Box::from_raw(context.cast::<AddedResource>()) });
+    0
+}
+
+/// [`open`] over `bytes`, which the caller added for `uri`, in place of the
+/// callbacks: the URI is admitted under `classes` as an opened one is, and
+/// the bytes are read within the same per-resource and per-run limits.
+///
+/// # Safety
+/// As for [`open`]; `bytes` live until the transform is closed.
+pub(crate) unsafe fn open_bytes(
+    transform: *mut XmlSecTransform,
+    uri: *const u8,
+    classes: UriTypeSet,
+    bytes: &[u8],
+) -> c_int {
+    contain(-1, || {
+        let state = input_uri_or!(transform, "xmlSecTransformInputURIOpen", -1);
+        check!(
+            !uri.is_null(),
+            "xmlSecTransformInputURIOpen",
+            c"uri != NULL",
+            -1
+        );
+        check!(
+            state.callbacks.is_null(),
+            "xmlSecTransformInputURIOpen",
+            c"ctx->clbks == NULL",
+            -1
+        );
+        // SAFETY: `uri` is NUL-terminated.
+        let text = unsafe { CStr::from_ptr(uri.cast()) }.to_bytes();
+        let here = here!("xmlSecTransformInputURIOpen");
+        if !admits(classes, text) {
+            errors::uri_refused(here, c"input-uri".as_ptr(), text);
+            return -1;
+        }
+        state.context = Box::into_raw(Box::new(AddedResource {
+            data: bytes.as_ptr(),
+            len: bytes.len(),
+            sent: 0,
+        }))
+        .cast();
+        state.callbacks = Box::into_raw(Box::new(IoCallbacks {
+            matches: added_matches,
+            open: None,
+            read: Some(added_read),
+            close: Some(added_close),
+        }));
+        state.read = 0;
+        0
+    })
+}
+
 /// `xmlSecTransformInputURIClose`: closes the resource, when it is open and
 /// its callbacks can close it, and resets the transform to unopened; -1 when
 /// the close callback fails, the resource then being the caller's to release.

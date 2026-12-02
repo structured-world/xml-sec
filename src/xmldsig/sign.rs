@@ -1148,6 +1148,8 @@ pub(crate) fn decode_dsa_signing_key(
 mod dsa_import_tests;
 
 mod signature_value;
+
+mod external;
 pub use signature_value::sign_signature_value;
 
 impl SigningKey for DsaSigningKey {
@@ -1686,6 +1688,17 @@ impl<'a> SignContext<'a> {
     pub fn new(signing_key: &'a dyn SigningKey) -> Self {
         Self {
             signing_key: Some(signing_key),
+            ..Self::without_key()
+        }
+    }
+
+    /// A context with no key yet, which reads a template: it lists what
+    /// signing needs ([`Self::needed_resources`]) before the signer chose its
+    /// key. Signing with it fails for want of a key.
+    #[must_use]
+    pub fn without_key() -> Self {
+        Self {
+            signing_key: None,
             encapsulation_key: None,
             established_encapsulation: None,
             key_info_writer: None,
@@ -1718,20 +1731,8 @@ impl<'a> SignContext<'a> {
     /// its exact algorithm. KEM/HMAC alone does not authenticate the sender.
     pub fn new_encapsulation(key: &'a dyn crate::provider::KeyEncapsulationKey) -> Self {
         Self {
-            signing_key: None,
             encapsulation_key: Some(key),
-            established_encapsulation: None,
-            key_info_writer: None,
-            start_node_id: None,
-            id_attributes: &[],
-            external_resources: None,
-            template_selection: SignatureTemplateSelection::default(),
-            base64_line_size: None,
-            policy: Arc::new(crate::policy::SigningPolicy::default()),
-            identity: None,
-            provider: crate::provider::default_provider(),
-            xml_backend: crate::XmlBackend::default(),
-            caller_transforms: None,
+            ..Self::without_key()
         }
     }
 
@@ -2325,6 +2326,14 @@ impl<'a> SignContext<'a> {
         let Some(writer) = self.key_info_writer else {
             return Ok::<_, SigningError>((None, None));
         };
+        // A keyless context (`without_key`) has no key for the writer to
+        // describe: the refusal signing reports later, reported first.
+        let Some(signing_key) = self.signing_key else {
+            return Err(crate::key_establishment::KeyEstablishmentError::Structure(
+                "missing signing key",
+            )
+            .into());
+        };
         let certificates = budgets
             .certificates
             .get_or_insert_with(|| super::pkix::CertificateSession::new(&self.policy.resources));
@@ -2334,11 +2343,7 @@ impl<'a> SignContext<'a> {
         )
         .map_err(SigningError::from)?;
         let key_info_content = writer
-            .write_key_info_in_session(
-                self.signing_key.expect("ordinary signing request"),
-                self.provider,
-                &mut parsing,
-            )
+            .write_key_info_in_session(signing_key, self.provider, &mut parsing)
             .map_err(|error| match error {
                 KeyInfoWriteError::Policy(error) => SigningError::Policy(error),
                 error => SigningError::KeyInfo(error),

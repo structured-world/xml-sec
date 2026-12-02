@@ -40,7 +40,7 @@ pub(crate) mod agreement_method;
 pub(crate) mod derived_key;
 pub(crate) mod encrypted_key;
 pub(crate) mod key_source;
-mod process;
+pub(super) mod process;
 #[cfg(test)]
 mod tests;
 
@@ -244,6 +244,7 @@ pub(crate) unsafe extern "C" fn xmlSecEncCtxReset(ctx: *mut XmlSecEncCtx) {
                     *text = std::ptr::null_mut();
                 }
             }
+            super::resources::release(&mut context.reserved1);
             context.enc_data_node = std::ptr::null_mut();
             context.enc_method_node = std::ptr::null_mut();
             context.key_info_node = std::ptr::null_mut();

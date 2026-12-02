@@ -189,6 +189,9 @@ pub(crate) struct Spent {
     /// The side of the operation that uses the keys its `KeyInfo` reads
     /// find, fixed by its outermost read and handed to nested ones.
     pub(crate) serves: Option<Side>,
+    /// The bytes the caller added to the operation's context, which its
+    /// nested reads take in place of the input callbacks.
+    pub(crate) supplied: Option<super::resources::SuppliedBytes>,
 }
 
 /// The key candidates one `KeyInfo` read has inspected of the policy's

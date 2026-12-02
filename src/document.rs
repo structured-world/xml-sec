@@ -3300,6 +3300,21 @@ impl<'a> DocumentView<'a> {
         Ok(self.node_identity(node))
     }
 
+    /// The node `identity` names in this view's tree: the inverse of
+    /// [`Self::identity_of`], for a caller that received an identity from an
+    /// operation's result and holds the view of its document.
+    ///
+    /// # Errors
+    /// [`XmlDocumentError::ForeignIdentity`] for an identity of another
+    /// document, [`XmlDocumentError::StaleIdentity`] for one of another
+    /// generation, [`XmlDocumentError::MissingNode`] when it names no node.
+    pub fn node_of_identity(
+        self,
+        identity: NodeIdentity,
+    ) -> Result<Node<'a, 'a>, XmlDocumentError> {
+        self.resolve_node(identity)
+    }
+
     pub(crate) fn node_identity(self, node: Node<'_, '_>) -> NodeIdentity {
         NodeIdentity {
             document: self.identity,

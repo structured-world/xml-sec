@@ -175,6 +175,77 @@ fn mark_failed(ctx: &mut XmlSecDSigCtx, reason: c_int) {
     }
 }
 
+/// Starts the run of the context's own chain under `pinned`: the signature's
+/// chain reads its methods under that revision too (an HMAC method keeps the
+/// revision it was read under for its key), and the bytes the caller added
+/// are read for the whole operation, its `KeyInfo` work (an `EncryptedKey`'s
+/// `CipherReference`) taking them in place of the callbacks.
+///
+/// # Safety
+/// The context's chain is still empty.
+unsafe fn begin_run(ctx: &mut XmlSecDSigCtx, pinned: &Pinned) -> super::super::resources::Handed {
+    // SAFETY: by the caller's contract; the context's own slot and chain.
+    unsafe {
+        super::super::transforms::ctx::restart_run(&raw mut ctx.transform_ctx, pinned);
+        super::super::resources::hand_to_run(&mut ctx.reserved1, &raw mut ctx.transform_ctx)
+    }
+}
+
+/// Walks the children of the `Signature` element `node` as libxmlsec1's
+/// `xmlSecDSigCtxProcessSignatureNode` does: `SignedInfo`, `SignatureValue`,
+/// an optional `KeyInfo`, then `Object`s, each read as it is reached (its
+/// `Manifest`s when `manifests` processes them), and nothing else, refused
+/// where the walk reaches it. Returns the `SignedInfo`, `SignatureValue` and
+/// `KeyInfo` (or null), or `None` after a report.
+///
+/// # Safety
+/// `node` is a live `Signature` element.
+unsafe fn walk_signature(
+    ctx: &mut XmlSecDSigCtx,
+    node: *mut XmlNode,
+    (max_references, pinned): (usize, &Pinned),
+    manifests: ManifestProcessing,
+) -> Option<(*mut XmlNode, *mut XmlNode, *mut XmlNode)> {
+    let here = here!("xmlSecDSigCtxProcessSignatureNode");
+    // SAFETY: live nodes of the caller's tree throughout.
+    unsafe {
+        let signed_info = first_element(node);
+        if !is(signed_info, name!(xmlSecNodeSignedInfo)) {
+            errors::invalid_node(here, signed_info, "SignedInfo", std::ptr::null());
+            return None;
+        }
+        let sign_value = next_element(signed_info);
+        if !is(sign_value, name!(xmlSecNodeSignatureValue)) {
+            errors::invalid_node(here, sign_value, "SignatureValue", std::ptr::null());
+            return None;
+        }
+        let mut cur = next_element(sign_value);
+        let key_info = if is(cur, name!(xmlSecNodeKeyInfo)) {
+            let found = cur;
+            cur = next_element(cur);
+            found
+        } else {
+            std::ptr::null_mut()
+        };
+        while is(cur, name!(xmlSecNodeObject)) {
+            // The effective policy, the context's flag applied, decides: the
+            // core never processes an ignored Manifest, so none is read.
+            if manifests == ManifestProcessing::Process
+                && read_object(ctx, cur, (max_references, pinned)) < 0
+            {
+                errors::internal(here, std::ptr::null(), c"xmlSecDSigCtxProcessObjectNode");
+                return None;
+            }
+            cur = next_element(cur);
+        }
+        if !cur.is_null() {
+            errors::unexpected_node(here, cur, std::ptr::null());
+            return None;
+        }
+        Some((signed_info, sign_value, key_info))
+    }
+}
+
 /// libxmlsec1's `xmlSecDSigCtxProcessSignatureNode`: reads the signature,
 /// takes its key and runs the core operation on it.
 ///
@@ -205,10 +276,8 @@ unsafe fn process_signature_node(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) ->
     let Some(pinned) = Pinned::current(here) else {
         return -1;
     };
-    // The signature's own chain reads its methods under that revision too:
-    // an HMAC method keeps the revision it was read under for its key.
     // SAFETY: the context's own transform context, its chain still empty.
-    unsafe { super::super::transforms::ctx::restart_run(&raw mut ctx.transform_ctx, &pinned) };
+    let _handed = unsafe { begin_run(ctx, &pinned) };
     let policies = match operation_policies(ctx, &pinned) {
         Ok(policies) => policies,
         Err(violation) => {
@@ -237,40 +306,12 @@ unsafe fn process_signature_node(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) ->
         }
         ctx.id = attribute(node, "Id");
 
-        let signed_info = first_element(node);
-        if !is(signed_info, name!(xmlSecNodeSignedInfo)) {
-            errors::invalid_node(here, signed_info, "SignedInfo", std::ptr::null());
+        let Some((signed_info, sign_value, key_info)) =
+            walk_signature(ctx, node, (max_references, &pinned), manifests)
+        else {
             return -1;
-        }
-        let mut cur = next_element(signed_info);
-        if !is(cur, name!(xmlSecNodeSignatureValue)) {
-            errors::invalid_node(here, cur, "SignatureValue", std::ptr::null());
-            return -1;
-        }
-        ctx.sign_value_node = cur;
-        cur = next_element(cur);
-        let key_info = if is(cur, name!(xmlSecNodeKeyInfo)) {
-            let found = cur;
-            cur = next_element(cur);
-            found
-        } else {
-            std::ptr::null_mut()
         };
-        while is(cur, name!(xmlSecNodeObject)) {
-            // The effective policy, the context's flag applied, decides: the
-            // core never processes an ignored Manifest, so none is read.
-            if manifests == ManifestProcessing::Process
-                && read_object(ctx, cur, (max_references, &pinned)) < 0
-            {
-                errors::internal(here, std::ptr::null(), c"xmlSecDSigCtxProcessObjectNode");
-                return -1;
-            }
-            cur = next_element(cur);
-        }
-        if !cur.is_null() {
-            errors::unexpected_node(here, cur, std::ptr::null());
-            return -1;
-        }
+        ctx.sign_value_node = sign_value;
 
         let Some(first_reference) = read_signed_info(ctx, signed_info) else {
             errors::internal(
@@ -332,10 +373,16 @@ unsafe fn run_operation(
                     Side::Sign,
                     external_spent(&raw mut ctx.transform_ctx),
                 );
-                let Ok(keys) = shared_resource_keys(node, &policy, &pending) else {
+                // Read for the whole signing: a callback adding bytes to the
+                // context is refused until it ends.
+                let reading = super::super::resources::supplied(ctx.reserved1);
+                let supplied = reading.as_ref().map(super::super::resources::Reading::map);
+                let Ok(keys) = shared_resource_keys(node, &policy, &pending, supplied.is_some())
+                else {
                     return -1;
                 };
-                let Some(resources) = read_all(pending, keys, xsNodeGetDoc(node), &mut scope)
+                let Some(resources) =
+                    read_all(pending, keys, supplied, xsNodeGetDoc(node), &mut scope)
                 else {
                     errors::internal(
                         here!("xmlSecDSigCtxProcessSignatureNode"),
@@ -344,7 +391,7 @@ unsafe fn run_operation(
                     );
                     return -1;
                 };
-                run_signing(ctx, node, &policy, resources)
+                run_signing(ctx, node, &policy, (resources, supplied))
             }
             // Verification reads a resource only when the core dereferences
             // it, after the SignatureValue verified.
@@ -395,6 +442,16 @@ fn operation_policies(
     ctx: &XmlSecDSigCtx,
     pinned: &Pinned,
 ) -> Result<OperationPolicies, PolicyViolation> {
+    policies_for(ctx, pinned, ctx.operation == OPERATION_SIGN)
+}
+
+/// The signing policy of `pinned` with the context's flags applied, when
+/// `sign`, or its verification policy.
+fn policies_for(
+    ctx: &XmlSecDSigCtx,
+    pinned: &Pinned,
+    sign: bool,
+) -> Result<OperationPolicies, PolicyViolation> {
     macro_rules! select {
         ($policy:expr) => {{
             let mut policy = Arc::clone($policy);
@@ -419,7 +476,7 @@ fn operation_policies(
             policy
         }};
     }
-    Ok(if ctx.operation == OPERATION_SIGN {
+    Ok(if sign {
         OperationPolicies::Sign(select!(&pinned.signing))
     } else {
         OperationPolicies::Verify(select!(&pinned.verification))
@@ -575,14 +632,17 @@ unsafe fn read_pending(
 }
 
 /// The key each resource of `pending` resolves to in the document of `node`,
-/// so references whose URIs resolve to one key read their resource once;
-/// none for a single resource, which needs no keys. `Err` after a report.
+/// so references whose URIs resolve to one key read their resource once and
+/// a resource the caller `supplied` is not read; none for a single resource
+/// of a context without supplied bytes, which needs no keys. `Err` after a
+/// report.
 fn shared_resource_keys(
     node: *mut XmlNode,
     policy: &SigningPolicy,
     pending: &[PendingResource],
+    supplied: bool,
 ) -> Result<Option<Vec<String>>, ()> {
-    if pending.len() < 2 {
+    if pending.is_empty() || pending.len() < 2 && !supplied {
         return Ok(None);
     }
     let resolved = xml_sec_libxml2::document::with_document(node, policy, |document, _| {
@@ -612,13 +672,15 @@ fn shared_resource_keys(
 /// Every resource of `pending` read under the operation `scope`, one
 /// allowance across them all, as signing digests each of them; `None` after
 /// a report. With `keys`, the key each resolves to, a resource two
-/// references name is read and charged once, for the first of them.
+/// references name is read and charged once, for the first of them, and a
+/// resource whose key the caller `supplied` bytes for is not read.
 ///
 /// # Safety
 /// As for [`read_pending`].
 unsafe fn read_all(
     pending: Vec<PendingResource>,
     keys: Option<Vec<String>>,
+    supplied: Option<&super::super::resources::Supplied>,
     doc: *mut XmlDoc,
     scope: &mut ResourceScope<'_>,
 ) -> Option<ReadResources> {
@@ -627,7 +689,7 @@ unsafe fn read_all(
     let mut keys = keys.map(Vec::into_iter);
     for resource in pending {
         if let Some(key) = keys.as_mut().and_then(Iterator::next)
-            && !read.insert(key)
+            && (supplied.is_some_and(|supplied| supplied.contains_key(&key)) || !read.insert(key))
         {
             continue;
         }
@@ -1356,9 +1418,18 @@ unsafe fn run_verification(
     // resource is missing, so the refusal is kept here and nothing more is
     // read after it.
     let exhausted = std::cell::Cell::new(false);
+    // Read for the whole verification: a callback adding bytes to the
+    // context is refused until it ends.
+    // SAFETY: the context's own supplied slot.
+    let reading = unsafe { super::super::resources::supplied(ctx.reserved1) };
     // The read stops at the same policy's limits chunk by chunk, so the most
     // the core can take needs no separate bound here.
     let fetch = |key: &str, _most: usize| {
+        // Bytes the caller supplied stand in for the input callbacks; the
+        // core charges them as it charges every external resource.
+        if let Some(bytes) = reading.as_ref().and_then(|reading| reading.map().get(key)) {
+            return Some(bytes.clone());
+        }
         if exhausted.get() {
             return None;
         }
@@ -1623,6 +1694,179 @@ unsafe fn keep(buffer: *mut XmlSecBuffer, bytes: &[u8]) -> bool {
     true
 }
 
+/// Reads the `Reference`s of the template `tmpl` into the context's lists,
+/// its Manifests' when `manifests`, as signing reads them: each reference's
+/// URI through the context's enabled reference URIs and its transforms
+/// through the registered klasses. -1 after a report.
+///
+/// # Safety
+/// `tmpl` is a live node; the context's lists are empty.
+unsafe fn read_template_references(
+    ctx: &mut XmlSecDSigCtx,
+    tmpl: *mut XmlNode,
+    (max_references, pinned): (usize, &Pinned),
+    manifests: ManifestProcessing,
+) -> c_int {
+    let here = here!("xmlSecDSigCtxProcessSignatureNode");
+    // SAFETY: live nodes of the caller's tree.
+    unsafe {
+        if !is(tmpl, name!(xmlSecNodeSignature)) {
+            errors::invalid_node(here, tmpl, "Signature", std::ptr::null());
+            return -1;
+        }
+        // The template is walked as signing walks it: a child signing
+        // refuses is refused before any Object after it is read.
+        let Some((signed_info, _, _)) =
+            walk_signature(ctx, tmpl, (max_references, pinned), manifests)
+        else {
+            return -1;
+        };
+        // The references follow SignedInfo's two method elements.
+        let mut first = first_element(signed_info);
+        while !first.is_null() && !is(first, name!(xmlSecNodeReference)) {
+            first = next_element(first);
+        }
+        read_references(ctx, first, (max_references, pinned))
+    }
+}
+
+/// The external resources signing the template `tmpl` with `ctx` reads and
+/// the context has no bytes for, listed by the core under the signing policy
+/// with the context's flags applied; `None` after a report. The template's
+/// references are read as signing reads them, so a URI type the context does
+/// not enable is refused and a transform a registered klass implements is
+/// admitted; the context's lists are left empty, as found.
+///
+/// # Safety
+/// `tmpl` is a live node.
+pub(crate) unsafe fn signing_resources(
+    ctx: &mut XmlSecDSigCtx,
+    tmpl: *mut XmlNode,
+) -> Option<Vec<super::super::resources::Listed>> {
+    let here = here!("xsDSigCtxListResources");
+    // SAFETY: the context's own lists.
+    let held = unsafe {
+        xmlSecPtrListGetSize(&raw mut ctx.signed_info_references)
+            + xmlSecPtrListGetSize(&raw mut ctx.manifest_references)
+    };
+    if held != 0 {
+        errors::assertion(
+            here,
+            c"xmlSecPtrListGetSize(&(dsigCtx->signedInfoReferences)) == 0",
+        );
+        return None;
+    }
+    let pinned = Pinned::current(here)?;
+    let policy = match policies_for(ctx, &pinned, true) {
+        Ok(OperationPolicies::Sign(policy)) => policy,
+        Ok(OperationPolicies::Verify(_)) => {
+            errors::internal(here, std::ptr::null(), c"signing policy");
+            return None;
+        }
+        Err(violation) => {
+            errors::report(
+                here,
+                std::ptr::null(),
+                std::ptr::null(),
+                errors::R_INVALID_CONFIG,
+                &violation.to_string(),
+            );
+            return None;
+        }
+    };
+    let operation = ctx.operation;
+    ctx.operation = OPERATION_SIGN;
+    // SAFETY: a live node and the context's empty lists.
+    let read = unsafe {
+        read_template_references(
+            ctx,
+            tmpl,
+            (policy.resources.max_references, &pinned),
+            policy.manifest_processing,
+        )
+    };
+    let listed = if read < 0 {
+        None
+    } else {
+        // SAFETY: the references just read, from this live tree.
+        unsafe { list_read_template(ctx, tmpl, policy) }
+    };
+    ctx.operation = operation;
+    // SAFETY: the context's own lists, holding the contexts read above.
+    unsafe {
+        super::super::list::xmlSecPtrListEmpty(&raw mut ctx.signed_info_references);
+        super::super::list::xmlSecPtrListEmpty(&raw mut ctx.manifest_references);
+    }
+    listed
+}
+
+/// The core's listing of the template `tmpl` whose references `ctx` read,
+/// under `policy`, with the registered klasses of their chains.
+///
+/// # Safety
+/// `tmpl` is a live node; the context's reference contexts are read from
+/// its tree.
+unsafe fn list_read_template(
+    ctx: &mut XmlSecDSigCtx,
+    tmpl: *mut XmlNode,
+    policy: Arc<SigningPolicy>,
+) -> Option<Vec<super::super::resources::Listed>> {
+    let here = here!("xsDSigCtxListResources");
+    let (Some(external), Some((slot, _))) = (external_of(tmpl), nodes::tree_node(tmpl)) else {
+        errors::internal(here, std::ptr::null(), c"node identity");
+        return None;
+    };
+    let (document, _) = match xml_sec_libxml2::document::snapshot(tmpl, &*policy) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            errors::xml_failed_with(
+                here,
+                std::ptr::null(),
+                c"xsDSigCtxListResources",
+                &error.to_string(),
+            );
+            return None;
+        }
+    };
+    let Some(template) = identity_in(&document, external) else {
+        errors::internal(here, std::ptr::null(), c"node identity");
+        return None;
+    };
+    let none = super::super::resources::Supplied::new();
+    // SAFETY: the context's own supplied slot.
+    let reading = unsafe { super::super::resources::supplied(ctx.reserved1) };
+    let supplied = reading
+        .as_ref()
+        .map_or(&none, super::super::resources::Reading::map);
+    // The snapshot leaves the tree readable for the klasses' objects.
+    // SAFETY: the context's reference contexts, read from this tree.
+    let callers = unsafe { KlassTransforms::reading(reference_chains(ctx)) };
+    let mut context = SignContext::without_key()
+        .shared_policy(policy)
+        .external_resources(supplied)
+        .signature_template_selection(SignatureTemplateSelection::Exact(template));
+    if !callers.is_empty() {
+        context = context.caller_transforms(&callers);
+    }
+    let listed = match context.needed_resources(&document) {
+        Ok(listed) => listed,
+        Err(error) => {
+            errors::report(
+                here,
+                std::ptr::null(),
+                std::ptr::null(),
+                errors::R_XMLSEC_FAILED,
+                &error.to_string(),
+            );
+            return None;
+        }
+    };
+    document
+        .with_view(|view| super::super::resources::listed_in(view, slot, listed))
+        .map_err(|error| errors::internal_with(here, std::ptr::null(), c"listed resources", &error))
+        .ok()
+}
+
 /// Runs the core signing of the template `node` in place under `policy`,
 /// with the external `resources` its references name, and reports its
 /// outcome in the contexts.
@@ -1633,7 +1877,7 @@ unsafe fn run_signing(
     ctx: &mut XmlSecDSigCtx,
     node: *mut XmlNode,
     policy: &Arc<SigningPolicy>,
-    resources: ReadResources,
+    (resources, supplied): (ReadResources, Option<&super::super::resources::Supplied>),
 ) -> c_int {
     let here = here!("xmlSecDSigCtxSign");
     // SAFETY: the method was read.
@@ -1674,10 +1918,11 @@ unsafe fn run_signing(
         let Some(template) = identity_in(document, external) else {
             return Err("the template is not in its document".to_owned());
         };
-        let resources = resources.into_keyed(document, &policy.resources)?;
+        let read = resources.into_keyed(document, &policy.resources)?;
+        let resources = super::super::resources::with_supplied(read.by_key, supplied);
         let mut context = SignContext::new(key.as_ref())
             .shared_policy(Arc::clone(policy))
-            .external_resources(&resources.by_key)
+            .external_resources(&resources)
             // libxmlsec1 writes the values through Base64 transforms of the
             // default line size.
             .base64_line_size(line_size)

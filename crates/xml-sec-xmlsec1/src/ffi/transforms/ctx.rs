@@ -127,6 +127,12 @@ pub(crate) struct RunBudget {
     /// `KeyInfo` read verifies, any other run serves the operation one of its
     /// transforms performs.
     side: Option<policy::Side>,
+    /// The bytes the caller added to the operation's context, read in place
+    /// of the input callbacks for the resource the run's URI names.
+    pub(crate) supplied: Option<super::super::resources::SuppliedBytes>,
+    /// The element whose external URI the run reads, against whose XML Base
+    /// the URI resolves to the key the caller added bytes under.
+    uri_node: Option<std::ptr::NonNull<XmlNode>>,
 }
 
 /// The side of a transform operation that is not verification's: signing,
@@ -283,6 +289,7 @@ pub(crate) unsafe fn run_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spent {
             refused_by: run.refused_by,
             recovery: run.recovery,
             serves: run.serves,
+            supplied: run.supplied,
         },
         None => policy::Spent::default(),
     }
@@ -436,6 +443,9 @@ pub(crate) unsafe fn take_spent(ctx: *mut XmlSecTransformCtx, spent: policy::Spe
     run.refused_by = run.refused_by.or(spent.refused_by);
     run.recovery = run.recovery.and(spent.recovery);
     run.serves = run.serves.or(spent.serves);
+    // Exactly the bytes of the operation the part serves: a run left from an
+    // earlier operation keeps no pointer to bytes it no longer reads.
+    run.supplied = spent.supplied;
 }
 
 /// What the operation whose chain is `ctx` has spent of its external-resource
@@ -1505,6 +1515,11 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxSetUri(
             if text.is_empty() {
                 return 0;
             }
+            // An external URI resolves against this element's XML Base to the
+            // key bytes the caller added for it are found under.
+            if text[0] != b'#' {
+                run_budget(ctx).uri_node = std::ptr::NonNull::new(here);
+            }
             let Some(hash) = text.iter().position(|&byte| byte == b'#') else {
                 context.uri = duplicate(text);
                 return stored(context.uri, location, text);
@@ -1886,7 +1901,13 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
                 return -1;
             };
             let classes = run_budget(ctx).uris.unwrap_or(pinned.of(side).references());
-            if io::open(input, uri, Some(classes)) < 0 {
+            // Bytes the caller added for the resource stand in for the
+            // callbacks, read within the same limits.
+            let opened = match supplied_for(ctx, uri, &pinned, side) {
+                Some(bytes) => io::open_bytes(input, uri, classes, bytes),
+                None => io::open(input, uri, Some(classes)),
+            };
+            if opened < 0 {
                 errors::internal_with(
                     here,
                     std::ptr::null(),
@@ -2021,6 +2042,38 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxExecute(
             result
         }
     })
+}
+
+/// The bytes the caller added for the resource `uri` names in the run of
+/// `ctx`: the URI resolved against the XML Base of the element that named it
+/// (`xmlSecTransformCtxSetUri`), the key the core looks bytes up by; `None`
+/// when the operation has none for it, or the key cannot be resolved, so the
+/// callbacks read it.
+///
+/// # Safety
+/// `ctx` is an initialized context whose run's operation holds its reading
+/// of the bytes; `uri` is NUL-terminated.
+unsafe fn supplied_for<'a>(
+    ctx: *mut XmlSecTransformCtx,
+    uri: *const u8,
+    pinned: &policy::Pinned,
+    side: policy::Side,
+) -> Option<&'a [u8]> {
+    // SAFETY: by the caller's contract.
+    let run = unsafe { run_budget(ctx) };
+    let (supplied, element) = (run.supplied?, run.uri_node?);
+    // SAFETY: a NUL-terminated URI.
+    let uri = unsafe { CStr::from_ptr(uri.cast()) }.to_str().ok()?;
+    let origin = nodes::tree_node(element.as_ptr())
+        .map(|(_, node)| xml_sec::document::external::ExternalNode::from(node))?;
+    let key = policy::with_document_policy!(pinned.of(side), |policy| {
+        let (document, _) = xml_sec_libxml2::document::snapshot(element.as_ptr(), policy).ok()?;
+        resource_keys(&document, std::iter::once((origin, uri)), &policy.resources)
+            .ok()?
+            .pop()
+    })?;
+    // SAFETY: the run's operation holds its reading.
+    unsafe { supplied.map() }.get(&key).map(Vec::as_slice)
 }
 
 /// The external resources one operation read, each under the URI its

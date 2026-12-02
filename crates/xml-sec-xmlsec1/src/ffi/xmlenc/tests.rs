@@ -534,6 +534,205 @@ fn an_encrypted_key_with_a_cipher_reference_carries_the_content_key() {
 }
 
 #[test]
+fn an_encrypted_keys_cipher_reference_is_listed_and_read_from_added_bytes() {
+    // The KeyInfo context reads the EncryptedKey of a context with no key,
+    // so its CipherReference is listed beside the content's; once both are
+    // added, the decryption reads them without opening any callback, the
+    // EncryptedKey's chain included.
+    own_process();
+    let plaintext = b"both parts added";
+    // SAFETY: the library, documents, contexts, keys and a manager set up and
+    // released here, on this thread alone.
+    unsafe {
+        start_up();
+        let (_, wrapped) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x5a; 16]);
+        let (_, cipher) = encrypted(aes128_cbc(), plaintext);
+        serve_by_uri(Vec::new());
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+            "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
+            "<CipherData><CipherReference URI=\"test:wrapped\"/></CipherData>",
+            "</EncryptedKey>",
+            "</KeyInfo>",
+            "<CipherData><CipherReference URI=\"test:cipher\"/></CipherData>",
+            "</EncryptedData>"
+        ));
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+        let mngr = xmlSecKeysMngrCreate();
+        (*mngr).get_key = Some(kek_or_read);
+        let ctx = xmlSecEncCtxCreate(mngr);
+        (*ctx).transform_ctx.enabled_uris = 0xFFFF;
+        let read = &raw mut (*ctx).key_info_read_ctx;
+        assert_eq!(encrypted_key::xmlSecKeyInfoCtxCreateEncCtx(read), 0);
+        (*(*read).enc_ctx.cast::<XmlSecEncCtx>())
+            .transform_ctx
+            .enabled_uris = 0xFFFF;
+        let list = |ctx| {
+            let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
+            let listed = crate::ffi::resources::xsEncCtxListResources(
+                ctx,
+                root,
+                Some(crate::ffi::resources::tests::collect),
+                (&raw mut entries).cast(),
+            );
+            assert_eq!(listed, 0, "the listing completes");
+            entries
+                .into_iter()
+                .map(|(kind, _, through, uri, key)| (kind, through, uri, key))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list(ctx),
+            [
+                (
+                    2,
+                    0,
+                    Some("test:wrapped".to_owned()),
+                    "test:wrapped".to_owned()
+                ),
+                (
+                    2,
+                    0,
+                    Some("test:cipher".to_owned()),
+                    "test:cipher".to_owned()
+                ),
+            ]
+        );
+        for (key, bytes) in [(c"test:wrapped", &wrapped), (c"test:cipher", &cipher)] {
+            assert_eq!(
+                crate::ffi::resources::xsEncCtxAddResource(
+                    ctx,
+                    key.as_ptr().cast(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                ),
+                0
+            );
+        }
+        assert!(list(ctx).is_empty(), "added resources are not listed");
+        let (result, reasons) = reported(|| xmlSecEncCtxDecryptToBuffer(ctx, root));
+        assert!(!result.is_null(), "the added parts decrypt: {reasons:?}");
+        assert_eq!(
+            std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result)),
+            plaintext
+        );
+        assert_eq!(
+            OPENS.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "no callback was asked"
+        );
+        xmlSecEncCtxDestroy(ctx);
+        xmlSecKeysMngrDestroy(mngr);
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
+#[test]
+fn an_encrypted_key_decrypted_on_its_own_reads_added_bytes() {
+    // A context in EncryptedKey mode decrypting an EncryptedKey whose
+    // CipherReference bytes were added reads them, not the callbacks.
+    own_process();
+    // SAFETY: the library, a document, a key and a context set up and
+    // released here, on this thread alone.
+    unsafe {
+        start_up();
+        let content_key = [0x5a; 16];
+        let (_, wrapped) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &content_key);
+        serve_by_uri(Vec::new());
+        let doc = parsed(concat!(
+            "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
+            "<CipherData><CipherReference URI=\"test:wrapped\"/></CipherData>",
+            "</EncryptedKey>"
+        ));
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+        let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        (*ctx).mode = MODE_ENCRYPTED_KEY;
+        (*ctx).enc_key = aes_key();
+        (*ctx).transform_ctx.enabled_uris = 0xFFFF;
+        assert_eq!(
+            crate::ffi::resources::xsEncCtxAddResource(
+                ctx,
+                c"test:wrapped".as_ptr().cast(),
+                wrapped.as_ptr(),
+                wrapped.len(),
+            ),
+            0
+        );
+        let (result, reasons) = reported(|| xmlSecEncCtxDecryptToBuffer(ctx, root));
+        assert!(!result.is_null(), "the added bytes decrypt: {reasons:?}");
+        assert_eq!(
+            std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result)),
+            content_key
+        );
+        assert_eq!(
+            OPENS.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "no callback was asked"
+        );
+        xmlSecEncCtxDestroy(ctx);
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
+#[test]
+fn a_decryption_listing_is_held_to_the_enabled_transforms() {
+    // A context whose enabled transforms leave out Base64 refuses a
+    // CipherReference transformed by it when it reads the element, so the
+    // listing refuses too instead of asking for bytes no decryption reads.
+    own_process();
+    // SAFETY: the library, a document and a context set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<CipherData><CipherReference URI=\"test:cipher\"><Transforms>",
+            "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
+            "Algorithm=\"http://www.w3.org/2000/09/xmldsig#base64\"/>",
+            "</Transforms></CipherReference></CipherData></EncryptedData>"
+        ));
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+        let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        (*ctx).transform_ctx.enabled_uris = 0xFFFF;
+        let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
+        let mut list = |ctx| {
+            entries.clear();
+            crate::ffi::resources::xsEncCtxListResources(
+                ctx,
+                root,
+                Some(crate::ffi::resources::tests::collect),
+                (&raw mut entries).cast(),
+            )
+        };
+        assert_eq!(list(ctx), 0, "every transform is enabled");
+        assert_eq!(
+            crate::ffi::list::xmlSecPtrListAdd(
+                &raw mut (*ctx).transform_ctx.enabled_transforms,
+                aes128_cbc().cast_mut().cast(),
+            ),
+            0
+        );
+        let (listed, reasons) = reported(|| list(ctx));
+        assert_eq!(listed, -1, "Base64 is not enabled");
+        assert_eq!(
+            reasons.first(),
+            Some(&crate::ffi::errors::R_TRANSFORM_DISABLED),
+            "{reasons:?}"
+        );
+        xmlSecEncCtxDestroy(ctx);
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
+#[test]
 fn an_encrypted_key_veto_comes_before_its_resource_is_read() {
     // A pre-execute callback refusing an EncryptedKey's chain runs before
     // its CipherReference is read, as libxmlsec1 runs it before pumping the
@@ -2929,6 +3128,132 @@ fn a_cipher_reference_is_found_under_the_uri_the_core_resolves() {
         assert_eq!(
             std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result)),
             plaintext
+        );
+        xmlSecEncCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        shut_down();
+    }
+}
+
+#[test]
+fn a_decryption_lists_its_cipher_reference_and_decrypts_from_added_bytes() {
+    // The CipherReference is listed under the key the core resolves it to,
+    // attributed to its element; once its bytes are added it is listed no
+    // more, and the decryption reads them without opening any callback.
+    own_process();
+    let plaintext = b"added ciphertext";
+    // SAFETY: the library, documents, contexts and keys set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let (_, cipher) = encrypted(aes128_cbc(), plaintext);
+        // The callbacks serve nothing and count what they are asked to open.
+        serve_by_uri(Vec::new());
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\" xml:base=\"test:dir/\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<CipherData><CipherReference URI=\"cipher\"/></CipherData>",
+            "</EncryptedData>"
+        ));
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+        let reference = crate::ffi::xmltree::xmlSecFindNode(
+            root,
+            c"CipherReference".as_ptr().cast(),
+            c"http://www.w3.org/2001/04/xmlenc#".as_ptr().cast(),
+        );
+        let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        (*ctx).enc_key = aes_key();
+        (*ctx).transform_ctx.enabled_uris = 0xFFFF;
+        let list = |ctx| {
+            let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
+            let listed = crate::ffi::resources::xsEncCtxListResources(
+                ctx,
+                root,
+                Some(crate::ffi::resources::tests::collect),
+                (&raw mut entries).cast(),
+            );
+            assert_eq!(listed, 0, "the listing completes");
+            entries
+        };
+        assert_eq!(
+            list(ctx),
+            [(
+                2,
+                reference,
+                0,
+                Some("cipher".to_owned()),
+                "test:dir/cipher".to_owned()
+            )]
+        );
+        assert_eq!(
+            crate::ffi::resources::xsEncCtxAddResource(
+                ctx,
+                c"test:dir/cipher".as_ptr().cast(),
+                cipher.as_ptr(),
+                cipher.len(),
+            ),
+            0
+        );
+        assert!(list(ctx).is_empty(), "an added resource is not listed");
+        let result = xmlSecEncCtxDecryptToBuffer(ctx, root);
+        assert!(!result.is_null(), "the added ciphertext decrypts");
+        assert_eq!(
+            std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result)),
+            plaintext
+        );
+        assert_eq!(
+            OPENS.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "no callback was asked"
+        );
+        xmlSecEncCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        shut_down();
+    }
+}
+
+#[test]
+fn added_bytes_are_held_to_the_enabled_uri_types() {
+    // A context that enables no remote URI refuses the reference whether its
+    // bytes come from the callbacks or were added, and so does its listing.
+    own_process();
+    // SAFETY: the library, documents, contexts and keys set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let (_, cipher) = encrypted(aes128_cbc(), b"refused");
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<CipherData><CipherReference URI=\"test:cipher\"/></CipherData>",
+            "</EncryptedData>"
+        ));
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+        let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        (*ctx).enc_key = aes_key();
+        let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
+        assert_eq!(
+            crate::ffi::resources::xsEncCtxListResources(
+                ctx,
+                root,
+                Some(crate::ffi::resources::tests::collect),
+                (&raw mut entries).cast(),
+            ),
+            -1,
+            "the listing refuses a URI type the context does not enable"
+        );
+        assert_eq!(
+            crate::ffi::resources::xsEncCtxAddResource(
+                ctx,
+                c"test:cipher".as_ptr().cast(),
+                cipher.as_ptr(),
+                cipher.len(),
+            ),
+            0
+        );
+        assert!(
+            xmlSecEncCtxDecryptToBuffer(ctx, root).is_null(),
+            "added bytes do not pass the context's URI types"
         );
         xmlSecEncCtxDestroy(ctx);
         xsFreeDoc(doc);

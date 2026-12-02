@@ -22,6 +22,9 @@
 #include <xmlsec/transforms.h>
 #include <xmlsec/xmldsig.h>
 #include <xmlsec/xmltree.h>
+#ifndef XS_ORACLE
+#include <xmlsec/xs_resources.h>
+#endif
 
 #define RSA_KEY "tests/fixtures/keys/rsa/rsa-2048-key.pem"
 
@@ -291,6 +294,60 @@ static void detached(void) {
     xsFreeDoc(doc);
 }
 
+#ifndef XS_ORACLE
+static int listed_count;
+
+static int print_listed(void *userData, xsExternalResourceKind kind, xmlNodePtr element,
+                        int throughRetrieved, const xmlChar *uri, const xmlChar *key) {
+    xmlChar *name = xsNodeGetName(element);
+    (void)userData;
+    ++listed_count;
+    printf("  listed: kind=%d element=%s through=%d uri=%s key=%s\n", (int)kind,
+           (const char *)name, throughRetrieved, uri != NULL ? (const char *)uri : "(null)",
+           (const char *)key);
+    xsFree(name);
+    return 0;
+}
+#endif
+
+/* The detached signature of `detached`, its resource listed and added by the
+ * caller instead of read through the input callbacks. libxmlsec1 has no such
+ * functions: built against it, the program reads the same bytes through the
+ * callbacks and prints the listing this library is expected to make, so the
+ * signed documents and the listing are both compared. */
+static void detached_added(void) {
+    xmlDocPtr doc = xsNewDoc(BAD_CAST "1.0");
+    xmlNodePtr signature =
+        xmlSecTmplSignatureCreate(doc, xmlSecTransformExclC14NId, xmlSecTransformHmacSha256Id, NULL);
+    xmlSecDSigCtxPtr ctx = xmlSecDSigCtxCreate(NULL);
+    xsDocSetRootElement(doc, signature);
+    xmlSecTmplSignatureAddReference(signature, xmlSecTransformSha256Id, NULL,
+                                    BAD_CAST "example:payload", NULL);
+    printf("detached added\n");
+    ctx->signKey = hmac_key();
+    ctx->enabledReferenceUris = xmlSecTransformUriTypeAny;
+#ifdef XS_ORACLE
+    printf("  listed: kind=3 element=Reference through=0 uri=example:payload "
+           "key=example:payload\n");
+    printf("  list: 0\n");
+    printf("  add: 0\n");
+    printf("  listed after adding: 0\n");
+#else
+    listed_count = 0;
+    printf("  list: %d\n", xsDSigCtxListResources(ctx, signature, print_listed, NULL));
+    printf("  add: %d\n", xsDSigCtxAddResource(ctx, BAD_CAST "example:payload",
+                                               (const xmlSecByte *)resource,
+                                               (xmlSecSize)(sizeof(resource) - 1)));
+    listed_count = 0;
+    xsDSigCtxListResources(ctx, signature, print_listed, NULL);
+    printf("  listed after adding: %d\n", listed_count);
+#endif
+    printf("  sign: %d\n", xmlSecDSigCtxSign(ctx, signature));
+    dump("  signed", doc);
+    xmlSecDSigCtxDestroy(ctx);
+    xsFreeDoc(doc);
+}
+
 /* A SignedInfo reference over a Manifest whose own reference covers the
  * payload: signing writes both digests. */
 static void manifest(void) {
@@ -457,6 +514,7 @@ int main(void) {
                                                   XMLSEC_DSIG_FLAGS_STORE_SIGNEDINFO_REFERENCES);
     callbacks();
     detached();
+    detached_added();
     manifest();
     kem_signature_vector("enveloping-sha256-hmac-sha256-kt-ml-kem-512", "ml-kem-512-key.pem",
                          "TestKeyName-ml-kem-512");
