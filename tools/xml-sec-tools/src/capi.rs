@@ -20,6 +20,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+mod abi;
 mod examples;
 #[cfg(test)]
 mod tests;
@@ -218,11 +219,13 @@ pub(crate) fn host(version: &str) -> Result<String, String> {
         .ok_or_else(|| "rustc -vV reported no host".to_owned())
 }
 
-/// The shared library cargo built, and its import library on Windows.
+/// The shared library cargo built, its import library on Windows, and the
+/// static library when the crate builds one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Library {
     pub(crate) shared: PathBuf,
     pub(crate) import: Option<PathBuf>,
+    pub(crate) archive: Option<PathBuf>,
 }
 
 impl Library {
@@ -261,12 +264,26 @@ pub(crate) fn library(messages: &str, target: Target, suffix: &str) -> Result<Li
         };
         let shared = named(suffix)
             .ok_or_else(|| format!("cargo reported no shared library for {package}"))?;
+        let archive = files.iter().find(|file| is_archive(file)).cloned();
         return Ok(Library {
             shared,
             import: named(".dll.lib"),
+            archive,
         });
     }
     Err(format!("cargo reported no artifact for {package}"))
+}
+
+/// Whether `path` is a static library: an `.a` or `.lib` archive that is not
+/// an import library (`.dll.a` for MinGW, `.dll.lib` for MSVC), whose name
+/// ends in the same extension.
+pub(crate) fn is_archive(path: &Path) -> bool {
+    let has = |path: &Path, extension: &str| {
+        path.extension()
+            .is_some_and(|found| found.eq_ignore_ascii_case(extension))
+    };
+    let stem = Path::new(path.file_stem().unwrap_or_default());
+    (has(path, "a") || has(path, "lib")) && !has(stem, "dll")
 }
 
 /// Function names of the clean surface and the tree functions `header`
@@ -309,10 +326,10 @@ pub(crate) fn declared_with(header: &str, prefix: &str) -> BTreeSet<String> {
     names
 }
 
-/// Function names of the clean surface and the tree functions the shared
-/// library at `path` exports.
+/// Every name the shared library at `path` exports, whatever its prefix, so
+/// a symbol no header declares (a Rust item exported by accident) is seen.
 pub(crate) fn exported(path: &Path) -> Result<BTreeSet<String>, String> {
-    exported_with(path, "xs")
+    exported_with(path, "")
 }
 
 /// Names starting with `prefix` the shared library at `path` exports.
@@ -398,6 +415,12 @@ pub(crate) fn compile_step(
                 .into_iter()
                 .map(|include| format!("/I{include}")),
         );
+        // The consumer's defines, written as MSVC spells them.
+        args.extend(
+            flags
+                .iter()
+                .filter_map(|flag| flag.strip_prefix("-D").map(|define| format!("/D{define}"))),
+        );
         args.extend([
             (if cpp { "/std:c++17" } else { "/std:c11" }).to_owned(),
             // The programs read their key files with portable stdio.
@@ -423,8 +446,11 @@ pub(crate) fn compile_step(
             "-L".to_owned(),
             directory.clone(),
             format!("-l{}", target.artifact()),
-            format!("-Wl,-rpath,{directory}"),
         ]);
+        // A PE executable has no run path; Windows finds the DLL on `PATH`.
+        if !cfg!(windows) {
+            args.push(format!("-Wl,-rpath,{directory}"));
+        }
         args.extend(flags.iter().cloned());
         if mode == Mode::Sanitized {
             args.extend([
@@ -523,16 +549,20 @@ pub(crate) fn layout_program(baseline: &str) -> Result<String, String> {
     let structs = baseline["structs"]
         .as_array()
         .ok_or("the baseline has no structs")?;
+    // Sizes print as `unsigned long`: the C runtime MinGW links (msvcrt)
+    // has no `%zu`.
     for record in structs {
         let name = record["name"].as_str().ok_or("a struct without a name")?;
         lines.push(format!(
-            "    printf(\"{name} %zu %zu\\n\", sizeof(struct {name}), alignof(struct {name}));"
+            "    printf(\"{name} %lu %lu\\n\", (unsigned long)sizeof(struct {name}), \
+             (unsigned long)alignof(struct {name}));"
         ));
         for field in record["fields"].as_array().into_iter().flatten() {
             let field = field["name"].as_str().ok_or("a field without a name")?;
             lines.push(format!(
-                "    printf(\"{name}.{field} %zu %zu\\n\", offsetof(struct {name}, {field}), \
-                 sizeof(((struct {name} *)0)->{field}));"
+                "    printf(\"{name}.{field} %lu %lu\\n\", \
+                 (unsigned long)offsetof(struct {name}, {field}), \
+                 (unsigned long)sizeof(((struct {name} *)0)->{field}));"
             ));
         }
     }
@@ -877,8 +907,7 @@ fn qualify_xmlsec1(
     // consumer at link time under its own name.
     let mut declared = xmlsec1_declarations()?;
     declared.extend(declarations(target)?);
-    let mut exported = exported_with(&library.shared, "xmlSec")?;
-    exported.extend(self::exported(&library.shared)?);
+    let exported = self::exported(&library.shared)?;
     let undeclared: Vec<&String> = exported.difference(&declared).collect();
     if !undeclared.is_empty() {
         return Err(format!(
@@ -1016,8 +1045,37 @@ fn execute_xmlsec1(runner: &mut impl Run) -> Result<(), Failure> {
     qualify_xmlsec1(&host, rustflags.as_deref(), &prefix, scratch.path(), runner)
 }
 
+/// The options of `capi --abi`: `--generate` and `--target <triple>`, in any
+/// order, each at most once.
+pub(crate) fn abi_options(args: impl Iterator<Item = String>) -> Option<abi::Options> {
+    let mut options = abi::Options {
+        generate: false,
+        target: None,
+    };
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--generate" if !options.generate => options.generate = true,
+            "--target" if options.target.is_none() => options.target = Some(args.next()?),
+            _ => return None,
+        }
+    }
+    Some(options)
+}
+
+const USAGE: &str =
+    "usage: xml-sec-tools capi [--sanitize | --xmlsec1 | --abi [--generate] [--target <triple>]]";
+
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
-    let mode = match (args.next().as_deref(), args.next()) {
+    let first = args.next();
+    if first.as_deref() == Some("--abi") {
+        let options = abi_options(args).ok_or_else(|| Failure {
+            code: 2,
+            message: USAGE.into(),
+        })?;
+        return abi::execute(&options, &mut System);
+    }
+    let mode = match (first.as_deref(), args.next()) {
         (None, None) => Mode::Plain,
         // Elsewhere the Rust and C toolchains each load their own dynamic
         // sanitizer runtime into one process; Linux links one, into the program.
@@ -1029,7 +1087,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
         _ => {
             return Err(Failure {
                 code: 2,
-                message: "usage: xml-sec-tools capi [--sanitize | --xmlsec1]".into(),
+                message: USAGE.into(),
             });
         }
     };
