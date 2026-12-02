@@ -226,14 +226,20 @@ pub(crate) fn probe_program(exports: &[Export]) -> String {
             "    /* A getter the provider lacks reports its failure; the null it \
              returns is what is recorded. */",
             "    xmlSecErrorsSetCallback(NULL);",
-            "    printf(\"crypto %d %d %d\\n\", \
-             xmlSecCryptoDLLoadLibrary(xmlSecGetDefaultCrypto()), \
-             xmlSecCryptoAppInit(NULL), xmlSecCryptoInit());",
-            "    printf(\"check exact %d abi %d\\n\", \
-             xmlSecCheckVersionExt(XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR, \
-             XMLSEC_VERSION_SUBMINOR, 0), \
-             xmlSecCheckVersionExt(XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR, \
-             XMLSEC_VERSION_SUBMINOR, 1));",
+            // One call per statement: C leaves the order in which a call's
+            // arguments are evaluated unspecified, and MSVC evaluates them
+            // right to left.
+            "    {",
+            "        int loaded = xmlSecCryptoDLLoadLibrary(xmlSecGetDefaultCrypto());",
+            "        int app = xmlSecCryptoAppInit(NULL);",
+            "        int crypto = xmlSecCryptoInit();",
+            "        int exact = xmlSecCheckVersionExt(XMLSEC_VERSION_MAJOR, \
+             XMLSEC_VERSION_MINOR, XMLSEC_VERSION_SUBMINOR, 0);",
+            "        int abi = xmlSecCheckVersionExt(XMLSEC_VERSION_MAJOR, \
+             XMLSEC_VERSION_MINOR, XMLSEC_VERSION_SUBMINOR, 1);",
+            "        printf(\"crypto %d %d %d\\n\", loaded, app, crypto);",
+            "        printf(\"check exact %d abi %d\\n\", exact, abi);",
+            "    }",
         ]
         .map(str::to_owned),
     );

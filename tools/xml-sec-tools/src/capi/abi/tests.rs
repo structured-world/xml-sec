@@ -139,6 +139,16 @@ fn the_probe_calls_every_exported_klass_getter_by_its_shape() {
     // before any getter runs.
     assert!(program.contains("XMLSEC_VERSION_MAJOR"));
     assert!(program.contains("SUBMINOR, 0)") && program.contains("SUBMINOR, 1)"));
+    // The crypto library is loaded before it is initialized: each call is
+    // its own statement, never an argument of another call, whose order of
+    // evaluation C leaves unspecified (MSVC goes right to left).
+    let loaded = program
+        .find("int loaded = xmlSecCryptoDLLoadLibrary")
+        .unwrap();
+    let app = program.find("int app = xmlSecCryptoAppInit").unwrap();
+    let crypto = program.find("int crypto = xmlSecCryptoInit").unwrap();
+    assert!(loaded < app && app < crypto);
+    assert!(!program.contains("printf(\"crypto %d %d %d\\n\", xmlSec"));
     let silenced = program.find("xmlSecErrorsSetCallback(NULL)").unwrap();
     assert!(
         silenced
