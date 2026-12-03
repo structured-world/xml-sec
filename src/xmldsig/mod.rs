@@ -99,6 +99,8 @@ pub mod utc_facts;
 pub mod verify;
 pub(crate) mod whitespace;
 pub mod x509;
+#[cfg(feature = "owned-tree")]
+pub mod x509_template;
 mod xpath;
 
 #[cfg(feature = "xmldsig-sign")]

@@ -13,7 +13,11 @@ use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::fmt::Write as _;
 
 use xml_sec::policy::{ResourcePolicy, UnknownX509CertificateSemantics, VerificationPolicy};
+use xml_sec::xmldsig::x509_template::{
+    X509DataChild, X509DataTemplateError, read_x509_data_template,
+};
 use xml_sec::xmldsig::{KeyValueInfo, parse_x509_certificate_with_resources, validate_x509_crl};
+use xml_sec_libxml2::handles;
 
 use super::super::asymkeys::{self, Material};
 use super::super::base64::{
@@ -970,77 +974,72 @@ unsafe fn read_children(
     }
 }
 
-/// The kinds of node the `X509Data` template `node` holds, each empty one
-/// as its bit and each with content shifted, and the algorithm of its empty
-/// `X509Digest`, the one digest to generate. A second empty `X509Digest` is
-/// refused: the writer could not tell which digest each asks for.
+/// libxmlsec1's bit for an `X509Data` child kind.
+fn child_bit(kind: X509DataChild) -> c_int {
+    match kind {
+        X509DataChild::Certificate => CERTIFICATE_NODE,
+        X509DataChild::SubjectName => SUBJECT_NAME_NODE,
+        X509DataChild::IssuerSerial => ISSUER_SERIAL_NODE,
+        X509DataChild::Ski => SKI_NODE,
+        X509DataChild::Digest => DIGEST_NODE,
+        X509DataChild::Crl => CRL_NODE,
+        // A kind this layer does not know is not written.
+        _ => 0,
+    }
+}
+
+/// The core's reading of the `X509Data` template `node` in libxmlsec1's
+/// form: each empty child's kind as its bit, each filled one's shifted, and
+/// the algorithm of the digest to generate; refusals are reported as
+/// libxmlsec1 reports them.
 pub(super) fn template_content(
     here: Here,
     node: *mut XmlNode,
 ) -> Result<(c_int, Option<String>), ()> {
-    let mut content = 0;
-    let mut algorithm = None;
-    // SAFETY: a live element.
-    let mut cur = unsafe { xmlSecGetNextElementNode(nodes_children(node)) };
-    while !cur.is_null() {
-        let kind = [
-            (
-                &xmlSecNodeX509Certificate[..],
-                &xmlSecDSigNs[..],
-                CERTIFICATE_NODE,
-            ),
-            (&xmlSecNodeX509SubjectName, &xmlSecDSigNs, SUBJECT_NAME_NODE),
-            (
-                &xmlSecNodeX509IssuerSerial,
-                &xmlSecDSigNs,
-                ISSUER_SERIAL_NODE,
-            ),
-            (&xmlSecNodeX509SKI, &xmlSecDSigNs, SKI_NODE),
-            (&xmlSecNodeX509Digest, &xmlSecDSig11Ns, DIGEST_NODE),
-            (&xmlSecNodeX509CRL, &xmlSecDSigNs, CRL_NODE),
-        ]
-        .into_iter()
-        .find_map(|(name, ns, kind)| is(cur, name, ns).then_some(kind));
-        if let Some(kind) = kind {
-            // SAFETY: a live element.
-            let empty = unsafe { super::super::xmltree::xmlSecIsEmptyNode(cur) };
-            if empty < 0 {
-                errors::internal(here, std::ptr::null(), c"xmlSecIsEmptyNode");
-                return Err(());
-            }
-            if empty == 1 && kind == DIGEST_NODE && content & DIGEST_NODE != 0 {
-                errors::report(
-                    here,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    errors::R_INVALID_NODE_CONTENT,
-                    &format!("node={}", nodes::name(cur).unwrap_or_default()),
-                );
-                return Err(());
-            }
-            content |= if empty == 1 {
-                kind
-            } else {
-                kind << SHIFT_IF_NOT_EMPTY
-            };
-            if kind == DIGEST_NODE && empty == 1 {
-                let Some(found) = nodes::property(cur, "Algorithm") else {
-                    errors::report(
-                        here,
-                        std::ptr::null(),
-                        xmlSecAttrAlgorithm.as_ptr().cast(),
-                        errors::R_INVALID_NODE_ATTRIBUTE,
-                        "empty",
-                    );
-                    return Err(());
-                };
-                algorithm = Some(found);
-            }
+    let Some((document, element)) = nodes::tree_node(node) else {
+        errors::assertion(here, c"node != NULL");
+        return Err(());
+    };
+    let read = handles::read_document(document, |tree| read_x509_data_template(tree, element));
+    let template = match read {
+        Ok(Ok(template)) => template,
+        Ok(Err(X509DataTemplateError::SecondEmptyDigest)) => {
+            errors::report(
+                here,
+                std::ptr::null(),
+                std::ptr::null(),
+                errors::R_INVALID_NODE_CONTENT,
+                "node=X509Digest",
+            );
+            return Err(());
         }
-        // SAFETY: a live element.
-        cur = unsafe { xmlSecGetNextElementNode(nodes::next(cur)) };
-    }
-    Ok((content, algorithm))
+        Ok(Err(X509DataTemplateError::DigestWithoutAlgorithm)) => {
+            errors::report(
+                here,
+                std::ptr::null(),
+                xmlSecAttrAlgorithm.as_ptr().cast(),
+                errors::R_INVALID_NODE_ATTRIBUTE,
+                "empty",
+            );
+            return Err(());
+        }
+        Ok(Err(_)) | Err(_) => {
+            errors::internal(here, std::ptr::null(), c"xmlSecIsEmptyNode");
+            return Err(());
+        }
+    };
+    let generated = template
+        .generated
+        .iter()
+        .fold(0, |bits, &kind| bits | child_bit(kind));
+    let provided = template
+        .provided
+        .iter()
+        .fold(0, |bits, &kind| bits | child_bit(kind));
+    Ok((
+        generated | provided << SHIFT_IF_NOT_EMPTY,
+        template.digest_algorithm,
+    ))
 }
 
 /// Writes `bytes` as the Base64 content of the child `name` in `ns` of
