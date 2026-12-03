@@ -789,6 +789,24 @@ unsafe fn replace_with_parsed(
             errors::xml_failed(here, std::ptr::null(), c"xmlParseInNodeContext");
             return -1;
         };
+        // A document has exactly one root element (XML 1.0 section 2.1): the
+        // root is replaced only by a single element, never by several nodes
+        // or by text, which would leave the document not well-formed.
+        if !results.is_null()
+            && nodes::kind(node) == XML_ELEMENT_NODE
+            && nodes::kind(nodes::parent(node)) == XML_DOCUMENT_NODE
+            && (!nodes::next(results).is_null() || nodes::kind(results) != XML_ELEMENT_NODE)
+        {
+            let name =
+                std::ffi::CString::new(nodes::name(node).unwrap_or_default()).unwrap_or_default();
+            errors::invalid_data(
+                here,
+                name.as_ptr(),
+                "cannot replace the document root element with a non element fragment",
+            );
+            xsFreeNodeList(results);
+            return -1;
+        }
         // The parsed run takes the place of `node` in one tree edit, which
         // also hands the IDs `node` held to the run; a run the tree refuses
         // to link is freed and `node` stays in place.

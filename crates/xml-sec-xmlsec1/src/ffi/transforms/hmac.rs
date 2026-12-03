@@ -518,7 +518,7 @@ unsafe extern "C" fn verify(
             errors::assertion(helper, c"dataSize > 0");
             return -1;
         }
-        let (length, _) = selected(hmac.output_bits);
+        let (length, mask) = selected(hmac.output_bits);
         if size != length {
             errors::report(
                 helper,
@@ -538,7 +538,12 @@ unsafe extern "C" fn verify(
             errors::assertion(here, c"transform->status == xmlSecTransformStatusFinished");
             return -1;
         };
-        if tag.matches_truncated(expected, hmac.output_bits) {
+        // Signing writes the unused low bits of the last octet as zero; a
+        // value with them set is another encoding of the same MAC, which
+        // would make a stored SignatureValue alterable without the key.
+        // Both checks run, so the comparison stays constant-time.
+        let canonical = expected[size - 1] & !mask == 0;
+        if tag.matches_truncated(expected, hmac.output_bits) & canonical {
             object.status = STATUS_OK;
         } else {
             errors::other(
@@ -697,10 +702,15 @@ pub(crate) extern "C" fn xmlSecTransformHmacGetMinOutputBitsSize() -> usize {
     })
 }
 
+/// libxmlsec1's `XMLSEC_TRANSFORM_HMAC_MAX_OUTPUT_SIZE` (128 octets) in bits:
+/// the setter caps a minimum above it, which would refuse every document.
+const MAX_MIN_OUTPUT_BITS: usize = 128 * 8;
+
 /// `xmlSecTransformHmacSetMinOutputBitsSize`: republishes the library policy
-/// with `val` as its minimum HMAC output length. The `XMLDSig` floor (80 bits
-/// and half the digest) still applies below it, so a smaller value cannot
-/// weaken verification; zero is kept as one, the policy's least value.
+/// with `val` as its minimum HMAC output length, capped at
+/// [`MAX_MIN_OUTPUT_BITS`] as libxmlsec1 caps it. The `XMLDSig` floor (80
+/// bits and half the digest) still applies below it, so a smaller value
+/// cannot weaken verification; zero is kept as one, the policy's least value.
 ///
 /// # Safety
 /// Callable at any time; like libxmlsec1's setter, it is meant for
@@ -708,7 +718,7 @@ pub(crate) extern "C" fn xmlSecTransformHmacGetMinOutputBitsSize() -> usize {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn xmlSecTransformHmacSetMinOutputBitsSize(val: usize) {
     contain((), || {
-        let minimum = val.max(1);
+        let minimum = val.clamp(1, MAX_MIN_OUTPUT_BITS);
         let published = policy::republish(
             |policy| policy.hmac.minimum_output_bits = minimum,
             |policy| policy.hmac.minimum_output_bits = minimum,

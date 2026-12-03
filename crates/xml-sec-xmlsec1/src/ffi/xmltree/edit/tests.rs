@@ -536,6 +536,46 @@ fn a_buffer_replaces_the_document_element() {
 }
 
 #[test]
+fn the_document_element_is_replaced_only_by_one_element() {
+    // XML 1.0 section 2.1 gives a document exactly one root element: a
+    // buffer of two elements, or of text, cannot take the root's place, and
+    // the refused replacement leaves the document as it was.
+    let xml = "<?pi a?><old/><!--after-->";
+    // SAFETY: handles are validated by each call; the document is freed once.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        for buffer in ["<a/><b/>", "text", "<a/>tail"] {
+            let old = xsDocGetRootElement(doc);
+            assert_eq!(
+                xmlSecReplaceNodeBufferAndReturn(
+                    old,
+                    buffer.as_ptr(),
+                    buffer.len(),
+                    std::ptr::null_mut()
+                ),
+                -1,
+                "{buffer}"
+            );
+            let root = xsDocGetRootElement(doc);
+            assert_eq!(root, old, "{buffer}");
+            assert!(nodes::next(root).is_null() || nodes::kind(nodes::next(root)) != 1);
+        }
+        let old = xsDocGetRootElement(doc);
+        let one = "<only/>";
+        assert_eq!(
+            xmlSecReplaceNodeBufferAndReturn(old, one.as_ptr(), one.len(), std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            nodes::name(xsDocGetRootElement(doc)).as_deref(),
+            Some("only")
+        );
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
 fn a_buffer_replaces_a_node_in_the_namespaces_of_its_parent() {
     // libxml2 parses the buffer in the context of the node's parent, so a
     // prefix declared there is bound in the replacement.

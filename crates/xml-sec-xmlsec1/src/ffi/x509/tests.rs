@@ -468,6 +468,95 @@ fn a_carried_crl_that_does_not_read_fails_the_read() {
     }
 }
 
+/// The content [`super::data::template_content`] reads from the `X509Data`
+/// template `xml`, `None` when it refuses the template.
+fn template(xml: &str) -> Option<(std::ffi::c_int, Option<String>)> {
+    // SAFETY: a document parsed and freed here.
+    unsafe {
+        let doc = xsReadMemory(
+            xml.as_ptr().cast(),
+            i32::try_from(xml.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        let content = super::data::template_content(here!("test"), xsDocGetRootElement(doc)).ok();
+        xsFreeDoc(doc);
+        content
+    }
+}
+
+#[test]
+fn a_template_takes_its_digest_algorithm_from_its_one_empty_digest() {
+    // An empty X509Digest asks for a digest to be written with its
+    // Algorithm; one with content is written as it is. Two empty ones would
+    // ask for two digests the writer cannot tell apart, so the template is
+    // refused, and a filled digest without an Algorithm is not consulted.
+    const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
+    const DS11: &str = "http://www.w3.org/2009/xmldsig11#";
+    const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
+    let filled_then_empty = format!(
+        "<X509Data xmlns=\"{DS}\" xmlns:d=\"{DS11}\"><d:X509Digest>AAAA</d:X509Digest>\
+         <d:X509Digest Algorithm=\"{SHA256}\"/></X509Data>"
+    );
+    let (content, algorithm) = template(&filled_then_empty).expect("one empty digest");
+    assert_eq!(algorithm.as_deref(), Some(SHA256));
+    assert_ne!(content & super::data::DIGEST_NODE, 0);
+    let two_empty = format!(
+        "<X509Data xmlns=\"{DS}\" xmlns:d=\"{DS11}\"><d:X509Digest Algorithm=\"{SHA256}\"/>\
+         <d:X509Digest Algorithm=\"{SHA256}\"/></X509Data>"
+    );
+    assert!(template(&two_empty).is_none());
+}
+
+/// Calls of [`counting_find`] since the process started.
+static X509_SEARCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A store's X.509 search that counts its calls and finds nothing.
+unsafe extern "C" fn counting_find(
+    _store: *mut crate::ffi::keysmngr::XmlSecKeyStore,
+    _value: *mut std::ffi::c_void,
+    _ctx: *mut crate::ffi::keyinfo::XmlSecKeyInfoCtx,
+) -> *mut crate::ffi::keys::XmlSecKey {
+    X509_SEARCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::ptr::null_mut()
+}
+
+#[test]
+fn an_x509_data_child_without_data_searches_no_store() {
+    // An unknown child of X509Data contributes nothing; searching a store
+    // with that all-empty selector would ask it to match any certificate, so
+    // the store is not consulted for it.
+    use crate::ffi::keysmngr::{
+        XmlSecKeyStore, XmlSecKeyStoreKlass, xmlSecKeyStoreCreate, xmlSecKeysMngrAdoptKeysStore,
+    };
+    crate::ffi::tests::own_process();
+    let klass = XmlSecKeyStoreKlass {
+        klass_size: size_of::<XmlSecKeyStoreKlass>(),
+        obj_size: size_of::<XmlSecKeyStore>(),
+        name: c"counting".as_ptr().cast(),
+        initialize: None,
+        finalize: None,
+        find_key: None,
+        find_key_from_x509_data: Some(counting_find),
+        reserved0: std::ptr::null_mut(),
+    };
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\
+               <X509Data><Unknown xmlns=\"urn:x\"/></X509Data></KeyInfo>";
+    // SAFETY: a manager and a store created here, the klass outliving them.
+    unsafe {
+        let mngr = xmlSecKeysMngrCreate();
+        assert_eq!(
+            xmlSecKeysMngrAdoptKeysStore(mngr, xmlSecKeyStoreCreate(&raw const klass)),
+            0
+        );
+        let (_, found) = read_key_info(mngr, xml);
+        assert!(!found);
+        assert_eq!(X509_SEARCHES.load(std::sync::atomic::Ordering::Relaxed), 0);
+        xmlSecKeysMngrDestroy(mngr);
+    }
+}
+
 #[test]
 fn a_carried_certificate_does_not_search_the_stored_keys() {
     // A carried certificate names no certificate to look up: the stored keys

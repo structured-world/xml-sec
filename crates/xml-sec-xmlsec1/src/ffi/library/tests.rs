@@ -174,6 +174,29 @@ fn default_crypto_loads_the_builtin_table() {
 /// object, rather than a failed list check followed by a library created
 /// into no list.
 #[test]
+fn a_crypto_table_of_another_version_is_not_loaded() {
+    // A crypto library's table names the core version it was built for;
+    // loading refuses a table of another version, and the loading engine
+    // refuses a second initialization.
+    own_process();
+    // SAFETY: nothing else runs; the table is restored before shutdown.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(crate::ffi::crypto::xmlSecCryptoDLInit(), -1);
+        let name = xmlSecGetDefaultCrypto();
+        let table = crate::ffi::crypto::xmlSecCryptoDLGetLibraryFunctions(name);
+        assert!(!table.is_null());
+        assert_eq!((*table).version_major, crate::ffi::version::VERSION.0);
+        assert_eq!(crate::ffi::crypto::xmlSecCryptoDLUnloadLibrary(name), 0);
+        (*table).version_minor += 1;
+        assert!(crate::ffi::crypto::xmlSecCryptoDLGetLibraryFunctions(name).is_null());
+        (*table).version_minor -= 1;
+        assert!(!crate::ffi::crypto::xmlSecCryptoDLGetLibraryFunctions(name).is_null());
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
 fn crypto_library_calls_before_init_report_not_initialized() {
     own_process();
     // SAFETY: the callback has the callback's signature; nothing else runs.
@@ -186,9 +209,11 @@ fn crypto_library_calls_before_init_report_not_initialized() {
     }
     assert_eq!(
         take(),
+        // libxmlsec1 reports an uninitialized loading engine as
+        // XMLSEC_ERRORS_R_DL_FAILED.
         [
-            ("xmlSecCryptoDLGetLibraryFunctions".to_owned(), 1),
-            ("xmlSecCryptoDLUnloadLibrary".to_owned(), 1),
+            ("xmlSecCryptoDLGetLibraryFunctions".to_owned(), 102),
+            ("xmlSecCryptoDLUnloadLibrary".to_owned(), 102),
         ]
     );
 }

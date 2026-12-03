@@ -498,16 +498,22 @@ unsafe fn retrieve(
             }
         } else if source_refused(data_id, &pinned, here) {
             return -1;
-        } else if xmlSecKeyDataBinRead(
-            data_id,
-            key.cast(),
-            xmlSecBufferGetData((*context).result),
-            xmlSecBufferGetSize((*context).result),
-            ctx.cast(),
-        ) < 0
-        {
-            errors::internal(here, object, c"xmlSecKeyDataBinRead");
-            return -1;
+        } else {
+            // The result belongs to the chain; the read works on a copy and
+            // the chain is reset at once, as libxmlsec1 does.
+            let result = (*context).result;
+            let bytes = std::slice::from_raw_parts(
+                xmlSecBufferGetData(result),
+                xmlSecBufferGetSize(result),
+            )
+            .to_vec();
+            xmlSecTransformCtxReset(context);
+            if xmlSecKeyDataBinRead(data_id, key.cast(), bytes.as_ptr(), bytes.len(), ctx.cast())
+                < 0
+            {
+                errors::internal(here, object, c"xmlSecKeyDataBinRead");
+                return -1;
+            }
         }
         0
     }
@@ -540,6 +546,9 @@ unsafe fn read_retrieved_xml(
         if doc.is_null() {
             return -1;
         }
+        // The document is the read's own copy: the chain is reset at once,
+        // as libxmlsec1 does, before a nested read may enter it again.
+        xmlSecTransformCtxReset(context);
         let root = xsDocGetRootElement(doc);
         let data_id = child_klass(ctx, root, USAGE_RETRIEVAL_METHOD_NODE_XML);
         let result = if data_id.is_null() {
@@ -572,7 +581,7 @@ unsafe fn read_retrieved_xml(
         } else if xmlSecKeyDataXmlRead(data_id, key.cast(), root.cast(), ctx.cast()) < 0 {
             errors::internal_with(
                 here,
-                object,
+                klass_name(data_id),
                 c"xmlSecKeyDataXmlRead",
                 &format!("node={}", node_name(root)),
             );

@@ -7,7 +7,8 @@ use std::ffi::{c_int, c_void};
 use super::{
     INTERSECTION, INVERT, NORMAL, SUBTRACTION, TREE, TREE_WITHOUT_COMMENTS, UNION, XmlSecNodeSet,
     xmlSecNodeSetAdd, xmlSecNodeSetAddList, xmlSecNodeSetContains, xmlSecNodeSetCreate,
-    xmlSecNodeSetDestroy, xmlSecNodeSetGetChildren,
+    xmlSecNodeSetDestroy, xmlSecNodeSetDocDestroy, xmlSecNodeSetDuplicate,
+    xmlSecNodeSetGetChildren,
 };
 use crate::ffi::tree::{XML_TEXT_NODE, XmlDoc, XmlNode, nodes};
 
@@ -32,6 +33,41 @@ fn listing(listed: &[*mut XmlNode]) -> *mut crate::ffi::tree::XmlNodeSet {
         nodes::node_set_add(set, node).expect("a live node is listed");
     }
     set
+}
+
+/// A duplicate is a shallow copy: the same members in order with their types
+/// and operations, sharing the node lists, and destroying it frees neither
+/// those lists nor the document, which the source still owns.
+#[test]
+fn a_duplicate_shares_the_node_lists_and_frees_none_of_them() {
+    let doc = parse(b"<r><a/><b/></r>");
+    let root = nodes::root_element(doc);
+    let a = nodes::first_child(root);
+    // SAFETY: the sets are live until destroyed and the nodes are live.
+    unsafe {
+        let source = xmlSecNodeSetCreate(doc, listing(&[a]), NORMAL);
+        let inverted = xmlSecNodeSetCreate(doc, std::ptr::null_mut(), INVERT);
+        assert_eq!(xmlSecNodeSetAdd(source, inverted, UNION), source);
+        xmlSecNodeSetDocDestroy(source);
+        let copy = xmlSecNodeSetDuplicate(source);
+        assert!(!copy.is_null());
+        assert_ne!(copy, source);
+        assert_eq!((*copy).nodes, (*source).nodes);
+        assert_eq!((*copy).kind, NORMAL);
+        assert_eq!((*copy).destroy_nodes, 0);
+        assert_eq!((*copy).destroy_doc, 0);
+        let second = (*copy).next;
+        assert_ne!(second, copy);
+        assert_eq!((*second).kind, INVERT);
+        assert_eq!((*second).op, UNION);
+        assert_eq!((*second).next, copy);
+        assert_eq!((*copy).prev, second);
+        assert_eq!(xmlSecNodeSetContains(copy, a, root), 1);
+        xmlSecNodeSetDestroy(copy);
+        // The source's list and document are intact after the copy is gone.
+        assert_eq!(xmlSecNodeSetContains(source, a, root), 1);
+        xmlSecNodeSetDestroy(source);
+    }
 }
 
 /// The first member is the base set, whatever its operation; each later one

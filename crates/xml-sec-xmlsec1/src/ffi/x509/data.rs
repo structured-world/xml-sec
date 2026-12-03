@@ -63,7 +63,7 @@ const SUBJECT_NAME_NODE: c_int = 0x02;
 const ISSUER_SERIAL_NODE: c_int = 0x04;
 const SKI_NODE: c_int = 0x08;
 const CRL_NODE: c_int = 0x10;
-const DIGEST_NODE: c_int = 0x20;
+pub(super) const DIGEST_NODE: c_int = 0x20;
 /// The kinds a template without children writes.
 const DEFAULT_CONTENT: c_int = CERTIFICATE_NODE | CRL_NODE;
 /// The shift of a kind's bit when the template's node of it has content.
@@ -303,6 +303,23 @@ impl ChildValue {
             }
         }
         Some(Self { value })
+    }
+
+    /// Whether the child read contributed nothing: no certificate, CRL, SKI
+    /// or digest bytes and no name, serial or digest algorithm.
+    fn is_empty(&self) -> bool {
+        let value = &self.value;
+        [&value.cert, &value.crl, &value.ski, &value.digest]
+            .into_iter()
+            .all(|buffer| buffer.size == 0)
+            && [
+                value.subject,
+                value.issuer_name,
+                value.issuer_serial,
+                value.digest_algorithm,
+            ]
+            .into_iter()
+            .all(<*mut u8>::is_null)
     }
 
     /// The bytes of `buffer`.
@@ -921,6 +938,13 @@ unsafe fn read_children(
                 if !read_child(here, &mut child.value, cur, (*ctx).flags, &policy.resources) {
                     return false;
                 }
+                // A child that contributed nothing (unknown, or empty and
+                // skipped) is neither searched nor collected: an all-empty
+                // selector would ask a store to match any certificate.
+                if child.is_empty() {
+                    cur = xmlSecGetNextElementNode(nodes::next(cur));
+                    continue;
+                }
                 let mngr = (*ctx).keys_mngr;
                 if found.is_null() && !mngr.is_null() {
                     found =
@@ -947,9 +971,13 @@ unsafe fn read_children(
 }
 
 /// The kinds of node the `X509Data` template `node` holds, each empty one
-/// as its bit and each with content shifted, and the algorithm of its first
-/// `X509Digest`.
-fn template_content(here: Here, node: *mut XmlNode) -> Result<(c_int, Option<String>), ()> {
+/// as its bit and each with content shifted, and the algorithm of its empty
+/// `X509Digest`, the one digest to generate. A second empty `X509Digest` is
+/// refused: the writer could not tell which digest each asks for.
+pub(super) fn template_content(
+    here: Here,
+    node: *mut XmlNode,
+) -> Result<(c_int, Option<String>), ()> {
     let mut content = 0;
     let mut algorithm = None;
     // SAFETY: a live element.
@@ -980,12 +1008,22 @@ fn template_content(here: Here, node: *mut XmlNode) -> Result<(c_int, Option<Str
                 errors::internal(here, std::ptr::null(), c"xmlSecIsEmptyNode");
                 return Err(());
             }
+            if empty == 1 && kind == DIGEST_NODE && content & DIGEST_NODE != 0 {
+                errors::report(
+                    here,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    errors::R_INVALID_NODE_CONTENT,
+                    &format!("node={}", nodes::name(cur).unwrap_or_default()),
+                );
+                return Err(());
+            }
             content |= if empty == 1 {
                 kind
             } else {
                 kind << SHIFT_IF_NOT_EMPTY
             };
-            if kind == DIGEST_NODE && algorithm.is_none() {
+            if kind == DIGEST_NODE && empty == 1 {
                 let Some(found) = nodes::property(cur, "Algorithm") else {
                     errors::report(
                         here,

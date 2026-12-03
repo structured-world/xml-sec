@@ -23,7 +23,9 @@ use super::super::strings::{
 };
 use super::super::tree::{XmlNode, c_text, nodes};
 use super::super::xmltree::xmlSecCheckNodeName;
-use super::builtin::{PopTarget, klass, pop_rendered, push_rendered, selected_octets};
+use super::builtin::{
+    PopTarget, RepeatedPush, klass, pop_rendered, push_rendered, selected_octets,
+};
 use super::ctx::run_scope;
 use super::io::{OutputBuffer, xmlOutputBufferWrite};
 use super::{
@@ -321,6 +323,7 @@ unsafe extern "C" fn push_xml(
             nodes,
             ctx,
             (render, c"xmlSecTransformRelationshipExecute"),
+            RepeatedPush::Ignored,
             here!("xmlSecTransformRelationshipPushXml"),
         )
     }

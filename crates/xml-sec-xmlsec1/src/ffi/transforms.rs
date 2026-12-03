@@ -1341,6 +1341,33 @@ pub(crate) unsafe extern "C" fn xmlSecTransformConnect(
             -1
         );
         let here = here!("xmlSecTransformConnect");
+        // Both ends must be free: linking a transform to itself loops the
+        // teardown, and a transform that has a neighbour would lose it.
+        if left == right {
+            errors::report(
+                here,
+                left_klass.name.cast(),
+                std::ptr::null(),
+                errors::R_INVALID_OPERATION,
+                "transform cannot be connected to itself",
+            );
+            return -1;
+        }
+        // SAFETY: valid transforms.
+        if unsafe { !(*left).next.is_null() || !(*right).prev.is_null() } {
+            errors::report(
+                here,
+                right_klass.name.cast(),
+                std::ptr::null(),
+                errors::R_INVALID_OPERATION,
+                &format!(
+                    "transform already has a neighbour, left=\"{}\"",
+                    // SAFETY: klass names are NUL-terminated.
+                    unsafe { klass_text(left_klass.name) }
+                ),
+            );
+            return -1;
+        }
         // SAFETY: valid transforms and a context.
         let (left_type, right_type) = unsafe {
             (
@@ -1393,6 +1420,78 @@ pub(crate) unsafe extern "C" fn xmlSecTransformConnect(
         }
         0
     })
+}
+
+/// Whether `transform` finished its data stream: every byte pushed or popped
+/// into it processed, everything it produced passed on, and a final status
+/// (`Finished`, `Ok`, or `None` for a klass that tracks none). A klass that
+/// stops early would otherwise truncate what is digested, signed, encrypted
+/// or decrypted; the failure is reported, as libxmlsec1 reports it.
+///
+/// # Safety
+/// `transform` is a valid transform.
+pub(crate) unsafe fn finished(transform: *mut XmlSecTransform) -> bool {
+    let here = here!("xmlSecTransformCheckFinished");
+    // SAFETY: by the caller's contract.
+    let object = unsafe { &*transform };
+    // SAFETY: a valid transform has a klass.
+    let name = unsafe { (*object.id).name.cast() };
+    let invalid = |what: &str, size: usize| {
+        errors::report(
+            here,
+            name,
+            std::ptr::null(),
+            errors::R_INVALID_TRANSFORM,
+            &format!("end of data stream reached with {what} data of size={size}"),
+        );
+        false
+    };
+    if object.in_buf.size != 0 {
+        return invalid("unprocessed input", object.in_buf.size);
+    }
+    if object.out_buf.size != 0 {
+        return invalid("unpushed output", object.out_buf.size);
+    }
+    if !matches!(object.status, STATUS_NONE | STATUS_OK | STATUS_FINISHED) {
+        errors::report(
+            here,
+            name,
+            std::ptr::null(),
+            errors::R_INVALID_STATUS,
+            &format!(
+                "transformStatus={}; msg=end of data stream reached and the transform is not finished",
+                object.status
+            ),
+        );
+        return false;
+    }
+    true
+}
+
+/// Whether every transform of the chain of `ctx` finished its data stream
+/// (see [`finished`]), checked before a chain execution reports success.
+///
+/// # Safety
+/// `ctx` is an initialized context whose chain is valid.
+pub(crate) unsafe fn chain_finished(ctx: *mut XmlSecTransformCtx) -> bool {
+    // SAFETY: by the caller's contract.
+    let mut current = unsafe { (*ctx).first };
+    while !current.is_null() {
+        // SAFETY: a transform of the chain.
+        if !unsafe { finished(current) } {
+            // SAFETY: as above.
+            let name = unsafe { (*(*current).id).name.cast() };
+            errors::internal(
+                here!("xmlSecTransformCtxCheckFinished"),
+                name,
+                c"xmlSecTransformCheckFinished",
+            );
+            return false;
+        }
+        // SAFETY: as above.
+        current = unsafe { (*current).next };
+    }
+    true
 }
 
 /// `xmlSecTransformRemove`: unlinks the transform from its chain.
@@ -1494,6 +1593,13 @@ pub(crate) unsafe extern "C" fn xmlSecTransformPump(
                 let mut size = 0;
                 if xmlSecTransformPopBin(left, buffer, chunk, &raw mut size, ctx) < 0 {
                     errors::internal(here, left_name, c"xmlSecTransformPopBin");
+                    break -1;
+                }
+                // No data ends the stream only when `left` itself is done
+                // with it; a klass that merely stops producing would
+                // otherwise truncate what reaches `right`.
+                if size == 0 && !finished(left) {
+                    errors::internal(here, left_name, c"xmlSecTransformCheckFinished");
                     break -1;
                 }
                 let is_final = c_int::from(size == 0);
