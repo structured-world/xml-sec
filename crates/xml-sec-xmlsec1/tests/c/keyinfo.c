@@ -70,15 +70,22 @@ static int secret_xml_write(xmlSecKeyDataId id, xmlSecKeyPtr key, xmlNodePtr nod
     return 0;
 }
 
+/* Designated initializers leave the deprecated getIdentifier member unset. */
 static xmlSecKeyDataKlass secretKlass = {
-    sizeof(xmlSecKeyDataKlass), sizeof(BinaryData),
-    BAD_CAST "test-secret",
-    xmlSecKeyDataUsageKeyValueNode | xmlSecKeyDataUsageKeyInfoNode | xmlSecKeyDataUsageRetrievalMethodNodeXml,
-    BAD_CAST "urn:test:secret", BAD_CAST "TestSecret", BAD_CAST "urn:test",
-    secret_initialize, secret_duplicate, secret_finalize, NULL,
-    secret_type, xmlSecKeyDataBinaryValueGetSize, NULL,
-    secret_xml_read, secret_xml_write, NULL, NULL,
-    NULL, NULL, NULL, NULL,
+    .klassSize = sizeof(xmlSecKeyDataKlass),
+    .objSize = sizeof(BinaryData),
+    .name = BAD_CAST "test-secret",
+    .usage = xmlSecKeyDataUsageKeyValueNode | xmlSecKeyDataUsageKeyInfoNode | xmlSecKeyDataUsageRetrievalMethodNodeXml,
+    .href = BAD_CAST "urn:test:secret",
+    .dataNodeName = BAD_CAST "TestSecret",
+    .dataNodeNs = BAD_CAST "urn:test",
+    .initialize = secret_initialize,
+    .duplicate = secret_duplicate,
+    .finalize = secret_finalize,
+    .getType = secret_type,
+    .getSize = xmlSecKeyDataBinaryValueGetSize,
+    .xmlRead = secret_xml_read,
+    .xmlWrite = secret_xml_write,
 };
 
 /* A store klass that finds one fixed key by name. */

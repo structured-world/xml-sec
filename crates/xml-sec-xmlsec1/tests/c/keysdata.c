@@ -76,21 +76,34 @@ static int binary_bin_write(xmlSecKeyDataId id, xmlSecKeyPtr key, xmlSecByte **b
     return 0;
 }
 
+/* Designated initializers leave the deprecated getIdentifier member unset,
+ * as a consumer does to build without deprecation warnings. */
 static xmlSecKeyDataKlass binaryKlass = {
-    sizeof(xmlSecKeyDataKlass), sizeof(BinaryData),
-    BAD_CAST "test-binary", xmlSecKeyDataUsageKeyValueNode | xmlSecKeyDataUsageRetrievalMethodNodeXml,
-    BAD_CAST "urn:test:binary", BAD_CAST "TestBinary", BAD_CAST "urn:test",
-    binary_initialize, binary_duplicate, binary_finalize, binary_generate,
-    binary_type, xmlSecKeyDataBinaryValueGetSize, NULL,
-    binary_xml_read, NULL, NULL, binary_bin_write,
-    binary_dump, binary_xml_dump, NULL, NULL,
+    .klassSize = sizeof(xmlSecKeyDataKlass),
+    .objSize = sizeof(BinaryData),
+    .name = BAD_CAST "test-binary",
+    .usage = xmlSecKeyDataUsageKeyValueNode | xmlSecKeyDataUsageRetrievalMethodNodeXml,
+    .href = BAD_CAST "urn:test:binary",
+    .dataNodeName = BAD_CAST "TestBinary",
+    .dataNodeNs = BAD_CAST "urn:test",
+    .initialize = binary_initialize,
+    .duplicate = binary_duplicate,
+    .finalize = binary_finalize,
+    .generate = binary_generate,
+    .getType = binary_type,
+    .getSize = xmlSecKeyDataBinaryValueGetSize,
+    .xmlRead = binary_xml_read,
+    .binWrite = binary_bin_write,
+    .debugDump = binary_dump,
+    .debugXmlDump = binary_xml_dump,
 };
 
 /* ---- a klass without methods, and a too-small one ---- */
 static xmlSecKeyDataKlass plainKlass = {
-    sizeof(xmlSecKeyDataKlass), sizeof(xmlSecKeyData),
-    BAD_CAST "test-plain", xmlSecKeyDataUsageKeyInfoNodeRead, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    .klassSize = sizeof(xmlSecKeyDataKlass),
+    .objSize = sizeof(xmlSecKeyData),
+    .name = BAD_CAST "test-plain",
+    .usage = xmlSecKeyDataUsageKeyInfoNodeRead,
 };
 
 /* ---- a store klass counting its lifecycle ---- */
