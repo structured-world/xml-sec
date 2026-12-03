@@ -11,6 +11,9 @@ use xml_sec_libxml2::ffi::tree::{
     xsParseInNodeContext, xsReplaceNode, xsSearchNs, xsSearchNsByHref, xsSetNs, xsUnlinkNode,
 };
 
+use xml_sec::document::owned_tree::TreeError;
+use xml_sec_libxml2::handles::HandleError;
+
 use super::super::contain;
 use super::super::errors::{self, check, here};
 use super::super::parser::xmlSecParserGetDefaultOptions;
@@ -789,32 +792,28 @@ unsafe fn replace_with_parsed(
             errors::xml_failed(here, std::ptr::null(), c"xmlParseInNodeContext");
             return -1;
         };
-        // A document has exactly one root element (XML 1.0 section 2.1): the
-        // root is replaced only by a single element, never by several nodes
-        // or by text, which would leave the document not well-formed.
-        if !results.is_null()
-            && nodes::kind(node) == XML_ELEMENT_NODE
-            && nodes::kind(nodes::parent(node)) == XML_DOCUMENT_NODE
-            && (!nodes::next(results).is_null() || nodes::kind(results) != XML_ELEMENT_NODE)
-        {
-            let name =
-                std::ffi::CString::new(nodes::name(node).unwrap_or_default()).unwrap_or_default();
-            errors::invalid_data(
-                here,
-                name.as_ptr(),
-                "cannot replace the document root element with a non element fragment",
-            );
-            xsFreeNodeList(results);
-            return -1;
-        }
         // The parsed run takes the place of `node` in one tree edit, which
         // also hands the IDs `node` held to the run; a run the tree refuses
-        // to link is freed and `node` stays in place.
+        // to link is freed and `node` stays in place. The tree refuses a run
+        // that would leave the document not well-formed in place of its
+        // element. libxmlsec1 accepts only a single element there; the
+        // comments and processing instructions XML 1.0 allows around it are
+        // accepted here too, since the result stays well-formed.
         if results.is_null() {
             xsUnlinkNode(node);
-        } else if !nodes::replace_with_run(node, results) {
+        } else if let Err(error) = nodes::replace_with_run(node, results) {
             xsFreeNodeList(results);
-            errors::xml_failed(here, std::ptr::null(), c"xmlAddPrevSibling");
+            if matches!(error, HandleError::Tree(TreeError::NotWellFormed)) {
+                let name = std::ffi::CString::new(nodes::name(node).unwrap_or_default())
+                    .unwrap_or_default();
+                errors::invalid_data(
+                    here,
+                    name.as_ptr(),
+                    "cannot replace the document root element with a non element fragment",
+                );
+            } else {
+                errors::xml_failed(here, std::ptr::null(), c"xmlAddPrevSibling");
+            }
             return -1;
         }
         if replaced.is_null() {

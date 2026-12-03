@@ -561,6 +561,18 @@ fn the_document_element_is_replaced_only_by_one_element() {
             assert_eq!(root, old, "{buffer}");
             assert!(nodes::next(root).is_null() || nodes::kind(nodes::next(root)) != 1);
         }
+        // Comments and processing instructions around the one element keep
+        // the document well-formed (`document ::= prolog element Misc*`).
+        let old = xsDocGetRootElement(doc);
+        let misc = "<?before x?><middle/><!--after-->";
+        assert_eq!(
+            xmlSecReplaceNodeBufferAndReturn(old, misc.as_ptr(), misc.len(), std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            nodes::name(xsDocGetRootElement(doc)).as_deref(),
+            Some("middle")
+        );
         let old = xsDocGetRootElement(doc);
         let one = "<only/>";
         assert_eq!(

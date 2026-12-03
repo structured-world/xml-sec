@@ -725,16 +725,21 @@ pub fn add_content(node: *mut Node, content: &str) -> Result<(), HandleError> {
 /// Put the unlinked run of siblings that starts at `first`, as
 /// [`parse_in_context`] returns one, in the place of `old`, which is
 /// unlinked; the IDs `old` held pass to the run (see
-/// [`OwnedTree::replace_with_run`]). Whether it was done: nothing moves when
-/// the nodes name nothing live, belong to different documents or cannot be
-/// linked there.
-#[must_use]
-pub fn replace_with_run(old: *mut Node, first: *mut Node) -> bool {
+/// [`OwnedTree::replace_with_run`]). Nothing moves when it fails.
+///
+/// # Errors
+/// [`HandleError::Stale`] when the nodes name nothing live or belong to
+/// different documents, or the tree's refusal, among them
+/// [`TreeError::NotWellFormed`] for a run that cannot replace the document
+/// element.
+pub fn replace_with_run(old: *mut Node, first: *mut Node) -> Result<(), HandleError> {
     let (Some((document, old)), Some((other, first))) = (tree_node(old), tree_node(first)) else {
-        return false;
+        return Err(HandleError::Stale);
     };
-    document == other
-        && handles::edit_document(document, |tree| tree.replace_with_run(old, first)).is_ok()
+    if document != other {
+        return Err(HandleError::Stale);
+    }
+    handles::edit_document(document, |tree| tree.replace_with_run(old, first))
 }
 
 /// Unlink every child of `node` and return the first, as libxmlsec1 takes an

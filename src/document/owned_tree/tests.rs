@@ -1228,6 +1228,43 @@ fn a_replaced_node_linked_again_makes_its_id_ambiguous() {
 }
 
 #[test]
+fn the_document_element_is_replaced_only_by_a_well_formed_run() {
+    // XML 1.0 section 2.1 (`document ::= prolog element Misc*`): the run
+    // that replaces the document element holds exactly one element, with
+    // comments, processing instructions and white space around it. Another
+    // element or other text would leave the document not well-formed, so
+    // that replacement is refused and the tree is left as it was.
+    for (fragment, admitted) in [
+        ("<new/>", true),
+        ("<?before x?><new/><!--after-->", true),
+        ("\n<new/>\n", true),
+        ("<a/><b/>", false),
+        ("text", false),
+        ("<new/>tail", false),
+        ("<!--only-->", false),
+    ] {
+        let mut tree = parsed("<?pi a?><old/><!--c-->");
+        let old = tree.root_element().expect("a root");
+        let first = tree
+            .parse_in_context(
+                tree.document_node(),
+                fragment,
+                &VerificationPolicy::default(),
+            )
+            .expect("the fragment parses")
+            .expect("the fragment has nodes");
+        let replaced = tree.replace_with_run(old, first);
+        if admitted {
+            assert_eq!(replaced, Ok(()), "{fragment}");
+            assert_ne!(tree.root_element(), Some(old), "{fragment}");
+        } else {
+            assert_eq!(replaced, Err(TreeError::NotWellFormed), "{fragment}");
+            assert_eq!(tree.root_element(), Some(old), "{fragment}");
+        }
+    }
+}
+
+#[test]
 fn a_replacement_owns_the_id_of_the_node_it_replaced() {
     // The replaced node is kept, unlinked, but releases its ID to the
     // replacement: setting the replacement's `xml:id` to the value it
