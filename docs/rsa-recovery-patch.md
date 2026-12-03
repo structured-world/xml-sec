@@ -13,6 +13,17 @@ returns an opaque fixed-width candidate with the original constant-time validity
 The operation performs content work first, then rejects an invalid recovery and zeroizes any
 successful fallback plaintext. Key-ring wrappers preserve the opaque candidate.
 
+The fallback is deterministic, as
+[draft-irtf-cfrg-rsa-guidance-10 §7.2](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-rsa-guidance-10#section-7.2)
+specifies and OpenSSL 3.2 implements: KDK = HMAC-SHA256(SHA256(I2OSP(d, k)), C) and the
+alternative message AM = IRPRF(KDK, "message", k). The draft selects the returned length with
+the PRF for a decryption API that returns any message length; here the content-key width is
+public (the usage-specific API of its §8) and takes that length's place, so the substitute is
+the last CEK-width octets of AM. It is derived before the padding is examined, whatever the
+padding holds. One ciphertext always yields one key, accepted or rejected, so a signature, an
+encryption or a key wrap made with a recovered key shows nothing of the padding on replay
+(§7.3). The draft's appendix B.1 vectors check the derivation.
+
 [RFC 8017 §7.2.2](https://www.rfc-editor.org/rfc/rfc8017#section-7.2.2) defines the encoding
 checks. Since the CEK length is known from the content algorithm, its delimiter position is
 public. A single linear padding scan replaces the donor's variable-length alignment buffers.

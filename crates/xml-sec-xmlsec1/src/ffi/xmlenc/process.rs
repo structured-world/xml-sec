@@ -1449,35 +1449,13 @@ unsafe fn admit_key_method(ctx: &mut XmlSecEncCtx, here: errors::Here) -> bool {
         );
         return false;
     }
-    // A rejected RSAES-PKCS1-v1_5 recovery yields a random key, and only a
-    // decryption's content work consults its validity. A signature or an
-    // encryption made with the key, or a key it unwraps for another
-    // EncryptedKey (which a recipient may fail to yield, letting the next one
-    // be tried), would show whether the padding was accepted; such a use is
-    // refused before anything is read, whatever the padding.
+    // An RSAES-PKCS1-v1_5 recovery serves every use libxmlsec1 makes of it:
+    // a rejected padding yields a substitute derived from the private key and
+    // the ciphertext, so a signature, an encryption or an unwrapped key made
+    // with it is the same on every replay whether the padding was accepted or
+    // not (draft-irtf-cfrg-rsa-guidance-10 section 7.3). Only a decryption
+    // consults the validity, once its content work is done.
     // https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-bleichenbacher-attack
-    #[cfg(feature = "legacy-algorithms")]
-    if !encrypting
-        && matches!(
-            KeyTransportAlgorithm::from_uri(href),
-            Ok(KeyTransportAlgorithm::RsaPkcs1v15)
-        )
-    {
-        // SAFETY: the context's own transform context.
-        let serves = unsafe { run_budget(&raw mut ctx.transform_ctx) }.serves;
-        let nested = ctx.key_info_read_ctx.cur_encrypted_key_level > 1;
-        if nested || matches!(serves, Some(Side::Sign | Side::Encrypt)) {
-            errors::report(
-                here,
-                name,
-                std::ptr::null(),
-                errors::R_TRANSFORM_DISABLED,
-                "an RSAES-PKCS1-v1_5 recovery yields no key for signing, encrypting or \
-                 unwrapping another key",
-            );
-            return false;
-        }
-    }
     true
 }
 
@@ -1708,7 +1686,7 @@ unsafe fn cipher_reference_resources(
 /// parsing a resource) joins the operation's, so a plaintext parse counts on
 /// from it; the core ran within what the operation left, so the sum stays
 /// within the policy's maximum. A key recovered by RSAES-PKCS1-v1_5 may be
-/// the random substitute of a rejected recovery, whose validity is consulted
+/// the substitute of a rejected recovery, whose validity is consulted
 /// only now, after the content work: whatever that work yielded, a rejected
 /// recovery fails as a wrong key's content work does, as the core's own
 /// decryption fails it, so the outcome reveals nothing of the padding (XML

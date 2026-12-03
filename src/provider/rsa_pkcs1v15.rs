@@ -6,13 +6,80 @@
 //! RSA arithmetic, blinding and fault checking remain in that dependency.
 //! Unlike its general-message API, this adapter retains padding validity for
 //! the enclosing content operation and never exposes a variable-length result.
+//! A rejected padding yields the deterministic implicit-rejection substitute
+//! of draft-irtf-cfrg-rsa-guidance-10 section 7.2, not a random value.
 
 use crypto_bigint::{BoxedUint, CtAssign, CtLt};
-use rsa::{PrivateKey as RsaPrivateKey, traits::PublicKeyParts};
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use rsa::{
+    PrivateKey as RsaPrivateKey,
+    traits::{PrivateKeyParts as _, PublicKeyParts},
+};
+use sha2::{Digest as _, Sha256};
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use zeroize::Zeroizing;
 
 use super::{CryptoProvider, ProviderError, ProviderInputError, ProviderRng, RecoveredContentKey};
+
+/// The implicit rejection pseudo-random function (IRPRF) of
+/// draft-irtf-cfrg-rsa-guidance-10 section 7.1: the left-most octets of
+/// HMAC-SHA256(KDK, I || label || bitLength) for I = 0, 1, ...
+/// <https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-rsa-guidance-10#section-7.1>
+fn irprf(kdk: &[u8], label: &[u8], output: &mut [u8]) -> Result<(), ProviderError> {
+    // The output is an RSA modulus width, which the key import bounds far
+    // below the 8192 octets the function allows.
+    let bit_length = output
+        .len()
+        .checked_mul(8)
+        .and_then(|bits| u16::try_from(bits).ok())
+        .ok_or(ProviderError::InvalidInput(
+            ProviderInputError::PrimitiveInitialization("RSA modulus width"),
+        ))?;
+    let keyed = Hmac::<Sha256>::new_from_slice(kdk).expect("HMAC accepts a 32-octet key");
+    for (iteration, chunk) in output.chunks_mut(32).enumerate() {
+        // At most 8192 / 32 iterations, so the iterator fits two octets.
+        let iterator = u16::try_from(iteration).expect("bounded by the output width");
+        let mut mac = keyed.clone();
+        mac.update(&iterator.to_be_bytes());
+        mac.update(label);
+        mac.update(&bit_length.to_be_bytes());
+        let block = Zeroizing::new(mac.finalize().into_bytes());
+        chunk.copy_from_slice(&block[..chunk.len()]);
+    }
+    Ok(())
+}
+
+/// The substitute a rejected padding yields: the last `key_len` octets of the
+/// alternative message AM of draft-irtf-cfrg-rsa-guidance-10 section 7.2
+/// step 3, `IRPRF(HMAC-SHA256(SHA256(I2OSP(d, k)), C), "message", k)`. The
+/// draft picks the returned length AL with the PRF for an API that returns
+/// any message length; this API recovers a content key whose width is public
+/// (the usage-specific API of section 8), which takes AL's place. The same
+/// ciphertext always yields the same substitute, so a replay cannot tell a
+/// rejected padding from an accepted one (section 7.3).
+/// <https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-rsa-guidance-10#section-7.2>
+fn implicit_rejection_substitute(
+    key: &RsaPrivateKey,
+    ciphertext: &[u8],
+    key_len: usize,
+) -> Result<Zeroizing<Vec<u8>>, ProviderError> {
+    let width = key.size();
+    // D = I2OSP(d, k), from d as stored rather than recomputed from the CRT
+    // parameters (section 7.2 step 3.1.a). d < n, so its significant octets
+    // fit k; the representation's leading octets beyond k are zero.
+    let exponent = Zeroizing::new(key.d().to_be_bytes());
+    let mut d = Zeroizing::new(vec![0_u8; width]);
+    let copied = exponent.len().min(width);
+    d[width - copied..].copy_from_slice(&exponent[exponent.len() - copied..]);
+    let d_hash = Zeroizing::new(Sha256::digest(d.as_slice()));
+    // The ciphertext is exactly k octets here, so it needs no left padding.
+    let mut mac = Hmac::<Sha256>::new_from_slice(&d_hash).expect("HMAC accepts any key length");
+    mac.update(ciphertext);
+    let kdk = Zeroizing::new(mac.finalize().into_bytes());
+    let mut message = Zeroizing::new(vec![0_u8; width]);
+    irprf(&kdk, b"message", &mut message)?;
+    Ok(Zeroizing::new(message[width - key_len..].to_vec()))
+}
 
 pub(super) fn recover(
     provider: &dyn CryptoProvider,
@@ -31,8 +98,9 @@ pub(super) fn recover(
             ProviderInputError::PrimitiveInitialization("RSA ciphertext width"),
         ));
     }
-    let mut output = Zeroizing::new(vec![0; key_len]);
-    provider.fill_random(&mut output)?;
+    // Derived before the padding is examined and whatever it holds, so the
+    // work done does not depend on its validity.
+    let mut output = implicit_rejection_substitute(key, ciphertext, key_len)?;
     let mut representative = BoxedUint::from_be_slice(ciphertext, key.n_bits_precision())
         .map_err(|error| super::rustcrypto::map_rsa_error(&error.into()))?;
     let in_range = representative.ct_lt(key.n());

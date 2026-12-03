@@ -924,9 +924,9 @@ fn a_recipient_past_the_resource_limit_ends_the_key_read() {
 #[cfg(feature = "legacy-algorithms")]
 #[test]
 fn a_rejected_key_recovery_fails_the_decryption_after_its_content_work() {
-    // A key recovered by RSAES-PKCS1-v1_5 may be the random substitute of a
-    // rejected recovery; even when content decryption succeeds with it, the
-    // operation fails once its content work is done.
+    // A key recovered by RSAES-PKCS1-v1_5 may be the substitute of a rejected
+    // recovery; even when content decryption succeeds with it, the operation
+    // fails once its content work is done.
     own_process();
     let plaintext = b"decrypted with a substitute";
     // SAFETY: the library, a document, contexts and keys set up and
@@ -974,10 +974,10 @@ fn a_rejected_key_recovery_fails_the_decryption_after_its_content_work() {
 #[cfg(feature = "legacy-algorithms")]
 #[test]
 fn a_rejected_key_recovery_fails_as_a_wrong_key_does() {
-    // A rejected RSAES-PKCS1-v1_5 recovery yields a fresh random key each
-    // time, so its content work sometimes passes the CBC padding check and
-    // sometimes does not. Both outcomes must report what a wrong key reports,
-    // or replaying one ciphertext tells a rejected recovery from an accepted
+    // A rejected RSAES-PKCS1-v1_5 recovery yields a substitute unknown to the
+    // sender, so its content work passes the CBC padding check for some
+    // ciphertexts and not for others. Both outcomes must report what a wrong
+    // key reports, or the outcome tells a rejected recovery from an accepted
     // one (XML Encryption 1.1 sections 6.1.2 and 6.7).
     own_process();
     // SAFETY: the library, a document, contexts and keys set up and
@@ -3713,43 +3713,101 @@ unsafe fn rsa_1_5_transported(secret: [u8; 16]) -> String {
     }
 }
 
+/// A `KeyInfo` holding one RSAES-PKCS1-v1_5 `EncryptedKey` with
+/// `cipher_value`.
+#[cfg(feature = "legacy-algorithms")]
+fn rsa_1_5_recipient(cipher_value: &str) -> String {
+    format!(
+        "{}{cipher_value}{}",
+        concat!(
+            "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#rsa-1_5\"/>",
+            "<CipherData><CipherValue>",
+        ),
+        "</CipherValue></CipherData></EncryptedKey>"
+    )
+}
+
+/// The key a `KeyInfo` read of `doc` for `operation` yields with `mngr`, an
+/// HMAC key of 128 bits, and the reasons it reported.
+///
+/// # Safety
+/// The library is started; `doc` and `mngr` are live.
+#[cfg(feature = "legacy-algorithms")]
+unsafe fn read_hmac_key(
+    doc: *mut crate::ffi::tree::XmlDoc,
+    mngr: *mut XmlSecKeysMngr,
+    operation: c_int,
+) -> (Option<Vec<u8>>, Vec<c_int>) {
+    // SAFETY: by the caller's contract; a context and a key created and
+    // released here.
+    unsafe {
+        let read = crate::ffi::keyinfo::xmlSecKeyInfoCtxCreate(mngr);
+        (*read).operation = operation;
+        (*read).key_req.key_id = symkeys::hmac();
+        (*read).key_req.key_bits_size = 128;
+        (*read).max_encrypted_key_level = 2;
+        let key = xmlSecKeyCreate();
+        let (status, reasons) = reported(|| {
+            crate::ffi::keyinfo::xmlSecKeyInfoNodeRead(
+                xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
+                key,
+                read,
+            )
+        });
+        assert_eq!(status, 0, "operation {operation}: {reasons:?}");
+        let value = crate::ffi::keys::xmlSecKeyGetValue(key);
+        let bytes = (!value.is_null()).then(|| {
+            let buffer = crate::ffi::keysdata::xmlSecKeyDataBinaryValueGetBuffer(value);
+            std::slice::from_raw_parts(xmlSecBufferGetData(buffer), xmlSecBufferGetSize(buffer))
+                .to_vec()
+        });
+        crate::ffi::keys::xmlSecKeyDestroy(key);
+        crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(read);
+        (bytes, reasons)
+    }
+}
+
 #[cfg(feature = "legacy-algorithms")]
 #[test]
-fn an_rsa_1_5_key_is_recovered_only_for_a_decryption_it_serves_directly() {
-    // A rejected RSAES-PKCS1-v1_5 recovery yields a fresh random key; only a
-    // decryption consults its validity once its content work is done. A
-    // signature or an encryption made with the key, or a key it unwraps for
-    // another EncryptedKey whose failure lets the next recipient be tried,
-    // would show whether the padding was accepted, so these uses are refused
-    // outright, whatever the padding.
+fn an_rsa_1_5_key_serves_every_operation_without_showing_its_padding() {
+    // A rejected RSAES-PKCS1-v1_5 recovery yields a substitute derived from
+    // the private key and the ciphertext, so a signature or an encryption
+    // made with the key, or another key it unwraps, is the same on every
+    // replay whether the padding was accepted or not, and libxmlsec1's uses
+    // of such a key all work. Only a decryption consults the validity, once
+    // its content work is done.
     own_process();
     // SAFETY: the library, documents, contexts and a key set up and released
     // here, on this thread alone.
     unsafe {
         start_up();
         let value = rsa_1_5_transported([0x5a; 16]);
-        let recipient = format!(
-            "{}{value}{}",
-            concat!(
-                "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
-                "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#rsa-1_5\"/>",
-                "<CipherData><CipherValue>",
-            ),
-            "</CipherValue></CipherData></EncryptedKey>"
-        );
-        let direct = parsed(&format!(
-            "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">{recipient}</KeyInfo>"
-        ));
-        // The recovered key would unwrap another EncryptedKey's key, whose
-        // failure lets the next recipient be tried.
+        // One Base64 digit changed in the middle: a ciphertext below the
+        // modulus whose padding the private key rejects.
+        let mut tampered = value.clone().into_bytes();
+        let at = tampered.len() / 2;
+        tampered[at] = if tampered[at] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(tampered).expect("Base64 digits");
+        let key_info = |recipient: String| {
+            parsed(&format!(
+                "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">{recipient}</KeyInfo>"
+            ))
+        };
+        let direct = key_info(rsa_1_5_recipient(&value));
+        let rejected = key_info(rsa_1_5_recipient(&tampered));
+        // The recovered key unwraps another EncryptedKey's key; the wrapped
+        // key does not authenticate, so the recipient yields none, as it
+        // would under a substitute.
         let nested = parsed(&format!(
-            "{}{recipient}{}",
+            "{}{}{}",
             concat!(
                 "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
                 "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
                 "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
                 "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
             ),
+            rsa_1_5_recipient(&value),
             concat!(
                 "</KeyInfo><CipherData><CipherValue>",
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</CipherValue></CipherData>",
@@ -3758,53 +3816,40 @@ fn an_rsa_1_5_key_is_recovered_only_for_a_decryption_it_serves_directly() {
         ));
         let mngr = xmlSecKeysMngrCreate();
         (*mngr).get_key = Some(rsa_or_read);
-        for (doc, operation, recovered) in [
-            (direct, crate::ffi::transforms::OPERATION_DECRYPT, true),
-            (direct, crate::ffi::transforms::OPERATION_SIGN, false),
-            (direct, crate::ffi::transforms::OPERATION_ENCRYPT, false),
-            (nested, crate::ffi::transforms::OPERATION_DECRYPT, false),
-        ] {
-            let read = crate::ffi::keyinfo::xmlSecKeyInfoCtxCreate(mngr);
-            (*read).operation = operation;
-            (*read).key_req.key_id = symkeys::hmac();
-            (*read).key_req.key_bits_size = 128;
-            (*read).max_encrypted_key_level = 2;
-            let key = xmlSecKeyCreate();
-            let (status, reasons) = reported(|| {
-                crate::ffi::keyinfo::xmlSecKeyInfoNodeRead(
-                    xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
-                    key,
-                    read,
-                )
-            });
-            assert_eq!(status, 0, "operation {operation}: {reasons:?}");
-            let value = crate::ffi::keys::xmlSecKeyGetValue(key);
+        let operations = [
+            crate::ffi::transforms::OPERATION_DECRYPT,
+            crate::ffi::transforms::OPERATION_SIGN,
+            crate::ffi::transforms::OPERATION_ENCRYPT,
+        ];
+        let mut substitutes = Vec::new();
+        for operation in operations {
+            let (key, reasons) = read_hmac_key(direct, mngr, operation);
             assert_eq!(
-                !value.is_null(),
-                recovered,
+                key.as_deref(),
+                Some(&[0x5a_u8; 16][..]),
                 "operation {operation}: {reasons:?}"
             );
-            if recovered {
-                let buffer = crate::ffi::keysdata::xmlSecKeyDataBinaryValueGetBuffer(value);
-                assert_eq!(
-                    std::slice::from_raw_parts(
-                        xmlSecBufferGetData(buffer),
-                        xmlSecBufferGetSize(buffer)
-                    ),
-                    [0x5a_u8; 16]
-                );
-            } else {
-                assert!(
-                    reasons.contains(&crate::ffi::errors::R_TRANSFORM_DISABLED),
-                    "operation {operation}: {reasons:?}"
-                );
+            // The rejected padding yields a key of the same width, the same
+            // one on every read.
+            for _ in 0..2 {
+                let (key, reasons) = read_hmac_key(rejected, mngr, operation);
+                let key = key.unwrap_or_else(|| panic!("operation {operation}: {reasons:?}"));
+                assert_eq!(key.len(), 16);
+                assert_ne!(key, [0x5a_u8; 16]);
+                substitutes.push(key);
             }
-            crate::ffi::keys::xmlSecKeyDestroy(key);
-            crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(read);
         }
+        assert!(substitutes.windows(2).all(|pair| pair[0] == pair[1]));
+        let (key, reasons) = read_hmac_key(nested, mngr, operations[0]);
+        assert_eq!(key, None);
+        assert!(
+            !reasons.contains(&crate::ffi::errors::R_TRANSFORM_DISABLED),
+            "{reasons:?}"
+        );
         xmlSecKeysMngrDestroy(mngr);
-        xsFreeDoc(direct.cast());
-        xsFreeDoc(nested.cast());
+        for doc in [direct, rejected, nested] {
+            xsFreeDoc(doc.cast());
+        }
         shut_down();
     }
 }

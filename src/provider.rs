@@ -234,8 +234,9 @@ impl RecoveredContentKey {
 
     /// Consume a recovery whose key leaves for a content operation that
     /// cannot carry its validity, such as a key handed through a C
-    /// interface. A rejected RSAES-PKCS1-v1_5 recovery yields its random
-    /// substitute of the same width, and nothing tells the two apart. The
+    /// interface. A rejected RSAES-PKCS1-v1_5 recovery yields its substitute
+    /// of the same width, derived from the private key and the ciphertext so
+    /// every replay yields the same one, and nothing tells the two apart. The
     /// returned bytes prove neither the recovery nor the content: an
     /// unauthenticated cipher such as CBC can decrypt under a substitute
     /// without error. An operation that decides whether to release content

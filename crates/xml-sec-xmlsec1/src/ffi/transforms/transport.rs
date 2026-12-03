@@ -406,9 +406,11 @@ fn parameters(
 ///
 /// Departure: libxmlsec1 recovers a key of any width. Here the width is the
 /// one the `EncryptedKey`'s consumer requires, and a rejected recovery
-/// yields a random key of that width rather than an error, so the result
-/// never reveals padding validity (XML Encryption 1.1 section 6.1.2). A chain
-/// run outside a `KeyInfo` has no expected width and is refused.
+/// yields, rather than an error, a substitute of that width derived from the
+/// private key and the ciphertext, the same on every replay, so the result
+/// never reveals padding validity (XML Encryption 1.1 section 6.1.2,
+/// draft-irtf-cfrg-rsa-guidance-10 section 7.2). A chain run outside a
+/// `KeyInfo` has no expected width and is refused.
 /// <https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-bleichenbacher-attack>
 #[cfg(feature = "legacy-algorithms")]
 fn recover_pkcs1v15(

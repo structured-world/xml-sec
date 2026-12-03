@@ -5513,8 +5513,8 @@ mod tests {
     #[cfg(feature = "legacy-algorithms")]
     #[test]
     fn invalid_rsa_recovery_cannot_release_successful_cbc_plaintext() {
-        // Force the CBC provider to accept its padding, making this regression
-        // deterministic instead of waiting for random fallback plaintext.
+        // Force the CBC provider to accept its padding, so the regression does
+        // not depend on whether the fallback key happens to pass it.
         let key = RsaPrivateKey::from_pkcs8_pem(include_str!(
             "../../tests/fixtures/keys/rsa/rsa-2048-key.pem"
         ))
