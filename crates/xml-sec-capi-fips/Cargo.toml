@@ -1,0 +1,44 @@
+[package]
+name = "xml-sec-capi-fips"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0 AND MIT"
+publish = false
+description = "The clean C API over xml-sec with the AWS-LC FIPS provider, packaged as xml-sec-fips"
+
+# Its own workspace: only the package build compiles the FIPS module, which
+# needs CMake and Go, so the main workspace's builds never do.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+xml-sec-capi = { path = "../xml-sec-capi", features = ["aws-lc-fips"] }
+
+[features]
+# Marks the crate as a C library for cargo-c.
+capi = []
+
+# A separate package name: the provider changes what the library computes,
+# so it never shares the clean API's name.
+[package.metadata.capi.library]
+name = "xml-sec-fips"
+
+[package.metadata.capi.header]
+name = "xml_sec"
+generation = false
+subdirectory = "xml-sec-fips"
+
+[package.metadata.capi.install.include]
+asset = [{ from = "../xml-sec-capi/include/xml_sec.h", to = "xml-sec-fips" }]
+
+[package.metadata.capi.pkg_config]
+name = "xml-sec-fips"
+filename = "xml-sec-fips"
+description = "Clean C API over xml-sec with the AWS-LC FIPS provider"
+
+[package.metadata.capi.cmake]
+name = "xml-sec-fips"
+namespace = "XmlSecFips"
+target = "xml-sec-fips"

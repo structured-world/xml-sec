@@ -18,6 +18,7 @@ implied by this documentation.
 | Select a deployment profile and compose restrictions | [Profiles](policy-profiles.md), [deployment runbook](deployment.md) |
 | Load explicit policy configuration | [Configuration](policy-configuration.md), [schema v1](policy-schema-v1.md) |
 | Replace a libxmlsec1 workflow | [Migration guide](migration-libxmlsec1.md), [native CLI](cli.md) |
+| Install the C libraries with pkg-config and CMake packages | [Installing the C libraries](packaging.md) |
 | Choose a provider and understand unsupported operations | [Provider capability table](crypto-providers.md#capability-summary), [features](features.md) |
 
 ## Mechanisms And Evidence

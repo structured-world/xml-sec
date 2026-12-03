@@ -20,6 +20,9 @@ sha2 = "0.11"
 structured-base64 = { version = "0.32", features = ["alloc"] }
 tar = "0.4"
 tempfile = "3"
+# Reads and updates the C package metadata of crate manifests, keeping their
+# formatting.
+toml_edit = "0.25"
 # Executes the WebAssembly smoke build without a JavaScript host.
 # `auto-dispatch` falls back to loop dispatch in unoptimized builds, where
 # tail-call dispatch grows the native stack with every executed instruction.

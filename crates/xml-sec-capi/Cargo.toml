@@ -28,6 +28,30 @@ aws-lc-fips = ["xml-sec-config/aws-lc-fips"]
 # Documents whose content is an application's own tree; the libxml2 bridge
 # creates them through `document_from_tree`.
 external-tree = ["xml-sec/external-tree"]
+# Marks the crate as a C library for cargo-c; the C surface is always built.
+capi = []
+
+# The installed C package (`cargo cinstall`). The library version is the
+# crate's, under cargo-c's semver rules for the SONAME.
+[package.metadata.capi.library]
+name = "xml-sec"
+
+[package.metadata.capi.header]
+name = "xml_sec"
+generation = false
+subdirectory = "xml-sec"
+
+[package.metadata.capi.install.include]
+asset = [{ from = "include/xml_sec.h", to = "xml-sec" }]
+
+[package.metadata.capi.pkg_config]
+name = "xml-sec"
+filename = "xml-sec"
+
+[package.metadata.capi.cmake]
+name = "xml-sec"
+namespace = "XmlSec"
+target = "xml-sec"
 
 [lints]
 workspace = true

@@ -274,8 +274,6 @@ pub(crate) fn render(strings: &[(String, Vec<u8>)]) -> String {
 
 /// The Rust version module of the crate.
 pub(crate) const VERSION_MODULE: &str = "crates/xml-sec-xmlsec1/src/ffi/version.rs";
-/// The crate's pkg-config template, whose `Version:` line names the version.
-pub(crate) const PKG_CONFIG: &str = "crates/xml-sec-xmlsec1/xml-sec-xmlsec1.pc.in";
 
 /// The `XMLSEC_VERSION_MAJOR`, `_MINOR` and `_SUBMINOR` numbers of a
 /// `version.h`.
@@ -313,31 +311,6 @@ pub(crate) fn render_version((major, minor, subminor): (u32, u32, u32)) -> Strin
         String::new(),
     ]
     .join("\n")
-}
-
-/// The pkg-config `template` with its `Version:` line naming `version`.
-pub(crate) fn versioned_template(
-    template: &str,
-    (major, minor, subminor): (u32, u32, u32),
-) -> Result<String, String> {
-    let mut found = false;
-    let lines: Vec<String> = template
-        .split_inclusive('\n')
-        .map(|line| {
-            if line.starts_with("Version:") {
-                found = true;
-                let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
-                format!("Version: {major}.{minor}.{subminor}{ending}")
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect();
-    if found {
-        Ok(lines.concat())
-    } else {
-        Err(format!("{PKG_CONFIG} has no Version line"))
-    }
 }
 
 /// The string table generated from the oracle under `prefix`.
@@ -419,16 +392,12 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
             .map_err(|error| format!("read {}: {error}", version_h.display()))?,
     )?;
     let module = render_version(version);
-    let template_path = root().join(PKG_CONFIG);
-    let template = versioned_template(
-        &std::fs::read_to_string(&template_path)
-            .map_err(|error| format!("read {PKG_CONFIG}: {error}"))?,
-        version,
-    )?;
+    let manifest =
+        crate::c_package::versioned_manifest(&crate::c_package::xmlsec1_manifest()?, version)?;
     let generated = [
         (root().join(STRINGS), strings),
         (root().join(VERSION_MODULE), module),
-        (template_path, template),
+        (root().join(crate::c_package::XMLSEC1_MANIFEST), manifest),
     ];
     if check {
         let different = differences(&source, &target)?;

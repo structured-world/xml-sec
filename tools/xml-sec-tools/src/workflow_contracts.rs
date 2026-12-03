@@ -207,9 +207,9 @@ fn cached_native_oracles_still_pass_installer_provenance_and_capability_validati
     // upstream master moves to, gets a new entry instead of a rebuild on
     // every run.
     let workflow = read(".github/workflows/ci.yml");
-    // Coverage, the test blocks, the ledger, the XML interoperability job and
-    // the upstream master job each build one oracle.
-    assert_eq!(count(&workflow, "profile: modern"), 5);
+    // Coverage, the test blocks, the ledger, the XML interoperability job,
+    // the upstream master job and the C packages job each build one oracle.
+    assert_eq!(count(&workflow, "profile: modern"), 6);
     assert!(!pattern(r"if:.*cache-hit").is_match(&workflow));
     let action = read(".github/actions/xmlsec-oracle-cache/action.yml");
     assert!(action.contains("path: ${{ inputs.prefix }}"));
@@ -219,8 +219,8 @@ fn cached_native_oracles_still_pass_installer_provenance_and_capability_validati
     let uses = pattern(
         r"uses: \./\.github/actions/xmlsec-oracle-cache\n\s+with:\n\s+profile: modern\n\s+commit: \$\{\{ steps\.[a-z-]+\.outputs[^\n]+\}\}\n\s+prefix: [^\n]+\n",
     );
-    assert_eq!(uses.find_iter(&workflow).count(), 5);
-    assert_eq!(count(&workflow, "xml-sec-tools -- install-xmlsec1\n"), 5);
+    assert_eq!(uses.find_iter(&workflow).count(), 6);
+    assert_eq!(count(&workflow, "xml-sec-tools -- install-xmlsec1\n"), 6);
 }
 
 /// Runs the runner-image action's script with `image` as `ImageOS`.
@@ -634,9 +634,9 @@ fn every_libxmlsec1_oracle_is_the_pin_unless_a_revision_is_asked() {
     // the oracle source is the pin or the revision XMLSEC1_REVISION names,
     // and every build gets the commit its checkout recorded, so master
     // moving between checkout and build cannot make them disagree.
-    // Five checkouts in CI (the advisory one included), two in fuzzing.
+    // Six checkouts in CI (the advisory one included), two in fuzzing.
     for (path, expected) in [
-        (".github/workflows/ci.yml", 5),
+        (".github/workflows/ci.yml", 6),
         (".github/workflows/fuzz.yml", 2),
     ] {
         let workflow = read(path);

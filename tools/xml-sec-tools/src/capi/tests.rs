@@ -1,7 +1,7 @@
 use super::{
     FIPS_ONLY, HEADER, Library, Mode, Target, build_step, declared, declared_with,
     first_difference, host, layout_program, library, oracle_program_step, symbol_mismatch, targets,
-    template_defines, test_step,
+    test_step,
 };
 use crate::test_support::read;
 use std::collections::BTreeSet;
@@ -234,20 +234,6 @@ fn exported_variables_are_declarations_too() {
     );
     assert!(real.contains("xmlSecDSigNs"));
     assert!(real.contains("xmlSecNameBase64"));
-}
-
-#[test]
-fn the_template_defines_are_what_a_consumer_compiles_with() {
-    // Only the `-D` flags of the Cflags line; the include path is the
-    // installation's and differs between the oracle and the library.
-    let template = "Name: x\nCflags: -DA=1 -D__F__=__func__ -I${includedir}\nLibs: -lx\n";
-    assert_eq!(
-        template_defines(template).unwrap(),
-        ["-DA=1", "-D__F__=__func__"]
-    );
-    assert!(template_defines("Name: x\n").is_err());
-    let real = template_defines(&read("crates/xml-sec-xmlsec1/xml-sec-xmlsec1.pc.in")).unwrap();
-    assert!(real.contains(&"-DXMLSEC_CRYPTO_DYNAMIC_LOADING=1".to_owned()));
 }
 
 #[test]
