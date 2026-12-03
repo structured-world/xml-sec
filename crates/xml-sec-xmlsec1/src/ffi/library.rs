@@ -77,12 +77,18 @@ pub(crate) unsafe extern "C" fn xmlSecInit() -> c_int {
                     errors::internal(here, std::ptr::null(), c"xmlSecCryptoDLInit");
                     return -1;
                 }
+                // A step that fails releases what the steps before it set
+                // up: the crypto library list refuses a second
+                // initialization, so a leftover one would block the retry.
                 if xmlSecKeyDataIdsInit() < 0 {
                     errors::internal(here, std::ptr::null(), c"xmlSecKeyDataIdsInit");
+                    xmlSecCryptoDLShutdown();
                     return -1;
                 }
                 if xmlSecTransformIdsInit() < 0 {
                     errors::internal(here, std::ptr::null(), c"xmlSecTransformIdsInit");
+                    xmlSecKeyDataIdsShutdown();
+                    xmlSecCryptoDLShutdown();
                     return -1;
                 }
             }

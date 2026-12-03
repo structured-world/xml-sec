@@ -501,12 +501,16 @@ unsafe fn retrieve(
         } else {
             // The result belongs to the chain; the read works on a copy and
             // the chain is reset at once, as libxmlsec1 does.
+            // The bytes may be key material: the copy is wiped when dropped,
+            // as the chain's buffer is.
             let result = (*context).result;
-            let bytes = std::slice::from_raw_parts(
-                xmlSecBufferGetData(result),
-                xmlSecBufferGetSize(result),
-            )
-            .to_vec();
+            let bytes = zeroize::Zeroizing::new(
+                std::slice::from_raw_parts(
+                    xmlSecBufferGetData(result),
+                    xmlSecBufferGetSize(result),
+                )
+                .to_vec(),
+            );
             xmlSecTransformCtxReset(context);
             if xmlSecKeyDataBinRead(data_id, key.cast(), bytes.as_ptr(), bytes.len(), ctx.cast())
                 < 0

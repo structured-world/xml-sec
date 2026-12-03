@@ -518,7 +518,7 @@ unsafe extern "C" fn verify(
             errors::assertion(helper, c"dataSize > 0");
             return -1;
         }
-        let (length, mask) = selected(hmac.output_bits);
+        let (length, _) = selected(hmac.output_bits);
         if size != length {
             errors::report(
                 helper,
@@ -538,12 +538,9 @@ unsafe extern "C" fn verify(
             errors::assertion(here, c"transform->status == xmlSecTransformStatusFinished");
             return -1;
         };
-        // Signing writes the unused low bits of the last octet as zero; a
-        // value with them set is another encoding of the same MAC, which
-        // would make a stored SignatureValue alterable without the key.
-        // Both checks run, so the comparison stays constant-time.
-        let canonical = expected[size - 1] & !mask == 0;
-        if tag.matches_truncated(expected, hmac.output_bits) & canonical {
+        // The core decides: only the encoding signing writes, with the
+        // unused low bits of the last octet zero, verifies.
+        if tag.matches_truncated_canonical(expected, hmac.output_bits) {
             object.status = STATUS_OK;
         } else {
             errors::other(

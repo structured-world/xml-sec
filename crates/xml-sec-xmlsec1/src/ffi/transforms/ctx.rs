@@ -1048,13 +1048,11 @@ unsafe fn free_for_chain(
     if unsafe { !(*transform).next.is_null() || !(*transform).prev.is_null() } {
         return refuse("transform is already connected to a transforms chain");
     }
-    let mut current = context.first;
-    while !current.is_null() {
-        if current == transform {
-            return refuse("transform is already connected to this transforms chain");
-        }
-        // SAFETY: a transform of the chain.
-        current = unsafe { (*current).next };
+    // A transform without neighbours is in this chain only as its sole
+    // member, so comparing with the first one is enough; walking the chain
+    // would make building N transforms cost N squared.
+    if transform == context.first {
+        return refuse("transform is already connected to this transforms chain");
     }
     true
 }
