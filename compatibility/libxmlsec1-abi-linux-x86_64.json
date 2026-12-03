@@ -4088,6 +4088,11 @@
           "declaration": "export-function"
         },
         {
+          "name": "xmlSecNodeSetDuplicate",
+          "kind": "function",
+          "declaration": "export-function"
+        },
+        {
           "name": "xmlSecNodeSetGetChildren",
           "kind": "function",
           "declaration": "export-function"
@@ -6007,6 +6012,11 @@
           "declaration": "internal-export"
         },
         {
+          "name": "xmlSecX509DataGetNodeContent",
+          "kind": "function",
+          "declaration": "internal-export"
+        },
+        {
           "name": "xmlSecX509EscapedStringRead",
           "kind": "function",
           "declaration": "internal-export"
@@ -7148,739 +7158,754 @@
     },
     {
       "name": "_xmlSecCryptoDLFunctions",
-      "size": 1160,
+      "size": 1176,
       "align": 8,
       "fields": [
         {
-          "name": "cryptoInit",
+          "name": "versionMajor",
           "offset": 0,
-          "size": 8
+          "size": 4
         },
         {
-          "name": "cryptoShutdown",
+          "name": "versionMinor",
+          "offset": 4,
+          "size": 4
+        },
+        {
+          "name": "versionSubminor",
           "offset": 8,
-          "size": 8
+          "size": 4
         },
         {
-          "name": "cryptoKeysMngrInit",
+          "name": "cryptoInit",
           "offset": 16,
           "size": 8
         },
         {
-          "name": "keyDataAesGetKlass",
+          "name": "cryptoShutdown",
           "offset": 24,
           "size": 8
         },
         {
-          "name": "keyDataCamelliaGetKlass",
+          "name": "cryptoKeysMngrInit",
           "offset": 32,
           "size": 8
         },
         {
-          "name": "keyDataChaCha20GetKlass",
+          "name": "keyDataAesGetKlass",
           "offset": 40,
           "size": 8
         },
         {
-          "name": "keyDataConcatKdfGetKlass",
+          "name": "keyDataCamelliaGetKlass",
           "offset": 48,
           "size": 8
         },
         {
-          "name": "keyDataDesGetKlass",
+          "name": "keyDataChaCha20GetKlass",
           "offset": 56,
           "size": 8
         },
         {
-          "name": "keyDataDhGetKlass",
+          "name": "keyDataConcatKdfGetKlass",
           "offset": 64,
           "size": 8
         },
         {
-          "name": "keyDataDsaGetKlass",
+          "name": "keyDataDesGetKlass",
           "offset": 72,
           "size": 8
         },
         {
-          "name": "keyDataEcGetKlass",
+          "name": "keyDataDhGetKlass",
           "offset": 80,
           "size": 8
         },
         {
-          "name": "keyDataGost2001GetKlass",
+          "name": "keyDataDsaGetKlass",
           "offset": 88,
           "size": 8
         },
         {
-          "name": "keyDataGostR3410_2012_256GetKlass",
+          "name": "keyDataEcGetKlass",
           "offset": 96,
           "size": 8
         },
         {
-          "name": "keyDataGostR3410_2012_512GetKlass",
+          "name": "keyDataGost2001GetKlass",
           "offset": 104,
           "size": 8
         },
         {
-          "name": "keyDataHkdfGetKlass",
+          "name": "keyDataGostR3410_2012_256GetKlass",
           "offset": 112,
           "size": 8
         },
         {
-          "name": "keyDataHmacGetKlass",
+          "name": "keyDataGostR3410_2012_512GetKlass",
           "offset": 120,
           "size": 8
         },
         {
-          "name": "keyDataMLDSAGetKlass",
+          "name": "keyDataHkdfGetKlass",
           "offset": 128,
           "size": 8
         },
         {
-          "name": "keyDataMLKEMGetKlass",
+          "name": "keyDataHmacGetKlass",
           "offset": 136,
           "size": 8
         },
         {
-          "name": "keyDataPbkdf2GetKlass",
+          "name": "keyDataMLDSAGetKlass",
           "offset": 144,
           "size": 8
         },
         {
-          "name": "keyDataRsaGetKlass",
+          "name": "keyDataMLKEMGetKlass",
           "offset": 152,
           "size": 8
         },
         {
-          "name": "keyDataSLHDSAGetKlass",
+          "name": "keyDataPbkdf2GetKlass",
           "offset": 160,
           "size": 8
         },
         {
-          "name": "keyDataEdDSAGetKlass",
+          "name": "keyDataRsaGetKlass",
           "offset": 168,
           "size": 8
         },
         {
-          "name": "keyDataXdhGetKlass",
+          "name": "keyDataSLHDSAGetKlass",
           "offset": 176,
           "size": 8
         },
         {
-          "name": "keyDataX509GetKlass",
+          "name": "keyDataEdDSAGetKlass",
           "offset": 184,
           "size": 8
         },
         {
-          "name": "keyDataRawX509CertGetKlass",
+          "name": "keyDataXdhGetKlass",
           "offset": 192,
           "size": 8
         },
         {
-          "name": "keyDataDEREncodedKeyValueGetKlass",
+          "name": "keyDataX509GetKlass",
           "offset": 200,
           "size": 8
         },
         {
-          "name": "x509StoreGetKlass",
+          "name": "keyDataRawX509CertGetKlass",
           "offset": 208,
           "size": 8
         },
         {
-          "name": "transformAes128CbcGetKlass",
+          "name": "keyDataDEREncodedKeyValueGetKlass",
           "offset": 216,
           "size": 8
         },
         {
-          "name": "transformAes192CbcGetKlass",
+          "name": "x509StoreGetKlass",
           "offset": 224,
           "size": 8
         },
         {
-          "name": "transformAes256CbcGetKlass",
+          "name": "transformAes128CbcGetKlass",
           "offset": 232,
           "size": 8
         },
         {
-          "name": "transformAes128GcmGetKlass",
+          "name": "transformAes192CbcGetKlass",
           "offset": 240,
           "size": 8
         },
         {
-          "name": "transformAes192GcmGetKlass",
+          "name": "transformAes256CbcGetKlass",
           "offset": 248,
           "size": 8
         },
         {
-          "name": "transformAes256GcmGetKlass",
+          "name": "transformAes128GcmGetKlass",
           "offset": 256,
           "size": 8
         },
         {
-          "name": "transformKWAes128GetKlass",
+          "name": "transformAes192GcmGetKlass",
           "offset": 264,
           "size": 8
         },
         {
-          "name": "transformKWAes192GetKlass",
+          "name": "transformAes256GcmGetKlass",
           "offset": 272,
           "size": 8
         },
         {
-          "name": "transformKWAes256GetKlass",
+          "name": "transformKWAes128GetKlass",
           "offset": 280,
           "size": 8
         },
         {
-          "name": "transformCamellia128CbcGetKlass",
+          "name": "transformKWAes192GetKlass",
           "offset": 288,
           "size": 8
         },
         {
-          "name": "transformCamellia192CbcGetKlass",
+          "name": "transformKWAes256GetKlass",
           "offset": 296,
           "size": 8
         },
         {
-          "name": "transformCamellia256CbcGetKlass",
+          "name": "transformCamellia128CbcGetKlass",
           "offset": 304,
           "size": 8
         },
         {
-          "name": "transformKWCamellia128GetKlass",
+          "name": "transformCamellia192CbcGetKlass",
           "offset": 312,
           "size": 8
         },
         {
-          "name": "transformKWCamellia192GetKlass",
+          "name": "transformCamellia256CbcGetKlass",
           "offset": 320,
           "size": 8
         },
         {
-          "name": "transformKWCamellia256GetKlass",
+          "name": "transformKWCamellia128GetKlass",
           "offset": 328,
           "size": 8
         },
         {
-          "name": "transformChaCha20GetKlass",
+          "name": "transformKWCamellia192GetKlass",
           "offset": 336,
           "size": 8
         },
         {
-          "name": "transformChaCha20Poly1305GetKlass",
+          "name": "transformKWCamellia256GetKlass",
           "offset": 344,
           "size": 8
         },
         {
-          "name": "transformConcatKdfGetKlass",
+          "name": "transformChaCha20GetKlass",
           "offset": 352,
           "size": 8
         },
         {
-          "name": "transformDes3CbcGetKlass",
+          "name": "transformChaCha20Poly1305GetKlass",
           "offset": 360,
           "size": 8
         },
         {
-          "name": "transformKWDes3GetKlass",
+          "name": "transformConcatKdfGetKlass",
           "offset": 368,
           "size": 8
         },
         {
-          "name": "transformDhEsGetKlass",
+          "name": "transformDes3CbcGetKlass",
           "offset": 376,
           "size": 8
         },
         {
-          "name": "transformDsaSha1GetKlass",
+          "name": "transformKWDes3GetKlass",
           "offset": 384,
           "size": 8
         },
         {
-          "name": "transformDsaSha256GetKlass",
+          "name": "transformDhEsGetKlass",
           "offset": 392,
           "size": 8
         },
         {
-          "name": "transformEcdhGetKlass",
+          "name": "transformDsaSha1GetKlass",
           "offset": 400,
           "size": 8
         },
         {
-          "name": "transformEcdsaRipemd160GetKlass",
+          "name": "transformDsaSha256GetKlass",
           "offset": 408,
           "size": 8
         },
         {
-          "name": "transformEcdsaSha1GetKlass",
+          "name": "transformEcdhGetKlass",
           "offset": 416,
           "size": 8
         },
         {
-          "name": "transformEcdsaSha224GetKlass",
+          "name": "transformEcdsaRipemd160GetKlass",
           "offset": 424,
           "size": 8
         },
         {
-          "name": "transformEcdsaSha256GetKlass",
+          "name": "transformEcdsaSha1GetKlass",
           "offset": 432,
           "size": 8
         },
         {
-          "name": "transformEcdsaSha384GetKlass",
+          "name": "transformEcdsaSha224GetKlass",
           "offset": 440,
           "size": 8
         },
         {
-          "name": "transformEcdsaSha512GetKlass",
+          "name": "transformEcdsaSha256GetKlass",
           "offset": 448,
           "size": 8
         },
         {
-          "name": "transformEcdsaSha3_224GetKlass",
+          "name": "transformEcdsaSha384GetKlass",
           "offset": 456,
           "size": 8
         },
         {
-          "name": "transformEcdsaSha3_256GetKlass",
+          "name": "transformEcdsaSha512GetKlass",
           "offset": 464,
           "size": 8
         },
         {
-          "name": "transformEcdsaSha3_384GetKlass",
+          "name": "transformEcdsaSha3_224GetKlass",
           "offset": 472,
           "size": 8
         },
         {
-          "name": "transformEcdsaSha3_512GetKlass",
+          "name": "transformEcdsaSha3_256GetKlass",
           "offset": 480,
           "size": 8
         },
         {
-          "name": "transformGost2001GostR3411_94GetKlass",
+          "name": "transformEcdsaSha3_384GetKlass",
           "offset": 488,
           "size": 8
         },
         {
-          "name": "transformGostR3410_2012GostR3411_2012_256GetKlass",
+          "name": "transformEcdsaSha3_512GetKlass",
           "offset": 496,
           "size": 8
         },
         {
-          "name": "transformGostR3410_2012GostR3411_2012_512GetKlass",
+          "name": "transformGost2001GostR3411_94GetKlass",
           "offset": 504,
           "size": 8
         },
         {
-          "name": "transformGostR3411_94GetKlass",
+          "name": "transformGostR3410_2012GostR3411_2012_256GetKlass",
           "offset": 512,
           "size": 8
         },
         {
-          "name": "transformGostR3411_2012_256GetKlass",
+          "name": "transformGostR3410_2012GostR3411_2012_512GetKlass",
           "offset": 520,
           "size": 8
         },
         {
-          "name": "transformGostR3411_2012_512GetKlass",
+          "name": "transformGostR3411_94GetKlass",
           "offset": 528,
           "size": 8
         },
         {
-          "name": "transformHkdfGetKlass",
+          "name": "transformGostR3411_2012_256GetKlass",
           "offset": 536,
           "size": 8
         },
         {
-          "name": "transformHmacMd5GetKlass",
+          "name": "transformGostR3411_2012_512GetKlass",
           "offset": 544,
           "size": 8
         },
         {
-          "name": "transformHmacRipemd160GetKlass",
+          "name": "transformHkdfGetKlass",
           "offset": 552,
           "size": 8
         },
         {
-          "name": "transformHmacSha1GetKlass",
+          "name": "transformHmacMd5GetKlass",
           "offset": 560,
           "size": 8
         },
         {
-          "name": "transformHmacSha224GetKlass",
+          "name": "transformHmacRipemd160GetKlass",
           "offset": 568,
           "size": 8
         },
         {
-          "name": "transformHmacSha256GetKlass",
+          "name": "transformHmacSha1GetKlass",
           "offset": 576,
           "size": 8
         },
         {
-          "name": "transformHmacSha384GetKlass",
+          "name": "transformHmacSha224GetKlass",
           "offset": 584,
           "size": 8
         },
         {
-          "name": "transformHmacSha512GetKlass",
+          "name": "transformHmacSha256GetKlass",
           "offset": 592,
           "size": 8
         },
         {
-          "name": "transformMLDSA44GetKlass",
+          "name": "transformHmacSha384GetKlass",
           "offset": 600,
           "size": 8
         },
         {
-          "name": "transformMLDSA65GetKlass",
+          "name": "transformHmacSha512GetKlass",
           "offset": 608,
           "size": 8
         },
         {
-          "name": "transformMLDSA87GetKlass",
+          "name": "transformMLDSA44GetKlass",
           "offset": 616,
           "size": 8
         },
         {
-          "name": "transformMLKEM512GetKlass",
+          "name": "transformMLDSA65GetKlass",
           "offset": 624,
           "size": 8
         },
         {
-          "name": "transformMLKEM768GetKlass",
+          "name": "transformMLDSA87GetKlass",
           "offset": 632,
           "size": 8
         },
         {
-          "name": "transformMLKEM1024GetKlass",
+          "name": "transformMLKEM512GetKlass",
           "offset": 640,
           "size": 8
         },
         {
-          "name": "transformMd5GetKlass",
+          "name": "transformMLKEM768GetKlass",
           "offset": 648,
           "size": 8
         },
         {
-          "name": "transformPbkdf2GetKlass",
+          "name": "transformMLKEM1024GetKlass",
           "offset": 656,
           "size": 8
         },
         {
-          "name": "transformRipemd160GetKlass",
+          "name": "transformMd5GetKlass",
           "offset": 664,
           "size": 8
         },
         {
-          "name": "transformRsaMd5GetKlass",
+          "name": "transformPbkdf2GetKlass",
           "offset": 672,
           "size": 8
         },
         {
-          "name": "transformRsaRipemd160GetKlass",
+          "name": "transformRipemd160GetKlass",
           "offset": 680,
           "size": 8
         },
         {
-          "name": "transformRsaSha1GetKlass",
+          "name": "transformRsaMd5GetKlass",
           "offset": 688,
           "size": 8
         },
         {
-          "name": "transformRsaSha224GetKlass",
+          "name": "transformRsaRipemd160GetKlass",
           "offset": 696,
           "size": 8
         },
         {
-          "name": "transformRsaSha256GetKlass",
+          "name": "transformRsaSha1GetKlass",
           "offset": 704,
           "size": 8
         },
         {
-          "name": "transformRsaSha384GetKlass",
+          "name": "transformRsaSha224GetKlass",
           "offset": 712,
           "size": 8
         },
         {
-          "name": "transformRsaSha512GetKlass",
+          "name": "transformRsaSha256GetKlass",
           "offset": 720,
           "size": 8
         },
         {
-          "name": "transformRsaPssSha1GetKlass",
+          "name": "transformRsaSha384GetKlass",
           "offset": 728,
           "size": 8
         },
         {
-          "name": "transformRsaPssSha224GetKlass",
+          "name": "transformRsaSha512GetKlass",
           "offset": 736,
           "size": 8
         },
         {
-          "name": "transformRsaPssSha256GetKlass",
+          "name": "transformRsaPssSha1GetKlass",
           "offset": 744,
           "size": 8
         },
         {
-          "name": "transformRsaPssSha384GetKlass",
+          "name": "transformRsaPssSha224GetKlass",
           "offset": 752,
           "size": 8
         },
         {
-          "name": "transformRsaPssSha512GetKlass",
+          "name": "transformRsaPssSha256GetKlass",
           "offset": 760,
           "size": 8
         },
         {
-          "name": "transformRsaPssSha3_224GetKlass",
+          "name": "transformRsaPssSha384GetKlass",
           "offset": 768,
           "size": 8
         },
         {
-          "name": "transformRsaPssSha3_256GetKlass",
+          "name": "transformRsaPssSha512GetKlass",
           "offset": 776,
           "size": 8
         },
         {
-          "name": "transformRsaPssSha3_384GetKlass",
+          "name": "transformRsaPssSha3_224GetKlass",
           "offset": 784,
           "size": 8
         },
         {
-          "name": "transformRsaPssSha3_512GetKlass",
+          "name": "transformRsaPssSha3_256GetKlass",
           "offset": 792,
           "size": 8
         },
         {
-          "name": "transformRsaPkcs1GetKlass",
+          "name": "transformRsaPssSha3_384GetKlass",
           "offset": 800,
           "size": 8
         },
         {
-          "name": "transformRsaOaepGetKlass",
+          "name": "transformRsaPssSha3_512GetKlass",
           "offset": 808,
           "size": 8
         },
         {
-          "name": "transformRsaOaepEnc11GetKlass",
+          "name": "transformRsaPkcs1GetKlass",
           "offset": 816,
           "size": 8
         },
         {
-          "name": "transformSLHDSA_SHA2_128fGetKlass",
+          "name": "transformRsaOaepGetKlass",
           "offset": 824,
           "size": 8
         },
         {
-          "name": "transformSLHDSA_SHA2_128sGetKlass",
+          "name": "transformRsaOaepEnc11GetKlass",
           "offset": 832,
           "size": 8
         },
         {
-          "name": "transformSLHDSA_SHA2_192fGetKlass",
+          "name": "transformSLHDSA_SHA2_128fGetKlass",
           "offset": 840,
           "size": 8
         },
         {
-          "name": "transformSLHDSA_SHA2_192sGetKlass",
+          "name": "transformSLHDSA_SHA2_128sGetKlass",
           "offset": 848,
           "size": 8
         },
         {
-          "name": "transformSLHDSA_SHA2_256fGetKlass",
+          "name": "transformSLHDSA_SHA2_192fGetKlass",
           "offset": 856,
           "size": 8
         },
         {
-          "name": "transformSLHDSA_SHA2_256sGetKlass",
+          "name": "transformSLHDSA_SHA2_192sGetKlass",
           "offset": 864,
           "size": 8
         },
         {
-          "name": "transformEdDSAEd25519GetKlass",
+          "name": "transformSLHDSA_SHA2_256fGetKlass",
           "offset": 872,
           "size": 8
         },
         {
-          "name": "transformEdDSAEd25519ctxGetKlass",
+          "name": "transformSLHDSA_SHA2_256sGetKlass",
           "offset": 880,
           "size": 8
         },
         {
-          "name": "transformEdDSAEd25519phGetKlass",
+          "name": "transformEdDSAEd25519GetKlass",
           "offset": 888,
           "size": 8
         },
         {
-          "name": "transformEdDSAEd448GetKlass",
+          "name": "transformEdDSAEd25519ctxGetKlass",
           "offset": 896,
           "size": 8
         },
         {
-          "name": "transformEdDSAEd448phGetKlass",
+          "name": "transformEdDSAEd25519phGetKlass",
           "offset": 904,
           "size": 8
         },
         {
-          "name": "transformSha1GetKlass",
+          "name": "transformEdDSAEd448GetKlass",
           "offset": 912,
           "size": 8
         },
         {
-          "name": "transformSha224GetKlass",
+          "name": "transformEdDSAEd448phGetKlass",
           "offset": 920,
           "size": 8
         },
         {
-          "name": "transformSha256GetKlass",
+          "name": "transformSha1GetKlass",
           "offset": 928,
           "size": 8
         },
         {
-          "name": "transformSha384GetKlass",
+          "name": "transformSha224GetKlass",
           "offset": 936,
           "size": 8
         },
         {
-          "name": "transformSha512GetKlass",
+          "name": "transformSha256GetKlass",
           "offset": 944,
           "size": 8
         },
         {
-          "name": "transformSha3_224GetKlass",
+          "name": "transformSha384GetKlass",
           "offset": 952,
           "size": 8
         },
         {
-          "name": "transformSha3_256GetKlass",
+          "name": "transformSha512GetKlass",
           "offset": 960,
           "size": 8
         },
         {
-          "name": "transformSha3_384GetKlass",
+          "name": "transformSha3_224GetKlass",
           "offset": 968,
           "size": 8
         },
         {
-          "name": "transformSha3_512GetKlass",
+          "name": "transformSha3_256GetKlass",
           "offset": 976,
           "size": 8
         },
         {
-          "name": "transformX25519GetKlass",
+          "name": "transformSha3_384GetKlass",
           "offset": 984,
           "size": 8
         },
         {
-          "name": "transformX448GetKlass",
+          "name": "transformSha3_512GetKlass",
           "offset": 992,
           "size": 8
         },
         {
-          "name": "cryptoAppInit",
+          "name": "transformX25519GetKlass",
           "offset": 1000,
           "size": 8
         },
         {
-          "name": "cryptoAppShutdown",
+          "name": "transformX448GetKlass",
           "offset": 1008,
           "size": 8
         },
         {
-          "name": "cryptoAppDefaultKeysMngrInit",
+          "name": "cryptoAppInit",
           "offset": 1016,
           "size": 8
         },
         {
-          "name": "cryptoAppDefaultKeysMngrAdoptKey",
+          "name": "cryptoAppShutdown",
           "offset": 1024,
           "size": 8
         },
         {
-          "name": "cryptoAppDefaultKeysMngrVerifyKey",
+          "name": "cryptoAppDefaultKeysMngrInit",
           "offset": 1032,
           "size": 8
         },
         {
-          "name": "cryptoAppDefaultKeysMngrLoad",
+          "name": "cryptoAppDefaultKeysMngrAdoptKey",
           "offset": 1040,
           "size": 8
         },
         {
-          "name": "cryptoAppDefaultKeysMngrSave",
+          "name": "cryptoAppDefaultKeysMngrVerifyKey",
           "offset": 1048,
           "size": 8
         },
         {
-          "name": "cryptoAppKeysMngrCertLoad",
+          "name": "cryptoAppDefaultKeysMngrLoad",
           "offset": 1056,
           "size": 8
         },
         {
-          "name": "cryptoAppKeysMngrCertLoadMemory",
+          "name": "cryptoAppDefaultKeysMngrSave",
           "offset": 1064,
           "size": 8
         },
         {
-          "name": "cryptoAppKeysMngrCrlLoad",
+          "name": "cryptoAppKeysMngrCertLoad",
           "offset": 1072,
           "size": 8
         },
         {
-          "name": "cryptoAppKeysMngrCrlLoadAndVerify",
+          "name": "cryptoAppKeysMngrCertLoadMemory",
           "offset": 1080,
           "size": 8
         },
         {
-          "name": "cryptoAppKeysMngrCrlLoadMemory",
+          "name": "cryptoAppKeysMngrCrlLoad",
           "offset": 1088,
           "size": 8
         },
         {
-          "name": "cryptoAppKeyLoad",
+          "name": "cryptoAppKeysMngrCrlLoadAndVerify",
           "offset": 1096,
           "size": 8
         },
         {
-          "name": "cryptoAppKeyLoadEx",
+          "name": "cryptoAppKeysMngrCrlLoadMemory",
           "offset": 1104,
           "size": 8
         },
         {
-          "name": "cryptoAppKeyLoadMemory",
+          "name": "cryptoAppKeyLoad",
           "offset": 1112,
           "size": 8
         },
         {
-          "name": "cryptoAppPkcs12Load",
+          "name": "cryptoAppKeyLoadEx",
           "offset": 1120,
           "size": 8
         },
         {
-          "name": "cryptoAppPkcs12LoadMemory",
+          "name": "cryptoAppKeyLoadMemory",
           "offset": 1128,
           "size": 8
         },
         {
-          "name": "cryptoAppKeyCertLoad",
+          "name": "cryptoAppPkcs12Load",
           "offset": 1136,
           "size": 8
         },
         {
-          "name": "cryptoAppKeyCertLoadMemory",
+          "name": "cryptoAppPkcs12LoadMemory",
           "offset": 1144,
           "size": 8
         },
         {
-          "name": "cryptoAppDefaultPwdCallback",
+          "name": "cryptoAppKeyCertLoad",
           "offset": 1152,
+          "size": 8
+        },
+        {
+          "name": "cryptoAppKeyCertLoadMemory",
+          "offset": 1160,
+          "size": 8
+        },
+        {
+          "name": "cryptoAppDefaultPwdCallback",
+          "offset": 1168,
           "size": 8
         }
       ]
     },
     {
       "name": "_xmlSecDSigCtx",
-      "size": 1584,
+      "size": 1568,
       "align": 8,
       "fields": [
         {
@@ -7901,116 +7926,116 @@
         {
           "name": "keyInfoReadCtx",
           "offset": 16,
-          "size": 592
+          "size": 584
         },
         {
           "name": "keyInfoWriteCtx",
-          "offset": 608,
-          "size": 592
+          "offset": 600,
+          "size": 584
         },
         {
           "name": "transformCtx",
-          "offset": 1200,
+          "offset": 1184,
           "size": 168
         },
         {
           "name": "enabledReferenceUris",
-          "offset": 1368,
+          "offset": 1352,
           "size": 4
         },
         {
           "name": "enabledReferenceTransforms",
-          "offset": 1376,
+          "offset": 1360,
           "size": 8
         },
         {
           "name": "referencePreExecuteCallback",
-          "offset": 1384,
+          "offset": 1368,
           "size": 8
         },
         {
           "name": "defSignMethodId",
-          "offset": 1392,
+          "offset": 1376,
           "size": 8
         },
         {
           "name": "defC14NMethodId",
-          "offset": 1400,
+          "offset": 1384,
           "size": 8
         },
         {
           "name": "defDigestMethodId",
-          "offset": 1408,
+          "offset": 1392,
           "size": 8
         },
         {
           "name": "signKey",
-          "offset": 1416,
+          "offset": 1400,
           "size": 8
         },
         {
           "name": "operation",
-          "offset": 1424,
+          "offset": 1408,
           "size": 4
         },
         {
           "name": "result",
-          "offset": 1432,
+          "offset": 1416,
           "size": 8
         },
         {
           "name": "status",
-          "offset": 1440,
+          "offset": 1424,
           "size": 4
         },
         {
           "name": "failureReason",
-          "offset": 1444,
+          "offset": 1428,
           "size": 4
         },
         {
           "name": "signMethod",
-          "offset": 1448,
+          "offset": 1432,
           "size": 8
         },
         {
           "name": "c14nMethod",
-          "offset": 1456,
+          "offset": 1440,
           "size": 8
         },
         {
           "name": "preSignMemBufMethod",
-          "offset": 1464,
+          "offset": 1448,
           "size": 8
         },
         {
           "name": "signValueNode",
-          "offset": 1472,
+          "offset": 1456,
           "size": 8
         },
         {
           "name": "id",
-          "offset": 1480,
+          "offset": 1464,
           "size": 8
         },
         {
           "name": "signedInfoReferences",
-          "offset": 1488,
+          "offset": 1472,
           "size": 40
         },
         {
           "name": "manifestReferences",
-          "offset": 1528,
+          "offset": 1512,
           "size": 40
         },
         {
           "name": "reserved0",
-          "offset": 1568,
+          "offset": 1552,
           "size": 8
         },
         {
           "name": "reserved1",
-          "offset": 1576,
+          "offset": 1560,
           "size": 8
         }
       ]
@@ -8089,7 +8114,7 @@
     },
     {
       "name": "_xmlSecEncCtx",
-      "size": 1528,
+      "size": 1512,
       "align": 8,
       "fields": [
         {
@@ -8115,116 +8140,116 @@
         {
           "name": "keyInfoReadCtx",
           "offset": 24,
-          "size": 592
+          "size": 584
         },
         {
           "name": "keyInfoWriteCtx",
-          "offset": 616,
-          "size": 592
+          "offset": 608,
+          "size": 584
         },
         {
           "name": "transformCtx",
-          "offset": 1208,
+          "offset": 1192,
           "size": 168
         },
         {
           "name": "defEncMethodId",
-          "offset": 1376,
+          "offset": 1360,
           "size": 8
         },
         {
           "name": "encKey",
-          "offset": 1384,
+          "offset": 1368,
           "size": 8
         },
         {
           "name": "operation",
-          "offset": 1392,
+          "offset": 1376,
           "size": 4
         },
         {
           "name": "result",
-          "offset": 1400,
+          "offset": 1384,
           "size": 8
         },
         {
           "name": "resultBase64Encoded",
-          "offset": 1408,
+          "offset": 1392,
           "size": 4
         },
         {
           "name": "resultReplaced",
-          "offset": 1412,
+          "offset": 1396,
           "size": 4
         },
         {
           "name": "encMethod",
-          "offset": 1416,
+          "offset": 1400,
           "size": 8
         },
         {
           "name": "failureReason",
-          "offset": 1424,
+          "offset": 1408,
           "size": 4
         },
         {
           "name": "id",
-          "offset": 1432,
+          "offset": 1416,
           "size": 8
         },
         {
           "name": "type",
-          "offset": 1440,
+          "offset": 1424,
           "size": 8
         },
         {
           "name": "mimeType",
-          "offset": 1448,
+          "offset": 1432,
           "size": 8
         },
         {
           "name": "encoding",
-          "offset": 1456,
+          "offset": 1440,
           "size": 8
         },
         {
           "name": "recipient",
-          "offset": 1464,
+          "offset": 1448,
           "size": 8
         },
         {
           "name": "carriedKeyName",
-          "offset": 1472,
+          "offset": 1456,
           "size": 8
         },
         {
           "name": "encDataNode",
-          "offset": 1480,
+          "offset": 1464,
           "size": 8
         },
         {
           "name": "encMethodNode",
-          "offset": 1488,
+          "offset": 1472,
           "size": 8
         },
         {
           "name": "keyInfoNode",
-          "offset": 1496,
+          "offset": 1480,
           "size": 8
         },
         {
           "name": "cipherValueNode",
-          "offset": 1504,
+          "offset": 1488,
           "size": 8
         },
         {
           "name": "replacedNodeList",
-          "offset": 1512,
+          "offset": 1496,
           "size": 8
         },
         {
           "name": "reserved1",
-          "offset": 1520,
+          "offset": 1504,
           "size": 8
         }
       ]
@@ -8359,7 +8384,7 @@
           "size": 8
         },
         {
-          "name": "deprecated0",
+          "name": "getIdentifier",
           "offset": 104,
           "size": 8
         },
@@ -8471,7 +8496,7 @@
     },
     {
       "name": "_xmlSecKeyInfoCtx",
-      "size": 592,
+      "size": 584,
       "align": 8,
       "fields": [
         {
@@ -8555,43 +8580,38 @@
           "size": 4
         },
         {
-          "name": "deprecated0",
-          "offset": 472,
-          "size": 8
-        },
-        {
           "name": "curRetrievalMethodLevel",
-          "offset": 480,
+          "offset": 468,
           "size": 4
         },
         {
           "name": "curKeyInfoReferenceLevel",
-          "offset": 484,
+          "offset": 472,
           "size": 4
         },
         {
           "name": "curEncryptedKeyLevel",
-          "offset": 488,
+          "offset": 476,
           "size": 4
         },
         {
           "name": "operation",
-          "offset": 492,
+          "offset": 480,
           "size": 4
         },
         {
           "name": "keyReq",
-          "offset": 496,
+          "offset": 488,
           "size": 80
         },
         {
           "name": "reserved0",
-          "offset": 576,
+          "offset": 568,
           "size": 8
         },
         {
           "name": "reserved1",
-          "offset": 584,
+          "offset": 576,
           "size": 8
         }
       ]
@@ -8805,7 +8825,7 @@
     },
     {
       "name": "_xmlSecNodeSet",
-      "size": 56,
+      "size": 64,
       "align": 8,
       "fields": [
         {
@@ -8814,38 +8834,43 @@
           "size": 8
         },
         {
-          "name": "doc",
+          "name": "destroyNodes",
           "offset": 8,
+          "size": 4
+        },
+        {
+          "name": "doc",
+          "offset": 16,
           "size": 8
         },
         {
           "name": "destroyDoc",
-          "offset": 16,
-          "size": 4
-        },
-        {
-          "name": "type",
-          "offset": 20,
-          "size": 4
-        },
-        {
-          "name": "op",
           "offset": 24,
           "size": 4
         },
         {
-          "name": "next",
-          "offset": 32,
-          "size": 8
+          "name": "type",
+          "offset": 28,
+          "size": 4
         },
         {
-          "name": "prev",
+          "name": "op",
+          "offset": 32,
+          "size": 4
+        },
+        {
+          "name": "next",
           "offset": 40,
           "size": 8
         },
         {
-          "name": "reserved",
+          "name": "prev",
           "offset": 48,
+          "size": 8
+        },
+        {
+          "name": "reserved",
+          "offset": 56,
           "size": 8
         }
       ]
@@ -11734,6 +11759,13 @@
       "name": "xmlSecNodeSetDumpTextNodes",
       "returns": {
         "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecNodeSetDuplicate",
+      "returns": {
+        "kind": "owned",
+        "release": "xmlSecNodeSetDestroy"
       }
     },
     {
@@ -15137,6 +15169,18 @@
         "in": {
           "kind": "borrowed",
           "owner": "in"
+        }
+      }
+    },
+    {
+      "name": "xmlSecX509DataGetNodeContent",
+      "returns": {
+        "kind": "value"
+      },
+      "outputs": {
+        "digestAlgorithm": {
+          "kind": "owned",
+          "release": "xmlFree"
         }
       }
     },
