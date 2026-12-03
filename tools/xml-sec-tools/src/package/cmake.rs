@@ -24,7 +24,8 @@ pub(crate) struct Package {
     pub(crate) libdir: String,
     pub(crate) bindir: String,
     pub(crate) includedir: String,
-    pub(crate) compile_options: Vec<String>,
+    /// The configured consumer flags, in pkg-config's shell syntax.
+    pub(crate) compile_flags: Option<String>,
     pub(crate) shared: Option<Shared>,
     pub(crate) static_file: Option<String>,
     pub(crate) link_libraries: Vec<String>,
@@ -38,6 +39,8 @@ fn escape(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('$', "\\$")
+        // A literal `;` would split the value into list items.
+        .replace(';', "\\;")
 }
 
 /// Splits pkg-config flags with the shell rules pkg-config applies to
@@ -132,12 +135,17 @@ impl Package {
             "    INTERFACE_INCLUDE_DIRECTORIES \"{PREFIX}/{}\"",
             escape(&self.includedir)
         );
-        if !self.compile_options.is_empty() {
-            let options: Vec<String> = self.compile_options.iter().map(|o| escape(o)).collect();
+        // One `SHELL:` group: CMake splits it with shell rules, as pkg-config
+        // splits Cflags, and never de-duplicates inside it.
+        if let Some(flags) = self
+            .compile_flags
+            .as_deref()
+            .filter(|f| !f.trim().is_empty())
+        {
             let _ = writeln!(
                 out,
-                "    INTERFACE_COMPILE_OPTIONS \"{}\"",
-                options.join(";")
+                "    INTERFACE_COMPILE_OPTIONS \"SHELL:{}\"",
+                escape(flags.trim())
             );
         }
     }

@@ -149,7 +149,7 @@ fn cmake_package() -> cmake::Package {
         libdir: "lib/x86_64-linux-gnu".into(),
         bindir: "bin".into(),
         includedir: "include/x".into(),
-        compile_options: vec!["-DA=1".into()],
+        compile_flags: Some("-include a.h -include b.h -DA=1".into()),
         shared: Some(Shared::Unix {
             file: "libx.so.1.3.14".into(),
             soname: "libx.so.1".into(),
@@ -172,7 +172,8 @@ fn the_cmake_package_imports_the_shared_and_the_static_library() {
     assert!(config.contains("IMPORTED_SONAME \"libx.so.1\""));
     assert!(config.contains("add_library(X::x-static STATIC IMPORTED)"));
     assert!(config.contains("INTERFACE_LINK_LIBRARIES \"pthread;-framework Security\""));
-    assert!(config.contains("INTERFACE_COMPILE_OPTIONS \"-DA=1\""));
+    // One SHELL: group, so CMake keeps both `-include` pairs.
+    assert!(config.contains("INTERFACE_COMPILE_OPTIONS \"SHELL:-include a.h -include b.h -DA=1\""));
     assert!(
         config.contains("INTERFACE_INCLUDE_DIRECTORIES \"${_cargo_c_import_prefix}/include/x\"")
     );

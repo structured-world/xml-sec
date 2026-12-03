@@ -445,9 +445,15 @@ fn write_cmake(package: Package, paths: &Paths, pc: &str, manifest: &str) -> Res
         libdir: paths.libdir.replace('\\', "/"),
         bindir: BINDIR.into(),
         includedir: format!("{INCLUDEDIR}/{name}"),
-        compile_options: cmake::shell_words(
-            &c_package::consumer_cflags(manifest)?.unwrap_or_default(),
-        )?,
+        // Passed whole; refused when its shell syntax is broken, as
+        // pkg-config would refuse it.
+        compile_flags: match c_package::consumer_cflags(manifest)? {
+            Some(flags) => {
+                cmake::shell_words(&flags)?;
+                Some(flags)
+            }
+            None => None,
+        },
         shared,
         static_file,
         link_libraries: cmake::link_libraries(pc_field(pc, "Libs.private")),
