@@ -198,10 +198,16 @@ fn the_probe_records_every_exported_string_on_every_format() {
         .into();
     let program = probe_program(&exports, &strings);
     assert!(program.contains("ABI_IMPORT extern const unsigned char xmlSecNs[];"));
+    // The value is written as hex: a string holding a line feed
+    // (`xmlSecStringLF`) or a carriage return would otherwise split its
+    // record, and two such strings of one length would read alike.
     assert!(program.contains(
-        "printf(\"xmlSecNs size=%lu value=%s\\n\", \
-         (unsigned long)strlen((const char *)xmlSecNs) + 1, (const char *)xmlSecNs);"
+        "printf(\"xmlSecNs size=%lu value=\", \
+         (unsigned long)strlen((const char *)xmlSecNs) + 1); abi_hex(xmlSecNs);"
     ));
+    assert!(program.contains("static void abi_hex(const unsigned char *s)"));
+    assert!(program.contains("printf(\"%02x\", (unsigned int)*s);"));
+    assert!(!program.contains("value=%s"));
     assert!(program.contains("xmlSecNodeSignature size="));
     assert!(!program.contains("xmlSecInit size="));
     assert!(!program.contains("xmlSecOther"));

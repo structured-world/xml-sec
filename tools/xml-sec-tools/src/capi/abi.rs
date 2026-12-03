@@ -225,6 +225,15 @@ pub(crate) fn probe_program(exports: &[Export], strings: &BTreeSet<String>) -> S
     ]
     .map(str::to_owned)
     .into();
+    lines.extend(
+        [
+            "/* Writes the octets of the NUL-terminated `s` as hex. */",
+            "static void abi_hex(const unsigned char *s) {",
+            "    for (; *s != 0; ++s) printf(\"%02x\", (unsigned int)*s);",
+            "}",
+        ]
+        .map(str::to_owned),
+    );
     for name in &data {
         lines.push(format!("ABI_IMPORT extern const unsigned char {name}[];"));
     }
@@ -263,12 +272,7 @@ pub(crate) fn probe_program(exports: &[Export], strings: &BTreeSet<String>) -> S
         .map(str::to_owned),
     );
     lines.extend(getters.iter().flat_map(|getter| klass_probe(getter)));
-    lines.extend(data.iter().map(|name| {
-        format!(
-            "    printf(\"{name} size=%lu value=%s\\n\", \
-             (unsigned long)strlen((const char *){name}) + 1, (const char *){name});"
-        )
-    }));
+    lines.extend(data.iter().map(|name| string_probe(name)));
     lines.extend(
         [
             "    printf(\"shutdown %d\\n\", xmlSecShutdown());",
@@ -279,6 +283,22 @@ pub(crate) fn probe_program(exports: &[Export], strings: &BTreeSet<String>) -> S
         .map(str::to_owned),
     );
     lines.join("\n")
+}
+
+/// The statement recording the exported string `name`: its storage size
+/// (length and NUL) and its value as hex, so a line feed or carriage return
+/// in it (`xmlSecStringLF`) neither splits the record nor reads like another.
+///
+/// An array that grew past its NUL with the same value does not show here,
+/// and needs not: the headers declare these arrays without a size, so no
+/// consumer can read their extent, and the only mechanism that copies it, an
+/// ELF copy relocation, takes the ELF symbol size the snapshot records from
+/// the export table. PE and Mach-O import data through a pointer.
+fn string_probe(name: &str) -> String {
+    format!(
+        "    printf(\"{name} size=%lu value=\", \
+         (unsigned long)strlen((const char *){name}) + 1); abi_hex({name}); printf(\"\\n\");"
+    )
 }
 
 /// The statements recording the klass `getter` returns: null, or whether a
