@@ -7,15 +7,15 @@ use std::mem::{offset_of, size_of};
 use std::path::Path;
 use std::process::Command;
 
-/// The `-D` flags of the pkg-config template's `Cflags:` line, which a
-/// consumer compiles with.
-fn template_defines(manifest: &Path) -> Vec<String> {
-    let template =
-        std::fs::read_to_string(manifest.join("xml-sec-xmlsec1.pc.in")).expect("the template");
-    template
-        .lines()
-        .find_map(|line| line.strip_prefix("Cflags:"))
-        .expect("a Cflags line")
+/// The `-D` flags of the crate's pkg-config metadata
+/// (`[package.metadata.capi.pkg_config] cflags`), which a consumer compiles
+/// with.
+fn consumer_defines(manifest: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(manifest.join("Cargo.toml")).expect("the manifest");
+    let document: toml_edit::DocumentMut = text.parse().expect("a TOML manifest");
+    document["package"]["metadata"]["capi"]["pkg_config"]["cflags"]
+        .as_str()
+        .expect("configured cflags")
         .split_whitespace()
         .filter(|flag| flag.starts_with("-D"))
         .map(str::to_owned)
@@ -40,7 +40,7 @@ fn header_layout() -> Vec<usize> {
             "-I{}",
             manifest.join("../xml-sec-libxml2/include").display()
         ))
-        .args(template_defines(manifest));
+        .args(consumer_defines(manifest));
     assert!(
         compile.status().expect("the C compiler runs").success(),
         "the layout program compiles"

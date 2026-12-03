@@ -10,7 +10,7 @@
 use super::{
     ABI_BASELINE, Library, Mode, Program, Target, XMLSEC1_CRATE, checked, compile_step, compiler,
     compiler_step, declarations, declared_variables, host, host_args, is_archive, layout_program,
-    library, program_step, standard_output, template_defines, xmlsec1_declarations,
+    library, program_step, standard_output, xmlsec1_declarations,
 };
 use crate::repo::{Failure, Run, Step, require, root};
 use object::{
@@ -598,10 +598,7 @@ pub(crate) fn execute(options: &Options, runner: &mut impl Run) -> Result<(), Fa
         return Err(format!("exported but not declared: {undeclared:?}").into());
     }
     let (archive, native) = static_library(runner, &target, &host)?;
-    let template =
-        std::fs::read_to_string(root().join(XMLSEC1_CRATE).join("xml-sec-xmlsec1.pc.in"))
-            .map_err(|error| format!("read the pkg-config template: {error}"))?;
-    let defines = template_defines(&template)?;
+    let defines = crate::c_package::consumer_defines(&crate::c_package::xmlsec1_manifest()?)?;
     // libxmlsec1's convention for a consumer of the static library.
     let mut static_defines = defines.clone();
     static_defines.push("-DXMLSEC_STATIC=1".to_owned());

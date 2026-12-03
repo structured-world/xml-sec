@@ -28,11 +28,48 @@ zeroize = "1"
 # The MD5 and RIPEMD-160 digest, HMAC and signature klasses, which libxmlsec1
 # builds only when configured with --enable-md5 and --enable-ripemd160.
 legacy-algorithms = ["xml-sec/legacy-algorithms"]
+# Marks the crate as a C library for cargo-c; the C surface is always built.
+capi = []
+
+# The installed C package (`cargo cinstall`), named apart from upstream
+# libxmlsec1 until the binary ABI tier allows its identity.
+[package.metadata.capi.library]
+name = "xmlsec1-rs"
+# The libxmlsec1 version the library implements and reports
+# (`XMLSEC_VERSION`); the SONAME carries its major version.
+version = "1.3.14"
+version_suffix_components = 1
+
+[package.metadata.capi.header]
+generation = false
+subdirectory = "xmlsec1-rs"
+
+[package.metadata.capi.install.include]
+asset = [
+    { from = "include/xmlsec/*.h", to = "xmlsec1-rs/xmlsec" },
+    { from = "../xml-sec-libxml2/include/xs_tree.h", to = "xmlsec1-rs" },
+]
+
+[package.metadata.capi.pkg_config]
+name = "xmlsec1-rs"
+filename = "xmlsec1-rs"
+description = "libxmlsec1-compatible C interface over the xml-sec core"
+version = "1.3.14"
+# The defines libxmlsec1's xmlsec1.pc emits for the features this build has;
+# the C checks of the repository compile with the same list.
+cflags = "-DXMLSEC_CRYPTO_DYNAMIC_LOADING=1 -DXMLSEC_FUNCTION=__func__ -DXMLSEC_NO_XSLT=1 -DXMLSEC_NO_FTP=1 -DXMLSEC_NO_HTTP=1 -DXMLSEC_NO_GOST=1 -DXMLSEC_NO_GOST2012=1 -DXMLSEC_NO_MLDSA=1 -DXMLSEC_NO_SLHDSA=1 -DXMLSEC_NO_DES=1"
+
+[package.metadata.capi.cmake]
+name = "xmlsec1-rs"
+namespace = "XmlSec1Rs"
+target = "xmlsec1-rs"
 
 [dev-dependencies]
 # A rejected key recovery's constant-time validity, built by tests.
 subtle = "2"
 tempfile = "3"
+# Reads the consumer defines from the crate's own package metadata.
+toml_edit = "0.25"
 
 [lints]
 workspace = true

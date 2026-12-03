@@ -478,7 +478,7 @@ fn host_args(compiler: &cc::Tool) -> Vec<String> {
 }
 
 /// Runs `compiler` with `args`, in the environment `cc` resolved for it.
-fn compiler_step(compiler: &cc::Tool, source: &Path, args: Vec<String>) -> Step {
+pub(crate) fn compiler_step(compiler: &cc::Tool, source: &Path, args: Vec<String>) -> Step {
     let mut step = Step {
         label: format!("compile {}", source.display()),
         program: compiler.path().display().to_string(),
@@ -506,20 +506,6 @@ pub(crate) fn oracle_compile_step(compiler: &cc::Tool, program: &Program<'_>) ->
     ]);
     args.extend(program.flags.iter().cloned());
     compiler_step(compiler, program.source, args)
-}
-
-/// The `-D` flags of the crate's pkg-config template, which a consumer of
-/// the libxmlsec1-compatible library compiles with.
-pub(crate) fn template_defines(template: &str) -> Result<Vec<String>, String> {
-    let cflags = template
-        .lines()
-        .find_map(|line| line.strip_prefix("Cflags:"))
-        .ok_or("the pkg-config template has no Cflags line")?;
-    Ok(cflags
-        .split_whitespace()
-        .filter(|flag| flag.starts_with("-D"))
-        .map(str::to_owned)
-        .collect())
 }
 
 /// A C program printing the size and alignment of every structure of the
@@ -714,10 +700,7 @@ fn sanitize_xmlsec1(
         runner.stdout(&build_step(target, Mode::Sanitized, host, rustflags))?;
     require(status)?;
     let library = library(&messages, target, std::env::consts::DLL_SUFFIX)?;
-    let template =
-        std::fs::read_to_string(root().join(XMLSEC1_CRATE).join("xml-sec-xmlsec1.pc.in"))
-            .map_err(|error| format!("read the pkg-config template: {error}"))?;
-    let flags = template_defines(&template)?;
+    let flags = crate::c_package::consumer_defines(&crate::c_package::xmlsec1_manifest()?)?;
     for source in target.sources() {
         let source = root().join(XMLSEC1_CRATE).join(source);
         let compiler = compiler(host, &source)?;
@@ -800,7 +783,7 @@ fn qualify(
 }
 
 /// The platform's C or C++ compiler for `source`, with warnings as errors.
-fn compiler(host: &str, source: &Path) -> Result<cc::Tool, Failure> {
+pub(crate) fn compiler(host: &str, source: &Path) -> Result<cc::Tool, Failure> {
     Ok(cc::Build::new()
         .target(host)
         .host(host)
@@ -920,10 +903,7 @@ fn qualify_xmlsec1(
         )
         .into());
     }
-    let template =
-        std::fs::read_to_string(root().join(XMLSEC1_CRATE).join("xml-sec-xmlsec1.pc.in"))
-            .map_err(|error| format!("read the pkg-config template: {error}"))?;
-    let ours = template_defines(&template)?;
+    let ours = crate::c_package::consumer_defines(&crate::c_package::xmlsec1_manifest()?)?;
     let plain_oracle = oracle_flags(runner, prefix)?;
     let mut oracle = plain_oracle.clone();
     // The same programs, with their tree calls mapped onto the oracle's
