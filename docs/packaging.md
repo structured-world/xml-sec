@@ -45,8 +45,10 @@ has. The clean C API follows its crate version.
 No installed file of `xmlsec1-rs` has a name upstream libxmlsec1 uses, so both
 install into one prefix; a program chooses one through its pkg-config or CMake
 name. One process loads only one of them, since both export the `xmlSec`
-functions. Taking the `libxmlsec1` name itself is reserved for a platform on
-which the binary ABI tier is claimed ([migration guide](migration-libxmlsec1.md)).
+functions. The package does not take the `libxmlsec1` name: programs built
+against upstream libxmlsec1 pass it libxml2 nodes, which this library does
+not accept, so they are recompiled against `xmlsec1-rs`
+([migration guide](migration-libxmlsec1.md)).
 
 ## License Notices
 

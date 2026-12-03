@@ -448,7 +448,7 @@ fn install(options: &Options, destdir: Option<&Path>) -> Result<Paths, Failure> 
         staged: staged(destdir, &options.prefix),
         libdir: options.libdir.clone(),
     };
-    remove_generated_cmake(package, &paths)?;
+    let cmake_before = cmake_snapshot(package, &paths);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     require(spawn(&Step::new(
         format!("install {}", package.name()),
@@ -458,7 +458,13 @@ fn install(options: &Options, destdir: Option<&Path>) -> Result<Paths, Failure> 
 
     let manifest = std::fs::read_to_string(root().join(package.manifest()))
         .map_err(|error| format!("read {}: {error}", package.manifest()))?;
-    complete(package, &paths, &manifest, &cargo_metadata(package)?)?;
+    complete(
+        package,
+        &paths,
+        &manifest,
+        &cargo_metadata(package)?,
+        cmake_before,
+    )?;
     Ok(paths)
 }
 
@@ -471,18 +477,13 @@ fn cmake_files(package: Package, paths: &Paths) -> [PathBuf; 2] {
     ]
 }
 
-/// Removes the `CMake` package files of an earlier installation, so after
-/// `cargo cinstall` an existing file is one the running cargo-c wrote.
-fn remove_generated_cmake(package: Package, paths: &Paths) -> Result<(), Failure> {
-    for file in cmake_files(package, paths) {
-        match std::fs::remove_file(&file) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("remove {}: {error}", file.display()).into());
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+/// When the installed `CMake` configuration was last modified, taken before
+/// `cargo cinstall`: a configuration modified after it was written by that
+/// cargo-c run. Nothing is removed beforehand, so a failed install leaves
+/// the earlier package usable.
+fn cmake_snapshot(package: Package, paths: &Paths) -> Option<std::time::SystemTime> {
+    let [config, _] = cmake_files(package, paths);
+    std::fs::metadata(config).and_then(|m| m.modified()).ok()
 }
 
 /// The resolved dependency graph of `package`'s workspace.
@@ -508,6 +509,7 @@ fn complete(
     paths: &Paths,
     manifest: &str,
     metadata: &Value,
+    cmake_before: Option<std::time::SystemTime>,
 ) -> Result<(), Failure> {
     let pc_path = paths
         .staged_libdir()
@@ -523,17 +525,16 @@ fn complete(
             pc = completed;
         }
     }
-    write_cmake(package, paths, &pc, manifest)?;
+    if cmake_snapshot(package, paths).is_none_or(|now| Some(now) == cmake_before) {
+        // Absent, or not touched by this cargo-c run: an earlier
+        // installation's files (ours or an older cargo-c's) are replaced.
+        write_cmake(package, paths, &pc, manifest)?;
+    }
     write_notices(package, paths, metadata)
 }
 
 fn write_cmake(package: Package, paths: &Paths, pc: &str, manifest: &str) -> Result<(), Failure> {
     let [config, version] = cmake_files(package, paths);
-    if config.exists() {
-        // Written by this cargo-c run: the files of an earlier installation
-        // were removed before it.
-        return Ok(());
-    }
     let directory = config.parent().expect("the CMake package directory");
     let table = |key: &str| -> Result<String, String> {
         let document: toml_edit::DocumentMut = manifest
