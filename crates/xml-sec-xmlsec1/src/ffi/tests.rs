@@ -83,6 +83,7 @@ fn rust_layouts_match_the_headers() {
         offset_of!(XmlSecPtrListKlass, debug_xml_dump_item),
         size_of::<XmlSecNodeSet>(),
         offset_of!(XmlSecNodeSet, nodes),
+        offset_of!(XmlSecNodeSet, destroy_nodes),
         offset_of!(XmlSecNodeSet, doc),
         offset_of!(XmlSecNodeSet, destroy_doc),
         offset_of!(XmlSecNodeSet, kind),

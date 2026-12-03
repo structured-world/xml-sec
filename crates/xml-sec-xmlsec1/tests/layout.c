@@ -35,6 +35,7 @@ static const size_t layout[] = {
     offsetof(struct _xmlSecPtrListKlass, debugXmlDumpItem),
     sizeof(xmlSecNodeSet),
     offsetof(xmlSecNodeSet, nodes),
+    offsetof(xmlSecNodeSet, destroyNodes),
     offsetof(xmlSecNodeSet, doc),
     offsetof(xmlSecNodeSet, destroyDoc),
     offsetof(xmlSecNodeSet, type),

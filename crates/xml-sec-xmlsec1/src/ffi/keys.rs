@@ -16,9 +16,10 @@ use super::keysdata::{
     xmlSecKeyDataListGetKlass, xmlSecKeyDataValueGetKlass,
 };
 use super::list::{
-    XmlSecPtrList, XmlSecPtrListKlass, xmlSecPtrListAdd, xmlSecPtrListCreate,
+    XmlSecPtrList, XmlSecPtrListKlass, xmlSecPtrListAdd, xmlSecPtrListCopy, xmlSecPtrListCreate,
     xmlSecPtrListDebugDump, xmlSecPtrListDebugXmlDump, xmlSecPtrListDestroy,
-    xmlSecPtrListDuplicate, xmlSecPtrListGetItem, xmlSecPtrListGetSize, xmlSecPtrListSet,
+    xmlSecPtrListDuplicate, xmlSecPtrListEmpty, xmlSecPtrListFinalize, xmlSecPtrListGetItem,
+    xmlSecPtrListGetSize, xmlSecPtrListInitialize, xmlSecPtrListSet,
 };
 use super::transforms::zero_list;
 use super::tree::xmlStrEqual;
@@ -492,8 +493,9 @@ pub(crate) extern "C" fn xmlSecKeyUseWithPtrListGetKlass() -> *const XmlSecPtrLi
 // ----------------------------------------------------------------------------
 // xmlSecKeyReq
 
-/// `xmlSecKeyReqInitialize`: requirements any key meets. The deprecated
-/// use-with list is left zeroed, as libxmlsec1 no longer initializes it.
+/// `xmlSecKeyReqInitialize`: requirements any key meets, with an empty
+/// use-with list: the list is deprecated, but applications that still fill
+/// it keep working, as libxmlsec1 keeps it.
 ///
 /// # Safety
 /// `key_req` is null or writable.
@@ -517,12 +519,25 @@ pub(crate) unsafe extern "C" fn xmlSecKeyReqInitialize(key_req: *mut XmlSecKeyRe
                 reserved1: std::ptr::null_mut(),
                 reserved2: std::ptr::null_mut(),
             });
+            if xmlSecPtrListInitialize(
+                &raw mut (*key_req).key_use_with_list,
+                &raw const KEY_USE_WITH_LIST,
+            ) < 0
+            {
+                errors::internal(
+                    here!("xmlSecKeyReqInitialize"),
+                    std::ptr::null(),
+                    c"xmlSecPtrListInitialize",
+                );
+                return -1;
+            }
         }
         0
     })
 }
 
-/// `xmlSecKeyReqFinalize`: zeroes the requirements.
+/// `xmlSecKeyReqFinalize`: releases the use-with list and zeroes the
+/// requirements.
 ///
 /// # Safety
 /// `key_req` is null or initialized requirements.
@@ -535,7 +550,10 @@ pub(crate) unsafe extern "C" fn xmlSecKeyReqFinalize(key_req: *mut XmlSecKeyReq)
             c"keyReq != NULL"
         );
         // SAFETY: initialized requirements.
-        unsafe { key_req.write_bytes(0, 1) };
+        unsafe {
+            xmlSecPtrListFinalize(&raw mut (*key_req).key_use_with_list);
+            key_req.write_bytes(0, 1);
+        }
     });
 }
 
@@ -554,12 +572,13 @@ pub(crate) unsafe extern "C" fn xmlSecKeyReqReset(key_req: *mut XmlSecKeyReq) {
             req.key_type = TYPE_UNKNOWN;
             req.key_usage = USAGE_ANY;
             req.key_bits_size = 0;
+            xmlSecPtrListEmpty(&raw mut req.key_use_with_list);
         }
     });
 }
 
-/// `xmlSecKeyReqCopy`: copies the requirements of `src` into `dst`; the
-/// deprecated use-with list is not copied.
+/// `xmlSecKeyReqCopy`: replaces the requirements of `dst`, its use-with
+/// list included, with copies of `src`'s.
 ///
 /// # Safety
 /// `dst` and `src` are null or initialized requirements.
@@ -571,13 +590,28 @@ pub(crate) unsafe extern "C" fn xmlSecKeyReqCopy(
     contain(-1, || {
         check!(!dst.is_null(), "xmlSecKeyReqCopy", c"dst != NULL", -1);
         check!(!src.is_null(), "xmlSecKeyReqCopy", c"src != NULL", -1);
-        // SAFETY: initialized requirements; copying onto themselves rewrites
-        // the same values.
+        if dst == src {
+            return 0;
+        }
+        // SAFETY: two distinct initialized requirements.
         unsafe {
             (*dst).key_id = (*src).key_id;
             (*dst).key_type = (*src).key_type;
             (*dst).key_usage = (*src).key_usage;
             (*dst).key_bits_size = (*src).key_bits_size;
+            xmlSecPtrListEmpty(&raw mut (*dst).key_use_with_list);
+            if xmlSecPtrListCopy(
+                &raw mut (*dst).key_use_with_list,
+                &raw mut (*src).key_use_with_list,
+            ) < 0
+            {
+                errors::internal(
+                    here!("xmlSecKeyReqCopy"),
+                    std::ptr::null(),
+                    c"xmlSecPtrListCopy",
+                );
+                return -1;
+            }
         }
         0
     })

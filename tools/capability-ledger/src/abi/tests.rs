@@ -161,6 +161,9 @@ fn probe_source_measures_every_member() {
     let source = probe_source(&["xmlsec.h".to_owned()], &structs, &[body("E", &["One"])]);
     assert!(source.starts_with("/* Generated"));
     assert!(source.contains("#define XMLSEC_PRIVATE 1\n"));
+    // Deprecated members are measured too; the warning on their use would
+    // fail the probe's build otherwise.
+    assert!(source.contains("#define XMLSEC_DEPRECATED_MEMBER\n"));
     assert!(source.contains("#include <xmlsec/xmlsec.h>\n"));
     assert!(source.contains(
         "LAYOUT_STRUCT(_S);\nLAYOUT_FIELD(_S, a);\n#ifndef XMLSEC_NO_X\nLAYOUT_FIELD(_S, b);\n#endif\n"

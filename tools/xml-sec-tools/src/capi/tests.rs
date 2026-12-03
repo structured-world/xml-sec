@@ -259,6 +259,9 @@ fn the_layout_program_prints_every_baseline_record() {
         "enums":[{"name":"E","values":[{"name":"eOne"}]}]}"#;
     let program = layout_program(baseline).unwrap();
     assert!(program.starts_with("#define XMLSEC_PRIVATE 1\n"));
+    // A deprecated member is measured like any other: the program builds
+    // with `-Werror`, so the warning on its use is switched off.
+    assert!(program.contains("\n#define XMLSEC_DEPRECATED_MEMBER\n"));
     assert!(program.contains("sizeof(struct _S), (unsigned long)alignof(struct _S)"));
     assert!(program.contains("offsetof(struct _S, a)"));
     assert!(program.contains("offsetof(struct _S, b)"));

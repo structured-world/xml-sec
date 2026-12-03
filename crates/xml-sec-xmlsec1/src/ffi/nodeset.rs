@@ -33,7 +33,9 @@ pub(crate) const TREE_INVERT: c_int = 4;
 /// `xmlSecNodeSetTreeWithoutCommentsInvert`: as `TREE_INVERT`, without
 /// comments.
 pub(crate) const TREE_WITHOUT_COMMENTS_INVERT: c_int = 5;
-/// `xmlSecNodeSetList`: deprecated; membership treats it as unknown.
+/// `xmlSecNodeSetList`: deprecated; membership and the debug dump treat it
+/// as unknown, so only the layout record names it.
+#[cfg(test)]
 pub(crate) const LIST: c_int = 6;
 
 /// `xmlSecNodeSetIntersection`.
@@ -47,6 +49,8 @@ pub(crate) const UNION: c_int = 2;
 #[repr(C)]
 pub(crate) struct XmlSecNodeSet {
     pub(crate) nodes: *mut XmlNodeSet,
+    /// Whether `nodes` is freed with the member; a duplicate shares them.
+    pub(crate) destroy_nodes: c_int,
     pub(crate) doc: *mut XmlDoc,
     pub(crate) destroy_doc: c_int,
     pub(crate) kind: c_int,
@@ -103,13 +107,17 @@ fn listed_or_ancestor(
         // Elements and the document have children, so the walk up reaches
         // the document node: a tree set listing it holds the whole document
         // (XPath Filter 2.0 section 3.4: nodes with an ancestor in the set).
-        // libxmlsec1 stops at the root element.
+        // A namespace node's parent may be the attribute it is rendered for,
+        // whose element hosts it: the walk steps through the attribute.
         // An entity reference passes the walk up to the element holding it:
         // its replacement is that element's content.
         if !parent.is_null()
             && matches!(
                 nodes::kind(parent),
-                XML_ELEMENT_NODE | XML_DOCUMENT_NODE | nodes::XML_ENTITY_REF_NODE
+                XML_ELEMENT_NODE
+                    | XML_ATTRIBUTE_NODE
+                    | XML_DOCUMENT_NODE
+                    | nodes::XML_ENTITY_REF_NODE
             )
         {
             node = parent;
@@ -170,6 +178,7 @@ pub(crate) unsafe extern "C" fn xmlSecNodeSetCreate(
         unsafe {
             set.write(XmlSecNodeSet {
                 nodes,
+                destroy_nodes: 1,
                 doc,
                 destroy_doc: 0,
                 kind,
@@ -208,7 +217,9 @@ pub(crate) unsafe extern "C" fn xmlSecNodeSetDestroy(set: *mut XmlSecNodeSet) {
                 } else {
                     current = std::ptr::null_mut();
                 }
-                nodes::node_set_free((*member).nodes);
+                if (*member).destroy_nodes != 0 {
+                    nodes::node_set_free((*member).nodes);
+                }
                 if !(*member).doc.is_null() && (*member).destroy_doc != 0 {
                     // Freed once, after every member: the others share it.
                     destroy_doc = (*member).doc;
@@ -232,6 +243,71 @@ pub(crate) unsafe extern "C" fn xmlSecNodeSetDocDestroy(set: *mut XmlSecNodeSet)
         // SAFETY: the caller passes a live node set.
         unsafe { (*set).destroy_doc = 1 };
     });
+}
+
+/// `xmlSecNodeSetDuplicate`: a shallow copy of the list `set` belongs to,
+/// member by member in order with their types and operations; the copy
+/// shares the node lists and the document and frees neither, so both must
+/// outlive it.
+///
+/// # Safety
+/// `set` is null or a live node set.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecNodeSetDuplicate(
+    set: *mut XmlSecNodeSet,
+) -> *mut XmlSecNodeSet {
+    contain(std::ptr::null_mut(), || {
+        check!(
+            !set.is_null(),
+            "xmlSecNodeSetDuplicate",
+            c"nset != NULL",
+            std::ptr::null_mut()
+        );
+        let here = here!("xmlSecNodeSetDuplicate");
+        let mut copy: *mut XmlSecNodeSet = std::ptr::null_mut();
+        let fail = |copy: *mut XmlSecNodeSet| {
+            if !copy.is_null() {
+                // SAFETY: the copy's members are the ones made here.
+                unsafe { xmlSecNodeSetDestroy(copy) };
+            }
+            std::ptr::null_mut()
+        };
+        let mut current = set;
+        loop {
+            // SAFETY: the ring's members are live while the set is.
+            let member = unsafe { &*current };
+            // SAFETY: creating a member; its node list stays the source's.
+            let made = unsafe { xmlSecNodeSetCreate(member.doc, member.nodes, member.kind) };
+            if made.is_null() {
+                errors::internal(here, std::ptr::null(), c"xmlSecNodeSetCreate");
+                return fail(copy);
+            }
+            // SAFETY: the member just made; appended at the tail, so the copy
+            // keeps the source's order. The document flag stays clear: the
+            // copy never frees the shared document.
+            unsafe {
+                (*made).destroy_nodes = 0;
+                (*made).op = member.op;
+                if copy.is_null() {
+                    copy = made;
+                } else {
+                    let tail = (*copy).prev;
+                    (*made).next = copy;
+                    (*made).prev = tail;
+                    (*tail).next = made;
+                    (*copy).prev = made;
+                }
+            }
+            current = member.next;
+            if current.is_null() {
+                errors::internal(here, std::ptr::null(), c"Invalid node set");
+                return fail(copy);
+            }
+            if current == set {
+                return copy;
+            }
+        }
+    })
 }
 
 /// Whether `node` (with parent `parent`) is in the set: the first member is
@@ -808,10 +884,6 @@ pub(crate) unsafe extern "C" fn xmlSecNodeSetDebugDump(
                 TREE_INVERT => write("  type: (xmlSecNodeSetTreeInvert)\n"),
                 TREE_WITHOUT_COMMENTS_INVERT => {
                     write("  type: (xmlSecNodeSetTreeWithoutCommentsInvert)\n");
-                }
-                LIST => {
-                    errors::not_implemented(here, "xmlSecNodeSetList is deprecated");
-                    write("  type: (xmlSecNodeSetList)\n");
                 }
                 kind => errors::unsupported_enum(here, std::ptr::null(), "node set type", kind),
             }

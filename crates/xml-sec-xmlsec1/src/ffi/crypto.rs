@@ -20,12 +20,13 @@ use super::keysdata::{
     XmlSecKeyDataKlass, XmlSecKeyDataStoreKlass, xmlSecKeyDataIdsRegister,
     xmlSecKeyDataIdsRegisterDisabled,
 };
-use super::library::xmlSecGetDefaultCrypto;
+use super::library::{VERSION_EXACT, xmlSecCheckVersionExt, xmlSecGetDefaultCrypto};
 use super::list::{
     XmlSecPtrList, XmlSecPtrListKlass, xmlSecPtrListAdd, xmlSecPtrListFinalize, xmlSecPtrListRemove,
 };
 use super::transforms::{Global, XmlSecTransformKlass, xmlSecTransformIdsRegister, zero_list};
 use super::transforms::{ciphers, digests, hmac, kam, kdf, kem, signatures, transport};
+use super::version::VERSION;
 use super::{app, asymkeys, mlkemkeys, symkeys, x509, xdhkeys};
 
 /// An opaque `xmlSecKeysMngrPtr`, `xmlSecKeyPtr` or `xmlSecKeyInfoCtxPtr`.
@@ -50,6 +51,11 @@ macro_rules! functions_table {
         /// `xmlSecCryptoDLFunctions`.
         #[repr(C)]
         pub(crate) struct XmlSecCryptoDLFunctions {
+            /// The libxmlsec1 version the table was built for; loading
+            /// refuses a table of another version.
+            pub(crate) version_major: c_int,
+            pub(crate) version_minor: c_int,
+            pub(crate) version_subminor: c_int,
             $(pub(crate) $crypto: $crypto_ty,)*
             $(pub(crate) $key_data: KeyDataGetter,)*
             pub(crate) $store: Option<unsafe extern "C" fn() -> *const XmlSecKeyDataStoreKlass>,
@@ -59,9 +65,12 @@ macro_rules! functions_table {
         }
 
         impl XmlSecCryptoDLFunctions {
-            /// A table with no method.
+            /// A table with no method and no version.
             const fn empty() -> Self {
                 Self {
+                    version_major: 0,
+                    version_minor: 0,
+                    version_subminor: 0,
                     $($crypto: None,)*
                     $($key_data: None,)*
                     $store: None,
@@ -182,6 +191,9 @@ functions_table! {
 /// hands a crypto library's table out by pointer, and callers may change it
 /// before installing it, as with a loaded library's.
 static BUILTIN: Global<XmlSecCryptoDLFunctions> = Global::new(XmlSecCryptoDLFunctions {
+    version_major: VERSION.0,
+    version_minor: VERSION.1,
+    version_subminor: VERSION.2,
     crypto_init: Some(builtin_crypto_init),
     crypto_shutdown: Some(builtin_crypto_shutdown),
     crypto_keys_mngr_init: Some(x509::load::keys_mngr_init),
@@ -349,15 +361,6 @@ struct Library {
     functions: *mut XmlSecCryptoDLFunctions,
 }
 
-unsafe extern "C" fn duplicate_library(item: *mut c_void) -> *mut c_void {
-    // SAFETY: every item of the library list is a leaked `Library`.
-    let Some(library) = (unsafe { item.cast::<Library>().as_ref() }) else {
-        errors::assertion(here!("xmlSecCryptoDLLibraryDuplicate"), c"lib != NULL");
-        return std::ptr::null_mut();
-    };
-    create_library(&library.name).cast()
-}
-
 unsafe extern "C" fn destroy_library(item: *mut c_void) {
     if !item.is_null() {
         // SAFETY: every item of the library list is a leaked `Library`.
@@ -367,7 +370,8 @@ unsafe extern "C" fn destroy_library(item: *mut c_void) {
 
 static LIBRARY_LIST: XmlSecPtrListKlass = XmlSecPtrListKlass {
     name: c"dl-libraries-list".as_ptr().cast(),
-    duplicate_item: Some(duplicate_library),
+    // A loaded library is never copied: the list is not duplicated.
+    duplicate_item: None,
     destroy_item: Some(destroy_library),
     debug_dump_item: None,
     debug_xml_dump_item: None,
@@ -394,19 +398,42 @@ fn create_library(name: &[u8]) -> *mut Library {
         );
         return std::ptr::null_mut();
     }
+    let functions = BUILTIN.get();
+    // A table built for another library version is refused, as libxmlsec1
+    // refuses a crypto library compiled against another core; a caller may
+    // have changed the built-in table's numbers.
+    // SAFETY: the built-in table has a fixed address.
+    let (major, minor, subminor) = unsafe {
+        let table = &*functions;
+        (
+            table.version_major,
+            table.version_minor,
+            table.version_subminor,
+        )
+    };
+    // SAFETY: the version check reads only its arguments.
+    if unsafe { xmlSecCheckVersionExt(major, minor, subminor, VERSION_EXACT) } != 1 {
+        errors::internal(here, std::ptr::null(), c"xmlSecCheckVersionExt");
+        return std::ptr::null_mut();
+    }
     Box::into_raw(Box::new(Library {
         name: name.to_vec(),
-        functions: BUILTIN.get(),
+        functions,
     }))
 }
 
 /// Whether `xmlSecCryptoDLInit` made the loaded list (libxmlsec1's
-/// `xmlSecPtrListIsValid`); `failed` reports libxmlsec1's error otherwise.
-fn libraries_ready(here: errors::Here, failed: &CStr) -> bool {
+/// `xmlSecPtrListIsValid`), reporting libxmlsec1's error otherwise.
+fn libraries_ready(here: errors::Here) -> bool {
     // SAFETY: the list has a fixed address.
     let ready = std::ptr::eq(unsafe { (*LIBRARIES.get()).id }, &raw const LIBRARY_LIST);
     if !ready {
-        errors::internal(here, std::ptr::null(), failed);
+        errors::other(
+            here,
+            errors::R_DL_FAILED,
+            std::ptr::null(),
+            Some("the dynamic loading engine is not initialized (xmlSecInit() was not called)"),
+        );
     }
     ready
 }
@@ -434,13 +461,18 @@ fn find_library(name: &[u8]) -> Option<usize> {
     })
 }
 
-/// `xmlSecCryptoDLInit`: an empty list of loaded libraries.
+/// `xmlSecCryptoDLInit`: an empty list of loaded libraries; -1 when the
+/// list already exists, as libxmlsec1 refuses a second initialization.
 ///
 /// # Safety
 /// Called during initialization, while nothing reads the list.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn xmlSecCryptoDLInit() -> c_int {
     contain(-1, || {
+        // SAFETY: the list has a fixed address.
+        if std::ptr::eq(unsafe { (*LIBRARIES.get()).id }, &raw const LIBRARY_LIST) {
+            return -1;
+        }
         // SAFETY: the list has a fixed address and is not in use.
         if unsafe { super::list::initialize_registry(LIBRARIES.get(), &raw const LIBRARY_LIST) } < 0
         {
@@ -516,7 +548,7 @@ pub(crate) unsafe extern "C" fn xmlSecCryptoDLGetLibraryFunctions(
             null
         );
         let here = here!("xmlSecCryptoDLGetLibraryFunctions");
-        if !libraries_ready(here, c"xmlSecCryptoDLGetLibraryFunctions") {
+        if !libraries_ready(here) {
             return null;
         }
         // SAFETY: `crypto` is NUL-terminated.
@@ -564,10 +596,7 @@ pub(crate) unsafe extern "C" fn xmlSecCryptoDLUnloadLibrary(crypto: *const u8) -
             c"crypto != NULL",
             -1
         );
-        if !libraries_ready(
-            here!("xmlSecCryptoDLUnloadLibrary"),
-            c"xmlSecCryptoDLUnloadLibrary",
-        ) {
+        if !libraries_ready(here!("xmlSecCryptoDLUnloadLibrary")) {
             return -1;
         }
         // SAFETY: `crypto` is NUL-terminated.

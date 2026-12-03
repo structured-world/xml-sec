@@ -25,7 +25,7 @@ use super::version::VERSION;
 mod tests;
 
 /// `xmlSecCheckVersionExactMatch`.
-const VERSION_EXACT: c_int = 0;
+pub(crate) const VERSION_EXACT: c_int = 0;
 /// `xmlSecCheckVersionABICompatible`.
 const VERSION_ABI_COMPATIBLE: c_int = 1;
 

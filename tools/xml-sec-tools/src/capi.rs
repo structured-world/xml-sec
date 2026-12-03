@@ -530,9 +530,13 @@ pub(crate) fn layout_program(baseline: &str) -> Result<String, String> {
     let baseline: Value =
         serde_json::from_str(baseline).map_err(|error| format!("parse baseline: {error}"))?;
     // `private.h` declares the crypto-library function table and is read
-    // only by crypto libraries, which define `XMLSEC_PRIVATE`.
+    // only by crypto libraries, which define `XMLSEC_PRIVATE`. A deprecated
+    // member is still part of the layout: the program measures it without
+    // the attribute that warns on its use (`xmlsec.h` defines the marker
+    // only when the includer has not).
     let mut lines: Vec<String> = [
         "#define XMLSEC_PRIVATE 1",
+        "#define XMLSEC_DEPRECATED_MEMBER",
         "#include <stdio.h>",
         "#include <stddef.h>",
         "#include <stdalign.h>",

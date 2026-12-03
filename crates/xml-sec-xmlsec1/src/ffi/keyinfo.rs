@@ -281,7 +281,6 @@ pub(crate) struct XmlSecKeyInfoCtx {
     pub(crate) max_encrypted_key_level: c_int,
     pub(crate) certs_verification_time: libc::time_t,
     pub(crate) certs_verification_depth: c_int,
-    pub(crate) deprecated0: *mut c_void,
     pub(crate) cur_retrieval_method_level: c_int,
     pub(crate) cur_key_info_reference_level: c_int,
     pub(crate) cur_encrypted_key_level: c_int,

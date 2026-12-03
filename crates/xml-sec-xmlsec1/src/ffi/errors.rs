@@ -98,10 +98,12 @@ pub(crate) const R_DSIG_NO_REFERENCES: c_int = 81;
 pub(crate) const R_ASSERTION: c_int = 100;
 /// `XMLSEC_ERROR_R_CAST_IMPOSSIBLE`.
 pub(crate) const R_CAST_IMPOSSIBLE: c_int = 101;
+/// `XMLSEC_ERRORS_R_DL_FAILED`.
+pub(crate) const R_DL_FAILED: c_int = 102;
 
 /// libxmlsec1's reason table, in its order; positions past it hold no code
 /// and no message.
-static TABLE: [(c_int, &CStr); 56] = [
+static TABLE: [(c_int, &CStr); 57] = [
     (1, c"xmlsec library function failed"),
     (2, c"malloc function failed"),
     (3, c"strdup function failed"),
@@ -158,6 +160,7 @@ static TABLE: [(c_int, &CStr); 56] = [
     (82, c"reference verification failed"),
     (100, c"assertion"),
     (101, c"cast from one type to another is impossible"),
+    (102, c"dynamic library loading failed"),
 ];
 
 /// The capacity of a formatted message, terminator included.
