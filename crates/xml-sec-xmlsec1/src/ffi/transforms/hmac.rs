@@ -538,7 +538,9 @@ unsafe extern "C" fn verify(
             errors::assertion(here, c"transform->status == xmlSecTransformStatusFinished");
             return -1;
         };
-        if tag.matches_truncated(expected, hmac.output_bits) {
+        // The core decides: only the encoding signing writes, with the
+        // unused low bits of the last octet zero, verifies.
+        if tag.matches_truncated_canonical(expected, hmac.output_bits) {
             object.status = STATUS_OK;
         } else {
             errors::other(
@@ -698,9 +700,8 @@ pub(crate) extern "C" fn xmlSecTransformHmacGetMinOutputBitsSize() -> usize {
 }
 
 /// `xmlSecTransformHmacSetMinOutputBitsSize`: republishes the library policy
-/// with `val` as its minimum HMAC output length. The `XMLDSig` floor (80 bits
-/// and half the digest) still applies below it, so a smaller value cannot
-/// weaken verification; zero is kept as one, the policy's least value.
+/// with `val` as its minimum HMAC output length, set as the core maps
+/// libxmlsec1's setter (`HmacPolicy::set_libxmlsec1_minimum_output_bits`).
 ///
 /// # Safety
 /// Callable at any time; like libxmlsec1's setter, it is meant for
@@ -708,10 +709,9 @@ pub(crate) extern "C" fn xmlSecTransformHmacGetMinOutputBitsSize() -> usize {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn xmlSecTransformHmacSetMinOutputBitsSize(val: usize) {
     contain((), || {
-        let minimum = val.max(1);
         let published = policy::republish(
-            |policy| policy.hmac.minimum_output_bits = minimum,
-            |policy| policy.hmac.minimum_output_bits = minimum,
+            |policy| policy.hmac.set_libxmlsec1_minimum_output_bits(val),
+            |policy| policy.hmac.set_libxmlsec1_minimum_output_bits(val),
         );
         if published.is_none() {
             errors::policy_unavailable(here!("xmlSecTransformHmacSetMinOutputBitsSize"));

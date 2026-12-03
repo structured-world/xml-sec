@@ -173,12 +173,12 @@ fn complete_surface_categories_are_stable() {
             ("cli-option", 80),
             ("deprecated-api", 17),
             ("enum", 15),
-            ("export-function", 629),
+            ("export-function", 630),
             ("export-variable", 427),
             ("header", 59),
-            ("internal-export", 70),
+            ("internal-export", 71),
             ("key-format", 11),
-            ("macro", 1_679),
+            ("macro", 1_684),
             ("registry", 15),
             ("struct-layout", 25),
             ("test-family", 29),
@@ -991,7 +991,7 @@ fn c_layer_exclusions_are_explicit() {
         .iter()
         .filter(|item| item.kind == "internal-export")
         .collect();
-    assert_eq!(internal.len(), 70);
+    assert_eq!(internal.len(), 71);
     let declared: BTreeSet<_> = headers
         .iter()
         .flat_map(|(_, text)| exported_words(text))

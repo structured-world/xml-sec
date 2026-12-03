@@ -176,6 +176,13 @@
       "rationale": "The former children are unlinked into a list handed to the caller instead of being freed (xmltree.c)."
     },
     {
+      "id": "x509-template-digest-algorithm",
+      "names": ["xmlSecX509DataGetNodeContent"],
+      "parameter": "digestAlgorithm",
+      "gives": {"kind": "owned", "release": "xmlFree"},
+      "rationale": "The Algorithm attribute of the empty X509Digest child, copied with xmlGetProp; the caller owns the returned string (x509_helpers.c)."
+    },
+    {
       "id": "popped-nodes",
       "names": ["xmlSecTransformPopXml", "xmlSecTransformDefaultPopXml"],
       "parameter": "nodes",

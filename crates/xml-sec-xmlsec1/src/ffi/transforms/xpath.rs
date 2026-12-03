@@ -879,7 +879,9 @@ unsafe fn combined_output(
     // document, O = I INTERSECT F. Folding the operations into the input
     // directly computes the same set for intersect and subtract, but a
     // union would add nodes outside I, and with no input the first
-    // operation would apply to nothing; libxmlsec1 does both.
+    // operation would apply to nothing. libxmlsec1 clips a union with I,
+    // as here, but still applies the first operation of a missing input to
+    // nothing.
     if !(filter2 && (input.is_null() || items.iter().any(|data| data.op == UNION))) {
         // SAFETY: by the caller's contract.
         return unsafe { combine(input, input, items, (doc, slot), selector) };

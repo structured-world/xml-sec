@@ -149,6 +149,11 @@ pub enum TreeError {
     /// The element has no attribute of that name carrying the ID.
     #[error("the attribute does not carry the ID")]
     IdNotCarried,
+    /// The edit would leave the document not well-formed (XML 1.0 section
+    /// 2.1): its children are one element among comments, processing
+    /// instructions and white space.
+    #[error("the document would not be well-formed")]
+    NotWellFormed,
 }
 
 /// An undo record of an edit applied through [`ExternalTree::apply`].
@@ -1860,21 +1865,52 @@ impl OwnedTree {
     /// `old` and its subtree held pass to the run's `xml:id` attributes that
     /// carry them, since `old` has left the document.
     ///
+    /// Without a run (`first` is `None`, a fragment without nodes) `old` is
+    /// only unlinked.
+    ///
     /// # Errors
     /// As for [`Self::insert_before`], checked for every node of the run
     /// before anything moves; [`TreeError::DocumentNode`] for the document
-    /// node as `old`.
-    pub fn replace_with_run(&mut self, old: TreeNode, first: TreeNode) -> Result<(), TreeError> {
+    /// node as `old`; [`TreeError::NotWellFormed`] for a run, or no run, that
+    /// would leave the document without exactly one element.
+    pub fn replace_with_run(
+        &mut self,
+        old: TreeNode,
+        first: Option<TreeNode>,
+    ) -> Result<(), TreeError> {
         let parent = self.parent(old)?.ok_or(TreeError::NoParent)?;
         let old_id = self.live(old)?;
         let mut run = Vec::new();
-        let mut current = Some(self.live(first)?);
+        let mut current = first.map(|first| self.live(first)).transpose()?;
         while let Some(id) = current {
             run.push(id);
             current = self.document.next_sibling(id);
         }
         for &id in &run {
             self.linkable(parent, TreeNode::of(id))?;
+        }
+        // XML 1.0 section 2.1, `document ::= prolog element Misc*`: the run
+        // that takes the document element's place holds one element, with
+        // only comments, processing instructions and white space around it.
+        if self.document.parent(old_id) == Some(self.document.root())
+            && matches!(self.document.node(old_id).kind, NodeKind::Element { .. })
+        {
+            let mut elements = 0_usize;
+            for &id in &run {
+                match &self.document.node(id).kind {
+                    NodeKind::Element { .. } => elements += 1,
+                    NodeKind::Comment { .. } | NodeKind::ProcessingInstruction { .. } => {}
+                    // XML 1.0 section 2.3, production S.
+                    NodeKind::Text { content }
+                        if content
+                            .chars()
+                            .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) => {}
+                    _ => return Err(TreeError::NotWellFormed),
+                }
+            }
+            if elements != 1 {
+                return Err(TreeError::NotWellFormed);
+            }
         }
         for &id in &run {
             let held = self.leave_holder(id);

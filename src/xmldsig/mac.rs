@@ -88,4 +88,38 @@ impl HmacTag {
     pub fn matches_truncated(&self, expected: &[u8], bits: usize) -> bool {
         self.0.verify_truncated(expected, bits).is_ok()
     }
+
+    /// As [`HmacTag::matches_truncated`], and the unused low bits of the last
+    /// octet of `expected` must be zero, the one encoding signing writes:
+    /// accepting set bits would let anyone alter a stored `SignatureValue`
+    /// without the key. Both checks always run, so the comparison stays
+    /// constant-time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::{IncrementalHmac, SignatureAlgorithm};
+    ///
+    /// let mut mac = IncrementalHmac::begin(SignatureAlgorithm::HmacSha256, b"key")?;
+    /// mac.update(b"data");
+    /// let tag = mac.finish();
+    /// // 132 bits fill 17 octets; the last one keeps four unused low bits.
+    /// let mut value = tag.as_bytes()[..17].to_vec();
+    /// value[16] &= 0xF0;
+    /// assert!(tag.matches_truncated_canonical(&value, 132));
+    /// value[16] |= 0x01;
+    /// assert!(tag.matches_truncated(&value, 132));
+    /// assert!(!tag.matches_truncated_canonical(&value, 132));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn matches_truncated_canonical(&self, expected: &[u8], bits: usize) -> bool {
+        // The unused low bits of the last octet: none for a whole octet.
+        let unused: u8 = match bits % 8 {
+            0 => 0,
+            used => (1u8 << (8 - used)) - 1,
+        };
+        let canonical = expected.last().is_some_and(|last| last & unused == 0);
+        self.matches_truncated(expected, bits) & canonical
+    }
 }

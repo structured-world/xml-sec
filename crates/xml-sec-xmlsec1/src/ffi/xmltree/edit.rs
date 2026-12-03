@@ -11,6 +11,9 @@ use xml_sec_libxml2::ffi::tree::{
     xsParseInNodeContext, xsReplaceNode, xsSearchNs, xsSearchNsByHref, xsSetNs, xsUnlinkNode,
 };
 
+use xml_sec::document::owned_tree::TreeError;
+use xml_sec_libxml2::handles::HandleError;
+
 use super::super::contain;
 use super::super::errors::{self, check, here};
 use super::super::parser::xmlSecParserGetDefaultOptions;
@@ -791,12 +794,28 @@ unsafe fn replace_with_parsed(
         };
         // The parsed run takes the place of `node` in one tree edit, which
         // also hands the IDs `node` held to the run; a run the tree refuses
-        // to link is freed and `node` stays in place.
-        if results.is_null() {
-            xsUnlinkNode(node);
-        } else if !nodes::replace_with_run(node, results) {
-            xsFreeNodeList(results);
-            errors::xml_failed(here, std::ptr::null(), c"xmlAddPrevSibling");
+        // to link is freed and `node` stays in place. The tree refuses a run
+        // that would leave the document not well-formed in place of its
+        // element. libxmlsec1 accepts only a single element there; the
+        // comments and processing instructions XML 1.0 allows around it are
+        // accepted here too, since the result stays well-formed. A fragment
+        // without nodes removes `node`, but never the document element,
+        // which libxmlsec1 removes and leaves the document without one.
+        if let Err(error) = nodes::replace_with_run(node, results) {
+            if !results.is_null() {
+                xsFreeNodeList(results);
+            }
+            if matches!(error, HandleError::Tree(TreeError::NotWellFormed)) {
+                let name = std::ffi::CString::new(nodes::name(node).unwrap_or_default())
+                    .unwrap_or_default();
+                errors::invalid_data(
+                    here,
+                    name.as_ptr(),
+                    "cannot replace the document root element with a non element fragment",
+                );
+            } else {
+                errors::xml_failed(here, std::ptr::null(), c"xmlAddPrevSibling");
+            }
             return -1;
         }
         if replaced.is_null() {

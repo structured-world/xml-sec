@@ -7,7 +7,7 @@ use std::ffi::c_int;
 
 use crate::ffi::tests::own_process;
 
-use super::super::super::buffer::xmlSecBufferSetData;
+use super::super::super::buffer::{xmlSecBufferGetData, xmlSecBufferGetSize, xmlSecBufferSetData};
 use super::super::super::keys::{xmlSecKeyCreate, xmlSecKeyDestroy, xmlSecKeySetValue};
 use super::super::super::keysdata::{xmlSecKeyDataBinaryValueGetBuffer, xmlSecKeyDataCreate};
 use super::super::super::policy;
@@ -16,7 +16,9 @@ use super::super::ctx::{
     xmlSecTransformCtxBinaryExecute, xmlSecTransformCtxCreate, xmlSecTransformCtxCreateAndAppend,
     xmlSecTransformCtxDestroy,
 };
-use super::super::{OPERATION_SIGN, OPERATION_VERIFY, xmlSecTransformSetKey};
+use super::super::{
+    OPERATION_SIGN, OPERATION_VERIFY, STATUS_OK, xmlSecTransformSetKey, xmlSecTransformVerify,
+};
 use super::{hmac_sha256, read_node, xmlSecTransformHmacSetMinOutputBitsSize};
 use xml_sec::xmldsig::SignatureAlgorithm;
 use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc, xsReadMemory};
@@ -319,6 +321,79 @@ fn a_run_admits_the_key_again_under_its_own_policy() {
             xmlSecKeyDestroy(key);
         }
     }
+}
+
+/// Runs an HMAC-SHA256 transform of `operation` truncated to `bits` over
+/// `data` with a fixed key; signing returns the MAC, verifying compares it
+/// with `expected` and returns 1 for a match, 0 for a mismatch.
+fn run_truncated(operation: c_int, bits: usize, expected: &[u8]) -> Vec<u8> {
+    let xml = format!(
+        "<SignatureMethod xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+         Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\">\
+         <HMACOutputLength>{bits}</HMACOutputLength></SignatureMethod>"
+    );
+    // SAFETY: every object is created and released here.
+    unsafe {
+        let doc = xsReadMemory(
+            xml.as_ptr().cast(),
+            c_int::try_from(xml.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        let key = hmac_key(&[0x42; 32]);
+        let ctx = xmlSecTransformCtxCreate();
+        let transform = xmlSecTransformCtxCreateAndAppend(ctx, hmac_sha256());
+        (*transform).operation = operation;
+        assert_eq!(
+            read_node(transform, xsDocGetRootElement(doc).cast(), ctx),
+            0
+        );
+        assert_eq!(xmlSecTransformSetKey(transform, key.cast()), 0);
+        assert_eq!(xmlSecTransformCtxBinaryExecute(ctx, b"data".as_ptr(), 4), 0);
+        let result = if operation == OPERATION_SIGN {
+            let output = (*ctx).result;
+            std::slice::from_raw_parts(xmlSecBufferGetData(output), xmlSecBufferGetSize(output))
+                .to_vec()
+        } else {
+            assert_eq!(
+                xmlSecTransformVerify(transform, expected.as_ptr(), expected.len(), ctx),
+                0
+            );
+            vec![u8::from((*transform).status == STATUS_OK)]
+        };
+        xmlSecTransformCtxDestroy(ctx);
+        xmlSecKeyDestroy(key);
+        xsFreeDoc(doc);
+        result
+    }
+}
+
+#[test]
+fn a_truncated_mac_with_unused_bits_set_does_not_verify() {
+    // A 132-bit MAC fills 17 octets, the last one with four unused low bits.
+    // Signing writes them as zero; a value with them set is another encoding
+    // of the same MAC, and accepting it would let anyone alter a stored
+    // SignatureValue without the key, so only the zero form verifies.
+    let mac = run_truncated(OPERATION_SIGN, 132, &[]);
+    assert_eq!(mac.len(), 17);
+    assert_eq!(mac[16] & 0x0F, 0);
+    assert_eq!(run_truncated(OPERATION_VERIFY, 132, &mac), [1]);
+    let mut altered = mac.clone();
+    altered[16] |= 0x01;
+    assert_eq!(run_truncated(OPERATION_VERIFY, 132, &altered), [0]);
+}
+
+#[test]
+fn a_minimum_output_length_above_the_largest_mac_is_capped() {
+    // libxmlsec1 caps the setter at its largest accepted HMAC output (1024
+    // bits): a bigger minimum would refuse every document, and the getter
+    // reports the capped value.
+    own_process();
+    xmlSecTransformHmacSetMinOutputBitsSize(5000);
+    assert_eq!(super::xmlSecTransformHmacGetMinOutputBitsSize(), 1024);
+    xmlSecTransformHmacSetMinOutputBitsSize(1024);
+    assert_eq!(super::xmlSecTransformHmacGetMinOutputBitsSize(), 1024);
 }
 
 #[test]

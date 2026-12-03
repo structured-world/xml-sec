@@ -37,6 +37,92 @@ fn the_buffers_a_transform_appends_to_double() {
     }
 }
 
+/// A transform belongs to one chain: appending it twice, prepending one that
+/// is already linked, or connecting it to itself is refused, since a second
+/// link would drop the first or loop the chain's teardown.
+#[test]
+fn a_transform_joins_one_chain_once() {
+    use super::ctx::{xmlSecTransformCtxAppend, xmlSecTransformCtxPrepend};
+    // SAFETY: built-in klasses; each transform is destroyed once, by its
+    // chain or here.
+    unsafe {
+        let ctx = xmlSecTransformCtxCreate();
+        let first = xmlSecTransformCreate(base64());
+        assert_eq!(xmlSecTransformCtxAppend(ctx, first), 0);
+        assert_eq!(xmlSecTransformCtxAppend(ctx, first), -1);
+        let second = xmlSecTransformCtxCreateAndAppend(ctx, base64());
+        assert!(!second.is_null());
+        assert_eq!(xmlSecTransformCtxPrepend(ctx, second), -1);
+        let loose = xmlSecTransformCreate(base64());
+        assert_eq!(super::xmlSecTransformConnect(loose, loose, ctx), -1);
+        assert_eq!(super::xmlSecTransformConnect(loose, second, ctx), -1);
+        assert!((*loose).next.is_null() && (*loose).prev.is_null());
+        xmlSecTransformDestroy(loose);
+        xmlSecTransformCtxDestroy(ctx);
+    }
+}
+
+/// Canonicalization renders one node set: a second push into the same
+/// transform is refused as an invalid status rather than accepted with no
+/// output, which would leave the second set out of what is digested.
+#[test]
+fn a_canonicalization_takes_one_node_set() {
+    use super::xmlSecTransformPushXml;
+    use crate::ffi::nodeset::{xmlSecNodeSetDestroy, xmlSecNodeSetGetChildren};
+    let xml = b"<r><a/></r>";
+    // SAFETY: a parsed document, a built-in klass and sets destroyed here.
+    unsafe {
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        let set = xmlSecNodeSetGetChildren(doc, std::ptr::null_mut(), 0, 0);
+        let ctx = xmlSecTransformCtxCreate();
+        let c14n = xmlSecTransformCtxCreateAndAppend(ctx, super::builtin::incl_c14n());
+        assert_eq!(xmlSecTransformPushXml(c14n, set, ctx), 0);
+        assert!(xmlSecBufferGetSize(&raw mut (*c14n).out_buf) > 0);
+        assert_eq!(xmlSecTransformPushXml(c14n, set, ctx), -1);
+        xmlSecTransformCtxDestroy(ctx);
+        xmlSecNodeSetDestroy(set);
+        xml_sec_libxml2::document::free(doc);
+    }
+}
+
+/// A chain finishes only when every transform finished its stream: input
+/// left unprocessed, output not passed on, or a status that is not final
+/// would truncate the data the chain digests, signs or decrypts.
+#[test]
+fn a_transform_that_left_its_stream_unfinished_fails_the_chain() {
+    use super::{
+        STATUS_FINISHED, STATUS_NONE, STATUS_OK, STATUS_WORKING, chain_finished, finished,
+    };
+    use crate::ffi::buffer::{xmlSecBufferAppend, xmlSecBufferEmpty};
+    // SAFETY: a built-in klass; the chain destroys its transform.
+    unsafe {
+        let ctx = xmlSecTransformCtxCreate();
+        let transform = xmlSecTransformCtxCreateAndAppend(ctx, base64());
+        for status in [STATUS_NONE, STATUS_OK, STATUS_FINISHED] {
+            (*transform).status = status;
+            assert!(finished(transform), "status {status}");
+        }
+        assert!(chain_finished(ctx));
+        (*transform).status = STATUS_WORKING;
+        assert!(!finished(transform));
+        assert!(!chain_finished(ctx));
+        (*transform).status = STATUS_FINISHED;
+        assert_eq!(
+            xmlSecBufferAppend(&raw mut (*transform).in_buf, b"x".as_ptr(), 1),
+            0
+        );
+        assert!(!finished(transform));
+        xmlSecBufferEmpty(&raw mut (*transform).in_buf);
+        assert_eq!(
+            xmlSecBufferAppend(&raw mut (*transform).out_buf, b"x".as_ptr(), 1),
+            0
+        );
+        assert!(!finished(transform));
+        assert!(!chain_finished(ctx));
+        xmlSecTransformCtxDestroy(ctx);
+    }
+}
+
 fn name(klass: *const XmlSecTransformKlass) -> String {
     // SAFETY: built-in klass names are static NUL-terminated strings.
     unsafe { CStr::from_ptr((*klass).name.cast()) }

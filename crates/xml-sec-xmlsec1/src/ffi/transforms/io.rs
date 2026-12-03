@@ -24,8 +24,8 @@ use super::builtin::klass;
 use super::ctx::{Limit, charge, run_budget, run_scope};
 use super::{
     DATA_BIN, Global, MODE_POP, MODE_PUSH, WithContext, XmlSecTransform, XmlSecTransformCtx,
-    XmlSecTransformKlass, context_or, valid, xmlSecTransformDefaultGetDataType,
-    xmlSecTransformPopBin, xmlSecTransformPushBin, zero_list,
+    XmlSecTransformKlass, context_or, valid, xmlSecTransformGetDataType, xmlSecTransformPopBin,
+    xmlSecTransformPushBin, zero_list,
 };
 
 #[cfg(test)]
@@ -864,8 +864,10 @@ unsafe fn buffer_target(
         return None;
     }
     let name = klass.name.cast();
+    // The klass's own answer: a klass with a custom data-type method may
+    // take binary data its default methods would not show.
     // SAFETY: by the caller's contract.
-    let kind = unsafe { xmlSecTransformDefaultGetDataType(transform, mode, ctx) };
+    let kind = unsafe { xmlSecTransformGetDataType(transform, mode, ctx) };
     if kind & DATA_BIN == 0 {
         let direction = if mode == MODE_PUSH { "push" } else { "pop" };
         errors::report(

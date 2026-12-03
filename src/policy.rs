@@ -333,6 +333,33 @@ impl Default for HmacPolicy {
 
 #[cfg(feature = "xmldsig")]
 impl HmacPolicy {
+    /// The largest minimum output length libxmlsec1's setter keeps, in bits:
+    /// its largest accepted HMAC output (128 octets). A bigger minimum would
+    /// refuse every document.
+    pub const LIBXMLSEC1_MINIMUM_OUTPUT_CEILING_BITS: usize = 128 * 8;
+
+    /// Sets the minimum output length as libxmlsec1's
+    /// `xmlSecTransformHmacSetMinOutputBitsSize` does: a value above
+    /// [`Self::LIBXMLSEC1_MINIMUM_OUTPUT_CEILING_BITS`] is capped there, and
+    /// zero, which libxmlsec1 reads as no minimum, becomes one, the least
+    /// value the policy holds. The `XMLDSig` floor (80 bits and half the
+    /// digest) still applies below it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::policy::HmacPolicy;
+    ///
+    /// let mut policy = HmacPolicy::default();
+    /// policy.set_libxmlsec1_minimum_output_bits(5000);
+    /// assert_eq!(policy.minimum_output_bits, 1024);
+    /// policy.set_libxmlsec1_minimum_output_bits(0);
+    /// assert_eq!(policy.minimum_output_bits, 1);
+    /// ```
+    pub fn set_libxmlsec1_minimum_output_bits(&mut self, bits: usize) {
+        self.minimum_output_bits = bits.clamp(1, Self::LIBXMLSEC1_MINIMUM_OUTPUT_CEILING_BITS);
+    }
+
     pub(crate) fn validate(self) -> Result<(), PolicyViolation> {
         if self.minimum_key_bits == 0 || self.minimum_output_bits == 0 {
             return Err(PolicyViolation::KeyTrust {

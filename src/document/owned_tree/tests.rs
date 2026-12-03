@@ -724,7 +724,7 @@ fn a_document_level_replacement_is_measured_as_written() {
             .parse_replacing_within(replaced, fragment, &policy, &mut spent)
             .expect("the replacement parses")
             .expect("the fragment has nodes");
-        tree.replace_with_run(replaced, first)
+        tree.replace_with_run(replaced, Some(first))
             .expect("the run replaces the node");
         tree.serialize().len()
     };
@@ -1220,11 +1220,65 @@ fn a_replaced_node_linked_again_makes_its_id_ambiguous() {
         .parse_in_context(root, r#"<new xml:id="x"/>"#, &VerificationPolicy::default())
         .expect("the fragment parses")
         .expect("the fragment has nodes");
-    tree.replace_with_run(old, first).expect("the run links");
+    tree.replace_with_run(old, Some(first))
+        .expect("the run links");
     assert_eq!(tree.element_by_id("x"), Some(first));
     tree.append_child(root, old)
         .expect("the old node links again");
     assert_eq!(tree.element_by_id("x"), None);
+}
+
+#[test]
+fn the_document_element_is_replaced_only_by_a_well_formed_run() {
+    // XML 1.0 section 2.1 (`document ::= prolog element Misc*`): the run
+    // that replaces the document element holds exactly one element, with
+    // comments, processing instructions and white space around it. Another
+    // element or other text would leave the document not well-formed, so
+    // that replacement is refused and the tree is left as it was.
+    for (fragment, admitted) in [
+        ("<new/>", true),
+        ("<?before x?><new/><!--after-->", true),
+        ("\n<new/>\n", true),
+        ("<a/><b/>", false),
+        ("text", false),
+        ("<new/>tail", false),
+        ("<!--only-->", false),
+    ] {
+        let mut tree = parsed("<?pi a?><old/><!--c-->");
+        let old = tree.root_element().expect("a root");
+        let first = tree
+            .parse_in_context(
+                tree.document_node(),
+                fragment,
+                &VerificationPolicy::default(),
+            )
+            .expect("the fragment parses")
+            .expect("the fragment has nodes");
+        let replaced = tree.replace_with_run(old, Some(first));
+        if admitted {
+            assert_eq!(replaced, Ok(()), "{fragment}");
+            assert_ne!(tree.root_element(), Some(old), "{fragment}");
+        } else {
+            assert_eq!(replaced, Err(TreeError::NotWellFormed), "{fragment}");
+            assert_eq!(tree.root_element(), Some(old), "{fragment}");
+        }
+    }
+}
+
+#[test]
+fn an_empty_replacement_removes_a_node_but_not_the_document_element() {
+    // A fragment without nodes removes the node it replaces; the document
+    // element cannot go, since a document without one is not well-formed.
+    let mut tree = parsed("<r><a/></r>");
+    let root = tree.root_element().expect("a root");
+    let a = children(&tree, root)[0];
+    assert_eq!(tree.replace_with_run(a, None), Ok(()));
+    assert_eq!(children(&tree, root), [] as [TreeNode; 0]);
+    assert_eq!(
+        tree.replace_with_run(root, None),
+        Err(TreeError::NotWellFormed)
+    );
+    assert_eq!(tree.root_element(), Some(root));
 }
 
 #[test]
@@ -1239,7 +1293,8 @@ fn a_replacement_owns_the_id_of_the_node_it_replaced() {
         .parse_in_context(root, r#"<new xml:id="x"/>"#, &VerificationPolicy::default())
         .expect("the fragment parses")
         .expect("the fragment has nodes");
-    tree.replace_with_run(old, first).expect("the run links");
+    tree.replace_with_run(old, Some(first))
+        .expect("the run links");
     tree.set_attribute(first, "id", Some("xml"), Some(XML_NAMESPACE), "x")
         .expect("the replacement owns its ID");
     assert_eq!(tree.element_by_id("x"), Some(first));

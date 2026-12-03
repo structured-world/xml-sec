@@ -8,10 +8,10 @@ use super::{
     xmlSecKeyDestroy, xmlSecKeyGetName, xmlSecKeyGetValue, xmlSecKeyReqCopy, xmlSecKeyReqFinalize,
     xmlSecKeyReqInitialize, xmlSecKeyReqReset, xmlSecKeySetName, xmlSecKeySetNameEx,
     xmlSecKeySetValue, xmlSecKeyUseWithCopy, xmlSecKeyUseWithCreate, xmlSecKeyUseWithDestroy,
-    xmlSecKeyUseWithSet,
+    xmlSecKeyUseWithPtrListGetKlass, xmlSecKeyUseWithSet,
 };
 use crate::ffi::keysdata::{xmlSecKeyDataBinaryValueSetBuffer, xmlSecKeyDataCreate};
-use crate::ffi::list::{xmlSecPtrListAdd, xmlSecPtrListGetSize};
+use crate::ffi::list::{xmlSecPtrListAdd, xmlSecPtrListGetItem, xmlSecPtrListGetSize};
 use crate::ffi::symkeys;
 
 /// A key named `name` holding an HMAC value.
@@ -116,10 +116,12 @@ fn a_use_with_record_copied_onto_itself_keeps_its_strings() {
 }
 
 #[test]
-fn the_deprecated_use_with_list_is_left_unset() {
-    // libxmlsec1 deprecated `keyUseWithList`: requirements are initialized,
-    // copied and finalized without it, so the list stays zeroed and refuses
-    // a record, as an uninitialized list does.
+fn the_deprecated_use_with_list_is_kept_for_applications_that_fill_it() {
+    // libxmlsec1 deprecated `keyUseWithList` but still initializes, copies,
+    // resets and finalizes it, so an application that adds records keeps
+    // working: the list accepts a record, a copy duplicates it, a reset
+    // empties it and finalization releases it (a leak would fail the
+    // allocation checks).
     // SAFETY: requirements initialized and finalized here.
     unsafe {
         let mut dst = std::mem::MaybeUninit::<XmlSecKeyReq>::uninit();
@@ -127,17 +129,31 @@ fn the_deprecated_use_with_list_is_left_unset() {
         let (dst, src) = (dst.as_mut_ptr(), src.as_mut_ptr());
         assert_eq!(xmlSecKeyReqInitialize(dst), 0);
         assert_eq!(xmlSecKeyReqInitialize(src), 0);
-        assert!((*dst).key_use_with_list.id.is_null());
+        assert!(std::ptr::eq(
+            (*dst).key_use_with_list.id,
+            xmlSecKeyUseWithPtrListGetKlass()
+        ));
         let record = xmlSecKeyUseWithCreate(c"a".as_ptr().cast(), c"b".as_ptr().cast());
-        assert!(xmlSecPtrListAdd(&raw mut (*src).key_use_with_list, record.cast()) < 0);
-        xmlSecKeyUseWithDestroy(record);
+        assert_eq!(
+            xmlSecPtrListAdd(&raw mut (*src).key_use_with_list, record.cast()),
+            0
+        );
         (*src).key_bits_size = 128;
         assert_eq!(xmlSecKeyReqCopy(dst, src), 0);
         assert_eq!((*dst).key_bits_size, 128);
-        assert!((*dst).key_use_with_list.id.is_null());
+        assert_eq!(xmlSecPtrListGetSize(&raw mut (*dst).key_use_with_list), 1);
+        let copied =
+            xmlSecPtrListGetItem(&raw mut (*dst).key_use_with_list, 0).cast::<XmlSecKeyUseWith>();
+        assert_ne!(copied, record);
+        assert_eq!(CStr::from_ptr((*copied).application.cast()), c"a");
+        // Copying requirements onto themselves keeps the list.
+        assert_eq!(xmlSecKeyReqCopy(src, src), 0);
+        assert_eq!(xmlSecPtrListGetSize(&raw mut (*src).key_use_with_list), 1);
         xmlSecKeyReqReset(dst);
+        assert_eq!(xmlSecPtrListGetSize(&raw mut (*dst).key_use_with_list), 0);
         xmlSecKeyReqFinalize(dst);
         xmlSecKeyReqFinalize(src);
+        assert!((*src).key_use_with_list.id.is_null());
     }
 }
 

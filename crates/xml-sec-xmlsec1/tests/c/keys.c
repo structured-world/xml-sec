@@ -8,6 +8,11 @@
 #include <stdio.h>
 #include <string.h>
 
+/* The program exercises the deprecated keyUseWithList and initializes its
+ * klasses positionally; it reads deprecated members on purpose, so the
+ * marker that warns on their use is left empty. */
+#define XMLSEC_DEPRECATED_MEMBER
+
 #include "tree.h"
 #include <xmlsec/xmlsec.h>
 #include <xmlsec/errors.h>
@@ -193,8 +198,8 @@ static void requirements(void) {
     req.keyUsage = xmlSecKeyUsageVerify;
     printf("  match: %d\n", xmlSecKeyReqMatchKey(&req, key));
     printf("  value: %d\n", xmlSecKeyReqMatchKeyValue(&req, key->value));
-    /* The deprecated use-with list is left uninitialized, so it refuses the
-     * record, which stays the caller's to release. */
+    /* The deprecated use-with list is still initialized: it takes the
+     * record, which the requirements release; a copy duplicates it. */
     {
         xmlSecKeyUseWithPtr use = xmlSecKeyUseWithCreate(BAD_CAST "a", BAD_CAST "b");
         if (xmlSecPtrListAdd(&req.keyUseWithList, use) < 0) {

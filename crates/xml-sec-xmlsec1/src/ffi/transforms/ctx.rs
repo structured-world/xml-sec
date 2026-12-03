@@ -1017,6 +1017,46 @@ macro_rules! fresh_or {
     }};
 }
 
+/// Whether `transform` may join the chain of `context`: a transform belongs
+/// to one chain only, so one with a neighbour or already in this chain is
+/// refused (a second link would drop one or loop the teardown).
+///
+/// # Safety
+/// `transform` is a valid transform; the chain of `context` is valid.
+unsafe fn free_for_chain(
+    context: &XmlSecTransformCtx,
+    transform: *mut XmlSecTransform,
+    klass: &XmlSecTransformKlass,
+    here: errors::Here,
+) -> bool {
+    let refuse = |message: &str| {
+        errors::report(
+            here!("xmlSecTransformCtxCheckFreeTransform"),
+            klass.name.cast(),
+            std::ptr::null(),
+            errors::R_INVALID_OPERATION,
+            message,
+        );
+        errors::internal(
+            here,
+            klass.name.cast(),
+            c"xmlSecTransformCtxCheckFreeTransform",
+        );
+        false
+    };
+    // SAFETY: by the caller's contract.
+    if unsafe { !(*transform).next.is_null() || !(*transform).prev.is_null() } {
+        return refuse("transform is already connected to a transforms chain");
+    }
+    // A transform without neighbours is in this chain only as its sole
+    // member, so comparing with the first one is enough; walking the chain
+    // would make building N transforms cost N squared.
+    if transform == context.first {
+        return refuse("transform is already connected to this transforms chain");
+    }
+    true
+}
+
 /// `xmlSecTransformCtxAppend`: connects `transform` after the last one.
 ///
 /// # Safety
@@ -1030,6 +1070,11 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxAppend(
     contain(-1, || {
         let context = building_or!(ctx, "xmlSecTransformCtxAppend", -1);
         let (_, klass) = valid_or!(transform, "xmlSecTransformCtxAppend", -1);
+        // SAFETY: a valid transform and the context's valid chain.
+        if !unsafe { free_for_chain(context, transform, klass, here!("xmlSecTransformCtxAppend")) }
+        {
+            return -1;
+        }
         if context.last.is_null() {
             check!(
                 context.first.is_null(),
@@ -1064,6 +1109,17 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxPrepend(
     contain(-1, || {
         let context = building_or!(ctx, "xmlSecTransformCtxPrepend", -1);
         let (_, klass) = valid_or!(transform, "xmlSecTransformCtxPrepend", -1);
+        // SAFETY: a valid transform and the context's valid chain.
+        if !unsafe {
+            free_for_chain(
+                context,
+                transform,
+                klass,
+                here!("xmlSecTransformCtxPrepend"),
+            )
+        } {
+            return -1;
+        }
         if context.first.is_null() {
             check!(
                 context.last.is_null(),
@@ -1848,6 +1904,10 @@ pub(crate) unsafe fn execute_on_bytes(
             );
             return -1;
         }
+        if !super::chain_finished(ctx) {
+            errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxCheckFinished");
+            return -1;
+        }
         (*ctx).status = STATUS_FINISHED;
     }
     0
@@ -1932,6 +1992,10 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
                 errors::internal(here, name, c"xmlSecTransformInputURIClose");
                 return -1;
             }
+            if !super::chain_finished(ctx) {
+                errors::internal(here, name, c"xmlSecTransformCtxCheckFinished");
+                return -1;
+            }
             (*ctx).status = STATUS_FINISHED;
         }
         0
@@ -1978,6 +2042,14 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxXmlExecute(
                     here,
                     (*(*(*ctx).first).id).name.cast(),
                     c"xmlSecTransformPushXml",
+                );
+                return -1;
+            }
+            if !super::chain_finished(ctx) {
+                errors::internal(
+                    here,
+                    (*(*(*ctx).first).id).name.cast(),
+                    c"xmlSecTransformCtxCheckFinished",
                 );
                 return -1;
             }

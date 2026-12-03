@@ -19,6 +19,7 @@ fn an_oracle_program_loads_its_own_installation() {
     let library = Library {
         shared: PathBuf::from("/t/debug/libxml_sec_xmlsec1.so"),
         import: None,
+        archive: None,
     };
     let step = oracle_program_step(
         &PathBuf::from("/s/app-oracle"),
@@ -74,13 +75,23 @@ fn the_library_is_the_one_cargo_names_for_the_crate() {
         Library {
             shared: PathBuf::from("/t/debug/libxml_sec_capi.so"),
             import: None,
+            archive: Some(PathBuf::from("/t/debug/libxml_sec_capi.a")),
         }
     );
     assert_eq!(found.directory(), PathBuf::from("/t/debug"));
+    // Each Windows toolchain names its import library with the extension of
+    // its static library; neither import library is taken for the archive.
     let windows = r#"{"reason":"compiler-artifact","target":{"name":"xml_sec_capi"},"filenames":["C:/t/xml_sec_capi.dll","C:/t/xml_sec_capi.dll.lib","C:/t/xml_sec_capi.lib"]}"#;
+    let msvc = library(windows, Target::Clean, ".dll").unwrap();
     assert_eq!(
-        library(windows, Target::Clean, ".dll").unwrap().import,
+        msvc.import,
         Some(PathBuf::from("C:/t/xml_sec_capi.dll.lib"))
+    );
+    assert_eq!(msvc.archive, Some(PathBuf::from("C:/t/xml_sec_capi.lib")));
+    let mingw = r#"{"reason":"compiler-artifact","target":{"name":"xml_sec_capi"},"filenames":["C:/t/xml_sec_capi.dll","C:/t/libxml_sec_capi.dll.a","C:/t/libxml_sec_capi.a"]}"#;
+    assert_eq!(
+        library(mingw, Target::Clean, ".dll").unwrap().archive,
+        Some(PathBuf::from("C:/t/libxml_sec_capi.a"))
     );
     assert!(library(&messages, Target::Clean, ".dylib").is_err());
     assert!(
@@ -173,6 +184,12 @@ fn exports_and_declarations_must_match_except_the_optional_engine() {
         symbol_mismatch(&declared, &names(&["xs_a", "xs_b", "xs_c"]))
             .is_some_and(|m| m.contains("xs_c"))
     );
+    // Exports are read under every name, so an export outside the surface's
+    // prefix, a Rust item for one, is undeclared too.
+    assert!(
+        symbol_mismatch(&declared, &names(&["xs_a", "xs_b", "rust_begin_unwind"]))
+            .is_some_and(|m| m.contains("rust_begin_unwind"))
+    );
 }
 
 #[test]
@@ -242,7 +259,10 @@ fn the_layout_program_prints_every_baseline_record() {
         "enums":[{"name":"E","values":[{"name":"eOne"}]}]}"#;
     let program = layout_program(baseline).unwrap();
     assert!(program.starts_with("#define XMLSEC_PRIVATE 1\n"));
-    assert!(program.contains("sizeof(struct _S), alignof(struct _S)"));
+    // A deprecated member is measured like any other: the program builds
+    // with `-Werror`, so the warning on its use is switched off.
+    assert!(program.contains("\n#define XMLSEC_DEPRECATED_MEMBER\n"));
+    assert!(program.contains("sizeof(struct _S), (unsigned long)alignof(struct _S)"));
     assert!(program.contains("offsetof(struct _S, a)"));
     assert!(program.contains("offsetof(struct _S, b)"));
     assert!(program.contains("(int)eOne"));

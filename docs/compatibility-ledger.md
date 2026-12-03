@@ -153,6 +153,34 @@ cargo run -p xml-sec-capability-ledger -- abi-check \
 installation of another version than the one the ledger describes; the
 installer records the commit and version it built beside the build.
 
+## The library's own ABI snapshots
+
+The libxmlsec1-compatible library records its own ABI per platform tuple in
+`compatibility/xml-sec-xmlsec1-abi-<tuple>.json`: every export of its shared
+library under any name (each must be declared by its headers), its kind and,
+where the format records it, the size of an exported object; the data model,
+the size, alignment and field offsets of every struct of the binary baseline
+and every enumerator value, measured through our headers with the tuple's
+compiler; the version macros and the results of the version checks; and every
+klass identity (a getter returns the same klass on every call, with its sizes
+and name, or null for a klass the provider lacks). The same probe programs are
+linked against the static library and must print the same.
+
+A tuple names the operating system, architecture and compiler ABI: GCC and
+Clang share `linux-x86_64-gnu`, MSVC and MinGW are `windows-x86_64-msvc` and
+`windows-x86_64-gnu`. CI checks the snapshot of each tuple of its matrix
+(Linux x86_64 with both compilers, Linux i686, macOS, Windows MSVC and MinGW)
+and, on a difference, keeps the generated one as an artifact. An intended ABI
+change is accepted by regenerating the snapshot in the same change:
+
+```sh
+cargo run -p xml-sec-tools -- capi --abi --generate
+cargo run -p xml-sec-tools -- capi --abi --target i686-unknown-linux-gnu
+```
+
+Where no libxmlsec1 baseline exists for a tuple, the snapshot proves the
+library's ABI stable between its releases, not equal to libxmlsec1's.
+
 ## Regenerating
 
 Check out the pinned commit under `donors/xmlsec`, then run:

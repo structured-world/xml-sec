@@ -44,6 +44,38 @@ fn struct_members_follow_declarators_and_directives() {
     assert!(matches!(members[5], Member::Directive(_)));
 }
 
+/// The tuple records the libxmlsec1 build's own defines only: a dependency's
+/// define the host adds (Fedora's libxml2 `WITH_GZFILEOP`) would make the
+/// baseline depend on the machine that generated it.
+#[test]
+fn the_tuple_keeps_only_the_libxmlsec1_defines() {
+    let cflags = [
+        "-I/usr/include/libxml2",
+        "-DWITH_GZFILEOP",
+        "-DXMLSEC_NO_GOST=1",
+        "-DXMLSEC_CRYPTO_DYNAMIC_LOADING=1",
+        "-pthread",
+    ]
+    .map(str::to_owned);
+    assert_eq!(
+        super::tuple_defines(&cflags),
+        ["-DXMLSEC_CRYPTO_DYNAMIC_LOADING=1", "-DXMLSEC_NO_GOST=1"]
+    );
+}
+
+/// A member marked deprecated keeps its own name: the marker written after
+/// the declarator is an attribute, not the member.
+#[test]
+fn a_deprecated_member_keeps_its_name() {
+    let header = "struct _Sample {\n\
+            void* getIdentifier XMLSEC_DEPRECATED_MEMBER; /**< deprecated */\n\
+            xmlSecPtrList list XMLSEC_DEPRECATED_MEMBER;\n\
+            int (*load)(int a) XMLSEC_DEPRECATED_MEMBER;\n\
+        };\n";
+    let members = struct_members(header, "_Sample").expect("parse");
+    assert_eq!(names(&members), ["getIdentifier", "list", "load"]);
+}
+
 /// A missing struct, a nested definition and a member without a terminator
 /// are errors, not an empty or partial layout.
 #[test]
@@ -161,6 +193,9 @@ fn probe_source_measures_every_member() {
     let source = probe_source(&["xmlsec.h".to_owned()], &structs, &[body("E", &["One"])]);
     assert!(source.starts_with("/* Generated"));
     assert!(source.contains("#define XMLSEC_PRIVATE 1\n"));
+    // Deprecated members are measured too; the warning on their use would
+    // fail the probe's build otherwise.
+    assert!(source.contains("#define XMLSEC_DEPRECATED_MEMBER\n"));
     assert!(source.contains("#include <xmlsec/xmlsec.h>\n"));
     assert!(source.contains(
         "LAYOUT_STRUCT(_S);\nLAYOUT_FIELD(_S, a);\n#ifndef XMLSEC_NO_X\nLAYOUT_FIELD(_S, b);\n#endif\n"

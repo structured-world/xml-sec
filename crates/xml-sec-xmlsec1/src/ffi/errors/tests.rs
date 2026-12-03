@@ -102,8 +102,13 @@ fn reason_table_matches_libxmlsec1() {
         );
         assert_eq!(xmlSecErrorsGetCode(54), 100);
         assert_eq!(xmlSecErrorsGetCode(55), 101);
-        assert_eq!(xmlSecErrorsGetCode(56), 0);
-        assert!(xmlSecErrorsGetMsg(56).is_null());
+        assert_eq!(xmlSecErrorsGetCode(56), 102);
+        assert_eq!(
+            text(xmlSecErrorsGetMsg(56)).as_deref(),
+            Some("dynamic library loading failed")
+        );
+        assert_eq!(xmlSecErrorsGetCode(57), 0);
+        assert!(xmlSecErrorsGetMsg(57).is_null());
         assert_eq!(xmlSecErrorsGetCode(usize::MAX), 0);
     }
 }

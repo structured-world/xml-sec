@@ -281,7 +281,6 @@ pub(crate) struct XmlSecKeyInfoCtx {
     pub(crate) max_encrypted_key_level: c_int,
     pub(crate) certs_verification_time: libc::time_t,
     pub(crate) certs_verification_depth: c_int,
-    pub(crate) deprecated0: *mut c_void,
     pub(crate) cur_retrieval_method_level: c_int,
     pub(crate) cur_key_info_reference_level: c_int,
     pub(crate) cur_encrypted_key_level: c_int,
@@ -420,7 +419,10 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoNodeRead(
                 }
                 let data_id = child_klass(ctx, cur, USAGE_KEY_INFO_NODE_READ);
                 if data_id.is_null() {
-                    errors::unexpected_node(here, cur, std::ptr::null());
+                    // Reported under the KeyInfo element, as libxmlsec1 does.
+                    let parent =
+                        std::ffi::CString::new(node_name(key_info_node)).unwrap_or_default();
+                    errors::unexpected_node(here, cur, parent.as_ptr());
                     if (*ctx).flags & FLAGS_STOP_ON_UNKNOWN_CHILD != 0 {
                         return -1;
                     }
@@ -479,18 +481,22 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoNodeWrite(
             let mut cur = xmlSecGetNextElementNode(nodes::first_child(key_info_node));
             while !cur.is_null() {
                 let data_id = child_klass(ctx, cur, USAGE_KEY_INFO_NODE_WRITE);
-                if !data_id.is_null() {
-                    if xmlSecKeyDataXmlWrite(data_id, key.cast(), cur.cast(), ctx.cast()) < 0 {
-                        errors::internal_with(
-                            here,
-                            klass_name(data_id),
-                            c"xmlSecKeyDataXmlWrite",
-                            &format!("node={}", node_name(cur)),
-                        );
+                if data_id.is_null() {
+                    // An unknown child is reported, as on the read path; the
+                    // lax schema skips it unless the caller stops on it.
+                    let parent =
+                        std::ffi::CString::new(node_name(key_info_node)).unwrap_or_default();
+                    errors::unexpected_node(here, cur, parent.as_ptr());
+                    if (*ctx).flags & FLAGS_STOP_ON_UNKNOWN_CHILD != 0 {
                         return -1;
                     }
-                } else if (*ctx).flags & FLAGS_STOP_ON_UNKNOWN_CHILD != 0 {
-                    errors::unexpected_node(here, cur, std::ptr::null());
+                } else if xmlSecKeyDataXmlWrite(data_id, key.cast(), cur.cast(), ctx.cast()) < 0 {
+                    errors::internal_with(
+                        here,
+                        klass_name(data_id),
+                        c"xmlSecKeyDataXmlWrite",
+                        &format!("node={}", node_name(cur)),
+                    );
                     return -1;
                 }
                 cur = xmlSecGetNextElementNode(nodes::next(cur));

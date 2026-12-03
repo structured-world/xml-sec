@@ -21,7 +21,7 @@ use super::super::base64::{
     xmlSecBase64CtxUpdate_ex,
 };
 use super::super::buffer::{
-    XmlSecBuffer, xmlSecBufferAppend, xmlSecBufferFinalize, xmlSecBufferGetData,
+    XmlSecBuffer, xmlSecBufferAppend, xmlSecBufferEmpty, xmlSecBufferFinalize, xmlSecBufferGetData,
     xmlSecBufferGetSize, xmlSecBufferInitialize, xmlSecBufferRemoveHead, xmlSecBufferSetMaxSize,
     xmlSecBufferSetSize,
 };
@@ -51,7 +51,7 @@ use super::io::{
     xmlSecTransformCreateOutputBuffer,
 };
 use super::{
-    OPERATION_DECODE, OPERATION_ENCODE, STATUS_FINISHED, STATUS_NONE, STATUS_WORKING,
+    OPERATION_DECODE, OPERATION_ENCODE, STATUS_FAIL, STATUS_FINISHED, STATUS_NONE, STATUS_WORKING,
     USAGE_C14N_METHOD, USAGE_DSIG_TRANSFORM, WithContext, XmlSecTransform, XmlSecTransformCtx,
     XmlSecTransformKlass, context, context_or, valid, xmlSecTransformDefaultGetDataType,
     xmlSecTransformDefaultPopBin, xmlSecTransformDefaultPopXml, xmlSecTransformDefaultPushBin,
@@ -1116,15 +1116,30 @@ unsafe extern "C" fn c14n_push_xml(
             nodes,
             ctx,
             (render, c"xmlSecTransformC14NExecute"),
+            RepeatedPush::Refused,
             here!("xmlSecTransformC14NPushXml"),
         )
     }
 }
 
+/// What a node-set-to-octets klass does with a node set pushed after its
+/// first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepeatedPush {
+    /// Refused as an invalid status: the rendering is one shot (C14N).
+    Refused,
+    /// Accepted without output (Relationship, which the engine never
+    /// pushes twice).
+    Ignored,
+}
+
 /// The push side of a node-set-to-octets klass: on the first push, `render`
 /// (named `rendered` in reports) writes the octets of `nodes` to the next
-/// transform, or to the object's own output buffer at the end of the chain.
-/// Failures are reported from the entry point at `here`.
+/// transform, or to the object's own output buffer at the end of the chain;
+/// a later push is handled as `repeated` says. A failure marks the
+/// transform failed and discards its partial output, so a later push fails
+/// rather than succeeding without output. Failures are reported from the
+/// entry point at `here`.
 ///
 /// # Safety
 /// `transform` is a valid transform of its chain; `ctx` is null or its
@@ -1137,6 +1152,7 @@ pub(crate) unsafe fn push_rendered(
         impl FnOnce(*mut XmlSecNodeSet, *mut OutputBuffer) -> c_int,
         &CStr,
     ),
+    repeated: RepeatedPush,
     here: errors::Here,
 ) -> c_int {
     if nodes.is_null() {
@@ -1158,7 +1174,7 @@ pub(crate) unsafe fn push_rendered(
         let object = &mut *transform;
         match object.status {
             STATUS_NONE => object.status = STATUS_WORKING,
-            STATUS_WORKING | STATUS_FINISHED => return 0,
+            STATUS_WORKING | STATUS_FINISHED if repeated == RepeatedPush::Ignored => return 0,
             status => {
                 errors::invalid_status(here, name, status);
                 return -1;
@@ -1178,15 +1194,22 @@ pub(crate) unsafe fn push_rendered(
             out
         };
         if out.is_null() {
+            object.status = STATUS_FAIL;
             return -1;
         }
+        // The close passes partial output on, which an aborted operation
+        // discards; what stays in the own buffer is dropped here.
         if render(nodes, out) < 0 {
             errors::internal(here, name, rendered);
             xmlOutputBufferClose(out);
+            xmlSecBufferEmpty(&raw mut object.out_buf);
+            object.status = STATUS_FAIL;
             return -1;
         }
         if xmlOutputBufferClose(out) < 0 {
             errors::xml_failed(here, name, c"xmlOutputBufferClose");
+            xmlSecBufferEmpty(&raw mut object.out_buf);
+            object.status = STATUS_FAIL;
             return -1;
         }
         object.status = STATUS_FINISHED;

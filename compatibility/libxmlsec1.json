@@ -24522,7 +24522,7 @@
       "kind": "cli-option",
       "name": "--hmac-min-out-len",
       "source": "apps/xmlsec.c",
-      "detail": "static xmlSecAppCmdLineParam hmacMinOutputLenParam = { xmlSecAppCmdLineTopicDSigCommon, \"--hmac-min-out-len\", NULL, \"--hmac-min-out-len <bits>\" \"\\n\\tsets minimum HMAC output length to <bits>\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "detail": "static xmlSecAppCmdLineParam hmacMinOutputLenParam = { xmlSecAppCmdLineTopicDSigCommon, \"--hmac-min-out-len\", NULL, \"--hmac-min-out-len <bits>\" \"\\n\\tsets minimum HMAC output length to <bits> (0 disables the check,\" \"\\n\\ta value above 1024 is capped at 1024)\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
       "classification": "planned-cli-surface"
     },
     {
@@ -28500,6 +28500,16 @@
       "name": "xmlSecNodeSetDumpTextNodes",
       "source": "include/xmlsec/nodeset.h",
       "detail": "XMLSEC_EXPORT int xmlSecNodeSetDumpTextNodes(xmlSecNodeSetPtr nset, xmlOutputBufferPtr out);",
+      "conditions": [
+        "#ifndef XMLSEC_NODESET_H"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecNodeSetDuplicate",
+      "source": "include/xmlsec/nodeset.h",
+      "detail": "XMLSEC_EXPORT xmlSecNodeSetPtr xmlSecNodeSetDuplicate (xmlSecNodeSetPtr nset);",
       "conditions": [
         "#ifndef XMLSEC_NODESET_H"
       ],
@@ -37136,6 +37146,17 @@
     },
     {
       "kind": "internal-export",
+      "name": "xmlSecX509DataGetNodeContent",
+      "source": "src/x509_helpers.h",
+      "detail": "XMLSEC_EXPORT int xmlSecX509DataGetNodeContent (xmlNodePtr node, xmlChar** digestAlgorithm);",
+      "conditions": [
+        "#ifndef XMLSEC_X509_HELPERS_H",
+        "#ifndef XMLSEC_NO_X509"
+      ],
+      "classification": "internal-crypto-export"
+    },
+    {
+      "kind": "internal-export",
       "name": "xmlSecX509EscapedStringRead",
       "source": "src/x509_helpers.h",
       "detail": "XMLSEC_EXPORT int xmlSecX509EscapedStringRead (const xmlChar **in, xmlSecSize *inSize, xmlSecByte *out, xmlSecSize outSize, xmlSecSize *outWritten, xmlSecByte delim, int ignoreTrailingSpaces);",
@@ -37347,7 +37368,7 @@
       "kind": "macro",
       "name": "XMLSEC_BN_FROM_STRING_MAX_LEN",
       "source": "include/xmlsec/private.h",
-      "detail": "#define XMLSEC_BN_FROM_STRING_MAX_LEN ((xmlSecSize)2048)",
+      "detail": "#define XMLSEC_BN_FROM_STRING_MAX_LEN (XMLSEC_BN_TO_STRING_MAX_SIZE * 8)",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_H",
         "#ifndef XMLSEC_BN_FROM_STRING_MAX_LEN"
@@ -37368,7 +37389,7 @@
       "kind": "macro",
       "name": "XMLSEC_BN_TO_STRING_MAX_SIZE",
       "source": "include/xmlsec/private.h",
-      "detail": "#define XMLSEC_BN_TO_STRING_MAX_SIZE ((xmlSecSize)1024)",
+      "detail": "#define XMLSEC_BN_TO_STRING_MAX_SIZE ((xmlSecSize)256)",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_H",
         "#ifndef XMLSEC_BN_TO_STRING_MAX_SIZE"
@@ -37536,6 +37557,61 @@
         "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
         "# if defined(__GNUC__) || defined(__clang__)",
         "# elif defined(_MSC_VER)"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_DEPRECATED_MEMBER",
+      "source": "include/xmlsec/xmlsec.h",
+      "detail": "# define XMLSEC_DEPRECATED_MEMBER",
+      "conditions": [
+        "#ifndef XMLSEC_XMLSEC_H",
+        "#ifndef XMLSEC_DEPRECATED_MEMBER",
+        "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
+        "# else"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_DEPRECATED_MEMBER",
+      "source": "include/xmlsec/xmlsec.h",
+      "detail": "# define XMLSEC_DEPRECATED_MEMBER",
+      "conditions": [
+        "#ifndef XMLSEC_XMLSEC_H",
+        "#ifndef XMLSEC_DEPRECATED_MEMBER",
+        "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
+        "# if (__GNUC__ * 100 + __GNUC_MINOR__) >= 301",
+        "# elif defined(__clang__)",
+        "# else"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_DEPRECATED_MEMBER",
+      "source": "include/xmlsec/xmlsec.h",
+      "detail": "# define XMLSEC_DEPRECATED_MEMBER __attribute__((deprecated))",
+      "conditions": [
+        "#ifndef XMLSEC_XMLSEC_H",
+        "#ifndef XMLSEC_DEPRECATED_MEMBER",
+        "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
+        "# if (__GNUC__ * 100 + __GNUC_MINOR__) >= 301"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_DEPRECATED_MEMBER",
+      "source": "include/xmlsec/xmlsec.h",
+      "detail": "# define XMLSEC_DEPRECATED_MEMBER __attribute__((deprecated))",
+      "conditions": [
+        "#ifndef XMLSEC_XMLSEC_H",
+        "#ifndef XMLSEC_DEPRECATED_MEMBER",
+        "# if !defined(IN_XMLSEC) && !defined(IN_XMLSEC_CRYPTO)",
+        "# if (__GNUC__ * 100 + __GNUC_MINOR__) >= 301",
+        "# elif defined(__clang__)"
       ],
       "classification": "binary-c-surface"
     },
@@ -37857,6 +37933,16 @@
       "name": "XMLSEC_ERRORS_R_DISABLED",
       "source": "include/xmlsec/errors.h",
       "detail": "#define XMLSEC_ERRORS_R_DISABLED 8",
+      "conditions": [
+        "#ifndef XMLSEC_ERRORS_H"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_ERRORS_R_DL_FAILED",
+      "source": "include/xmlsec/errors.h",
+      "detail": "#define XMLSEC_ERRORS_R_DL_FAILED 102",
       "conditions": [
         "#ifndef XMLSEC_ERRORS_H"
       ],
@@ -55979,7 +56065,7 @@
       "kind": "struct-layout",
       "name": "_xmlSecCryptoDLFunctions",
       "source": "include/xmlsec/private.h",
-      "detail": "struct _xmlSecCryptoDLFunctions { xmlSecCryptoInitMethod cryptoInit; xmlSecCryptoShutdownMethod cryptoShutdown; xmlSecCryptoKeysMngrInitMethod cryptoKeysMngrInit; xmlSecCryptoKeyDataGetKlassMethod keyDataAesGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataCamelliaGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataChaCha20GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataConcatKdfGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataDesGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataDhGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataDsaGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataEcGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataGost2001GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataGostR3410_2012_256GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataGostR3410_2012_512GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataHkdfGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataHmacGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataMLDSAGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataMLKEMGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataPbkdf2GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataRsaGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataSLHDSAGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataEdDSAGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataXdhGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataX509GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataRawX509CertGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataDEREncodedKeyValueGetKlass; xmlSecCryptoKeyDataStoreGetKlassMethod x509StoreGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes128CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes192CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes256CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes128GcmGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes192GcmGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes256GcmGetKlass; xmlSecCryptoTransformGetKlassMethod transformKWAes128GetKlass; xmlSecCryptoTransformGetKlassMethod transformKWAes192GetKlass; xmlSecCryptoTransformGetKlassMethod transformKWAes256GetKlass; xmlSecCryptoTransformGetKlassMethod transformCamellia128CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformCamellia192CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformCamellia256CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformKWCamellia128GetKlass; xmlSecCryptoTransformGetKlassMethod transformKWCamellia192GetKlass; xmlSecCryptoTransformGetKlassMethod transformKWCamellia256GetKlass; xmlSecCryptoTransformGetKlassMethod transformChaCha20GetKlass; xmlSecCryptoTransformGetKlassMethod transformChaCha20Poly1305GetKlass; xmlSecCryptoTransformGetKlassMethod transformConcatKdfGetKlass; xmlSecCryptoTransformGetKlassMethod transformDes3CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformKWDes3GetKlass; xmlSecCryptoTransformGetKlassMethod transformDhEsGetKlass; xmlSecCryptoTransformGetKlassMethod transformDsaSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformDsaSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdhGetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaRipemd160GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha224GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha384GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha512GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha3_224GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha3_256GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha3_384GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha3_512GetKlass; xmlSecCryptoTransformGetKlassMethod transformGost2001GostR3411_94GetKlass; xmlSecCryptoTransformGetKlassMethod transformGostR3410_2012GostR3411_2012_256GetKlass; xmlSecCryptoTransformGetKlassMethod transformGostR3410_2012GostR3411_2012_512GetKlass; xmlSecCryptoTransformGetKlassMethod transformGostR3411_94GetKlass; xmlSecCryptoTransformGetKlassMethod transformGostR3411_2012_256GetKlass; xmlSecCryptoTransformGetKlassMethod transformGostR3411_2012_512GetKlass; xmlSecCryptoTransformGetKlassMethod transformHkdfGetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacMd5GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacRipemd160GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacSha224GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacSha384GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacSha512GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLDSA44GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLDSA65GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLDSA87GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLKEM512GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLKEM768GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLKEM1024GetKlass; xmlSecCryptoTransformGetKlassMethod transformMd5GetKlass; xmlSecCryptoTransformGetKlassMethod transformPbkdf2GetKlass; xmlSecCryptoTransformGetKlassMethod transformRipemd160GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaMd5GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaRipemd160GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaSha224GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaSha384GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaSha512GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha224GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha384GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha512GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha3_224GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha3_256GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha3_384GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha3_512GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPkcs1GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaOaepGetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaOaepEnc11GetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_128fGetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_128sGetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_192fGetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_192sGetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_256fGetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_256sGetKlass; xmlSecCryptoTransformGetKlassMethod transformEdDSAEd25519GetKlass; xmlSecCryptoTransformGetKlassMethod transformEdDSAEd25519ctxGetKlass; xmlSecCryptoTransformGetKlassMethod transformEdDSAEd25519phGetKlass; xmlSecCryptoTransformGetKlassMethod transformEdDSAEd448GetKlass; xmlSecCryptoTransformGetKlassMethod transformEdDSAEd448phGetKlass; xmlSecCryptoTransformGetKlassMethod transformSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha224GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha384GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha512GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha3_224GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha3_256GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha3_384GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha3_512GetKlass; xmlSecCryptoTransformGetKlassMethod transformX25519GetKlass; xmlSecCryptoTransformGetKlassMethod transformX448GetKlass; xmlSecCryptoAppInitMethod cryptoAppInit; xmlSecCryptoAppShutdownMethod cryptoAppShutdown; xmlSecCryptoAppDefaultKeysMngrInitMethod cryptoAppDefaultKeysMngrInit; xmlSecCryptoAppDefaultKeysMngrAdoptKeyMethod cryptoAppDefaultKeysMngrAdoptKey; xmlSecCryptoAppDefaultKeysMngrVerifyKeyMethod cryptoAppDefaultKeysMngrVerifyKey; xmlSecCryptoAppDefaultKeysMngrLoadMethod cryptoAppDefaultKeysMngrLoad; xmlSecCryptoAppDefaultKeysMngrSaveMethod cryptoAppDefaultKeysMngrSave; xmlSecCryptoAppKeysMngrCertLoadMethod cryptoAppKeysMngrCertLoad; xmlSecCryptoAppKeysMngrCertLoadMemoryMethod cryptoAppKeysMngrCertLoadMemory; xmlSecCryptoAppKeysMngrCrlLoadMethod cryptoAppKeysMngrCrlLoad; xmlSecCryptoAppKeysMngrCrlLoadAndVerifyMethod cryptoAppKeysMngrCrlLoadAndVerify; xmlSecCryptoAppKeysMngrCrlLoadMemoryMethod cryptoAppKeysMngrCrlLoadMemory; xmlSecCryptoAppKeyLoadMethod cryptoAppKeyLoad; xmlSecCryptoAppKeyLoadExMethod cryptoAppKeyLoadEx; xmlSecCryptoAppKeyLoadMemoryMethod cryptoAppKeyLoadMemory; xmlSecCryptoAppPkcs12LoadMethod cryptoAppPkcs12Load; xmlSecCryptoAppPkcs12LoadMemoryMethod cryptoAppPkcs12LoadMemory; xmlSecCryptoAppKeyCertLoadMethod cryptoAppKeyCertLoad; xmlSecCryptoAppKeyCertLoadMemoryMethod cryptoAppKeyCertLoadMemory; void* cryptoAppDefaultPwdCallback; };",
+      "detail": "struct _xmlSecCryptoDLFunctions { int versionMajor; int versionMinor; int versionSubminor; xmlSecCryptoInitMethod cryptoInit; xmlSecCryptoShutdownMethod cryptoShutdown; xmlSecCryptoKeysMngrInitMethod cryptoKeysMngrInit; xmlSecCryptoKeyDataGetKlassMethod keyDataAesGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataCamelliaGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataChaCha20GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataConcatKdfGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataDesGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataDhGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataDsaGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataEcGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataGost2001GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataGostR3410_2012_256GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataGostR3410_2012_512GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataHkdfGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataHmacGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataMLDSAGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataMLKEMGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataPbkdf2GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataRsaGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataSLHDSAGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataEdDSAGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataXdhGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataX509GetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataRawX509CertGetKlass; xmlSecCryptoKeyDataGetKlassMethod keyDataDEREncodedKeyValueGetKlass; xmlSecCryptoKeyDataStoreGetKlassMethod x509StoreGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes128CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes192CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes256CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes128GcmGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes192GcmGetKlass; xmlSecCryptoTransformGetKlassMethod transformAes256GcmGetKlass; xmlSecCryptoTransformGetKlassMethod transformKWAes128GetKlass; xmlSecCryptoTransformGetKlassMethod transformKWAes192GetKlass; xmlSecCryptoTransformGetKlassMethod transformKWAes256GetKlass; xmlSecCryptoTransformGetKlassMethod transformCamellia128CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformCamellia192CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformCamellia256CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformKWCamellia128GetKlass; xmlSecCryptoTransformGetKlassMethod transformKWCamellia192GetKlass; xmlSecCryptoTransformGetKlassMethod transformKWCamellia256GetKlass; xmlSecCryptoTransformGetKlassMethod transformChaCha20GetKlass; xmlSecCryptoTransformGetKlassMethod transformChaCha20Poly1305GetKlass; xmlSecCryptoTransformGetKlassMethod transformConcatKdfGetKlass; xmlSecCryptoTransformGetKlassMethod transformDes3CbcGetKlass; xmlSecCryptoTransformGetKlassMethod transformKWDes3GetKlass; xmlSecCryptoTransformGetKlassMethod transformDhEsGetKlass; xmlSecCryptoTransformGetKlassMethod transformDsaSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformDsaSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdhGetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaRipemd160GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha224GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha384GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha512GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha3_224GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha3_256GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha3_384GetKlass; xmlSecCryptoTransformGetKlassMethod transformEcdsaSha3_512GetKlass; xmlSecCryptoTransformGetKlassMethod transformGost2001GostR3411_94GetKlass; xmlSecCryptoTransformGetKlassMethod transformGostR3410_2012GostR3411_2012_256GetKlass; xmlSecCryptoTransformGetKlassMethod transformGostR3410_2012GostR3411_2012_512GetKlass; xmlSecCryptoTransformGetKlassMethod transformGostR3411_94GetKlass; xmlSecCryptoTransformGetKlassMethod transformGostR3411_2012_256GetKlass; xmlSecCryptoTransformGetKlassMethod transformGostR3411_2012_512GetKlass; xmlSecCryptoTransformGetKlassMethod transformHkdfGetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacMd5GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacRipemd160GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacSha224GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacSha384GetKlass; xmlSecCryptoTransformGetKlassMethod transformHmacSha512GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLDSA44GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLDSA65GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLDSA87GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLKEM512GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLKEM768GetKlass; xmlSecCryptoTransformGetKlassMethod transformMLKEM1024GetKlass; xmlSecCryptoTransformGetKlassMethod transformMd5GetKlass; xmlSecCryptoTransformGetKlassMethod transformPbkdf2GetKlass; xmlSecCryptoTransformGetKlassMethod transformRipemd160GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaMd5GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaRipemd160GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaSha224GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaSha384GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaSha512GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha224GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha384GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha512GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha3_224GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha3_256GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha3_384GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPssSha3_512GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaPkcs1GetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaOaepGetKlass; xmlSecCryptoTransformGetKlassMethod transformRsaOaepEnc11GetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_128fGetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_128sGetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_192fGetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_192sGetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_256fGetKlass; xmlSecCryptoTransformGetKlassMethod transformSLHDSA_SHA2_256sGetKlass; xmlSecCryptoTransformGetKlassMethod transformEdDSAEd25519GetKlass; xmlSecCryptoTransformGetKlassMethod transformEdDSAEd25519ctxGetKlass; xmlSecCryptoTransformGetKlassMethod transformEdDSAEd25519phGetKlass; xmlSecCryptoTransformGetKlassMethod transformEdDSAEd448GetKlass; xmlSecCryptoTransformGetKlassMethod transformEdDSAEd448phGetKlass; xmlSecCryptoTransformGetKlassMethod transformSha1GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha224GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha256GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha384GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha512GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha3_224GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha3_256GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha3_384GetKlass; xmlSecCryptoTransformGetKlassMethod transformSha3_512GetKlass; xmlSecCryptoTransformGetKlassMethod transformX25519GetKlass; xmlSecCryptoTransformGetKlassMethod transformX448GetKlass; xmlSecCryptoAppInitMethod cryptoAppInit; xmlSecCryptoAppShutdownMethod cryptoAppShutdown; xmlSecCryptoAppDefaultKeysMngrInitMethod cryptoAppDefaultKeysMngrInit; xmlSecCryptoAppDefaultKeysMngrAdoptKeyMethod cryptoAppDefaultKeysMngrAdoptKey; xmlSecCryptoAppDefaultKeysMngrVerifyKeyMethod cryptoAppDefaultKeysMngrVerifyKey; xmlSecCryptoAppDefaultKeysMngrLoadMethod cryptoAppDefaultKeysMngrLoad; xmlSecCryptoAppDefaultKeysMngrSaveMethod cryptoAppDefaultKeysMngrSave; xmlSecCryptoAppKeysMngrCertLoadMethod cryptoAppKeysMngrCertLoad; xmlSecCryptoAppKeysMngrCertLoadMemoryMethod cryptoAppKeysMngrCertLoadMemory; xmlSecCryptoAppKeysMngrCrlLoadMethod cryptoAppKeysMngrCrlLoad; xmlSecCryptoAppKeysMngrCrlLoadAndVerifyMethod cryptoAppKeysMngrCrlLoadAndVerify; xmlSecCryptoAppKeysMngrCrlLoadMemoryMethod cryptoAppKeysMngrCrlLoadMemory; xmlSecCryptoAppKeyLoadMethod cryptoAppKeyLoad XMLSEC_DEPRECATED_MEMBER; xmlSecCryptoAppKeyLoadExMethod cryptoAppKeyLoadEx; xmlSecCryptoAppKeyLoadMemoryMethod cryptoAppKeyLoadMemory; xmlSecCryptoAppPkcs12LoadMethod cryptoAppPkcs12Load; xmlSecCryptoAppPkcs12LoadMemoryMethod cryptoAppPkcs12LoadMemory; xmlSecCryptoAppKeyCertLoadMethod cryptoAppKeyCertLoad; xmlSecCryptoAppKeyCertLoadMemoryMethod cryptoAppKeyCertLoadMemory; void* cryptoAppDefaultPwdCallback; };",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_H"
       ],
@@ -56042,7 +56128,7 @@
       "kind": "struct-layout",
       "name": "_xmlSecKeyDataKlass",
       "source": "include/xmlsec/keysdata.h",
-      "detail": "struct _xmlSecKeyDataKlass { xmlSecSize klassSize; xmlSecSize objSize; const xmlChar* name; xmlSecKeyDataUsage usage; const xmlChar* href; const xmlChar* dataNodeName; const xmlChar* dataNodeNs; xmlSecKeyDataInitMethod initialize; xmlSecKeyDataDuplicateMethod duplicate; xmlSecKeyDataFinalizeMethod finalize; xmlSecKeyDataGenerateMethod generate; xmlSecKeyDataGetTypeMethod getType; xmlSecKeyDataGetSizeMethod getSize; void* deprecated0; xmlSecKeyDataXmlReadMethod xmlRead; xmlSecKeyDataXmlWriteMethod xmlWrite; xmlSecKeyDataBinReadMethod binRead; xmlSecKeyDataBinWriteMethod binWrite; xmlSecKeyDataDebugDumpMethod debugDump; xmlSecKeyDataDebugDumpMethod debugXmlDump; void* reserved0; void* reserved1; };",
+      "detail": "struct _xmlSecKeyDataKlass { xmlSecSize klassSize; xmlSecSize objSize; const xmlChar* name; xmlSecKeyDataUsage usage; const xmlChar* href; const xmlChar* dataNodeName; const xmlChar* dataNodeNs; xmlSecKeyDataInitMethod initialize; xmlSecKeyDataDuplicateMethod duplicate; xmlSecKeyDataFinalizeMethod finalize; xmlSecKeyDataGenerateMethod generate; xmlSecKeyDataGetTypeMethod getType; xmlSecKeyDataGetSizeMethod getSize; void* getIdentifier XMLSEC_DEPRECATED_MEMBER; xmlSecKeyDataXmlReadMethod xmlRead; xmlSecKeyDataXmlWriteMethod xmlWrite; xmlSecKeyDataBinReadMethod binRead; xmlSecKeyDataBinWriteMethod binWrite; xmlSecKeyDataDebugDumpMethod debugDump; xmlSecKeyDataDebugDumpMethod debugXmlDump; void* reserved0; void* reserved1; };",
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
@@ -56072,7 +56158,7 @@
       "kind": "struct-layout",
       "name": "_xmlSecKeyInfoCtx",
       "source": "include/xmlsec/keyinfo.h",
-      "detail": "struct _xmlSecKeyInfoCtx { void* userData; unsigned int flags; unsigned int flags2; xmlSecKeysMngrPtr keysMngr; xmlSecKeyInfoMode mode; xmlSecPtrList enabledKeyData; int base64LineSize; xmlSecSize maxKeyInfoChildren; xmlSecTransformCtx retrievalMethodCtx; int maxRetrievalMethodLevel; xmlSecTransformCtx keyInfoReferenceCtx; int maxKeyInfoReferenceLevel; #ifndef XMLSEC_NO_XMLENC xmlSecEncCtxPtr encCtx; int maxEncryptedKeyLevel; #endif #ifndef XMLSEC_NO_X509 time_t certsVerificationTime; int certsVerificationDepth; #endif void* deprecated0; int curRetrievalMethodLevel; int curKeyInfoReferenceLevel; #ifndef XMLSEC_NO_XMLENC int curEncryptedKeyLevel; #endif xmlSecTransformOperation operation; xmlSecKeyReq keyReq; void* reserved0; void* reserved1; };",
+      "detail": "struct _xmlSecKeyInfoCtx { void* userData; unsigned int flags; unsigned int flags2; xmlSecKeysMngrPtr keysMngr; xmlSecKeyInfoMode mode; xmlSecPtrList enabledKeyData; int base64LineSize; xmlSecSize maxKeyInfoChildren; xmlSecTransformCtx retrievalMethodCtx; int maxRetrievalMethodLevel; xmlSecTransformCtx keyInfoReferenceCtx; int maxKeyInfoReferenceLevel; #ifndef XMLSEC_NO_XMLENC xmlSecEncCtxPtr encCtx; int maxEncryptedKeyLevel; #endif #ifndef XMLSEC_NO_X509 time_t certsVerificationTime; int certsVerificationDepth; #endif int curRetrievalMethodLevel; int curKeyInfoReferenceLevel; #ifndef XMLSEC_NO_XMLENC int curEncryptedKeyLevel; #endif xmlSecTransformOperation operation; xmlSecKeyReq keyReq; void* reserved0; void* reserved1; };",
       "conditions": [
         "#ifndef XMLSEC_KEYINFO_H"
       ],
@@ -56082,7 +56168,7 @@
       "kind": "struct-layout",
       "name": "_xmlSecKeyReq",
       "source": "include/xmlsec/keys.h",
-      "detail": "struct _xmlSecKeyReq { xmlSecKeyDataId keyId; xmlSecKeyDataType keyType; xmlSecKeyUsage keyUsage; xmlSecSize keyBitsSize; xmlSecPtrList keyUseWithList; void* reserved1; void* reserved2; };",
+      "detail": "struct _xmlSecKeyReq { xmlSecKeyDataId keyId; xmlSecKeyDataType keyType; xmlSecKeyUsage keyUsage; xmlSecSize keyBitsSize; xmlSecPtrList keyUseWithList XMLSEC_DEPRECATED_MEMBER; void* reserved1; void* reserved2; };",
       "conditions": [
         "#ifndef XMLSEC_KEYS_H"
       ],
@@ -56142,7 +56228,7 @@
       "kind": "struct-layout",
       "name": "_xmlSecNodeSet",
       "source": "include/xmlsec/nodeset.h",
-      "detail": "struct _xmlSecNodeSet { xmlNodeSetPtr nodes; xmlDocPtr doc; int destroyDoc; xmlSecNodeSetType type; xmlSecNodeSetOp op; xmlSecNodeSetPtr next; xmlSecNodeSetPtr prev; void* reserved; };",
+      "detail": "struct _xmlSecNodeSet { xmlNodeSetPtr nodes; int destroyNodes; xmlDocPtr doc; int destroyDoc; xmlSecNodeSetType type; xmlSecNodeSetOp op; xmlSecNodeSetPtr next; xmlSecNodeSetPtr prev; void* reserved; };",
       "conditions": [
         "#ifndef XMLSEC_NODESET_H"
       ],
