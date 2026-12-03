@@ -44,6 +44,19 @@ fn struct_members_follow_declarators_and_directives() {
     assert!(matches!(members[5], Member::Directive(_)));
 }
 
+/// A member marked deprecated keeps its own name: the marker written after
+/// the declarator is an attribute, not the member.
+#[test]
+fn a_deprecated_member_keeps_its_name() {
+    let header = "struct _Sample {\n\
+            void* getIdentifier XMLSEC_DEPRECATED_MEMBER; /**< deprecated */\n\
+            xmlSecPtrList list XMLSEC_DEPRECATED_MEMBER;\n\
+            int (*load)(int a) XMLSEC_DEPRECATED_MEMBER;\n\
+        };\n";
+    let members = struct_members(header, "_Sample").expect("parse");
+    assert_eq!(names(&members), ["getIdentifier", "list", "load"]);
+}
+
 /// A missing struct, a nested definition and a member without a terminator
 /// are errors, not an empty or partial layout.
 #[test]

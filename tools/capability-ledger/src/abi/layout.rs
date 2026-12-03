@@ -284,9 +284,19 @@ fn members(
     Ok(result)
 }
 
+/// Attribute markers the headers write after a member's declarator; they
+/// expand to an attribute or to nothing and name no member.
+const MEMBER_ATTRIBUTES: [&str; 1] = ["XMLSEC_DEPRECATED_MEMBER"];
+
 /// The names a struct member declaration declares.
 pub(super) fn declarator_names(statement: &str) -> Result<Vec<String>, String> {
-    let statement = statement.trim();
+    let mut statement = statement.trim();
+    while let Some(stripped) = MEMBER_ATTRIBUTES
+        .iter()
+        .find_map(|marker| statement.strip_suffix(marker))
+    {
+        statement = stripped.trim_end();
+    }
     if let Some(capture) = FUNCTION_POINTER.captures(statement) {
         return Ok(vec![capture[1].to_owned()]);
     }
