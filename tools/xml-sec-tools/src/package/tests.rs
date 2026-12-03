@@ -48,6 +48,7 @@ fn invalid_options_are_refused() {
         "xml-sec --prefix {p} --unknown",
         "xml-sec --prefix {p} --coexist",
         "xmlsec1-rs --prefix {p} --destdir {p} --coexist",
+        "xmlsec1-rs --prefix {p} --check --coexist",
         "",
     ] {
         assert!(parse(args(line)).is_err(), "{line}");
@@ -437,25 +438,22 @@ fn install_libraries(prefix: &Path) {
         std::fs::write(lib.join("xmlsec1-rs.lib"), "").unwrap();
         return;
     }
-    let (old, file, soname, canonical) = if cfg!(target_os = "macos") {
-        (
-            "libxmlsec1-rs.1.3.13.dylib",
-            "libxmlsec1-rs.1.3.14.dylib",
-            "libxmlsec1-rs.1.dylib",
-            "libxmlsec1-rs.dylib",
-        )
+    let (old, file) = if cfg!(target_os = "macos") {
+        ("libxmlsec1-rs.1.3.13.dylib", "libxmlsec1-rs.1.3.14.dylib")
     } else {
-        (
-            "libxmlsec1-rs.so.1.3.13",
-            "libxmlsec1-rs.so.1.3.14",
-            "libxmlsec1-rs.so.1",
-            "libxmlsec1-rs.so",
-        )
+        ("libxmlsec1-rs.so.1.3.13", "libxmlsec1-rs.so.1.3.14")
     };
     std::fs::write(lib.join(old), "").unwrap();
     std::fs::write(lib.join(file), "").unwrap();
+    // The links exist on Unix only; Windows has none to create.
     #[cfg(unix)]
-    for link in [soname, canonical] {
+    let links = if cfg!(target_os = "macos") {
+        ["libxmlsec1-rs.1.dylib", "libxmlsec1-rs.dylib"]
+    } else {
+        ["libxmlsec1-rs.so.1", "libxmlsec1-rs.so"]
+    };
+    #[cfg(unix)]
+    for link in links {
         std::os::unix::fs::symlink(file, lib.join(link)).unwrap();
     }
     std::fs::write(lib.join("libxmlsec1-rs.a"), "").unwrap();

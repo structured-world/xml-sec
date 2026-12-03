@@ -221,6 +221,9 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, S
     if options.coexist && options.destdir.is_some() {
         return Err("--coexist installs into the prefix itself, not under --destdir".into());
     }
+    if options.coexist && options.check {
+        return Err("--coexist runs its own consumers of both libraries; drop --check".into());
+    }
     Ok(options)
 }
 
