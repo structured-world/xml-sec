@@ -30,6 +30,7 @@ fn invalid_options_are_refused() {
         "libxmlsec1 --prefix /p",
         "xml-sec --prefix relative",
         "xml-sec --prefix /p --libdir /abs",
+        "xml-sec --prefix /p --libdir lib/../lib64",
         "xml-sec --prefix",
         "xml-sec --prefix /p --unknown",
         "xml-sec --prefix /p --coexist",

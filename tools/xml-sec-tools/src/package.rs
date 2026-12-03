@@ -193,6 +193,13 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, S
     if Path::new(&options.libdir).is_absolute() {
         return Err("--libdir is relative to the prefix".into());
     }
+    // The CMake package locates the prefix by the depth of libdir below it.
+    if Path::new(&options.libdir)
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err("--libdir names directories below the prefix, without . or ..".into());
+    }
     if options.coexist && options.package != Package::Xmlsec1Rs {
         return Err("--coexist installs xmlsec1-rs next to upstream libxmlsec1".into());
     }
