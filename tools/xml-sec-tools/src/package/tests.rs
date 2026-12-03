@@ -4,36 +4,50 @@ use super::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+/// An absolute path on the host: `/p` has no drive on Windows.
+const PREFIX: &str = if cfg!(windows) { r"C:\p" } else { "/p" };
+
+/// The words of `text`, with `{p}` replaced by [`PREFIX`].
 fn args(text: &str) -> impl Iterator<Item = String> {
     text.split_whitespace()
-        .map(str::to_owned)
+        .map(|word| word.replace("{p}", PREFIX))
         .collect::<Vec<_>>()
         .into_iter()
 }
 
 #[test]
 fn options_name_a_package_and_an_absolute_prefix() {
-    let options = parse(args("xmlsec1-rs --prefix /usr --libdir lib64 --check")).unwrap();
+    let options = parse(args("xmlsec1-rs --prefix {p} --libdir lib64/x --check")).unwrap();
     assert_eq!(options.package, Package::Xmlsec1Rs);
-    assert_eq!(options.prefix, PathBuf::from("/usr"));
-    assert_eq!(options.libdir, "lib64");
+    assert_eq!(options.prefix, PathBuf::from(PREFIX));
+    assert_eq!(options.libdir, "lib64/x");
     assert!(options.check && !options.coexist);
-    assert_eq!(parse(args("xml-sec --prefix /p")).unwrap().libdir, "lib");
+    assert_eq!(parse(args("xml-sec --prefix {p}")).unwrap().libdir, "lib");
+    assert!(
+        parse(args("xmlsec1-rs --prefix {p} --coexist"))
+            .unwrap()
+            .coexist
+    );
 }
 
 #[test]
 fn invalid_options_are_refused() {
     // An unknown package, a relative prefix or libdir outside the prefix,
-    // a missing value, an unknown flag, and coexistence for a package that
-    // is not the libxmlsec1-compatible one.
+    // a libdir whose `.` would deepen the CMake prefix computation, a
+    // missing value, an unknown flag, coexistence for a package that is not
+    // the libxmlsec1-compatible one, and coexistence with a destdir, which
+    // would modify the prefix itself rather than the staged copy.
     for line in [
-        "libxmlsec1 --prefix /p",
+        "libxmlsec1 --prefix {p}",
         "xml-sec --prefix relative",
-        "xml-sec --prefix /p --libdir /abs",
-        "xml-sec --prefix /p --libdir lib/../lib64",
+        "xml-sec --prefix {p} --libdir /abs",
+        "xml-sec --prefix {p} --libdir lib/../lib64",
+        "xml-sec --prefix {p} --libdir lib/./x",
+        "xml-sec --prefix {p} --libdir ./lib",
         "xml-sec --prefix",
-        "xml-sec --prefix /p --unknown",
-        "xml-sec --prefix /p --coexist",
+        "xml-sec --prefix {p} --unknown",
+        "xml-sec --prefix {p} --coexist",
+        "xmlsec1-rs --prefix {p} --destdir {p} --coexist",
         "",
     ] {
         assert!(parse(args(line)).is_err(), "{line}");
@@ -98,13 +112,18 @@ fn the_configured_flags_complete_the_cflags_line_once() {
     assert!(completed_pc("Name: x\n", "-DA=1").is_err());
 }
 
+/// A directory entry: a regular file, or a symlink to `target`.
+fn entry(name: &str, target: Option<&str>) -> (String, Option<String>) {
+    (name.to_owned(), target.map(str::to_owned))
+}
+
 #[test]
 fn shared_libraries_are_found_by_their_installed_names() {
     let elf = [
-        ("libx.so".to_owned(), true),
-        ("libx.so.1".to_owned(), true),
-        ("libx.so.1.3.14".to_owned(), false),
-        ("libx.a".to_owned(), false),
+        entry("libx.so", Some("libx.so.1.3.14")),
+        entry("libx.so.1", Some("libx.so.1.3.14")),
+        entry("libx.so.1.3.14", None),
+        entry("libx.a", None),
     ];
     assert_eq!(
         unix_shared("x", &elf, None),
@@ -115,8 +134,8 @@ fn shared_libraries_are_found_by_their_installed_names() {
     );
     // 0.0.x: the SONAME is the full version, a single file.
     let single = [
-        ("libx.so".to_owned(), true),
-        ("libx.so.0.0.0".to_owned(), false),
+        entry("libx.so", Some("libx.so.0.0.0")),
+        entry("libx.so.0.0.0", None),
     ];
     assert_eq!(
         unix_shared("x", &single, None),
@@ -126,9 +145,9 @@ fn shared_libraries_are_found_by_their_installed_names() {
         })
     );
     let macho = [
-        ("libx.dylib".to_owned(), true),
-        ("libx.1.dylib".to_owned(), true),
-        ("libx.1.3.14.dylib".to_owned(), false),
+        entry("libx.dylib", Some("libx.1.3.14.dylib")),
+        entry("libx.1.dylib", Some("libx.1.3.14.dylib")),
+        entry("libx.1.3.14.dylib", None),
     ];
     assert_eq!(
         unix_shared("x", &macho, Some("/usr/lib")),
@@ -139,6 +158,28 @@ fn shared_libraries_are_found_by_their_installed_names() {
     );
     // A library of another name in the same directory is not ours.
     assert_eq!(unix_shared("y", &elf, None), None);
+}
+
+#[test]
+fn an_upgrade_imports_the_library_it_just_installed() {
+    // Files of earlier versions stay in the prefix: an older release of the
+    // same major and the SONAME link of an older major. The installed
+    // links name the new file, so the file and the SONAME agree.
+    let upgraded = [
+        entry("libx.so.0", Some("libx.so.0.9.0")),
+        entry("libx.so.0.9.0", None),
+        entry("libx.so.1.3.13", None),
+        entry("libx.so", Some("libx.so.1.3.14")),
+        entry("libx.so.1", Some("libx.so.1.3.14")),
+        entry("libx.so.1.3.14", None),
+    ];
+    assert_eq!(
+        unix_shared("x", &upgraded, None),
+        Some(Shared::Unix {
+            file: "libx.so.1.3.14".into(),
+            soname: "libx.so.1".into()
+        })
+    );
 }
 
 fn cmake_package() -> cmake::Package {
@@ -156,9 +197,54 @@ fn cmake_package() -> cmake::Package {
             soname: "libx.so.1".into(),
         }),
         static_file: Some("libx.a".into()),
+        static_defines: vec!["X_STATIC=1".into()],
         link_libraries: cmake::link_libraries("-lpthread -framework Security"),
         pointer_bytes: 8,
     }
+}
+
+/// The text of the target block `target` in a rendered configuration.
+fn target_block<'a>(config: &'a str, target: &str) -> &'a str {
+    let start = config
+        .find(&format!("add_library({target} "))
+        .unwrap_or_else(|| panic!("{target}"));
+    let end = config[start..].find("endif()").expect("the block end") + start;
+    &config[start..end]
+}
+
+#[test]
+fn only_the_static_target_defines_the_static_switch() {
+    // On Windows the headers import every symbol from a DLL unless the
+    // switch is defined; the shared target keeps those imports.
+    let config = cmake_package().render_config();
+    assert!(
+        target_block(&config, "X::x-static")
+            .contains("INTERFACE_COMPILE_DEFINITIONS \"X_STATIC=1\"")
+    );
+    assert!(!target_block(&config, "X::x").contains("X_STATIC"));
+    let mut static_only = cmake_package();
+    static_only.shared = None;
+    assert!(
+        target_block(&static_only.render_config(), "X::x")
+            .contains("INTERFACE_COMPILE_DEFINITIONS \"X_STATIC=1\"")
+    );
+    assert_eq!(Package::Xmlsec1Rs.static_defines(), ["XMLSEC_STATIC=1"]);
+    assert_eq!(Package::XmlSec.static_defines(), Vec::<String>::new());
+}
+
+#[test]
+fn consumer_flags_keep_escaped_paths_whole() {
+    // pkg-config escapes a space in a prefix; the compiler gets one argument.
+    let args = consumer_args(
+        Path::new("/s/c.c"),
+        Path::new("/s/c"),
+        "-I/opt/xml\\ sec/include -lx\n",
+    )
+    .unwrap();
+    assert_eq!(
+        args,
+        ["/s/c.c", "-o", "/s/c", "-I/opt/xml sec/include", "-lx"]
+    );
 }
 
 #[test]
@@ -337,6 +423,132 @@ fn notice_file_names() {
     }
     for name in ["README.md", "Cargo.toml", "src"] {
         assert!(!is_notice_file(name), "{name}");
+    }
+}
+
+/// The libraries cargo-c installs for `xmlsec1-rs` on this host, with an
+/// older release of the same major left from an earlier installation.
+fn install_libraries(prefix: &Path) {
+    let lib = prefix.join("lib");
+    if cfg!(windows) {
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::write(prefix.join("bin/xmlsec1-rs.dll"), "").unwrap();
+        std::fs::write(lib.join("xmlsec1-rs.dll.lib"), "").unwrap();
+        std::fs::write(lib.join("xmlsec1-rs.lib"), "").unwrap();
+        return;
+    }
+    let (old, file, soname, canonical) = if cfg!(target_os = "macos") {
+        (
+            "libxmlsec1-rs.1.3.13.dylib",
+            "libxmlsec1-rs.1.3.14.dylib",
+            "libxmlsec1-rs.1.dylib",
+            "libxmlsec1-rs.dylib",
+        )
+    } else {
+        (
+            "libxmlsec1-rs.so.1.3.13",
+            "libxmlsec1-rs.so.1.3.14",
+            "libxmlsec1-rs.so.1",
+            "libxmlsec1-rs.so",
+        )
+    };
+    std::fs::write(lib.join(old), "").unwrap();
+    std::fs::write(lib.join(file), "").unwrap();
+    #[cfg(unix)]
+    for link in [soname, canonical] {
+        std::os::unix::fs::symlink(file, lib.join(link)).unwrap();
+    }
+    std::fs::write(lib.join("libxmlsec1-rs.a"), "").unwrap();
+}
+
+#[test]
+fn an_installation_is_completed_and_refreshes_earlier_cmake_files() {
+    let prefix = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        prefix: prefix.path().to_path_buf(),
+        staged: prefix.path().to_path_buf(),
+        libdir: "lib".into(),
+    };
+    let lib = prefix.path().join("lib");
+    std::fs::create_dir_all(lib.join("pkgconfig")).unwrap();
+    std::fs::write(
+        lib.join("pkgconfig/xmlsec1-rs.pc"),
+        "Version: 1.3.14\nCflags: -I${includedir}/xmlsec1-rs\nLibs: -lxmlsec1-rs\n\
+         Libs.private: -lpthread\n",
+    )
+    .unwrap();
+    install_libraries(prefix.path());
+    // The files the tool wrote for an earlier release: refreshed, not kept.
+    let cmake_dir = lib.join("cmake/xmlsec1-rs");
+    std::fs::create_dir_all(&cmake_dir).unwrap();
+    std::fs::write(cmake_dir.join("xmlsec1-rs-config.cmake"), "stale").unwrap();
+    std::fs::write(cmake_dir.join("xmlsec1-rs-config-version.cmake"), "stale").unwrap();
+    remove_generated_cmake(Package::Xmlsec1Rs, &paths).unwrap();
+
+    let manifest = std::fs::read_to_string(root().join(Package::Xmlsec1Rs.manifest())).unwrap();
+    let mut graph = metadata(Some("MIT"));
+    graph["packages"][0]["name"] = json!("xml-sec-xmlsec1");
+    complete(Package::Xmlsec1Rs, &paths, &manifest, &graph).unwrap();
+
+    let pc = std::fs::read_to_string(lib.join("pkgconfig/xmlsec1-rs.pc")).unwrap();
+    let flags = c_package::consumer_cflags(&manifest).unwrap().unwrap();
+    assert!(pc.contains(&format!("Cflags: -I${{includedir}}/xmlsec1-rs {flags}\n")));
+
+    let config = std::fs::read_to_string(cmake_dir.join("xmlsec1-rs-config.cmake")).unwrap();
+    assert!(config.starts_with("# CMake package configuration of xmlsec1-rs 1.3.14."));
+    let static_block = target_block(&config, "XmlSec1Rs::xmlsec1-rs-static");
+    assert!(static_block.contains("INTERFACE_COMPILE_DEFINITIONS \"XMLSEC_STATIC=1\""));
+    assert!(static_block.contains("INTERFACE_LINK_LIBRARIES \"pthread\""));
+    let shared_block = target_block(&config, "XmlSec1Rs::xmlsec1-rs");
+    if cfg!(windows) {
+        assert!(shared_block.contains("/bin/xmlsec1-rs.dll\""));
+    } else {
+        assert!(shared_block.contains("1.3.14"));
+        assert!(!shared_block.contains("1.3.13"));
+    }
+    let version =
+        std::fs::read_to_string(cmake_dir.join("xmlsec1-rs-config-version.cmake")).unwrap();
+    assert!(version.contains("set(PACKAGE_VERSION \"1.3.14\")"));
+
+    let licenses = prefix.path().join("share/licenses/xmlsec1-rs");
+    for file in [
+        "LICENSE",
+        "LICENSE-THIRD-PARTY",
+        "Copyright",
+        "parser_xmloxide-LICENSE",
+        "parser_roxmltree-LICENSE-APACHE",
+        "parser_roxmltree-LICENSE-MIT",
+    ] {
+        assert!(licenses.join(file).is_file(), "{file}");
+    }
+    let notices = std::fs::read_to_string(licenses.join("THIRD-PARTY-NOTICES")).unwrap();
+    assert!(notices.contains("a 1.0.0"));
+}
+
+#[test]
+fn every_vendored_notice_the_third_party_file_names_is_installed() {
+    // The full notice texts of vendored code, which LICENSE-THIRD-PARTY
+    // only points to; each named file exists.
+    let notices = vendored_notices(&crate::test_support::read("LICENSE-THIRD-PARTY"));
+    for (source, name) in [
+        ("src/parser_xmloxide/LICENSE", "parser_xmloxide-LICENSE"),
+        (
+            "src/parser_roxmltree/LICENSE-MIT",
+            "parser_roxmltree-LICENSE-MIT",
+        ),
+        (
+            "src/rustcrypto_sha3/LICENSE-APACHE",
+            "rustcrypto_sha3-LICENSE-APACHE",
+        ),
+    ] {
+        assert!(
+            notices.contains(&(source.to_owned(), name.to_owned())),
+            "{source}"
+        );
+    }
+    assert_eq!(notices.len(), 7);
+    for (source, _) in &notices {
+        assert!(root().join(source).is_file(), "{source}");
     }
 }
 

@@ -51,7 +51,13 @@ which the binary ABI tier is claimed ([migration guide](migration-libxmlsec1.md)
 ## License Notices
 
 Each package installs into `$datadir/licenses/<package>/` the project's
-`LICENSE` and `LICENSE-THIRD-PARTY`, the libxmlsec1 header notice
-(`Copyright`, for `xmlsec1-rs`) and `THIRD-PARTY-NOTICES`: every crate the
-library links, with its license expression and the license, copyright and
-notice files it ships.
+`LICENSE` and `LICENSE-THIRD-PARTY`, the full notices of the vendored code
+`LICENSE-THIRD-PARTY` names (`parser_xmloxide-LICENSE` and the like), the
+libxmlsec1 header notice (`Copyright`, for `xmlsec1-rs`) and
+`THIRD-PARTY-NOTICES`: every crate the library links, with its license
+expression and the license, copyright and notice files it ships.
+
+The static `xmlsec1-rs` CMake target defines `XMLSEC_STATIC=1`, which the
+headers need on Windows to link without DLL imports; a pkg-config consumer of
+the static library on Windows adds it itself, as with upstream libxmlsec1.
+Reinstalling over an earlier installation replaces its CMake package.

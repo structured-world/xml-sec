@@ -28,6 +28,8 @@ pub(crate) struct Package {
     pub(crate) compile_flags: Option<String>,
     pub(crate) shared: Option<Shared>,
     pub(crate) static_file: Option<String>,
+    /// Definitions a consumer of the static library compiles with.
+    pub(crate) static_defines: Vec<String>,
     pub(crate) link_libraries: Vec<String>,
     pub(crate) pointer_bytes: usize,
 }
@@ -191,6 +193,14 @@ impl Package {
         let _ = writeln!(out, "  add_library({target} STATIC IMPORTED)");
         let _ = writeln!(out, "  set_target_properties({target} PROPERTIES");
         self.interface(out);
+        if !self.static_defines.is_empty() {
+            let defines: Vec<String> = self.static_defines.iter().map(|d| escape(d)).collect();
+            let _ = writeln!(
+                out,
+                "    INTERFACE_COMPILE_DEFINITIONS \"{}\"",
+                defines.join(";")
+            );
+        }
         let _ = writeln!(
             out,
             "    IMPORTED_LOCATION \"{PREFIX}/{}/{}\"",

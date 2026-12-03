@@ -83,6 +83,16 @@ impl Package {
         files
     }
 
+    /// Definitions a consumer of the static library needs: the
+    /// libxmlsec1-compatible headers (`xmlsec/exports.h`) import every
+    /// symbol from a DLL on Windows unless `XMLSEC_STATIC` is defined.
+    pub(crate) fn static_defines(self) -> Vec<String> {
+        match self {
+            Self::Xmlsec1Rs => vec!["XMLSEC_STATIC=1".into()],
+            Self::XmlSec | Self::XmlSecFips => Vec::new(),
+        }
+    }
+
     /// A C consumer of the package's headers that exits 0 when the library
     /// initializes; the FIPS package must also create its FIPS provider.
     pub(crate) fn consumer(self) -> &'static str {
@@ -193,15 +203,23 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, S
     if Path::new(&options.libdir).is_absolute() {
         return Err("--libdir is relative to the prefix".into());
     }
-    // The CMake package locates the prefix by the depth of libdir below it.
-    if Path::new(&options.libdir)
-        .components()
-        .any(|component| !matches!(component, Component::Normal(_)))
+    // The CMake package locates the prefix by the depth of libdir below it,
+    // counted on the text: `Path::components` would hide an inner `.`.
+    if options
+        .libdir
+        .split(['/', '\\'])
+        .any(|part| part == "." || part == "..")
+        || Path::new(&options.libdir)
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
     {
         return Err("--libdir names directories below the prefix, without . or ..".into());
     }
     if options.coexist && options.package != Package::Xmlsec1Rs {
         return Err("--coexist installs xmlsec1-rs next to upstream libxmlsec1".into());
+    }
+    if options.coexist && options.destdir.is_some() {
+        return Err("--coexist installs into the prefix itself, not under --destdir".into());
     }
     Ok(options)
 }
@@ -259,13 +277,16 @@ fn pc_field<'a>(pc: &'a str, name: &str) -> &'a str {
         .trim()
 }
 
-/// The installed shared library of `name` in a directory listing: the
-/// regular file is installed, a versioned symlink names the SONAME (absent
-/// when both are the same file). `install_name_dir` is where a Mach-O
-/// library records itself; `None` for ELF.
+/// The installed shared library of `name` in a directory listing of
+/// `(file, symlink target)`: the regular file the development link
+/// (`lib<name>.so`, `lib<name>.dylib`) resolves to, so files left by earlier
+/// installations are not taken for it, and the versioned link resolving to
+/// that file as the SONAME (the file itself when there is none).
+/// `install_name_dir` is where a Mach-O library records itself; `None` for
+/// ELF.
 pub(crate) fn unix_shared(
     name: &str,
-    files: &[(String, bool)],
+    files: &[(String, Option<String>)],
     install_name_dir: Option<&str>,
 ) -> Option<cmake::Shared> {
     let base = format!("lib{name}");
@@ -291,20 +312,45 @@ pub(crate) fn unix_shared(
             !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.')
         })
     };
-    let file = files
-        .iter()
-        .find(|(file, symlink)| !symlink && versioned(file))
-        .map(|(file, _)| file.clone())
-        .or_else(|| {
-            files
-                .iter()
-                .find(|(file, symlink)| !symlink && *file == canonical)
-                .map(|(file, _)| file.clone())
-        })?;
+    let target_of = |file: &str| {
+        files
+            .iter()
+            .find(|(listed, _)| listed == file)
+            .map(|(_, target)| target)
+    };
+    // The regular file a link chain inside the directory ends at; a chain
+    // longer than the directory is a cycle.
+    let resolve = |start: &str| -> Option<String> {
+        let mut current = start.to_owned();
+        for _ in 0..=files.len() {
+            match target_of(&current)? {
+                None => return Some(current),
+                Some(target) => current.clone_from(target),
+            }
+        }
+        None
+    };
+    let file = if target_of(&canonical).is_some() {
+        resolve(&canonical)?
+    } else {
+        // No development link: the one versioned regular file.
+        let mut regular = files
+            .iter()
+            .filter(|(file, target)| target.is_none() && versioned(file));
+        let (only, _) = regular.next()?;
+        if regular.next().is_some() {
+            return None;
+        }
+        only.clone()
+    };
     let linked = files
         .iter()
-        .find(|(file, symlink)| *symlink && versioned(file))
-        .map_or_else(|| file.clone(), |(file, _)| file.clone());
+        .filter(|(link, target)| {
+            target.is_some() && versioned(link) && resolve(link).as_deref() == Some(file.as_str())
+        })
+        .map(|(link, _)| link)
+        .min_by_key(|link| link.len())
+        .map_or_else(|| file.clone(), Clone::clone);
     let soname = match install_name_dir {
         None => linked,
         Some(directory) => format!("{directory}/{linked}"),
@@ -312,16 +358,43 @@ pub(crate) fn unix_shared(
     Some(cmake::Shared::Unix { file, soname })
 }
 
-fn listing(directory: &Path) -> Vec<(String, bool)> {
+/// The entries of `directory` as `(name, symlink target name)`.
+fn listing(directory: &Path) -> Vec<(String, Option<String>)> {
     std::fs::read_dir(directory)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|entry| {
-            let symlink = entry.file_type().ok()?.is_symlink();
-            Some((entry.file_name().to_string_lossy().into_owned(), symlink))
+            let target = if entry.file_type().ok()?.is_symlink() {
+                let link = std::fs::read_link(entry.path()).ok()?;
+                Some(link.file_name()?.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+            Some((entry.file_name().to_string_lossy().into_owned(), target))
         })
         .collect()
+}
+
+/// The vendored-code notices `LICENSE-THIRD-PARTY` names, as (repository
+/// path, installed name): the full texts it only points to.
+pub(crate) fn vendored_notices(third_party: &str) -> Vec<(String, String)> {
+    let mut notices = Vec::new();
+    for word in third_party.split_whitespace() {
+        let path = word.trim_end_matches(['.', ',', ';', ':']);
+        let Some(relative) = path.strip_prefix("src/") else {
+            continue;
+        };
+        let is_notice = Path::new(relative)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("LICENSE"));
+        let entry = (path.to_owned(), relative.replace('/', "-"));
+        if is_notice && !notices.contains(&entry) {
+            notices.push(entry);
+        }
+    }
+    notices
 }
 
 fn forward(path: &Path) -> String {
@@ -370,6 +443,12 @@ fn install(options: &Options, destdir: Option<&Path>) -> Result<Paths, Failure> 
     if let Some(destdir) = destdir {
         args.extend(["--destdir".into(), forward(destdir)]);
     }
+    let paths = Paths {
+        prefix: options.prefix.clone(),
+        staged: staged(destdir, &options.prefix),
+        libdir: options.libdir.clone(),
+    };
+    remove_generated_cmake(package, &paths)?;
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     require(spawn(&Step::new(
         format!("install {}", package.name()),
@@ -377,20 +456,66 @@ fn install(options: &Options, destdir: Option<&Path>) -> Result<Paths, Failure> 
         &arg_refs,
     ))?)?;
 
-    let paths = Paths {
-        prefix: options.prefix.clone(),
-        staged: staged(destdir, &options.prefix),
-        libdir: options.libdir.clone(),
-    };
     let manifest = std::fs::read_to_string(root().join(package.manifest()))
         .map_err(|error| format!("read {}: {error}", package.manifest()))?;
+    complete(package, &paths, &manifest, &cargo_metadata(package)?)?;
+    Ok(paths)
+}
+
+/// The two `CMake` package files of `package` in its installation.
+fn cmake_files(package: Package, paths: &Paths) -> [PathBuf; 2] {
+    let directory = paths.staged_libdir().join("cmake").join(package.name());
+    [
+        directory.join(format!("{}-config.cmake", package.name())),
+        directory.join(format!("{}-config-version.cmake", package.name())),
+    ]
+}
+
+/// Removes the `CMake` package files of an earlier installation, so after
+/// `cargo cinstall` an existing file is one the running cargo-c wrote.
+fn remove_generated_cmake(package: Package, paths: &Paths) -> Result<(), Failure> {
+    for file in cmake_files(package, paths) {
+        match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("remove {}: {error}", file.display()).into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The resolved dependency graph of `package`'s workspace.
+fn cargo_metadata(package: Package) -> Result<Value, Failure> {
+    let mut args: Vec<String> = vec!["metadata".into(), "--format-version".into(), "1".into()];
+    if package == Package::XmlSecFips {
+        args.extend(["--manifest-path".into(), package.manifest().into()]);
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = command(&Step::new("cargo metadata", "cargo", &arg_refs))
+        .output()
+        .map_err(|error| format!("cargo metadata: {error}"))?;
+    require(output.status)?;
+    Ok(serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("parse cargo metadata: {error}"))?)
+}
+
+/// Completes what `cargo cinstall` installed in `paths`: the configured
+/// consumer flags in the pkg-config file, the `CMake` package when cargo-c
+/// did not write one, and the license notices.
+fn complete(
+    package: Package,
+    paths: &Paths,
+    manifest: &str,
+    metadata: &Value,
+) -> Result<(), Failure> {
     let pc_path = paths
         .staged_libdir()
         .join("pkgconfig")
         .join(format!("{}.pc", package.name()));
     let mut pc = std::fs::read_to_string(&pc_path)
         .map_err(|error| format!("read {}: {error}", pc_path.display()))?;
-    if let Some(cflags) = c_package::consumer_cflags(&manifest)? {
+    if let Some(cflags) = c_package::consumer_cflags(manifest)? {
         let completed = completed_pc(&pc, &cflags)?;
         if completed != pc {
             std::fs::write(&pc_path, &completed)
@@ -398,18 +523,18 @@ fn install(options: &Options, destdir: Option<&Path>) -> Result<Paths, Failure> 
             pc = completed;
         }
     }
-    write_cmake(package, &paths, &pc, &manifest)?;
-    write_notices(package, &paths)?;
-    Ok(paths)
+    write_cmake(package, paths, &pc, manifest)?;
+    write_notices(package, paths, metadata)
 }
 
 fn write_cmake(package: Package, paths: &Paths, pc: &str, manifest: &str) -> Result<(), Failure> {
-    let directory = paths.staged_libdir().join("cmake").join(package.name());
-    let config = directory.join(format!("{}-config.cmake", package.name()));
+    let [config, version] = cmake_files(package, paths);
     if config.exists() {
-        // Written by a cargo-c release with CMake support.
+        // Written by this cargo-c run: the files of an earlier installation
+        // were removed before it.
         return Ok(());
     }
+    let directory = config.parent().expect("the CMake package directory");
     let table = |key: &str| -> Result<String, String> {
         let document: toml_edit::DocumentMut = manifest
             .parse()
@@ -463,20 +588,20 @@ fn write_cmake(package: Package, paths: &Paths, pc: &str, manifest: &str) -> Res
         },
         shared,
         static_file,
+        static_defines: package.static_defines(),
         link_libraries: cmake::link_libraries(pc_field(pc, "Libs.private")),
         pointer_bytes: std::mem::size_of::<usize>(),
     };
-    std::fs::create_dir_all(&directory)
+    std::fs::create_dir_all(directory)
         .map_err(|error| format!("create {}: {error}", directory.display()))?;
     std::fs::write(&config, cmake.render_config())
         .map_err(|error| format!("write {}: {error}", config.display()))?;
-    let version = directory.join(format!("{name}-config-version.cmake"));
     std::fs::write(&version, cmake.render_version())
         .map_err(|error| format!("write {}: {error}", version.display()))?;
     Ok(())
 }
 
-fn write_notices(package: Package, paths: &Paths) -> Result<(), Failure> {
+fn write_notices(package: Package, paths: &Paths, metadata: &Value) -> Result<(), Failure> {
     let directory = paths
         .staged
         .join(DATADIR)
@@ -484,25 +609,28 @@ fn write_notices(package: Package, paths: &Paths) -> Result<(), Failure> {
         .join(package.name());
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("create {}: {error}", directory.display()))?;
+    let copy = |source: PathBuf, name: &str| -> Result<(), String> {
+        std::fs::copy(&source, directory.join(name))
+            .map(drop)
+            .map_err(|error| format!("copy {}: {error}", source.display()))
+    };
     for file in package.license_files() {
         let source = root().join(file);
-        let target = directory.join(source.file_name().expect("a license file name"));
-        std::fs::copy(&source, &target)
-            .map_err(|error| format!("copy {}: {error}", source.display()))?;
+        let name = source
+            .file_name()
+            .expect("a license file name")
+            .to_string_lossy()
+            .into_owned();
+        copy(source, &name)?;
     }
-    let mut args: Vec<String> = vec!["metadata".into(), "--format-version".into(), "1".into()];
-    if package == Package::XmlSecFips {
-        args.extend(["--manifest-path".into(), package.manifest().into()]);
+    // Every package embeds the core and with it the vendored code.
+    let third_party = std::fs::read_to_string(root().join("LICENSE-THIRD-PARTY"))
+        .map_err(|error| format!("read LICENSE-THIRD-PARTY: {error}"))?;
+    for (source, name) in vendored_notices(&third_party) {
+        copy(root().join(source), &name)?;
     }
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = command(&Step::new("cargo metadata", "cargo", &arg_refs))
-        .output()
-        .map_err(|error| format!("cargo metadata: {error}"))?;
-    require(output.status)?;
-    let metadata: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("parse cargo metadata: {error}"))?;
     let text = notices::render(
-        &metadata,
+        metadata,
         package.crate_name(),
         |directory| {
             std::fs::read_dir(directory)
@@ -551,6 +679,19 @@ fn host() -> Result<String, Failure> {
     Ok(crate::capi::host(&String::from_utf8_lossy(&output.stdout))?)
 }
 
+/// The compiler arguments building `source` into `program` with the
+/// `pkg-config` output `flags`, split with its shell rules (an escaped
+/// space in a path stays inside one argument).
+pub(crate) fn consumer_args(
+    source: &Path,
+    program: &Path,
+    flags: &str,
+) -> Result<Vec<String>, String> {
+    let mut args = vec![forward(source), "-o".into(), forward(program)];
+    args.extend(cmake::shell_words(flags)?);
+    Ok(args)
+}
+
 /// Builds the package's consumer with the flags `pkg-config` reports for
 /// `module` and runs it with `run_env`.
 fn pkg_config_consumer(
@@ -578,8 +719,7 @@ fn pkg_config_consumer(
     let flags = String::from_utf8_lossy(&output.stdout).into_owned();
     let program = scratch.join(format!("{module}-consumer"));
     let tool = compiler(&host()?, &source)?;
-    let mut args = vec![forward(&source), "-o".into(), forward(&program)];
-    args.extend(flags.split_whitespace().map(str::to_owned));
+    let args = consumer_args(&source, &program, &flags)?;
     require(spawn(&compiler_step(&tool, &source, args))?)?;
     let program_text = forward(&program);
     require(spawn(
