@@ -733,12 +733,18 @@ pub fn add_content(node: *mut Node, content: &str) -> Result<(), HandleError> {
 /// [`TreeError::NotWellFormed`] for a run that cannot replace the document
 /// element.
 pub fn replace_with_run(old: *mut Node, first: *mut Node) -> Result<(), HandleError> {
-    let (Some((document, old)), Some((other, first))) = (tree_node(old), tree_node(first)) else {
+    let Some((document, old)) = tree_node(old) else {
         return Err(HandleError::Stale);
     };
-    if document != other {
-        return Err(HandleError::Stale);
-    }
+    // A null run is a fragment without nodes: `old` is only removed.
+    let first = if first.is_null() {
+        None
+    } else {
+        match tree_node(first) {
+            Some((other, first)) if other == document => Some(first),
+            _ => return Err(HandleError::Stale),
+        }
+    };
     handles::edit_document(document, |tree| tree.replace_with_run(old, first))
 }
 

@@ -798,11 +798,13 @@ unsafe fn replace_with_parsed(
         // that would leave the document not well-formed in place of its
         // element. libxmlsec1 accepts only a single element there; the
         // comments and processing instructions XML 1.0 allows around it are
-        // accepted here too, since the result stays well-formed.
-        if results.is_null() {
-            xsUnlinkNode(node);
-        } else if let Err(error) = nodes::replace_with_run(node, results) {
-            xsFreeNodeList(results);
+        // accepted here too, since the result stays well-formed. A fragment
+        // without nodes removes `node`, but never the document element,
+        // which libxmlsec1 removes and leaves the document without one.
+        if let Err(error) = nodes::replace_with_run(node, results) {
+            if !results.is_null() {
+                xsFreeNodeList(results);
+            }
             if matches!(error, HandleError::Tree(TreeError::NotWellFormed)) {
                 let name = std::ffi::CString::new(nodes::name(node).unwrap_or_default())
                     .unwrap_or_default();

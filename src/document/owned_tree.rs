@@ -1865,15 +1865,23 @@ impl OwnedTree {
     /// `old` and its subtree held pass to the run's `xml:id` attributes that
     /// carry them, since `old` has left the document.
     ///
+    /// Without a run (`first` is `None`, a fragment without nodes) `old` is
+    /// only unlinked.
+    ///
     /// # Errors
     /// As for [`Self::insert_before`], checked for every node of the run
     /// before anything moves; [`TreeError::DocumentNode`] for the document
-    /// node as `old`.
-    pub fn replace_with_run(&mut self, old: TreeNode, first: TreeNode) -> Result<(), TreeError> {
+    /// node as `old`; [`TreeError::NotWellFormed`] for a run, or no run, that
+    /// would leave the document without exactly one element.
+    pub fn replace_with_run(
+        &mut self,
+        old: TreeNode,
+        first: Option<TreeNode>,
+    ) -> Result<(), TreeError> {
         let parent = self.parent(old)?.ok_or(TreeError::NoParent)?;
         let old_id = self.live(old)?;
         let mut run = Vec::new();
-        let mut current = Some(self.live(first)?);
+        let mut current = first.map(|first| self.live(first)).transpose()?;
         while let Some(id) = current {
             run.push(id);
             current = self.document.next_sibling(id);

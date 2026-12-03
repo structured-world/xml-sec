@@ -573,7 +573,13 @@ fn the_document_element_is_replaced_only_by_one_element() {
             nodes::name(xsDocGetRootElement(doc)).as_deref(),
             Some("middle")
         );
+        // An empty buffer would remove the document element: refused too.
         let old = xsDocGetRootElement(doc);
+        assert_eq!(
+            xmlSecReplaceNodeBufferAndReturn(old, b"".as_ptr(), 0, std::ptr::null_mut()),
+            -1
+        );
+        assert_eq!(xsDocGetRootElement(doc), old);
         let one = "<only/>";
         assert_eq!(
             xmlSecReplaceNodeBufferAndReturn(old, one.as_ptr(), one.len(), std::ptr::null_mut()),
