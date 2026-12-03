@@ -445,11 +445,9 @@ fn write_cmake(package: Package, paths: &Paths, pc: &str, manifest: &str) -> Res
         libdir: paths.libdir.replace('\\', "/"),
         bindir: BINDIR.into(),
         includedir: format!("{INCLUDEDIR}/{name}"),
-        compile_options: c_package::consumer_cflags(manifest)?
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect(),
+        compile_options: cmake::shell_words(
+            &c_package::consumer_cflags(manifest)?.unwrap_or_default(),
+        )?,
         shared,
         static_file,
         link_libraries: cmake::link_libraries(pc_field(pc, "Libs.private")),

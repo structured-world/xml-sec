@@ -207,6 +207,17 @@ fn the_cmake_version_rules_quote_every_dereference() {
 }
 
 #[test]
+fn consumer_flags_are_split_as_pkg_config_splits_them() {
+    // A quoted define or include path stays one compiler argument.
+    assert_eq!(
+        cmake::shell_words(r#"-DA=1  -DNAME="hello world" -I'/opt/my dir' -DB=a\ b"#).unwrap(),
+        ["-DA=1", "-DNAME=hello world", "-I/opt/my dir", "-DB=a b"]
+    );
+    assert!(cmake::shell_words("-DA=\"open").is_err());
+    assert!(cmake::shell_words("-DA='open").is_err());
+}
+
+#[test]
 fn link_items_from_pkg_config() {
     assert_eq!(
         cmake::link_libraries("-lkernel32 ws2_32.lib -l:libstd.so -Wl,-z,now"),
