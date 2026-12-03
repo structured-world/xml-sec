@@ -65,6 +65,20 @@ struct Tuple {
     defines: Vec<String>,
 }
 
+/// The defines of `cflags` that configure libxmlsec1 itself (`XMLSEC_*`),
+/// sorted. The flags also carry its dependencies' defines (Fedora's libxml2
+/// adds `WITH_GZFILEOP`), which describe the host's libxml2, not the
+/// libxmlsec1 build the baseline records.
+pub(crate) fn tuple_defines(cflags: &[String]) -> Vec<String> {
+    let mut defines: Vec<String> = cflags
+        .iter()
+        .filter(|flag| flag.starts_with("-DXMLSEC_"))
+        .cloned()
+        .collect();
+    defines.sort();
+    defines
+}
+
 pub(crate) fn run(check: bool, mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut next = || args.next().map(PathBuf::from).ok_or_else(usage);
     let (ledger_path, rules_path, prefix, output) = (next()?, next()?, next()?, next()?);
@@ -77,12 +91,7 @@ pub(crate) fn run(check: bool, mut args: impl Iterator<Item = String>) -> Result
     let (libraries, binary) = symbols::read(&prefix.join("lib"), &ledger.items)?;
     let probe = layout::measure(&prefix, &cflags, &ledger.items)?;
     let functions = ownership::classify(&read_json(&rules_path)?, &ledger.items, &libraries)?;
-    let mut defines: Vec<String> = cflags
-        .iter()
-        .filter(|flag| flag.starts_with("-D"))
-        .cloned()
-        .collect();
-    defines.sort();
+    let defines = tuple_defines(&cflags);
     let snapshot = Snapshot {
         schema_version: 1,
         upstream: ledger.upstream,

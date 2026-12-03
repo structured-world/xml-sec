@@ -44,6 +44,25 @@ fn struct_members_follow_declarators_and_directives() {
     assert!(matches!(members[5], Member::Directive(_)));
 }
 
+/// The tuple records the libxmlsec1 build's own defines only: a dependency's
+/// define the host adds (Fedora's libxml2 `WITH_GZFILEOP`) would make the
+/// baseline depend on the machine that generated it.
+#[test]
+fn the_tuple_keeps_only_the_libxmlsec1_defines() {
+    let cflags = [
+        "-I/usr/include/libxml2",
+        "-DWITH_GZFILEOP",
+        "-DXMLSEC_NO_GOST=1",
+        "-DXMLSEC_CRYPTO_DYNAMIC_LOADING=1",
+        "-pthread",
+    ]
+    .map(str::to_owned);
+    assert_eq!(
+        super::tuple_defines(&cflags),
+        ["-DXMLSEC_CRYPTO_DYNAMIC_LOADING=1", "-DXMLSEC_NO_GOST=1"]
+    );
+}
+
 /// A member marked deprecated keeps its own name: the marker written after
 /// the declarator is an attribute, not the member.
 #[test]
