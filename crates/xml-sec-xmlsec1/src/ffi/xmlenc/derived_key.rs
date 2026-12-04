@@ -443,20 +443,15 @@ pub(crate) unsafe extern "C" fn xml_read(
             (*enc).operation = map_operation((*ctx).operation);
             (*enc).transform_ctx.parent_key_info_ctx = ctx.cast();
             let generated = Cell::new(std::ptr::null_mut::<XmlSecKey>());
-            let done = within_key_info(
-                ctx,
-                enc,
-                || {
-                    generated.set(xmlSecEncCtxDerivedKeyGenerate(
-                        enc,
-                        (*ctx).key_req.key_id,
-                        node,
-                        ctx,
-                    ));
-                    0
-                },
-                || !generated.get().is_null(),
-            );
+            let done = within_key_info(ctx, enc, || {
+                generated.set(xmlSecEncCtxDerivedKeyGenerate(
+                    enc,
+                    (*ctx).key_req.key_id,
+                    node,
+                    ctx,
+                ));
+                0
+            });
             let generated = generated.get();
             if done < 0 {
                 // A limit of the operation refused the derivation.

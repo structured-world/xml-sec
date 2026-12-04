@@ -31,32 +31,47 @@ fn fixed_width_recovery_checks_every_padding_boundary() {
         encoded[delimiter] = 0;
         let candidate = recover(&provider, &key, &encrypt_encoded(&key, &encoded), key_len)
             .expect("valid recovery");
-        assert!(candidate.valid());
         assert_eq!(candidate.bytes(), &encoded[delimiter + 1..]);
         for (position, replacement) in [(0, 1), (1, 1), (2, 0), (delimiter - 1, 0), (delimiter, 1)]
         {
             let previous = encoded[position];
             encoded[position] = replacement;
-            let candidate = recover(&provider, &key, &encrypt_encoded(&key, &encoded), key_len)
-                .expect("fixed-width invalid candidate");
-            assert!(!candidate.valid(), "position {position}");
-            assert_eq!(candidate.bytes().len(), key_len);
+            let ciphertext = encrypt_encoded(&key, &encoded);
+            let candidate =
+                recover(&provider, &key, &ciphertext, key_len).expect("fixed-width candidate");
+            // The rejected encoding yields exactly its substitute.
+            let substitute =
+                implicit_rejection_substitute(&key, &ciphertext, key_len).expect("a substitute");
+            assert_eq!(
+                candidate.bytes(),
+                substitute.as_slice(),
+                "position {position}"
+            );
+            assert_ne!(
+                candidate.bytes(),
+                &encoded[delimiter + 1..],
+                "position {position}"
+            );
             encoded[position] = previous;
         }
     }
 }
 
 #[test]
-fn out_of_range_representative_retains_invalidity() {
-    // A width-correct representative >= n must still produce a fixed-width
-    // candidate so the content operation executes before rejecting it.
+fn an_out_of_range_representative_yields_its_substitute() {
+    // A width-correct representative >= n is rejected implicitly like a bad
+    // padding: its substitute, never an error.
     let key = private_key();
     let bytes = key.n().to_be_bytes();
     let bytes = &bytes[bytes.len() - key.size()..];
     let candidate = recover(&super::super::RustCryptoProvider, &key, bytes, 16)
         .expect("normalized invalid candidate");
-    assert!(!candidate.valid());
-    assert_eq!(candidate.bytes().len(), 16);
+    assert_eq!(
+        candidate.bytes(),
+        implicit_rejection_substitute(&key, bytes, 16)
+            .expect("a substitute")
+            .as_slice()
+    );
     assert!(recover(&super::super::RustCryptoProvider, &key, &bytes[1..], 16).is_err());
     assert!(recover(&super::super::RustCryptoProvider, &key, bytes, 15).is_err());
 }
@@ -149,7 +164,6 @@ fn a_rejected_recovery_yields_the_guidance_alternative_message() {
     let message = hex(GUIDANCE_MAX_MESSAGE);
     for key_len in [16, 24, 32] {
         let candidate = recover(&provider, &key, &ciphertext, key_len).expect("a candidate");
-        assert!(!candidate.valid());
         assert_eq!(
             candidate.bytes(),
             &message[message.len() - key_len..],
@@ -162,15 +176,14 @@ fn a_rejected_recovery_yields_the_guidance_alternative_message() {
     // Another ciphertext under the same key yields an independent substitute.
     let other =
         recover(&provider, &key, &hex(GUIDANCE_NO_SEPARATOR_CIPHERTEXT), 32).expect("a candidate");
-    assert!(!other.valid());
     assert_ne!(other.bytes(), &message[message.len() - 32..]);
 }
 
 #[test]
-fn a_key_leaving_the_operation_hides_a_rejected_recovery() {
-    // A key handed out where validity cannot follow it must look the same
-    // whether the padding held: the recovered key, or the substitute of its
-    // width, never an error that would be a padding oracle.
+fn an_exported_key_looks_alike_whatever_the_padding() {
+    // A key leaving the recovery must look the same whether the padding
+    // held: the recovered key, or the substitute of its width, never an
+    // error that would be a padding oracle.
     let key = private_key();
     let provider = super::super::RustCryptoProvider;
     let delimiter = key.size() - 16 - 1;
@@ -180,25 +193,14 @@ fn a_key_leaving_the_operation_hides_a_rejected_recovery() {
     encoded[delimiter] = 0;
     let valid = recover(&provider, &key, &encrypt_encoded(&key, &encoded), 16)
         .expect("valid recovery")
-        .into_key_or_substitute()
+        .into_key()
         .expect("a recovered key");
     assert_eq!(valid.as_slice(), &encoded[delimiter + 1..]);
     encoded[1] = 1;
     let rejected = recover(&provider, &key, &encrypt_encoded(&key, &encoded), 16)
         .expect("fixed-width invalid candidate")
-        .into_key_or_substitute()
+        .into_key()
         .expect("a substitute, not an error");
     assert_eq!(rejected.len(), 16);
     assert_ne!(rejected.as_slice(), &encoded[delimiter + 1..]);
-    // A mechanism whose failure is already public still reports it.
-    let confirmed = super::super::RecoveredContentKey {
-        bytes: Zeroizing::new(vec![0; 16]),
-        valid: Choice::from(0),
-        implicit_rejection: false,
-        opaque: None,
-    };
-    assert!(matches!(
-        confirmed.into_key_or_substitute(),
-        Err(ProviderError::AuthenticationFailed)
-    ));
 }

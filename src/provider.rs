@@ -41,13 +41,14 @@ pub use key_encapsulation::{
     MlKemPrivateKeyEncoding, RustCryptoMlKemPrivateKey, RustCryptoMlKemPublicKey,
 };
 
-/// Secret candidate whose recovery validity is retained until content work ends.
-/// Debug output never exposes key bytes or padding validity.
+/// A recovered content key, or a non-exportable handle to one. An
+/// RSAES-PKCS1-v1_5 recovery yields the recovered key or, for a rejected
+/// padding, its implicit-rejection substitute, and no operation can tell
+/// which: the content work decides every outcome. Debug output never exposes
+/// key bytes.
 #[cfg(feature = "xmlenc")]
 pub struct RecoveredContentKey {
     bytes: zeroize::Zeroizing<Vec<u8>>,
-    valid: subtle::Choice,
-    implicit_rejection: bool,
     opaque: Option<Arc<dyn ContentDecryptionKey>>,
 }
 
@@ -61,34 +62,16 @@ impl core::fmt::Debug for RecoveredContentKey {
 
 #[cfg(feature = "xmlenc")]
 impl RecoveredContentKey {
-    /// An explicitly supplied key, or one recovered by an integrity-checking
-    /// mechanism such as OAEP or key wrap. A KEM real-or-rejection secret also
-    /// has no separate recovery-validity result; authenticated content decides
-    /// acceptance, or policy explicitly delegates authentication to the caller.
-    /// This constructor itself proves neither ciphertext integrity nor identity.
-    /// Do not use this for RSA-v1.5 recovery, whose validity must be
-    /// retained separately with `recovery` until content work completes.
+    /// An explicitly supplied key, one recovered by a mechanism such as OAEP
+    /// or key wrap, a KEM real-or-rejection secret, or the fixed-width result
+    /// of an implicitly rejecting RSAES-PKCS1-v1_5 recovery (the recovered key
+    /// or its substitute, which nothing tells apart). Authenticated content
+    /// decides acceptance, or policy explicitly delegates authentication to
+    /// the caller; this constructor proves neither integrity nor identity.
     #[must_use]
     pub fn confirmed(bytes: Vec<u8>) -> Self {
         Self {
             bytes: zeroize::Zeroizing::new(bytes),
-            valid: subtle::Choice::from(1),
-            implicit_rejection: false,
-            opaque: None,
-        }
-    }
-
-    #[cfg(feature = "legacy-algorithms")]
-    /// Preserve a trusted provider's constant-time padding-validation result.
-    /// `bytes` must already contain the fixed-width real-or-fallback candidate;
-    /// the caller must not branch on `valid` during recovery. The enclosing
-    /// content operation consumes this state only after primitive decryption.
-    #[must_use]
-    pub fn recovery(bytes: zeroize::Zeroizing<Vec<u8>>, valid: subtle::Choice) -> Self {
-        Self {
-            bytes,
-            valid,
-            implicit_rejection: true,
             opaque: None,
         }
     }
@@ -97,8 +80,6 @@ impl RecoveredContentKey {
     pub fn opaque(key: Arc<dyn ContentDecryptionKey>) -> Self {
         Self {
             bytes: zeroize::Zeroizing::new(Vec::new()),
-            valid: subtle::Choice::from(1),
-            implicit_rejection: false,
             opaque: Some(key),
         }
     }
@@ -116,12 +97,9 @@ impl RecoveredContentKey {
 
         match (&self.opaque, &other.opaque) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            // Width is public algorithm metadata; secret bytes and recovery
-            // validity must not select an early-exit comparison path.
-            (None, None) => bool::from(
-                self.bytes.as_slice().ct_eq(other.bytes.as_slice())
-                    & self.valid.unwrap_u8().ct_eq(&other.valid.unwrap_u8()),
-            ),
+            // Width is public algorithm metadata; secret bytes must not
+            // select an early-exit comparison path.
+            (None, None) => bool::from(self.bytes.as_slice().ct_eq(other.bytes.as_slice())),
             _ => false,
         }
     }
@@ -152,11 +130,9 @@ impl RecoveredContentKey {
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
-    pub(crate) fn valid(&self) -> bool {
-        bool::from(self.valid)
-    }
     /// A nested transport feeds a wrapping operation, not a content cipher.
-    /// Preserve recovery validity across every level until content work ends.
+    /// The wrap's own integrity check decides, under a recovered key and a
+    /// substitute alike.
     pub(crate) fn unwrap_nested(
         &self,
         provider: &dyn CryptoProvider,
@@ -164,162 +140,38 @@ impl RecoveredContentKey {
         ciphertext: &[u8],
         output_len: usize,
     ) -> Result<Self, ProviderError> {
-        use subtle::ConditionallySelectable;
-
         if self.opaque.is_some() {
             return Err(ProviderError::KeyNotExportable);
         }
-        if self.implicit_rejection {
-            // XMLEnc 1.1 §6.1.2: process content even after RSA-v1.5 rejection.
-            // The same protection must survive intermediate wrapping layers.
-            // Branch on the public recovery mechanism, never padding validity.
-            // https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-bleichenbacher-attack
-            provider.require_capability(ProviderCapability::Random)?;
-            let mut fallback = zeroize::Zeroizing::new(vec![0; output_len]);
-            provider.fill_random(&mut fallback)?;
-            let mut candidate = match provider.unwrap_key(algorithm, &self.bytes, ciphertext) {
-                Ok(bytes) => zeroize::Zeroizing::new(bytes),
-                Err(ProviderError::AuthenticationFailed) => {
-                    return Ok(Self {
-                        bytes: fallback,
-                        valid: subtle::Choice::from(0),
-                        implicit_rejection: true,
-                        opaque: None,
-                    });
-                }
-                Err(error) => return Err(error),
-            };
-            if candidate.len() != output_len {
-                return Err(ProviderError::InvalidOutputSize {
-                    operation: ProviderOperation::KeyUnwrap,
-                    expected: output_len,
-                    actual: candidate.len(),
-                });
-            }
-            for (byte, random) in candidate.iter_mut().zip(fallback.iter()) {
-                *byte = u8::conditional_select(random, byte, self.valid);
-            }
-            return Ok(Self {
-                bytes: candidate,
-                valid: self.valid,
-                implicit_rejection: true,
-                opaque: None,
+        let bytes =
+            zeroize::Zeroizing::new(provider.unwrap_key(algorithm, &self.bytes, ciphertext)?);
+        if bytes.len() != output_len {
+            return Err(ProviderError::InvalidOutputSize {
+                operation: ProviderOperation::KeyUnwrap,
+                expected: output_len,
+                actual: bytes.len(),
             });
         }
-        let bytes = provider.unwrap_key(algorithm, &self.bytes, ciphertext)?;
         Ok(Self {
-            bytes: zeroize::Zeroizing::new(bytes),
-            valid: self.valid,
-            implicit_rejection: false,
+            bytes,
             opaque: None,
         })
     }
-    /// Consume a completed recovery outside a content operation. Content
-    /// operations must retain the candidate until after primitive decryption.
-    /// The returned allocation is caller-owned; the caller is responsible for
-    /// zeroizing it when no longer needed (for example with `Zeroizing`).
+
+    /// The recovered key's octets. The returned allocation is caller-owned;
+    /// the caller is responsible for zeroizing it when no longer needed (for
+    /// example with `Zeroizing`).
     ///
     /// # Errors
-    /// Returns `KeyNotExportable` for an opaque handle, or `AuthenticationFailed`
-    /// when the retained recovery validity rejects the candidate.
+    /// Returns `KeyNotExportable` for an opaque handle.
     pub fn into_key(mut self) -> Result<Vec<u8>, ProviderError> {
         if self.opaque.is_some() {
             return Err(ProviderError::KeyNotExportable);
         }
-        if !self.valid() {
-            return Err(ProviderError::AuthenticationFailed);
-        }
         Ok(core::mem::take(&mut *self.bytes))
     }
-
-    /// Consume a recovery whose key leaves for a content operation that
-    /// cannot carry its validity, such as a key handed through a C
-    /// interface. A rejected RSAES-PKCS1-v1_5 recovery yields its substitute
-    /// of the same width, derived from the private key and the ciphertext so
-    /// every replay yields the same one, and nothing tells the two apart. The
-    /// returned bytes prove neither the recovery nor the content: an
-    /// unauthenticated cipher such as CBC can decrypt under a substitute
-    /// without error. An operation that decides whether to release content
-    /// uses [`Self::into_key_with_validity`] instead and consults the validity
-    /// after its content work (XML Encryption 1.1 section 6.1.2).
-    /// <https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-bleichenbacher-attack>
-    ///
-    /// # Errors
-    /// Returns `KeyNotExportable` for an opaque handle, or
-    /// `AuthenticationFailed` for an invalid recovery of a mechanism whose
-    /// failure is already public.
-    pub fn into_key_or_substitute(mut self) -> Result<zeroize::Zeroizing<Vec<u8>>, ProviderError> {
-        if self.opaque.is_some() {
-            return Err(ProviderError::KeyNotExportable);
-        }
-        // Branches on the public recovery mechanism, never on padding validity.
-        if !self.implicit_rejection && !self.valid() {
-            return Err(ProviderError::AuthenticationFailed);
-        }
-        Ok(core::mem::take(&mut self.bytes))
-    }
-
-    /// [`Self::into_key_or_substitute`] with the recovery's validity, for a
-    /// key that leaves through an interface that cannot carry it but whose
-    /// content operation can consult it once its content work is done
-    /// (XML Encryption 1.1 section 6.1.2).
-    /// <https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-bleichenbacher-attack>
-    ///
-    /// # Errors
-    /// As for [`Self::into_key_or_substitute`].
-    pub fn into_key_with_validity(
-        self,
-    ) -> Result<(zeroize::Zeroizing<Vec<u8>>, RecoveryValidity), ProviderError> {
-        // `into_key_or_substitute` hands out an implicitly rejected recovery
-        // whatever its validity, which travels with it here, and fails any
-        // other mechanism's invalid recovery at once.
-        let validity = RecoveryValidity(self.valid);
-        self.into_key_or_substitute().map(|key| (key, validity))
-    }
 }
 
-/// Whether a key recovery was valid, kept apart from its key so the content
-/// operation the key serves consults it only after its content work. Debug
-/// output never shows it.
-#[cfg(feature = "xmlenc")]
-#[derive(Clone, Copy)]
-pub struct RecoveryValidity(subtle::Choice);
-
-#[cfg(feature = "xmlenc")]
-impl RecoveryValidity {
-    /// The validity of keys whose recovery cannot be rejected implicitly.
-    #[must_use]
-    pub fn accepted() -> Self {
-        Self(subtle::Choice::from(1))
-    }
-
-    /// The validity of keys recovered by `self` and by `other` together.
-    #[must_use]
-    pub fn and(self, other: Self) -> Self {
-        Self(self.0 & other.0)
-    }
-
-    /// Whether every recovery was valid. Consult only once the content work
-    /// the keys served is done.
-    #[must_use]
-    pub fn is_valid(self) -> bool {
-        bool::from(self.0)
-    }
-}
-
-#[cfg(feature = "xmlenc")]
-impl Default for RecoveryValidity {
-    fn default() -> Self {
-        Self::accepted()
-    }
-}
-
-#[cfg(feature = "xmlenc")]
-impl core::fmt::Debug for RecoveryValidity {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("RecoveryValidity").finish_non_exhaustive()
-    }
-}
 #[cfg(all(feature = "aws-lc-fips", feature = "xmlenc"))]
 pub use aws_lc::AwsLcRsaPrivateKey;
 #[cfg(feature = "aws-lc-fips")]
@@ -3392,10 +3244,9 @@ mod tests {
 
     #[cfg(feature = "xmlenc")]
     #[test]
-    fn recovered_candidate_equality_includes_every_byte_and_validity() {
-        // Deduplication must retain distinct candidates, including equal real/
-        // rejection bytes with different validity. Timing is ensured by ct_eq,
-        // not by a flaky wall-clock assertion.
+    fn recovered_candidate_equality_includes_every_byte() {
+        // Deduplication must retain distinct candidates. Timing is ensured by
+        // ct_eq, not by a flaky wall-clock assertion.
         let reference = RecoveredContentKey::confirmed(vec![0x52; 32]);
         assert!(reference.same_candidate(&RecoveredContentKey::confirmed(vec![0x52; 32])));
         for index in 0..32 {
@@ -3404,35 +3255,6 @@ mod tests {
             assert!(!reference.same_candidate(&RecoveredContentKey::confirmed(bytes)));
         }
         assert!(!reference.same_candidate(&RecoveredContentKey::confirmed(vec![0x52; 16])));
-        for left in [0, 1] {
-            for right in [0, 1] {
-                let mut a = RecoveredContentKey::confirmed(vec![0x52; 32]);
-                let mut b = RecoveredContentKey::confirmed(vec![0x52; 32]);
-                a.valid = subtle::Choice::from(left);
-                b.valid = subtle::Choice::from(right);
-                assert_eq!(a.same_candidate(&b), left == right);
-            }
-        }
-    }
-
-    #[cfg(feature = "xmlenc")]
-    #[test]
-    fn a_failed_public_recovery_fails_when_its_validity_is_carried() {
-        // Only an implicitly rejected recovery hides its failure behind a
-        // substitute; any other mechanism's failure is already public, so
-        // handing the key out with its validity fails at once, as handing
-        // it out without its validity does.
-        let mut key = RecoveredContentKey::confirmed(vec![0x52; 16]);
-        key.valid = subtle::Choice::from(0);
-        assert!(matches!(
-            key.into_key_with_validity(),
-            Err(ProviderError::AuthenticationFailed)
-        ));
-        let (bytes, validity) = RecoveredContentKey::confirmed(vec![0x52; 16])
-            .into_key_with_validity()
-            .expect("a confirmed key is handed out");
-        assert_eq!(*bytes, vec![0x52; 16]);
-        assert!(validity.is_valid());
     }
 
     #[cfg(all(feature = "legacy-algorithms", feature = "xmlenc"))]

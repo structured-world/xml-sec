@@ -183,9 +183,6 @@ pub(crate) struct Spent {
     /// The limit that refused work of the operation: its budget is spent,
     /// so the operation ends wherever its parts hand it back.
     pub(crate) refused_by: Option<super::transforms::ctx::Limit>,
-    /// Whether the keys the operation recovered were recovered validly,
-    /// consulted only once its content work is done.
-    pub(crate) recovery: xml_sec::provider::RecoveryValidity,
     /// The side of the operation that uses the keys its `KeyInfo` reads
     /// find, fixed by its outermost read and handed to nested ones.
     pub(crate) serves: Option<Side>,

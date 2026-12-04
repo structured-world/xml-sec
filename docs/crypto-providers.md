@@ -318,8 +318,9 @@ cannot bypass an advertised agreement source.
 Nested encrypted keys resolve through the distinct
 `resolve_key_encryption_keys_with_policy` callback. Its consuming algorithm is
 the actual key-wrap algorithm, not a same-width content-cipher proxy. Every
-level shares the operation budget and preserves implicit-rejection state until
-final content authentication. Non-exportable handles are never converted into
+level shares the operation budget; a key an implicitly rejecting recovery
+yielded unwraps or fails exactly as any key does, so no level reveals the
+padding. Non-exportable handles are never converted into
 software keys to satisfy an unsupported provider operation.
 
 `EncryptedDataBuilder::derived_key` retains an explicit KDF request and a

@@ -921,137 +921,6 @@ fn a_recipient_past_the_resource_limit_ends_the_key_read() {
     }
 }
 
-#[cfg(feature = "legacy-algorithms")]
-#[test]
-fn a_rejected_key_recovery_fails_the_decryption_after_its_content_work() {
-    // A key recovered by RSAES-PKCS1-v1_5 may be the substitute of a rejected
-    // recovery; even when content decryption succeeds with it, the operation
-    // fails once its content work is done.
-    own_process();
-    let plaintext = b"decrypted with a substitute";
-    // SAFETY: the library, a document, contexts and keys set up and
-    // released here, on this thread alone.
-    unsafe {
-        start_up();
-        let (cipher, _) = encrypted(aes128_cbc(), plaintext);
-        let doc = parsed(&format!(
-            "{}{cipher}{}",
-            concat!(
-                "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
-                "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
-                "<CipherData><CipherValue>",
-            ),
-            "</CipherValue></CipherData></EncryptedData>"
-        ));
-        let (_, rejected) = xml_sec::provider::RecoveredContentKey::recovery(
-            zeroize::Zeroizing::new(vec![0; 16]),
-            subtle::Choice::from(0),
-        )
-        .into_key_with_validity()
-        .expect("an exportable recovery");
-        for (validity, decrypts) in [
-            (xml_sec::provider::RecoveryValidity::accepted(), true),
-            (rejected, false),
-        ] {
-            let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
-            (*ctx).enc_key = aes_key();
-            crate::ffi::transforms::ctx::run_budget(&raw mut (*ctx).transform_ctx).recovery =
-                validity;
-            let (result, reasons) = reported(|| {
-                xmlSecEncCtxDecryptToBuffer(
-                    ctx,
-                    xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
-                )
-            });
-            assert_eq!(!result.is_null(), decrypts, "{reasons:?}");
-            xmlSecEncCtxDestroy(ctx);
-        }
-        xsFreeDoc(doc.cast());
-        shut_down();
-    }
-}
-
-#[cfg(feature = "legacy-algorithms")]
-#[test]
-fn a_rejected_key_recovery_fails_as_a_wrong_key_does() {
-    // A rejected RSAES-PKCS1-v1_5 recovery yields a substitute unknown to the
-    // sender, so its content work passes the CBC padding check for some
-    // ciphertexts and not for others. Both outcomes must report what a wrong
-    // key reports, or the outcome tells a rejected recovery from an accepted
-    // one (XML Encryption 1.1 sections 6.1.2 and 6.7).
-    own_process();
-    // SAFETY: the library, a document, contexts and keys set up and
-    // released here, on this thread alone.
-    unsafe {
-        start_up();
-        let decrypt = |doc: *mut crate::ffi::tree::XmlDoc,
-                       validity: xml_sec::provider::RecoveryValidity,
-                       key: [u8; 16]| {
-            let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
-            (*ctx).enc_key = aes_key_of(key);
-            crate::ffi::transforms::ctx::run_budget(&raw mut (*ctx).transform_ctx).recovery =
-                validity;
-            let (result, reasons) = reported(|| {
-                xmlSecEncCtxDecryptToBuffer(
-                    ctx,
-                    xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
-                )
-            });
-            xmlSecEncCtxDestroy(ctx);
-            (result.is_null(), reasons)
-        };
-        // A wrong key: its content work fails the padding check. The IV is
-        // random and the check reads the last octet alone, so a wrong key
-        // passes it for about one ciphertext in sixteen; such a ciphertext is
-        // drawn again.
-        let (doc, wrong) = loop {
-            let (cipher, _) = encrypted(aes128_cbc(), b"decrypted with a substitute");
-            let doc = parsed(&format!(
-                "{}{cipher}{}",
-                concat!(
-                    "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
-                    "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
-                    "<CipherData><CipherValue>",
-                ),
-                "</CipherValue></CipherData></EncryptedData>"
-            ));
-            let (failed, reasons) = decrypt(
-                doc,
-                xml_sec::provider::RecoveryValidity::accepted(),
-                [0x11; 16],
-            );
-            if failed {
-                break (doc, reasons);
-            }
-            xsFreeDoc(doc.cast());
-        };
-        let rejected = || {
-            xml_sec::provider::RecoveredContentKey::recovery(
-                zeroize::Zeroizing::new(vec![0; 16]),
-                subtle::Choice::from(0),
-            )
-            .into_key_with_validity()
-            .expect("an exportable recovery")
-            .1
-        };
-        let mut outcomes = vec![wrong];
-        // Substitutes whose content work fails and passes the check.
-        for key in [[0x11; 16], [0x5a; 16]] {
-            let (failed, reasons) = decrypt(doc, rejected(), key);
-            assert!(failed, "{reasons:?}");
-            outcomes.push(reasons);
-        }
-        assert_eq!(
-            outcomes[0].first(),
-            Some(&crate::ffi::errors::R_INVALID_DATA)
-        );
-        assert_eq!(outcomes[1], outcomes[0], "a failing substitute");
-        assert_eq!(outcomes[2], outcomes[0], "a passing substitute");
-        xsFreeDoc(doc.cast());
-        shut_down();
-    }
-}
-
 #[test]
 fn a_wrapped_key_is_recovered_on_the_signing_side() {
     // An EncryptedKey that already carries its ciphertext is a transported
@@ -1175,160 +1044,6 @@ fn a_nested_key_reference_takes_the_policy_of_the_operation_its_key_serves() {
             );
             crate::ffi::keys::xmlSecKeyDestroy(key);
             crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(read);
-        }
-        xmlSecKeysMngrDestroy(mngr);
-        xsFreeDoc(doc.cast());
-        shut_down();
-    }
-}
-
-#[cfg(feature = "legacy-algorithms")]
-#[test]
-fn a_failed_recipient_leaves_no_rejected_recovery_behind() {
-    // Work counts are shared by every recipient a key read tries, but a
-    // recovery's validity belongs to the key it yields: a recipient that
-    // fails (a wrap unlocked by a rejected PKCS #1 v1.5 recovery), or that
-    // returns without installing a key as libxmlsec1 does by default, does
-    // not fail the decryption a later recipient's key serves; one that
-    // installs its substitute keeps the rejection.
-    own_process();
-    let (_, rejected) = xml_sec::provider::RecoveredContentKey::recovery(
-        zeroize::Zeroizing::new(vec![0; 16]),
-        subtle::Choice::from(0),
-    )
-    .into_key_with_validity()
-    .expect("an exportable recovery");
-    // SAFETY: the library and contexts set up and released here, on this
-    // thread alone.
-    unsafe {
-        start_up();
-        for (done, installs, valid) in [(-1, false, true), (0, false, true), (0, true, false)] {
-            let read = crate::ffi::keyinfo::xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
-            (*read).operation = crate::ffi::transforms::OPERATION_DECRYPT;
-            let pin = crate::ffi::policy::SlotPin::hold(
-                &raw mut (*read).reserved0,
-                crate::ffi::errors::here!("test"),
-            )
-            .expect("a revision is published");
-            assert_eq!(super::encrypted_key::xmlSecKeyInfoCtxCreateEncCtx(read), 0);
-            let enc = (*read).enc_ctx.cast::<XmlSecEncCtx>();
-            super::encrypted_key::within_key_info(
-                read,
-                enc,
-                || {
-                    crate::ffi::transforms::ctx::run_budget(&raw mut (*enc).transform_ctx)
-                        .recovery = rejected;
-                    done
-                },
-                || installs,
-            );
-            let spent = crate::ffi::policy::spent((*read).reserved0)
-                .expect("the read is pinned")
-                .get();
-            assert_eq!(
-                spent.recovery.is_valid(),
-                valid,
-                "a recipient returning {done}, installing a key: {installs}"
-            );
-            drop(pin);
-            crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(read);
-        }
-        shut_down();
-    }
-}
-
-/// The recovery validity [`validity_lookup`] reports for the key it hands
-/// out.
-#[cfg(feature = "legacy-algorithms")]
-static LOOKUP_VALIDITY: std::sync::Mutex<Option<xml_sec::provider::RecoveryValidity>> =
-    std::sync::Mutex::new(None);
-
-/// A key manager's lookup that hands back [`aes_key`] for an element without
-/// a `KeyInfo`, as a recovery of [`LOOKUP_VALIDITY`], and reads the `KeyInfo`
-/// of any other.
-#[cfg(feature = "legacy-algorithms")]
-unsafe extern "C" fn validity_lookup(
-    node: *mut XmlNode,
-    ctx: *mut XmlSecKeyInfoCtx,
-) -> *mut XmlSecKey {
-    if node.is_null() {
-        let validity = LOOKUP_VALIDITY
-            .lock()
-            .expect("one test thread")
-            .expect("a validity to report");
-        // SAFETY: the read context the operation passes.
-        let spent = unsafe { crate::ffi::policy::spent((*ctx).reserved0) }
-            .expect("the key read is a part of the operation");
-        spent.set(crate::ffi::policy::Spent {
-            recovery: validity,
-            ..spent.get()
-        });
-    }
-    // SAFETY: by this callback's contract.
-    unsafe { kek_or_read(node, ctx) }
-}
-
-#[cfg(feature = "legacy-algorithms")]
-#[test]
-fn a_recovery_validity_travels_with_the_key_a_key_info_read_yields() {
-    // The validity of a recovery made while an EncryptedKey's KEK is read
-    // reaches the operation the KeyInfo read serves: an accepted one lets
-    // the content out, a rejected one fails the decryption once its content
-    // work is done.
-    own_process();
-    let (_, rejected) = xml_sec::provider::RecoveredContentKey::recovery(
-        zeroize::Zeroizing::new(vec![0; 16]),
-        subtle::Choice::from(0),
-    )
-    .into_key_with_validity()
-    .expect("an exportable recovery");
-    let plaintext = b"released only when accepted";
-    // SAFETY: the library, documents, contexts, keys and a manager set up and
-    // released here, on this thread alone.
-    unsafe {
-        start_up();
-        let (wrapped, _) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x5a; 16]);
-        let (cipher, _) = encrypted(aes128_cbc(), plaintext);
-        let doc = parsed(&format!(
-            "{}{wrapped}{}{cipher}{}",
-            concat!(
-                "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
-                "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
-                "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
-                "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
-                "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
-                "<CipherData><CipherValue>",
-            ),
-            "</CipherValue></CipherData></EncryptedKey></KeyInfo><CipherData><CipherValue>",
-            "</CipherValue></CipherData></EncryptedData>"
-        ));
-        let mngr = xmlSecKeysMngrCreate();
-        (*mngr).get_key = Some(validity_lookup);
-        for (validity, released) in [
-            (xml_sec::provider::RecoveryValidity::accepted(), true),
-            (rejected, false),
-        ] {
-            *LOOKUP_VALIDITY.lock().expect("one test thread") = Some(validity);
-            let ctx = xmlSecEncCtxCreate(mngr);
-            let read = &raw mut (*ctx).key_info_read_ctx;
-            assert_eq!(encrypted_key::xmlSecKeyInfoCtxCreateEncCtx(read), 0);
-            let (result, reasons) = reported(|| {
-                xmlSecEncCtxDecryptToBuffer(
-                    ctx,
-                    xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
-                )
-            });
-            assert_eq!(!result.is_null(), released, "{reasons:?}");
-            if released {
-                assert_eq!(
-                    std::slice::from_raw_parts(
-                        xmlSecBufferGetData(result),
-                        xmlSecBufferGetSize(result)
-                    ),
-                    plaintext
-                );
-            }
-            xmlSecEncCtxDestroy(ctx);
         }
         xmlSecKeysMngrDestroy(mngr);
         xsFreeDoc(doc.cast());
@@ -3775,8 +3490,7 @@ fn an_rsa_1_5_key_serves_every_operation_without_showing_its_padding() {
     // the private key and the ciphertext, so a signature or an encryption
     // made with the key, or another key it unwraps, is the same on every
     // replay whether the padding was accepted or not, and libxmlsec1's uses
-    // of such a key all work. Only a decryption consults the validity, once
-    // its content work is done.
+    // of such a key all work, a key it unwraps included.
     own_process();
     // SAFETY: the library, documents, contexts and a key set up and released
     // here, on this thread alone.
@@ -3846,10 +3560,108 @@ fn an_rsa_1_5_key_serves_every_operation_without_showing_its_padding() {
             !reasons.contains(&crate::ffi::errors::R_TRANSFORM_DISABLED),
             "{reasons:?}"
         );
+        // The recovered key is the KEK of a wrap made under it: the wrapped
+        // key comes out whole.
+        let (wrapped, _) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x24; 16]);
+        let unwrapped = parsed(&format!(
+            "{}{}{}{wrapped}{}",
+            concat!(
+                "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+                "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+                "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
+                "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+            ),
+            rsa_1_5_recipient(&value),
+            "</KeyInfo><CipherData><CipherValue>",
+            "</CipherValue></CipherData></EncryptedKey></KeyInfo>"
+        ));
+        for operation in operations {
+            let (key, reasons) = read_hmac_key(unwrapped, mngr, operation);
+            assert_eq!(
+                key.as_deref(),
+                Some(&[0x24_u8; 16][..]),
+                "operation {operation}: {reasons:?}"
+            );
+        }
         xmlSecKeysMngrDestroy(mngr);
-        for doc in [direct, rejected, nested] {
+        for doc in [direct, rejected, nested, unwrapped] {
             xsFreeDoc(doc.cast());
         }
+        shut_down();
+    }
+}
+
+#[cfg(feature = "legacy-algorithms")]
+#[test]
+fn content_made_under_an_rsa_1_5_key_decrypts_alike_whatever_its_padding() {
+    // Content encrypted under the key an RSAES-PKCS1-v1_5 EncryptedKey
+    // recovers, then decrypted with the same EncryptedKey, must decrypt the
+    // same way whether the padding was accepted or rejected: a rejected one
+    // yields the same substitute both times, and an outcome that differed
+    // would tell anyone who asks for both operations which paddings the
+    // private key accepts (draft-irtf-cfrg-rsa-guidance-10 section 7.3).
+    own_process();
+    // SAFETY: the library, documents, contexts and a keys manager set up and
+    // released here, on this thread alone.
+    unsafe {
+        start_up();
+        let value = rsa_1_5_transported([0x5a; 16]);
+        let mut tampered = value.clone().into_bytes();
+        let at = tampered.len() / 2;
+        tampered[at] = if tampered[at] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(tampered).expect("Base64 digits");
+        let mngr = xmlSecKeysMngrCreate();
+        (*mngr).get_key = Some(rsa_or_read);
+        let plaintext = b"chosen by whoever asks for the encryption";
+        let mut outcomes = Vec::new();
+        let encrypted_data = |recipient: &str, content: &str| {
+            parsed(&format!(
+                "{}{recipient}</KeyInfo><CipherData><CipherValue>{content}</CipherValue>\
+                 </CipherData></EncryptedData>",
+                concat!(
+                    "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+                    "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+                    "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+                ),
+            ))
+        };
+        for cipher_value in [&value, &tampered] {
+            let recipient = rsa_1_5_recipient(cipher_value);
+            let template = encrypted_data(&recipient, "");
+            let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(template.cast());
+            let ctx = xmlSecEncCtxCreate(mngr);
+            let (status, reasons) = reported(|| {
+                xmlSecEncCtxBinaryEncrypt(ctx, root, plaintext.as_ptr(), plaintext.len())
+            });
+            assert_eq!(status, 0, "{reasons:?}");
+            // The content the encryption returned, presented again with the
+            // EncryptedKey the requester chose, which the encryption may have
+            // rewritten in its own output.
+            let content =
+                xml_sec_libxml2::ffi::tree::xsNodeGetContent((*ctx).cipher_value_node.cast());
+            let content_text = std::ffi::CStr::from_ptr(content.cast())
+                .to_string_lossy()
+                .into_owned();
+            crate::ffi::free(content.cast());
+            xmlSecEncCtxDestroy(ctx);
+            xsFreeDoc(template.cast());
+            let doc = encrypted_data(&recipient, &content_text);
+            let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+            let ctx = xmlSecEncCtxCreate(mngr);
+            let (result, reasons) = reported(|| xmlSecEncCtxDecryptToBuffer(ctx, root));
+            outcomes.push((!result.is_null()).then(|| {
+                std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result))
+                    .to_vec()
+            }));
+            assert!(!result.is_null(), "{reasons:?}");
+            xmlSecEncCtxDestroy(ctx);
+            xsFreeDoc(doc.cast());
+        }
+        assert_eq!(
+            outcomes,
+            [Some(plaintext.to_vec()), Some(plaintext.to_vec())]
+        );
+        xmlSecKeysMngrDestroy(mngr);
         shut_down();
     }
 }

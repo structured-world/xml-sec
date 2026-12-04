@@ -4,10 +4,13 @@
 //! `src/algorithms/pkcs1v15.rs` (MIT OR Apache-2.0), first adapted from the
 //! sadco-io/sad-rsa 0.10.2 fork of it.
 //! RSA arithmetic, blinding and fault checking remain in that dependency.
-//! Unlike its general-message API, this adapter retains padding validity for
-//! the enclosing content operation and never exposes a variable-length result.
-//! A rejected padding yields the deterministic implicit-rejection substitute
-//! of draft-irtf-cfrg-rsa-guidance-10 section 7.2, not a random value.
+//! Unlike its general-message API, this adapter never exposes padding
+//! validity or a variable-length result: a rejected padding yields the
+//! deterministic implicit-rejection substitute of
+//! draft-irtf-cfrg-rsa-guidance-10 section 7.2.
+//! The generic fixed-length decryption with implicit rejection moves to the
+//! shared `structured-pkix` crate (signature-primitives#405); this module
+//! keeps the XML Encryption content-key widths and the provider integration.
 
 use crypto_bigint::{BoxedUint, CtAssign, CtLt};
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -131,7 +134,11 @@ pub(super) fn recover(
     for (output, recovered) in output.iter_mut().zip(&encoded[delimiter + 1..]) {
         *output = u8::conditional_select(output, recovered, valid);
     }
-    Ok(RecoveredContentKey::recovery(output, valid))
+    // The validity selected the octets and goes no further: nothing after the
+    // recovery can tell the recovered key from the substitute.
+    Ok(RecoveredContentKey::confirmed(core::mem::take(
+        &mut *output,
+    )))
 }
 
 #[cfg(test)]

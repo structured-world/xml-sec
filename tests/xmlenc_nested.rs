@@ -1325,53 +1325,59 @@ fn an_unsupported_nested_method_falls_through_to_the_next_nested_key() {
 
 #[cfg(feature = "legacy-algorithms")]
 #[test]
-fn nested_implicit_rejection_reaches_final_content_authentication() {
+fn a_nested_rsa_1_5_rejection_fails_as_a_wrong_kek_does() {
     use xml_sec::rsa_encoding::RsaPrivateKeyEncoding as _;
-    // A nested RSA-1.5 rejection must not become an early AES-KW oracle.
-    // Even a failed intermediate unwrap carries fallback bytes to final GCM.
+    // A nested RSA-1.5 rejection must not become an AES-KW oracle: its
+    // substitute KEK fails the unwrap exactly as an accepted padding that
+    // transports a wrong KEK does, so the two outcomes are the same.
     let private =
         rsa::PrivateKey::from_pkcs8_pem(include_str!("fixtures/keys/rsa/rsa-2048-key.pem"))
             .unwrap();
+    let public = xml_sec::provider::RustCryptoRsaPublicKey::new(private.to_public_key());
+    let wrong_kek = RUST_CRYPTO_PROVIDER
+        .transport_pkcs1v15(&public, &[9; 16])
+        .expect("a valid RSA-1.5 ciphertext");
     let resolver = xml_sec::xmlenc::PrivateKeyDecryptor::new(private);
-    let inner = key("").replace("kw-aes128", "rsa-1_5").replace(
-        "<x:CipherValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</x:CipherValue>",
-        &format!(
-            "<x:CipherValue>{}</x:CipherValue>",
-            STANDARD.encode(&[0; 256]).expect("test encoding")
-        ),
-    );
-    let wrapped = RUST_CRYPTO_PROVIDER
-        .wrap_key(KeyWrapAlgorithm::AesKw128, &[7; 16], &[3; 16])
-        .unwrap();
-    let outer = key(&format!("<d:KeyInfo>{inner}</d:KeyInfo>")).replacen(
-        "<x:CipherValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</x:CipherValue>",
-        &format!(
-            "<x:CipherValue>{}</x:CipherValue>",
-            STANDARD.encode(&wrapped).expect("test encoding")
-        ),
-        1,
-    );
-    let generated = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
-        .direct_key([3; 16])
-        .encrypt_binary(b"private fallback")
-        .unwrap();
-    let parsed = parse_encrypted_data(&generated.encrypted_data_xml).unwrap();
-    let wire = data(&outer).replace(
-        "<x:CipherValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==</x:CipherValue>",
-        &format!(
-            "<x:CipherValue>{}</x:CipherValue>",
-            parsed.cipher_data.inline_value().unwrap()
-        ),
-    );
-    let policy = xml_sec::policy::DecryptionPolicy {
-        key_transport_algorithms: Some(
-            [xml_sec::xmlenc::KeyTransportAlgorithm::RsaPkcs1v15].into(),
-        ),
-        ..Default::default()
-    };
-    let result = DecryptContext::new(&resolver).policy(policy).decrypt(&wire);
-    assert!(
-        matches!(result, Err(XmlEncError::AeadAuthenticationFailed)),
-        "{result:?}"
-    );
+    let mut outcomes = Vec::new();
+    for transported in [vec![0; 256], wrong_kek] {
+        let inner = key("").replace("kw-aes128", "rsa-1_5").replace(
+            "<x:CipherValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</x:CipherValue>",
+            &format!(
+                "<x:CipherValue>{}</x:CipherValue>",
+                STANDARD.encode(&transported).expect("test encoding")
+            ),
+        );
+        let wrapped = RUST_CRYPTO_PROVIDER
+            .wrap_key(KeyWrapAlgorithm::AesKw128, &[7; 16], &[3; 16])
+            .unwrap();
+        let outer = key(&format!("<d:KeyInfo>{inner}</d:KeyInfo>")).replacen(
+            "<x:CipherValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</x:CipherValue>",
+            &format!(
+                "<x:CipherValue>{}</x:CipherValue>",
+                STANDARD.encode(&wrapped).expect("test encoding")
+            ),
+            1,
+        );
+        let generated = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+            .direct_key([3; 16])
+            .encrypt_binary(b"private fallback")
+            .unwrap();
+        let parsed = parse_encrypted_data(&generated.encrypted_data_xml).unwrap();
+        let wire = data(&outer).replace(
+            "<x:CipherValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==</x:CipherValue>",
+            &format!(
+                "<x:CipherValue>{}</x:CipherValue>",
+                parsed.cipher_data.inline_value().unwrap()
+            ),
+        );
+        let policy = xml_sec::policy::DecryptionPolicy {
+            key_transport_algorithms: Some(
+                [xml_sec::xmlenc::KeyTransportAlgorithm::RsaPkcs1v15].into(),
+            ),
+            ..Default::default()
+        };
+        let result = DecryptContext::new(&resolver).policy(policy).decrypt(&wire);
+        outcomes.push(format!("{:?}", result.expect_err("no KEK unwraps the key")));
+    }
+    assert_eq!(outcomes[0], outcomes[1]);
 }

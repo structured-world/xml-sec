@@ -95,9 +95,6 @@ pub(crate) struct RunBudget {
     /// operation rather than one reference, and a later read is refused
     /// naming this limit.
     pub(crate) refused_by: Option<Limit>,
-    /// Whether the keys the run's transports recovered were recovered
-    /// validly, consulted only once the operation's content work is done.
-    pub(crate) recovery: xml_sec::provider::RecoveryValidity,
     /// The side of the operation that uses the keys the run's transports
     /// recover, handed down by the `KeyInfo` read that runs the chain.
     pub(crate) serves: Option<policy::Side>,
@@ -287,7 +284,6 @@ pub(crate) unsafe fn run_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spent {
             xpath_expressions: run.xpath_expressions,
             key_establishment: run.key_establishment,
             refused_by: run.refused_by,
-            recovery: run.recovery,
             serves: run.serves,
             supplied: run.supplied,
         },
@@ -437,11 +433,8 @@ pub(crate) unsafe fn take_spent(ctx: *mut XmlSecTransformCtx, spent: policy::Spe
     run.xml_parse = spent.xml_parse;
     run.xpath_expressions = spent.xpath_expressions;
     run.key_establishment = spent.key_establishment;
-    // A refusal is never taken back by what a part hands over, nor is an
-    // invalid recovery: `spent` carries only the recovery of the key the
-    // part yields, a failed recipient's being dropped where it is tried.
+    // A refusal is never taken back by what a part hands over.
     run.refused_by = run.refused_by.or(spent.refused_by);
-    run.recovery = run.recovery.and(spent.recovery);
     run.serves = run.serves.or(spent.serves);
     // Exactly the bytes of the operation the part serves: a run left from an
     // earlier operation keeps no pointer to bytes it no longer reads.

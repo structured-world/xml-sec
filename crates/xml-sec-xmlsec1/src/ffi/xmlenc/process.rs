@@ -1475,10 +1475,12 @@ unsafe fn admit_key_method(ctx: &mut XmlSecEncCtx, here: errors::Here) -> bool {
     }
     // An RSAES-PKCS1-v1_5 recovery serves every use libxmlsec1 makes of it:
     // a rejected padding yields a substitute derived from the private key and
-    // the ciphertext, so a signature, an encryption or an unwrapped key made
-    // with it is the same on every replay whether the padding was accepted or
-    // not (draft-irtf-cfrg-rsa-guidance-10 section 7.3). Only a decryption
-    // consults the validity, once its content work is done.
+    // the ciphertext, and no operation, decryption included, consults the
+    // padding, so a signature, an encryption, an unwrapped key or a decryption
+    // made with the key behaves the same on every replay whether the padding
+    // was accepted or not (draft-irtf-cfrg-rsa-guidance-10 section 7.3).
+    // Consulting it after decryption's content work would tell the two apart
+    // for content encrypted under the same key.
     // https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-bleichenbacher-attack
     true
 }
@@ -1709,18 +1711,12 @@ unsafe fn cipher_reference_resources(
 /// `transforms`: the parse work it spent (a `CipherReference`'s transforms
 /// parsing a resource) joins the operation's, so a plaintext parse counts on
 /// from it; the core ran within what the operation left, so the sum stays
-/// within the policy's maximum. A key recovered by RSAES-PKCS1-v1_5 may be
-/// the substitute of a rejected recovery, whose validity is consulted
-/// only now, after the content work: whatever that work yielded, a rejected
-/// recovery fails as a wrong key's content work does, as the core's own
-/// decryption fails it, so the outcome reveals nothing of the padding (XML
-/// Encryption 1.1 sections 6.1.2 and 6.7).
+/// within the policy's maximum.
 ///
 /// # Safety
 /// `transforms` is an initialized context.
 unsafe fn settle_decryption(
     transforms: *mut super::super::transforms::ctx::XmlSecTransformCtx,
-    algorithm: DataEncryptionAlgorithm,
     decrypted: Result<
         (xml_sec::policy::Audited<DecryptedContent>, usize),
         xml_sec::xmlenc::XmlEncError,
@@ -1730,15 +1726,6 @@ unsafe fn settle_decryption(
     let run = unsafe { run_budget(transforms) };
     if let Ok((_, spent)) = &decrypted {
         run.xml_parse += spent;
-    }
-    if !run.recovery.is_valid() {
-        if let Ok((audited, _)) = decrypted {
-            match audited.output {
-                DecryptedContent::Xml(text) => drop(Zeroizing::new(text)),
-                DecryptedContent::Bytes(bytes) => drop(Zeroizing::new(bytes)),
-            }
-        }
-        return Err(xml_sec::xmlenc::XmlEncError::rejected_recovery(algorithm));
     }
     decrypted.map(|(audited, _)| audited)
 }
@@ -2203,7 +2190,7 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     }
     let decrypted = context.decrypt_in_document_counting_parse_work(&document, target);
     // SAFETY: the context's own transform context.
-    let decrypted = unsafe { settle_decryption(&raw mut ctx.transform_ctx, algorithm, decrypted) };
+    let decrypted = unsafe { settle_decryption(&raw mut ctx.transform_ctx, decrypted) };
     let plaintext = match decrypted.map(|audited| audited.output) {
         Ok(DecryptedContent::Xml(text)) => Zeroizing::new(text.into_bytes()),
         Ok(DecryptedContent::Bytes(bytes)) => Zeroizing::new(bytes),
