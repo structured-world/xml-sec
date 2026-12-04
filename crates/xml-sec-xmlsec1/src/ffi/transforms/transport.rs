@@ -429,8 +429,14 @@ fn recover_pkcs1v15(
         .import_recovery_key(private)
         .map_err(|error| error.to_string())?;
     validate_key_recovery_key(recovery.as_ref(), policy).map_err(|error| error.to_string())?;
+    // A transform run keeps no account; one run recovers one key.
     provider
-        .recover_pkcs1v15(recovery.as_ref(), &transport.data, expected)
+        .recover_pkcs1v15(
+            recovery.as_ref(),
+            &transport.data,
+            expected,
+            &xml_sec::provider::unaccounted_execution(),
+        )
         .and_then(xml_sec::provider::RecoveredContentKey::into_key)
         .map(Zeroizing::new)
         .map_err(|error| error.to_string())

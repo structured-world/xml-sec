@@ -261,9 +261,7 @@ pub fn compute_digest(algorithm: DigestAlgorithm, data: &[u8]) -> Vec<u8> {
 /// no ceiling because one state lives per call or per Reference, whose number
 /// policy bounds; an allocator refusal still comes back typed.
 pub(crate) fn digest_memory() -> structured_asn1::memory::Memory {
-    structured_asn1::memory::Memory::new(alloc::sync::Arc::new(
-        structured_asn1::memory::MemoryAccount::new(usize::MAX, usize::MAX),
-    ))
+    crate::provider::unaccounted_execution()
 }
 
 /// Compute a digest with an explicitly selected provider, under `memory`.

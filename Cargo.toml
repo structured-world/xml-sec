@@ -430,7 +430,14 @@ pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 # Measurement hooks only; no checks are bypassed and no timers run in production.
 benchmark-internals = ["xmldsig", "rustcrypto", "xmlenc", "c14n", "xml-backends-all"]
 benchmark-alloc = ["benchmark-internals"]
-legacy-algorithms = ["dep:ripemd", "dep:md-5", "dep:des", "structured-asn1/legacy-hmac"]
+legacy-algorithms = [
+    "dep:ripemd",
+    "dep:md-5",
+    "dep:des",
+    "structured-asn1/legacy-hmac",
+    # RSAES-PKCS1-v1_5 key recovery with implicit rejection.
+    "structured-pkix?/rsa",
+]
 default = ["std", "xmldsig", "rustcrypto", "xmldsig-sign", "xmlenc", "c14n", "xml-backend-xmloxide"]
 std = [
     "thiserror/std",

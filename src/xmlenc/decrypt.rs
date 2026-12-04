@@ -1762,10 +1762,13 @@ impl DecryptionKeyResolver for PrivateKeyDecryptor {
         #[cfg(feature = "legacy-algorithms")]
         if transport == KeyTransportAlgorithm::RsaPkcs1v15 {
             provider.require_capability(crate::provider::ProviderCapability::Pkcs1v15Recovery)?;
+            // A decryption keeps no account; the recipient and key-candidate
+            // counts of its policy bound the recoveries.
             return Ok(vec![provider.recover_pkcs1v15(
                 self.key.as_ref(),
                 &ciphertext,
                 algorithm.key_len(),
+                &crate::provider::unaccounted_execution(),
             )?]);
         }
         let method = &key.encryption_method;
@@ -1885,12 +1888,18 @@ impl PrivateKeyDecryptor {
                 }
                 provider
                     .require_capability(crate::provider::ProviderCapability::Pkcs1v15Recovery)?;
-                // Recovery conceals padding/range rejection with a random CEK;
-                // only operational provider failures propagate here. The RFC
-                // padding-error rule is RFC 8017 §7.2.2's note:
+                // Recovery conceals padding/range rejection with a deterministic
+                // substitute; only operational provider failures propagate
+                // here. The RFC padding-error rule is RFC 8017 §7.2.2's note:
                 // https://www.rfc-editor.org/rfc/rfc8017#section-7.2.2.
+                // A decryption keeps no account; its policy bounds recoveries.
                 provider
-                    .recover_pkcs1v15(self.key.as_ref(), &wrapped, algorithm.key_len())
+                    .recover_pkcs1v15(
+                        self.key.as_ref(),
+                        &wrapped,
+                        algorithm.key_len(),
+                        &crate::provider::unaccounted_execution(),
+                    )
                     .map_err(XmlEncError::Provider)
             }
             KeyTransportAlgorithm::RsaOaepMgf1p => self.decrypt_oaep_mgf1p(
@@ -4242,8 +4251,9 @@ mod tests {
             key: &dyn crate::provider::KeyRecoveryKey,
             ciphertext: &[u8],
             key_len: usize,
+            memory: &structured_asn1::memory::Memory,
         ) -> Result<crate::provider::RecoveredContentKey, crate::provider::ProviderError> {
-            key.recover_pkcs1v15(self, ciphertext, key_len)
+            key.recover_pkcs1v15(self, ciphertext, key_len, memory)
         }
         fn name(&self) -> &'static str {
             "permissive-unwrap-test"

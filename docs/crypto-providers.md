@@ -115,7 +115,8 @@ These traits operate on the RustCrypto `rsa` keys, whose bundled encoding featur
 stays disabled: public keys are read by the shared PKIX reader under the
 operation's resource account, and explicit PSS key parameters, which the bare
 key type cannot retain, are refused rather than discarded. RSA validation,
-arithmetic, blinding, and implicit rejection remain in `rsa`; operation
+arithmetic and blinding remain in `rsa`; RSAES-PKCS1-v1_5 implicit rejection is
+the shared `structured-pkix` primitive over that private operation; operation
 dispatch still belongs to `CryptoProvider`. Private serialized-component buffers
 and DER/PEM output documents are zeroized. This narrow adaptation does not fork
 the RSA engine or introduce a second cryptographic implementation.

@@ -1,141 +1,133 @@
-//! Fixed-width session-key adaptation of `rsa` PKCS#1 v1.5 recovery.
+//! XML Encryption content-key recovery over the shared RSAES-PKCS1-v1_5
+//! implicit rejection of `structured-pkix`.
 //!
-//! Source: `RustCrypto` `rsa`, src/pkcs1v15.rs and
-//! `src/algorithms/pkcs1v15.rs` (MIT OR Apache-2.0), first adapted from the
-//! sadco-io/sad-rsa 0.10.2 fork of it.
-//! RSA arithmetic, blinding and fault checking remain in that dependency.
-//! Unlike its general-message API, this adapter never exposes padding
-//! validity or a variable-length result: a rejected padding yields the
-//! deterministic implicit-rejection substitute of
-//! draft-irtf-cfrg-rsa-guidance-10 section 7.2.
-//! The generic fixed-length decryption with implicit rejection moves to the
-//! shared `structured-pkix` crate (signature-primitives#405); this module
-//! keeps the XML Encryption content-key widths and the provider integration.
+//! The shared primitive owns the fixed-length decryption with implicit
+//! rejection of draft-irtf-cfrg-rsa-guidance-10 section 7: range
+//! normalization, the IRPRF substitute and the constant-time selection, with
+//! no validity output. This module keeps the XML Encryption content-key
+//! widths and supplies the `RustCrypto` key as the backend of its blinded,
+//! fault-checked private operation.
 
-use crypto_bigint::{BoxedUint, CtAssign, CtLt};
-use hmac::{Hmac, KeyInit as _, Mac as _};
+use crypto_bigint::BoxedUint;
 use rsa::{
     PrivateKey as RsaPrivateKey,
     traits::{PrivateKeyParts as _, PublicKeyParts},
 };
-use sha2::{Digest as _, Sha256};
-use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+use structured_asn1::memory::{Memory, MemoryError, Work};
+use structured_pkix::rsa::{ImplicitRejectionError, ImplicitRejectionKey};
 use zeroize::Zeroizing;
 
 use super::{CryptoProvider, ProviderError, ProviderInputError, ProviderRng, RecoveredContentKey};
 
-/// The implicit rejection pseudo-random function (IRPRF) of
-/// draft-irtf-cfrg-rsa-guidance-10 section 7.1: the left-most octets of
-/// HMAC-SHA256(KDK, I || label || bitLength) for I = 0, 1, ...
-/// <https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-rsa-guidance-10#section-7.1>
-fn irprf(kdk: &[u8], label: &[u8], output: &mut [u8]) -> Result<(), ProviderError> {
-    // The output is an RSA modulus width, which the key import bounds far
-    // below the 8192 octets the function allows.
-    let bit_length = output
-        .len()
-        .checked_mul(8)
-        .and_then(|bits| u16::try_from(bits).ok())
-        .ok_or(ProviderError::InvalidInput(
-            ProviderInputError::PrimitiveInitialization("RSA modulus width"),
-        ))?;
-    let keyed = Hmac::<Sha256>::new_from_slice(kdk).expect("HMAC accepts a 32-octet key");
-    for (iteration, chunk) in output.chunks_mut(32).enumerate() {
-        // At most 8192 / 32 iterations, so the iterator fits two octets.
-        let iterator = u16::try_from(iteration).expect("bounded by the output width");
-        let mut mac = keyed.clone();
-        mac.update(&iterator.to_be_bytes());
-        mac.update(label);
-        mac.update(&bit_length.to_be_bytes());
-        let block = Zeroizing::new(mac.finalize().into_bytes());
-        chunk.copy_from_slice(&block[..chunk.len()]);
+/// A `RustCrypto` RSA private key as the implicit-rejection backend, drawing
+/// its blinding from the selected provider.
+struct Backend<'k> {
+    key: &'k RsaPrivateKey,
+    provider: &'k dyn CryptoProvider,
+}
+
+/// `value` as I2OSP(value, `output.len()`): its trailing octets, left-padded
+/// with zeros. The representation width follows the modulus precision, never
+/// the value, so the copy does not depend on a secret value's length.
+fn write_fixed(value: &BoxedUint, output: &mut [u8]) {
+    let encoded = Zeroizing::new(value.to_be_bytes());
+    let width = output.len();
+    let copied = encoded.len().min(width);
+    output[..width - copied].fill(0);
+    output[width - copied..].copy_from_slice(&encoded[encoded.len() - copied..]);
+}
+
+impl ImplicitRejectionKey for Backend<'_> {
+    type Error = ProviderError;
+
+    fn modulus_len(&self) -> usize {
+        self.key.size()
     }
-    Ok(())
+
+    fn write_modulus(&self, output: &mut [u8]) -> Result<(), Self::Error> {
+        write_fixed(self.key.n(), output);
+        Ok(())
+    }
+
+    fn write_private_exponent(&self, output: &mut [u8]) -> Result<(), Self::Error> {
+        // d as stored, not recomputed from the CRT parameters
+        // (draft-irtf-cfrg-rsa-guidance-10 section 7.2 step 3.1.a); d < n, so
+        // its significant octets fit the modulus width.
+        write_fixed(self.key.d(), output);
+        Ok(())
+    }
+
+    fn decrypt_in_place<W: Work>(
+        &self,
+        representative: &mut [u8],
+        work: &W,
+    ) -> Result<(), Self::Error> {
+        // One modular exponentiation over the private exponent: its bits times
+        // a multiplication of the modulus limbs, admitted before it runs. The
+        // backend's own big-integer storage is not routed through the account.
+        let limbs = self.key.n_bits_precision().div_ceil(64);
+        let units = u64::from(limbs)
+            .checked_mul(u64::from(limbs))
+            .and_then(|square| square.checked_mul(u64::from(self.key.n_bits_precision())))
+            .ok_or(ProviderError::Resource(MemoryError::WorkExceeded))?;
+        work.charge_work(units).map_err(ProviderError::Resource)?;
+        let ciphertext = BoxedUint::from_be_slice(representative, self.key.n_bits_precision())
+            .map_err(|error| super::rustcrypto::map_rsa_error(&error.into()))?;
+        let decoded = Zeroizing::new(
+            rsa::hazmat::rsa_decrypt_and_check(
+                self.key,
+                Some(&mut ProviderRng(self.provider)),
+                &ciphertext,
+            )
+            .map_err(|error| super::rustcrypto::map_rsa_error(&error))?,
+        );
+        write_fixed(&decoded, representative);
+        Ok(())
+    }
 }
 
-/// The substitute a rejected padding yields: the last `key_len` octets of the
-/// alternative message AM of draft-irtf-cfrg-rsa-guidance-10 section 7.2
-/// step 3, `IRPRF(HMAC-SHA256(SHA256(I2OSP(d, k)), C), "message", k)`. The
-/// draft picks the returned length AL with the PRF for an API that returns
-/// any message length; this API recovers a content key whose width is public
-/// (the usage-specific API of section 8), which takes AL's place. The same
-/// ciphertext always yields the same substitute, so a replay cannot tell a
-/// rejected padding from an accepted one (section 7.3).
-/// <https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-rsa-guidance-10#section-7.2>
-fn implicit_rejection_substitute(
-    key: &RsaPrivateKey,
-    ciphertext: &[u8],
-    key_len: usize,
-) -> Result<Zeroizing<Vec<u8>>, ProviderError> {
-    let width = key.size();
-    // D = I2OSP(d, k), from d as stored rather than recomputed from the CRT
-    // parameters (section 7.2 step 3.1.a). d < n, so its significant octets
-    // fit k; the representation's leading octets beyond k are zero.
-    let exponent = Zeroizing::new(key.d().to_be_bytes());
-    let mut d = Zeroizing::new(vec![0_u8; width]);
-    let copied = exponent.len().min(width);
-    d[width - copied..].copy_from_slice(&exponent[exponent.len() - copied..]);
-    let d_hash = Zeroizing::new(Sha256::digest(d.as_slice()));
-    // The ciphertext is exactly k octets here, so it needs no left padding.
-    let mut mac = Hmac::<Sha256>::new_from_slice(&d_hash).expect("HMAC accepts any key length");
-    mac.update(ciphertext);
-    let kdk = Zeroizing::new(mac.finalize().into_bytes());
-    let mut message = Zeroizing::new(vec![0_u8; width]);
-    irprf(&kdk, b"message", &mut message)?;
-    Ok(Zeroizing::new(message[width - key_len..].to_vec()))
-}
-
+/// Recovers a content key of the public width `key_len` from `ciphertext`
+/// under `key`: the transported key, or the deterministic substitute of that
+/// width when the encoding is rejected, with nothing telling them apart.
+/// `memory` is the execution the recovery runs in.
 pub(super) fn recover(
     provider: &dyn CryptoProvider,
     key: &RsaPrivateKey,
     ciphertext: &[u8],
     key_len: usize,
+    memory: &Memory,
 ) -> Result<RecoveredContentKey, ProviderError> {
-    let width = key.size();
-    if !matches!(key_len, 16 | 24 | 32) || width < key_len + 11 {
+    // XMLEnc content keys are 128, 192 or 256 bits wide.
+    if !matches!(key_len, 16 | 24 | 32) {
         return Err(ProviderError::InvalidInput(
             ProviderInputError::PrimitiveInitialization("XMLEnc content-key width"),
         ));
     }
-    if ciphertext.len() != width {
-        return Err(ProviderError::InvalidInput(
+    let mut output = Zeroizing::new(vec![0_u8; key_len]);
+    structured_pkix::rsa::decrypt_pkcs1v15_implicit(
+        &Backend { key, provider },
+        ciphertext,
+        &mut output,
+        memory,
+    )
+    .map_err(|error| match error {
+        ImplicitRejectionError::CiphertextWidth => ProviderError::InvalidInput(
             ProviderInputError::PrimitiveInitialization("RSA ciphertext width"),
-        ));
-    }
-    // Derived before the padding is examined and whatever it holds, so the
-    // work done does not depend on its validity.
-    let mut output = implicit_rejection_substitute(key, ciphertext, key_len)?;
-    let mut representative = BoxedUint::from_be_slice(ciphertext, key.n_bits_precision())
-        .map_err(|error| super::rustcrypto::map_rsa_error(&error.into()))?;
-    let in_range = representative.ct_lt(key.n());
-    // Normalize an out-of-range public representative, but retain its invalidity.
-    // Every width-correct input still performs blinded RSA and content work.
-    representative.ct_assign(
-        &BoxedUint::zero_with_precision(key.n_bits_precision()),
-        !in_range,
-    );
-    let decoded = Zeroizing::new(
-        rsa::hazmat::rsa_decrypt_and_check(key, Some(&mut ProviderRng(provider)), &representative)
-            .map_err(|error| super::rustcrypto::map_rsa_error(&error))?,
-    );
-    let encoded = Zeroizing::new(decoded.to_be_bytes());
-    let encoded = &encoded[encoded.len() - width..];
-    // RFC 8017 §7.2.2 Step 3: 00 || 02 || at least eight nonzero PS bytes
-    // || 00 || M. Expected CEK width makes the delimiter position public,
-    // avoiding the donor's variable-length alignment/materialization entirely.
-    // https://www.rfc-editor.org/rfc/rfc8017#section-7.2.2
-    let delimiter = width - key_len - 1;
-    let mut valid = encoded[0].ct_eq(&0)
-        & encoded[1].ct_eq(&2)
-        & encoded[delimiter].ct_eq(&0)
-        & Choice::from(in_range.to_u8());
-    for byte in &encoded[2..delimiter] {
-        valid &= !byte.ct_eq(&0);
-    }
-    for (output, recovered) in output.iter_mut().zip(&encoded[delimiter + 1..]) {
-        *output = u8::conditional_select(output, recovered, valid);
-    }
-    // The validity selected the octets and goes no further: nothing after the
-    // recovery can tell the recovered key from the substitute.
+        ),
+        ImplicitRejectionError::MessageWidth => ProviderError::InvalidInput(
+            ProviderInputError::PrimitiveInitialization("XMLEnc content-key width"),
+        ),
+        ImplicitRejectionError::Resource(cause) => ProviderError::Resource(cause),
+        ImplicitRejectionError::Backend(cause) => cause,
+        // The modulus width or value the key reported is outside the shared
+        // primitive's range: a key this backend cannot recover with.
+        _ => {
+            ProviderError::InvalidInput(ProviderInputError::PrimitiveInitialization("RSA modulus"))
+        }
+    })?;
+    // The validity selected the octets inside the shared primitive and goes
+    // no further: nothing after the recovery can tell the recovered key from
+    // the substitute.
     Ok(RecoveredContentKey::confirmed(core::mem::take(
         &mut *output,
     )))

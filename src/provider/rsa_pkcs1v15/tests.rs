@@ -1,5 +1,48 @@
 use super::*;
 use crate::rsa_encoding::RsaPrivateKeyEncoding as _;
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use sha2::{Digest as _, Sha256};
+
+/// The substitute draft-irtf-cfrg-rsa-guidance-10 section 7.2 step 3 derives
+/// for `ciphertext`, computed independently of the shared primitive: the last
+/// `key_len` octets of `IRPRF(HMAC-SHA256(SHA256(I2OSP(d, k)), C), "message", k)`
+/// with the IRPRF of section 7.1.
+/// <https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-rsa-guidance-10#section-7.2>
+fn substitute(key: &RsaPrivateKey, ciphertext: &[u8], key_len: usize) -> Vec<u8> {
+    let width = key.size();
+    let mut d = vec![0_u8; width];
+    write_fixed(key.d(), &mut d);
+    let mut mac = Hmac::<Sha256>::new_from_slice(&Sha256::digest(&d)).expect("any key length");
+    mac.update(ciphertext);
+    let kdk = mac.finalize().into_bytes();
+    let bit_length = u16::try_from(width * 8).expect("a test modulus");
+    let mut message = Vec::with_capacity(width);
+    for iteration in 0..width.div_ceil(32) {
+        let mut block = Hmac::<Sha256>::new_from_slice(&kdk).expect("a 32-octet key");
+        block.update(&u16::try_from(iteration).expect("few blocks").to_be_bytes());
+        block.update(b"message");
+        block.update(&bit_length.to_be_bytes());
+        message.extend_from_slice(&block.finalize().into_bytes());
+    }
+    message.truncate(width);
+    message[width - key_len..].to_vec()
+}
+
+/// An execution without ceilings, as an operation without an account runs.
+fn memory() -> Memory {
+    Memory::new(std::sync::Arc::new(
+        structured_asn1::memory::MemoryAccount::new(usize::MAX, usize::MAX),
+    ))
+}
+
+fn recover(
+    provider: &dyn CryptoProvider,
+    key: &RsaPrivateKey,
+    ciphertext: &[u8],
+    key_len: usize,
+) -> Result<RecoveredContentKey, ProviderError> {
+    super::recover(provider, key, ciphertext, key_len, &memory())
+}
 
 fn private_key() -> RsaPrivateKey {
     RsaPrivateKey::from_pkcs8_pem(include_str!(
@@ -40,11 +83,9 @@ fn fixed_width_recovery_checks_every_padding_boundary() {
             let candidate =
                 recover(&provider, &key, &ciphertext, key_len).expect("fixed-width candidate");
             // The rejected encoding yields exactly its substitute.
-            let substitute =
-                implicit_rejection_substitute(&key, &ciphertext, key_len).expect("a substitute");
             assert_eq!(
                 candidate.bytes(),
-                substitute.as_slice(),
+                substitute(&key, &ciphertext, key_len).as_slice(),
                 "position {position}"
             );
             assert_ne!(
@@ -66,12 +107,7 @@ fn an_out_of_range_representative_yields_its_substitute() {
     let bytes = &bytes[bytes.len() - key.size()..];
     let candidate = recover(&super::super::RustCryptoProvider, &key, bytes, 16)
         .expect("normalized invalid candidate");
-    assert_eq!(
-        candidate.bytes(),
-        implicit_rejection_substitute(&key, bytes, 16)
-            .expect("a substitute")
-            .as_slice()
-    );
+    assert_eq!(candidate.bytes(), substitute(&key, bytes, 16).as_slice());
     assert!(recover(&super::super::RustCryptoProvider, &key, &bytes[1..], 16).is_err());
     assert!(recover(&super::super::RustCryptoProvider, &key, bytes, 15).is_err());
 }
@@ -177,6 +213,29 @@ fn a_rejected_recovery_yields_the_guidance_alternative_message() {
     let other =
         recover(&provider, &key, &hex(GUIDANCE_NO_SEPARATOR_CIPHERTEXT), 32).expect("a candidate");
     assert_ne!(other.bytes(), &message[message.len() - 32..]);
+}
+
+#[test]
+fn a_recovery_is_admitted_in_its_execution_before_it_runs() {
+    // The recovery charges its work to the execution it runs in: an account
+    // with no work left refuses it as a resource refusal, before any private
+    // operation, never as a finding about the ciphertext.
+    let key = private_key();
+    let spent = Memory::new(std::sync::Arc::new(
+        structured_asn1::memory::MemoryAccount::new(usize::MAX, 0),
+    ));
+    let ciphertext = vec![1_u8; key.size()];
+    let refused = super::recover(
+        &super::super::RustCryptoProvider,
+        &key,
+        &ciphertext,
+        16,
+        &spent,
+    );
+    assert!(
+        matches!(refused, Err(ProviderError::Resource(_))),
+        "{refused:?}"
+    );
 }
 
 #[test]

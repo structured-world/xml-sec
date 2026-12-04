@@ -775,17 +775,21 @@ pub trait KeyRecoveryKey: Send + Sync {
         self.recover_with_provider(provider, parameters, ciphertext)
             .map(RecoveredContentKey::confirmed)
     }
-    /// Recover a content key of the caller's already validated algorithm width.
+    /// Recover a content key of the caller's already validated algorithm width:
+    /// the transported key, or a deterministic substitute of that width when
+    /// the padding is rejected, with nothing telling them apart. The work runs
+    /// in `memory`, the execution of the operation that recovers.
     ///
     /// # Errors
     /// Returns `Unsupported` by default. Implementations report public framing,
-    /// key and execution failures, retaining secret padding validity in the result.
+    /// key, resource and execution failures, never the padding's validity.
     #[cfg(feature = "legacy-algorithms")]
     fn recover_pkcs1v15(
         &self,
         _provider: &dyn CryptoProvider,
         _ciphertext: &[u8],
         _key_len: usize,
+        _memory: &structured_asn1::memory::Memory,
     ) -> Result<RecoveredContentKey, ProviderError> {
         Err(ProviderError::Unsupported {
             operation: ProviderOperation::KeyRecovery,
@@ -1430,17 +1434,21 @@ pub trait CryptoProvider: Send + Sync {
         })
     }
 
-    /// Recover a fixed-width content key without exposing padding validity.
+    /// Recover a fixed-width content key without exposing padding validity,
+    /// charging the work to `memory`, the execution of the recovering
+    /// operation.
     ///
     /// # Errors
     /// Returns `Unsupported` by default. Implementations report public framing,
-    /// binding, randomness or provider failures, retaining padding validity in the result.
+    /// binding, randomness, resource or provider failures, never the padding's
+    /// validity.
     #[cfg(all(feature = "xmlenc", feature = "legacy-algorithms"))]
     fn recover_pkcs1v15(
         &self,
         _key: &dyn KeyRecoveryKey,
         _ciphertext: &[u8],
         _key_len: usize,
+        _memory: &structured_asn1::memory::Memory,
     ) -> Result<RecoveredContentKey, ProviderError> {
         Err(ProviderError::Unsupported {
             operation: ProviderOperation::KeyRecovery,
@@ -1716,8 +1724,9 @@ impl KeyRecoveryKey for RustCryptoRsaPrivateKey {
         provider: &dyn CryptoProvider,
         ciphertext: &[u8],
         key_len: usize,
+        memory: &structured_asn1::memory::Memory,
     ) -> Result<RecoveredContentKey, ProviderError> {
-        rsa_pkcs1v15::recover(provider, &self.key, ciphertext, key_len)
+        rsa_pkcs1v15::recover(provider, &self.key, ciphertext, key_len, memory)
     }
     fn rsa_modulus_bits(&self) -> usize {
         KeyRecoveryKey::rsa_modulus_bits(&self.key)
@@ -1747,8 +1756,9 @@ impl KeyRecoveryKey for rsa::PrivateKey {
         provider: &dyn CryptoProvider,
         ciphertext: &[u8],
         key_len: usize,
+        memory: &structured_asn1::memory::Memory,
     ) -> Result<RecoveredContentKey, ProviderError> {
-        rsa_pkcs1v15::recover(provider, self, ciphertext, key_len)
+        rsa_pkcs1v15::recover(provider, self, ciphertext, key_len, memory)
     }
     fn rsa_modulus_bits(&self) -> usize {
         use rsa::traits::PublicKeyParts as _;
@@ -1792,6 +1802,24 @@ pub static RUST_CRYPTO_PROVIDER: RustCryptoProvider = RustCryptoProvider;
 #[must_use]
 pub fn default_provider() -> &'static dyn CryptoProvider {
     &RUST_CRYPTO_PROVIDER
+}
+
+/// The execution to hand a provider call made by an operation that keeps no
+/// account of its own: no ceiling, since one call's work is bounded by its
+/// inputs and the number of calls by policy, while an allocator refusal still
+/// comes back typed.
+///
+/// # Examples
+///
+/// ```
+/// let memory = xml_sec::provider::unaccounted_execution();
+/// assert_eq!(memory.used(), 0);
+/// ```
+#[must_use]
+pub fn unaccounted_execution() -> structured_asn1::memory::Memory {
+    structured_asn1::memory::Memory::new(alloc::sync::Arc::new(
+        structured_asn1::memory::MemoryAccount::new(usize::MAX, usize::MAX),
+    ))
 }
 
 /// Adapter used when a `RustCrypto` primitive requires a fallible RNG object.
@@ -1914,9 +1942,10 @@ impl CryptoProvider for RustCryptoProvider {
         key: &dyn KeyRecoveryKey,
         ciphertext: &[u8],
         key_len: usize,
+        memory: &structured_asn1::memory::Memory,
     ) -> Result<RecoveredContentKey, ProviderError> {
         self.require_capability(ProviderCapability::Pkcs1v15Recovery)?;
-        key.recover_pkcs1v15(self, ciphertext, key_len)
+        key.recover_pkcs1v15(self, ciphertext, key_len, memory)
     }
     fn name(&self) -> &'static str {
         "rustcrypto"
