@@ -62,12 +62,12 @@ impl ImplicitRejectionKey for Backend<'_> {
         representative: &mut [u8],
         work: &W,
     ) -> Result<(), Self::Error> {
-        // Admitted before it runs: the modulus bits times one multiplication
-        // of the modulus limbs (of the target's width). That covers the
-        // blinded CRT exponentiation (two half-width exponentiations, a
-        // quarter of it each), the blinding with the public exponent and the
-        // fault check re-encrypting the result. The backend's own big-integer
-        // storage is not routed through the account.
+        // An estimate admitted before it runs, not an upper bound: one
+        // multiplication of the modulus limbs (of the target's width) per
+        // modulus bit, the order of one full-width exponentiation. A CRT key
+        // costs less; a multiprime key or one without CRT parameters takes
+        // the full-width path, with blinding and the fault check on top. The
+        // backend's own big-integer storage is not routed through the account.
         let limbs = self
             .key
             .n_bits_precision()
