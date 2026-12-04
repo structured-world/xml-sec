@@ -62,10 +62,16 @@ impl ImplicitRejectionKey for Backend<'_> {
         representative: &mut [u8],
         work: &W,
     ) -> Result<(), Self::Error> {
-        // One modular exponentiation over the private exponent: its bits times
-        // a multiplication of the modulus limbs, admitted before it runs. The
-        // backend's own big-integer storage is not routed through the account.
-        let limbs = self.key.n_bits_precision().div_ceil(64);
+        // Admitted before it runs: the modulus bits times one multiplication
+        // of the modulus limbs (of the target's width). That covers the
+        // blinded CRT exponentiation (two half-width exponentiations, a
+        // quarter of it each), the blinding with the public exponent and the
+        // fault check re-encrypting the result. The backend's own big-integer
+        // storage is not routed through the account.
+        let limbs = self
+            .key
+            .n_bits_precision()
+            .div_ceil(crypto_bigint::Limb::BITS);
         let units = u64::from(limbs)
             .checked_mul(u64::from(limbs))
             .and_then(|square| square.checked_mul(u64::from(self.key.n_bits_precision())))
