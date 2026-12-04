@@ -243,7 +243,7 @@ raise a hard safety ceiling. Their complete names are grouped here for lookup:
 | Base64 | `max_base64_transform_input_bytes`, `max_base64_transform_output_bytes` |
 | XPath | `max_xpath_expressions`, `max_xpath_expression_bytes`, `max_xpath_expression_complexity`, `max_xpath_context_evaluations`, `max_xpath_evaluation_work`, `max_xpath_mirror_string_bytes`, `max_xpath_string_work_bytes`, `max_xpath_namespace_bindings`, `max_xpath_namespace_bytes`, `max_xpath_filters` |
 | Node sets | `max_node_set_filter_work`, `max_node_set_entries`, `max_node_set_owned_string_bytes`, `max_node_set_cumulative_owned_string_bytes` |
-| OPC | `max_opc_parameter_bytes`, `max_opc_workspace_bytes` |
+| OPC | `max_opc_parameter_bytes`, `max_opc_workspace_bytes`, `max_relationship_source_ids` |
 | XSLT | `max_xslt_work`, `max_xslt_workspace_bytes`, `max_xslt_output_bytes`, `max_xslt_recursion_depth` |
 
 Use `policy show-effective` to inspect every inherited value under the actual

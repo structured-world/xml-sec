@@ -174,6 +174,10 @@ pub(crate) const OPC_WORKSPACE_BYTE_CEILING: usize = 64 * 1024 * 1024;
 /// Absolute retained OPC selector allocation bound across one signature parse.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const OPC_PARAMETER_BYTE_CEILING: usize = 1024 * 1024;
+/// Absolute `SourceId` selectors of one relationship transform: selection
+/// compares each with every `Relationship` of the part.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const RELATIONSHIP_SOURCE_ID_CEILING: usize = 16_384;
 /// Absolute XSLT work of each kind across one operation.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const XSLT_WORK_CEILING: usize = 16_000_000;

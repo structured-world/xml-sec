@@ -799,10 +799,11 @@ unsafe fn replace_with_parsed(
         // element. libxmlsec1 accepts only a single element there; the
         // comments and processing instructions XML 1.0 allows around it are
         // accepted here too, since the result stays well-formed. A fragment
-        // without nodes removes `node`, but never the document element,
-        // which libxmlsec1 removes and leaves the document without one.
+        // without nodes removes `node`, but never the document element, as
+        // libxmlsec1 refuses too.
         if let Err(error) = nodes::replace_with_run(node, results) {
-            if !results.is_null() {
+            let empty = results.is_null();
+            if !empty {
                 xsFreeNodeList(results);
             }
             if matches!(error, HandleError::Tree(TreeError::NotWellFormed)) {
@@ -811,7 +812,11 @@ unsafe fn replace_with_parsed(
                 errors::invalid_data(
                     here,
                     name.as_ptr(),
-                    "cannot replace the document root element with a non element fragment",
+                    if empty {
+                        "cannot remove the document root element"
+                    } else {
+                        "cannot replace the document root element with a non element fragment"
+                    },
                 );
             } else {
                 errors::xml_failed(here, std::ptr::null(), c"xmlAddPrevSibling");
@@ -827,14 +832,26 @@ unsafe fn replace_with_parsed(
     0
 }
 
+/// The namespace an ID attribute must be in to be registered.
+enum IdNamespace {
+    /// Any namespace or none, as the deprecated `xmlSecAddIDs` registers.
+    Any,
+    /// Exactly this namespace, `None` for no namespace.
+    Exact(Option<String>),
+    /// A namespace no tree holds (not UTF-8): no attribute qualifies.
+    Unmatched,
+}
+
 /// The document and ID attribute names [`add_ids`] registers.
 struct AddIds {
     doc: *mut XmlDoc,
     ids: *const *const u8,
+    namespace: IdNamespace,
 }
 
-/// Registers the ID attributes of the element `cur`; a value already bound
-/// to another element is reported and left as it is.
+/// Registers the ID attributes of the element `cur`; an empty value is
+/// skipped, and a value already bound to another element is reported and
+/// left as it is.
 unsafe extern "C" fn add_ids(cur: *mut XmlNode, data: *mut c_void) -> c_int {
     if nodes::kind(cur) != XML_ELEMENT_NODE {
         return 1;
@@ -845,10 +862,17 @@ unsafe extern "C" fn add_ids(cur: *mut XmlNode, data: *mut c_void) -> c_int {
         let walk = &*data.cast::<AddIds>();
         for attr in nodes::attributes(cur) {
             let name = nodes::name(attr);
+            let qualifies = match &walk.namespace {
+                IdNamespace::Any => true,
+                IdNamespace::Exact(wanted) => *wanted == nodes::namespace(attr),
+                IdNamespace::Unmatched => false,
+            };
             let mut id = walk.ids;
             while !(*id).is_null() {
-                if c_text(*id).is_some_and(|wanted| name.as_deref() == Some(wanted))
+                if qualifies
+                    && c_text(*id).is_some_and(|wanted| name.as_deref() == Some(wanted))
                     && let Some(value) = nodes::content(attr)
+                    && !value.is_empty()
                     && let Ok(value) = std::ffi::CString::new(value)
                 {
                     let bound = xsGetID(walk.doc, value.as_ptr().cast());
@@ -873,9 +897,40 @@ unsafe extern "C" fn add_ids(cur: *mut XmlNode, data: *mut c_void) -> c_int {
     1
 }
 
+/// Registers the IDs `walk` names on the elements of `node`'s subtree, or of
+/// every top-level element of its document when `node` is null; a failure is
+/// reported at `here`.
+fn register_ids(walk: &mut AddIds, node: *mut XmlNode, here: errors::Here) -> c_int {
+    let roots: Vec<*mut XmlNode> = if node.is_null() {
+        let mut roots = Vec::new();
+        let mut cur = nodes::first_child(walk.doc);
+        while !cur.is_null() {
+            if nodes::is_element(cur) {
+                roots.push(cur);
+            }
+            cur = nodes::next(cur);
+        }
+        roots
+    } else if nodes::is_element(node) {
+        vec![node]
+    } else {
+        Vec::new()
+    };
+    let data = std::ptr::from_mut(walk).cast::<c_void>();
+    for root in roots {
+        // SAFETY: `add_ids` takes the walk's `AddIds`, which outlives it.
+        if unsafe { xmlSecDepthFirstTreeWalk(root, Some(add_ids), data) } < 0 {
+            errors::internal(here, std::ptr::null(), c"xmlSecDepthFirstTreeWalk");
+            return -1;
+        }
+    }
+    0
+}
+
 /// `xmlSecAddIDs`: registers as IDs of `doc` the attributes named in `ids`
-/// (a null-terminated list) on the elements of `node`'s subtree, or of every
-/// top-level element when `node` is null.
+/// (a null-terminated list), whatever their namespace, on the elements of
+/// `node`'s subtree, or of every top-level element when `node` is null.
+/// Deprecated upstream for [`xmlSecAddIDsWithNs`].
 ///
 /// # Safety
 /// `ids` is null or a null-terminated list of NUL-terminated names.
@@ -888,32 +943,48 @@ pub(crate) unsafe extern "C" fn xmlSecAddIDs(
     contain((), || {
         check!(!doc.is_null(), "xmlSecAddIDs", c"doc != NULL");
         check!(!ids.is_null(), "xmlSecAddIDs", c"ids != NULL");
-        let here = here!("xmlSecAddIDs");
-        let mut walk = AddIds { doc, ids };
-        let data = (&raw mut walk).cast::<c_void>();
-        let roots: Vec<*mut XmlNode> = if node.is_null() {
-            let mut roots = Vec::new();
-            let mut cur = nodes::first_child(doc);
-            while !cur.is_null() {
-                if nodes::is_element(cur) {
-                    roots.push(cur);
-                }
-                cur = nodes::next(cur);
-            }
-            roots
-        } else if nodes::is_element(node) {
-            vec![node]
-        } else {
-            Vec::new()
+        let mut walk = AddIds {
+            doc,
+            ids,
+            namespace: IdNamespace::Any,
         };
-        for root in roots {
-            // SAFETY: `add_ids` takes the walk's `AddIds`, which outlives it.
-            if unsafe { xmlSecDepthFirstTreeWalk(root, Some(add_ids), data) } < 0 {
-                errors::internal(here, std::ptr::null(), c"xmlSecDepthFirstTreeWalk");
-                return;
-            }
-        }
+        register_ids(&mut walk, node, here!("xmlSecAddIDs"));
     });
+}
+
+/// `xmlSecAddIDsWithNs`: [`xmlSecAddIDs`] for the attributes in the
+/// namespace `ns_href` only, or in no namespace when it is null; 0 on
+/// success, -1 on a failure.
+///
+/// # Safety
+/// `ids` is null or a null-terminated list of NUL-terminated names;
+/// `ns_href` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecAddIDsWithNs(
+    doc: *mut XmlDoc,
+    node: *mut XmlNode,
+    ids: *const *const u8,
+    ns_href: *const u8,
+) -> c_int {
+    contain(-1, || {
+        check!(!doc.is_null(), "xmlSecAddIDsWithNs", c"doc != NULL", -1);
+        check!(!ids.is_null(), "xmlSecAddIDsWithNs", c"ids != NULL", -1);
+        let namespace = if ns_href.is_null() {
+            IdNamespace::Exact(None)
+        } else {
+            // SAFETY: by the caller's contract.
+            match unsafe { c_text(ns_href) } {
+                Some(text) => IdNamespace::Exact(Some(text.to_owned())),
+                None => IdNamespace::Unmatched,
+            }
+        };
+        let mut walk = AddIds {
+            doc,
+            ids,
+            namespace,
+        };
+        register_ids(&mut walk, node, here!("xmlSecAddIDsWithNs"))
+    })
 }
 
 /// `xmlSecCreateTree`: a new XML 1.0 document whose root element is

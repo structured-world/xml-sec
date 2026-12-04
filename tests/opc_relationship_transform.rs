@@ -661,6 +661,96 @@ fn the_compatible_decryption_profile_reads_target_mode_as_libxmlsec1() {
     );
 }
 
+/// The libxmlsec1 relationship vector `name` with the part it references,
+/// verified cryptographically under `policy` (all reference URIs admitted).
+fn verify_upstream_relationship(
+    name: &str,
+    part: &str,
+    mut policy: VerificationPolicy,
+) -> Result<DsigStatus, String> {
+    let root = "tools/xmlsec1/tests/fixtures/upstream/aleksey-xmldsig-01/";
+    let signed = std::fs::read_to_string(format!(
+        "{root}enveloping-sha256-rsa-sha256-relationship-{name}.xml"
+    ))
+    .unwrap();
+    let resources = std::collections::BTreeMap::from([(
+        format!("relationship/{part}"),
+        std::fs::read(format!("{root}relationship/{part}")).unwrap(),
+    )]);
+    policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
+    policy.uris.references = UriTypeSet::ALL;
+    let resolver = DefaultKeyResolver::default();
+    VerifyContext::new()
+        .policy(policy)
+        .key_resolver(&resolver)
+        .external_resources(&resources)
+        .verify(&signed)
+        .map(|result| result.status)
+        .map_err(|error| error.to_string())
+}
+
+/// The verification policy of the libxmlsec1-compatible profile.
+fn compatible_verification() -> VerificationPolicy {
+    xml_sec::policy::PolicyCompiler::new(
+        xml_sec::policy::PolicyProfile::XmlSecCompatible,
+        &xml_sec::provider::RustCryptoProvider,
+        None,
+    )
+    .unwrap()
+    .policies()
+    .verification
+    .clone()
+    .unwrap()
+}
+
+#[test]
+fn a_tab_in_a_relationship_iri_is_refused_in_every_profile() {
+    // libxmlsec1's vector signs a part whose Type and Target hold a TAB (and
+    // a CR), which no IRI contains (RFC 3987 section 2.2); the transform
+    // refuses the reference in the compatible profile too, where libxmlsec1
+    // escapes the TAB and verifies. The only attributes it writes that could
+    // hold a TAB are these, so refusing them leaves nothing to escape.
+    for policy in [compatible_verification(), VerificationPolicy::default()] {
+        assert_eq!(
+            verify_upstream_relationship("attr-escape-tab", "attr-escape-tab-input.xml", policy),
+            Ok(DsigStatus::Invalid(
+                xml_sec::xmldsig::FailureReason::ReferenceProcessingFailure { ref_index: 0 }
+            ))
+        );
+    }
+}
+
+#[test]
+fn the_compatible_profile_caps_relationship_source_ids_as_libxmlsec1() {
+    // libxmlsec1 collects at most 100 SourceId selectors per transform
+    // (XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS): its vector with 100 verifies and
+    // the one with 101, signed validly, is refused. The canonical policy
+    // bounds the selection by its work budget instead and verifies both.
+    let compatible = compatible_verification();
+    assert_eq!(
+        compatible.resources.max_relationship_source_ids, 100,
+        "the libxmlsec1 limit"
+    );
+    assert_eq!(
+        verify_upstream_relationship("max-refs", "whitespace-input.xml", compatible.clone()),
+        Ok(DsigStatus::Valid)
+    );
+    let refused = verify_upstream_relationship("too-many-refs", "whitespace-input.xml", compatible)
+        .unwrap_err();
+    assert!(
+        refused.contains("relationship SourceId selectors exceeds policy maximum 100: got 101"),
+        "{refused}"
+    );
+    assert_eq!(
+        verify_upstream_relationship(
+            "too-many-refs",
+            "whitespace-input.xml",
+            VerificationPolicy::default()
+        ),
+        Ok(DsigStatus::Valid)
+    );
+}
+
 #[path = "common/xmlsec1.rs"]
 mod xmlsec1;
 

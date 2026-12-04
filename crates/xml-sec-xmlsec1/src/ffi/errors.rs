@@ -705,6 +705,11 @@ pub(crate) fn unsupported_enum(here: Here, object: *const c_char, name: &str, va
     );
 }
 
+/// libxmlsec1's `xmlSecInvalidTypeError`.
+pub(crate) fn invalid_type(here: Here, object: *const c_char, message: &str) {
+    report(here, object, std::ptr::null(), R_INVALID_TYPE, message);
+}
+
 /// libxmlsec1's `xmlSecInvalidSizeMoreThanError`: `name` is `actual`, more
 /// than `expected` allows.
 pub(crate) fn size_more_than(

@@ -56,7 +56,7 @@ use super::super::transforms::{
 use super::super::tree::{XmlDoc, XmlNode, give, nodes};
 use super::super::xmlenc::key_source::take_encapsulation;
 use super::super::xmltree::{
-    xmlSecAddIDs, xmlSecCheckNodeName, xmlSecFindChild, xmlSecGetNextElementNode,
+    xmlSecAddIDsWithNs, xmlSecCheckNodeName, xmlSecFindChild, xmlSecGetNextElementNode,
 };
 use super::{
     FAILURE_KEY_NOT_FOUND, FAILURE_REFERENCE, FAILURE_SIGNATURE, FAILURE_UNKNOWN,
@@ -122,7 +122,9 @@ pub(super) fn release(ctx: &mut XmlSecDSigCtx) {
 /// `tmpl` is a live node.
 pub(super) unsafe fn sign(ctx: &mut XmlSecDSigCtx, tmpl: *mut XmlNode) -> c_int {
     let here = here!("xmlSecDSigCtxSign");
-    begin(ctx, OPERATION_SIGN, tmpl);
+    if begin(ctx, OPERATION_SIGN, tmpl, here) < 0 {
+        return -1;
+    }
     // SAFETY: a live node.
     if unsafe { process_signature_node(ctx, tmpl) } < 0 {
         errors::internal(here, std::ptr::null(), c"xmlSecDSigCtxProcessSignatureNode");
@@ -145,7 +147,9 @@ pub(super) unsafe fn sign(ctx: &mut XmlSecDSigCtx, tmpl: *mut XmlNode) -> c_int 
 /// `node` is a live node.
 pub(super) unsafe fn verify(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) -> c_int {
     let here = here!("xmlSecDSigCtxVerify");
-    begin(ctx, OPERATION_VERIFY, node);
+    if begin(ctx, OPERATION_VERIFY, node, here) < 0 {
+        return -1;
+    }
     // SAFETY: a live node.
     if unsafe { process_signature_node(ctx, node) } < 0 {
         errors::internal(here, std::ptr::null(), c"xmlSecDSigCtxProcessSignatureNode");
@@ -154,17 +158,27 @@ pub(super) unsafe fn verify(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) -> c_in
     0
 }
 
-/// The state every operation starts from, with the document's `Id`
-/// attributes registered as IDs, as libxmlsec1 registers them.
-fn begin(ctx: &mut XmlSecDSigCtx, operation: c_int, node: *mut XmlNode) {
+/// The state every operation starts from, with the unqualified `Id`
+/// attributes of `node`'s subtree registered as IDs first, as libxmlsec1
+/// registers them; negative after a report at `here`.
+fn begin(
+    ctx: &mut XmlSecDSigCtx,
+    operation: c_int,
+    node: *mut XmlNode,
+    here: errors::Here,
+) -> c_int {
+    let ids = [name!(xmlSecAttrId), std::ptr::null()];
+    // SAFETY: a live node of its document and a null-terminated list.
+    if unsafe { xmlSecAddIDsWithNs(xsNodeGetDoc(node), node, ids.as_ptr(), std::ptr::null()) } < 0 {
+        errors::internal(here, std::ptr::null(), c"xmlSecAddIDsWithNs");
+        return -1;
+    }
     ctx.operation = operation;
     ctx.status = STATUS_UNKNOWN;
     ctx.failure_reason = FAILURE_UNKNOWN;
     ctx.key_info_read_ctx.operation = operation;
     ctx.key_info_write_ctx.operation = operation;
-    let ids = [name!(xmlSecAttrId), std::ptr::null()];
-    // SAFETY: a live node of its document and a null-terminated list.
-    unsafe { xmlSecAddIDs(xsNodeGetDoc(node), node, ids.as_ptr()) };
+    0
 }
 
 /// Marks the operation failed for `reason`, keeping a reason already set.

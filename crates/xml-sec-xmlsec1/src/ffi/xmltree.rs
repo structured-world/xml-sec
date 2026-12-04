@@ -15,7 +15,7 @@ pub(crate) use content::{
     xmlSecPrintXmlString, xmlSecSetNodeContentAsHex,
 };
 pub(crate) use edit::{
-    replace_node_buffer_under, xmlSecAddChild, xmlSecAddIDs, xmlSecAddNextSibling,
+    replace_node_buffer_under, xmlSecAddChild, xmlSecAddIDsWithNs, xmlSecAddNextSibling,
     xmlSecAddPrevSibling, xmlSecEnsureEmptyChild, xmlSecGetDefaultLineFeed, xmlSecReplaceContent,
     xmlSecReplaceContentAndReturn, xmlSecReplaceNodeAndReturn,
 };

@@ -593,6 +593,59 @@ fn the_document_element_is_replaced_only_by_one_element() {
     }
 }
 
+/// The messages of the reports received, in order.
+static MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+unsafe extern "C" fn record_message(
+    _file: *const std::ffi::c_char,
+    _line: std::ffi::c_int,
+    _func: *const std::ffi::c_char,
+    _object: *const std::ffi::c_char,
+    _subject: *const std::ffi::c_char,
+    _reason: std::ffi::c_int,
+    message: *const std::ffi::c_char,
+) {
+    let text = if message.is_null() {
+        String::new()
+    } else {
+        // SAFETY: the library passes a terminated message.
+        unsafe { std::ffi::CStr::from_ptr(message) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    MESSAGES.lock().expect("messages").push(text);
+}
+
+#[test]
+fn an_empty_buffer_reports_that_the_document_element_stays() {
+    crate::ffi::tests::own_process();
+    // libxmlsec1 names the refusal to remove the document element, apart
+    // from a fragment that is not one element.
+    let xml = "<old/>";
+    // SAFETY: handles are validated by each call; the document is freed once
+    // and the callback has the callback's signature.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        MESSAGES.lock().expect("messages").clear();
+        crate::ffi::errors::xmlSecErrorsSetCallback(Some(
+            record_message as crate::ffi::errors::ErrorsCallback,
+        ));
+        let old = xsDocGetRootElement(doc);
+        let removed = xmlSecReplaceNodeBufferAndReturn(old, b"".as_ptr(), 0, std::ptr::null_mut());
+        crate::ffi::errors::xmlSecErrorsSetCallback(None);
+        assert_eq!(removed, -1);
+        let messages = MESSAGES.lock().expect("messages").clone();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("cannot remove the document root element")),
+            "{messages:?}"
+        );
+        xsFreeDoc(doc);
+    }
+}
+
 #[test]
 fn a_buffer_replaces_a_node_in_the_namespaces_of_its_parent() {
     // libxml2 parses the buffer in the context of the node's parent, so a

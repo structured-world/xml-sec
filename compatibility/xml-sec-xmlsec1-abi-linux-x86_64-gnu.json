@@ -20,6 +20,10 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecAddIDsWithNs",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecAddNextSibling",
       "kind": "function"
     },

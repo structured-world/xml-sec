@@ -102,7 +102,9 @@ unsafe fn read_method(
             );
             return false;
         }
-        add_ids(node);
+        if add_ids(node, here) < 0 {
+            return false;
+        }
         let transforms = &raw mut ctx.transform_ctx;
         ctx.transform_ctx.parent_key_info_ctx = key_info.cast();
         ctx.enc_method = ctx_node_read_for(transforms, node, USAGE_AGREEMENT_METHOD, ctx.operation);
@@ -149,7 +151,8 @@ pub(crate) unsafe extern "C" fn xmlSecEncCtxAgreementMethodGenerate(
             let ctx = &mut *ctx;
             // The key's width is the one the `KeyInfo` reading it requires;
             // with none the agreement falls back to its derivation's.
-            (*ctx.enc_method).expected_output_size = (*key_info).key_req.key_bits_size / 8;
+            // Rounded up, as libxmlsec1's XMLSEC_BITS_TO_BYTES does.
+            (*ctx.enc_method).expected_output_size = (*key_info).key_req.key_bits_size.div_ceil(8);
             // The agreement needs no key of its own: both parties' keys are
             // the ones its element names.
             let key = generate_key(ctx, key_id, key_info);

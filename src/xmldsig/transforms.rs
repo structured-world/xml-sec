@@ -1768,7 +1768,11 @@ pub fn execute_transforms_with_policy<'a>(
     let parameters = relationship::WorkspaceBudget::parameters(resources.max_opc_parameter_bytes);
     for transform in transforms {
         if let Transform::Relationship(selectors) = transform {
-            relationship::validate_owned_selectors(selectors, &parameters)?;
+            relationship::validate_owned_selectors(
+                selectors,
+                &parameters,
+                resources.max_relationship_source_ids,
+            )?;
         }
     }
     validate_transform_policy(
@@ -3898,6 +3902,7 @@ pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
             scratch.relationships(relationship::parse_selectors_in(
                 child,
                 &xpath_state.signature_budget.opc_workspace,
+                xpath_state.signature_budget.max_relationship_source_ids,
                 scratch,
             )?)
         } else if let Some(algo) = C14nAlgorithm::from_uri(uri) {
@@ -4241,6 +4246,8 @@ pub(crate) struct XPathSignatureParseBudget {
     max_namespace_bindings: usize,
     max_namespace_bytes: usize,
     max_filters: usize,
+    /// The policy's `max_relationship_source_ids`, per relationship transform.
+    max_relationship_source_ids: usize,
     /// The operation's caller transforms.
     callers: AdmittedCallers,
 }
@@ -4416,6 +4423,7 @@ impl Default for XPathSignatureParseBudget {
             max_namespace_bindings: MAX_XPATH_NAMESPACE_BINDINGS,
             max_namespace_bytes: MAX_XPATH_NAMESPACE_BYTES,
             max_filters: MAX_XPATH_FILTERS,
+            max_relationship_source_ids: crate::hard_limits::RELATIONSHIP_SOURCE_ID_CEILING,
             callers: AdmittedCallers::default(),
         }
     }
@@ -4427,7 +4435,11 @@ impl XPathSignatureParseBudget {
         &self,
         selectors: &[RelationshipSelector],
     ) -> Result<(), TransformError> {
-        relationship::validate_owned_selectors(selectors, &self.opc_workspace)
+        relationship::validate_owned_selectors(
+            selectors,
+            &self.opc_workspace,
+            self.max_relationship_source_ids,
+        )
     }
 
     #[cfg(any(test, feature = "xmldsig-sign"))]
@@ -4456,6 +4468,7 @@ impl XPathSignatureParseBudget {
             max_namespace_bindings: resources.max_xpath_namespace_bindings,
             max_namespace_bytes: resources.max_xpath_namespace_bytes,
             max_filters: resources.max_xpath_filters,
+            max_relationship_source_ids: resources.max_relationship_source_ids,
             callers: AdmittedCallers::default(),
         }
     }

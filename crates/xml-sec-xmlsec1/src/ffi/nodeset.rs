@@ -100,6 +100,12 @@ fn listed_or_ancestor(
     if set.is_null() {
         return true;
     }
+    // A namespace node is hosted on its element, also when the caller passes
+    // the attribute it is rendered for: the walk starts at that element, so
+    // both parent forms answer alike, as libxmlsec1 normalizes it.
+    if nodes::kind(node) == XML_NAMESPACE_DECL && nodes::kind(parent) == XML_ATTRIBUTE_NODE {
+        parent = nodes::parent(parent);
+    }
     while !node.is_null() {
         if listed(set, node, parent) {
             return true;
@@ -107,8 +113,7 @@ fn listed_or_ancestor(
         // Elements and the document have children, so the walk up reaches
         // the document node: a tree set listing it holds the whole document
         // (XPath Filter 2.0 section 3.4: nodes with an ancestor in the set).
-        // A namespace node's parent may be the attribute it is rendered for,
-        // whose element hosts it: the walk steps through the attribute.
+        // An attribute parent steps the walk through to its element.
         // An entity reference passes the walk up to the element holding it:
         // its replacement is that element's content.
         if !parent.is_null()
@@ -467,6 +472,16 @@ pub(crate) unsafe extern "C" fn xmlSecNodeSetGetChildren(
             c"doc != NULL",
             std::ptr::null_mut()
         );
+        // A namespace node has no subtree; libxmlsec1 refuses it before it
+        // reads the parent's document.
+        if !parent.is_null() && nodes::kind(parent) == XML_NAMESPACE_DECL {
+            errors::invalid_type(
+                here!("xmlSecNodeSetGetChildren"),
+                std::ptr::null(),
+                "parent must not be a namespace node",
+            );
+            return std::ptr::null_mut();
+        }
         check!(
             parent.is_null() || nodes::doc(parent) == doc,
             "xmlSecNodeSetGetChildren",

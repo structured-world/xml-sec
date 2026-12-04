@@ -24884,6 +24884,26 @@
     },
     {
       "kind": "deprecated-api",
+      "name": "xmlSecAddIDs",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED void xmlSecAddIDs (xmlDocPtr doc, xmlNodePtr node, const xmlChar** ids);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecGetQName",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlChar* xmlSecGetQName (xmlNodePtr node, const xmlChar* href, const xmlChar* local);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
       "name": "xmlSecKeyDataGetIdentifier",
       "source": "include/xmlsec/keysdata.h",
       "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED const xmlChar* xmlSecKeyDataGetIdentifier (xmlSecKeyDataPtr data);",
@@ -25033,6 +25053,186 @@
         "#ifndef XMLSEC_NO_X509"
       ],
       "classification": "backend-specific-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2BitMaskDebugDump",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED void xmlSecQName2BitMaskDebugDump (xmlSecQName2BitMaskInfoConstPtr info, xmlSecBitMask mask, const xmlChar* name, FILE* output);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2BitMaskDebugXmlDump",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED void xmlSecQName2BitMaskDebugXmlDump (xmlSecQName2BitMaskInfoConstPtr info, xmlSecBitMask mask, const xmlChar* name, FILE* output);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2BitMaskGetBitMask",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2BitMaskGetBitMask (xmlSecQName2BitMaskInfoConstPtr info, const xmlChar* qnameLocalPart, const xmlChar* qnameHref, xmlSecBitMask* mask);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2BitMaskGetBitMaskFromString",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2BitMaskGetBitMaskFromString (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr node, const xmlChar* qname, xmlSecBitMask* mask);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2BitMaskGetInfo",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlSecQName2BitMaskInfoConstPtr xmlSecQName2BitMaskGetInfo (xmlSecQName2BitMaskInfoConstPtr info, xmlSecBitMask mask);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2BitMaskGetStringFromBitMask",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlChar* xmlSecQName2BitMaskGetStringFromBitMask (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr node, xmlSecBitMask mask);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2BitMaskNodesRead",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2BitMaskNodesRead (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr* node, const xmlChar* nodeName, const xmlChar* nodeNs, int stopOnUnknown, xmlSecBitMask* mask);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2BitMaskNodesWrite",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2BitMaskNodesWrite (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr node, const xmlChar* nodeName, const xmlChar* nodeNs, xmlSecBitMask mask);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2IntegerAttributeRead",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerAttributeRead (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* attrName, int* intValue);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2IntegerAttributeWrite",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerAttributeWrite (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* attrName, int intValue);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2IntegerDebugDump",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED void xmlSecQName2IntegerDebugDump (xmlSecQName2IntegerInfoConstPtr info, int intValue, const xmlChar* name, FILE* output);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2IntegerDebugXmlDump",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED void xmlSecQName2IntegerDebugXmlDump (xmlSecQName2IntegerInfoConstPtr info, int intValue, const xmlChar* name, FILE* output);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2IntegerGetInfo",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlSecQName2IntegerInfoConstPtr xmlSecQName2IntegerGetInfo (xmlSecQName2IntegerInfoConstPtr info, int intValue);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2IntegerGetInteger",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerGetInteger (xmlSecQName2IntegerInfoConstPtr info, const xmlChar* qnameHref, const xmlChar* qnameLocalPart, int* intValue);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2IntegerGetIntegerFromString",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerGetIntegerFromString (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* qname, int* intValue);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2IntegerGetStringFromInteger",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlChar* xmlSecQName2IntegerGetStringFromInteger (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, int intValue);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2IntegerNodeRead",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerNodeRead (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, int* intValue);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecQName2IntegerNodeWrite",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerNodeWrite (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* nodeName, const xmlChar* nodeNs, int intValue);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "deprecated-generic-surface"
     },
     {
       "kind": "deprecated-api",
@@ -25243,7 +25443,17 @@
       "kind": "export-function",
       "name": "xmlSecAddIDs",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT void xmlSecAddIDs (xmlDocPtr doc, xmlNodePtr node, const xmlChar** ids);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED void xmlSecAddIDs (xmlDocPtr doc, xmlNodePtr node, const xmlChar** ids);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecAddIDsWithNs",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT int xmlSecAddIDsWithNs (xmlDocPtr doc, xmlNodePtr node, const xmlChar** ids, const xmlChar* nsHref);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -26943,7 +27153,7 @@
       "kind": "export-function",
       "name": "xmlSecGetQName",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT xmlChar* xmlSecGetQName (xmlNodePtr node, const xmlChar* href, const xmlChar* local);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlChar* xmlSecGetQName (xmlNodePtr node, const xmlChar* href, const xmlChar* local);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28799,7 +29009,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2BitMaskDebugDump",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT void xmlSecQName2BitMaskDebugDump (xmlSecQName2BitMaskInfoConstPtr info, xmlSecBitMask mask, const xmlChar* name, FILE* output);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED void xmlSecQName2BitMaskDebugDump (xmlSecQName2BitMaskInfoConstPtr info, xmlSecBitMask mask, const xmlChar* name, FILE* output);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28809,7 +29019,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2BitMaskDebugXmlDump",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT void xmlSecQName2BitMaskDebugXmlDump(xmlSecQName2BitMaskInfoConstPtr info, xmlSecBitMask mask, const xmlChar* name, FILE* output);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED void xmlSecQName2BitMaskDebugXmlDump (xmlSecQName2BitMaskInfoConstPtr info, xmlSecBitMask mask, const xmlChar* name, FILE* output);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28819,7 +29029,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2BitMaskGetBitMask",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecQName2BitMaskGetBitMask (xmlSecQName2BitMaskInfoConstPtr info, const xmlChar* qnameLocalPart, const xmlChar* qnameHref, xmlSecBitMask* mask);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2BitMaskGetBitMask (xmlSecQName2BitMaskInfoConstPtr info, const xmlChar* qnameLocalPart, const xmlChar* qnameHref, xmlSecBitMask* mask);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28829,7 +29039,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2BitMaskGetBitMaskFromString",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecQName2BitMaskGetBitMaskFromString (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr node, const xmlChar* qname, xmlSecBitMask* mask);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2BitMaskGetBitMaskFromString (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr node, const xmlChar* qname, xmlSecBitMask* mask);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28839,7 +29049,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2BitMaskGetInfo",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT xmlSecQName2BitMaskInfoConstPtr xmlSecQName2BitMaskGetInfo (xmlSecQName2BitMaskInfoConstPtr info, xmlSecBitMask mask);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlSecQName2BitMaskInfoConstPtr xmlSecQName2BitMaskGetInfo (xmlSecQName2BitMaskInfoConstPtr info, xmlSecBitMask mask);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28849,7 +29059,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2BitMaskGetStringFromBitMask",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT xmlChar* xmlSecQName2BitMaskGetStringFromBitMask (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr node, xmlSecBitMask mask);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlChar* xmlSecQName2BitMaskGetStringFromBitMask (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr node, xmlSecBitMask mask);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28859,7 +29069,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2BitMaskNodesRead",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecQName2BitMaskNodesRead (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr* node, const xmlChar* nodeName, const xmlChar* nodeNs, int stopOnUnknown, xmlSecBitMask* mask);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2BitMaskNodesRead (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr* node, const xmlChar* nodeName, const xmlChar* nodeNs, int stopOnUnknown, xmlSecBitMask* mask);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28869,7 +29079,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2BitMaskNodesWrite",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecQName2BitMaskNodesWrite (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr node, const xmlChar* nodeName, const xmlChar* nodeNs, xmlSecBitMask mask);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2BitMaskNodesWrite (xmlSecQName2BitMaskInfoConstPtr info, xmlNodePtr node, const xmlChar* nodeName, const xmlChar* nodeNs, xmlSecBitMask mask);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28879,7 +29089,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2IntegerAttributeRead",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecQName2IntegerAttributeRead(xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* attrName, int* intValue);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerAttributeRead (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* attrName, int* intValue);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28889,7 +29099,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2IntegerAttributeWrite",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecQName2IntegerAttributeWrite(xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* attrName, int intValue);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerAttributeWrite (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* attrName, int intValue);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28899,7 +29109,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2IntegerDebugDump",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT void xmlSecQName2IntegerDebugDump (xmlSecQName2IntegerInfoConstPtr info, int intValue, const xmlChar* name, FILE* output);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED void xmlSecQName2IntegerDebugDump (xmlSecQName2IntegerInfoConstPtr info, int intValue, const xmlChar* name, FILE* output);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28909,7 +29119,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2IntegerDebugXmlDump",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT void xmlSecQName2IntegerDebugXmlDump(xmlSecQName2IntegerInfoConstPtr info, int intValue, const xmlChar* name, FILE* output);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED void xmlSecQName2IntegerDebugXmlDump (xmlSecQName2IntegerInfoConstPtr info, int intValue, const xmlChar* name, FILE* output);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28919,7 +29129,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2IntegerGetInfo",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT xmlSecQName2IntegerInfoConstPtr xmlSecQName2IntegerGetInfo (xmlSecQName2IntegerInfoConstPtr info, int intValue);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlSecQName2IntegerInfoConstPtr xmlSecQName2IntegerGetInfo (xmlSecQName2IntegerInfoConstPtr info, int intValue);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28929,7 +29139,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2IntegerGetInteger",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecQName2IntegerGetInteger (xmlSecQName2IntegerInfoConstPtr info, const xmlChar* qnameHref, const xmlChar* qnameLocalPart, int* intValue);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerGetInteger (xmlSecQName2IntegerInfoConstPtr info, const xmlChar* qnameHref, const xmlChar* qnameLocalPart, int* intValue);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28939,7 +29149,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2IntegerGetIntegerFromString",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecQName2IntegerGetIntegerFromString (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* qname, int* intValue);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerGetIntegerFromString (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* qname, int* intValue);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28949,7 +29159,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2IntegerGetStringFromInteger",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT xmlChar* xmlSecQName2IntegerGetStringFromInteger (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, int intValue);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlChar* xmlSecQName2IntegerGetStringFromInteger (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, int intValue);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28959,7 +29169,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2IntegerNodeRead",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecQName2IntegerNodeRead (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, int* intValue);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerNodeRead (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, int* intValue);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -28969,7 +29179,7 @@
       "kind": "export-function",
       "name": "xmlSecQName2IntegerNodeWrite",
       "source": "include/xmlsec/xmltree.h",
-      "detail": "XMLSEC_EXPORT int xmlSecQName2IntegerNodeWrite (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* nodeName, const xmlChar* nodeNs, int intValue);",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecQName2IntegerNodeWrite (xmlSecQName2IntegerInfoConstPtr info, xmlNodePtr node, const xmlChar* nodeName, const xmlChar* nodeNs, int intValue);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -40251,6 +40461,17 @@
       "detail": "#define XMLSEC_PTR_TO_FUNC_IMPL(func_type) \\ union xmlSecPtrToFuncUnion_ ##func_type { \\ void *ptr; \\ func_type * func; \\ } ; \\ static func_type * xmlSecPtrToFunc_ ##func_type(void * ptr) { \\ union xmlSecPtrToFuncUnion_ ##func_type x; \\ x.ptr = ptr; \\ return (x.func); \\ }",
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_H"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS",
+      "source": "include/xmlsec/private.h",
+      "detail": "#define XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS ((xmlSecSize)100)",
+      "conditions": [
+        "#ifndef XMLSEC_PRIVATE_H",
+        "#ifndef XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS"
       ],
       "classification": "binary-c-surface"
     },

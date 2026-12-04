@@ -140,7 +140,9 @@ unsafe fn derive(
             );
             return std::ptr::null_mut();
         }
-        add_ids(node);
+        if add_ids(node, here) < 0 {
+            return std::ptr::null_mut();
+        }
         // libxmlsec1 knows no implied derivation: the method is required,
         // though XML Encryption 1.1 section 5.4 lets a recipient know it.
         let cur = first_element(node);
@@ -166,7 +168,8 @@ unsafe fn derive(
             return std::ptr::null_mut();
         }
         // The key's width is the one the `KeyInfo` reading it requires.
-        (*ctx.enc_method).expected_output_size = (*key_info).key_req.key_bits_size / 8;
+        // Rounded up, as libxmlsec1's XMLSEC_BITS_TO_BYTES does.
+        (*ctx.enc_method).expected_output_size = (*key_info).key_req.key_bits_size.div_ceil(8);
         (*ctx.enc_method).operation = ctx.operation;
         ctx.key_info_read_ctx.operation = ctx.operation;
         ctx.key_info_write_ctx.operation = ctx.operation;
@@ -345,6 +348,9 @@ pub(super) unsafe fn generate_key(
             return std::ptr::null_mut();
         }
         ctx.result = (*transforms).result;
+        // The derived or agreed secret is wiped when the chain owning its
+        // buffer goes, an error path included, as libxmlsec1 marks it.
+        super::super::buffer::xmlSecBufferMakeSecure(ctx.result);
         let data = xmlSecBufferGetData(ctx.result);
         let size = xmlSecBufferGetSize(ctx.result);
         if data.is_null() || size == 0 {

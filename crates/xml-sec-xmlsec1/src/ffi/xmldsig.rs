@@ -161,6 +161,28 @@ unsafe fn fresh<'a>(ctx: *mut XmlSecDSigCtx, here: errors::Here) -> Option<&'a m
     Some(context)
 }
 
+/// The context `ctx` before any operation ran on it, as libxmlsec1 asserts
+/// to enable a transform: an operation sets the status whether or not it
+/// keeps a result; `None` after a report at `here`.
+///
+/// # Safety
+/// `ctx` is null or an initialized context.
+unsafe fn not_run<'a>(
+    ctx: *mut XmlSecDSigCtx,
+    here: errors::Here,
+) -> Option<&'a mut XmlSecDSigCtx> {
+    // SAFETY: by the caller's contract.
+    let Some(context) = (unsafe { ctx.as_mut() }) else {
+        errors::assertion(here, c"dsigCtx != NULL");
+        return None;
+    };
+    if context.status != STATUS_UNKNOWN {
+        errors::assertion(here, c"dsigCtx->status == xmlSecDSigStatusUnknown");
+        return None;
+    }
+    Some(context)
+}
+
 /// `xmlSecDSigCtxCreate`: a new context for `keys_mngr`, released with
 /// [`xmlSecDSigCtxDestroy`].
 ///
@@ -306,7 +328,8 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxEnableReferenceTransform(
 ) -> c_int {
     contain(-1, || {
         // SAFETY: null or an initialized context.
-        let Some(context) = (unsafe { fresh(ctx, here!("xmlSecDSigCtxEnableReferenceTransform")) })
+        let Some(context) =
+            (unsafe { not_run(ctx, here!("xmlSecDSigCtxEnableReferenceTransform")) })
         else {
             return -1;
         };
@@ -352,7 +375,8 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxEnableSignatureTransform(
 ) -> c_int {
     contain(-1, || {
         // SAFETY: null or an initialized context.
-        let Some(context) = (unsafe { fresh(ctx, here!("xmlSecDSigCtxEnableSignatureTransform")) })
+        let Some(context) =
+            (unsafe { not_run(ctx, here!("xmlSecDSigCtxEnableSignatureTransform")) })
         else {
             return -1;
         };

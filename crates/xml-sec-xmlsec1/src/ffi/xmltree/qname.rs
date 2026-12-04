@@ -105,51 +105,76 @@ fn node_name(node: *mut XmlNode) -> String {
     nodes::name(node).unwrap_or_else(|| "NULL".to_owned())
 }
 
-/// The namespace and local part `qname` names at `node`: the prefix before
-/// `:` is resolved in scope (no prefix means the default namespace, which
-/// may be absent); an unbound prefix is reported at `here`. The namespace
-/// lives as long as the document, as libxml2's `ns->href` does.
+/// A qualified name resolved at a node.
+struct Resolved {
+    /// The namespace, null for none; it lives as long as the document, as
+    /// libxml2's `ns->href` does.
+    href: *const u8,
+    /// The local part, a suffix of the qualified name.
+    local: *const u8,
+    /// False for a prefix bound to no namespace in scope.
+    bound: bool,
+}
+
+/// `qname` resolved at `node`: the prefix before `:` names a namespace in
+/// scope. An unprefixed name is in no namespace, since the default namespace
+/// does not apply to `QName` values (Namespaces in XML 1.0 section 6.2).
+/// <https://www.w3.org/TR/2009/REC-xml-names-20091208/#defaulting>
 ///
 /// # Safety
 /// `qname` is NUL-terminated.
-unsafe fn resolve(
-    node: *mut XmlNode,
-    qname: *const u8,
-    here: Here,
-) -> Option<(*const u8, *const u8)> {
+unsafe fn resolve(node: *mut XmlNode, qname: *const u8) -> Resolved {
     // SAFETY: by the caller's contract; the local part is a suffix of the
     // NUL-terminated `qname`.
     let bytes = unsafe { CStr::from_ptr(qname.cast()) }.to_bytes();
-    let (prefix, local) = match bytes.iter().position(|&byte| byte == b':') {
-        // SAFETY: as above.
-        Some(colon) => (Some(&bytes[..colon]), unsafe { qname.add(colon + 1) }),
-        None => (None, qname),
+    let Some(colon) = bytes.iter().position(|&byte| byte == b':') else {
+        return Resolved {
+            href: std::ptr::null(),
+            local: qname,
+            bound: true,
+        };
     };
+    // SAFETY: as above.
+    let local = unsafe { qname.add(colon + 1) };
     // A prefix that is not UTF-8 is bound nowhere.
-    let ns = match prefix.map(std::str::from_utf8) {
-        Some(Ok(prefix)) => nodes::search_namespace(node, Some(prefix)),
-        Some(Err(_)) => std::ptr::null_mut(),
-        None => nodes::search_namespace(node, None),
+    let ns = match std::str::from_utf8(&bytes[..colon]) {
+        Ok(prefix) => nodes::search_namespace(node, Some(prefix)),
+        Err(_) => std::ptr::null_mut(),
     };
-    if ns.is_null() && prefix.is_some() {
-        errors::xml_failed_with(
-            here,
-            std::ptr::null(),
-            c"xmlSearchNs",
-            &format!("node={}", node_name(node)),
-        );
-        return None;
+    match (nodes::binding(ns), nodes::document_of(node)) {
+        (Some((_, uri)), Some(document)) => Resolved {
+            href: xml_sec_libxml2::handles::intern(document, &uri),
+            local,
+            bound: true,
+        },
+        _ => Resolved {
+            href: std::ptr::null(),
+            local,
+            bound: false,
+        },
     }
-    let href = match (nodes::binding(ns), nodes::document_of(node)) {
-        (Some((_, uri)), Some(document)) => xml_sec_libxml2::handles::intern(document, &uri),
-        _ => std::ptr::null(),
-    };
-    Some((href, local))
 }
 
-/// Where the bit mask readers report an unbound prefix: libxmlsec1 resolves
-/// their names in its own static `xmlSecQName2BitMaskQNameResolve`.
-const QNAME_RESOLVE: Here = here!("xmlSecQName2BitMaskQNameResolve");
+/// Reports a qualified name bound to no namespace at `node` for the bit mask
+/// readers, as libxmlsec1 does.
+///
+/// # Safety
+/// `node` is live; `name` was resolved from a live string.
+unsafe fn unresolved(here: Here, node: *mut XmlNode, name: &Resolved) {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        errors::invalid_node_content_with(
+            here,
+            node,
+            std::ptr::null(),
+            &format!(
+                "cannot resolve QName: qnameLocalPart={},qnameHref={}",
+                text(name.local),
+                text(name.href)
+            ),
+        );
+    }
+}
 
 /// The value of the entry named `local` in namespace `href`.
 ///
@@ -281,9 +306,16 @@ pub(crate) unsafe extern "C" fn xmlSecQName2IntegerGetIntegerFromString(
         let here = here!("xmlSecQName2IntegerGetIntegerFromString");
         // SAFETY: by the caller's contract; libxml2 is available.
         unsafe {
-            let Some((href, local)) = resolve(node, qname, here) else {
+            let Resolved { href, local, bound } = resolve(node, qname);
+            if !bound {
+                errors::xml_failed_with(
+                    here,
+                    std::ptr::null(),
+                    c"xmlSearchNs",
+                    &format!("node={}", node_name(node)),
+                );
                 return -1;
-            };
+            }
             if xmlSecQName2IntegerGetInteger(info, href, local, int_value) < 0 {
                 errors::invalid_node_content_with(
                     here,
@@ -910,9 +942,12 @@ pub(crate) unsafe extern "C" fn xmlSecQName2BitMaskGetBitMaskFromString(
         let here = here!("xmlSecQName2BitMaskGetBitMaskFromString");
         // SAFETY: by the caller's contract; libxml2 is available.
         unsafe {
-            let Some((href, local)) = resolve(node, qname, QNAME_RESOLVE) else {
+            let name = resolve(node, qname);
+            if !name.bound {
+                unresolved(here, node, &name);
                 return -1;
-            };
+            }
+            let Resolved { href, local, .. } = name;
             if xmlSecQName2BitMaskGetBitMask(info, local, href, mask) < 0 {
                 errors::invalid_node_content_with(
                     here,
@@ -1024,13 +1059,19 @@ pub(crate) unsafe extern "C" fn xmlSecQName2BitMaskNodesRead(
                     );
                     return -1;
                 }
-                let Some((href, local)) = resolve(cur, content, QNAME_RESOLVE) else {
-                    free(content.cast());
-                    return -1;
-                };
+                let name = resolve(cur, content);
                 let mut bit = 0;
-                if xmlSecQName2BitMaskGetBitMask(info, local, href, &raw mut bit) < 0 {
-                    // Without `stop_on_unknown` an unknown value is skipped.
+                // Without `stop_on_unknown` a name bound to no namespace or
+                // mapped to no bit is skipped.
+                if !name.bound {
+                    if stop_on_unknown != 0 {
+                        unresolved(here, cur, &name);
+                        free(content.cast());
+                        return -1;
+                    }
+                } else if xmlSecQName2BitMaskGetBitMask(info, name.local, name.href, &raw mut bit)
+                    < 0
+                {
                     if stop_on_unknown != 0 {
                         errors::invalid_node_content(here, cur, std::ptr::null(), "unknown value");
                         free(content.cast());

@@ -94,8 +94,12 @@ Part 3:2015 §7), not silently ignored preservation requests.
 Traversal is iterative and charged to operation limits.
 
 `ResourcePolicy.max_opc_parameter_bytes` bounds cumulative parameter allocations;
-`max_opc_workspace_bytes` bounds cumulative normalization workspace. Shared XML,
-node-filter work, and canonical output limits also apply. Node-set input respects
+`max_opc_workspace_bytes` bounds cumulative normalization workspace;
+`max_relationship_source_ids` bounds the `SourceId` selectors of one transform. The
+compatibility profiles set it to libxmlsec1's 100 (`XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS`),
+which refuses a transform with more; the other profiles bound selection by its
+node-filter work instead. Shared XML, node-filter work, and canonical output limits
+also apply. Node-set input respects
 its visibility mask, a subset included, where libxmlsec1 refuses every set it
 does not recognize as the whole document ([migration guide](migration-libxmlsec1.md));
 byte input uses the selected XML backend and shared decoder,
@@ -120,6 +124,9 @@ Selector simple content is permitted and ignored; selection uses only SourceId
 or SourceType (2012 D.3; 2021 C.2). Relationship Type must be a complete absolute IRI
 (RFC 3987 §2.2), even when unselected; Unicode in its remainder and its lexical spelling
 are preserved (2012 §§3, 9.3.2; 2021 §§3.2.8, 6.5.3.4).
+An attribute value carrying a tab or a line break is therefore not such an IRI
+(RFC 3987 §2.2 has no whitespace) and is refused in every profile; libxmlsec1
+accepts it and writes it escaped as a character reference.
 Generic SignedInfo and CipherReference execution therefore remain available.
 Successful XMLDSig verification is not OPC package conformance: the package
 adapter must independently enforce Manifest placement and one Relationship

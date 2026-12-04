@@ -654,9 +654,14 @@ fn option_value_text(option: &crate::OptionValue) -> Result<&str, CommandError> 
 fn id_attribute_registrations(
     invocation: &Invocation,
 ) -> Result<Vec<IdAttributeRegistration>, CommandError> {
+    // libxmlsec1 registers the unqualified attributes of an --add-id-attr
+    // name only (xmlSecAddIDsWithNs with no namespace).
     let mut registrations = invocation
         .values("add-id-attr")
-        .map(|option| option_value_text(option).map(IdAttributeRegistration::global))
+        .map(|option| {
+            option_value_text(option)
+                .map(|name| IdAttributeRegistration::global(name).with_attribute_namespace(None))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     for option in invocation.values("id-attr") {
         let element = option_value_text(option)?;
