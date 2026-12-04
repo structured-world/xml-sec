@@ -1,12 +1,14 @@
-//! Shape and identity checks of an LLVM coverage export. LLVM owns the
-//! executable-line and threshold semantics; this only refuses a report whose
-//! sources are duplicated or not canonical, so no competing metric arises.
+//! Shape and identity checks of LLVM coverage reports. LLVM owns which lines
+//! are executable and executed; this refuses a report whose sources are
+//! duplicated or not canonical, and [`union`] merges the executions of every
+//! object rather than estimating lines of its own.
 
 use serde_json::{Map, Number, Value};
 use std::collections::BTreeSet;
 
 #[cfg(test)]
 mod tests;
+pub(crate) mod union;
 
 /// Largest integer every JSON consumer represents exactly.
 const SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -14,6 +16,36 @@ const SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 fn integer(value: Option<&Value>) -> Option<f64> {
     let number = value?.as_f64()?;
     (number.fract() == 0.0 && number.abs() <= SAFE_INTEGER).then_some(number)
+}
+
+/// Refuses a source named twice or by another than its physical path;
+/// `canonical` resolves a name to that path. Returns the number of sources.
+pub(crate) fn check_sources<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    canonical: impl Fn(&str) -> Result<String, String>,
+) -> Result<usize, String> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        let physical = canonical(name)?;
+        if seen.contains(&physical) {
+            return Err(format!("Duplicate coverage source: {name}"));
+        }
+        if physical != name {
+            return Err(format!("Noncanonical coverage source: {name}"));
+        }
+        seen.insert(physical);
+    }
+    if seen.is_empty() {
+        return Err("Expected one nonempty LLVM coverage export".into());
+    }
+    Ok(seen.len())
+}
+
+/// The physical path of the source `name`.
+pub(crate) fn physical(name: &str) -> Result<String, String> {
+    std::fs::canonicalize(name)
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| format!("resolve coverage source {name}: {error}"))
 }
 
 /// Validates `report`; `canonical` resolves a filename to its physical path.
@@ -32,21 +64,15 @@ pub(crate) fn check(
         .and_then(Value::as_array)
         .filter(|files| !files.is_empty())
         .ok_or("Expected one nonempty LLVM coverage export")?;
-    let mut seen = BTreeSet::new();
-    for file in files {
-        let name = file
-            .get("filename")
-            .and_then(Value::as_str)
-            .ok_or("Expected one nonempty LLVM coverage export")?;
-        let physical = canonical(name)?;
-        if seen.contains(&physical) {
-            return Err(format!("Duplicate coverage source: {name}"));
-        }
-        if physical != name {
-            return Err(format!("Noncanonical coverage source: {name}"));
-        }
-        seen.insert(physical);
-    }
+    let names = files
+        .iter()
+        .map(|file| {
+            file.get("filename")
+                .and_then(Value::as_str)
+                .ok_or("Expected one nonempty LLVM coverage export")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let sources = check_sources(names, &canonical)?;
     let lines = data
         .and_then(|data| data[0].get("totals"))
         .and_then(|totals| totals.get("lines"));
@@ -66,7 +92,7 @@ pub(crate) fn check(
     }
     let lines = lines.expect("validated totals");
     let mut summary = Map::new();
-    summary.insert("sources".into(), Value::Number(Number::from(seen.len())));
+    summary.insert("sources".into(), Value::Number(Number::from(sources)));
     for field in ["count", "covered", "percent"] {
         summary.insert(field.into(), lines[field].clone());
     }
@@ -79,9 +105,5 @@ pub(crate) fn check_file(path: &std::path::Path) -> Result<Value, String> {
         .map_err(|error| format!("read {}: {error}", path.display()))?;
     let report: Value = serde_json::from_str(&text)
         .map_err(|error| format!("parse {}: {error}", path.display()))?;
-    check(&report, |name| {
-        std::fs::canonicalize(name)
-            .map(|path| path.to_string_lossy().into_owned())
-            .map_err(|error| format!("resolve coverage source {name}: {error}"))
-    })
+    check(&report, physical)
 }

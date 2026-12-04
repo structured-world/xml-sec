@@ -19,6 +19,9 @@ struct Recorder {
     fail: Option<&'static str>,
     calls: Vec<String>,
     env_seen_by_tests: Vec<(String, String)>,
+    written: Vec<(PathBuf, String)>,
+    /// Replaces every object's export.
+    export: Option<&'static str>,
 }
 
 impl Recorder {
@@ -47,7 +50,14 @@ impl Run for Recorder {
     }
 
     fn combined(&mut self, step: &Step) -> Result<(ExitStatus, String), String> {
-        self.stdout(step)
+        let status = self.outcome(line(step));
+        Ok((
+            status,
+            "     Running `/bin/llvm-cov report -instr-profile=/t/p.profdata \
+             -object test-binary -object c-library -object plain-binary \
+             -ignore-filename-regex '^/deps'`\n"
+                .into(),
+        ))
     }
 }
 
@@ -73,8 +83,40 @@ impl Runner for Recorder {
         Ok(json!({ "sources": 1 }))
     }
 
-    fn write(&mut self, path: &Path, _: &str) -> Result<(), String> {
+    fn physical(&self, name: &str) -> Result<String, String> {
+        Ok(name.to_owned())
+    }
+
+    fn separated(&mut self, step: &Step) -> Result<(ExitStatus, String, String), String> {
+        let status = self.outcome(line(step));
+        let object = step.args.last().map_or("", String::as_str);
+        // The object named second executed line 2, each executes line 1, and
+        // the third was built without instrumentation.
+        let (code, lcov, diagnostics) = match (self.export, object) {
+            (_, "plain-binary") => (1, "", "error: 'plain-binary': no coverage data found\n"),
+            (Some(export), _) => (0, export, ""),
+            (None, "c-library") => (
+                0,
+                "SF:/repo/src/lib.rs\nDA:1,1\nDA:2,4\nend_of_record\n",
+                "",
+            ),
+            (None, _) => (
+                0,
+                "SF:/repo/src/lib.rs\nDA:1,3\nDA:2,0\nend_of_record\n",
+                "",
+            ),
+        };
+        let status = if status.success() {
+            ExitStatus::from_raw(code << 8)
+        } else {
+            status
+        };
+        Ok((status, lcov.into(), diagnostics.into()))
+    }
+
+    fn write(&mut self, path: &Path, text: &str) -> Result<(), String> {
         self.calls.push(format!("write {}", path.display()));
+        self.written.push((path.to_path_buf(), text.to_owned()));
         Ok(())
     }
 
@@ -91,7 +133,7 @@ fn index(calls: &[String], prefix: &str) -> usize {
 }
 
 #[test]
-fn the_runner_preserves_every_source_and_delegates_the_85_percent_gate_to_llvm() {
+fn the_runner_preserves_every_source_and_merges_every_object_for_the_85_percent_gate() {
     // No package exclusion or tolerated test failure can manufacture coverage.
     let flags = remapped_flags(None, Some("-Dwarnings"), Path::new("/repo"));
     let coverage = coverage(&flags);
@@ -104,11 +146,32 @@ fn the_runner_preserves_every_source_and_delegates_the_85_percent_gate_to_llvm()
         "cargo deny --manifest-path fuzz/Cargo.toml --all-features check --config deny.toml advisories sources licenses",
         "cargo clippy --workspace --lib --all-features -- -D warnings -D unsafe_code",
         "tokens /test/module --workspace --all-features",
-        "cargo llvm-cov report --package * --fail-under-lines 85",
-        "cargo llvm-cov report --package * --lcov",
+        "cargo llvm-cov report --package * --json --summary-only --output-path /evidence/coverage-llvm.json -v",
+        "/bin/llvm-cov export -format=lcov -skip-functions -instr-profile=/t/p.profdata -ignore-filename-regex=^/deps -object test-binary",
+        "/bin/llvm-cov export -format=lcov -skip-functions -instr-profile=/t/p.profdata -ignore-filename-regex=^/deps -object c-library",
     ] {
         index(calls, expected);
     }
+    // Line 2 ran only in the second object: the merged report counts it, and
+    // the LLVM report is checked before the objects are exported.
+    let written = |name: &str| {
+        recorder
+            .written
+            .iter()
+            .find(|(path, _)| path == &PathBuf::from("/evidence").join(name))
+            .map_or_else(|| panic!("{name} written"), |(_, text)| text.clone())
+    };
+    let summary: Value = serde_json::from_str(&written("coverage.json")).unwrap();
+    assert_eq!(summary["objects"], 3);
+    assert_eq!(summary["objects_without_data"], json!(["plain-binary"]));
+    assert_eq!(
+        (summary["count"].as_u64(), summary["covered"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert!(written("coverage.lcov").contains("DA:2,4"));
+    assert!(
+        index(calls, "check /evidence/coverage-llvm.json") < index(calls, "/bin/llvm-cov export")
+    );
     assert!(
         index(calls, "rustup component add llvm-tools-preview")
             < index(calls, "cargo llvm-cov show-env")
@@ -121,18 +184,7 @@ fn the_runner_preserves_every_source_and_delegates_the_85_percent_gate_to_llvm()
         "cargo run --quiet -p xml-sec-tools -- capi --xmlsec1",
     );
     assert!(index(calls, "tokens /test/module --workspace --all-features") < capi);
-    assert!(
-        capi < index(
-            calls,
-            "cargo llvm-cov report --package * --fail-under-lines"
-        )
-    );
-    assert!(
-        index(
-            calls,
-            "cargo llvm-cov report --package * --fail-under-lines"
-        ) < index(calls, "check /evidence/coverage.json")
-    );
+    assert!(capi < index(calls, "cargo llvm-cov report --package *"));
     assert!(!calls.iter().any(|call| {
         ["--exclude", "--ignore", "--filter"]
             .iter()
@@ -158,6 +210,57 @@ fn the_runner_preserves_every_source_and_delegates_the_85_percent_gate_to_llvm()
             .starts_with(&format!("{encoded}\x1f"))
     );
     assert!(remapped_flags(Some(""), Some("-A b"), Path::new("/repo")).starts_with("-A\x1fb\x1f"));
+}
+
+#[test]
+fn merged_coverage_below_the_minimum_fails_after_writing_its_evidence() {
+    // 5 of 6 lines is 83 percent: refused, with the evidence kept.
+    let coverage = coverage("");
+    let actions = plan("coverage", Some(&coverage)).unwrap();
+    let mut recorder = Recorder {
+        export: Some("SF:/repo/src/lib.rs\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nDA:5,1\nDA:6,0\n"),
+        ..Recorder::default()
+    };
+    let failure = execute(&actions, Some(&coverage), &mut recorder).unwrap_err();
+    assert!(failure.message.contains("below 85%"), "{}", failure.message);
+    assert!(
+        recorder
+            .written
+            .iter()
+            .any(|(path, _)| path.ends_with("coverage.lcov"))
+    );
+    // Exactly the minimum passes.
+    let mut recorder = Recorder {
+        export: Some(
+            "SF:/repo/src/lib.rs\nDA:1,1\nDA:2,1\nDA:3,1\nDA:4,1\nDA:5,1\nDA:6,1\nDA:7,1\nDA:8,1\n\
+             DA:9,1\nDA:10,1\nDA:11,1\nDA:12,1\nDA:13,1\nDA:14,1\nDA:15,1\nDA:16,1\nDA:17,1\n\
+             DA:18,0\nDA:19,0\nDA:20,0\n",
+        ),
+        ..Recorder::default()
+    };
+    execute(&actions, Some(&coverage), &mut recorder).unwrap();
+}
+
+#[test]
+fn a_failed_export_of_an_instrumented_object_fails_the_gate() {
+    // Only an object without coverage data is passed over; any other llvm-cov
+    // failure stops qualification with its status.
+    let coverage = coverage("");
+    let actions = plan("coverage", Some(&coverage)).unwrap();
+    let mut recorder = Recorder {
+        fail: Some(
+            "/bin/llvm-cov export -format=lcov -skip-functions -instr-profile=/t/p.profdata -ignore-filename-regex=^/deps -object c-library",
+        ),
+        ..Recorder::default()
+    };
+    let failure = execute(&actions, Some(&coverage), &mut recorder).unwrap_err();
+    assert_eq!(failure.code, 37);
+    assert!(
+        !recorder
+            .written
+            .iter()
+            .any(|(path, _)| path.ends_with("coverage.json"))
+    );
 }
 
 #[test]
@@ -242,7 +345,7 @@ fn every_failed_gate_stops_qualification_with_the_original_exit_status() {
             "{gate}"
         );
         assert!(
-            !recorder.calls.iter().any(|call| call.contains("--lcov")),
+            !recorder.calls.iter().any(|call| call.contains("export")),
             "{gate}"
         );
         assert_eq!(
