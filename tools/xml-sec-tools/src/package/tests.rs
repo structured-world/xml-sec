@@ -299,11 +299,11 @@ fn the_cmake_version_rules_quote_every_dereference() {
 fn consumer_flags_are_split_as_pkg_config_splits_them() {
     // A quoted define or include path stays one compiler argument.
     assert_eq!(
-        cmake::shell_words(r#"-DA=1  -DNAME="hello world" -I'/opt/my dir' -DB=a\ b"#).unwrap(),
+        shell_words(r#"-DA=1  -DNAME="hello world" -I'/opt/my dir' -DB=a\ b"#).unwrap(),
         ["-DA=1", "-DNAME=hello world", "-I/opt/my dir", "-DB=a b"]
     );
-    assert!(cmake::shell_words("-DA=\"open").is_err());
-    assert!(cmake::shell_words("-DA='open").is_err());
+    assert!(shell_words("-DA=\"open").is_err());
+    assert!(shell_words("-DA='open").is_err());
 }
 
 #[test]
@@ -585,6 +585,221 @@ fn every_vendored_notice_the_third_party_file_names_is_installed() {
     for (source, _) in &notices {
         assert!(root().join(source).is_file(), "{source}");
     }
+}
+
+#[test]
+fn cinstall_installs_into_the_named_directories() {
+    // A release build by default, the configured profile otherwise; the
+    // FIPS crate, its own workspace, builds into the repository's target
+    // directory; a destdir stages the files without changing the prefix
+    // they record.
+    let target = PathBuf::from(PREFIX).join("target");
+    let options = parse(args("xmlsec1-rs --prefix {p} --libdir lib64")).unwrap();
+    let plain = cinstall_args(&options, None, &target);
+    assert_eq!(
+        &plain[..4],
+        ["cinstall", "-p", "xml-sec-xmlsec1", "--release"]
+    );
+    for pair in [
+        ["--libdir", "lib64"],
+        ["--includedir", INCLUDEDIR],
+        ["--datadir", DATADIR],
+        ["--bindir", BINDIR],
+    ] {
+        assert!(plain.windows(2).any(|window| window == pair), "{pair:?}");
+    }
+    assert!(
+        !plain
+            .iter()
+            .any(|arg| arg == "--destdir" || arg == "--target-dir")
+    );
+
+    let mut profiled = parse(args("xml-sec-fips --prefix {p}")).unwrap();
+    profiled.profile = Some("dev".into());
+    let stage = PathBuf::from(PREFIX).join("stage");
+    let fips = cinstall_args(&profiled, Some(&stage), &target);
+    assert_eq!(
+        &fips[..7],
+        [
+            "cinstall",
+            "--manifest-path",
+            "crates/xml-sec-capi-fips/Cargo.toml",
+            "--target-dir",
+            &forward(&target),
+            "--profile",
+            "dev"
+        ]
+    );
+    assert_eq!(&fips[fips.len() - 2..], ["--destdir", &forward(&stage)]);
+}
+
+#[test]
+fn metadata_describes_the_workspace_of_the_package() {
+    assert_eq!(
+        metadata_args(Package::XmlSec),
+        ["metadata", "--format-version", "1"]
+    );
+    assert_eq!(
+        metadata_args(Package::XmlSecFips),
+        [
+            "metadata",
+            "--format-version",
+            "1",
+            "--manifest-path",
+            "crates/xml-sec-capi-fips/Cargo.toml"
+        ]
+    );
+}
+
+#[test]
+fn every_package_names_its_cmake_identity() {
+    // The manifests the packages install from configure the namespace and
+    // target the consumers link; a manifest without them is refused.
+    for (package, namespace, target) in [
+        (Package::Xmlsec1Rs, "XmlSec1Rs", "xmlsec1-rs"),
+        (Package::XmlSec, "XmlSec", "xml-sec"),
+    ] {
+        let manifest = std::fs::read_to_string(root().join(package.manifest())).unwrap();
+        assert_eq!(
+            cmake_identity(package, &manifest).unwrap(),
+            (namespace.to_owned(), target.to_owned())
+        );
+    }
+    let error = cmake_identity(Package::XmlSec, "[package]\nname = \"x\"\n").unwrap_err();
+    assert!(error.contains("capi.cmake.namespace"), "{error}");
+    assert!(cmake_identity(Package::XmlSec, "not = [toml").is_err());
+}
+
+#[test]
+fn the_cmake_consumer_links_each_imported_target() {
+    let lists = cmake_lists(Package::Xmlsec1Rs);
+    assert!(
+        lists.contains("find_package(xmlsec1-rs REQUIRED)"),
+        "{lists}"
+    );
+    assert!(lists.contains("${CONSUMER_TARGET}"), "{lists}");
+    assert_eq!(
+        cmake_variants("XmlSec1Rs", "xmlsec1-rs"),
+        [
+            ("shared", "XmlSec1Rs::xmlsec1-rs".to_owned()),
+            ("static", "XmlSec1Rs::xmlsec1-rs-static".to_owned()),
+        ]
+    );
+    let base = PathBuf::from(PREFIX);
+    let configure = cmake_configure_args(
+        &base.join("project"),
+        &base.join("build"),
+        &base.join("stage"),
+        "XmlSec::xml-sec",
+    );
+    assert_eq!(configure[0], "-S");
+    assert_eq!(configure[2], "-B");
+    assert_eq!(
+        configure[4],
+        format!("-DCMAKE_PREFIX_PATH={}", forward(&base.join("stage")))
+    );
+    assert_eq!(configure[5], "-DCONSUMER_TARGET=XmlSec::xml-sec");
+}
+
+#[test]
+fn each_consumer_uses_its_package_api() {
+    // The libxmlsec1-compatible package is consumed through xmlsec.h, the
+    // clean API through xml_sec.h, and only the FIPS consumer asks for the
+    // FIPS provider.
+    assert!(Package::Xmlsec1Rs.consumer().contains("xmlSecInit()"));
+    assert!(
+        Package::XmlSec
+            .consumer()
+            .contains("xs_provider_new_rustcrypto")
+    );
+    assert!(
+        Package::XmlSecFips
+            .consumer()
+            .contains("xs_provider_new_aws_lc_fips")
+    );
+    assert_eq!(Package::XmlSecFips.cargo_selection()[0], "--manifest-path");
+}
+
+#[test]
+fn pkg_config_reads_a_staged_prefix_when_asked() {
+    assert_eq!(
+        pkg_config_query("xml-sec", None),
+        ["--cflags", "--libs", "xml-sec"]
+    );
+    let stage = PathBuf::from(PREFIX).join("stage");
+    assert_eq!(
+        pkg_config_query("xmlsec1-rs", Some(&stage)),
+        [
+            format!("--define-variable=prefix={}", forward(&stage)),
+            "--cflags".into(),
+            "--libs".into(),
+            "xmlsec1-rs".into()
+        ]
+    );
+}
+
+#[test]
+fn an_installed_directory_is_searched_first() {
+    assert_eq!(prepended("/new", "", ':'), "/new");
+    assert_eq!(prepended("/new", "/a:/b", ':'), "/new:/a:/b");
+    assert_eq!(prepended(r"C:\new", r"C:\a", ';'), r"C:\new;C:\a");
+}
+
+#[test]
+fn the_loader_finds_the_installed_library() {
+    // Windows loads a DLL from the binary directory; the other platforms
+    // from the library directory, each through its own variable.
+    let paths = Paths {
+        prefix: PathBuf::from(PREFIX),
+        staged: PathBuf::from(PREFIX).join("stage"),
+        libdir: "lib64".into(),
+    };
+    let (key, directory) = loader_directory(&paths);
+    if cfg!(windows) {
+        assert_eq!((key, directory), ("PATH", paths.staged.join(BINDIR)));
+    } else if cfg!(target_os = "macos") {
+        assert_eq!(
+            (key, directory),
+            ("DYLD_LIBRARY_PATH", paths.staged_libdir())
+        );
+    } else {
+        assert_eq!((key, directory), ("LD_LIBRARY_PATH", paths.staged_libdir()));
+    }
+    let (key, value) = library_path(&paths);
+    assert!(
+        value.starts_with(&loader_directory(&paths).1.display().to_string()),
+        "{key}={value}"
+    );
+}
+
+#[test]
+fn coexistence_needs_upstream_and_replaces_none_of_its_files() {
+    // The prefix must already hold libxmlsec1, found by its pkg-config file
+    // under the libdir, and our installation may not share a path with it.
+    let prefix = PathBuf::from(PREFIX);
+    let upstream = BTreeSet::from([
+        PathBuf::from("lib64/pkgconfig/xmlsec1.pc"),
+        PathBuf::from("include/xmlsec1/xmlsec/xmlsec.h"),
+    ]);
+    assert!(upstream_present(&prefix, "lib64", &upstream).is_ok());
+    let missing = upstream_present(&prefix, "lib", &upstream).unwrap_err();
+    assert!(
+        missing.contains("holds no upstream libxmlsec1"),
+        "{missing}"
+    );
+
+    let ours = BTreeSet::from([
+        PathBuf::from("lib64/pkgconfig/xmlsec1-rs.pc"),
+        PathBuf::from("include/xmlsec1-rs/xmlsec/xmlsec.h"),
+    ]);
+    assert!(no_replaced_files(&ours, &upstream).is_ok());
+    let mut clashing = ours.clone();
+    clashing.insert(PathBuf::from("include/xmlsec1/xmlsec/xmlsec.h"));
+    let replaced = no_replaced_files(&clashing, &upstream).unwrap_err();
+    assert!(
+        replaced.contains("include/xmlsec1/xmlsec/xmlsec.h"),
+        "{replaced}"
+    );
 }
 
 #[test]
