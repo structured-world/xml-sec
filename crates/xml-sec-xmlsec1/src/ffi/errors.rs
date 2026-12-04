@@ -54,6 +54,8 @@ pub(crate) const R_INVALID_RESULT: c_int = 13;
 pub(crate) const R_INVALID_TYPE: c_int = 14;
 /// `XMLSEC_ERRORS_R_INVALID_OPERATION`.
 pub(crate) const R_INVALID_OPERATION: c_int = 15;
+/// `XMLSEC_ERRORS_R_RETRIEVAL_TYPE_MISMATCH`.
+pub(crate) const R_RETRIEVAL_TYPE_MISMATCH: c_int = 52;
 /// `XMLSEC_ERRORS_R_INVALID_STATUS`.
 pub(crate) const R_INVALID_STATUS: c_int = 16;
 /// `XMLSEC_ERRORS_R_INVALID_FORMAT`.

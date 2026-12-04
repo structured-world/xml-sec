@@ -313,17 +313,14 @@ impl ChildValue {
     /// or digest bytes and no name, serial or digest algorithm.
     fn is_empty(&self) -> bool {
         let value = &self.value;
+        // The digest algorithm alone constrains nothing: an X509Digest naming
+        // it without a digest is empty, as libxmlsec1 takes it.
         [&value.cert, &value.crl, &value.ski, &value.digest]
             .into_iter()
             .all(|buffer| buffer.size == 0)
-            && [
-                value.subject,
-                value.issuer_name,
-                value.issuer_serial,
-                value.digest_algorithm,
-            ]
-            .into_iter()
-            .all(<*mut u8>::is_null)
+            && [value.subject, value.issuer_name, value.issuer_serial]
+                .into_iter()
+                .all(<*mut u8>::is_null)
     }
 
     /// The bytes of `buffer`.

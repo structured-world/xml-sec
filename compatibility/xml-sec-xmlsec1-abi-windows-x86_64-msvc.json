@@ -3796,6 +3796,10 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecTransformMemBufMakeSecure",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecTransformNodeRead",
       "kind": "function"
     },

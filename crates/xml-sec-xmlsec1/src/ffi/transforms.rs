@@ -683,12 +683,28 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsRegister(
             c"id != xmlSecTransformIdUnknown",
             -1
         );
+        // SAFETY: `id` is a klass.
+        let name = unsafe { (*id).name }.cast();
+        // A klass the registry holds is not stored again, as libxmlsec1
+        // does: the registry is never trimmed and lookups scan it.
         // SAFETY: the registry has a fixed address; items are klasses.
+        match unsafe { xmlSecTransformIdListFind(xmlSecTransformIdsGet(), id) } {
+            1 => return 0,
+            found if found < 0 => {
+                errors::internal(
+                    here!("xmlSecTransformIdsRegister"),
+                    name,
+                    c"xmlSecTransformIdListFind",
+                );
+                return -1;
+            }
+            _ => {}
+        }
+        // SAFETY: as above.
         if unsafe { xmlSecPtrListAdd(xmlSecTransformIdsGet(), id.cast_mut().cast()) } < 0 {
             errors::internal(
                 here!("xmlSecTransformIdsRegister"),
-                // SAFETY: `id` is a klass.
-                unsafe { (*id).name }.cast(),
+                name,
                 c"xmlSecPtrListAdd",
             );
             return -1;

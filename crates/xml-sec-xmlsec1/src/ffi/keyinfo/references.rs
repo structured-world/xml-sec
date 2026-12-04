@@ -31,15 +31,14 @@ use super::super::tree::{XmlDoc, XmlNode, nodes};
 use super::super::xmltree::{xmlSecCheckNodeName, xmlSecGetNextElementNode};
 use super::super::{contain, free, policy};
 use super::{
-    FLAGS_STOP_ON_UNKNOWN_CHILD, MODE_READ, MODE_WRITE, XmlSecKeyInfoCtx, child_klass, klass_name,
-    node_name, read_policy, source_refused, xmlSecKeyInfoNodeRead,
+    FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF, FLAGS_STOP_ON_UNKNOWN_CHILD, MODE_READ, MODE_WRITE,
+    XmlSecKeyInfoCtx, child_klass, klass_name, node_name, read_policy, source_refused,
+    xmlSecKeyInfoNodeRead,
 };
 use xml_sec::xmldsig::UriTypeSet;
 
 /// `XMLSEC_KEYINFO_FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF`.
 const FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF: c_uint = 0x0000_0010;
-/// `XMLSEC_KEYINFO_FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF`.
-const FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF: c_uint = 0x0000_0020;
 /// `xmlSecKeyDataUsageRetrievalMethodNodeXml`.
 const USAGE_RETRIEVAL_METHOD_NODE_XML: c_uint = 0x00010;
 /// `xmlSecKeyDataUsageRetrievalMethodNode`: the XML and binary usages.
@@ -50,8 +49,7 @@ const USAGE_DSIG_TRANSFORM: c_uint = 0x0001;
 const R_MAX_RETRIEVALS_LEVEL: c_int = 51;
 /// `XMLSEC_ERRORS_R_MAX_KEYINFOREFERENCE_LEVEL`.
 const R_MAX_KEYINFOREFERENCE_LEVEL: c_int = 53;
-/// `XMLSEC_ERRORS_R_RETRIEVAL_TYPE_MISMATCH`.
-const R_RETRIEVAL_TYPE_MISMATCH: c_int = 52;
+use super::super::errors::R_RETRIEVAL_TYPE_MISMATCH;
 
 /// Checks the arguments every reference read takes, reporting under `func`.
 macro_rules! read_arguments {
@@ -512,6 +510,25 @@ unsafe fn retrieve(
                 .to_vec(),
             );
             xmlSecTransformCtxReset(context);
+            // A Type read only in binary form must not be given an XML key
+            // data element, unless the caller takes the Type as a hint.
+            if (*ctx).flags & FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF != 0 && is_xml_element(&bytes)
+            {
+                let declared = std::ffi::CStr::from_ptr(klass_name(data_id))
+                    .to_string_lossy()
+                    .into_owned();
+                errors::report(
+                    here,
+                    object,
+                    std::ptr::null(),
+                    R_RETRIEVAL_TYPE_MISMATCH,
+                    &format!(
+                        "declaredType={declared} requires binary data but the dereferenced data \
+                         is an XML element"
+                    ),
+                );
+                return -1;
+            }
             if xmlSecKeyDataBinRead(data_id, key.cast(), bytes.as_ptr(), bytes.len(), ctx.cast())
                 < 0
             {
@@ -520,6 +537,37 @@ unsafe fn retrieve(
             }
         }
         0
+    }
+}
+
+/// Whether `bytes`, a `RetrievalMethod`'s result, are an XML document with a
+/// root element, as libxmlsec1 sniffs them: binary key data such as a DER
+/// certificate never starts with `<` after whitespace.
+fn is_xml_element(bytes: &[u8]) -> bool {
+    let first = bytes
+        .iter()
+        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'));
+    if first != Some(&b'<') {
+        return false;
+    }
+    let Ok(len) = c_int::try_from(bytes.len()) else {
+        return false;
+    };
+    // SAFETY: the bytes and their length; the document is freed here.
+    unsafe {
+        let doc = xml_sec_libxml2::ffi::tree::xsReadMemory(
+            bytes.as_ptr().cast(),
+            len,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        if doc.is_null() {
+            return false;
+        }
+        let rooted = !xsDocGetRootElement(doc).is_null();
+        xsFreeDoc(doc);
+        rooted
     }
 }
 
@@ -567,19 +615,25 @@ unsafe fn read_retrieved_xml(
             && !std::ptr::eq(type_id, data_id)
             && (*ctx).flags & FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF != 0
         {
-            let type_name = if object.is_null() {
-                "NULL".to_owned()
-            } else {
-                std::ffi::CStr::from_ptr(object)
-                    .to_string_lossy()
-                    .into_owned()
+            let name = |klass: *const std::ffi::c_char| {
+                if klass.is_null() {
+                    "NULL".to_owned()
+                } else {
+                    std::ffi::CStr::from_ptr(klass)
+                        .to_string_lossy()
+                        .into_owned()
+                }
             };
             errors::report(
                 here,
-                klass_name(data_id),
+                std::ptr::null(),
                 std::ptr::null(),
                 R_RETRIEVAL_TYPE_MISMATCH,
-                &format!("typeId={type_name}"),
+                &format!(
+                    "expectedType={},actualType={}",
+                    name(object),
+                    name(klass_name(data_id))
+                ),
             );
             -1
         } else if xmlSecKeyDataXmlRead(data_id, key.cast(), root.cast(), ctx.cast()) < 0 {

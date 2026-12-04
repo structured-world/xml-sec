@@ -22,8 +22,8 @@ use super::super::base64::{
 };
 use super::super::buffer::{
     XmlSecBuffer, xmlSecBufferAppend, xmlSecBufferEmpty, xmlSecBufferFinalize, xmlSecBufferGetData,
-    xmlSecBufferGetSize, xmlSecBufferInitialize, xmlSecBufferRemoveHead, xmlSecBufferSetMaxSize,
-    xmlSecBufferSetSize,
+    xmlSecBufferGetSize, xmlSecBufferInitialize, xmlSecBufferMakeSecure, xmlSecBufferRemoveHead,
+    xmlSecBufferSetMaxSize, xmlSecBufferSetSize,
 };
 use super::super::errors::{self, check, here};
 use super::super::list::{
@@ -160,6 +160,31 @@ pub(crate) unsafe extern "C" fn xmlSecTransformMemBufGetBuffer(
         );
         std::ptr::from_mut(buffer)
     })
+}
+
+/// `xmlSecTransformMemBufMakeSecure`: marks the buffer that keeps what went
+/// through the transform, and the transform's input and output, as holding
+/// secrets, so each is wiped when freed.
+///
+/// # Safety
+/// `transform` is null or a valid transform.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformMemBufMakeSecure(transform: *mut XmlSecTransform) {
+    contain((), || {
+        let buffer = context_or!(
+            transform,
+            XmlSecBuffer,
+            mem_buf(),
+            "xmlSecTransformMemBufMakeSecure",
+            c"xmlSecTransformCheckId(transform, xmlSecTransformMemBufId)"
+        );
+        // SAFETY: a memory-buffer transform, checked above, and its buffers.
+        unsafe {
+            xmlSecBufferMakeSecure(buffer);
+            xmlSecBufferMakeSecure(&raw mut (*transform).in_buf);
+            xmlSecBufferMakeSecure(&raw mut (*transform).out_buf);
+        }
+    });
 }
 
 /// The name of a transform's klass for a report.

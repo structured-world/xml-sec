@@ -703,8 +703,11 @@ unsafe fn write_role(
             errors::internal(here, std::ptr::null(), c"xmlSecKeyInfoCtxCopyUserPref");
             false
         } else if let Some(level) = parent.cur_encrypted_key_level.checked_add(1) {
-            // The recursion counters are the operation's, carried on as the
-            // read of a role carries them; the user preferences hold none.
+            // The operation and the recursion counters are the parent's,
+            // carried on as the read of a role carries them; the user
+            // preferences hold none, and a nested EncryptedKey or DerivedKey
+            // written without the operation could not be encrypted.
+            (*local).operation = parent.operation;
             (*local).cur_retrieval_method_level = parent.cur_retrieval_method_level;
             (*local).cur_key_info_reference_level = parent.cur_key_info_reference_level;
             (*local).cur_encrypted_key_level = level;

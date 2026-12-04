@@ -185,6 +185,49 @@ fn key_info_reference_depth_is_bounded_by_policy_whatever_the_context_says() {
 }
 
 #[test]
+fn a_binary_retrieval_type_refuses_an_xml_element() {
+    // A RetrievalMethod whose Type is read only in binary form, here a raw
+    // certificate, that dereferences to an XML element is a type mismatch
+    // by default, as libxmlsec1 reports it; with the check off the binary
+    // reader refuses the octets instead.
+    own_process();
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\
+               <RetrievalMethod URI=\"#c\" \
+               Type=\"http://www.w3.org/2000/09/xmldsig#rawX509Certificate\"/>\
+               <X509Data Id=\"c\"><X509Certificate>AAAA</X509Certificate></X509Data>\
+               </KeyInfo>";
+    // SAFETY: contexts created and destroyed here.
+    unsafe {
+        assert_eq!(xmlSecKeyDataIdsInit(), 0);
+        for (flags, refused_as) in [
+            (
+                super::FLAGS_DEFAULT,
+                Some(errors::R_RETRIEVAL_TYPE_MISMATCH),
+            ),
+            (0, None),
+        ] {
+            let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+            (*ctx).flags = flags;
+            let enabled = &raw mut (*ctx).enabled_key_data;
+            for klass in [
+                crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass(),
+                crate::ffi::x509::data::raw_x509_cert(),
+            ] {
+                assert_eq!(xmlSecPtrListAdd(enabled, klass.cast_mut().cast()), 0);
+            }
+            let (read, reasons) = read_reported(xml, ctx);
+            assert_eq!(read, -1, "flags {flags:#x}: {reasons:?}");
+            assert_eq!(
+                reasons.contains(&errors::R_RETRIEVAL_TYPE_MISMATCH),
+                refused_as.is_some(),
+                "flags {flags:#x}: {reasons:?}"
+            );
+            xmlSecKeyInfoCtxDestroy(ctx);
+        }
+    }
+}
+
+#[test]
 fn retrieval_method_depth_is_bounded_by_policy_whatever_the_context_says() {
     // A RetrievalMethod nested in a retrieved document is a key reference as
     // a KeyInfoReference is: the policy's depth bounds it, not the far higher
@@ -377,20 +420,27 @@ fn a_read_reaches_at_most_the_contexts_key_info_children() {
     unsafe {
         assert_eq!(xmlSecKeyDataIdsInit(), 0);
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
-        // libxmlsec1 reports each unknown child it reads and goes on.
-        let unknown = errors::R_UNEXPECTED_NODE;
+        // libxmlsec1 skips an unknown child silently under the lax schema and
+        // reports it only when told to stop on it; the RetrievalMethod type
+        // check is on by default.
+        assert_eq!((*ctx).flags, super::FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF);
         assert_eq!((*ctx).max_key_info_children, 10);
-        assert_eq!(read_reported(xml, ctx), (0, vec![unknown; 3]));
+        assert_eq!(read_reported(xml, ctx), (0, vec![]));
         (*ctx).max_key_info_children = 2;
         assert_eq!(
             read_reported(xml, ctx),
-            (-1, vec![unknown, unknown, errors::R_MAX_KEYINFO_CHILDREN])
+            (-1, vec![errors::R_MAX_KEYINFO_CHILDREN])
         );
         let copy = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
         assert_eq!(super::xmlSecKeyInfoCtxCopyUserPref(copy, ctx), 0);
         assert_eq!((*copy).max_key_info_children, 2);
         (*ctx).max_key_info_children = 0;
-        assert_eq!(read_reported(xml, ctx), (0, vec![unknown; 3]));
+        assert_eq!(read_reported(xml, ctx), (0, vec![]));
+        (*ctx).flags |= super::FLAGS_STOP_ON_UNKNOWN_CHILD;
+        assert_eq!(
+            read_reported(xml, ctx),
+            (-1, vec![errors::R_UNEXPECTED_NODE])
+        );
         xmlSecKeyInfoCtxDestroy(copy);
         xmlSecKeyInfoCtxDestroy(ctx);
     }
@@ -415,13 +465,13 @@ fn the_contexts_key_info_children_only_narrow_the_policy_limit() {
     unsafe {
         assert_eq!(xmlSecKeyDataIdsInit(), 0);
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
-        let unknown = errors::R_UNEXPECTED_NODE;
+        // The unknown children are skipped silently; only the limit reports.
         let over = errors::R_MAX_KEYINFO_CHILDREN;
-        assert_eq!(read_reported(xml, ctx), (-1, vec![unknown, unknown, over]));
+        assert_eq!(read_reported(xml, ctx), (-1, vec![over]));
         (*ctx).max_key_info_children = 0;
-        assert_eq!(read_reported(xml, ctx), (-1, vec![unknown, unknown, over]));
+        assert_eq!(read_reported(xml, ctx), (-1, vec![over]));
         (*ctx).max_key_info_children = 1;
-        assert_eq!(read_reported(xml, ctx), (-1, vec![unknown, over]));
+        assert_eq!(read_reported(xml, ctx), (-1, vec![over]));
         xmlSecKeyInfoCtxDestroy(ctx);
     }
 }

@@ -37,6 +37,28 @@ fn the_buffers_a_transform_appends_to_double() {
     }
 }
 
+/// libxmlsec1's `xmlSecTransformMemBufMakeSecure` marks the store and the
+/// transform's input and output, so all three are wiped when freed; a
+/// transform of another klass is refused and left as it was.
+#[test]
+fn a_memory_buffer_made_secure_wipes_every_buffer() {
+    // SAFETY: built-in klasses; the transforms are destroyed once.
+    unsafe {
+        let transform = xmlSecTransformCreate(mem_buf());
+        let store = super::builtin::xmlSecTransformMemBufGetBuffer(transform);
+        assert_eq!(xmlSecBufferIsSecure(store), 0);
+        super::builtin::xmlSecTransformMemBufMakeSecure(transform);
+        assert_eq!(xmlSecBufferIsSecure(store), 1);
+        assert_eq!(xmlSecBufferIsSecure(&raw mut (*transform).in_buf), 1);
+        assert_eq!(xmlSecBufferIsSecure(&raw mut (*transform).out_buf), 1);
+        xmlSecTransformDestroy(transform);
+        let other = xmlSecTransformCreate(base64());
+        super::builtin::xmlSecTransformMemBufMakeSecure(other);
+        assert_eq!(xmlSecBufferIsSecure(&raw mut (*other).in_buf), 0);
+        xmlSecTransformDestroy(other);
+    }
+}
+
 /// A transform belongs to one chain: appending it twice, prepending one that
 /// is already linked, or connecting it to itself is refused, since a second
 /// link would drop the first or loop the chain's teardown.
@@ -128,6 +150,25 @@ fn name(klass: *const XmlSecTransformKlass) -> String {
     unsafe { CStr::from_ptr((*klass).name.cast()) }
         .to_string_lossy()
         .into_owned()
+}
+
+/// Registering a klass the registry already holds changes nothing, as
+/// libxmlsec1 does: the registry is never trimmed, so repeated setups must
+/// not grow it.
+#[test]
+fn a_klass_is_registered_once() {
+    crate::ffi::tests::own_process();
+    // SAFETY: the registry is used by this test alone (one process per test).
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let ids = xmlSecTransformIdsGet();
+        let before = xmlSecPtrListGetSize(ids);
+        assert_eq!(super::xmlSecTransformIdsRegister(base64()), 0);
+        assert_eq!(xmlSecPtrListGetSize(ids), before);
+        assert_eq!(super::xmlSecTransformIdsRegister(mem_buf()), 0);
+        assert_eq!(super::xmlSecTransformIdsRegister(mem_buf()), 0);
+        assert_eq!(xmlSecPtrListGetSize(ids), before + 1);
+    }
 }
 
 /// The registry holds libxmlsec1's defaults in its order, and lookups by
@@ -424,6 +465,29 @@ fn xml_parser_push_is_bounded_by_the_document_limit() {
     };
     assert_eq!(run(&document_of(limit)), 0);
     assert_eq!(run(&document_of(limit + 1)), -1);
+}
+
+/// Data pushed to a finished XML parser is refused and fails the transform,
+/// as libxmlsec1 marks it, so the chain cannot go on as if it were finished.
+#[test]
+fn data_pushed_after_the_parser_finished_fails_it() {
+    let xml = b"<a/>";
+    // SAFETY: the context and its transform are used while live.
+    unsafe {
+        let ctx = xmlSecTransformCtxCreate();
+        let parser = xmlSecTransformCtxCreateAndAppend(ctx, super::parser::xml_parser());
+        assert_eq!(
+            super::xmlSecTransformPushBin(parser, xml.as_ptr(), xml.len(), 1, ctx),
+            0
+        );
+        assert_eq!((*parser).status, super::STATUS_FINISHED);
+        assert_eq!(
+            super::xmlSecTransformPushBin(parser, xml.as_ptr(), xml.len(), 1, ctx),
+            -1
+        );
+        assert_eq!((*parser).status, super::STATUS_FAIL);
+        xmlSecTransformCtxDestroy(ctx);
+    }
 }
 
 /// The parse work a document costs is its decoding and the decoded text the

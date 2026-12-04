@@ -723,7 +723,7 @@ unsafe extern "C" fn record(
 }
 
 /// `run`'s result and the reasons reported while it ran.
-fn reported<T>(run: impl FnOnce() -> T) -> (T, Vec<std::ffi::c_int>) {
+pub(crate) fn reported<T>(run: impl FnOnce() -> T) -> (T, Vec<std::ffi::c_int>) {
     REASONS.lock().expect("one test thread").clear();
     // SAFETY: the callback has the callback's signature.
     unsafe {

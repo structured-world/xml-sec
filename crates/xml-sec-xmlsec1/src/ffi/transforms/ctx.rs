@@ -1963,22 +1963,27 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
             if opened < 0 {
                 errors::internal_with(
                     here,
-                    std::ptr::null(),
+                    name,
                     c"xmlSecTransformInputURIOpen",
                     &format!("uri={}", klass_text(uri)),
                 );
                 return -1;
             }
+            // A failed run closes the stream at once, releasing its source,
+            // as libxmlsec1 does; a failed close is reported and ignored.
+            let close_after_failure = || {
+                if io::xmlSecTransformInputURIClose(input) < 0 {
+                    errors::internal(here, name, c"xmlSecTransformInputURIClose");
+                }
+            };
             if xmlSecTransformCtxPrepare(ctx, DATA_UNKNOWN) < 0 {
-                errors::internal(
-                    here,
-                    std::ptr::null(),
-                    c"xmlSecTransformCtxPrepare(TypeUnknown)",
-                );
+                errors::internal(here, name, c"xmlSecTransformCtxPrepare(TypeUnknown)");
+                close_after_failure();
                 return -1;
             }
             if xmlSecTransformPump(input, (*input).next, ctx) < 0 {
                 errors::internal(here, name, c"xmlSecTransformPump");
+                close_after_failure();
                 return -1;
             }
             if io::xmlSecTransformInputURIClose(input) < 0 {

@@ -24548,6 +24548,13 @@
     },
     {
       "kind": "cli-option",
+      "name": "--keyinfo-flags",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam keyInfoFlagsParam = { xmlSecAppCmdLineTopicDSigCommon | xmlSecAppCmdLineTopicEncCommon, \"--keyinfo-flags\", NULL, \"--keyinfo-flags <list>\" \"\\n\\tcomma separated list of the <dsig:KeyInfo /> processing flags to\" \"\\n\\tenable (or disable when prefixed with \\\"no-\\\") on top of the default flags:\" \"\\n\\t\\\"dont-stop-on-key-found\\\", \\\"stop-on-unknown-child\\\",\" \"\\n\\t\\\"keyvalue-stop-on-unknown-child\\\", \\\"retrieval-method-stop-on-unknown-href\\\",\" \"\\n\\t\\\"retrieval-method-stop-on-mismatch-href\\\", \\\"x509data-stop-on-unknown-child\\\",\" \"\\n\\t\\\"x509data-stop-on-unknown-cert\\\", \\\"x509data-stop-on-invalid-cert\\\",\" \"\\n\\t\\\"enckey-stop-on-failed-decryption\\\", \\\"stop-on-empty-node\\\".\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "classification": "planned-cli-surface"
+    },
+    {
+      "kind": "cli-option",
       "name": "--keys-file",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam keysFileParam = { xmlSecAppCmdLineTopicKeysMngr, \"--keys-file\", \"-k\", \"--keys-file <file>\" \"\\n\\tload keys from XML file\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
@@ -31182,6 +31189,16 @@
       "name": "xmlSecTransformMemBufGetKlass",
       "source": "include/xmlsec/membuf.h",
       "detail": "XMLSEC_EXPORT xmlSecTransformId xmlSecTransformMemBufGetKlass (void);",
+      "conditions": [
+        "#ifndef XMLSEC_MEMBUF_H"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecTransformMemBufMakeSecure",
+      "source": "include/xmlsec/membuf.h",
+      "detail": "XMLSEC_EXPORT void xmlSecTransformMemBufMakeSecure (xmlSecTransformPtr transform);",
       "conditions": [
         "#ifndef XMLSEC_MEMBUF_H"
       ],
@@ -39022,6 +39039,17 @@
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_H",
         "#if !defined(XMLSEC_KEYINFO_DEFAULT_MAX_RETRIEVAL_METHOD_LEVEL)"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_KEYINFO_FLAGS_DEFAULT",
+      "source": "include/xmlsec/keyinfo.h",
+      "detail": "#define XMLSEC_KEYINFO_FLAGS_DEFAULT (XMLSEC_KEYINFO_FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF)",
+      "conditions": [
+        "#ifndef XMLSEC_KEYINFO_H",
+        "#if !defined(XMLSEC_KEYINFO_FLAGS_DEFAULT)"
       ],
       "classification": "binary-c-surface"
     },

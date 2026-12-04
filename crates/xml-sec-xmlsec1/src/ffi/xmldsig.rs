@@ -39,7 +39,7 @@ use super::{contain, free, malloc, write_stream};
 
 pub(super) mod process;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// `xmlSecDSigStatusUnknown`.
 pub(crate) const STATUS_UNKNOWN: c_int = 0;

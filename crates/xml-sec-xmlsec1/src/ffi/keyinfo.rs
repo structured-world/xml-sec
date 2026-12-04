@@ -243,6 +243,10 @@ pub(crate) const FLAGS_DONT_STOP_ON_KEY_FOUND: c_uint = 0x0000_0001;
 pub(crate) const FLAGS_STOP_ON_UNKNOWN_CHILD: c_uint = 0x0000_0002;
 /// `XMLSEC_KEYINFO_FLAGS_KEYVALUE_STOP_ON_UNKNOWN_CHILD`.
 const FLAGS_KEYVALUE_STOP_ON_UNKNOWN_CHILD: c_uint = 0x0000_0008;
+/// `XMLSEC_KEYINFO_FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF`.
+pub(crate) const FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF: c_uint = 0x0000_0020;
+/// `XMLSEC_KEYINFO_FLAGS_DEFAULT`: the flags a context starts with.
+pub(crate) const FLAGS_DEFAULT: c_uint = FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF;
 /// `XMLSEC_KEYINFO_FLAGS_STOP_ON_EMPTY_NODE`.
 const FLAGS_STOP_ON_EMPTY_NODE: c_uint = 0x0000_2000;
 
@@ -419,11 +423,13 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoNodeRead(
                 }
                 let data_id = child_klass(ctx, cur, USAGE_KEY_INFO_NODE_READ);
                 if data_id.is_null() {
-                    // Reported under the KeyInfo element, as libxmlsec1 does.
-                    let parent =
-                        std::ffi::CString::new(node_name(key_info_node)).unwrap_or_default();
-                    errors::unexpected_node(here, cur, parent.as_ptr());
+                    // The lax schema skips an unknown child silently; one that
+                    // stops on it reports it under the KeyInfo element, as
+                    // libxmlsec1 does.
                     if (*ctx).flags & FLAGS_STOP_ON_UNKNOWN_CHILD != 0 {
+                        let parent =
+                            std::ffi::CString::new(node_name(key_info_node)).unwrap_or_default();
+                        errors::unexpected_node(here, cur, parent.as_ptr());
                         return -1;
                     }
                 } else if xmlSecKeyDataXmlRead(data_id, key.cast(), cur.cast(), ctx.cast()) < 0 {
@@ -482,12 +488,12 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoNodeWrite(
             while !cur.is_null() {
                 let data_id = child_klass(ctx, cur, USAGE_KEY_INFO_NODE_WRITE);
                 if data_id.is_null() {
-                    // An unknown child is reported, as on the read path; the
-                    // lax schema skips it unless the caller stops on it.
-                    let parent =
-                        std::ffi::CString::new(node_name(key_info_node)).unwrap_or_default();
-                    errors::unexpected_node(here, cur, parent.as_ptr());
+                    // As on the read path: skipped silently unless the caller
+                    // stops on it.
                     if (*ctx).flags & FLAGS_STOP_ON_UNKNOWN_CHILD != 0 {
+                        let parent =
+                            std::ffi::CString::new(node_name(key_info_node)).unwrap_or_default();
+                        errors::unexpected_node(here, cur, parent.as_ptr());
                         return -1;
                     }
                 } else if xmlSecKeyDataXmlWrite(data_id, key.cast(), cur.cast(), ctx.cast()) < 0 {
@@ -586,6 +592,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxInitialize(
                 .write_bytes(0, size_of::<XmlSecKeyInfoCtx>());
             let context = &mut *ctx;
             context.keys_mngr = keys_mngr;
+            context.flags = FLAGS_DEFAULT;
             context.base64_line_size = xmlSecBase64GetDefaultLineSize();
             context.max_key_info_children = MAX_KEY_INFO_CHILDREN_DEFAULT;
             if xmlSecPtrListInitialize(
