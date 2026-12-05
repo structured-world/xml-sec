@@ -49,6 +49,11 @@
           "declaration": "export-function"
         },
         {
+          "name": "xmlSecAddIDsWithNs",
+          "kind": "function",
+          "declaration": "export-function"
+        },
+        {
           "name": "xmlSecAddNextSibling",
           "kind": "function",
           "declaration": "export-function"
@@ -1032,12 +1037,6 @@
           "name": "xmlSecHrefAes256Gcm",
           "kind": "data",
           "size": 43,
-          "declaration": "export-variable"
-        },
-        {
-          "name": "xmlSecHrefAgreementMethod",
-          "kind": "data",
-          "size": 49,
           "declaration": "export-variable"
         },
         {
@@ -5639,6 +5638,11 @@
           "declaration": "export-function"
         },
         {
+          "name": "xmlSecTransformMemBufMakeSecure",
+          "kind": "function",
+          "declaration": "export-function"
+        },
+        {
           "name": "xmlSecTransformNodeRead",
           "kind": "function",
           "declaration": "export-function"
@@ -9594,6 +9598,17 @@
     },
     {
       "name": "xmlSecAddIDs",
+      "returns": {
+        "kind": "value"
+      },
+      "outputs": {
+        "ids": {
+          "kind": "input"
+        }
+      }
+    },
+    {
+      "name": "xmlSecAddIDsWithNs",
       "returns": {
         "kind": "value"
       },
@@ -14743,6 +14758,12 @@
       "name": "xmlSecTransformMemBufGetKlass",
       "returns": {
         "kind": "static"
+      }
+    },
+    {
+      "name": "xmlSecTransformMemBufMakeSecure",
+      "returns": {
+        "kind": "value"
       }
     },
     {
