@@ -1220,6 +1220,23 @@ pub struct XmlInputPolicy {
     pub x509_name_syntax: X509NameSyntax,
     /// Which `DHKeyValue` domain components travel together.
     pub dh_key_value_group: DhKeyValueGroup,
+    /// What an empty `X509Certificate`, `X509CRL`, `X509SKI` or `X509Digest`
+    /// is.
+    pub empty_x509_values: EmptyX509Values,
+}
+
+/// What an `X509Data` child that carries no value is: an empty
+/// `X509Certificate`, `X509CRL`, `X509SKI` or `X509Digest`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EmptyX509Values {
+    /// Refused: `XMLDSig` 1.1 section 4.5.4 gives each a `base64Binary`
+    /// certificate, revocation list, key identifier or digest, which an
+    /// empty element does not carry.
+    #[default]
+    Refuse,
+    /// libxmlsec1: skipped as an absent value, so an `X509Data` that holds
+    /// nothing else names no certificate.
+    Ignore,
 }
 
 /// How the text of `ds:KeyName`, `CarriedKeyName`, `DerivedKeyName` and

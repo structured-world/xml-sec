@@ -12,7 +12,7 @@
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::fmt::Write as _;
 
-use xml_sec::policy::{ResourcePolicy, UnknownX509CertificateSemantics, VerificationPolicy};
+use xml_sec::policy::{UnknownX509CertificateSemantics, VerificationPolicy};
 use xml_sec::xmldsig::x509_template::{
     X509DataChild, X509DataTemplateError, read_x509_data_template,
 };
@@ -442,15 +442,19 @@ unsafe fn read_blob(
     buffer: *mut XmlSecBuffer,
     node: *mut XmlNode,
     flags: c_uint,
-    resources: &ResourcePolicy,
+    policy: &VerificationPolicy,
 ) -> bool {
     // The document's bytes are bounded before they are decoded and copied.
-    if !key_value_within(here, x509_name(), node, resources) {
+    if !key_value_within(here, x509_name(), node, &policy.resources) {
         return false;
     }
     let text = trimmed(node);
     if text.is_empty() {
-        if flags & FLAGS_STOP_ON_EMPTY_NODE != 0 {
+        // The operation's policy decides what an empty value is; a context
+        // that stops on empty nodes only refuses more.
+        if flags & FLAGS_STOP_ON_EMPTY_NODE != 0
+            || policy.xml.empty_x509_values == xml_sec::policy::EmptyX509Values::Refuse
+        {
             errors::report(
                 here,
                 std::ptr::null(),
@@ -510,16 +514,16 @@ unsafe fn read_child(
     value: &mut X509DataValue,
     node: *mut XmlNode,
     flags: c_uint,
-    resources: &ResourcePolicy,
+    policy: &VerificationPolicy,
 ) -> bool {
     // SAFETY: by the caller's contract; the value's buffers are initialized.
     unsafe {
         if is(node, &xmlSecNodeX509Certificate, &xmlSecDSigNs) {
-            read_blob(here, &raw mut value.cert, node, flags, resources)
+            read_blob(here, &raw mut value.cert, node, flags, policy)
         } else if is(node, &xmlSecNodeX509CRL, &xmlSecDSigNs) {
-            read_blob(here, &raw mut value.crl, node, flags, resources)
+            read_blob(here, &raw mut value.crl, node, flags, policy)
         } else if is(node, &xmlSecNodeX509SKI, &xmlSecDSigNs) {
-            read_blob(here, &raw mut value.ski, node, flags, resources)
+            read_blob(here, &raw mut value.ski, node, flags, policy)
         } else if is(node, &xmlSecNodeX509SubjectName, &xmlSecDSigNs) {
             read_string(here, &mut value.subject, node, flags)
         } else if is(node, &xmlSecNodeX509IssuerSerial, &xmlSecDSigNs) {
@@ -537,7 +541,7 @@ unsafe fn read_child(
             };
             value.digest_algorithm = give(here, &algorithm);
             !value.digest_algorithm.is_null()
-                && read_blob(here, &raw mut value.digest, node, flags, resources)
+                && read_blob(here, &raw mut value.digest, node, flags, policy)
         } else if flags & FLAGS_STOP_ON_UNKNOWN_CHILD != 0 {
             errors::report(
                 here,
@@ -936,7 +940,7 @@ unsafe fn read_children(
                 let Some(mut child) = ChildValue::new(here) else {
                     return false;
                 };
-                if !read_child(here, &mut child.value, cur, (*ctx).flags, &policy.resources) {
+                if !read_child(here, &mut child.value, cur, (*ctx).flags, policy) {
                     return false;
                 }
                 // A child that contributed nothing (unknown, or empty and

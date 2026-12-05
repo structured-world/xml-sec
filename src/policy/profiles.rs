@@ -8,7 +8,7 @@ use super::{
     KeyWrapAlgorithm, OaepDigestAlgorithm,
 };
 use super::{
-    DhKeyValueGroup, DigestAlgorithm, KemContentAuthentication, KemSignatureTrust,
+    DhKeyValueGroup, DigestAlgorithm, EmptyX509Values, KemContentAuthentication, KemSignatureTrust,
     KeyAgreementAlgorithm, KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind,
     KeySourcePolicy, PolicyViolation, RelationshipTargetModeSemantics, RequestSelections,
     RsaPssPermission, SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy,
@@ -627,6 +627,7 @@ fn verification_profile(
             UnknownX509CertificateSemantics::Libxmlsec1;
         verification.xml.x509_name_syntax = X509NameSyntax::XmlSec;
         verification.xml.dh_key_value_group = DhKeyValueGroup::Libxmlsec1;
+        verification.xml.empty_x509_values = EmptyX509Values::Ignore;
         // libxmlsec1's context flags select these for one operation.
         verification.request_selections = RequestSelections::libxmlsec1();
     }
@@ -998,6 +999,11 @@ fn decryption_profile(
                 DhKeyValueGroup::Libxmlsec1
             } else {
                 DhKeyValueGroup::Specification
+            },
+            empty_x509_values: if compatibility {
+                EmptyX509Values::Ignore
+            } else {
+                EmptyX509Values::Refuse
             },
             ..crate::policy::XmlInputPolicy::default()
         },

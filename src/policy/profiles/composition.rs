@@ -1,11 +1,11 @@
 use super::{PolicySet, PolicyValidity, SignatureConstraints, configuration};
 use crate::policy::{
     CertificateSignatureAlgorithms, DetachedDigestAttestation, DsaKeyPolicy, EmptyDigestInput,
-    HmacPolicy, KemContentAuthentication, KemSignatureTrust, KeyDerivationAlgorithm,
-    KeyEstablishmentPolicy, KeySourcePolicy, KeyTrustPolicy, ManifestProcessing, PolicyViolation,
-    ResourcePolicy, RsaKeyPolicy, RsaPssPermission, SigningPolicy, TimestampTokenEncoding,
-    TransformPolicy, TrustAnchorSigner, UriPolicy, VerificationPolicy, VerificationTrustMode,
-    XadesSyntax, XmlInputPolicy,
+    EmptyX509Values, HmacPolicy, KemContentAuthentication, KemSignatureTrust,
+    KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourcePolicy, KeyTrustPolicy,
+    ManifestProcessing, PolicyViolation, ResourcePolicy, RsaKeyPolicy, RsaPssPermission,
+    SigningPolicy, TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner, UriPolicy,
+    VerificationPolicy, VerificationTrustMode, XadesSyntax, XmlInputPolicy,
 };
 #[cfg(feature = "xmlenc")]
 use crate::policy::{
@@ -319,6 +319,14 @@ fn xml(a: XmlInputPolicy, b: XmlInputPolicy) -> Result<XmlInputPolicy, PolicyVio
         x509_name_syntax: equal(a.x509_name_syntax, b.x509_name_syntax)?,
         // An interpretation of the schema, not a restriction of one reading.
         dh_key_value_group: equal(a.dh_key_value_group, b.dh_key_value_group)?,
+        // A restriction: refusing empty values is the stricter reading.
+        empty_x509_values: if a.empty_x509_values == EmptyX509Values::Refuse
+            || b.empty_x509_values == EmptyX509Values::Refuse
+        {
+            EmptyX509Values::Refuse
+        } else {
+            EmptyX509Values::Ignore
+        },
     })
 }
 

@@ -11,13 +11,13 @@ use xml_sec::{
     policy::{
         CertificateSignatureAlgorithms, CertificateValidityModel, CompiledPolicies,
         DetachedDigestAttestation, DhKeyValueGroup, DsaKeyPolicy, EcdsaSignatureValueEncoding,
-        EmptyDigestInput, ExtendedKeyPurpose, GeneratedCanonicalization, HmacPolicy, Instant,
-        KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm,
-        KeyEstablishmentPolicy, KeyNameSemantics, KeySourceKind, KeySourcePolicy, KeyTrustPolicy,
-        ManifestProcessing, OpcRelationshipEdition, PolicySet, PolicyValidity,
-        RelationshipTargetModeSemantics, RequestSelections, ResourcePolicy, RsaKeyPolicy,
-        RsaPssPermission, SameDocumentIdSemantics, SignatureConstraints, SigningPolicy,
-        TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner,
+        EmptyDigestInput, EmptyX509Values, ExtendedKeyPurpose, GeneratedCanonicalization,
+        HmacPolicy, Instant, KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm,
+        KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeyNameSemantics, KeySourceKind,
+        KeySourcePolicy, KeyTrustPolicy, ManifestProcessing, OpcRelationshipEdition, PolicySet,
+        PolicyValidity, RelationshipTargetModeSemantics, RequestSelections, ResourcePolicy,
+        RsaKeyPolicy, RsaPssPermission, SameDocumentIdSemantics, SignatureConstraints,
+        SigningPolicy, TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner,
         UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy, VerificationTrustMode,
         X509NameSyntax, XadesSyntax, XmlInputPolicy, XsltStylesheetSemantics,
     },
@@ -435,6 +435,10 @@ fn xml(p: &mut XmlInputPolicy, v: &Value) -> Result<(), Error> {
                     DhKeyValueGroup::Specification,
                     DhKeyValueGroup::Libxmlsec1
                 );
+            }
+            "empty_x509_values" => {
+                p.empty_x509_values =
+                    choice!(value, key, EmptyX509Values::Refuse, EmptyX509Values::Ignore);
             }
             _ => return Err(invalid(key)),
         }
@@ -1072,6 +1076,7 @@ fn xml_snapshot(p: XmlInputPolicy) -> Value {
         ("key_names".into(), named(p.key_names)),
         ("x509_name_syntax".into(), named(p.x509_name_syntax)),
         ("dh_key_value_group".into(), named(p.dh_key_value_group)),
+        ("empty_x509_values".into(), named(p.empty_x509_values)),
     ]))
 }
 fn rsa_snapshot(p: RsaKeyPolicy) -> Value {

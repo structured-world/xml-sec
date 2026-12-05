@@ -493,6 +493,35 @@ fn a_hex_escape_of_a_zero_octet_in_a_name_fails_the_read() {
 }
 
 #[test]
+fn an_empty_value_follows_the_operations_xml_policy() {
+    // What an empty X509Data value is the core's policy decides: the library
+    // profile skips it as libxmlsec1 does, a policy that refuses empty values
+    // fails the read even when the context does not stop on empty nodes.
+    crate::ffi::tests::own_process();
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+               <X509Certificate/></X509Data></KeyInfo>";
+    for (empty, read) in [
+        (xml_sec::policy::EmptyX509Values::Ignore, 0),
+        (xml_sec::policy::EmptyX509Values::Refuse, -1),
+    ] {
+        policy::republish(
+            |verification| {
+                verification.resources.max_key_candidates = 64;
+                verification.xml.empty_x509_values = empty;
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        // SAFETY: a manager created and destroyed here.
+        unsafe {
+            let mngr = default_manager(&[LEAF]);
+            assert_eq!(read_key_info(mngr, xml).0, read, "{empty:?}");
+            xmlSecKeysMngrDestroy(mngr);
+        }
+    }
+}
+
+#[test]
 fn an_empty_digest_selects_no_certificate() {
     // An X509Digest naming its algorithm but holding no digest constrains
     // nothing: libxmlsec1 takes the X509Data as empty rather than search the

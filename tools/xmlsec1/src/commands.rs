@@ -1613,6 +1613,7 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
     let reading = xmlsec_compatibility_xml_reading();
     policy.xml.x509_name_syntax = reading.x509_name_syntax;
     policy.xml.dh_key_value_group = reading.dh_key_value_group;
+    policy.xml.empty_x509_values = reading.empty_x509_values;
     policy.key_trust.allowed_legacy_signature_algorithms = BTreeSet::from([
         SignatureAlgorithm::RsaSha1,
         SignatureAlgorithm::RsaPssSha1,
@@ -6328,6 +6329,7 @@ fn xmlsec_compatibility_decryption_policy() -> DecryptionPolicy {
         xml: XmlInputPolicy {
             x509_name_syntax: reading.x509_name_syntax,
             dh_key_value_group: reading.dh_key_value_group,
+            empty_x509_values: reading.empty_x509_values,
             ..XmlInputPolicy::default()
         },
         key_establishment: compatibility.key_establishment,

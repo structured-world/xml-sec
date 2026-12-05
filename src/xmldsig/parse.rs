@@ -2026,7 +2026,7 @@ fn parse_key_info_contents_in_session(
         mut origins,
         xml,
     } = context;
-    let (key_names, x509_name_syntax) = (xml.key_names, xml.x509_name_syntax);
+    let key_names = xml.key_names;
     let mut sources = Vec::new();
     // KeyInfo is parsed before source selection, so preflight the cardinality
     // of every embedded key before decoding or algorithm-specific parsing.
@@ -2058,7 +2058,7 @@ fn parse_key_info_contents_in_session(
                 resources,
                 allowed,
                 &usage.certificates,
-                x509_name_syntax,
+                xml,
             )?),
             (Some(XMLDSIG_NS), "RetrievalMethod") => {
                 ensure_no_non_whitespace_text(child, "RetrievalMethod")?;
@@ -2780,23 +2780,27 @@ pub(crate) fn parse_x509_data_in_session(
     resources: &crate::policy::ResourcePolicy,
     allowed: Option<&crate::policy::CertificateSignatureAlgorithms>,
     certificates: &super::pkix::CertificateSession,
-    name_syntax: crate::policy::X509NameSyntax,
+    xml: crate::policy::XmlInputPolicy,
 ) -> Result<X509DataInfo, ParseError> {
     verify_ds_element(node, "X509Data")?;
     ensure_no_non_whitespace_text(node, "X509Data")?;
 
     let mut info = X509DataInfo {
-        name_syntax,
+        name_syntax: xml.x509_name_syntax,
         ..X509DataInfo::default()
     };
+    let values = (resources, xml.empty_x509_values);
     for child in element_children(node) {
         match (child.tag_name().namespace(), child.tag_name().name()) {
             (Some(XMLDSIG_NS), "X509Certificate") => {
                 charge_embedded_key_candidate(embedded_key_candidates, resources)?;
                 ensure_no_element_children(child, "X509Certificate")?;
                 ensure_x509_data_entry_budget(&info)?;
-                let cert =
-                    decode_x509_base64(child, "X509Certificate", total_binary_len, resources)?;
+                let Some(cert) =
+                    decode_x509_base64(child, "X509Certificate", total_binary_len, values)?
+                else {
+                    continue;
+                };
                 let parsed_cert = parse_x509_certificate_in(cert.as_slice(), certificates)?;
                 info.parsed_certificates.push(parsed_cert);
                 info.certificates.push(cert);
@@ -2819,21 +2823,28 @@ pub(crate) fn parse_x509_data_in_session(
             (Some(XMLDSIG_NS), "X509SKI") => {
                 ensure_no_element_children(child, "X509SKI")?;
                 ensure_x509_data_entry_budget(&info)?;
-                let ski = decode_x509_base64(child, "X509SKI", total_binary_len, resources)?;
-                info.skis.push(ski);
+                if let Some(ski) = decode_x509_base64(child, "X509SKI", total_binary_len, values)? {
+                    info.skis.push(ski);
+                }
             }
             (Some(XMLDSIG_NS), "X509CRL") => {
                 ensure_no_element_children(child, "X509CRL")?;
                 ensure_x509_data_entry_budget(&info)?;
-                let crl = decode_x509_base64(child, "X509CRL", total_binary_len, resources)?;
-                info.crls.push(crl);
+                if let Some(crl) = decode_x509_base64(child, "X509CRL", total_binary_len, values)? {
+                    info.crls.push(crl);
+                }
             }
             (Some(XMLDSIG11_NS), "X509Digest") => {
                 ensure_no_element_children(child, "X509Digest")?;
                 ensure_x509_data_entry_budget(&info)?;
                 let algorithm = required_algorithm_attr(child, "X509Digest")?;
-                let digest = decode_x509_base64(child, "X509Digest", total_binary_len, resources)?;
-                info.digests.push((algorithm.to_string(), digest));
+                // A digest-less X509Digest names no certificate whatever its
+                // Algorithm, as libxmlsec1 takes it under `Ignore`.
+                if let Some(digest) =
+                    decode_x509_base64(child, "X509Digest", total_binary_len, values)?
+                {
+                    info.digests.push((algorithm.to_string(), digest));
+                }
             }
             (Some(XMLDSIG_NS | XMLDSIG11_NS), child_name) => {
                 return Err(ParseError::InvalidStructure(format!(
@@ -3909,12 +3920,17 @@ fn add_x509_data_usage(total_binary_len: &mut usize, delta: usize) -> Result<(),
     Ok(())
 }
 
+/// The value of the `X509Data` child `node`; `None` for one that carries
+/// none when `empty` ignores it.
 fn decode_x509_base64(
     node: Node<'_, '_>,
     element_name: &'static str,
     total_binary_len: &mut usize,
-    resources: &crate::policy::ResourcePolicy,
-) -> Result<Vec<u8>, ParseError> {
+    (resources, empty): (
+        &crate::policy::ResourcePolicy,
+        crate::policy::EmptyX509Values,
+    ),
+) -> Result<Option<Vec<u8>>, ParseError> {
     let payload = super::whitespace::XmlBase64Payload::bounded(
         node,
         MAX_X509_BASE64_TEXT_LEN,
@@ -3932,6 +3948,9 @@ fn decode_x509_base64(
         )));
     }
     if payload.decoded_len == 0 {
+        if empty == crate::policy::EmptyX509Values::Ignore {
+            return Ok(None);
+        }
         return Err(ParseError::InvalidStructure(format!(
             "{element_name} must not be empty"
         )));
@@ -3962,6 +3981,7 @@ fn decode_x509_base64(
     add_x509_data_usage(total_binary_len, payload.decoded_len)?;
     payload
         .decode()
+        .map(Some)
         .map_err(|reason| ParseError::Base64(format!("{element_name}: {reason}")))
 }
 
@@ -5230,6 +5250,57 @@ BA== </Modulus>
             key_info.sources,
             vec![KeyInfoSource::X509Data(X509DataInfo::default())]
         );
+    }
+
+    #[test]
+    fn empty_x509data_values_follow_the_xml_policy() {
+        // An empty X509Certificate, X509CRL, X509SKI or X509Digest carries no
+        // value: refused by default, as XMLDSig gives each a base64Binary
+        // value, and skipped as libxmlsec1 reads it under `Ignore`.
+        use crate::policy::{EmptyX509Values, ResourcePolicy, XmlInputPolicy};
+        for element in [
+            "<X509Certificate/>",
+            "<X509CRL> </X509CRL>",
+            "<X509SKI/>",
+            "<dsig11:X509Digest Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        ] {
+            let xml = format!(
+                "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+                 xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\">\
+                 <X509Data>{element}</X509Data></KeyInfo>"
+            );
+            let doc = Document::parse(&xml).unwrap();
+            let parse = |empty_x509_values| {
+                let resources = ResourcePolicy::default();
+                parse_key_info_in_session(
+                    doc.root_element(),
+                    crate::provider::default_provider(),
+                    &XmlBaseResolutionBudget::default(),
+                    &resources,
+                    SourceContext {
+                        xml: XmlInputPolicy {
+                            empty_x509_values,
+                            ..XmlInputPolicy::default()
+                        },
+                        ..SourceContext::default()
+                    },
+                    None,
+                    &mut KeyInfoParseUsage::new(&resources),
+                )
+            };
+            assert!(
+                matches!(
+                    parse(EmptyX509Values::Refuse),
+                    Err(ParseError::InvalidStructure(_))
+                ),
+                "{element}"
+            );
+            assert_eq!(
+                parse(EmptyX509Values::Ignore).expect(element).sources,
+                vec![KeyInfoSource::X509Data(X509DataInfo::default())],
+                "{element}"
+            );
+        }
     }
 
     #[test]

@@ -5915,7 +5915,7 @@ fn materialize_x509_data<P: KeyInfoReferencePolicy>(
         budgets.resources,
         budgets.certificate_signature_algorithms,
         &budgets.key_info_parse.borrow().certificates,
-        policy.xml().x509_name_syntax,
+        *policy.xml(),
     )
     .map_err(map_key_info_parse_error)?;
     Ok((super::parse::KeyInfoSource::X509Data(data), Some(node.id())))
