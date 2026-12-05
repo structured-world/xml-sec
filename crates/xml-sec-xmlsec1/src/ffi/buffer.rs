@@ -794,8 +794,6 @@ pub(crate) unsafe extern "C" fn xmlSecBufferBase64NodeContentRead(
             ) < 0
             {
                 errors::internal(here, std::ptr::null(), c"xmlSecBase64Decode_ex");
-                // Never left resized over partly decoded bytes.
-                xmlSecBufferEmpty(buf);
                 true
             } else if xmlSecBufferSetSize(buf, written) < 0 {
                 errors::internal_with(
@@ -809,7 +807,13 @@ pub(crate) unsafe extern "C" fn xmlSecBufferBase64NodeContentRead(
                 false
             };
             free(content.cast());
-            if failed { -1 } else { 0 }
+            if failed {
+                // Whatever failed, no partly decoded bytes stay behind, as
+                // libxmlsec1 wipes the buffer on every failure.
+                xmlSecBufferEmpty(buf);
+                return -1;
+            }
+            0
         }
     })
 }

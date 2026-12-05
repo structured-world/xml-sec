@@ -279,6 +279,82 @@ fn base64_first_decodes_the_text_of_xml_input() {
     }
 }
 
+/// Canonicalization serializes one node set: a second push is refused and
+/// fails the transform, as libxmlsec1 marks it.
+#[test]
+fn a_second_node_set_fails_canonicalization() {
+    let xml = b"<r/>";
+    // SAFETY: the document, node set and context are used while live; the
+    // getter returns a static klass.
+    unsafe {
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        assert!(!doc.is_null());
+        let nodes = crate::ffi::nodeset::xmlSecNodeSetGetChildren(doc, std::ptr::null_mut(), 1, 0);
+        let ctx = xmlSecTransformCtxCreate();
+        let transform = xmlSecTransformCtxCreateAndAppend(
+            ctx,
+            super::builtin::xmlSecTransformExclC14NGetKlass(),
+        );
+        assert_eq!(super::ctx::xmlSecTransformCtxXmlExecute(ctx, nodes), 0);
+        assert_eq!(super::xmlSecTransformPushXml(transform, nodes, ctx), -1);
+        assert_eq!((*transform).status, super::STATUS_FAIL);
+        xmlSecTransformCtxDestroy(ctx);
+        crate::ffi::nodeset::xmlSecNodeSetDestroy(nodes);
+        xml_sec_libxml2::document::free(doc);
+    }
+}
+
+/// The prefixes an exclusive C14N transform reads from `inclusive`, the
+/// attributes of its `InclusiveNamespaces` child; `None` when it is refused.
+fn exclusive_prefixes(inclusive: &str) -> Option<Vec<String>> {
+    let xml = format!(
+        "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+         Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
+         <ec:InclusiveNamespaces xmlns:ec=\"http://www.w3.org/2001/10/xml-exc-c14n#\" \
+         xmlns:p=\"urn:p\" {inclusive}/></Transform>"
+    );
+    // SAFETY: the document and context are used while live; the list holds
+    // NUL-terminated prefixes ended by a null item.
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        assert!(!doc.is_null());
+        let ctx = xmlSecTransformCtxCreate();
+        let transform = super::ctx::xmlSecTransformCtxNodeRead(
+            ctx,
+            nodes::first_child(doc),
+            USAGE_DSIG_TRANSFORM,
+        );
+        let prefixes = (!transform.is_null()).then(|| {
+            let list = super::builtin::c14n_list(transform, crate::ffi::errors::here!("test"))
+                .expect("an exclusive C14N transform");
+            (0..xmlSecPtrListGetSize(list))
+                .filter_map(|pos| {
+                    let item = xmlSecPtrListGetItem(list, pos);
+                    (!item.is_null())
+                        .then(|| CStr::from_ptr(item.cast()).to_string_lossy().into_owned())
+                })
+                .collect()
+        });
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::document::free(doc);
+        prefixes
+    }
+}
+
+/// The exclusive C14N `PrefixList` is an optional unqualified attribute of
+/// XML whitespace separated prefixes, as libxmlsec1 reads it: a missing one
+/// includes no prefix, and a namespaced `p:PrefixList` is not it.
+#[test]
+fn an_exclusive_prefix_list_is_unqualified_optional_and_whitespace_separated() {
+    assert_eq!(exclusive_prefixes(""), Some(vec![]));
+    assert_eq!(
+        exclusive_prefixes("PrefixList=\" a&#9;b&#10; #default \""),
+        Some(vec!["a".to_owned(), "b".to_owned(), "#default".to_owned()])
+    );
+    assert_eq!(exclusive_prefixes("p:PrefixList=\"a\""), Some(vec![]));
+}
+
 /// A transform read from its node keeps the operation its klass's
 /// initializer chose: the public readers name none, so a Base64 transform
 /// read from XML decodes, as libxmlsec1's reader leaves it.
@@ -768,6 +844,10 @@ fn relationship_transform_keeps_the_incoming_selection() {
         .expect("UTF-8");
         assert!(output.contains("rId1"), "{output}");
         assert!(!output.contains("rId3"), "{output}");
+        // The serialization is one shot: a second node set fails the
+        // transform, as libxmlsec1 marks it, rather than being dropped.
+        assert_eq!(super::xmlSecTransformPushXml(transform, selection, ctx), -1);
+        assert_eq!((*transform).status, super::STATUS_FAIL);
         xmlSecTransformCtxDestroy(ctx);
         crate::ffi::nodeset::xmlSecNodeSetDestroy(selection);
         xml_sec_libxml2::document::free(template);

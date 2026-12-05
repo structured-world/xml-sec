@@ -85,10 +85,6 @@ pub(crate) static xmlSecHrefAes256Cbc: [u8; 44] = *b"http://www.w3.org/2001/04/x
 pub(crate) static xmlSecHrefAes256Gcm: [u8; 43] = *b"http://www.w3.org/2009/xmlenc11#aes256-gcm\0";
 
 #[unsafe(no_mangle)]
-pub(crate) static xmlSecHrefAgreementMethod: [u8; 49] =
-    *b"http://www.w3.org/2001/04/xmlenc#AgreementMethod\0";
-
-#[unsafe(no_mangle)]
 pub(crate) static xmlSecHrefBase64: [u8; 41] = *b"http://www.w3.org/2000/09/xmldsig#base64\0";
 
 #[unsafe(no_mangle)]

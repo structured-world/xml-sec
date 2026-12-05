@@ -262,13 +262,6 @@
     },
     {
       "kind": "algorithm-uri",
-      "name": "xmlSecHrefAgreementMethod",
-      "source": "src/strings.c",
-      "detail": "http://www.w3.org/2001/04/xmlenc#AgreementMethod",
-      "classification": "remaining-uri-surface"
-    },
-    {
-      "kind": "algorithm-uri",
       "name": "xmlSecHrefBase64",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2000/09/xmldsig#base64",
@@ -32217,16 +32210,6 @@
       "name": "xmlSecHrefAes256Gcm",
       "source": "include/xmlsec/strings.h",
       "detail": "XMLSEC_EXPORT_VAR const xmlChar xmlSecHrefAes256Gcm[];",
-      "conditions": [
-        "#ifndef XMLSEC_STRINGS_H"
-      ],
-      "classification": "binary-c-surface"
-    },
-    {
-      "kind": "export-variable",
-      "name": "xmlSecHrefAgreementMethod",
-      "source": "include/xmlsec/strings.h",
-      "detail": "XMLSEC_EXPORT_VAR const xmlChar xmlSecHrefAgreementMethod[];",
       "conditions": [
         "#ifndef XMLSEC_STRINGS_H"
       ],

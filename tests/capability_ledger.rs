@@ -163,7 +163,7 @@ fn complete_surface_categories_are_stable() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            ("algorithm-uri", 136),
+            ("algorithm-uri", 135),
             ("backend-api", 857),
             ("build-define", 50),
             ("callback", 65),
@@ -174,7 +174,7 @@ fn complete_surface_categories_are_stable() {
             ("deprecated-api", 37),
             ("enum", 15),
             ("export-function", 632),
-            ("export-variable", 427),
+            ("export-variable", 426),
             ("header", 59),
             ("internal-export", 71),
             ("key-format", 11),

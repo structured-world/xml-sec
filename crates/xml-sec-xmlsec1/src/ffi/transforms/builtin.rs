@@ -656,7 +656,7 @@ fn is_c14n(id: *const XmlSecTransformKlass) -> bool {
 ///
 /// # Safety
 /// `transform` is null or a valid transform.
-unsafe fn c14n_list<'a>(
+pub(super) unsafe fn c14n_list<'a>(
     transform: *mut XmlSecTransform,
     here: errors::Here,
 ) -> Option<&'a mut XmlSecPtrList> {
@@ -836,23 +836,20 @@ unsafe extern "C" fn c14n_read_node(
                 errors::invalid_node(here, current, "InclusiveNamespaces", name);
                 return -1;
             }
-            let Some(text) = c_text(xmlSecAttrPrefixList.as_ptr())
-                .and_then(|attribute| nodes::property(current, attribute))
-                .map(String::into_bytes)
-            else {
-                errors::invalid_node_attribute(here, current, c"PrefixList", name, "empty");
-                return -1;
-            };
-            // Single spaces separate the prefixes, as libxmlsec1 splits
-            // them: a space ends a prefix, so two spaces give an empty one
-            // and a trailing space none.
-            let mut rest = &text[..];
-            while !rest.is_empty() {
-                let (prefix, after) = match rest.iter().position(|&byte| byte == b' ') {
-                    Some(space) => (&rest[..space], &rest[space + 1..]),
-                    None => (rest, &[][..]),
-                };
-                rest = after;
+            // The Exclusive XML Canonicalization schema declares PrefixList
+            // an optional unqualified attribute whose value "may be null":
+            // a missing one, or one only in a namespace, includes no prefix.
+            // https://www.w3.org/TR/xml-exc-c14n/#def-InclusiveNamespaces-PrefixList
+            let text = c_text(xmlSecAttrPrefixList.as_ptr())
+                .and_then(|attribute| nodes::namespaced_property(current, attribute, None))
+                .unwrap_or_default();
+            // The prefixes are separated by XML whitespace; they are compared
+            // against in-scope prefixes only, so they are not validated.
+            for prefix in text
+                .as_bytes()
+                .split(|&byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+                .filter(|prefix| !prefix.is_empty())
+            {
                 let copy = super::super::malloc(prefix.len() + 1).cast::<u8>();
                 if copy.is_null() {
                     errors::strdup_failed(here, name, prefix);
@@ -873,7 +870,7 @@ unsafe extern "C" fn c14n_read_node(
             current = next_element(nodes::next(current));
         }
         if !current.is_null() {
-            errors::unexpected_node(here, current, std::ptr::null());
+            errors::unexpected_node(here, current, name);
             return -1;
         }
         0
@@ -1141,27 +1138,15 @@ unsafe extern "C" fn c14n_push_xml(
             nodes,
             ctx,
             (render, c"xmlSecTransformC14NExecute"),
-            RepeatedPush::Refused,
             here!("xmlSecTransformC14NPushXml"),
         )
     }
 }
 
-/// What a node-set-to-octets klass does with a node set pushed after its
-/// first.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RepeatedPush {
-    /// Refused as an invalid status: the rendering is one shot (C14N).
-    Refused,
-    /// Accepted without output (Relationship, which the engine never
-    /// pushes twice).
-    Ignored,
-}
-
 /// The push side of a node-set-to-octets klass: on the first push, `render`
 /// (named `rendered` in reports) writes the octets of `nodes` to the next
 /// transform, or to the object's own output buffer at the end of the chain;
-/// a later push is handled as `repeated` says. A failure marks the
+/// a later push is refused. A failure marks the
 /// transform failed and discards its partial output, so a later push fails
 /// rather than succeeding without output. Failures are reported from the
 /// entry point at `here`.
@@ -1177,7 +1162,6 @@ pub(crate) unsafe fn push_rendered(
         impl FnOnce(*mut XmlSecNodeSet, *mut OutputBuffer) -> c_int,
         &CStr,
     ),
-    repeated: RepeatedPush,
     here: errors::Here,
 ) -> c_int {
     if nodes.is_null() {
@@ -1197,11 +1181,13 @@ pub(crate) unsafe fn push_rendered(
     unsafe {
         let name = name_of(transform);
         let object = &mut *transform;
+        // The serialization is one shot: a second node set is refused and
+        // fails the transform, as libxmlsec1 marks it.
         match object.status {
             STATUS_NONE => object.status = STATUS_WORKING,
-            STATUS_WORKING | STATUS_FINISHED if repeated == RepeatedPush::Ignored => return 0,
             status => {
                 errors::invalid_status(here, name, status);
+                object.status = STATUS_FAIL;
                 return -1;
             }
         }

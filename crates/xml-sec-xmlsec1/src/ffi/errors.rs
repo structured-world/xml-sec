@@ -249,7 +249,8 @@ fn current() -> Option<ErrorsCallback> {
 pub(crate) unsafe extern "C" fn xmlSecErrorsInit() {}
 
 /// `xmlSecErrorsShutdown`: returns both callbacks to never set, so reports go
-/// to the default callback again, as libxmlsec1 resets them.
+/// to the default callback again, and its output to enabled, as libxmlsec1
+/// resets them for a later initialization to start fresh.
 ///
 /// # Safety
 /// Callable at any time.
@@ -257,6 +258,7 @@ pub(crate) unsafe extern "C" fn xmlSecErrorsInit() {}
 pub(crate) unsafe extern "C" fn xmlSecErrorsShutdown() {
     SYSTEM.clear();
     USER.clear();
+    PRINT.store(true, Ordering::Relaxed);
 }
 
 /// `xmlSecErrorsSetCallback`: the application's callback, which takes

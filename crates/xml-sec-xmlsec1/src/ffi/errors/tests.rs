@@ -13,6 +13,20 @@ use super::{
 use std::ffi::{CStr, c_char, c_int};
 use std::sync::Mutex;
 
+/// A shutdown returns the default callback's output to enabled, as
+/// libxmlsec1 resets it, so a later initialization starts fresh.
+#[test]
+fn a_shutdown_enables_the_default_output_again() {
+    own_process();
+    // SAFETY: the process-wide error state is this test's alone.
+    unsafe {
+        super::xmlSecErrorsDefaultCallbackEnableOutput(0);
+        assert!(!super::PRINT.load(std::sync::atomic::Ordering::Relaxed));
+        xmlSecErrorsShutdown();
+        assert!(super::PRINT.load(std::sync::atomic::Ordering::Relaxed));
+    }
+}
+
 /// One report as a callback received it.
 #[derive(Debug, PartialEq, Eq)]
 struct Report {

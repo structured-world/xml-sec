@@ -378,12 +378,15 @@ pub(crate) unsafe fn open(
         let callbacks = *found;
         // SAFETY: the caller's open callback, given the NUL-terminated URI.
         let context = unsafe { open(uri.cast()) };
+        // The caller's callback failing is an I/O failure, as libxmlsec1
+        // reports it.
         if context.is_null() {
-            errors::internal_with(
+            errors::report(
                 here,
                 c"input-uri".as_ptr(),
-                c"open callback",
-                &format!("uri={shown}"),
+                std::ptr::null(),
+                errors::R_IO_FAILED,
+                &format!("ctx->clbks->opencallback failed; uri='{shown}'"),
             );
             return -1;
         }
@@ -503,13 +506,12 @@ pub(crate) unsafe extern "C" fn xmlSecTransformInputURIClose(
             // SAFETY: the context the open callback returned.
             && unsafe { close(state.context) } != 0
         {
-            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
             errors::report(
                 here!("xmlSecTransformInputURIClose"),
+                c"input-uri".as_ptr(),
                 std::ptr::null(),
-                c"ctx->clbks->closecallback".as_ptr(),
                 errors::R_IO_FAILED,
-                &format!("name=\"input-uri\"; errno={errno}"),
+                "ctx->clbks->closecallback failed",
             );
             result = -1;
         }
@@ -587,14 +589,16 @@ unsafe extern "C" fn input_uri_pop_bin(
     );
     let here = here!("xmlSecTransformInputURIPopBin");
     let name = c"input-uri".as_ptr();
+    // No data until a read gives some, on every failure path below too, as
+    // libxmlsec1 clears it first.
+    // SAFETY: `size` is writable.
+    unsafe { size.write(0) };
     // SAFETY: the set the transform opened with, while registered.
     let Some(set) = (unsafe { state.callbacks.as_ref() }).filter(|_| !state.context.is_null())
     else {
         // A transform that never opened its URI has no data, not an empty
         // resource: libxmlsec1 fails the read rather than end the input.
         errors::internal(here, name, c"URI was not open");
-        // SAFETY: `size` is writable.
-        unsafe { size.write(0) };
         return -1;
     };
     // Registration requires every callback.
