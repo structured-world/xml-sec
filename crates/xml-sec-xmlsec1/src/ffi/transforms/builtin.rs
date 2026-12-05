@@ -836,20 +836,13 @@ unsafe extern "C" fn c14n_read_node(
                 errors::invalid_node(here, current, "InclusiveNamespaces", name);
                 return -1;
             }
-            // The Exclusive XML Canonicalization schema declares PrefixList
-            // an optional unqualified attribute whose value "may be null":
-            // a missing one, or one only in a namespace, includes no prefix.
-            // https://www.w3.org/TR/xml-exc-c14n/#def-InclusiveNamespaces-PrefixList
+            // The unqualified PrefixList attribute, if any, read into the
+            // core's prefixes: the core decides what an absent one means and
+            // how the list separates, as for its own transforms.
             let text = c_text(xmlSecAttrPrefixList.as_ptr())
-                .and_then(|attribute| nodes::namespaced_property(current, attribute, None))
-                .unwrap_or_default();
-            // The prefixes are separated by XML whitespace; they are compared
-            // against in-scope prefixes only, so they are not validated.
-            for prefix in text
-                .as_bytes()
-                .split(|&byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
-                .filter(|prefix| !prefix.is_empty())
-            {
+                .and_then(|attribute| nodes::namespaced_property(current, attribute, None));
+            for prefix in xml_sec::c14n::inclusive_prefix_tokens(text.as_deref()) {
+                let prefix = prefix.as_bytes();
                 let copy = super::super::malloc(prefix.len() + 1).cast::<u8>();
                 if copy.is_null() {
                     errors::strdup_failed(here, name, prefix);

@@ -1006,7 +1006,7 @@ pub(crate) fn parse_signed_info_with_pending_digests(
         C14nAlgorithm::from_uri(c14n_uri).ok_or_else(|| ParseError::UnsupportedAlgorithm {
             uri: c14n_uri.to_string(),
         })?;
-    if let Some(prefix_list) = parse_inclusive_prefixes(c14n_node)? {
+    if let Some(prefix_list) = parse_inclusive_prefixes(c14n_node) {
         if c14n_method.mode() == crate::c14n::C14nMode::Exclusive1_0 {
             c14n_method = c14n_method.with_prefix_list(prefix_list);
         } else {
@@ -2293,7 +2293,7 @@ fn required_algorithm_attr<'a>(
 ///
 /// This mirrors transform parsing for Exclusive C14N and keeps `SignedInfo`
 /// canonicalization parameters lossless.
-fn parse_inclusive_prefixes<'a>(node: Node<'a, '_>) -> Result<Option<&'a str>, ParseError> {
+fn parse_inclusive_prefixes<'a>(node: Node<'a, '_>) -> Option<&'a str> {
     const EXCLUSIVE_C14N_NS_URI: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
 
     for child in node.children() {
@@ -2301,19 +2301,15 @@ fn parse_inclusive_prefixes<'a>(node: Node<'a, '_>) -> Result<Option<&'a str>, P
             let tag = child.tag_name();
             if tag.name() == "InclusiveNamespaces" && tag.namespace() == Some(EXCLUSIVE_C14N_NS_URI)
             {
-                return child
-                    .attribute("PrefixList")
-                    .ok_or_else(|| {
-                        ParseError::InvalidStructure(
-                            "missing PrefixList attribute on <InclusiveNamespaces>".into(),
-                        )
-                    })
-                    .map(Some);
+                // PrefixList is an optional unqualified attribute: absent, or
+                // only in a namespace, it names no prefix (Exclusive XML
+                // Canonicalization, InclusiveNamespaces PrefixList).
+                return Some(child.attribute("PrefixList").unwrap_or_default());
             }
         }
     }
 
-    Ok(None)
+    None
 }
 
 /// Read the original timestamp method, not a caller-supplied algorithm hint.
@@ -2357,11 +2353,8 @@ pub(crate) fn parse_replay_canonicalization_method<'a, 's, S: transforms::ParseS
         scratch
             .charge(child.attributes().len())
             .map_err(super::types::TransformError::from)?;
-        prefixes = Some(child.attribute("PrefixList").ok_or_else(|| {
-            scratch.structure(format_args!(
-                "missing PrefixList attribute on <InclusiveNamespaces>"
-            ))
-        })?);
+        // An absent PrefixList names no prefix, as for any transform.
+        prefixes = Some(child.attribute("PrefixList").unwrap_or_default());
     }
     Ok((algorithm, prefixes))
 }

@@ -4724,12 +4724,10 @@ fn parse_inclusive_prefixes<'a, S: ParseStorage<'a>>(
             if tag.name() == "InclusiveNamespaces" && tag.namespace() == Some(EXCLUSIVE_C14N_NS_URI)
             {
                 scratch.charge(child.attributes().len())?;
-                let prefix_list = child.attribute("PrefixList").ok_or_else(|| {
-                    scratch.unsupported(format_args!(
-                        "missing PrefixList attribute on <InclusiveNamespaces>"
-                    ))
-                })?;
-                return Ok(Some(prefix_list));
+                // PrefixList is an optional unqualified attribute: absent, or
+                // only in a namespace, it names no prefix (Exclusive XML
+                // Canonicalization, InclusiveNamespaces PrefixList).
+                return Ok(Some(child.attribute("PrefixList").unwrap_or_default()));
             }
         }
     }
@@ -6525,23 +6523,30 @@ mod tests {
     }
 
     #[test]
-    fn parse_transforms_missing_prefix_list_is_error() {
-        // InclusiveNamespaces in correct namespace but without PrefixList
-        // attribute should be rejected (fail-closed), not silently ignored.
-        let xml = r#"<Transforms xmlns="http://www.w3.org/2000/09/xmldsig#"
-                                xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#">
-            <Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#">
-                <ec:InclusiveNamespaces/>
-            </Transform>
-        </Transforms>"#;
-        let doc = Document::parse(xml).unwrap();
-
-        let result = parse_transforms(doc.root_element());
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            TransformError::UnsupportedTransform(_)
-        ));
+    fn parse_transforms_missing_prefix_list_includes_no_prefix() {
+        // The Exclusive C14N schema declares PrefixList an optional
+        // unqualified attribute: InclusiveNamespaces without it, or with a
+        // namespaced PrefixList only, forces no prefix.
+        // https://www.w3.org/TR/2002/REC-xml-exc-c14n-20020718/#def-InclusiveNamespaces-PrefixList
+        for inclusive in [
+            "<ec:InclusiveNamespaces/>",
+            "<ec:InclusiveNamespaces xmlns:p=\"urn:p\" p:PrefixList=\"a\"/>",
+        ] {
+            let xml = format!(
+                "<Transforms xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+                 xmlns:ec=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
+                 <Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
+                 {inclusive}</Transform></Transforms>"
+            );
+            let doc = Document::parse(&xml).unwrap();
+            let chain = parse_transforms(doc.root_element()).expect(inclusive);
+            match &chain[0] {
+                Transform::C14n(algo) => {
+                    assert!(algo.inclusive_prefixes().is_empty(), "{inclusive}");
+                }
+                other => panic!("expected C14n, got: {other:?}"),
+            }
+        }
     }
 
     #[test]

@@ -155,6 +155,41 @@ unsafe fn resolve(node: *mut XmlNode, qname: *const u8) -> Resolved {
     }
 }
 
+/// The qualified name a table entry `{href}local` is written as at `node`,
+/// as `xmlSecGetQName` forms it; null after a report at `here` when that
+/// name would not read back as the entry: a namespace bound only by the
+/// default namespace gives an unprefixed name, which [`resolve`] reads in no
+/// namespace (Namespaces in XML 1.0 section 6.2).
+///
+/// # Safety
+/// `node` is live; `href` is null or NUL-terminated, `local` NUL-terminated.
+unsafe fn entry_qname(
+    node: *mut XmlNode,
+    href: *const u8,
+    local: *const u8,
+    here: Here,
+) -> *mut u8 {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let qname = xmlSecGetQName(node, href, local);
+        if qname.is_null() || href.is_null() || !resolve(node, qname).href.is_null() {
+            return qname;
+        }
+        free(qname.cast());
+        errors::invalid_node_content_with(
+            here,
+            node,
+            std::ptr::null(),
+            &format!(
+                "cannot write QName: namespace {} has no prefix in scope, qnameLocalPart={}",
+                text(href),
+                text(local)
+            ),
+        );
+        std::ptr::null_mut()
+    }
+}
+
 /// Reports a qualified name bound to no namespace at `node` for the bit mask
 /// readers, as libxmlsec1 does.
 ///
@@ -370,7 +405,12 @@ pub(crate) unsafe extern "C" fn xmlSecQName2IntegerGetStringFromInteger(
                 );
                 return std::ptr::null_mut();
             }
-            xmlSecGetQName(node, (*entry).href, (*entry).local)
+            entry_qname(
+                node,
+                (*entry).href,
+                (*entry).local,
+                here!("xmlSecQName2IntegerGetStringFromInteger"),
+            )
         }
     })
 }
@@ -1002,7 +1042,12 @@ pub(crate) unsafe extern "C" fn xmlSecQName2BitMaskGetStringFromBitMask(
                 );
                 return std::ptr::null_mut();
             }
-            xmlSecGetQName(node, (*entry).href, (*entry).local)
+            entry_qname(
+                node,
+                (*entry).href,
+                (*entry).local,
+                here!("xmlSecQName2BitMaskGetStringFromBitMask"),
+            )
         }
     })
 }
@@ -1137,7 +1182,7 @@ pub(crate) unsafe extern "C" fn xmlSecQName2BitMaskNodesWrite(
                 if mask & entry.mask == 0 {
                     continue;
                 }
-                let qname = xmlSecGetQName(node, entry.href, entry.local);
+                let qname = entry_qname(node, entry.href, entry.local, here);
                 if qname.is_null() {
                     errors::xml_failed_with(
                         here,
