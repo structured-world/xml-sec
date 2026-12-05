@@ -345,8 +345,13 @@ fn generated_chain(
         .push(rcgen::DnType::CommonName, "root");
     root_params.is_ca = IsCa::Ca(root_constraints);
     root_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let root =
-        rcgen::CertifiedIssuer::self_signed(root_params, KeyPair::generate().unwrap()).unwrap();
+    // Every edge of the chain is signed with ecdsa-with-SHA256, the
+    // algorithm the tests' certificate allowlists name.
+    let root = rcgen::CertifiedIssuer::self_signed(
+        root_params,
+        KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
+    )
+    .unwrap();
 
     let mut intermediate_params = CertificateParams::new(Vec::new()).unwrap();
     intermediate_params
@@ -354,9 +359,12 @@ fn generated_chain(
         .push(rcgen::DnType::CommonName, "intermediate");
     intermediate_params.is_ca = intermediate_is_ca;
     intermediate_params.key_usages = intermediate_key_usages;
-    let intermediate =
-        rcgen::CertifiedIssuer::signed_by(intermediate_params, KeyPair::generate().unwrap(), &root)
-            .unwrap();
+    let intermediate = rcgen::CertifiedIssuer::signed_by(
+        intermediate_params,
+        KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
+        &root,
+    )
+    .unwrap();
 
     let mut leaf_params = CertificateParams::new(Vec::new()).unwrap();
     leaf_params

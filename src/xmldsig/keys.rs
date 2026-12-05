@@ -4651,14 +4651,17 @@ mod tests {
         // Embedded and selector-resolved certificates converge on the same
         // path validator. Neither source may fall back to a crate-global
         // verifier when the operation provider rejects certificate signatures.
+        // The root signs with ecdsa-with-SHA256, the OID the refusal names.
         let root = rcgen::CertifiedIssuer::self_signed(
             generated_certificate_params("provider root", true),
-            rcgen::KeyPair::generate().expect("root key generation should succeed"),
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+                .expect("root key generation should succeed"),
         )
         .expect("root should be self-signable");
         let leaf = generated_certificate_params("provider leaf", false)
             .signed_by(
-                &rcgen::KeyPair::generate().expect("leaf key generation should succeed"),
+                &rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+                    .expect("leaf key generation should succeed"),
                 &root,
             )
             .expect("root should sign the leaf");
@@ -5186,9 +5189,11 @@ mod tests {
         use crate::provider::X509SignatureAlgorithm;
         // One cross-signed issuer has a forbidden parent-edge algorithm;
         // neither its position nor traversal order may hide a permitted path.
+        // The permitted edges are signed with ecdsa-with-SHA256, the one
+        // algorithm the allowlist below admits.
         let root = rcgen::CertifiedIssuer::self_signed(
             generated_certificate_params("policy root", true),
-            rcgen::KeyPair::generate().expect("root key"),
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("root key"),
         )
         .expect("root certificate");
         let alternate_root = rcgen::CertifiedIssuer::self_signed(
@@ -5198,7 +5203,8 @@ mod tests {
         )
         .expect("alternate root certificate");
         let shared_params = generated_certificate_params("policy shared issuer", true);
-        let shared_key = rcgen::KeyPair::generate().expect("issuer key");
+        let shared_key =
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("issuer key");
         let rejected = shared_params
             .signed_by(&shared_key, &alternate_root)
             .expect("cross-signed issuer");
@@ -5333,9 +5339,11 @@ mod tests {
         // An untrusted intermediate can share both the subject and public key
         // of the valid path while using an unsupported signature algorithm on
         // its own parent edge. That branch must not suppress the valid path.
+        // The root signs with ecdsa-with-SHA256, the OID rewritten below.
         let root = rcgen::CertifiedIssuer::self_signed(
             generated_certificate_params("unsupported-edge root", true),
-            rcgen::KeyPair::generate().expect("root key generation should succeed"),
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+                .expect("root key generation should succeed"),
         )
         .expect("root certificate should be self-signable");
         let signing_intermediate = rcgen::CertifiedIssuer::signed_by(
