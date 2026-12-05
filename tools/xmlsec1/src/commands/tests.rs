@@ -11,6 +11,33 @@ fn project_root() -> &'static Path {
 }
 
 #[test]
+fn an_added_id_attribute_is_registered_only_without_a_namespace() {
+    // libxmlsec1's --add-id-attr registers the unqualified attributes of the
+    // name (xmlSecAddIDsWithNs with no namespace), not a namespaced one.
+    let registrations = id_attribute_registrations(&invocation(&[
+        "xmlsec1",
+        "verify",
+        "--add-id-attr",
+        "Id",
+        "input.xml",
+    ]))
+    .unwrap();
+    assert_eq!(
+        registrations,
+        [xml_sec::IdAttributeRegistration::global("Id").with_attribute_namespace(None)]
+    );
+}
+
+#[test]
+fn the_command_caps_relationship_source_ids_as_libxmlsec1() {
+    // XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS: the command runs under the
+    // compatible profile's limits.
+    let resources =
+        xmlsec_compatibility_resources(&invocation(&["xmlsec1", "verify", "input.xml"]));
+    assert_eq!(resources.max_relationship_source_ids, 100);
+}
+
+#[test]
 fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
     // Without options the command keeps the profile's canonical limits; a
     // count sets the KeyInfo child limit up to the core's canonical value,

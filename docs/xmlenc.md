@@ -272,7 +272,8 @@ integrations; prefer authenticated AES-GCM and RSA-OAEP for new output.
 Use `EncryptionRecipient::rsa_pkcs1v15` (or `provider_pkcs1v15`) for RSA-1.5, not
 `rsa_oaep` with altered parameters. `XMLEnc` 1.1 §5.5.1 defines no OAEP children for this method;
 the parser rejects them. Fixed-width recovery retains its padding-validity mask alongside a
-zeroized content-key candidate; invalid padding selects a random fallback key. Content decryption
+zeroized content-key candidate; invalid padding selects a fallback key derived from the private
+key and the ciphertext, the same on every replay of one ciphertext. Content decryption
 runs before the operation checks that mask, and an invalid recovery can never release plaintext,
 even when CBC padding happens to succeed. This does not authenticate CBC or eliminate its
 chosen-ciphertext risks (`XMLEnc` 1.1 §6.1.2); use CBC only with a separately authenticated boundary.

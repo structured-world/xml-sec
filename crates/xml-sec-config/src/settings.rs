@@ -9,17 +9,18 @@ use xml_sec::xmlenc::{
 };
 use xml_sec::{
     policy::{
-        CertificateSignatureAlgorithms, CertificateValidityModel, CompiledPolicies,
-        DetachedDigestAttestation, DhKeyValueGroup, DsaKeyPolicy, EcdsaSignatureValueEncoding,
-        EmptyDigestInput, ExtendedKeyPurpose, GeneratedCanonicalization, HmacPolicy, Instant,
-        KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm,
-        KeyEstablishmentPolicy, KeyNameSemantics, KeySourceKind, KeySourcePolicy, KeyTrustPolicy,
-        ManifestProcessing, OpcRelationshipEdition, PolicySet, PolicyValidity,
-        RelationshipTargetModeSemantics, RequestSelections, ResourcePolicy, RsaKeyPolicy,
-        RsaPssPermission, SameDocumentIdSemantics, SignatureConstraints, SigningPolicy,
-        TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner,
-        UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy, VerificationTrustMode,
-        X509NameSyntax, XadesSyntax, XmlInputPolicy, XsltStylesheetSemantics,
+        AbsentPrefixList, CertificateSignatureAlgorithms, CertificateValidityModel,
+        CompiledPolicies, DetachedDigestAttestation, DhKeyValueGroup, DsaKeyPolicy,
+        EcdsaSignatureValueEncoding, EmptyDigestInput, EmptyX509Values, ExtendedKeyPurpose,
+        GeneratedCanonicalization, HmacPolicy, Instant, KemContentAuthentication,
+        KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm, KeyEstablishmentPolicy,
+        KeyNameSemantics, KeySourceKind, KeySourcePolicy, KeyTrustPolicy, ManifestProcessing,
+        OpcRelationshipEdition, PolicySet, PolicyValidity, RelationshipTargetModeSemantics,
+        RequestSelections, ResourcePolicy, RsaKeyPolicy, RsaPssPermission, SameDocumentIdSemantics,
+        SignatureConstraints, SigningPolicy, TimestampTokenEncoding, TransformPolicy,
+        TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy,
+        VerificationTrustMode, X509NameSyntax, XadesSyntax, XmlInputPolicy,
+        XsltStylesheetSemantics,
     },
     provider::{KeyEncapsulationAlgorithm, X509SignatureAlgorithm},
     xmldsig::{
@@ -203,6 +204,7 @@ macro_rules! resource_fields {
         max_xpath_string_work_bytes, max_xpath_namespace_bindings, max_xpath_namespace_bytes,
         max_xpath_filters, max_node_set_filter_work, max_node_set_entries, max_node_set_owned_string_bytes,
         max_node_set_cumulative_owned_string_bytes, max_opc_parameter_bytes, max_opc_workspace_bytes,
+        max_relationship_source_ids,
         max_xslt_work, max_xslt_workspace_bytes, max_xslt_output_bytes, max_xslt_recursion_depth
     ) };
 }
@@ -433,6 +435,18 @@ fn xml(p: &mut XmlInputPolicy, v: &Value) -> Result<(), Error> {
                     key,
                     DhKeyValueGroup::Specification,
                     DhKeyValueGroup::Libxmlsec1
+                );
+            }
+            "empty_x509_values" => {
+                p.empty_x509_values =
+                    choice!(value, key, EmptyX509Values::Refuse, EmptyX509Values::Ignore);
+            }
+            "absent_prefix_list" => {
+                p.absent_prefix_list = choice!(
+                    value,
+                    key,
+                    AbsentPrefixList::Refuse,
+                    AbsentPrefixList::NoPrefix
                 );
             }
             _ => return Err(invalid(key)),
@@ -1071,6 +1085,8 @@ fn xml_snapshot(p: XmlInputPolicy) -> Value {
         ("key_names".into(), named(p.key_names)),
         ("x509_name_syntax".into(), named(p.x509_name_syntax)),
         ("dh_key_value_group".into(), named(p.dh_key_value_group)),
+        ("empty_x509_values".into(), named(p.empty_x509_values)),
+        ("absent_prefix_list".into(), named(p.absent_prefix_list)),
     ]))
 }
 fn rsa_snapshot(p: RsaKeyPolicy) -> Value {

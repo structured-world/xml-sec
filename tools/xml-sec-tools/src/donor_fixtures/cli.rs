@@ -14,13 +14,18 @@ use std::process::Command;
 mod tests;
 
 /// The donor files the snapshot holds, relative to the donor `tests` tree.
-pub(crate) const ASSETS: [&str; 12] = [
+pub(crate) const ASSETS: [&str; 17] = [
     "testrun.sh",
     "testDSig.sh",
     "testEnc.sh",
     "testKeys.sh",
     "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship.tmpl",
     "aleksey-xmldsig-01/relationship/xml-base-input.xml",
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-attr-escape-tab.xml",
+    "aleksey-xmldsig-01/relationship/attr-escape-tab-input.xml",
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-max-refs.xml",
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-too-many-refs.xml",
+    "aleksey-xmldsig-01/relationship/whitespace-input.xml",
     "phaos-xmldsig-three/signature-rsa-enveloped-bad-digest-val.xml",
     "phaos-xmldsig-three/certs/rsa-ca-cert.der",
     "xmlenc11-interop-2012/xenc11-example-AES128-GCM.xml",

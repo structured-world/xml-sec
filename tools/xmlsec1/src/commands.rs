@@ -654,9 +654,14 @@ fn option_value_text(option: &crate::OptionValue) -> Result<&str, CommandError> 
 fn id_attribute_registrations(
     invocation: &Invocation,
 ) -> Result<Vec<IdAttributeRegistration>, CommandError> {
+    // libxmlsec1 registers the unqualified attributes of an --add-id-attr
+    // name only (xmlSecAddIDsWithNs with no namespace).
     let mut registrations = invocation
         .values("add-id-attr")
-        .map(|option| option_value_text(option).map(IdAttributeRegistration::global))
+        .map(|option| {
+            option_value_text(option)
+                .map(|name| IdAttributeRegistration::global(name).with_attribute_namespace(None))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     for option in invocation.values("id-attr") {
         let element = option_value_text(option)?;
@@ -1068,6 +1073,11 @@ fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy
         resources: xmlsec_compatibility_resources(invocation),
         ..SigningPolicy::default()
     };
+    // A template's parameters and the signing key's KeyInfo read as the
+    // profile reads documents.
+    let reading = xmlsec_compatibility_xml_reading();
+    policy.xml.absent_prefix_list = reading.absent_prefix_list;
+    policy.xml.empty_x509_values = reading.empty_x509_values;
     (policy.rsa_keys, policy.dsa_keys) = xmlsec_compatibility_key_sizes();
     if invocation.values("url-map").next().is_some() {
         policy.uris.references = UriTypeSet::ALL;
@@ -1608,6 +1618,8 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
     let reading = xmlsec_compatibility_xml_reading();
     policy.xml.x509_name_syntax = reading.x509_name_syntax;
     policy.xml.dh_key_value_group = reading.dh_key_value_group;
+    policy.xml.empty_x509_values = reading.empty_x509_values;
+    policy.xml.absent_prefix_list = reading.absent_prefix_list;
     policy.key_trust.allowed_legacy_signature_algorithms = BTreeSet::from([
         SignatureAlgorithm::RsaSha1,
         SignatureAlgorithm::RsaPssSha1,
@@ -6117,6 +6129,7 @@ fn xmlsec_compatibility_encryption_policy() -> EncryptionPolicy {
     // The compatibility executable is an explicit profile boundary, as for
     // XMLDSig. Library defaults remain restrictive, and provider capability
     // still gates every requested primitive independently of this allowlist.
+    let reading = xmlsec_compatibility_xml_reading();
     EncryptionPolicy {
         key_establishment: xmlsec_compatibility_key_establishment_policy(),
         rsa_keys: xmlsec_compatibility_key_sizes().0,
@@ -6164,6 +6177,11 @@ fn xmlsec_compatibility_encryption_policy() -> EncryptionPolicy {
             ]
             .into(),
         ),
+        xml: XmlInputPolicy {
+            absent_prefix_list: reading.absent_prefix_list,
+            empty_x509_values: reading.empty_x509_values,
+            ..XmlInputPolicy::default()
+        },
         ..EncryptionPolicy::default()
     }
 }
@@ -6323,6 +6341,8 @@ fn xmlsec_compatibility_decryption_policy() -> DecryptionPolicy {
         xml: XmlInputPolicy {
             x509_name_syntax: reading.x509_name_syntax,
             dh_key_value_group: reading.dh_key_value_group,
+            empty_x509_values: reading.empty_x509_values,
+            absent_prefix_list: reading.absent_prefix_list,
             ..XmlInputPolicy::default()
         },
         key_establishment: compatibility.key_establishment,

@@ -3989,7 +3989,7 @@ fn raw_certificate_retrieval_retains_spent_operation_work() {
         .memory()
         .charge_work(1)
         .expect("spend allowance");
-    let mut xpath = XPathSignatureParseBudget::from_resources(&policy.resources);
+    let mut xpath = XPathSignatureParseBudget::from_resources(&policy.resources, policy.xml);
     let execution = TransformExecutionBudget::from_resources(&policy.resources);
     let mut budgets = RetrievalMaterializationBudgets {
         key_info_parse: &usage,

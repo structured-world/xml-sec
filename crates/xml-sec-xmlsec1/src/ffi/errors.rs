@@ -54,6 +54,8 @@ pub(crate) const R_INVALID_RESULT: c_int = 13;
 pub(crate) const R_INVALID_TYPE: c_int = 14;
 /// `XMLSEC_ERRORS_R_INVALID_OPERATION`.
 pub(crate) const R_INVALID_OPERATION: c_int = 15;
+/// `XMLSEC_ERRORS_R_RETRIEVAL_TYPE_MISMATCH`.
+pub(crate) const R_RETRIEVAL_TYPE_MISMATCH: c_int = 52;
 /// `XMLSEC_ERRORS_R_INVALID_STATUS`.
 pub(crate) const R_INVALID_STATUS: c_int = 16;
 /// `XMLSEC_ERRORS_R_INVALID_FORMAT`.
@@ -247,7 +249,8 @@ fn current() -> Option<ErrorsCallback> {
 pub(crate) unsafe extern "C" fn xmlSecErrorsInit() {}
 
 /// `xmlSecErrorsShutdown`: returns both callbacks to never set, so reports go
-/// to the default callback again, as libxmlsec1 resets them.
+/// to the default callback again, and its output to enabled, as libxmlsec1
+/// resets them for a later initialization to start fresh.
 ///
 /// # Safety
 /// Callable at any time.
@@ -255,6 +258,7 @@ pub(crate) unsafe extern "C" fn xmlSecErrorsInit() {}
 pub(crate) unsafe extern "C" fn xmlSecErrorsShutdown() {
     SYSTEM.clear();
     USER.clear();
+    PRINT.store(true, Ordering::Relaxed);
 }
 
 /// `xmlSecErrorsSetCallback`: the application's callback, which takes
@@ -703,6 +707,11 @@ pub(crate) fn unsupported_enum(here: Here, object: *const c_char, name: &str, va
         R_INVALID_TYPE,
         &format!("unsupported value for '{name}': {value}"),
     );
+}
+
+/// libxmlsec1's `xmlSecInvalidTypeError`.
+pub(crate) fn invalid_type(here: Here, object: *const c_char, message: &str) {
+    report(here, object, std::ptr::null(), R_INVALID_TYPE, message);
 }
 
 /// libxmlsec1's `xmlSecInvalidSizeMoreThanError`: `name` is `actual`, more

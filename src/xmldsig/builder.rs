@@ -389,7 +389,8 @@ impl ManifestBuilder {
         policy
             .resources
             .validate_reference_count(self.references.len())?;
-        let mut xpath_parse_budget = XPathSignatureParseBudget::from_resources(&policy.resources);
+        let mut xpath_parse_budget =
+            XPathSignatureParseBudget::from_resources(&policy.resources, policy.xml);
         #[cfg(feature = "xslt")]
         let mut stylesheet_bytes = 0usize;
         for reference in &self.references {
@@ -560,7 +561,8 @@ impl SignatureBuilder {
         policy: &SigningPolicy,
     ) -> Result<String, SignatureBuilderError> {
         let budget = TransformExecutionBudget::from_resources(&policy.resources);
-        let mut xpath_parse_budget = XPathSignatureParseBudget::from_resources(&policy.resources);
+        let mut xpath_parse_budget =
+            XPathSignatureParseBudget::from_resources(&policy.resources, policy.xml);
         self.build_template_with_policy_and_signature_output_len(
             policy,
             None,

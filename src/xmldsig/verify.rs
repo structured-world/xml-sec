@@ -1647,7 +1647,8 @@ impl<'a> VerificationOperationBudgets<'a> {
             &key_info_parse.certificates,
             utc_facts,
         );
-        let xpath_parse = XPathSignatureParseBudget::for_execution(&policy.resources, &transforms);
+        let xpath_parse =
+            XPathSignatureParseBudget::for_execution(&policy.resources, policy.xml, &transforms);
         Self {
             key_info_parse: RefCell::new(key_info_parse),
             key_candidates: RefCell::new(key_candidates),
@@ -3609,9 +3610,11 @@ fn prepare_verification_signature<'a, C: VerificationCapture>(
         signature_children
             .key_info
             .map(|node| {
-                super::parse::validate_x509_digest_policy(node, &|algorithm| {
-                    ctx.policy.check_digest_algorithm(algorithm)
-                })?;
+                super::parse::validate_x509_digest_policy(
+                    node,
+                    ctx.policy.xml.empty_x509_values,
+                    &|algorithm| ctx.policy.check_digest_algorithm(algorithm),
+                )?;
                 super::parse::parse_key_info_in_session(
                     node,
                     ctx.provider,
@@ -4577,7 +4580,7 @@ fn parse_referenced_key_info<P: KeyInfoReferencePolicy>(
             .key_establishment()
             .check_encapsulation(mechanism.algorithm)?;
     }
-    super::parse::validate_x509_digest_policy(node, &|algorithm| {
+    super::parse::validate_x509_digest_policy(node, source.xml.empty_x509_values, &|algorithm| {
         context.policy.check_digest_algorithm(algorithm)
     })
     .map_err(map_key_info_parse_error)?;
@@ -5527,7 +5530,8 @@ fn inspect_signature_key_info_for_policy<P: KeyInfoReferencePolicy>(
         policy.resources().max_external_resource_total_bytes,
     );
     let execution = TransformExecutionBudget::from_resources(policy.resources());
-    let mut xpath_parse = XPathSignatureParseBudget::for_execution(policy.resources(), &execution);
+    let mut xpath_parse =
+        XPathSignatureParseBudget::for_execution(policy.resources(), *policy.xml(), &execution);
     inspect_signature_key_info_with_budgets(
         node,
         &resolver,
@@ -5613,7 +5617,8 @@ pub fn inspect_pinned_verification_key_info(
     )? {
         return Ok(None);
     }
-    let mut xpath_parse = XPathSignatureParseBudget::for_execution(&policy.resources, &execution);
+    let mut xpath_parse =
+        XPathSignatureParseBudget::for_execution(&policy.resources, policy.xml, &execution);
     inspect_signature_key_info_with_budgets(
         node,
         &resolver,
@@ -5645,8 +5650,11 @@ fn materialize_key_info_references_for_policy<P: KeyInfoReferencePolicy>(
         policy.resources().max_external_resource_total_bytes,
     );
     let execution_budget = TransformExecutionBudget::from_resources(policy.resources());
-    let mut xpath_parse_budget =
-        XPathSignatureParseBudget::for_execution(policy.resources(), &execution_budget);
+    let mut xpath_parse_budget = XPathSignatureParseBudget::for_execution(
+        policy.resources(),
+        *policy.xml(),
+        &execution_budget,
+    );
     let mut budgets = RetrievalMaterializationBudgets {
         key_info_parse: &RefCell::new(super::parse::KeyInfoParseUsage::new(policy.resources())),
         xpath_parse: &mut xpath_parse_budget,
@@ -5904,7 +5912,7 @@ fn materialize_x509_data<P: KeyInfoReferencePolicy>(
             });
         }
     };
-    super::parse::validate_x509_digest_policy(node, &|algorithm| {
+    super::parse::validate_x509_digest_policy(node, policy.xml().empty_x509_values, &|algorithm| {
         policy.check_digest_algorithm(algorithm)
     })
     .map_err(map_key_info_parse_error)?;
@@ -5915,7 +5923,7 @@ fn materialize_x509_data<P: KeyInfoReferencePolicy>(
         budgets.resources,
         budgets.certificate_signature_algorithms,
         &budgets.key_info_parse.borrow().certificates,
-        policy.xml().x509_name_syntax,
+        *policy.xml(),
     )
     .map_err(map_key_info_parse_error)?;
     Ok((super::parse::KeyInfoSource::X509Data(data), Some(node.id())))

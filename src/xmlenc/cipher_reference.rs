@@ -188,8 +188,11 @@ impl<'a> CipherReferenceContext<'a> {
     pub(super) fn transform_parse_budget(&self) -> XPathSignatureParseBudget {
         // Descriptor capture and execution share the operation's XSLT allowance,
         // including key retrieval that recursively parses another resource.
-        let mut budget =
-            XPathSignatureParseBudget::for_execution(&self.policy.resources, &self.transforms);
+        let mut budget = XPathSignatureParseBudget::for_execution(
+            &self.policy.resources,
+            self.policy.xml,
+            &self.transforms,
+        );
         if let Some(admitted) = &self.admitted {
             budget.admit_callers(admitted.clone());
         }
@@ -362,7 +365,8 @@ impl<'a> CipherReferenceContext<'a> {
         policy.validate()?;
         let transforms =
             TransformExecutionBudget::from_resources(&policy.resources).with_xml_backend(backend);
-        let parse = XPathSignatureParseBudget::for_execution(&policy.resources, &transforms);
+        let parse =
+            XPathSignatureParseBudget::for_execution(&policy.resources, policy.xml, &transforms);
         Ok(Self {
             policy,
             external: ExternalResourceContext::new(

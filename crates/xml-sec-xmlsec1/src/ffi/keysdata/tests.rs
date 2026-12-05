@@ -28,6 +28,22 @@ unsafe fn names(list: *mut crate::ffi::list::XmlSecPtrList) -> Vec<String> {
     }
 }
 
+/// `AgreementMethod` is read only as a `KeyInfo` child: it has no
+/// `RetrievalMethod` Type URI and is not usable through one, as libxmlsec1
+/// declares it, while `EncryptedKey` keeps both.
+#[test]
+fn an_agreement_method_is_not_reachable_through_a_retrieval_method() {
+    // SAFETY: the getters return static klasses.
+    unsafe {
+        let agreement = &*super::xmlSecKeyDataAgreementMethodGetKlass();
+        assert!(agreement.href.is_null());
+        assert_eq!(agreement.usage, super::USAGE_KEY_INFO_NODE);
+        let encrypted = &*super::xmlSecKeyDataEncryptedKeyGetKlass();
+        assert!(!encrypted.href.is_null());
+        assert_ne!(encrypted.usage & super::USAGE_RETRIEVAL_METHOD_NODE_XML, 0);
+    }
+}
+
 /// The registry holds libxmlsec1's `KeyInfo` child klasses in its order;
 /// `KeyValue` is registered but not enabled, so lookups in the enabled list
 /// miss it.

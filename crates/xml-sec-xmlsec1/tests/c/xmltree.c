@@ -7,6 +7,11 @@
 #include <stdio.h>
 #include <string.h>
 
+/* The program exercises xmlSecAddIDs and the QName mappings, which upstream
+ * deprecates but still exports, so the marker that warns on their use is
+ * left empty. */
+#define XMLSEC_DEPRECATED
+
 #include "tree.h"
 #include <xmlsec/xmlsec.h>
 #include <xmlsec/errors.h>

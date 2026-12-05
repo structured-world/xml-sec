@@ -228,6 +228,23 @@ stay those of the local key: a peer value without `Q` must match its `P` and
 and `LegacyVerify` bases select `Libxmlsec1`; layers must agree on
 `dh_key_value_group`.
 
+`xml.empty_x509_values` decides what an empty `X509Certificate`, `X509CRL`,
+`X509SKI` or `X509Digest` is: `Refuse` (the default) refuses it, as XMLDSig 1.1
+section 4.5.4 gives each a `base64Binary` value; `Ignore` skips it as an
+absent value, as libxmlsec1 does, so an `X509Data` holding nothing else names
+no certificate. The `XmlSecCompatible` and `LegacyVerify` bases select
+`Ignore`; composition keeps `Refuse` when either layer selects it.
+
+`xml.absent_prefix_list` decides what an Exclusive C14N `InclusiveNamespaces`
+without an unqualified `PrefixList` attribute is, in a transform, a
+`CanonicalizationMethod` or a replayed timestamp method: `Refuse` (the default)
+refuses it, as the Exclusive C14N DTD declares `PrefixList` `#REQUIRED` and
+section 4 describes the parameter as the element carrying that attribute;
+`NoPrefix` reads it as an empty `PrefixList`, as libxmlsec1 does. A
+`PrefixList` in a namespace is no `PrefixList`. The `XmlSecCompatible` and
+`LegacyVerify` bases select `NoPrefix` for every operation; composition keeps
+`Refuse` when either layer selects it.
+
 Every `resources` value is a nonnegative integer. Field names and units follow
 the public `ResourcePolicy`; they are maxima, not evidence that a deployment can
 raise a hard safety ceiling. Their complete names are grouped here for lookup:
@@ -243,7 +260,7 @@ raise a hard safety ceiling. Their complete names are grouped here for lookup:
 | Base64 | `max_base64_transform_input_bytes`, `max_base64_transform_output_bytes` |
 | XPath | `max_xpath_expressions`, `max_xpath_expression_bytes`, `max_xpath_expression_complexity`, `max_xpath_context_evaluations`, `max_xpath_evaluation_work`, `max_xpath_mirror_string_bytes`, `max_xpath_string_work_bytes`, `max_xpath_namespace_bindings`, `max_xpath_namespace_bytes`, `max_xpath_filters` |
 | Node sets | `max_node_set_filter_work`, `max_node_set_entries`, `max_node_set_owned_string_bytes`, `max_node_set_cumulative_owned_string_bytes` |
-| OPC | `max_opc_parameter_bytes`, `max_opc_workspace_bytes` |
+| OPC | `max_opc_parameter_bytes`, `max_opc_workspace_bytes`, `max_relationship_source_ids` |
 | XSLT | `max_xslt_work`, `max_xslt_workspace_bytes`, `max_xslt_output_bytes`, `max_xslt_recursion_depth` |
 
 Use `policy show-effective` to inspect every inherited value under the actual

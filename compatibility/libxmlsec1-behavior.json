@@ -351,7 +351,7 @@
         },
         {
           "source": "apps/xmlsec.c",
-          "needle": "xmlSecAddIDs(data->doc, NULL, idAttr);"
+          "needle": "ret = xmlSecAddIDsWithNs(data->doc, NULL, idAttr, NULL);"
         }
       ]
     },

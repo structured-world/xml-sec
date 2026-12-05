@@ -95,9 +95,6 @@ pub(crate) struct RunBudget {
     /// operation rather than one reference, and a later read is refused
     /// naming this limit.
     pub(crate) refused_by: Option<Limit>,
-    /// Whether the keys the run's transports recovered were recovered
-    /// validly, consulted only once the operation's content work is done.
-    pub(crate) recovery: xml_sec::provider::RecoveryValidity,
     /// The side of the operation that uses the keys the run's transports
     /// recover, handed down by the `KeyInfo` read that runs the chain.
     pub(crate) serves: Option<policy::Side>,
@@ -246,6 +243,16 @@ pub(crate) unsafe fn pin_run(ctx: *mut XmlSecTransformCtx, pinned: &policy::Pinn
     }
 }
 
+/// Makes `side` the side the run of `ctx` serves, whatever its chain's
+/// transforms will say.
+///
+/// # Safety
+/// `ctx` is an initialized context.
+pub(crate) unsafe fn serve_side(ctx: *mut XmlSecTransformCtx, side: policy::Side) {
+    // SAFETY: by the caller's contract.
+    unsafe { run_budget(ctx) }.side = Some(side);
+}
+
 /// Starts the fresh run of `ctx` for a part of an operation: under its
 /// revision `pinned` and `side` whatever the chain's transforms say, with
 /// `spent` already charged. A chain a `KeyInfo` read runs opens its URI
@@ -287,7 +294,6 @@ pub(crate) unsafe fn run_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spent {
             xpath_expressions: run.xpath_expressions,
             key_establishment: run.key_establishment,
             refused_by: run.refused_by,
-            recovery: run.recovery,
             serves: run.serves,
             supplied: run.supplied,
         },
@@ -437,11 +443,8 @@ pub(crate) unsafe fn take_spent(ctx: *mut XmlSecTransformCtx, spent: policy::Spe
     run.xml_parse = spent.xml_parse;
     run.xpath_expressions = spent.xpath_expressions;
     run.key_establishment = spent.key_establishment;
-    // A refusal is never taken back by what a part hands over, nor is an
-    // invalid recovery: `spent` carries only the recovery of the key the
-    // part yields, a failed recipient's being dropped where it is tried.
+    // A refusal is never taken back by what a part hands over.
     run.refused_by = run.refused_by.or(spent.refused_by);
-    run.recovery = run.recovery.and(spent.recovery);
     run.serves = run.serves.or(spent.serves);
     // Exactly the bytes of the operation the part serves: a run left from an
     // earlier operation keeps no pointer to bytes it no longer reads.
@@ -1970,22 +1973,27 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
             if opened < 0 {
                 errors::internal_with(
                     here,
-                    std::ptr::null(),
+                    name,
                     c"xmlSecTransformInputURIOpen",
                     &format!("uri={}", klass_text(uri)),
                 );
                 return -1;
             }
+            // A failed run closes the stream at once, releasing its source,
+            // as libxmlsec1 does; a failed close is reported and ignored.
+            let close_after_failure = || {
+                if io::xmlSecTransformInputURIClose(input) < 0 {
+                    errors::internal(here, name, c"xmlSecTransformInputURIClose");
+                }
+            };
             if xmlSecTransformCtxPrepare(ctx, DATA_UNKNOWN) < 0 {
-                errors::internal(
-                    here,
-                    std::ptr::null(),
-                    c"xmlSecTransformCtxPrepare(TypeUnknown)",
-                );
+                errors::internal(here, name, c"xmlSecTransformCtxPrepare(TypeUnknown)");
+                close_after_failure();
                 return -1;
             }
             if xmlSecTransformPump(input, (*input).next, ctx) < 0 {
                 errors::internal(here, name, c"xmlSecTransformPump");
+                close_after_failure();
                 return -1;
             }
             if io::xmlSecTransformInputURIClose(input) < 0 {

@@ -372,7 +372,8 @@ ripemd = { version = "0.2.0", default-features = false, features = ["oid", "zero
 # X.509 certificates, the seeded hashing of every table keyed by document
 # content, and the incremental HMAC of the HMAC signature methods.
 structured-asn1 = { version = "0.33", default-features = false, features = ["alloc"] }
-structured-pkix = { version = "0.33", default-features = false, features = ["alloc"], optional = true }
+# 0.33.1 is the first release with RSAES-PKCS1-v1_5 implicit rejection.
+structured-pkix = { version = "0.33.1", default-features = false, features = ["alloc"], optional = true }
 # PKCS#12 containers and their password engine, OpenSSL traditional private keys.
 structured-cms = { version = "0.33", default-features = false, features = ["alloc"], optional = true }
 tinyvec = { version = "1.13", optional = true }
@@ -430,7 +431,14 @@ pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 # Measurement hooks only; no checks are bypassed and no timers run in production.
 benchmark-internals = ["xmldsig", "rustcrypto", "xmlenc", "c14n", "xml-backends-all"]
 benchmark-alloc = ["benchmark-internals"]
-legacy-algorithms = ["dep:ripemd", "dep:md-5", "dep:des", "structured-asn1/legacy-hmac"]
+legacy-algorithms = [
+    "dep:ripemd",
+    "dep:md-5",
+    "dep:des",
+    "structured-asn1/legacy-hmac",
+    # RSAES-PKCS1-v1_5 key recovery with implicit rejection.
+    "structured-pkix?/rsa",
+]
 default = ["std", "xmldsig", "rustcrypto", "xmldsig-sign", "xmlenc", "c14n", "xml-backend-xmloxide"]
 std = [
     "thiserror/std",

@@ -2,18 +2,18 @@
 
 use super::PolicyIdentity;
 use super::clock::Instant;
+use super::{
+    AbsentPrefixList, DhKeyValueGroup, DigestAlgorithm, EmptyX509Values, KemContentAuthentication,
+    KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm, KeyEstablishmentPolicy,
+    KeySourceKind, KeySourcePolicy, PolicyViolation, RelationshipTargetModeSemantics,
+    RequestSelections, RsaPssPermission, SameDocumentIdSemantics, SignatureAlgorithm,
+    SigningPolicy, TransformPolicy, TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy,
+    UriTypeSet, VerificationPolicy, X509NameSyntax, XadesSyntax, XsltStylesheetSemantics,
+};
 #[cfg(feature = "xmlenc")]
 use super::{
     DataEncryptionAlgorithm, DecryptionPolicy, EncryptionPolicy, KeyTransportAlgorithm,
     KeyWrapAlgorithm, OaepDigestAlgorithm,
-};
-use super::{
-    DhKeyValueGroup, DigestAlgorithm, KemContentAuthentication, KemSignatureTrust,
-    KeyAgreementAlgorithm, KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind,
-    KeySourcePolicy, PolicyViolation, RelationshipTargetModeSemantics, RequestSelections,
-    RsaPssPermission, SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy,
-    TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy,
-    X509NameSyntax, XadesSyntax, XsltStylesheetSemantics,
 };
 use crate::provider::{CryptoProvider, KeyEncapsulationAlgorithm, ProviderCapability};
 use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, sync::Arc};
@@ -471,6 +471,45 @@ fn profile_policies(
             rsa_keys.minimum_modulus_bits = LIBXMLSEC1_MODULUS_FLOOR_BITS;
         }
     }
+    // libxmlsec1 refuses a relationship transform with more than
+    // `XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS` (100) `SourceId` selectors, which
+    // bounds its linear selector lookups. The canonical profiles bound that
+    // selection by its node-filter work budget instead, so only the
+    // compatibility profiles take the count.
+    if compatibility {
+        verification.resources.max_relationship_source_ids = LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS;
+        signing.resources.max_relationship_source_ids = LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS;
+        #[cfg(feature = "xmlenc")]
+        for resources in [
+            encryption.as_mut().map(|policy| &mut policy.resources),
+            decryption.as_mut().map(|policy| &mut policy.resources),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            resources.max_relationship_source_ids = LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS;
+        }
+    }
+    // libxmlsec1 reads an `InclusiveNamespaces` without `PrefixList` as
+    // naming no prefix and skips an empty X509Data value, in templates and in
+    // documents alike, whichever operation reads them.
+    if compatibility {
+        let libxmlsec1_reading = |xml: &mut crate::policy::XmlInputPolicy| {
+            xml.absent_prefix_list = AbsentPrefixList::NoPrefix;
+            xml.empty_x509_values = EmptyX509Values::Ignore;
+        };
+        libxmlsec1_reading(&mut verification.xml);
+        libxmlsec1_reading(&mut signing.xml);
+        #[cfg(feature = "xmlenc")]
+        for policy in encryption
+            .as_mut()
+            .map(|policy| &mut policy.xml)
+            .into_iter()
+            .chain(decryption.as_mut().map(|policy| &mut policy.xml))
+        {
+            libxmlsec1_reading(policy);
+        }
+    }
     // The compatibility profiles keep the canonical `max_key_info_children`
     // rather than libxmlsec1's ten: libxmlsec1 stops counting at the child
     // that yields the key, while the core reads every child before selecting
@@ -485,6 +524,10 @@ fn profile_policies(
         decryption,
     }
 }
+
+/// The `SourceId` selectors libxmlsec1 accepts in one relationship transform
+/// (`XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS`, `include/xmlsec/private.h`).
+const LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS: usize = 100;
 
 /// The smallest RSA modulus the compatibility profiles take: what libxmlsec1
 /// accepts through OpenSSL, which refuses RSA keys below

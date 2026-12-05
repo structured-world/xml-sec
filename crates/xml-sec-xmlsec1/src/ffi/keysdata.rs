@@ -17,8 +17,8 @@ use super::errors::{self, check, here};
 use super::keys::TYPE_UNKNOWN;
 use super::list::{XmlSecPtrList, XmlSecPtrListKlass, xmlSecPtrListAdd, xmlSecPtrListFinalize};
 use super::strings::{
-    xmlSecDSig11Ns, xmlSecDSigNs, xmlSecEnc11Ns, xmlSecEncNs, xmlSecHrefAgreementMethod,
-    xmlSecHrefDerivedKey, xmlSecHrefEncryptedKey, xmlSecNameAgreementMethod, xmlSecNameDerivedKey,
+    xmlSecDSig11Ns, xmlSecDSigNs, xmlSecEnc11Ns, xmlSecEncNs, xmlSecHrefDerivedKey,
+    xmlSecHrefEncryptedKey, xmlSecNameAgreementMethod, xmlSecNameDerivedKey,
     xmlSecNameEncryptedKey, xmlSecNameKeyInfoReference, xmlSecNameKeyName, xmlSecNameKeyValue,
     xmlSecNameRetrievalMethod, xmlSecNodeAgreementMethod, xmlSecNodeDerivedKey,
     xmlSecNodeEncryptedKey, xmlSecNodeKeyInfoReference, xmlSecNodeKeyName, xmlSecNodeKeyValue,
@@ -1316,8 +1316,13 @@ pub(crate) type XmlMethod =
 
 /// A `KeyInfo` child klass: plain key-data objects identified by their
 /// element, read and written by `xml_read` and `xml_write`.
+/// The usage of a `KeyInfo` child klass that is also read through a
+/// `RetrievalMethod` naming its Type.
+const KEY_INFO_AND_RETRIEVAL: c_uint = USAGE_KEY_INFO_NODE | USAGE_RETRIEVAL_METHOD_NODE_XML;
+
 const fn key_info_child(
     name: *const u8,
+    usage: c_uint,
     href: *const u8,
     node: *const u8,
     ns: *const u8,
@@ -1328,7 +1333,7 @@ const fn key_info_child(
         klass_size: size_of::<XmlSecKeyDataKlass>(),
         obj_size: size_of::<XmlSecKeyData>(),
         name,
-        usage: USAGE_KEY_INFO_NODE | USAGE_RETRIEVAL_METHOD_NODE_XML,
+        usage,
         href,
         data_node_name: node,
         data_node_ns: ns,
@@ -1352,6 +1357,7 @@ const fn key_info_child(
 
 static NAME: XmlSecKeyDataKlass = key_info_child(
     xmlSecNameKeyName.as_ptr(),
+    KEY_INFO_AND_RETRIEVAL,
     std::ptr::null(),
     xmlSecNodeKeyName.as_ptr(),
     xmlSecDSigNs.as_ptr(),
@@ -1360,6 +1366,7 @@ static NAME: XmlSecKeyDataKlass = key_info_child(
 );
 static VALUE: XmlSecKeyDataKlass = key_info_child(
     xmlSecNameKeyValue.as_ptr(),
+    KEY_INFO_AND_RETRIEVAL,
     std::ptr::null(),
     xmlSecNodeKeyValue.as_ptr(),
     xmlSecDSigNs.as_ptr(),
@@ -1368,6 +1375,7 @@ static VALUE: XmlSecKeyDataKlass = key_info_child(
 );
 static RETRIEVAL_METHOD: XmlSecKeyDataKlass = key_info_child(
     xmlSecNameRetrievalMethod.as_ptr(),
+    KEY_INFO_AND_RETRIEVAL,
     std::ptr::null(),
     xmlSecNodeRetrievalMethod.as_ptr(),
     xmlSecDSigNs.as_ptr(),
@@ -1376,6 +1384,7 @@ static RETRIEVAL_METHOD: XmlSecKeyDataKlass = key_info_child(
 );
 static KEY_INFO_REFERENCE: XmlSecKeyDataKlass = key_info_child(
     xmlSecNameKeyInfoReference.as_ptr(),
+    KEY_INFO_AND_RETRIEVAL,
     std::ptr::null(),
     xmlSecNodeKeyInfoReference.as_ptr(),
     xmlSecDSig11Ns.as_ptr(),
@@ -1384,6 +1393,7 @@ static KEY_INFO_REFERENCE: XmlSecKeyDataKlass = key_info_child(
 );
 static ENCRYPTED_KEY: XmlSecKeyDataKlass = key_info_child(
     xmlSecNameEncryptedKey.as_ptr(),
+    KEY_INFO_AND_RETRIEVAL,
     xmlSecHrefEncryptedKey.as_ptr(),
     xmlSecNodeEncryptedKey.as_ptr(),
     xmlSecEncNs.as_ptr(),
@@ -1392,6 +1402,7 @@ static ENCRYPTED_KEY: XmlSecKeyDataKlass = key_info_child(
 );
 static DERIVED_KEY: XmlSecKeyDataKlass = key_info_child(
     xmlSecNameDerivedKey.as_ptr(),
+    KEY_INFO_AND_RETRIEVAL,
     xmlSecHrefDerivedKey.as_ptr(),
     xmlSecNodeDerivedKey.as_ptr(),
     xmlSecEnc11Ns.as_ptr(),
@@ -1400,7 +1411,10 @@ static DERIVED_KEY: XmlSecKeyDataKlass = key_info_child(
 );
 static AGREEMENT_METHOD: XmlSecKeyDataKlass = key_info_child(
     xmlSecNameAgreementMethod.as_ptr(),
-    xmlSecHrefAgreementMethod.as_ptr(),
+    // XML Encryption 1.1 assigns AgreementMethod no RetrievalMethod Type
+    // URI, so it is read only as a KeyInfo child, as libxmlsec1 declares it.
+    USAGE_KEY_INFO_NODE,
+    std::ptr::null(),
     xmlSecNodeAgreementMethod.as_ptr(),
     xmlSecEncNs.as_ptr(),
     Some(super::xmlenc::agreement_method::xml_read),

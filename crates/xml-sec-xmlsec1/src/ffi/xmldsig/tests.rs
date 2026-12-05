@@ -14,7 +14,7 @@ use crate::ffi::library::{xmlSecInit, xmlSecShutdown};
 use crate::ffi::list::{xmlSecPtrListGetItem, xmlSecPtrListGetSize};
 use crate::ffi::symkeys;
 use crate::ffi::tests::own_process;
-use crate::ffi::xmltree::{xmlSecAddIDs, xmlSecFindNode};
+use crate::ffi::xmltree::{xmlSecAddIDsWithNs, xmlSecFindNode};
 
 /// An HMAC-SHA256 signature of `#data` libxmlsec1 wrote with the secret
 /// `secret-of-thirty-two-octets-long`, its value replaced.
@@ -56,7 +56,10 @@ fn a_failed_signature_value_leaves_its_references_undereferenced() {
         );
         assert!(!doc.is_null());
         let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
-        xmlSecAddIDs(doc, std::ptr::null_mut(), ids.as_ptr());
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
         let signature = xmlSecFindNode(
             xsDocGetRootElement(doc),
             c"Signature".as_ptr().cast(),
@@ -406,7 +409,10 @@ fn stored_buffers_come_from_the_signing_and_spend_nothing_beyond_it() {
         );
         assert!(!doc.is_null());
         let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
-        xmlSecAddIDs(doc, std::ptr::null_mut(), ids.as_ptr());
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
         let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
         let key = xmlSecKeyCreate();
         assert_eq!(
@@ -717,7 +723,7 @@ unsafe extern "C" fn record(
 }
 
 /// `run`'s result and the reasons reported while it ran.
-fn reported<T>(run: impl FnOnce() -> T) -> (T, Vec<std::ffi::c_int>) {
+pub(crate) fn reported<T>(run: impl FnOnce() -> T) -> (T, Vec<std::ffi::c_int>) {
     REASONS.lock().expect("one test thread").clear();
     // SAFETY: the callback has the callback's signature.
     unsafe {
@@ -1078,7 +1084,10 @@ fn a_reference_context_holds_its_digest_after_the_operation() {
         );
         assert!(!doc.is_null());
         let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
-        xmlSecAddIDs(doc, std::ptr::null_mut(), ids.as_ptr());
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
         let signature = xmlSecFindNode(
             xsDocGetRootElement(doc),
             c"Signature".as_ptr().cast(),
@@ -1105,6 +1114,77 @@ fn a_reference_context_holds_its_digest_after_the_operation() {
         assert!(
             (*reference).result.is_null(),
             "a verified reference has no result"
+        );
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
+fn a_signing_canonicalization_method_reads_under_the_signing_policy() {
+    // The CanonicalizationMethod is read before any signing transform joins
+    // the chain: its InclusiveNamespaces without PrefixList is still decided
+    // by the signing policy, not the verification one.
+    own_process();
+    xml_sec_libxml2::policy::republish(
+        |verification| {
+            verification.xml.absent_prefix_list = xml_sec::policy::AbsentPrefixList::Refuse;
+        },
+        |signing| {
+            signing.xml.absent_prefix_list = xml_sec::policy::AbsentPrefixList::NoPrefix;
+        },
+    )
+    .expect("the library policy compiles");
+    let template = concat!(
+        "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data>",
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">",
+        "<ec:InclusiveNamespaces xmlns:ec=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "</CanonicalizationMethod>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"#data\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/>",
+        "</Signature></Envelope>"
+    );
+    // SAFETY: the library, a document, a key and a context set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
+        let signature = xmlSecFindNode(
+            xsDocGetRootElement(doc),
+            c"Signature".as_ptr().cast(),
+            c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+        );
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        assert_eq!(xmlSecDSigCtxSign(ctx, signature), 0);
+        xmlSecDSigCtxDestroy(ctx);
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        assert_eq!(
+            xmlSecDSigCtxVerify(ctx, signature),
+            -1,
+            "the verification policy refuses the parameter"
         );
         xmlSecDSigCtxDestroy(ctx);
         xsFreeDoc(doc);
@@ -1596,7 +1676,10 @@ fn a_key_read_past_the_operations_limit_fails_the_signing() {
             );
             assert!(!doc.is_null());
             let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
-            xmlSecAddIDs(doc, std::ptr::null_mut(), ids.as_ptr());
+            assert_eq!(
+                xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+                0
+            );
             let signature = xmlSecFindNode(
                 xsDocGetRootElement(doc),
                 c"Signature".as_ptr().cast(),
@@ -1668,7 +1751,10 @@ fn a_key_read_refused_by_a_limit_fails_the_operation() {
         );
         assert!(!doc.is_null());
         let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
-        xmlSecAddIDs(doc, std::ptr::null_mut(), ids.as_ptr());
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
         let signature = xmlSecFindNode(
             xsDocGetRootElement(doc),
             c"Signature".as_ptr().cast(),
@@ -1760,7 +1846,10 @@ fn a_key_read_and_the_signing_share_one_base64_allowance() {
             );
             assert!(!doc.is_null());
             let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
-            xmlSecAddIDs(doc, std::ptr::null_mut(), ids.as_ptr());
+            assert_eq!(
+                xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+                0
+            );
             let ctx = xmlSecDSigCtxCreate(mngr);
             assert_eq!(
                 xmlSecDSigCtxSign(ctx, xsDocGetRootElement(doc)),
@@ -1820,7 +1909,10 @@ fn an_ignored_manifest_reads_none_of_its_resources() {
         );
         assert!(!doc.is_null());
         let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
-        xmlSecAddIDs(doc, std::ptr::null_mut(), ids.as_ptr());
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
         let signature = xmlSecFindNode(
             xsDocGetRootElement(doc),
             c"Signature".as_ptr().cast(),
@@ -1889,7 +1981,10 @@ fn a_manifest_the_policy_ignores_is_not_read() {
         );
         assert!(!doc.is_null());
         let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
-        xmlSecAddIDs(doc, std::ptr::null_mut(), ids.as_ptr());
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
         let signature = xmlSecFindNode(
             xsDocGetRootElement(doc),
             c"Signature".as_ptr().cast(),
@@ -2016,7 +2111,10 @@ fn the_kept_signed_info_is_canonicalized_under_the_operations_revision() {
         );
         assert!(!doc.is_null());
         let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
-        xmlSecAddIDs(doc, std::ptr::null_mut(), ids.as_ptr());
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
         let signature = xmlSecFindNode(
             xsDocGetRootElement(doc),
             c"Signature".as_ptr().cast(),
@@ -2096,7 +2194,10 @@ fn references_read_after_the_key_keep_the_operations_revision() {
         );
         assert!(!doc.is_null());
         let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
-        xmlSecAddIDs(doc, std::ptr::null_mut(), ids.as_ptr());
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
         let signature = xmlSecFindNode(
             xsDocGetRootElement(doc),
             c"Signature".as_ptr().cast(),
@@ -2244,11 +2345,11 @@ fn enabling_transforms_needs_a_klass_and_a_fresh_context() {
             xmlSecDSigCtxEnableReferenceTransform(ctx, std::ptr::null()),
             -1
         );
-        // A context holding a result has run: its transforms are fixed.
-        let mut buffer = std::mem::zeroed::<XmlSecBuffer>();
-        (*ctx).result = &raw mut buffer;
+        // libxmlsec1 asserts an unknown status: an operation that ran set
+        // it, whether or not it kept a result, and fixed the transforms.
+        (*ctx).status = STATUS_INVALID;
         assert_eq!(xmlSecDSigCtxEnableReferenceTransform(ctx, klass), -1);
-        (*ctx).result = std::ptr::null_mut();
+        assert_eq!(xmlSecDSigCtxEnableSignatureTransform(ctx, klass), -1);
         xmlSecDSigCtxDestroy(ctx);
     }
 }

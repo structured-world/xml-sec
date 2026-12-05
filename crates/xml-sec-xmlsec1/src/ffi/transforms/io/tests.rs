@@ -83,6 +83,48 @@ fn per_resource_limit() -> usize {
         .max_external_resource_bytes
 }
 
+unsafe extern "C" fn refuse_open(_uri: *const c_char) -> *mut c_void {
+    std::ptr::null_mut()
+}
+
+unsafe extern "C" fn fail_close(_context: *mut c_void) -> c_int {
+    -1
+}
+
+/// A caller's open or close callback that fails is an I/O failure of the
+/// input-URI transform, as libxmlsec1 reports it, not an internal error.
+#[test]
+fn a_failing_open_or_close_callback_is_an_io_failure() {
+    own_process();
+    for (opener, closer) in [
+        (
+            refuse_open as unsafe extern "C" fn(*const c_char) -> *mut c_void,
+            close as unsafe extern "C" fn(*mut c_void) -> c_int,
+        ),
+        (open, fail_close),
+    ] {
+        LEFT.store(1, Ordering::Relaxed);
+        // SAFETY: the callback list and the context are used by this test alone.
+        let (executed, reasons) = crate::ffi::xmldsig::tests::reported(|| unsafe {
+            assert_eq!(xmlSecIOInit(), 0);
+            let registered =
+                xmlSecIORegisterCallbacks(Some(matches), Some(opener), Some(read), Some(closer));
+            assert_eq!(registered, 0);
+            let ctx = xmlSecTransformCtxCreate();
+            let executed = xmlSecTransformCtxUriExecute(ctx, c"test:resource".as_ptr().cast());
+            xmlSecTransformCtxDestroy(ctx);
+            xmlSecIOShutdown();
+            executed
+        });
+        assert_eq!(executed, -1, "{reasons:?}");
+        assert_eq!(
+            reasons.first(),
+            Some(&crate::ffi::errors::R_IO_FAILED),
+            "{reasons:?}"
+        );
+    }
+}
+
 /// The reference URI permission gates the read: a same-document permission
 /// refuses an external URI before any callback opens it and admits the
 /// empty and same-document classes.

@@ -665,7 +665,7 @@ unsafe fn write(node: *mut XmlNode, ctx: *mut XmlSecTransformCtx, here: Here) ->
                 errors::internal(here, std::ptr::null(), c"no key to write in the role node");
                 return false;
             }
-            if !write_role(key, cur, parent) {
+            if !write_role(key, cur, parent, ctx, here) {
                 errors::internal(here, std::ptr::null(), role);
                 return false;
             }
@@ -680,17 +680,27 @@ unsafe fn write(node: *mut XmlNode, ctx: *mut XmlSecTransformCtx, here: Here) ->
 }
 
 /// libxmlsec1's `xmlSecTransformWriteKeyInfoNode`: the public part of `key`
-/// into the role element `node`, with the preferences of `parent`.
+/// into the role element `node`, with the preferences of `parent`, under the
+/// operation the chain of `ctx` runs: a nested `EncryptedKey` or `DerivedKey`
+/// finds its keys from the operation's remaining key candidates, and its
+/// work is charged back to the operation, as a role's read is.
 ///
 /// # Safety
 /// `key` is a valid key, `node` a live element, `parent` an initialized
-/// context.
+/// context, `ctx` the chain's initialized context.
 unsafe fn write_role(
     key: *mut XmlSecKey,
     node: *mut XmlNode,
     parent: &mut XmlSecKeyInfoCtx,
+    ctx: *mut XmlSecTransformCtx,
+    chain_here: Here,
 ) -> bool {
     let here = here!("xmlSecTransformWriteKeyInfoNode");
+    // SAFETY: the chain's initialized context.
+    let Some(pinned) = (unsafe { run_policy(ctx, chain_here) }) else {
+        return false;
+    };
+    let side = operation_side(parent.operation).unwrap_or(Side::Encrypt);
     let mut local = std::mem::MaybeUninit::<XmlSecKeyInfoCtx>::uninit();
     let local = local.as_mut_ptr();
     // SAFETY: a local context initialized here and finalized on every path.
@@ -703,19 +713,38 @@ unsafe fn write_role(
             errors::internal(here, std::ptr::null(), c"xmlSecKeyInfoCtxCopyUserPref");
             false
         } else if let Some(level) = parent.cur_encrypted_key_level.checked_add(1) {
-            // The recursion counters are the operation's, carried on as the
-            // read of a role carries them; the user preferences hold none.
+            // The operation and the recursion counters are the parent's,
+            // carried on as the read of a role carries them; the user
+            // preferences hold none, and a nested EncryptedKey or DerivedKey
+            // written without the operation could not be encrypted.
+            (*local).operation = parent.operation;
             (*local).cur_retrieval_method_level = parent.cur_retrieval_method_level;
             (*local).cur_key_info_reference_level = parent.cur_key_info_reference_level;
             (*local).cur_encrypted_key_level = level;
             (*local).mode = MODE_WRITE;
             // Only public keys are written.
             (*local).key_req.key_type = TYPE_PUBLIC;
+            let pin = SlotPin::hold_pinned(
+                &raw mut (*local).reserved0,
+                pinned.clone(),
+                run_spent(ctx),
+                run_budget(ctx)
+                    .key_candidates
+                    .within(pinned.of(side).resources().max_key_candidates),
+            );
             let written = xmlSecKeyInfoNodeWrite(node, key, local) >= 0;
+            // Charged on failure too: the work was done.
+            let charged = charge_key_info(
+                ctx,
+                (*local).reserved0,
+                pinned.of(side).resources(),
+                chain_here,
+            );
+            drop(pin);
             if !written {
                 errors::internal(here, std::ptr::null(), c"xmlSecKeyInfoNodeWrite");
             }
-            written
+            written && charged
         } else {
             errors::internal(here, std::ptr::null(), c"curEncryptedKeyLevel");
             false

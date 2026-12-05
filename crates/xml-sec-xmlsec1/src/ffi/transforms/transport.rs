@@ -11,7 +11,7 @@
 use std::ffi::{c_int, c_uint, c_void};
 use std::sync::Arc;
 
-use xml_sec::provider::{CryptoProvider, RecoveryValidity, RustCryptoRsaPublicKey};
+use xml_sec::provider::{CryptoProvider, RustCryptoRsaPublicKey};
 use xml_sec::xmlenc::{
     EncryptionMethod, KEY_TRANSPORT_CIPHERTEXT_CEILING, KeyTransportAlgorithm, OaepDigestAlgorithm,
     RsaOaepParameters, XmlEncError, admit_key_transport_method, admit_oaep_parameters,
@@ -406,16 +406,18 @@ fn parameters(
 ///
 /// Departure: libxmlsec1 recovers a key of any width. Here the width is the
 /// one the `EncryptedKey`'s consumer requires, and a rejected recovery
-/// yields a random key of that width rather than an error, so the result
-/// never reveals padding validity (XML Encryption 1.1 section 6.1.2). A chain
-/// run outside a `KeyInfo` has no expected width and is refused.
+/// yields, rather than an error, a substitute of that width derived from the
+/// private key and the ciphertext, the same on every replay, so the result
+/// never reveals padding validity (XML Encryption 1.1 section 6.1.2,
+/// draft-irtf-cfrg-rsa-guidance-10 section 7.2). A chain run outside a
+/// `KeyInfo` has no expected width and is refused.
 /// <https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-bleichenbacher-attack>
 #[cfg(feature = "legacy-algorithms")]
 fn recover_pkcs1v15(
     provider: &dyn CryptoProvider,
     transport: &Transport,
     policy: &xml_sec::policy::DecryptionPolicy,
-) -> Result<(Zeroizing<Vec<u8>>, RecoveryValidity), String> {
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let expected = transport.expected.ok_or(
         "RSAES-PKCS1-v1_5 recovery needs the key width the EncryptedKey's consumer requires",
     )?;
@@ -427,22 +429,26 @@ fn recover_pkcs1v15(
         .import_recovery_key(private)
         .map_err(|error| error.to_string())?;
     validate_key_recovery_key(recovery.as_ref(), policy).map_err(|error| error.to_string())?;
+    // A transform run keeps no account; one run recovers one key.
     provider
-        .recover_pkcs1v15(recovery.as_ref(), &transport.data, expected)
-        .and_then(xml_sec::provider::RecoveredContentKey::into_key_with_validity)
+        .recover_pkcs1v15(
+            recovery.as_ref(),
+            &transport.data,
+            expected,
+            &xml_sec::provider::unaccounted_execution(),
+        )
+        .and_then(xml_sec::provider::RecoveredContentKey::into_key)
+        .map(Zeroizing::new)
         .map_err(|error| error.to_string())
 }
 
-/// Transports or recovers the collected key under the run's policy, with
-/// the validity of a recovery that rejects implicitly.
+/// Transports or recovers the collected key under the run's policy.
 fn run(
     operation: c_int,
     algorithm: KeyTransportAlgorithm,
     transport: &Transport,
     pinned: &policy::Pinned,
-) -> Result<(Zeroizing<Vec<u8>>, RecoveryValidity), String> {
-    // Every transport but a PKCS #1 v1.5 recovery fails openly.
-    let accepted = |key| (key, RecoveryValidity::accepted());
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let spki = transport.spki.as_deref().ok_or("no key")?;
     let public = RustCryptoRsaPublicKey::from_spki_der(spki).map_err(|error| error.to_string())?;
     let provider: &dyn CryptoProvider = xml_sec::provider::default_provider();
@@ -461,7 +467,7 @@ fn run(
                 .map_err(|error| error.to_string())?;
             return provider
                 .transport_pkcs1v15(&public, &transport.data)
-                .map(|key| accepted(Zeroizing::new(key)))
+                .map(Zeroizing::new)
                 .map_err(|error| error.to_string());
         }
         let parameters =
@@ -470,7 +476,7 @@ fn run(
             .map_err(|error| error.to_string())?;
         return provider
             .transport_key(&public, &parameters, &transport.data)
-            .map(|key| accepted(Zeroizing::new(key)))
+            .map(Zeroizing::new)
             .map_err(|error| error.to_string());
     }
     let policy = &pinned.decryption;
@@ -500,7 +506,7 @@ fn run(
     validate_key_recovery_key(recovery.as_ref(), policy).map_err(|error| error.to_string())?;
     provider
         .recover_key(recovery.as_ref(), &parameters, &transport.data)
-        .map(|key| accepted(Zeroizing::new(key)))
+        .map(Zeroizing::new)
         .map_err(|error| error.to_string())
 }
 
@@ -606,15 +612,7 @@ unsafe extern "C" fn execute(
             return -1;
         };
         let output = match run(object.operation, algorithm, transport, pinned) {
-            Ok((output, validity)) => {
-                // The validity travels with the operation's spending, so the
-                // content operation the key serves consults it once its
-                // content work is done (XML Encryption 1.1 section 6.1.2).
-                // SAFETY: a non-null, initialized context.
-                let run = unsafe { super::ctx::run_budget(ctx) };
-                run.recovery = run.recovery.and(validity);
-                output
-            }
+            Ok(output) => output,
             Err(error) => {
                 errors::report(
                     here,

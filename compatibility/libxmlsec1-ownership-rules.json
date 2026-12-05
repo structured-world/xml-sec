@@ -205,7 +205,7 @@
     },
     {
       "id": "id-attribute-names",
-      "names": ["xmlSecAddIDs"],
+      "names": ["xmlSecAddIDs", "xmlSecAddIDsWithNs"],
       "parameter": "ids",
       "gives": {"kind": "input"},
       "rationale": "A NULL-terminated list of attribute names the tree walk only compares against (xmltree.c)."

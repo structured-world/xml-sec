@@ -155,6 +155,50 @@ fn a_store_search_by_certificate_spends_the_candidate_allowance() {
 }
 
 #[test]
+fn a_subject_name_reformatted_with_line_breaks_finds_its_key() {
+    // A pretty-printed X509SubjectName puts a line break and an indent after
+    // each comma (and here a tab after an equals sign): libxmlsec1 skips any
+    // XML whitespace there, so the name still selects its certificate.
+    const WANTED: &[u8] =
+        include_bytes!("../../../../../tests/fixtures/keys/rsa/rsa-2048-cert.pem");
+    const XML: &str = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+        <X509SubjectName>CN=Test Key rsa-2048,\n    O=XML Security Library \
+        (http://www.aleksey.com/xmlsec),\r\n\tST=\tCalifornia,\n C=US</X509SubjectName>\
+        </X509Data></KeyInfo>";
+    crate::ffi::tests::own_process();
+    // SAFETY: objects created and destroyed here; the key loader hands its
+    // key to the manager.
+    unsafe {
+        let here = here!("test");
+        let mngr = xmlSecKeysMngrCreate();
+        assert_eq!(default_keys_mngr_init(mngr.cast()), 0);
+        let key = key_from_certificate(here, WANTED, FORMAT_PEM);
+        assert!(!key.is_null(), "a key from the certificate");
+        assert_eq!(default_keys_mngr_adopt_key(mngr.cast(), key), 0);
+        let ctx = xmlSecKeyInfoCtxCreate(mngr);
+        let enabled = &raw mut (*ctx).enabled_key_data;
+        assert_eq!(xmlSecPtrListAdd(enabled, x509_data().cast_mut().cast()), 0);
+        let doc = xsReadMemory(
+            XML.as_ptr().cast(),
+            i32::try_from(XML.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        let key = xmlSecKeyCreate();
+        xmlSecKeyInfoNodeRead(xsDocGetRootElement(doc), key, ctx);
+        assert!(
+            !xmlSecKeyGetValue(key).is_null(),
+            "the reformatted name selects the key"
+        );
+        xmlSecKeyDestroy(key);
+        xsFreeDoc(doc);
+        xmlSecKeyInfoCtxDestroy(ctx);
+        xmlSecKeysMngrDestroy(mngr);
+    }
+}
+
+#[test]
 fn every_carried_certificate_is_a_key_candidate() {
     // Certificates the document carries are charged like key values: an
     // X509Data with the leaf and its root needs an allowance of two.
@@ -321,9 +365,23 @@ unsafe fn read_key_info(
     mngr: *mut crate::ffi::keysmngr::XmlSecKeysMngr,
     xml: &str,
 ) -> (std::ffi::c_int, bool) {
+    // SAFETY: by the caller's contract.
+    unsafe { read_key_info_for(mngr, xml, 0) }
+}
+
+/// [`read_key_info`] by a context of `operation`.
+///
+/// # Safety
+/// As for [`read_key_info`].
+unsafe fn read_key_info_for(
+    mngr: *mut crate::ffi::keysmngr::XmlSecKeysMngr,
+    xml: &str,
+    operation: std::ffi::c_int,
+) -> (std::ffi::c_int, bool) {
     // SAFETY: by the caller's contract; the objects made here are released.
     unsafe {
         let ctx = xmlSecKeyInfoCtxCreate(mngr);
+        (*ctx).operation = operation;
         (*ctx).certs_verification_time = super::time_of(AT).expect("a representable time");
         let enabled = &raw mut (*ctx).enabled_key_data;
         assert_eq!(xmlSecPtrListAdd(enabled, x509_data().cast_mut().cast()), 0);
@@ -428,6 +486,130 @@ fn a_store_search_cut_short_by_the_allowance_fails_the_read() {
     unsafe {
         let mngr = default_manager(&[OTHER]);
         assert_eq!(read_key_info(mngr, &xml), (-1, false));
+        xmlSecKeysMngrDestroy(mngr);
+    }
+}
+
+#[test]
+fn a_hex_escape_of_a_zero_octet_in_a_name_fails_the_read() {
+    // A name is a zero-terminated string in libxmlsec1, so an RFC 4514 hex
+    // escape of a zero octet cannot be represented and is refused.
+    crate::ffi::tests::own_process();
+    limits(64, 1 << 20);
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+               <X509SubjectName>CN=a\\00b</X509SubjectName></X509Data></KeyInfo>";
+    // SAFETY: a manager created and destroyed here.
+    unsafe {
+        let mngr = default_manager(&[LEAF]);
+        assert_eq!(read_key_info(mngr, xml).0, -1);
+        xmlSecKeysMngrDestroy(mngr);
+    }
+}
+
+#[test]
+fn an_empty_value_follows_the_operations_xml_policy() {
+    // What an empty X509Data value is the core's policy decides: the library
+    // profile skips it as libxmlsec1 does, a policy that refuses empty values
+    // fails the read even when the context does not stop on empty nodes.
+    crate::ffi::tests::own_process();
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+               <X509Certificate/></X509Data></KeyInfo>";
+    for (empty, read) in [
+        (xml_sec::policy::EmptyX509Values::Ignore, 0),
+        (xml_sec::policy::EmptyX509Values::Refuse, -1),
+    ] {
+        policy::republish(
+            |verification| {
+                verification.resources.max_key_candidates = 64;
+                verification.xml.empty_x509_values = empty;
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        // SAFETY: a manager created and destroyed here.
+        unsafe {
+            let mngr = default_manager(&[LEAF]);
+            assert_eq!(read_key_info(mngr, xml).0, read, "{empty:?}");
+            xmlSecKeysMngrDestroy(mngr);
+        }
+    }
+}
+
+#[test]
+fn an_empty_value_follows_the_policy_of_the_reading_operation() {
+    // A decryption's KeyInfo reads empty values under the decryption
+    // policy, not the verification one, as its other settings are read.
+    crate::ffi::tests::own_process();
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+               <X509Certificate/></X509Data></KeyInfo>";
+    policy::republish(
+        |verification| {
+            verification.resources.max_key_candidates = 64;
+            verification.xml.empty_x509_values = xml_sec::policy::EmptyX509Values::Ignore;
+        },
+        |_| {},
+    )
+    .expect("the library policy compiles");
+    xml_sec_libxml2::policy::republish_encryption(
+        |_| {},
+        |decryption| {
+            decryption.xml.empty_x509_values = xml_sec::policy::EmptyX509Values::Refuse;
+        },
+    )
+    .expect("the library policy compiles");
+    // SAFETY: a manager created and destroyed here.
+    unsafe {
+        let mngr = default_manager(&[LEAF]);
+        assert_eq!(read_key_info(mngr, xml).0, 0, "verification ignores it");
+        assert_eq!(
+            read_key_info_for(mngr, xml, crate::ffi::transforms::OPERATION_DECRYPT).0,
+            -1,
+            "decryption refuses it"
+        );
+        xmlSecKeysMngrDestroy(mngr);
+    }
+}
+
+#[test]
+fn the_library_ignores_empty_values_for_every_operation() {
+    // The library's compatible profile reads an empty X509Certificate as
+    // libxmlsec1 does, whichever operation reads the key.
+    crate::ffi::tests::own_process();
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+               <X509Certificate/></X509Data></KeyInfo>";
+    // SAFETY: a manager created and destroyed here.
+    unsafe {
+        let mngr = default_manager(&[LEAF]);
+        for operation in [
+            0,
+            crate::ffi::transforms::OPERATION_SIGN,
+            crate::ffi::transforms::OPERATION_ENCRYPT,
+            crate::ffi::transforms::OPERATION_DECRYPT,
+        ] {
+            assert_eq!(
+                read_key_info_for(mngr, xml, operation).0,
+                0,
+                "operation {operation}"
+            );
+        }
+        xmlSecKeysMngrDestroy(mngr);
+    }
+}
+
+#[test]
+fn an_empty_digest_selects_no_certificate() {
+    // An X509Digest naming its algorithm but holding no digest constrains
+    // nothing: libxmlsec1 takes the X509Data as empty rather than search the
+    // store with a selector every certificate would match.
+    crate::ffi::tests::own_process();
+    limits(64, 1 << 20);
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+               <X509Digest xmlns=\"http://www.w3.org/2009/xmldsig11#\" \
+               Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/></X509Data></KeyInfo>";
+    // SAFETY: a manager created and destroyed here.
+    unsafe {
+        let mngr = default_manager(&[LEAF]);
+        assert_eq!(read_key_info(mngr, xml), (0, false));
         xmlSecKeysMngrDestroy(mngr);
     }
 }

@@ -37,6 +37,28 @@ fn the_buffers_a_transform_appends_to_double() {
     }
 }
 
+/// libxmlsec1's `xmlSecTransformMemBufMakeSecure` marks the store and the
+/// transform's input and output, so all three are wiped when freed; a
+/// transform of another klass is refused and left as it was.
+#[test]
+fn a_memory_buffer_made_secure_wipes_every_buffer() {
+    // SAFETY: built-in klasses; the transforms are destroyed once.
+    unsafe {
+        let transform = xmlSecTransformCreate(mem_buf());
+        let store = super::builtin::xmlSecTransformMemBufGetBuffer(transform);
+        assert_eq!(xmlSecBufferIsSecure(store), 0);
+        super::builtin::xmlSecTransformMemBufMakeSecure(transform);
+        assert_eq!(xmlSecBufferIsSecure(store), 1);
+        assert_eq!(xmlSecBufferIsSecure(&raw mut (*transform).in_buf), 1);
+        assert_eq!(xmlSecBufferIsSecure(&raw mut (*transform).out_buf), 1);
+        xmlSecTransformDestroy(transform);
+        let other = xmlSecTransformCreate(base64());
+        super::builtin::xmlSecTransformMemBufMakeSecure(other);
+        assert_eq!(xmlSecBufferIsSecure(&raw mut (*other).in_buf), 0);
+        xmlSecTransformDestroy(other);
+    }
+}
+
 /// A transform belongs to one chain: appending it twice, prepending one that
 /// is already linked, or connecting it to itself is refused, since a second
 /// link would drop the first or loop the chain's teardown.
@@ -128,6 +150,25 @@ fn name(klass: *const XmlSecTransformKlass) -> String {
     unsafe { CStr::from_ptr((*klass).name.cast()) }
         .to_string_lossy()
         .into_owned()
+}
+
+/// Registering a klass the registry already holds changes nothing, as
+/// libxmlsec1 does: the registry is never trimmed, so repeated setups must
+/// not grow it.
+#[test]
+fn a_klass_is_registered_once() {
+    crate::ffi::tests::own_process();
+    // SAFETY: the registry is used by this test alone (one process per test).
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let ids = xmlSecTransformIdsGet();
+        let before = xmlSecPtrListGetSize(ids);
+        assert_eq!(super::xmlSecTransformIdsRegister(base64()), 0);
+        assert_eq!(xmlSecPtrListGetSize(ids), before);
+        assert_eq!(super::xmlSecTransformIdsRegister(mem_buf()), 0);
+        assert_eq!(super::xmlSecTransformIdsRegister(mem_buf()), 0);
+        assert_eq!(xmlSecPtrListGetSize(ids), before + 1);
+    }
 }
 
 /// The registry holds libxmlsec1's defaults in its order, and lookups by
@@ -236,6 +277,104 @@ fn base64_first_decodes_the_text_of_xml_input() {
         crate::ffi::nodeset::xmlSecNodeSetDestroy(nodes);
         xml_sec_libxml2::document::free(doc);
     }
+}
+
+/// Canonicalization serializes one node set: a second push is refused and
+/// fails the transform, as libxmlsec1 marks it.
+#[test]
+fn a_second_node_set_fails_canonicalization() {
+    let xml = b"<r/>";
+    // SAFETY: the document, node set and context are used while live; the
+    // getter returns a static klass.
+    unsafe {
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        assert!(!doc.is_null());
+        let nodes = crate::ffi::nodeset::xmlSecNodeSetGetChildren(doc, std::ptr::null_mut(), 1, 0);
+        let ctx = xmlSecTransformCtxCreate();
+        let transform = xmlSecTransformCtxCreateAndAppend(
+            ctx,
+            super::builtin::xmlSecTransformExclC14NGetKlass(),
+        );
+        assert_eq!(super::ctx::xmlSecTransformCtxXmlExecute(ctx, nodes), 0);
+        assert_eq!(super::xmlSecTransformPushXml(transform, nodes, ctx), -1);
+        assert_eq!((*transform).status, super::STATUS_FAIL);
+        xmlSecTransformCtxDestroy(ctx);
+        crate::ffi::nodeset::xmlSecNodeSetDestroy(nodes);
+        xml_sec_libxml2::document::free(doc);
+    }
+}
+
+/// The prefixes an exclusive C14N transform reads from `inclusive`, the
+/// attributes of its `InclusiveNamespaces` child; `None` when it is refused.
+fn exclusive_prefixes(inclusive: &str) -> Option<Vec<String>> {
+    let xml = format!(
+        "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+         Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
+         <ec:InclusiveNamespaces xmlns:ec=\"http://www.w3.org/2001/10/xml-exc-c14n#\" \
+         xmlns:p=\"urn:p\" {inclusive}/></Transform>"
+    );
+    // SAFETY: the document and context are used while live; the list holds
+    // NUL-terminated prefixes ended by a null item.
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        assert!(!doc.is_null());
+        let ctx = xmlSecTransformCtxCreate();
+        let transform = super::ctx::xmlSecTransformCtxNodeRead(
+            ctx,
+            nodes::first_child(doc),
+            USAGE_DSIG_TRANSFORM,
+        );
+        let prefixes = (!transform.is_null()).then(|| {
+            let list = super::builtin::c14n_list(transform, crate::ffi::errors::here!("test"))
+                .expect("an exclusive C14N transform");
+            (0..xmlSecPtrListGetSize(list))
+                .filter_map(|pos| {
+                    let item = xmlSecPtrListGetItem(list, pos);
+                    (!item.is_null())
+                        .then(|| CStr::from_ptr(item.cast()).to_string_lossy().into_owned())
+                })
+                .collect()
+        });
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::document::free(doc);
+        prefixes
+    }
+}
+
+/// An operation whose policy refuses an absent `PrefixList` refuses the
+/// transform, as the core refuses its own; the library's compatible profile
+/// reads one as naming no prefix.
+#[test]
+fn an_absent_prefix_list_follows_the_operations_policy() {
+    crate::ffi::tests::own_process();
+    xml_sec_libxml2::policy::republish(
+        |verification| {
+            verification.xml.absent_prefix_list = xml_sec::policy::AbsentPrefixList::Refuse;
+        },
+        |_| {},
+    )
+    .expect("the library policy compiles");
+    assert_eq!(exclusive_prefixes(""), None);
+    assert_eq!(exclusive_prefixes("p:PrefixList=\"a\""), None);
+    assert_eq!(
+        exclusive_prefixes("PrefixList=\"a\""),
+        Some(vec!["a".to_owned()])
+    );
+}
+
+/// The exclusive C14N `PrefixList` is an unqualified attribute of XML
+/// whitespace separated prefixes; under the library's compatible profile a
+/// missing one includes no prefix, as libxmlsec1 reads it, and a namespaced
+/// `p:PrefixList` is not it.
+#[test]
+fn an_exclusive_prefix_list_is_unqualified_optional_and_whitespace_separated() {
+    assert_eq!(exclusive_prefixes(""), Some(vec![]));
+    assert_eq!(
+        exclusive_prefixes("PrefixList=\" a&#9;b&#10; #default \""),
+        Some(vec!["a".to_owned(), "b".to_owned(), "#default".to_owned()])
+    );
+    assert_eq!(exclusive_prefixes("p:PrefixList=\"a\""), Some(vec![]));
 }
 
 /// A transform read from its node keeps the operation its klass's
@@ -424,6 +563,29 @@ fn xml_parser_push_is_bounded_by_the_document_limit() {
     };
     assert_eq!(run(&document_of(limit)), 0);
     assert_eq!(run(&document_of(limit + 1)), -1);
+}
+
+/// Data pushed to a finished XML parser is refused and fails the transform,
+/// as libxmlsec1 marks it, so the chain cannot go on as if it were finished.
+#[test]
+fn data_pushed_after_the_parser_finished_fails_it() {
+    let xml = b"<a/>";
+    // SAFETY: the context and its transform are used while live.
+    unsafe {
+        let ctx = xmlSecTransformCtxCreate();
+        let parser = xmlSecTransformCtxCreateAndAppend(ctx, super::parser::xml_parser());
+        assert_eq!(
+            super::xmlSecTransformPushBin(parser, xml.as_ptr(), xml.len(), 1, ctx),
+            0
+        );
+        assert_eq!((*parser).status, super::STATUS_FINISHED);
+        assert_eq!(
+            super::xmlSecTransformPushBin(parser, xml.as_ptr(), xml.len(), 1, ctx),
+            -1
+        );
+        assert_eq!((*parser).status, super::STATUS_FAIL);
+        xmlSecTransformCtxDestroy(ctx);
+    }
 }
 
 /// The parse work a document costs is its decoding and the decoded text the
@@ -704,6 +866,10 @@ fn relationship_transform_keeps_the_incoming_selection() {
         .expect("UTF-8");
         assert!(output.contains("rId1"), "{output}");
         assert!(!output.contains("rId3"), "{output}");
+        // The serialization is one shot: a second node set fails the
+        // transform, as libxmlsec1 marks it, rather than being dropped.
+        assert_eq!(super::xmlSecTransformPushXml(transform, selection, ctx), -1);
+        assert_eq!((*transform).status, super::STATUS_FAIL);
         xmlSecTransformCtxDestroy(ctx);
         crate::ffi::nodeset::xmlSecNodeSetDestroy(selection);
         xml_sec_libxml2::document::free(template);

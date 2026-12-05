@@ -31,15 +31,14 @@ use super::super::tree::{XmlDoc, XmlNode, nodes};
 use super::super::xmltree::{xmlSecCheckNodeName, xmlSecGetNextElementNode};
 use super::super::{contain, free, policy};
 use super::{
-    FLAGS_STOP_ON_UNKNOWN_CHILD, MODE_READ, MODE_WRITE, XmlSecKeyInfoCtx, child_klass, klass_name,
-    node_name, read_policy, source_refused, xmlSecKeyInfoNodeRead,
+    FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF, FLAGS_STOP_ON_UNKNOWN_CHILD, MODE_READ, MODE_WRITE,
+    XmlSecKeyInfoCtx, child_klass, klass_name, node_name, read_policy, source_refused,
+    xmlSecKeyInfoNodeRead,
 };
 use xml_sec::xmldsig::UriTypeSet;
 
 /// `XMLSEC_KEYINFO_FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF`.
 const FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF: c_uint = 0x0000_0010;
-/// `XMLSEC_KEYINFO_FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF`.
-const FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF: c_uint = 0x0000_0020;
 /// `xmlSecKeyDataUsageRetrievalMethodNodeXml`.
 const USAGE_RETRIEVAL_METHOD_NODE_XML: c_uint = 0x00010;
 /// `xmlSecKeyDataUsageRetrievalMethodNode`: the XML and binary usages.
@@ -50,8 +49,7 @@ const USAGE_DSIG_TRANSFORM: c_uint = 0x0001;
 const R_MAX_RETRIEVALS_LEVEL: c_int = 51;
 /// `XMLSEC_ERRORS_R_MAX_KEYINFOREFERENCE_LEVEL`.
 const R_MAX_KEYINFOREFERENCE_LEVEL: c_int = 53;
-/// `XMLSEC_ERRORS_R_RETRIEVAL_TYPE_MISMATCH`.
-const R_RETRIEVAL_TYPE_MISMATCH: c_int = 52;
+use super::super::errors::R_RETRIEVAL_TYPE_MISMATCH;
 
 /// Checks the arguments every reference read takes, reporting under `func`.
 macro_rules! read_arguments {
@@ -127,7 +125,7 @@ struct Terms<'a> {
 ///
 /// # Safety
 /// `ctx` is a context whose slot is null or a pin.
-pub(super) unsafe fn read_side(ctx: *const XmlSecKeyInfoCtx) -> policy::Side {
+pub(crate) unsafe fn read_side(ctx: *const XmlSecKeyInfoCtx) -> policy::Side {
     // SAFETY: by the caller's contract.
     let (operation, served) = unsafe {
         (
@@ -499,27 +497,143 @@ unsafe fn retrieve(
         } else if source_refused(data_id, &pinned, here) {
             return -1;
         } else {
-            // The result belongs to the chain; the read works on a copy and
-            // the chain is reset at once, as libxmlsec1 does.
-            // The bytes may be key material: the copy is wiped when dropped,
-            // as the chain's buffer is.
-            let result = (*context).result;
-            let bytes = zeroize::Zeroizing::new(
-                std::slice::from_raw_parts(
-                    xmlSecBufferGetData(result),
-                    xmlSecBufferGetSize(result),
-                )
-                .to_vec(),
+            return read_retrieved_binary(
+                (here, object),
+                data_id,
+                key,
+                context,
+                ctx,
+                (&pinned, side),
             );
-            xmlSecTransformCtxReset(context);
-            if xmlSecKeyDataBinRead(data_id, key.cast(), bytes.as_ptr(), bytes.len(), ctx.cast())
-                < 0
-            {
-                errors::internal(here, object, c"xmlSecKeyDataBinRead");
+        }
+        0
+    }
+}
+
+/// Reads the result of `context` as binary key data of `data_id` into `key`:
+/// refused when the context stops on a mismatch and the result is an XML
+/// element, decided under the read's revision and allowance; failures are
+/// reported at `here` for `object`.
+///
+/// # Safety
+/// `data_id` is a klass; `key` a key; `context` holds a result; `ctx` a
+/// context.
+unsafe fn read_retrieved_binary(
+    (here, object): (Here, *const std::ffi::c_char),
+    data_id: *const XmlSecKeyDataKlass,
+    key: *mut XmlSecKey,
+    context: *mut XmlSecTransformCtx,
+    ctx: *mut XmlSecKeyInfoCtx,
+    read: (&policy::Pinned, policy::Side),
+) -> c_int {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        // The result belongs to the chain; the read works on a copy and the
+        // chain is reset at once, as libxmlsec1 does. The bytes may be key
+        // material: the copy is wiped when dropped, as the chain's buffer is.
+        let result = (*context).result;
+        let bytes = zeroize::Zeroizing::new(
+            std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result))
+                .to_vec(),
+        );
+        xmlSecTransformCtxReset(context);
+        // A Type read only in binary form must not be given an XML key data
+        // element, unless the caller takes the Type as a hint.
+        if (*ctx).flags & FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF != 0 {
+            let Ok(xml) =
+                is_xml_element(&bytes, here, object, read, policy::spent((*ctx).reserved0))
+            else {
+                return -1;
+            };
+            if xml {
+                let declared = std::ffi::CStr::from_ptr(klass_name(data_id))
+                    .to_string_lossy()
+                    .into_owned();
+                errors::report(
+                    here,
+                    object,
+                    std::ptr::null(),
+                    R_RETRIEVAL_TYPE_MISMATCH,
+                    &format!(
+                        "declaredType={declared} requires binary data but the dereferenced data \
+                         is an XML element"
+                    ),
+                );
                 return -1;
             }
         }
+        if xmlSecKeyDataBinRead(data_id, key.cast(), bytes.as_ptr(), bytes.len(), ctx.cast()) < 0 {
+            errors::internal(here, object, c"xmlSecKeyDataBinRead");
+            return -1;
+        }
         0
+    }
+}
+
+/// Whether `bytes`, a `RetrievalMethod`'s result, are an XML document with a
+/// root element, as libxmlsec1 sniffs them: binary key data such as a DER
+/// certificate never starts with `<` after whitespace, and anything else is
+/// parsed by the core under the read's policy, its parse work charged to
+/// the read's allowance. Input the parser refuses as malformed is not XML;
+/// a policy or allowance refusal is reported at `here` and fails the read.
+pub(super) fn is_xml_element(
+    bytes: &[u8],
+    here: Here,
+    object: *const std::ffi::c_char,
+    (pinned, served): (&policy::Pinned, policy::Side),
+    spent: Option<&Cell<policy::Spent>>,
+) -> Result<bool, ()> {
+    use xml_sec::document::XmlDocumentError;
+    use xml_sec_libxml2::document::DocumentError;
+    // Binary data skips the parse, whose work the read's allowance pays: only
+    // what can start an XML document goes on, a `<` after whitespace or a
+    // byte order mark. UTF-16 XML must begin with its byte order mark (XML
+    // 1.0 section 4.3.3), so UTF-16 without one is not an XML document.
+    let first = bytes
+        .iter()
+        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'));
+    let marked = matches!(
+        bytes,
+        [0xEF, 0xBB, 0xBF, ..] | [0xFE, 0xFF, ..] | [0xFF, 0xFE, ..]
+    );
+    if first != Some(&b'<') && !marked {
+        return Ok(false);
+    }
+    let mut total = spent.map_or_default(Cell::get);
+    let parsed = policy::with_document_policy!(pinned.of(served), |document_policy| {
+        xml_sec_libxml2::document::parse_parts_within(
+            &[bytes],
+            document_policy,
+            &mut total.xml_parse,
+        )
+    });
+    if let Some(spent) = spent {
+        spent.set(total);
+    }
+    match parsed {
+        Ok(doc) => {
+            let doc = xml_sec_libxml2::nodes::pointer_of(doc);
+            // SAFETY: the document just parsed, freed here.
+            let rooted = unsafe {
+                let rooted = !xsDocGetRootElement(doc).is_null();
+                xsFreeDoc(doc);
+                rooted
+            };
+            Ok(rooted)
+        }
+        Err(DocumentError::Document(XmlDocumentError::Policy(violation))) => {
+            match violation {
+                xml_sec::policy::PolicyViolation::ResourceLimit {
+                    resource, maximum, ..
+                } => errors::limit_exceeded(here, object, resource, maximum),
+                other => {
+                    errors::xml_failed_with(here, object, c"xmlReadMemory", &other.to_string());
+                }
+            }
+            Err(())
+        }
+        // Not well-formed XML: the bytes are read as binary data.
+        Err(_) => Ok(false),
     }
 }
 
@@ -567,19 +681,25 @@ unsafe fn read_retrieved_xml(
             && !std::ptr::eq(type_id, data_id)
             && (*ctx).flags & FLAGS_RETRMETHOD_STOP_ON_MISMATCH_HREF != 0
         {
-            let type_name = if object.is_null() {
-                "NULL".to_owned()
-            } else {
-                std::ffi::CStr::from_ptr(object)
-                    .to_string_lossy()
-                    .into_owned()
+            let name = |klass: *const std::ffi::c_char| {
+                if klass.is_null() {
+                    "NULL".to_owned()
+                } else {
+                    std::ffi::CStr::from_ptr(klass)
+                        .to_string_lossy()
+                        .into_owned()
+                }
             };
             errors::report(
                 here,
-                klass_name(data_id),
+                std::ptr::null(),
                 std::ptr::null(),
                 R_RETRIEVAL_TYPE_MISMATCH,
-                &format!("typeId={type_name}"),
+                &format!(
+                    "expectedType={},actualType={}",
+                    name(object),
+                    name(klass_name(data_id))
+                ),
             );
             -1
         } else if xmlSecKeyDataXmlRead(data_id, key.cast(), root.cast(), ctx.cast()) < 0 {

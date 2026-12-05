@@ -6,6 +6,7 @@
 use crate::repo::{Failure, Run, Step, System, require};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 
 #[cfg(test)]
 mod tests;
@@ -33,8 +34,10 @@ pub(crate) enum Action {
     TokenTests(Vec<String>),
     /// Every test of the unpacked package, token-backed ones included.
     PackagedTests,
-    /// Validates the JSON coverage report.
-    CheckReport,
+    /// Runs the step, cargo-llvm-cov's verbose JSON report, validates that
+    /// report, then exports each object it names on its own and enforces
+    /// [`LINE_MINIMUM`] on their merged lines (see [`crate::coverage::union`]).
+    MergedReport(Step),
     /// A process whose stdout becomes the named evidence file.
     Record(Step, &'static str),
 }
@@ -65,6 +68,12 @@ pub(crate) fn remapped_flags(encoded: Option<&str>, plain: Option<&str>, root: &
     );
     flags.join("\x1f")
 }
+
+/// The required line coverage, in percent.
+pub(crate) const LINE_MINIMUM: u64 = 85;
+
+/// The raw LLVM report over all objects at once, kept as evidence.
+const LLVM_REPORT: &str = "coverage-llvm.json";
 
 fn cargo(label: &str, args: &[&str]) -> Step {
     Step::new(label, "cargo", args)
@@ -158,10 +167,8 @@ pub(crate) fn plan(phase: &str, coverage: Option<&Coverage>) -> Result<Vec<Actio
     Ok(actions)
 }
 
-fn coverage_actions(coverage: &Coverage) -> [Action; 11] {
-    let evidence = |name: &str| coverage.evidence.join(name).display().to_string();
-    let json = evidence("coverage.json");
-    let lcov = evidence("coverage.lcov");
+fn coverage_actions(coverage: &Coverage) -> [Action; 9] {
+    let llvm_report = coverage.evidence.join(LLVM_REPORT).display().to_string();
     [
         Action::CreateEvidence,
         // Keep first-install rustup output separate from the environment listing.
@@ -193,32 +200,20 @@ fn coverage_actions(coverage: &Coverage) -> [Action; 11] {
         )),
         // The report consumes the completed instrumented build. Every package
         // is selected explicitly: the default covers only the root package.
-        Action::Run(cargo(
+        // Verbose output names the objects, profile and source filter the
+        // merged report reuses.
+        Action::MergedReport(cargo(
             "coverage report",
             &[
                 "llvm-cov",
                 "report",
                 "--package",
                 "*",
-                "--fail-under-lines",
-                "85",
                 "--json",
                 "--summary-only",
                 "--output-path",
-                &json,
-            ],
-        )),
-        Action::CheckReport,
-        Action::Run(cargo(
-            "coverage lcov",
-            &[
-                "llvm-cov",
-                "report",
-                "--package",
-                "*",
-                "--lcov",
-                "--output-path",
-                &lcov,
+                &llvm_report,
+                "-v",
             ],
         )),
         Action::Record(
@@ -271,6 +266,11 @@ pub(crate) trait Runner: Run {
     ) -> Result<(), Failure>;
     fn create_dir(&mut self, path: &Path) -> Result<(), String>;
     fn check_report(&mut self, path: &Path) -> Result<Value, String>;
+    /// The physical path of a coverage source.
+    fn physical(&self, name: &str) -> Result<String, String>;
+    /// Runs with stdout and stderr captured apart: an LCOV export on stdout
+    /// must not interleave with diagnostics.
+    fn separated(&mut self, step: &Step) -> Result<(ExitStatus, String, String), String>;
     fn write(&mut self, path: &Path, text: &str) -> Result<(), String>;
     fn unpacked(&mut self, target: &Path) -> Result<PathBuf, String>;
 }
@@ -321,6 +321,21 @@ impl Runner for System {
         crate::coverage::check_file(path)
     }
 
+    fn physical(&self, name: &str) -> Result<String, String> {
+        crate::coverage::physical(name)
+    }
+
+    fn separated(&mut self, step: &Step) -> Result<(ExitStatus, String, String), String> {
+        let output = crate::repo::command(step)
+            .output()
+            .map_err(|error| format!("{}: {error}", step.label))?;
+        Ok((
+            output.status,
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
+    }
+
     fn write(&mut self, path: &Path, text: &str) -> Result<(), String> {
         std::fs::write(path, text).map_err(|error| format!("write {}: {error}", path.display()))
     }
@@ -335,6 +350,62 @@ fn under(step: &Step, env: &[(String, String)]) -> Step {
     let mut step = step.clone();
     step.env.extend_from_slice(env);
     step
+}
+
+/// The [`Action::MergedReport`] of `step` into `evidence`.
+fn merged_report(step: &Step, evidence: &Path, runner: &mut impl Runner) -> Result<(), Failure> {
+    use crate::coverage::union::{Lines, export_args, report_command};
+    let (status, log) = runner.combined(step)?;
+    if !status.success() {
+        eprint!("{log}");
+    }
+    require(status)?;
+    let llvm = runner.check_report(&evidence.join(LLVM_REPORT))?;
+    println!("LLVM report over all objects at once: {llvm}");
+    let command = report_command(&log)?;
+    let mut lines = Lines::default();
+    let mut without_data = Vec::new();
+    for object in &command.objects {
+        let args = export_args(&command, object);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (status, lcov, diagnostics) =
+            runner.separated(&Step::new("coverage export", &command.llvm_cov, &refs))?;
+        if status.success() {
+            lines.merge(&lcov)?;
+        } else if diagnostics.contains("no coverage data found") {
+            without_data.push(object.as_str());
+        } else {
+            eprint!("{diagnostics}");
+            return Err(Failure::of(status));
+        }
+        // An object without coverage data (one built without
+        // instrumentation) contributes no lines, as in a single llvm-cov run
+        // over every object.
+    }
+    let sources = crate::coverage::check_sources(lines.sources(), |name| runner.physical(name))?;
+    runner.write(&evidence.join("coverage.lcov"), &lines.lcov())?;
+    let (count, covered) = lines.totals();
+    let exact = |lines: u64| {
+        u32::try_from(lines)
+            .map(f64::from)
+            .map_err(|_| format!("{lines} coverage lines exceed the report's range"))
+    };
+    let percent = exact(covered)? * 100.0 / exact(count)?;
+    let summary = serde_json::json!({
+        "objects": command.objects.len(),
+        "objects_without_data": without_data,
+        "sources": sources,
+        "count": count,
+        "covered": covered,
+        "percent": percent,
+    });
+    runner.write(&evidence.join("coverage.json"), &summary.to_string())?;
+    println!("Merged line coverage: {summary}");
+    // Both counts fit u32 (checked above), so the products fit u64.
+    if covered * 100 < LINE_MINIMUM * count {
+        return Err(format!("line coverage {percent:.2}% is below {LINE_MINIMUM}%").into());
+    }
+    Ok(())
 }
 
 /// Executes `actions` in order; the first failure stops qualification.
@@ -372,9 +443,8 @@ pub(crate) fn execute(
                 ];
                 runner.token_tests(&inputs.module, &args, &env)?;
             }
-            Action::CheckReport => {
-                let summary = runner.check_report(&measured()?.evidence.join("coverage.json"))?;
-                println!("{summary}");
+            Action::MergedReport(step) => {
+                merged_report(&under(step, &env), &measured()?.evidence, runner)?;
             }
             Action::Record(step, name) => {
                 let (status, text) = runner.stdout(&under(step, &env))?;

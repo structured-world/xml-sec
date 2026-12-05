@@ -2075,6 +2075,7 @@ impl<'a> SignContext<'a> {
     fn operation_budgets(&self) -> SigningOperationBudgets {
         let mut budgets = SigningOperationBudgets::from_resources_with_backend(
             &self.policy.resources,
+            self.policy.xml,
             self.xml_backend,
         );
         if let Some(callers) = self.caller_transforms {
@@ -3806,7 +3807,11 @@ struct SigningPlanNodes {
 impl SigningOperationBudgets {
     fn from_resources(resources: &crate::policy::ResourcePolicy) -> Self {
         let transforms = TransformExecutionBudget::from_resources(resources);
-        let xpath_parse = XPathSignatureParseBudget::for_execution(resources, &transforms);
+        let xpath_parse = XPathSignatureParseBudget::for_execution(
+            resources,
+            crate::policy::XmlInputPolicy::default(),
+            &transforms,
+        );
         Self {
             certificates: None,
             key_establishment: crate::key_establishment::KeyEstablishmentUsage::default(),
@@ -3819,11 +3824,12 @@ impl SigningOperationBudgets {
 
     fn from_resources_with_backend(
         resources: &crate::policy::ResourcePolicy,
+        xml: crate::policy::XmlInputPolicy,
         backend: crate::XmlBackend,
     ) -> Self {
         let transforms =
             TransformExecutionBudget::from_resources(resources).with_xml_backend(backend);
-        let xpath_parse = XPathSignatureParseBudget::for_execution(resources, &transforms);
+        let xpath_parse = XPathSignatureParseBudget::for_execution(resources, xml, &transforms);
         Self {
             certificates: None,
             key_establishment: crate::key_establishment::KeyEstablishmentUsage::default(),

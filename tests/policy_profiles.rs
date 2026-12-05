@@ -364,6 +364,64 @@ fn the_compatible_profile_verifies_ids_its_signing_refuses() {
 }
 
 #[test]
+fn an_absent_prefix_list_is_read_only_by_the_compatible_profile() {
+    // The Exclusive C14N DTD declares PrefixList #REQUIRED: the canonical
+    // profiles refuse an InclusiveNamespaces without it, in a Reference
+    // transform and in SignedInfo's CanonicalizationMethod, while the
+    // libxmlsec1-compatible profile reads it as naming no prefix.
+    let inclusive =
+        "<ec:InclusiveNamespaces xmlns:ec=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>";
+    let exclusive = "Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>";
+    let replaced = format!("Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">{inclusive}");
+    let key = HmacSigningKey::new(vec![0x53; 32]).unwrap();
+    let verifier = HmacVerificationKey::new(vec![0x53; 32]).unwrap();
+    let compatible = compiler(PolicyProfile::XmlSecCompatible)
+        .compile(&context())
+        .unwrap();
+    let modern = compiler(PolicyProfile::Modern).compile(&context()).unwrap();
+    for (element, closing) in [
+        ("Transform", "</ds:Transform>"),
+        ("CanonicalizationMethod", "</ds:CanonicalizationMethod>"),
+    ] {
+        let template = template("urn:test", "root").replace(
+            &format!("<ds:{element} {exclusive}"),
+            &format!("<ds:{element} {replaced}{closing}"),
+        );
+        assert!(template.contains(inclusive), "{element}");
+        assert!(
+            SignContext::new(&key)
+                .policy(modern.signing().unwrap().clone())
+                .sign_template(&template)
+                .is_err(),
+            "{element}: the canonical signing refuses the template"
+        );
+        let xml = SignContext::new(&key)
+            .policy(compatible.signing().unwrap().clone())
+            .sign_template(&template)
+            .unwrap()
+            .output;
+        let accepted = VerifyContext::new()
+            .key(&verifier)
+            .policy(compatible.verification().unwrap().clone())
+            .verify(&xml)
+            .unwrap();
+        assert_eq!(
+            accepted.status,
+            xml_sec::xmldsig::DsigStatus::Valid,
+            "{element}"
+        );
+        let refused = VerifyContext::new()
+            .key(&verifier)
+            .policy(modern.verification().unwrap().clone())
+            .verify(&xml);
+        assert!(
+            !matches!(&refused, Ok(result) if result.status == xml_sec::xmldsig::DsigStatus::Valid),
+            "{element}: the canonical verification refuses the signature: {refused:?}"
+        );
+    }
+}
+
+#[test]
 fn only_signing_layers_must_agree_on_the_generated_canonicalization() {
     // Verification never generates a canonicalization, so a layer that
     // differs from its base only there composes; a signing layer that

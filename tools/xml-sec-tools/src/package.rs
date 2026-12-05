@@ -12,7 +12,7 @@ mod tests;
 
 use crate::c_package;
 use crate::capi::{compiler, compiler_step};
-use crate::repo::{Failure, Step, command, require, root, spawn};
+use crate::repo::{Failure, Step, command, require, root, shell_words, spawn};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -418,14 +418,19 @@ impl Paths {
     }
 }
 
-/// Runs `cargo cinstall` and completes the installation; returns its paths.
-fn install(options: &Options, destdir: Option<&Path>) -> Result<Paths, Failure> {
+/// The `cargo cinstall` arguments installing `options.package` under
+/// `destdir`, with the FIPS workspace built into `target_dir`.
+pub(crate) fn cinstall_args(
+    options: &Options,
+    destdir: Option<&Path>,
+    target_dir: &Path,
+) -> Vec<String> {
     let package = options.package;
     let mut args: Vec<String> = vec!["cinstall".into()];
     args.extend(package.cargo_selection());
     if package == Package::XmlSecFips {
         // Its own workspace, built into the repository's target directory.
-        args.extend(["--target-dir".into(), forward(&root().join("target"))]);
+        args.extend(["--target-dir".into(), forward(target_dir)]);
     }
     match &options.profile {
         Some(profile) => args.extend(["--profile".into(), profile.clone()]),
@@ -446,6 +451,13 @@ fn install(options: &Options, destdir: Option<&Path>) -> Result<Paths, Failure> 
     if let Some(destdir) = destdir {
         args.extend(["--destdir".into(), forward(destdir)]);
     }
+    args
+}
+
+/// Runs `cargo cinstall` and completes the installation; returns its paths.
+fn install(options: &Options, destdir: Option<&Path>) -> Result<Paths, Failure> {
+    let package = options.package;
+    let args = cinstall_args(options, destdir, &root().join("target"));
     let paths = Paths {
         prefix: options.prefix.clone(),
         staged: staged(destdir, &options.prefix),
@@ -489,12 +501,37 @@ fn cmake_snapshot(package: Package, paths: &Paths) -> Option<std::time::SystemTi
     std::fs::metadata(config).and_then(|m| m.modified()).ok()
 }
 
-/// The resolved dependency graph of `package`'s workspace.
-fn cargo_metadata(package: Package) -> Result<Value, Failure> {
+/// The `cargo metadata` arguments describing `package`'s workspace.
+pub(crate) fn metadata_args(package: Package) -> Vec<String> {
     let mut args: Vec<String> = vec!["metadata".into(), "--format-version".into(), "1".into()];
     if package == Package::XmlSecFips {
         args.extend(["--manifest-path".into(), package.manifest().into()]);
     }
+    args
+}
+
+/// The `CMake` namespace and target `package`'s manifest configures
+/// (`[package.metadata.capi.cmake]`).
+pub(crate) fn cmake_identity(package: Package, manifest: &str) -> Result<(String, String), String> {
+    let document: toml_edit::DocumentMut = manifest
+        .parse()
+        .map_err(|error| format!("parse {}: {error}", package.manifest()))?;
+    // `get` rather than indexing: indexing a document panics on a missing
+    // table, and a manifest without the table is an error to report.
+    let field = |key: &str| {
+        ["package", "metadata", "capi", "cmake", key]
+            .into_iter()
+            .try_fold(document.as_item(), |item, name| item.get(name))
+            .and_then(toml_edit::Item::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{} has no capi.cmake.{key}", package.manifest()))
+    };
+    Ok((field("namespace")?, field("target")?))
+}
+
+/// The resolved dependency graph of `package`'s workspace.
+fn cargo_metadata(package: Package) -> Result<Value, Failure> {
+    let args = metadata_args(package);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let output = command(&Step::new("cargo metadata", "cargo", &arg_refs))
         .output()
@@ -539,15 +576,7 @@ fn complete(
 fn write_cmake(package: Package, paths: &Paths, pc: &str, manifest: &str) -> Result<(), Failure> {
     let [config, version] = cmake_files(package, paths);
     let directory = config.parent().expect("the CMake package directory");
-    let table = |key: &str| -> Result<String, String> {
-        let document: toml_edit::DocumentMut = manifest
-            .parse()
-            .map_err(|error| format!("parse {}: {error}", package.manifest()))?;
-        document["package"]["metadata"]["capi"]["cmake"][key]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| format!("{} has no capi.cmake.{key}", package.manifest()))
-    };
+    let (namespace, target) = cmake_identity(package, manifest)?;
     let staged_libdir = paths.staged_libdir();
     let name = package.name();
     let windows = cfg!(windows);
@@ -575,8 +604,8 @@ fn write_cmake(package: Package, paths: &Paths, pc: &str, manifest: &str) -> Res
         .find(|file| files.iter().any(|(listed, _)| listed == file));
     let cmake = cmake::Package {
         name: name.into(),
-        namespace: table("namespace")?,
-        target: table("target")?,
+        namespace,
+        target,
         version: pc_field(pc, "Version").to_owned(),
         libdir: paths.libdir.replace('\\', "/"),
         bindir: BINDIR.into(),
@@ -585,7 +614,7 @@ fn write_cmake(package: Package, paths: &Paths, pc: &str, manifest: &str) -> Res
         // pkg-config would refuse it.
         compile_flags: match c_package::consumer_cflags(manifest)? {
             Some(flags) => {
-                cmake::shell_words(&flags)?;
+                shell_words(&flags)?;
                 Some(flags)
             }
             None => None,
@@ -656,23 +685,36 @@ fn write_notices(package: Package, paths: &Paths, metadata: &Value) -> Result<()
     Ok(())
 }
 
-/// The environment that lets a program load a library installed in `paths`.
-fn library_path(paths: &Paths) -> (&'static str, String) {
-    let separator = if cfg!(windows) { ";" } else { ":" };
-    let (key, directory) = if cfg!(windows) {
+/// The search list `inherited` with `first` before its entries.
+pub(crate) fn prepended(first: &str, inherited: &str, separator: char) -> String {
+    if inherited.is_empty() {
+        first.to_owned()
+    } else {
+        format!("{first}{separator}{inherited}")
+    }
+}
+
+/// The variable the platform's loader searches and the directory of `paths`
+/// holding the library it loads.
+fn loader_directory(paths: &Paths) -> (&'static str, PathBuf) {
+    if cfg!(windows) {
         ("PATH", paths.staged.join(BINDIR))
     } else if cfg!(target_os = "macos") {
         ("DYLD_LIBRARY_PATH", paths.staged_libdir())
     } else {
         ("LD_LIBRARY_PATH", paths.staged_libdir())
-    };
+    }
+}
+
+/// The environment that lets a program load a library installed in `paths`.
+fn library_path(paths: &Paths) -> (&'static str, String) {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let (key, directory) = loader_directory(paths);
     let inherited = std::env::var(key).unwrap_or_default();
-    let value = if inherited.is_empty() {
-        directory.display().to_string()
-    } else {
-        format!("{}{separator}{inherited}", directory.display())
-    };
-    (key, value)
+    (
+        key,
+        prepended(&directory.display().to_string(), &inherited, separator),
+    )
 }
 
 fn host() -> Result<String, Failure> {
@@ -692,8 +734,19 @@ pub(crate) fn consumer_args(
     flags: &str,
 ) -> Result<Vec<String>, String> {
     let mut args = vec![forward(source), "-o".into(), forward(program)];
-    args.extend(cmake::shell_words(flags)?);
+    args.extend(shell_words(flags)?);
     Ok(args)
+}
+
+/// The `pkg-config` arguments printing `module`'s compile and link flags;
+/// a staged installation moves its `prefix` to `define_prefix`.
+pub(crate) fn pkg_config_query(module: &str, define_prefix: Option<&Path>) -> Vec<String> {
+    let mut query: Vec<String> = Vec::new();
+    if let Some(prefix) = define_prefix {
+        query.push(format!("--define-variable=prefix={}", forward(prefix)));
+    }
+    query.extend(["--cflags".into(), "--libs".into(), module.into()]);
+    query
 }
 
 /// Builds the package's consumer with the flags `pkg-config` reports for
@@ -708,11 +761,7 @@ fn pkg_config_consumer(
 ) -> Result<(), Failure> {
     let source = scratch.join(format!("{module}-consumer.c"));
     std::fs::write(&source, source_text).map_err(|error| format!("write consumer: {error}"))?;
-    let mut query: Vec<String> = Vec::new();
-    if let Some(prefix) = define_prefix {
-        query.push(format!("--define-variable=prefix={}", forward(prefix)));
-    }
-    query.extend(["--cflags".into(), "--libs".into(), module.into()]);
+    let query = pkg_config_query(module, define_prefix);
     let refs: Vec<&str> = query.iter().map(String::as_str).collect();
     let output = command(
         &Step::new("pkg-config", "pkg-config", &refs).with_env("PKG_CONFIG_PATH", pkgconfig_dirs),
@@ -734,6 +783,44 @@ fn pkg_config_consumer(
     Ok(())
 }
 
+/// The `CMake` project of the consumer: it finds `package` and links the
+/// target the configure step names in `CONSUMER_TARGET`.
+pub(crate) fn cmake_lists(package: Package) -> String {
+    format!(
+        "cmake_minimum_required(VERSION 3.15)\nproject(consumer C)\n\
+         find_package({name} REQUIRED)\nadd_executable(consumer consumer.c)\n\
+         target_link_libraries(consumer PRIVATE ${{CONSUMER_TARGET}})\n\
+         enable_testing()\nadd_test(NAME consumer COMMAND consumer)\n",
+        name = package.name()
+    )
+}
+
+/// The shared and the static imported target of the package, by variant.
+pub(crate) fn cmake_variants(namespace: &str, target: &str) -> [(&'static str, String); 2] {
+    [
+        ("shared", format!("{namespace}::{target}")),
+        ("static", format!("{namespace}::{target}-static")),
+    ]
+}
+
+/// The `cmake` configure arguments building `project` in `build` against
+/// the installation at `prefix`, linking `imported`.
+pub(crate) fn cmake_configure_args(
+    project: &Path,
+    build: &Path,
+    prefix: &Path,
+    imported: &str,
+) -> [String; 6] {
+    [
+        "-S".to_owned(),
+        forward(project),
+        "-B".to_owned(),
+        forward(build),
+        format!("-DCMAKE_PREFIX_PATH={}", forward(prefix)),
+        format!("-DCONSUMER_TARGET={imported}"),
+    ]
+}
+
 /// Builds and runs the package's consumer through its `CMake` package, with
 /// the shared and the static target.
 fn cmake_consumers(
@@ -742,45 +829,18 @@ fn cmake_consumers(
     scratch: &Path,
     manifest: &str,
 ) -> Result<(), Failure> {
-    let document: toml_edit::DocumentMut = manifest
-        .parse()
-        .map_err(|error| format!("parse {}: {error}", package.manifest()))?;
-    let namespace = document["package"]["metadata"]["capi"]["cmake"]["namespace"]
-        .as_str()
-        .ok_or("no capi.cmake.namespace")?;
-    let target = document["package"]["metadata"]["capi"]["cmake"]["target"]
-        .as_str()
-        .ok_or("no capi.cmake.target")?;
+    let (namespace, target) = cmake_identity(package, manifest)?;
     let project = scratch.join("cmake-consumer");
     std::fs::create_dir_all(&project)
         .map_err(|error| format!("create {}: {error}", project.display()))?;
     std::fs::write(project.join("consumer.c"), package.consumer())
         .map_err(|error| format!("write consumer: {error}"))?;
-    std::fs::write(
-        project.join("CMakeLists.txt"),
-        format!(
-            "cmake_minimum_required(VERSION 3.15)\nproject(consumer C)\n\
-             find_package({name} REQUIRED)\nadd_executable(consumer consumer.c)\n\
-             target_link_libraries(consumer PRIVATE ${{CONSUMER_TARGET}})\n\
-             enable_testing()\nadd_test(NAME consumer COMMAND consumer)\n",
-            name = package.name()
-        ),
-    )
-    .map_err(|error| format!("write CMakeLists.txt: {error}"))?;
+    std::fs::write(project.join("CMakeLists.txt"), cmake_lists(package))
+        .map_err(|error| format!("write CMakeLists.txt: {error}"))?;
     let run_env = library_path(paths);
-    for (variant, imported) in [
-        ("shared", format!("{namespace}::{target}")),
-        ("static", format!("{namespace}::{target}-static")),
-    ] {
+    for (variant, imported) in cmake_variants(&namespace, &target) {
         let build = scratch.join(format!("cmake-build-{variant}"));
-        let configure = [
-            "-S".to_owned(),
-            forward(&project),
-            "-B".to_owned(),
-            forward(&build),
-            format!("-DCMAKE_PREFIX_PATH={}", forward(&paths.staged)),
-            format!("-DCONSUMER_TARGET={imported}"),
-        ];
+        let configure = cmake_configure_args(&project, &build, &paths.staged, &imported);
         let refs: Vec<&str> = configure.iter().map(String::as_str).collect();
         require(spawn(&Step::new("cmake configure", "cmake", &refs))?)?;
         let build_text = forward(&build);
@@ -828,36 +888,59 @@ pub(crate) fn installed_files(directory: &Path) -> BTreeSet<PathBuf> {
     files
 }
 
+/// Refuses a prefix whose files `upstream` lack libxmlsec1's pkg-config
+/// file under `libdir`.
+pub(crate) fn upstream_present(
+    prefix: &Path,
+    libdir: &str,
+    upstream: &BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let marker = PathBuf::from(libdir).join("pkgconfig").join("xmlsec1.pc");
+    if upstream.contains(&marker) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} holds no upstream libxmlsec1 ({} is missing)",
+            prefix.display(),
+            marker.display()
+        ))
+    }
+}
+
+/// Refuses an installation of `ours` that would overwrite a file of
+/// `upstream`.
+pub(crate) fn no_replaced_files(
+    ours: &BTreeSet<PathBuf>,
+    upstream: &BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let shared: Vec<&PathBuf> = ours.intersection(upstream).collect();
+    if shared.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "xmlsec1-rs would replace upstream files: {shared:?}"
+        ))
+    }
+}
+
 /// Installs `xmlsec1-rs` next to upstream libxmlsec1 in `options.prefix`:
 /// no file of one replaces a file of the other, and a consumer built with
 /// each one's pkg-config flags runs.
 fn coexist(options: &Options) -> Result<(), Failure> {
     let upstream = installed_files(&options.prefix);
-    let marker = PathBuf::from(&options.libdir).join("pkgconfig/xmlsec1.pc");
-    if !upstream.contains(&marker) {
-        return Err(format!(
-            "{} holds no upstream libxmlsec1 ({} is missing)",
-            options.prefix.display(),
-            marker.display()
-        )
-        .into());
-    }
+    upstream_present(&options.prefix, &options.libdir, &upstream)?;
     let scratch = tempfile::tempdir().map_err(|error| format!("scratch directory: {error}"))?;
     let stage = scratch.path().join("stage");
     let staged_paths = install(options, Some(&stage))?;
     let ours = installed_files(&staged_paths.staged);
-    let shared: Vec<&PathBuf> = ours.intersection(&upstream).collect();
-    if !shared.is_empty() {
-        return Err(format!("xmlsec1-rs would replace upstream files: {shared:?}").into());
-    }
+    no_replaced_files(&ours, &upstream)?;
     let paths = install(options, None)?;
-    let pkgconfig = forward(&paths.staged_libdir().join("pkgconfig"));
     let inherited = std::env::var("PKG_CONFIG_PATH").unwrap_or_default();
-    let search = if inherited.is_empty() {
-        pkgconfig
-    } else {
-        format!("{pkgconfig}:{inherited}")
-    };
+    let search = prepended(
+        &forward(&paths.staged_libdir().join("pkgconfig")),
+        &inherited,
+        ':',
+    );
     for module in ["xmlsec1", "xmlsec1-rs"] {
         pkg_config_consumer(
             scratch.path(),

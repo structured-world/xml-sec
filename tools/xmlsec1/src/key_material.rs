@@ -13,7 +13,7 @@ use xml_sec::xmldsig::{
     DsaSigningKey, DsigError, EcdsaP256SigningKey, EcdsaP384SigningKey, EcdsaP521SigningKey,
     KeyInfo, ReferenceProcessingError, RsaSigningKey, SignatureAlgorithm, SigningKey,
     VerificationKey, find_signature_node, inspect_signing_key_info, inspect_verification_key_info,
-    parse_signed_info, uri::UriReferenceResolver,
+    parse_signed_info_with_policy, uri::UriReferenceResolver,
 };
 use xml_sec::{XmlDomDocument as Document, XmlDomNode as Node};
 use zeroize::Zeroizing;
@@ -217,7 +217,7 @@ fn verification_metadata_in(
         .children()
         .find(|node| node.has_tag_name(("http://www.w3.org/2000/09/xmldsig#", "SignedInfo")))
         .ok_or(KeyMaterialError::MissingSignedInfo)?;
-    let algorithm = parse_signed_info(signed_info)
+    let algorithm = parse_signed_info_with_policy(signed_info, policy)
         .map(|info| info.signature_method)
         .map_err(|error| KeyMaterialError::Signature(error.to_string()))?;
     // Pinning a key ignores lookup hints, not operation instructions. Discover

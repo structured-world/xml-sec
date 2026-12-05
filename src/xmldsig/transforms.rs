@@ -1768,7 +1768,11 @@ pub fn execute_transforms_with_policy<'a>(
     let parameters = relationship::WorkspaceBudget::parameters(resources.max_opc_parameter_bytes);
     for transform in transforms {
         if let Transform::Relationship(selectors) = transform {
-            relationship::validate_owned_selectors(selectors, &parameters)?;
+            relationship::validate_owned_selectors(
+                selectors,
+                &parameters,
+                resources.max_relationship_source_ids,
+            )?;
         }
     }
     validate_transform_policy(
@@ -3898,13 +3902,18 @@ pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
             scratch.relationships(relationship::parse_selectors_in(
                 child,
                 &xpath_state.signature_budget.opc_workspace,
+                xpath_state.signature_budget.max_relationship_source_ids,
                 scratch,
             )?)
         } else if let Some(algo) = C14nAlgorithm::from_uri(uri) {
             // For exclusive C14N, check for InclusiveNamespaces child
             let prefixes = if algo.mode() == c14n::C14nMode::Exclusive1_0 {
                 scratch.charge(child.children().len())?;
-                parse_inclusive_prefixes(child, scratch)?
+                parse_inclusive_prefixes(
+                    child,
+                    xpath_state.signature_budget.absent_prefix_list,
+                    scratch,
+                )?
             } else {
                 None
             };
@@ -4241,6 +4250,10 @@ pub(crate) struct XPathSignatureParseBudget {
     max_namespace_bindings: usize,
     max_namespace_bytes: usize,
     max_filters: usize,
+    /// The policy's `max_relationship_source_ids`, per relationship transform.
+    max_relationship_source_ids: usize,
+    /// The policy's reading of an `InclusiveNamespaces` without `PrefixList`.
+    absent_prefix_list: crate::policy::AbsentPrefixList,
     /// The operation's caller transforms.
     callers: AdmittedCallers,
 }
@@ -4416,6 +4429,8 @@ impl Default for XPathSignatureParseBudget {
             max_namespace_bindings: MAX_XPATH_NAMESPACE_BINDINGS,
             max_namespace_bytes: MAX_XPATH_NAMESPACE_BYTES,
             max_filters: MAX_XPATH_FILTERS,
+            max_relationship_source_ids: crate::hard_limits::RELATIONSHIP_SOURCE_ID_CEILING,
+            absent_prefix_list: crate::policy::AbsentPrefixList::default(),
             callers: AdmittedCallers::default(),
         }
     }
@@ -4427,13 +4442,20 @@ impl XPathSignatureParseBudget {
         &self,
         selectors: &[RelationshipSelector],
     ) -> Result<(), TransformError> {
-        relationship::validate_owned_selectors(selectors, &self.opc_workspace)
+        relationship::validate_owned_selectors(
+            selectors,
+            &self.opc_workspace,
+            self.max_relationship_source_ids,
+        )
     }
 
-    #[cfg(any(test, feature = "xmldsig-sign"))]
-    pub(crate) fn from_resources(resources: &crate::policy::ResourcePolicy) -> Self {
+    pub(crate) fn from_resources(
+        resources: &crate::policy::ResourcePolicy,
+        xml: crate::policy::XmlInputPolicy,
+    ) -> Self {
         Self::from_resource_parts(
             resources,
+            xml,
             #[cfg(feature = "xslt")]
             Rc::new(xslt::Allowance::new(resources)),
         )
@@ -4441,6 +4463,7 @@ impl XPathSignatureParseBudget {
 
     fn from_resource_parts(
         resources: &crate::policy::ResourcePolicy,
+        xml: crate::policy::XmlInputPolicy,
         #[cfg(feature = "xslt")] xslt: Rc<xslt::Allowance>,
     ) -> Self {
         Self {
@@ -4456,8 +4479,16 @@ impl XPathSignatureParseBudget {
             max_namespace_bindings: resources.max_xpath_namespace_bindings,
             max_namespace_bytes: resources.max_xpath_namespace_bytes,
             max_filters: resources.max_xpath_filters,
+            max_relationship_source_ids: resources.max_relationship_source_ids,
+            absent_prefix_list: xml.absent_prefix_list,
             callers: AdmittedCallers::default(),
         }
+    }
+
+    /// The operation's reading of an `InclusiveNamespaces` without
+    /// `PrefixList`.
+    pub(crate) const fn absent_prefix_list(&self) -> crate::policy::AbsentPrefixList {
+        self.absent_prefix_list
     }
 
     /// Admits `callers`, read once for the operation, as caller transforms of
@@ -4474,12 +4505,14 @@ impl XPathSignatureParseBudget {
 
     pub(crate) fn for_execution(
         resources: &crate::policy::ResourcePolicy,
+        xml: crate::policy::XmlInputPolicy,
         execution: &TransformExecutionBudget,
     ) -> Self {
         #[cfg(not(feature = "xslt"))]
         let _ = execution;
         Self::from_resource_parts(
             resources,
+            xml,
             #[cfg(feature = "xslt")]
             Rc::clone(&execution.xslt),
         )
@@ -4691,9 +4724,8 @@ fn validate_xpath_namespace_budget_with_limits(
 /// the element MUST be in the `http://www.w3.org/2001/10/xml-exc-c14n#` namespace.
 /// Elements with the same local name but a different namespace are ignored.
 ///
-/// Returns `Ok(None)` if no `<InclusiveNamespaces>` child is present.
-/// Returns `Err` if the element exists but lacks the required `PrefixList` attribute
-/// (fail-closed: malformed control elements are rejected, not silently ignored).
+/// Returns `Ok(None)` if no `<InclusiveNamespaces>` child is present, and
+/// `Err` for a second one or one without `PrefixList` that `absent` refuses.
 ///
 /// The element is typically:
 /// ```xml
@@ -4703,24 +4735,37 @@ fn validate_xpath_namespace_budget_with_limits(
 /// ```
 fn parse_inclusive_prefixes<'a, S: ParseStorage<'a>>(
     transform_node: Node<'a, 'a>,
+    absent: crate::policy::AbsentPrefixList,
     scratch: &S,
 ) -> Result<Option<&'a str>, TransformError> {
+    let mut prefixes = None;
     for child in transform_node.children() {
         if child.is_element() {
             let tag = child.tag_name();
             if tag.name() == "InclusiveNamespaces" && tag.namespace() == Some(EXCLUSIVE_C14N_NS_URI)
             {
+                // Exclusive C14N section 4 defines one InclusiveNamespaces
+                // parameter; a second one would otherwise be dropped unread.
+                if prefixes.is_some() {
+                    return Err(scratch.unsupported(format_args!(
+                        "more than one <InclusiveNamespaces> parameter"
+                    )));
+                }
                 scratch.charge(child.attributes().len())?;
-                let prefix_list = child.attribute("PrefixList").ok_or_else(|| {
-                    scratch.unsupported(format_args!(
-                        "missing PrefixList attribute on <InclusiveNamespaces>"
-                    ))
-                })?;
-                return Ok(Some(prefix_list));
+                // The DTD declares only the unqualified PrefixList, so one in
+                // a namespace is no PrefixList; the policy decides its absence.
+                let list = absent
+                    .prefix_list(child.attribute("PrefixList"))
+                    .ok_or_else(|| {
+                        scratch.unsupported(format_args!(
+                            "missing PrefixList attribute on <InclusiveNamespaces>"
+                        ))
+                    })?;
+                prefixes = Some(list);
             }
         }
     }
-    Ok(None)
+    Ok(prefixes)
 }
 
 #[cfg(test)]
@@ -6512,23 +6557,71 @@ mod tests {
     }
 
     #[test]
-    fn parse_transforms_missing_prefix_list_is_error() {
-        // InclusiveNamespaces in correct namespace but without PrefixList
-        // attribute should be rejected (fail-closed), not silently ignored.
-        let xml = r#"<Transforms xmlns="http://www.w3.org/2000/09/xmldsig#"
-                                xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#">
-            <Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#">
-                <ec:InclusiveNamespaces/>
-            </Transform>
-        </Transforms>"#;
-        let doc = Document::parse(xml).unwrap();
+    fn parse_transforms_rejects_a_second_inclusive_namespaces() {
+        // Exclusive C14N section 4 defines one InclusiveNamespaces parameter:
+        // a second one is refused rather than its PrefixList dropped, while
+        // the first alone reads.
+        let chain = |second: &str| {
+            let xml = format!(
+                "<Transforms xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+                 xmlns:ec=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
+                 <Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
+                 <ec:InclusiveNamespaces PrefixList=\"\"/>{second}</Transform></Transforms>"
+            );
+            let doc = Document::parse(&xml).unwrap();
+            parse_transforms(doc.root_element()).map(|chain| chain.len())
+        };
+        assert_eq!(chain("").expect("one parameter reads"), 1);
+        match chain("<ec:InclusiveNamespaces PrefixList=\"a\"/>") {
+            Err(TransformError::UnsupportedTransform(reason)) => {
+                assert!(reason.contains("more than one"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
 
-        let result = parse_transforms(doc.root_element());
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            TransformError::UnsupportedTransform(_)
-        ));
+    #[test]
+    fn parse_transforms_missing_prefix_list_follows_the_xml_policy() {
+        // The Exclusive C14N DTD declares only an unqualified PrefixList,
+        // #REQUIRED: InclusiveNamespaces without it, or with a namespaced
+        // PrefixList only, is refused by default and names no prefix under
+        // `AbsentPrefixList::NoPrefix`, as libxmlsec1 reads it.
+        // https://www.w3.org/TR/2002/REC-xml-exc-c14n-20020718/#def-InclusiveNamespaces-PrefixList
+        let no_prefix = crate::policy::XmlInputPolicy {
+            absent_prefix_list: crate::policy::AbsentPrefixList::NoPrefix,
+            ..crate::policy::XmlInputPolicy::default()
+        };
+        for inclusive in [
+            "<ec:InclusiveNamespaces/>",
+            "<ec:InclusiveNamespaces xmlns:p=\"urn:p\" p:PrefixList=\"a\"/>",
+        ] {
+            let xml = format!(
+                "<Transforms xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+                 xmlns:ec=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
+                 <Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
+                 {inclusive}</Transform></Transforms>"
+            );
+            let doc = Document::parse(&xml).unwrap();
+            assert!(
+                matches!(
+                    parse_transforms(doc.root_element()),
+                    Err(TransformError::UnsupportedTransform(_))
+                ),
+                "{inclusive}"
+            );
+            let mut budget = XPathSignatureParseBudget::from_resources(
+                &crate::policy::ResourcePolicy::default(),
+                no_prefix,
+            );
+            let chain =
+                parse_transforms_with_budget(doc.root_element(), &mut budget).expect(inclusive);
+            match &chain[0] {
+                Transform::C14n(algo) => {
+                    assert!(algo.inclusive_prefixes().is_empty(), "{inclusive}");
+                }
+                other => panic!("expected C14n, got: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -6674,7 +6767,10 @@ mod tests {
             max_xpath_namespace_bindings: 1,
             ..crate::policy::ResourcePolicy::default()
         };
-        let mut budget = XPathSignatureParseBudget::from_resources(&resources);
+        let mut budget = XPathSignatureParseBudget::from_resources(
+            &resources,
+            crate::policy::XmlInputPolicy::default(),
+        );
 
         let transforms = parse_transforms_with_budget(doc.root_element(), &mut budget)
             .expect("each XPath independently satisfies the one-binding ceiling");

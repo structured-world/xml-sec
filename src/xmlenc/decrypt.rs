@@ -26,22 +26,6 @@ use super::parse_encrypted_data;
 
 mod external;
 
-impl XmlEncError {
-    /// The failure of content decryption under a key whose RSAES-PKCS1-v1_5
-    /// recovery was rejected: the one a wrong key's content work reports for
-    /// `algorithm`, whatever the substitute key's content work yielded, so a
-    /// rejected recovery cannot be told from an accepted recovery of a wrong
-    /// key (XML Encryption 1.1 sections 6.1.2 and 6.7).
-    #[must_use]
-    pub const fn rejected_recovery(algorithm: DataEncryptionAlgorithm) -> Self {
-        if algorithm.cbc_block_len().is_some() {
-            Self::InvalidPadding
-        } else {
-            Self::AeadAuthenticationFailed
-        }
-    }
-}
-
 /// Aggregate key-candidate work allowance for one cryptographic operation.
 ///
 /// Resolver implementations must consume one unit before each key lookup or
@@ -1201,16 +1185,11 @@ impl<'a> DecryptContext<'a> {
                         .as_ref()
                         .map(super::ChaChaParameters::borrowed),
                 );
-                // XMLEnc 1.1 §6.1.2: fallback recovery must still perform
-                // content work. Never release a CBC result merely because
-                // its unauthenticated padding happened to be valid.
+                // An RSAES-PKCS1-v1_5 key may be the substitute of a rejected
+                // padding; the content work alone decides, as for any key, so
+                // no outcome depends on the padding (XML Encryption 1.1
+                // section 6.1.2; draft-irtf-cfrg-rsa-guidance-10 section 7.3).
                 // https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-bleichenbacher-attack
-                if !key.valid() {
-                    if let Ok(mut plaintext) = result {
-                        zeroize::Zeroize::zeroize(&mut plaintext);
-                    }
-                    return Err(XmlEncError::rejected_recovery(algorithm));
-                }
                 let plaintext = result.map_err(|error| {
                     map_data_decryption_error(algorithm, ciphertext.len(), error)
                 })?;
@@ -1783,10 +1762,13 @@ impl DecryptionKeyResolver for PrivateKeyDecryptor {
         #[cfg(feature = "legacy-algorithms")]
         if transport == KeyTransportAlgorithm::RsaPkcs1v15 {
             provider.require_capability(crate::provider::ProviderCapability::Pkcs1v15Recovery)?;
+            // A decryption keeps no account; the recipient and key-candidate
+            // counts of its policy bound the recoveries.
             return Ok(vec![provider.recover_pkcs1v15(
                 self.key.as_ref(),
                 &ciphertext,
                 algorithm.key_len(),
+                &crate::provider::unaccounted_execution(),
             )?]);
         }
         let method = &key.encryption_method;
@@ -1906,12 +1888,18 @@ impl PrivateKeyDecryptor {
                 }
                 provider
                     .require_capability(crate::provider::ProviderCapability::Pkcs1v15Recovery)?;
-                // Recovery conceals padding/range rejection with a random CEK;
-                // only operational provider failures propagate here. The RFC
-                // padding-error rule is RFC 8017 §7.2.2's note:
+                // Recovery conceals padding/range rejection with a deterministic
+                // substitute; only operational provider failures propagate
+                // here. The RFC padding-error rule is RFC 8017 §7.2.2's note:
                 // https://www.rfc-editor.org/rfc/rfc8017#section-7.2.2.
+                // A decryption keeps no account; its policy bounds recoveries.
                 provider
-                    .recover_pkcs1v15(self.key.as_ref(), &wrapped, algorithm.key_len())
+                    .recover_pkcs1v15(
+                        self.key.as_ref(),
+                        &wrapped,
+                        algorithm.key_len(),
+                        &crate::provider::unaccounted_execution(),
+                    )
                     .map_err(XmlEncError::Provider)
             }
             KeyTransportAlgorithm::RsaOaepMgf1p => self.decrypt_oaep_mgf1p(
@@ -4263,8 +4251,9 @@ mod tests {
             key: &dyn crate::provider::KeyRecoveryKey,
             ciphertext: &[u8],
             key_len: usize,
+            memory: &structured_asn1::memory::Memory,
         ) -> Result<crate::provider::RecoveredContentKey, crate::provider::ProviderError> {
-            key.recover_pkcs1v15(self, ciphertext, key_len)
+            key.recover_pkcs1v15(self, ciphertext, key_len, memory)
         }
         fn name(&self) -> &'static str {
             "permissive-unwrap-test"
@@ -5512,9 +5501,13 @@ mod tests {
 
     #[cfg(feature = "legacy-algorithms")]
     #[test]
-    fn invalid_rsa_recovery_cannot_release_successful_cbc_plaintext() {
-        // Force the CBC provider to accept its padding, making this regression
-        // deterministic instead of waiting for random fallback plaintext.
+    fn an_rsa_recovery_is_decided_by_its_content_work_alone() {
+        // A rejected RSAES-PKCS1-v1_5 padding yields a substitute key and
+        // nothing consults the padding afterwards: what the content work
+        // yields under the key is the outcome, as for an accepted padding,
+        // or content encrypted under the substitute would decrypt only when
+        // the padding was valid and tell the two apart. The provider accepts
+        // every content decryption here, so the outcome is its plaintext.
         let key = RsaPrivateKey::from_pkcs8_pem(include_str!(
             "../../tests/fixtures/keys/rsa/rsa-2048-key.pem"
         ))
@@ -5561,15 +5554,12 @@ mod tests {
                     ..crate::policy::DecryptionPolicy::default()
                 })
                 .decrypt_data(&encrypted);
-            assert!(
-                result.is_err(),
-                "invalid RSA padding must never release fallback plaintext"
-            );
             assert_eq!(
-                provider.decrypt_calls.load(Ordering::Relaxed),
-                1,
-                "content decryption must run before rejecting the recovery"
+                result.expect("the content work decides").output,
+                DecryptedContent::Bytes(provider.plaintext.clone()),
+                "{algorithm:?}"
             );
+            assert_eq!(provider.decrypt_calls.load(Ordering::Relaxed), 1);
         }
     }
 

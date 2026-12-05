@@ -144,12 +144,15 @@ unsafe extern "C" fn push_bin(
             }
             STATUS_WORKING => {}
             STATUS_FINISHED if data.is_null() || size == 0 => return 0,
+            // A refused push fails the transform, as libxmlsec1 marks it.
             STATUS_FINISHED => {
                 status_refused(here, "data pushed after transform finished");
+                object.status = STATUS_FAIL;
                 return -1;
             }
             status => {
                 errors::invalid_status(here, name(), status);
+                object.status = STATUS_FAIL;
                 return -1;
             }
         }
@@ -264,12 +267,15 @@ unsafe extern "C" fn pop_xml(
         match object.status {
             STATUS_NONE => object.status = STATUS_WORKING,
             STATUS_WORKING => {}
+            // A refused pop fails the transform, as libxmlsec1 marks it.
             STATUS_FINISHED => {
                 status_refused(here, "data popped after transform finished");
+                object.status = STATUS_FAIL;
                 return -1;
             }
             status => {
                 errors::invalid_status(here, name(), status);
+                object.status = STATUS_FAIL;
                 return -1;
             }
         }

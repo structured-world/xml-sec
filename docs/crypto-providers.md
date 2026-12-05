@@ -115,7 +115,8 @@ These traits operate on the RustCrypto `rsa` keys, whose bundled encoding featur
 stays disabled: public keys are read by the shared PKIX reader under the
 operation's resource account, and explicit PSS key parameters, which the bare
 key type cannot retain, are refused rather than discarded. RSA validation,
-arithmetic, blinding, and implicit rejection remain in `rsa`; operation
+arithmetic and blinding remain in `rsa`; RSAES-PKCS1-v1_5 implicit rejection is
+the shared `structured-pkix` primitive over that private operation; operation
 dispatch still belongs to `CryptoProvider`. Private serialized-component buffers
 and DER/PEM output documents are zeroized. This narrow adaptation does not fork
 the RSA engine or introduce a second cryptographic implementation.
@@ -318,8 +319,9 @@ cannot bypass an advertised agreement source.
 Nested encrypted keys resolve through the distinct
 `resolve_key_encryption_keys_with_policy` callback. Its consuming algorithm is
 the actual key-wrap algorithm, not a same-width content-cipher proxy. Every
-level shares the operation budget and preserves implicit-rejection state until
-final content authentication. Non-exportable handles are never converted into
+level shares the operation budget; a key an implicitly rejecting recovery
+yielded unwraps or fails exactly as any key does, so no level reveals the
+padding. Non-exportable handles are never converted into
 software keys to satisfy an unsupported provider operation.
 
 `EncryptedDataBuilder::derived_key` retains an explicit KDF request and a

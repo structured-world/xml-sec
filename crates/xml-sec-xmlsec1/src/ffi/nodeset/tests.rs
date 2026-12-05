@@ -345,6 +345,43 @@ fn namespace_nodes_are_listed_by_their_element() {
     xml_sec_libxml2::document::free(doc);
 }
 
+/// A namespace node has no children: libxmlsec1 refuses it as the parent of
+/// a subtree set.
+#[test]
+fn a_namespace_node_is_not_a_subtree_parent() {
+    let doc = parse(br#"<r xmlns:p="urn:p"/>"#);
+    let declared = nodes::namespace_node(nodes::root_element(doc), Some("p"));
+    // SAFETY: the document is live.
+    unsafe {
+        assert!(xmlSecNodeSetGetChildren(doc, declared, 1, 0).is_null());
+    }
+    xml_sec_libxml2::document::free(doc);
+}
+
+/// Both parent forms of a namespace node answer alike in a tree set: an
+/// attribute parent is its element, so a listed attribute whose element is
+/// not listed does not bring in the element's namespace nodes.
+#[test]
+fn an_attribute_parent_of_a_namespace_node_answers_as_its_element() {
+    let doc = parse(br#"<r xmlns:p="urn:p"><c a="1"/></r>"#);
+    let root = nodes::root_element(doc);
+    let child = nodes::first_child(root);
+    let attribute = nodes::attribute(child, "a", None);
+    let inherited = nodes::namespace_node(child, Some("p"));
+    // SAFETY: the set is used while live and owns its node list.
+    unsafe {
+        let set = xmlSecNodeSetCreate(doc, listing(&[attribute.cast()]), TREE);
+        assert_eq!(xmlSecNodeSetContains(set, inherited, child), 0);
+        assert_eq!(
+            xmlSecNodeSetContains(set, inherited, attribute.cast()),
+            0,
+            "the attribute stands for its element"
+        );
+        xmlSecNodeSetDestroy(set);
+    }
+    xml_sec_libxml2::document::free(doc);
+}
+
 /// A namespace node rendered on an element where its prefix is rebound to
 /// another URI is not that element's namespace node: libxmlsec1 compares the
 /// element, the prefix and the URI.

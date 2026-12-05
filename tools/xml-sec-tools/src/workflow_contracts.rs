@@ -439,10 +439,13 @@ fn apt_retries_fit_one_budget_that_leaves_the_job_time() {
     // fuzz job before the last retry starts; the whole action has a 600-second
     // budget, every attempt is cut to what remains of it, and none starts once
     // it is spent.
+    let started = std::time::Instant::now();
     let (success, calls, _) = apt_after(550, "softhsm2", "true", false, &[]);
     assert!(success);
-    // Bash advances SECONDS on whole wall-clock seconds, so a second boundary
-    // between the two calls leaves one second less for the later one.
+    // Bash advances SECONDS on whole wall-clock seconds, so every second
+    // boundary the run crosses (more than one on a loaded machine) leaves a
+    // second less for a later call; the budget never grows.
+    let crossed = u32::try_from(started.elapsed().as_secs()).expect("a short run") + 1;
     let limits: Vec<(u32, &str)> = calls
         .iter()
         .map(|call| {
@@ -461,8 +464,10 @@ fn apt_retries_fit_one_budget_that_leaves_the_job_time() {
         ]
     );
     assert!(
-        limits.iter().all(|&(limit, _)| limit == 49 || limit == 50),
-        "{limits:?}"
+        limits
+            .iter()
+            .all(|&(limit, _)| limit <= 50 && limit + crossed >= 50),
+        "{limits:?} after {crossed} second boundaries"
     );
     let (success, calls, environment) = apt_after(600, "softhsm2", "true", false, &[]);
     assert!(!success);

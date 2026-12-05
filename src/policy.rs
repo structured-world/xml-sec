@@ -156,6 +156,7 @@ pub(crate) mod resource_name {
     pub const NODE_SET_FILTER_WORK: &str = "node-set filter work";
     pub const OPC_WORKSPACE_BYTES: &str = "OPC workspace bytes";
     pub const OPC_PARAMETER_BYTES: &str = "OPC parameter bytes";
+    pub const RELATIONSHIP_SOURCE_IDS: &str = "relationship SourceId selectors";
     pub const XSLT_WORK: &str = "XSLT work";
     pub const XSLT_WORKSPACE_BYTES: &str = "XSLT workspace bytes";
     pub const XSLT_OUTPUT_BYTES: &str = "XSLT output bytes";
@@ -704,6 +705,9 @@ pub struct ResourcePolicy {
     pub max_opc_parameter_bytes: usize,
     /// Maximum cumulative OPC normalization workspace allocations during execution.
     pub max_opc_workspace_bytes: usize,
+    /// Maximum `SourceId` selectors (`RelationshipReference` elements) of one
+    /// relationship transform.
+    pub max_relationship_source_ids: usize,
     /// Maximum XSLT work of each kind per operation: stylesheet serialization,
     /// `XPath` evaluations and steps,
     /// extension calls, pattern tests, template applications, sort comparisons,
@@ -772,6 +776,7 @@ impl Default for ResourcePolicy {
                 crate::hard_limits::NODE_SET_CUMULATIVE_OWNED_STRING_BYTE_CEILING,
             max_opc_workspace_bytes: crate::hard_limits::OPC_WORKSPACE_BYTE_CEILING,
             max_opc_parameter_bytes: crate::hard_limits::OPC_PARAMETER_BYTE_CEILING,
+            max_relationship_source_ids: crate::hard_limits::RELATIONSHIP_SOURCE_ID_CEILING,
             max_xslt_work: crate::hard_limits::XSLT_WORK_CEILING,
             max_xslt_workspace_bytes: crate::hard_limits::XSLT_WORKSPACE_BYTE_CEILING,
             max_xslt_output_bytes: crate::hard_limits::XSLT_OUTPUT_BYTE_CEILING,
@@ -1030,6 +1035,11 @@ impl ResourcePolicy {
             self.max_opc_parameter_bytes,
             crate::hard_limits::OPC_PARAMETER_BYTE_CEILING,
         )?;
+        Self::within(
+            resource_name::RELATIONSHIP_SOURCE_IDS,
+            self.max_relationship_source_ids,
+            crate::hard_limits::RELATIONSHIP_SOURCE_ID_CEILING,
+        )?;
         for (resource, selected, ceiling) in [
             (
                 resource_name::XSLT_WORK,
@@ -1210,6 +1220,52 @@ pub struct XmlInputPolicy {
     pub x509_name_syntax: X509NameSyntax,
     /// Which `DHKeyValue` domain components travel together.
     pub dh_key_value_group: DhKeyValueGroup,
+    /// What an empty `X509Certificate`, `X509CRL`, `X509SKI` or `X509Digest`
+    /// is.
+    pub empty_x509_values: EmptyX509Values,
+    /// What an Exclusive C14N `InclusiveNamespaces` without an unqualified
+    /// `PrefixList` is.
+    pub absent_prefix_list: AbsentPrefixList,
+}
+
+/// What an Exclusive C14N `InclusiveNamespaces` parameter without an
+/// unqualified `PrefixList` attribute is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AbsentPrefixList {
+    /// Refused: the Exclusive C14N DTD declares `PrefixList` `#REQUIRED` and
+    /// section 4 describes the parameter as the element with that attribute;
+    /// only its value may be empty.
+    #[default]
+    Refuse,
+    /// libxmlsec1: the parameter names no prefix, as an empty `PrefixList`.
+    NoPrefix,
+}
+
+impl AbsentPrefixList {
+    /// The `PrefixList` of an `InclusiveNamespaces` element whose unqualified
+    /// attribute is `attribute`, or `None` when the parameter is refused.
+    #[must_use]
+    pub fn prefix_list(self, attribute: Option<&str>) -> Option<&str> {
+        match (attribute, self) {
+            (Some(list), _) => Some(list),
+            (None, Self::NoPrefix) => Some(""),
+            (None, Self::Refuse) => None,
+        }
+    }
+}
+
+/// What an `X509Data` child that carries no value is: an empty
+/// `X509Certificate`, `X509CRL`, `X509SKI` or `X509Digest`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EmptyX509Values {
+    /// Refused: `XMLDSig` 1.1 section 4.5.4 gives each a `base64Binary`
+    /// certificate, revocation list, key identifier or digest, which an
+    /// empty element does not carry.
+    #[default]
+    Refuse,
+    /// libxmlsec1: skipped as an absent value, so an `X509Data` that holds
+    /// nothing else names no certificate.
+    Ignore,
 }
 
 /// How the text of `ds:KeyName`, `CarriedKeyName`, `DerivedKeyName` and
@@ -2748,6 +2804,8 @@ mod tests {
             NODE_SET_FILTER_WORK: limit::NODE_SET_FILTER_WORK_CEILING => max_node_set_filter_work;
             OPC_PARAMETER_BYTES: limit::OPC_PARAMETER_BYTE_CEILING => max_opc_parameter_bytes;
             OPC_WORKSPACE_BYTES: limit::OPC_WORKSPACE_BYTE_CEILING => max_opc_workspace_bytes;
+            RELATIONSHIP_SOURCE_IDS: limit::RELATIONSHIP_SOURCE_ID_CEILING
+                => max_relationship_source_ids;
             NODE_SET_ENTRIES: limit::NODE_SET_ENTRY_CEILING => max_node_set_entries;
             NODE_SET_OWNED_STRING_BYTES: limit::NODE_SET_OWNED_STRING_BYTE_CEILING
                 => max_node_set_owned_string_bytes;
@@ -2824,6 +2882,7 @@ mod tests {
             max_node_set_cumulative_owned_string_bytes: 0,
             max_opc_workspace_bytes: 0,
             max_opc_parameter_bytes: 0,
+            max_relationship_source_ids: 0,
             max_xslt_work: 0,
             max_xslt_workspace_bytes: 0,
             max_xslt_output_bytes: 0,

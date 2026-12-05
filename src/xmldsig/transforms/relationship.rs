@@ -45,7 +45,15 @@ impl RelationshipSelector {
 pub(super) fn validate_owned_selectors(
     selectors: &[RelationshipSelector],
     budget: &WorkspaceBudget,
+    max_source_ids: usize,
 ) -> Result<(), TransformError> {
+    let source_ids = selectors
+        .iter()
+        .filter(|selector| matches!(selector, RelationshipSelector::SourceId(_)))
+        .count();
+    if source_ids > max_source_ids {
+        return Err(source_id_limit(max_source_ids, source_ids));
+    }
     budget.charge(
         selectors
             .len()
@@ -192,15 +200,31 @@ fn parse_selectors(
     node: Node<'_, '_>,
     budget: &WorkspaceBudget,
 ) -> Result<Vec<RelationshipSelector>, TransformError> {
-    parse_selectors_in(node, budget, &Native)
+    parse_selectors_in(
+        node,
+        budget,
+        crate::hard_limits::RELATIONSHIP_SOURCE_ID_CEILING,
+        &Native,
+    )
+}
+
+/// The policy's `max_relationship_source_ids` refusing `actual` selectors.
+fn source_id_limit(maximum: usize, actual: usize) -> TransformError {
+    crate::xmldsig::types::transform_resource_limit(
+        crate::policy::resource_name::RELATIONSHIP_SOURCE_IDS,
+        maximum,
+        actual,
+    )
 }
 
 pub(super) fn parse_selectors_in<'a, S: super::ParseStorage<'a>>(
     node: Node<'a, 'a>,
     budget: &WorkspaceBudget,
+    max_source_ids: usize,
     scratch: &S,
 ) -> Result<S::Values<S::Selector>, TransformError> {
     let mut selectors = scratch.values();
+    let mut source_ids = 0_usize;
     scratch.charge(node.children().len())?;
     for child in node.children() {
         if child.is_text()
@@ -221,6 +245,14 @@ pub(super) fn parse_selectors_in<'a, S: super::ParseStorage<'a>>(
             (Some(PARAM), "RelationshipsGroupReference") => "SourceType",
             _ => return Err(invalid("unexpected relationship selector")),
         };
+        // Refused before the selector is read further or retained.
+        if attribute == "SourceId" {
+            if source_ids == max_source_ids {
+                return Err(source_id_limit(max_source_ids, source_ids + 1));
+            }
+            // Below the maximum, so the count cannot overflow.
+            source_ids += 1;
+        }
         // ECMA-376 Part 2: 2021 C.2 / 2012 D.3 extend xsd:string.
         // Character content is permitted but does not participate in selection.
         // https://ecma-international.org/publications-and-standards/standards/ecma-376/

@@ -45,69 +45,6 @@ fn escape(value: &str) -> String {
         .replace(';', "\\;")
 }
 
-/// Splits pkg-config flags with the shell rules pkg-config applies to
-/// `Cflags`: whitespace separates, single quotes are literal, double quotes
-/// keep whitespace and honour `\` before `\`, `"`, `$` and a backquote, and
-/// a `\` outside quotes escapes the next character.
-pub(crate) fn shell_words(flags: &str) -> Result<Vec<String>, String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut in_word = false;
-    let mut chars = flags.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            c if c.is_whitespace() => {
-                if in_word {
-                    words.push(std::mem::take(&mut word));
-                    in_word = false;
-                }
-            }
-            '\'' => {
-                in_word = true;
-                loop {
-                    match chars.next() {
-                        Some('\'') => break,
-                        Some(c) => word.push(c),
-                        None => return Err(format!("unterminated ' in {flags:?}")),
-                    }
-                }
-            }
-            '"' => {
-                in_word = true;
-                loop {
-                    match chars.next() {
-                        Some('"') => break,
-                        Some('\\') => match chars.next() {
-                            Some(c @ ('\\' | '"' | '$' | '`')) => word.push(c),
-                            Some(c) => {
-                                word.push('\\');
-                                word.push(c);
-                            }
-                            None => return Err(format!("unterminated \" in {flags:?}")),
-                        },
-                        Some(c) => word.push(c),
-                        None => return Err(format!("unterminated \" in {flags:?}")),
-                    }
-                }
-            }
-            '\\' => {
-                in_word = true;
-                if let Some(c) = chars.next() {
-                    word.push(c);
-                }
-            }
-            c => {
-                in_word = true;
-                word.push(c);
-            }
-        }
-    }
-    if in_word {
-        words.push(word);
-    }
-    Ok(words)
-}
-
 /// The native libraries of a pkg-config `Libs.private` value as `CMake` link
 /// items: `-lfoo` becomes `foo`, `-framework Foo` stays one item.
 pub(crate) fn link_libraries(libs: &str) -> Vec<String> {

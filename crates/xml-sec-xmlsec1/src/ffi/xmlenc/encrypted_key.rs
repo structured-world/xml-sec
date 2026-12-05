@@ -580,14 +580,9 @@ pub(crate) unsafe extern "C" fn xml_read(
             // A transport recovering a key of a fixed width learns it from
             // the requirements of this context.
             (*enc).transform_ctx.parent_key_info_ctx = ctx.cast();
-            let read = within_key_info(
-                ctx,
-                enc,
-                || xmlSecEncCtxEncryptedKeyXmlRead(enc, node, key, ctx),
-                // libxmlsec1 returns success without a key for a recipient
-                // it could not decrypt, unless told to stop on that.
-                || !(*key).value.is_null(),
-            );
+            let read = within_key_info(ctx, enc, || {
+                xmlSecEncCtxEncryptedKeyXmlRead(enc, node, key, ctx)
+            });
             if read < 0 {
                 errors::internal(here, name, c"xmlSecEncCtxEncryptedKeyXmlRead");
                 return read;
@@ -637,8 +632,7 @@ unsafe fn carries_ciphertext(node: *mut XmlNode) -> bool {
 /// allowance and one
 /// allowance bounds the operation. A resource limit `work` reached ends the
 /// `KeyInfo` operation: the budget is spent, so no later recipient is tried
-/// under it. `yielded` tells, once `work` succeeded, whether it produced a
-/// key: only then does its recoveries' validity go with the operation.
+/// under it.
 ///
 /// # Safety
 /// `ctx` is a `KeyInfo` context whose nested context is `enc`; `work` runs
@@ -647,7 +641,6 @@ pub(super) unsafe fn within_key_info(
     ctx: *mut XmlSecKeyInfoCtx,
     enc: *mut XmlSecEncCtx,
     work: impl FnOnce() -> c_int,
-    yielded: impl FnOnce() -> bool,
 ) -> c_int {
     // SAFETY: by the caller's contract; the pin outlives the call.
     unsafe {
@@ -668,14 +661,7 @@ pub(super) unsafe fn within_key_info(
         }
         let done = work();
         if let Some(spent) = policy::spent(slot) {
-            let mut after = run_spent(transforms);
-            // A recovery's validity belongs to the key it yields: that of a
-            // recipient yielding none, nested recoveries included, goes
-            // with it.
-            if done < 0 || !yielded() {
-                after.recovery = before.recovery;
-            }
-            spent.set(after);
+            spent.set(run_spent(transforms));
         }
         if let Some(candidates) = policy::key_candidates(slot) {
             candidates.set(run_budget(transforms).key_candidates);
@@ -728,12 +714,9 @@ pub(crate) unsafe extern "C" fn xml_write(
             }
             let enc = (*ctx).enc_ctx.cast::<XmlSecEncCtx>();
             // Writing recovers no key, so no validity rides on its outcome.
-            let written = within_key_info(
-                ctx,
-                enc,
-                || xmlSecEncCtxEncryptedKeyXmlWrite(enc, node, key, ctx),
-                || true,
-            );
+            let written = within_key_info(ctx, enc, || {
+                xmlSecEncCtxEncryptedKeyXmlWrite(enc, node, key, ctx)
+            });
             if written < 0 {
                 errors::internal(here, name, c"xmlSecEncCtxEncryptedKeyXmlWrite");
                 return -1;

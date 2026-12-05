@@ -209,10 +209,13 @@ fn surface_name_pieces(
         emit(kind)?;
         emit("=")?;
         at = skip(at + 1);
+        // libxmlsec1 keeps a name as a zero-terminated string, so it refuses
+        // a hex escape of a zero octet; EU DSS reads as Java does.
+        let refuse_zero = !eu_dss;
         let value = if at < bytes.len() && bytes[at] == b'"' {
             surface_quoted_value(text, at + 1, eu_dss, &mut emit)?.map(skip)
         } else {
-            surface_unquoted_value(text, at, separator, &mut emit)?
+            surface_unquoted_value(text, at, separator, refuse_zero, &mut emit)?
         };
         let Some(next) = value else {
             return Ok(false);
@@ -259,6 +262,9 @@ fn surface_quoted_value(
                     else {
                         return Ok(None);
                     };
+                    if !eu_dss && high == '0' && low == '0' {
+                        return Err(zero_escape());
+                    }
                     emit("\\")?;
                     emit(high.encode_utf8(&mut [0; 4]))?;
                     emit(low.encode_utf8(&mut [0; 4]))?;
@@ -298,6 +304,7 @@ fn surface_unquoted_value(
     text: &str,
     mut at: usize,
     separator: impl Fn(u8) -> bool,
+    refuse_zero: bool,
     emit: &mut impl FnMut(&str) -> Result<(), X509ChainError>,
 ) -> Result<Option<usize>, X509ChainError> {
     let bytes = text.as_bytes();
@@ -305,6 +312,9 @@ fn surface_unquoted_value(
     let mut end = at;
     while at < bytes.len() && !separator(bytes[at]) {
         if bytes[at] == b'\\' {
+            if refuse_zero && bytes.get(at + 1..at + 3) == Some(b"00".as_slice()) {
+                return Err(zero_escape());
+            }
             at += 2;
             end = at.min(bytes.len());
             continue;
@@ -332,6 +342,15 @@ fn surface_unquoted_value(
         emit(c.encode_utf8(&mut [0; 4]))?;
     }
     Ok(Some(at))
+}
+
+/// The refusal of a hex escape of a zero octet in libxmlsec1's name syntax.
+fn zero_escape() -> X509ChainError {
+    X509ChainError::Processing(structured_pkix::Error::new(
+        structured_pkix::ErrorCode::MalformedValue,
+        "name.selector",
+        0,
+    ))
 }
 
 /// `text` in `syntax` as the RFC 4514 text the strict reader takes, or the

@@ -273,6 +273,21 @@ fn read_output_length(operation: c_int, bits: usize) -> c_int {
 }
 
 #[test]
+fn a_zero_output_length_is_invalid_node_content() {
+    // A zero HMACOutputLength is the document's fault, reported as invalid
+    // node content as libxmlsec1 reports it, not as a library failure: the
+    // policy's output-length range refuses it like any other short length.
+    let (read, reasons) =
+        crate::ffi::xmldsig::tests::reported(|| read_output_length(OPERATION_VERIFY, 0));
+    assert_eq!(read, -1);
+    assert_eq!(
+        reasons.first(),
+        Some(&crate::ffi::errors::R_INVALID_NODE_CONTENT),
+        "{reasons:?}"
+    );
+}
+
+#[test]
 fn an_output_length_is_read_under_the_policy_of_the_operation() {
     // A signing transform takes its output length from the signing policy:
     // a length the verification policy admits but the signing policy does

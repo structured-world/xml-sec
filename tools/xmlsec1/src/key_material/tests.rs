@@ -935,6 +935,34 @@ fn selected_signature_controls_verification_key_algorithm() {
 }
 
 #[test]
+fn verification_metadata_reads_signed_info_under_the_operation_policy() {
+    // The metadata read parses SignedInfo under the operation's XML policy:
+    // an InclusiveNamespaces without PrefixList that the policy reads as
+    // naming no prefix does not fail before verification starts.
+    let xml = r#"<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"><ec:InclusiveNamespaces xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:CanonicalizationMethod><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI=""><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>AA==</ds:SignatureValue></ds:Signature>"#;
+    let metadata = |absent_prefix_list| {
+        let mut policy = VerificationPolicy::default();
+        policy.xml.absent_prefix_list = absent_prefix_list;
+        verification_signature_metadata(
+            &operation_document(xml, &policy),
+            None,
+            &[],
+            &policy,
+            VerificationKeyNameResolution::IgnoreDocumentKeyInfo,
+            xml_sec::XmlBackend::default(),
+            xml_sec::provider::default_provider(),
+        )
+    };
+    assert_eq!(
+        metadata(xml_sec::policy::AbsentPrefixList::NoPrefix)
+            .expect("the policy reads the parameter")
+            .algorithm,
+        SignatureAlgorithm::RsaSha256
+    );
+    assert!(metadata(xml_sec::policy::AbsentPrefixList::Refuse).is_err());
+}
+
+#[test]
 fn direct_verification_metadata_ignores_malformed_document_keys() {
     // A pinned caller key makes document KeyInfo irrelevant. Malformed key
     // metadata must therefore remain for the core verifier to ignore.

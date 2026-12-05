@@ -15,6 +15,25 @@ use crate::ffi::parser::xmlSecParseMemory;
 use crate::ffi::tree::{XmlNode, nodes};
 
 #[test]
+fn ids_are_registered_from_the_document_node_as_from_null() {
+    // libxmlsec1 takes the document node like a null node: every top-level
+    // element's subtree is walked, rather than nothing being registered.
+    let xml = "<r Id=\"a\"/>";
+    // SAFETY: handles are validated by each call; the document is freed once.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
+        assert_eq!(
+            super::xmlSecAddIDsWithNs(doc, doc.cast(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
+        assert_eq!(xsGetID(doc, c"a".as_ptr().cast()), xsDocGetRootElement(doc));
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
 fn an_added_text_child_is_returned_linked_under_the_parent() {
     // The returned node must be a child of the parent: a caller links it and
     // keeps using it.
@@ -421,6 +440,66 @@ fn a_qname_that_is_not_text_fails_the_write_before_a_child_is_added() {
 }
 
 #[test]
+fn a_namespaced_qname_bound_only_by_the_default_namespace_is_refused() {
+    // `{urn:a}one` written where only the default namespace binds `urn:a`
+    // would be the text `one`, which reads in no namespace (a QName value
+    // takes no default namespace, Namespaces in XML 1.0 section 6.2): the
+    // writers and the string getter refuse rather than write a name that
+    // reads back as another entry.
+    use crate::ffi::xmltree::qname::{
+        QName2BitMaskInfo, QName2IntegerInfo, xmlSecQName2BitMaskNodesWrite,
+        xmlSecQName2IntegerGetStringFromInteger, xmlSecQName2IntegerNodeWrite,
+    };
+    let (href, local) = (b"urn:a\0", b"one\0");
+    let integers = [
+        QName2IntegerInfo {
+            href: href.as_ptr(),
+            local: local.as_ptr(),
+            value: 1,
+        },
+        QName2IntegerInfo {
+            href: std::ptr::null(),
+            local: std::ptr::null(),
+            value: 0,
+        },
+    ];
+    let masks = [
+        QName2BitMaskInfo {
+            href: href.as_ptr(),
+            local: local.as_ptr(),
+            mask: 1,
+        },
+        QName2BitMaskInfo {
+            href: std::ptr::null(),
+            local: std::ptr::null(),
+            mask: 0,
+        },
+    ];
+    let xml = r#"<r xmlns="urn:a"/>"#;
+    // SAFETY: tables that outlive the calls; the document is freed once.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        let root = xsDocGetRootElement(doc);
+        let (name, ns) = (c"c".as_ptr().cast(), c"urn:a".as_ptr().cast());
+        assert!(xmlSecQName2IntegerGetStringFromInteger(integers.as_ptr(), root, 1).is_null());
+        assert_eq!(
+            xmlSecQName2IntegerNodeWrite(integers.as_ptr(), root, name, ns, 1),
+            -1
+        );
+        assert_eq!(
+            xmlSecQName2BitMaskNodesWrite(masks.as_ptr(), root, name, ns, 1),
+            -1
+        );
+        assert!(
+            crate::ffi::xmltree::xmlSecGetNextElementNode(nodes::first_child(root)).is_null(),
+            "no child element is left behind"
+        );
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
 fn a_qname_the_child_would_read_as_another_name_is_refused() {
     // The name `one` of `{urn:a}one` is written for the parent's default
     // namespace; the child in `urn:b` declares its own default, under which
@@ -474,10 +553,11 @@ fn a_qname_the_child_would_read_as_another_name_is_refused() {
             crate::ffi::xmltree::xmlSecGetNextElementNode(nodes::first_child(root)).is_null(),
             "no child element is left behind"
         );
-        // In the parent's own namespace the name reads as written.
+        // In the parent's own default namespace the unprefixed name would
+        // read in no namespace too, so it is refused as well.
         assert_eq!(
             xmlSecQName2IntegerNodeWrite(integers.as_ptr(), root, name, href.as_ptr(), 1),
-            0
+            -1
         );
         xsFreeDoc(doc);
     }
@@ -588,6 +668,59 @@ fn the_document_element_is_replaced_only_by_one_element() {
         assert_eq!(
             nodes::name(xsDocGetRootElement(doc)).as_deref(),
             Some("only")
+        );
+        xsFreeDoc(doc);
+    }
+}
+
+/// The messages of the reports received, in order.
+static MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+unsafe extern "C" fn record_message(
+    _file: *const std::ffi::c_char,
+    _line: std::ffi::c_int,
+    _func: *const std::ffi::c_char,
+    _object: *const std::ffi::c_char,
+    _subject: *const std::ffi::c_char,
+    _reason: std::ffi::c_int,
+    message: *const std::ffi::c_char,
+) {
+    let text = if message.is_null() {
+        String::new()
+    } else {
+        // SAFETY: the library passes a terminated message.
+        unsafe { std::ffi::CStr::from_ptr(message) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    MESSAGES.lock().expect("messages").push(text);
+}
+
+#[test]
+fn an_empty_buffer_reports_that_the_document_element_stays() {
+    crate::ffi::tests::own_process();
+    // libxmlsec1 names the refusal to remove the document element, apart
+    // from a fragment that is not one element.
+    let xml = "<old/>";
+    // SAFETY: handles are validated by each call; the document is freed once
+    // and the callback has the callback's signature.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        MESSAGES.lock().expect("messages").clear();
+        crate::ffi::errors::xmlSecErrorsSetCallback(Some(
+            record_message as crate::ffi::errors::ErrorsCallback,
+        ));
+        let old = xsDocGetRootElement(doc);
+        let removed = xmlSecReplaceNodeBufferAndReturn(old, b"".as_ptr(), 0, std::ptr::null_mut());
+        crate::ffi::errors::xmlSecErrorsSetCallback(None);
+        assert_eq!(removed, -1);
+        let messages = MESSAGES.lock().expect("messages").clone();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("cannot remove the document root element")),
+            "{messages:?}"
         );
         xsFreeDoc(doc);
     }

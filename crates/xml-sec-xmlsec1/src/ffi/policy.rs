@@ -122,6 +122,27 @@ impl<'a> OperationPolicy<'a> {
         }
     }
 
+    /// What the operation takes an empty `X509Data` value for.
+    pub(crate) fn empty_x509_values(self) -> xml_sec::policy::EmptyX509Values {
+        match self {
+            Self::Verify(policy) => policy.xml.empty_x509_values,
+            Self::Sign(policy) => policy.xml.empty_x509_values,
+            Self::Encrypt(policy) => policy.xml.empty_x509_values,
+            Self::Decrypt(policy) => policy.xml.empty_x509_values,
+        }
+    }
+
+    /// What the operation takes an `InclusiveNamespaces` without
+    /// `PrefixList` for.
+    pub(crate) fn absent_prefix_list(self) -> xml_sec::policy::AbsentPrefixList {
+        match self {
+            Self::Verify(policy) => policy.xml.absent_prefix_list,
+            Self::Sign(policy) => policy.xml.absent_prefix_list,
+            Self::Encrypt(policy) => policy.xml.absent_prefix_list,
+            Self::Decrypt(policy) => policy.xml.absent_prefix_list,
+        }
+    }
+
     /// The URI-class permissions of the operation.
     fn uris(self) -> xml_sec::policy::UriPolicy {
         match self {
@@ -183,9 +204,6 @@ pub(crate) struct Spent {
     /// The limit that refused work of the operation: its budget is spent,
     /// so the operation ends wherever its parts hand it back.
     pub(crate) refused_by: Option<super::transforms::ctx::Limit>,
-    /// Whether the keys the operation recovered were recovered validly,
-    /// consulted only once its content work is done.
-    pub(crate) recovery: xml_sec::provider::RecoveryValidity,
     /// The side of the operation that uses the keys its `KeyInfo` reads
     /// find, fixed by its outermost read and handed to nested ones.
     pub(crate) serves: Option<Side>,

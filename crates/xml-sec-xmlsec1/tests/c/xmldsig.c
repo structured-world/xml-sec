@@ -96,7 +96,7 @@ static xmlDocPtr signed_template(xmlSecTransformId method) {
     xmlDocPtr doc = xsReadMemory(payload, (int)strlen(payload), "doc.xml", NULL, 0);
     xmlNodePtr signature = xmlSecTmplSignatureCreate(doc, xmlSecTransformExclC14NId, method, NULL);
     /* The payload's Id is an ID only once the caller registers it. */
-    xmlSecAddIDs(doc, NULL, ids);
+    xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
     xmlNodePtr reference = xmlSecTmplSignatureAddReference(signature, xmlSecTransformSha256Id,
                                                            NULL, BAD_CAST "#data", NULL);
     xmlSecTmplReferenceAddTransform(reference, xmlSecTransformEnvelopedId);
@@ -366,7 +366,7 @@ static void manifest(void) {
     object = xmlSecTmplSignatureAddObject(signature, NULL, NULL, NULL);
     list = xmlSecTmplObjectAddManifest(object, BAD_CAST "manifest");
     xmlSecTmplManifestAddReference(list, xmlSecTransformSha256Id, NULL, BAD_CAST "#data", NULL);
-    xmlSecAddIDs(doc, NULL, ids);
+    xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
     printf("manifest\n");
     ctx->signKey = hmac_key();
     printf("  sign: %d\n", xmlSecDSigCtxSign(ctx, signature));
@@ -436,7 +436,7 @@ static xmlDocPtr kem_document(const char *file) {
         return NULL;
     }
     doc = xsReadMemory((const char *)bytes, (int)strlen((const char *)bytes), "vector.xml", NULL, 0);
-    xmlSecAddIDs(doc, NULL, ids);
+    xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
     return doc;
 }
 

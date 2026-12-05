@@ -41,7 +41,7 @@ use super::super::transforms::{
 };
 use super::super::tree::{XmlNode, c_text, give, nodes};
 use super::super::xmltree::{
-    key_name_content, replace_node_buffer_under, xmlSecAddIDs, xmlSecCheckNodeName,
+    key_name_content, replace_node_buffer_under, xmlSecAddIDsWithNs, xmlSecCheckNodeName,
     xmlSecGetNextElementNode, xmlSecGetNodeContentAndTrim, xmlSecReplaceContentAndReturn,
     xmlSecReplaceNodeAndReturn,
 };
@@ -93,15 +93,20 @@ fn attribute(node: *mut XmlNode, name: &str) -> *mut u8 {
     give(nodes::property(node, name).as_deref())
 }
 
-/// Registers the `Id` attributes of `node`'s subtree as IDs, as libxmlsec1
-/// registers those of an encryption element.
+/// Registers the unqualified `Id` attributes of `node`'s subtree as IDs, as
+/// libxmlsec1 registers those of an encryption element; negative after a
+/// report at `here`.
 ///
 /// # Safety
 /// `node` is a live node.
-pub(super) unsafe fn add_ids(node: *mut XmlNode) {
+pub(super) unsafe fn add_ids(node: *mut XmlNode, here: errors::Here) -> c_int {
     let ids = [name!(xmlSecAttrId), std::ptr::null()];
     // SAFETY: a live node of its document and a null-terminated list.
-    unsafe { xmlSecAddIDs(xsNodeGetDoc(node), node, ids.as_ptr()) };
+    if unsafe { xmlSecAddIDsWithNs(xsNodeGetDoc(node), node, ids.as_ptr(), std::ptr::null()) } < 0 {
+        errors::internal(here, std::ptr::null(), c"xmlSecAddIDsWithNs");
+        return -1;
+    }
+    0
 }
 
 /// The template `tmpl` read for an encryption, its `Id` attributes
@@ -126,7 +131,9 @@ unsafe fn begin_encryption(
     ctx.operation = OPERATION_ENCRYPT;
     // SAFETY: a live node.
     unsafe {
-        add_ids(tmpl);
+        if add_ids(tmpl, here) < 0 {
+            return -1;
+        }
         if read_enc_data(ctx, tmpl, true) < 0 {
             errors::internal(here, std::ptr::null(), c"xmlSecEncCtxEncDataNodeRead");
             return -1;
@@ -210,7 +217,9 @@ unsafe fn restoring_template(
     unsafe {
         if done < 0 {
             restore(&pairs);
-            add_ids(tmpl);
+            // The operation has failed already; a registration that fails
+            // too has reported itself and changes nothing of the outcome.
+            add_ids(tmpl, here);
         }
         xsFreeNode(copy);
     }
@@ -743,7 +752,9 @@ pub(super) unsafe fn uri_encrypt(
     // SAFETY: a live node, the caller's string and the context's own
     // transform context.
     unsafe {
-        add_ids(tmpl);
+        if add_ids(tmpl, here) < 0 {
+            return -1;
+        }
         // The caller names the resource, so local and remote URIs are
         // enabled for it; the encryption policy, which the chain's cipher
         // selects, bounds what is read.
@@ -986,7 +997,11 @@ pub(super) unsafe fn decrypt_to_buffer(
         if ctx.mode == MODE_ENCRYPTED_KEY {
             return encrypt_or_decrypt_to_buffer(ctx, node);
         }
-        add_ids(node);
+        // libxmlsec1 registers them in the xmlSecEncCtxEncryptOrDecryptToBuffer
+        // this decryption runs.
+        if add_ids(node, here!("xmlSecEncCtxEncryptOrDecryptToBuffer")) < 0 {
+            return std::ptr::null_mut();
+        }
         if read_enc_data(ctx, node, false) < 0 {
             errors::internal(here, std::ptr::null(), c"xmlSecEncCtxEncDataNodeRead");
             return std::ptr::null_mut();
@@ -1030,7 +1045,9 @@ pub(super) unsafe fn encrypt_or_decrypt_to_buffer(
     // SAFETY: a live node, the context's own members and the trimmed copy
     // freed here.
     unsafe {
-        add_ids(node);
+        if add_ids(node, here) < 0 {
+            return std::ptr::null_mut();
+        }
         if read_enc_data(ctx, node, false) < 0 {
             errors::internal(here, std::ptr::null(), c"xmlSecEncCtxEncDataNodeRead");
             return std::ptr::null_mut();
@@ -1063,6 +1080,10 @@ pub(super) unsafe fn encrypt_or_decrypt_to_buffer(
         ctx.result = ctx.transform_ctx.result;
         if ctx.result.is_null() {
             errors::assertion(here, c"encCtx->result != NULL");
+        } else if ctx.operation == OPERATION_DECRYPT {
+            // A decrypted key is wiped when its buffer goes, as libxmlsec1
+            // marks a decryption's result.
+            super::super::buffer::xmlSecBufferMakeSecure(ctx.result);
         }
         ctx.result
     }
@@ -1094,7 +1115,9 @@ pub(super) unsafe fn encrypted_key_write(
             );
             return -1;
         }
-        add_ids(node);
+        if add_ids(node, here) < 0 {
+            return -1;
+        }
         if read_enc_data(ctx, node, true) < 0 {
             errors::internal(here, std::ptr::null(), c"xmlSecEncCtxEncDataNodeRead");
             return -1;
@@ -1335,7 +1358,8 @@ unsafe fn read_method_and_key(ctx: &mut XmlSecEncCtx, add_base64: bool) -> c_int
             .parent_key_info_ctx
             .cast::<super::super::keyinfo::XmlSecKeyInfoCtx>();
         if ctx.operation == OPERATION_DECRYPT && !parent.is_null() {
-            (*ctx.enc_method).expected_output_size = (*parent).key_req.key_bits_size / 8;
+            // Rounded up, as libxmlsec1's XMLSEC_BITS_TO_BYTES does.
+            (*ctx.enc_method).expected_output_size = (*parent).key_req.key_bits_size.div_ceil(8);
         }
         let read = &raw mut ctx.key_info_read_ctx;
         if !read_key(ctx, here) {
@@ -1449,35 +1473,15 @@ unsafe fn admit_key_method(ctx: &mut XmlSecEncCtx, here: errors::Here) -> bool {
         );
         return false;
     }
-    // A rejected RSAES-PKCS1-v1_5 recovery yields a random key, and only a
-    // decryption's content work consults its validity. A signature or an
-    // encryption made with the key, or a key it unwraps for another
-    // EncryptedKey (which a recipient may fail to yield, letting the next one
-    // be tried), would show whether the padding was accepted; such a use is
-    // refused before anything is read, whatever the padding.
+    // An RSAES-PKCS1-v1_5 recovery serves every use libxmlsec1 makes of it:
+    // a rejected padding yields a substitute derived from the private key and
+    // the ciphertext, and no operation, decryption included, consults the
+    // padding, so a signature, an encryption, an unwrapped key or a decryption
+    // made with the key behaves the same on every replay whether the padding
+    // was accepted or not (draft-irtf-cfrg-rsa-guidance-10 section 7.3).
+    // Consulting it after decryption's content work would tell the two apart
+    // for content encrypted under the same key.
     // https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-bleichenbacher-attack
-    #[cfg(feature = "legacy-algorithms")]
-    if !encrypting
-        && matches!(
-            KeyTransportAlgorithm::from_uri(href),
-            Ok(KeyTransportAlgorithm::RsaPkcs1v15)
-        )
-    {
-        // SAFETY: the context's own transform context.
-        let serves = unsafe { run_budget(&raw mut ctx.transform_ctx) }.serves;
-        let nested = ctx.key_info_read_ctx.cur_encrypted_key_level > 1;
-        if nested || matches!(serves, Some(Side::Sign | Side::Encrypt)) {
-            errors::report(
-                here,
-                name,
-                std::ptr::null(),
-                errors::R_TRANSFORM_DISABLED,
-                "an RSAES-PKCS1-v1_5 recovery yields no key for signing, encrypting or \
-                 unwrapping another key",
-            );
-            return false;
-        }
-    }
     true
 }
 
@@ -1707,18 +1711,12 @@ unsafe fn cipher_reference_resources(
 /// `transforms`: the parse work it spent (a `CipherReference`'s transforms
 /// parsing a resource) joins the operation's, so a plaintext parse counts on
 /// from it; the core ran within what the operation left, so the sum stays
-/// within the policy's maximum. A key recovered by RSAES-PKCS1-v1_5 may be
-/// the random substitute of a rejected recovery, whose validity is consulted
-/// only now, after the content work: whatever that work yielded, a rejected
-/// recovery fails as a wrong key's content work does, as the core's own
-/// decryption fails it, so the outcome reveals nothing of the padding (XML
-/// Encryption 1.1 sections 6.1.2 and 6.7).
+/// within the policy's maximum.
 ///
 /// # Safety
 /// `transforms` is an initialized context.
 unsafe fn settle_decryption(
     transforms: *mut super::super::transforms::ctx::XmlSecTransformCtx,
-    algorithm: DataEncryptionAlgorithm,
     decrypted: Result<
         (xml_sec::policy::Audited<DecryptedContent>, usize),
         xml_sec::xmlenc::XmlEncError,
@@ -1728,15 +1726,6 @@ unsafe fn settle_decryption(
     let run = unsafe { run_budget(transforms) };
     if let Ok((_, spent)) = &decrypted {
         run.xml_parse += spent;
-    }
-    if !run.recovery.is_valid() {
-        if let Ok((audited, _)) = decrypted {
-            match audited.output {
-                DecryptedContent::Xml(text) => drop(Zeroizing::new(text)),
-                DecryptedContent::Bytes(bytes) => drop(Zeroizing::new(bytes)),
-            }
-        }
-        return Err(xml_sec::xmlenc::XmlEncError::rejected_recovery(algorithm));
     }
     decrypted.map(|(audited, _)| audited)
 }
@@ -2201,7 +2190,7 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     }
     let decrypted = context.decrypt_in_document_counting_parse_work(&document, target);
     // SAFETY: the context's own transform context.
-    let decrypted = unsafe { settle_decryption(&raw mut ctx.transform_ctx, algorithm, decrypted) };
+    let decrypted = unsafe { settle_decryption(&raw mut ctx.transform_ctx, decrypted) };
     let plaintext = match decrypted.map(|audited| audited.output) {
         Ok(DecryptedContent::Xml(text)) => Zeroizing::new(text.into_bytes()),
         Ok(DecryptedContent::Bytes(bytes)) => Zeroizing::new(bytes),
@@ -2215,6 +2204,9 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     // SAFETY: the context's method.
     unsafe {
         let buffer = &raw mut (*ctx.enc_method).out_buf;
+        // The decrypted data is wiped when the buffer goes, as libxmlsec1
+        // marks a decryption's result; marked before it holds the plaintext.
+        super::super::buffer::xmlSecBufferMakeSecure(buffer);
         if xmlSecBufferSetData(buffer, plaintext.as_ptr(), plaintext.len()) < 0 {
             errors::internal(here, std::ptr::null(), c"xmlSecBufferSetData");
             return std::ptr::null_mut();
