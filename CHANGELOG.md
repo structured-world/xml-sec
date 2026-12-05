@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/structured-world/xml-sec/compare/v0.7.0...v0.8.0) - 2026-12-05
+
+### Added
+
+- *(provider)* [**breaking**] decide RSA-1.5 recoveries by the content work alone ([#540](https://github.com/structured-world/xml-sec/pull/540))
+- *(xmlsec1)* [**breaking**] check the library ABI on every platform and move the oracle to e62d797e ([#537](https://github.com/structured-world/xml-sec/pull/537))
+- list the external resources an operation needs ([#535](https://github.com/structured-world/xml-sec/pull/535))
+- *(xmlsec1)* [**breaking**] qualify the libxmlsec1 example programs ([#532](https://github.com/structured-world/xml-sec/pull/532))
+- *(xmlsec1)* [**breaking**] custom transform klasses inside core operations ([#528](https://github.com/structured-world/xml-sec/pull/528))
+- *(xades)* [**breaking**] second archive timestamp over a pre-EN XAdES-A ([#526](https://github.com/structured-world/xml-sec/pull/526))
+- *(xades)* [**breaking**] TS 101 903 levels, historical vocabularies and evidence records ([#523](https://github.com/structured-world/xml-sec/pull/523))
+- *(xades)* [**breaking**] Manifest entries with transforms and supplied Manifests ([#525](https://github.com/structured-world/xml-sec/pull/525))
+- *(xades)* [**breaking**] compare signature creation with EU DSS per test class ([#520](https://github.com/structured-world/xml-sec/pull/520))
+
+### Fixed
+
+- *(provider)* verify RSA-PSS certificates in the FIPS provider ([#530](https://github.com/structured-world/xml-sec/pull/530))
+
 ## [0.7.0](https://github.com/structured-world/xml-sec/compare/v0.6.0...v0.7.0) - 2026-11-26
 
 ### Added
