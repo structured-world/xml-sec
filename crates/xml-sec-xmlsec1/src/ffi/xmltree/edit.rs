@@ -898,10 +898,12 @@ unsafe extern "C" fn add_ids(cur: *mut XmlNode, data: *mut c_void) -> c_int {
 }
 
 /// Registers the IDs `walk` names on the elements of `node`'s subtree, or of
-/// every top-level element of its document when `node` is null; a failure is
-/// reported at `here`.
+/// every top-level element of its document when `node` is null or the
+/// document node; a failure is reported at `here`.
 fn register_ids(walk: &mut AddIds, node: *mut XmlNode, here: errors::Here) -> c_int {
-    let roots: Vec<*mut XmlNode> = if node.is_null() {
+    let roots: Vec<*mut XmlNode> = if nodes::is_element(node) {
+        vec![node]
+    } else if node.is_null() || nodes::kind(node) == XML_DOCUMENT_NODE {
         let mut roots = Vec::new();
         let mut cur = nodes::first_child(walk.doc);
         while !cur.is_null() {
@@ -911,8 +913,6 @@ fn register_ids(walk: &mut AddIds, node: *mut XmlNode, here: errors::Here) -> c_
             cur = nodes::next(cur);
         }
         roots
-    } else if nodes::is_element(node) {
-        vec![node]
     } else {
         Vec::new()
     };

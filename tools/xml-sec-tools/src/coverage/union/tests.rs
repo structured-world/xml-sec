@@ -29,6 +29,17 @@ fn the_report_command_names_the_objects_profile_and_source_filter() {
 }
 
 #[test]
+fn an_llvm_cov_path_with_a_space_is_read_as_one_word() {
+    // cargo-llvm-cov shell-quotes the executable it runs, so a toolchain
+    // under a path with a space prints a quoted first word; its subcommand
+    // is the second word after shell parsing, not after a whitespace split.
+    let log = "Running `'/opt/llvm tools/bin/llvm-cov' export -instr-profile=p -object a`\n";
+    let command = report_command(log).unwrap();
+    assert_eq!(command.llvm_cov, "/opt/llvm tools/bin/llvm-cov");
+    assert_eq!(command.objects, ["a"]);
+}
+
+#[test]
 fn each_object_is_exported_alone_with_the_same_profile_and_filter() {
     let command = report_command(LOG).unwrap();
     assert_eq!(

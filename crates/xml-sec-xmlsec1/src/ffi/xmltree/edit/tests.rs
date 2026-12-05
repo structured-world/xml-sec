@@ -15,6 +15,25 @@ use crate::ffi::parser::xmlSecParseMemory;
 use crate::ffi::tree::{XmlNode, nodes};
 
 #[test]
+fn ids_are_registered_from_the_document_node_as_from_null() {
+    // libxmlsec1 takes the document node like a null node: every top-level
+    // element's subtree is walked, rather than nothing being registered.
+    let xml = "<r Id=\"a\"/>";
+    // SAFETY: handles are validated by each call; the document is freed once.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
+        assert_eq!(
+            super::xmlSecAddIDsWithNs(doc, doc.cast(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
+        assert_eq!(xsGetID(doc, c"a".as_ptr().cast()), xsDocGetRootElement(doc));
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
 fn an_added_text_child_is_returned_linked_under_the_parent() {
     // The returned node must be a child of the parent: a caller links it and
     // keeps using it.

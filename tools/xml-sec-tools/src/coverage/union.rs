@@ -26,17 +26,19 @@ pub(crate) struct ReportCommand {
 /// The `llvm-cov` command line in `log`, cargo-llvm-cov's verbose output.
 /// cargo-llvm-cov owns which objects, profile and sources a report covers.
 pub(crate) fn report_command(log: &str) -> Result<ReportCommand, String> {
-    let line = log
+    // The executable is shell-quoted when its path has a space, so each
+    // command is parsed before its subcommand, the second word, is read; a
+    // line that does not parse as shell words is another command.
+    let (line, words) = log
         .lines()
         .filter_map(|line| line.trim().strip_prefix("Running `")?.strip_suffix('`'))
-        .find(|command| {
-            command
-                .split_whitespace()
-                .nth(1)
+        .filter_map(|command| Some((command, crate::repo::shell_words(command).ok()?)))
+        .find(|(_, words)| {
+            words
+                .get(1)
                 .is_some_and(|subcommand| subcommand == "report" || subcommand == "export")
         })
         .ok_or("cargo llvm-cov printed no llvm-cov command")?;
-    let words = crate::repo::shell_words(line)?;
     let (llvm_cov, args) = words.split_first().ok_or("an empty llvm-cov command")?;
     let mut command = ReportCommand {
         llvm_cov: llvm_cov.clone(),
