@@ -491,19 +491,23 @@ fn profile_policies(
         }
     }
     // libxmlsec1 reads an `InclusiveNamespaces` without `PrefixList` as
-    // naming no prefix, in templates and in documents alike.
+    // naming no prefix and skips an empty X509Data value, in templates and in
+    // documents alike, whichever operation reads them.
     if compatibility {
-        verification.xml.absent_prefix_list = AbsentPrefixList::NoPrefix;
-        signing.xml.absent_prefix_list = AbsentPrefixList::NoPrefix;
-        #[cfg(feature = "xmlenc")]
-        for xml in [
-            encryption.as_mut().map(|policy| &mut policy.xml),
-            decryption.as_mut().map(|policy| &mut policy.xml),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        let libxmlsec1_reading = |xml: &mut crate::policy::XmlInputPolicy| {
             xml.absent_prefix_list = AbsentPrefixList::NoPrefix;
+            xml.empty_x509_values = EmptyX509Values::Ignore;
+        };
+        libxmlsec1_reading(&mut verification.xml);
+        libxmlsec1_reading(&mut signing.xml);
+        #[cfg(feature = "xmlenc")]
+        for policy in encryption
+            .as_mut()
+            .map(|policy| &mut policy.xml)
+            .into_iter()
+            .chain(decryption.as_mut().map(|policy| &mut policy.xml))
+        {
+            libxmlsec1_reading(policy);
         }
     }
     // The compatibility profiles keep the canonical `max_key_info_children`
@@ -643,7 +647,6 @@ fn verification_profile(
             UnknownX509CertificateSemantics::Libxmlsec1;
         verification.xml.x509_name_syntax = X509NameSyntax::XmlSec;
         verification.xml.dh_key_value_group = DhKeyValueGroup::Libxmlsec1;
-        verification.xml.empty_x509_values = EmptyX509Values::Ignore;
         // libxmlsec1's context flags select these for one operation.
         verification.request_selections = RequestSelections::libxmlsec1();
     }
@@ -1015,11 +1018,6 @@ fn decryption_profile(
                 DhKeyValueGroup::Libxmlsec1
             } else {
                 DhKeyValueGroup::Specification
-            },
-            empty_x509_values: if compatibility {
-                EmptyX509Values::Ignore
-            } else {
-                EmptyX509Values::Refuse
             },
             ..crate::policy::XmlInputPolicy::default()
         },

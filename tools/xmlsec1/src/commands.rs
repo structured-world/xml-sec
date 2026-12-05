@@ -1073,8 +1073,11 @@ fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy
         resources: xmlsec_compatibility_resources(invocation),
         ..SigningPolicy::default()
     };
-    // A template's parameters read as the profile reads documents.
-    policy.xml.absent_prefix_list = xmlsec_compatibility_xml_reading().absent_prefix_list;
+    // A template's parameters and the signing key's KeyInfo read as the
+    // profile reads documents.
+    let reading = xmlsec_compatibility_xml_reading();
+    policy.xml.absent_prefix_list = reading.absent_prefix_list;
+    policy.xml.empty_x509_values = reading.empty_x509_values;
     (policy.rsa_keys, policy.dsa_keys) = xmlsec_compatibility_key_sizes();
     if invocation.values("url-map").next().is_some() {
         policy.uris.references = UriTypeSet::ALL;
@@ -6126,6 +6129,7 @@ fn xmlsec_compatibility_encryption_policy() -> EncryptionPolicy {
     // The compatibility executable is an explicit profile boundary, as for
     // XMLDSig. Library defaults remain restrictive, and provider capability
     // still gates every requested primitive independently of this allowlist.
+    let reading = xmlsec_compatibility_xml_reading();
     EncryptionPolicy {
         key_establishment: xmlsec_compatibility_key_establishment_policy(),
         rsa_keys: xmlsec_compatibility_key_sizes().0,
@@ -6174,7 +6178,8 @@ fn xmlsec_compatibility_encryption_policy() -> EncryptionPolicy {
             .into(),
         ),
         xml: XmlInputPolicy {
-            absent_prefix_list: xmlsec_compatibility_xml_reading().absent_prefix_list,
+            absent_prefix_list: reading.absent_prefix_list,
+            empty_x509_values: reading.empty_x509_values,
             ..XmlInputPolicy::default()
         },
         ..EncryptionPolicy::default()

@@ -243,6 +243,16 @@ pub(crate) unsafe fn pin_run(ctx: *mut XmlSecTransformCtx, pinned: &policy::Pinn
     }
 }
 
+/// Makes `side` the side the run of `ctx` serves, whatever its chain's
+/// transforms will say.
+///
+/// # Safety
+/// `ctx` is an initialized context.
+pub(crate) unsafe fn serve_side(ctx: *mut XmlSecTransformCtx, side: policy::Side) {
+    // SAFETY: by the caller's contract.
+    unsafe { run_budget(ctx) }.side = Some(side);
+}
+
 /// Starts the fresh run of `ctx` for a part of an operation: under its
 /// revision `pinned` and `side` whatever the chain's transforms say, with
 /// `spent` already charged. A chain a `KeyInfo` read runs opens its URI

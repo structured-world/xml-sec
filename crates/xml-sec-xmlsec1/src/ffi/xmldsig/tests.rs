@@ -1124,6 +1124,77 @@ fn a_reference_context_holds_its_digest_after_the_operation() {
 }
 
 #[test]
+fn a_signing_canonicalization_method_reads_under_the_signing_policy() {
+    // The CanonicalizationMethod is read before any signing transform joins
+    // the chain: its InclusiveNamespaces without PrefixList is still decided
+    // by the signing policy, not the verification one.
+    own_process();
+    xml_sec_libxml2::policy::republish(
+        |verification| {
+            verification.xml.absent_prefix_list = xml_sec::policy::AbsentPrefixList::Refuse;
+        },
+        |signing| {
+            signing.xml.absent_prefix_list = xml_sec::policy::AbsentPrefixList::NoPrefix;
+        },
+    )
+    .expect("the library policy compiles");
+    let template = concat!(
+        "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data>",
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">",
+        "<ec:InclusiveNamespaces xmlns:ec=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "</CanonicalizationMethod>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"#data\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/>",
+        "</Signature></Envelope>"
+    );
+    // SAFETY: the library, a document, a key and a context set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
+        let signature = xmlSecFindNode(
+            xsDocGetRootElement(doc),
+            c"Signature".as_ptr().cast(),
+            c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+        );
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        assert_eq!(xmlSecDSigCtxSign(ctx, signature), 0);
+        xmlSecDSigCtxDestroy(ctx);
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        assert_eq!(
+            xmlSecDSigCtxVerify(ctx, signature),
+            -1,
+            "the verification policy refuses the parameter"
+        );
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
 fn one_uri_under_two_bases_names_two_resources() {
     // `payload.bin` resolves against each Reference's own XML Base (RFC 3986
     // section 5.2): the two references name two resources, each read and

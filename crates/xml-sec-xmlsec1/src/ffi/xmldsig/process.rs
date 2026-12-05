@@ -201,6 +201,12 @@ unsafe fn begin_run(ctx: &mut XmlSecDSigCtx, pinned: &Pinned) -> super::super::r
     // SAFETY: by the caller's contract; the context's own slot and chain.
     unsafe {
         super::super::transforms::ctx::restart_run(&raw mut ctx.transform_ctx, pinned);
+        // The methods are read before a signing transform joins the chain,
+        // so a signing run names its side here rather than leave the first
+        // read to fix verification's.
+        if let Some(side) = super::super::transforms::ctx::operation_side(ctx.operation) {
+            super::super::transforms::ctx::serve_side(&raw mut ctx.transform_ctx, side);
+        }
         super::super::resources::hand_to_run(&mut ctx.reserved1, &raw mut ctx.transform_ctx)
     }
 }

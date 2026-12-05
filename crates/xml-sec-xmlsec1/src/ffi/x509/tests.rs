@@ -571,6 +571,32 @@ fn an_empty_value_follows_the_policy_of_the_reading_operation() {
 }
 
 #[test]
+fn the_library_ignores_empty_values_for_every_operation() {
+    // The library's compatible profile reads an empty X509Certificate as
+    // libxmlsec1 does, whichever operation reads the key.
+    crate::ffi::tests::own_process();
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+               <X509Certificate/></X509Data></KeyInfo>";
+    // SAFETY: a manager created and destroyed here.
+    unsafe {
+        let mngr = default_manager(&[LEAF]);
+        for operation in [
+            0,
+            crate::ffi::transforms::OPERATION_SIGN,
+            crate::ffi::transforms::OPERATION_ENCRYPT,
+            crate::ffi::transforms::OPERATION_DECRYPT,
+        ] {
+            assert_eq!(
+                read_key_info_for(mngr, xml, operation).0,
+                0,
+                "operation {operation}"
+            );
+        }
+        xmlSecKeysMngrDestroy(mngr);
+    }
+}
+
+#[test]
 fn an_empty_digest_selects_no_certificate() {
     // An X509Digest naming its algorithm but holding no digest constrains
     // nothing: libxmlsec1 takes the X509Data as empty rather than search the

@@ -975,6 +975,38 @@ pub fn parse_signed_info(signed_info_node: Node) -> Result<SignedInfo, ParseErro
     )
 }
 
+/// [`parse_signed_info`] under a verification policy's resource limits and
+/// XML reading, as the verification of the signature reads it.
+///
+/// # Errors
+///
+/// As [`parse_signed_info`], with `policy`'s limits and readings.
+///
+/// # Examples
+///
+/// ```
+/// use xml_sec::policy::{AbsentPrefixList, VerificationPolicy};
+/// use xml_sec::xmldsig::parse_signed_info_with_policy;
+///
+/// let xml = r#"<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#"><CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"><ec:InclusiveNamespaces xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#"/></CanonicalizationMethod><SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><Reference URI=""><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</DigestValue></Reference></SignedInfo>"#;
+/// let doc = xml_sec::Document::parse(xml)?;
+/// let mut policy = VerificationPolicy::default();
+/// assert!(parse_signed_info_with_policy(doc.root_element(), &policy).is_err());
+/// policy.xml.absent_prefix_list = AbsentPrefixList::NoPrefix;
+/// assert!(parse_signed_info_with_policy(doc.root_element(), &policy).is_ok());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn parse_signed_info_with_policy(
+    signed_info_node: Node,
+    policy: &crate::policy::VerificationPolicy,
+) -> Result<SignedInfo, ParseError> {
+    parse_signed_info_with_xpath_budget(
+        signed_info_node,
+        &mut transforms::XPathSignatureParseBudget::from_resources(&policy.resources, policy.xml),
+        &policy.resources,
+    )
+}
+
 pub(crate) fn parse_signed_info_with_xpath_budget(
     signed_info_node: Node,
     xpath_budget: &mut transforms::XPathSignatureParseBudget,
@@ -2823,14 +2855,16 @@ pub(crate) fn parse_x509_data_in_session(
             (Some(XMLDSIG_NS), "X509Certificate") => {
                 ensure_no_element_children(child, "X509Certificate")?;
                 ensure_x509_data_entry_budget(&info)?;
+                // Only a certificate that carries a value is a candidate, and
+                // it is admitted before its bytes are decoded; an ignored
+                // empty element names none.
                 let Some(cert) =
-                    decode_x509_base64(child, "X509Certificate", total_binary_len, values)?
+                    decode_x509_base64(child, "X509Certificate", total_binary_len, values, || {
+                        charge_embedded_key_candidate(embedded_key_candidates, resources)
+                    })?
                 else {
                     continue;
                 };
-                // Only a certificate that carries a value is a candidate; an
-                // ignored empty element names none.
-                charge_embedded_key_candidate(embedded_key_candidates, resources)?;
                 let parsed_cert = parse_x509_certificate_in(cert.as_slice(), certificates)?;
                 info.parsed_certificates.push(parsed_cert);
                 info.certificates.push(cert);
@@ -2853,14 +2887,18 @@ pub(crate) fn parse_x509_data_in_session(
             (Some(XMLDSIG_NS), "X509SKI") => {
                 ensure_no_element_children(child, "X509SKI")?;
                 ensure_x509_data_entry_budget(&info)?;
-                if let Some(ski) = decode_x509_base64(child, "X509SKI", total_binary_len, values)? {
+                if let Some(ski) =
+                    decode_x509_base64(child, "X509SKI", total_binary_len, values, || Ok(()))?
+                {
                     info.skis.push(ski);
                 }
             }
             (Some(XMLDSIG_NS), "X509CRL") => {
                 ensure_no_element_children(child, "X509CRL")?;
                 ensure_x509_data_entry_budget(&info)?;
-                if let Some(crl) = decode_x509_base64(child, "X509CRL", total_binary_len, values)? {
+                if let Some(crl) =
+                    decode_x509_base64(child, "X509CRL", total_binary_len, values, || Ok(()))?
+                {
                     info.crls.push(crl);
                 }
             }
@@ -2871,7 +2909,7 @@ pub(crate) fn parse_x509_data_in_session(
                 // A digest-less X509Digest names no certificate whatever its
                 // Algorithm, as libxmlsec1 takes it under `Ignore`.
                 if let Some(digest) =
-                    decode_x509_base64(child, "X509Digest", total_binary_len, values)?
+                    decode_x509_base64(child, "X509Digest", total_binary_len, values, || Ok(()))?
                 {
                     info.digests.push((algorithm.to_string(), digest));
                 }
@@ -3963,7 +4001,8 @@ fn add_x509_data_usage(total_binary_len: &mut usize, delta: usize) -> Result<(),
 }
 
 /// The value of the `X509Data` child `node`; `None` for one that carries
-/// none when `empty` ignores it.
+/// none when `empty` ignores it. `admit` runs once the element is known to
+/// carry a value, before its bytes are reserved or decoded.
 fn decode_x509_base64(
     node: Node<'_, '_>,
     element_name: &'static str,
@@ -3972,6 +4011,7 @@ fn decode_x509_base64(
         &crate::policy::ResourcePolicy,
         crate::policy::EmptyX509Values,
     ),
+    admit: impl FnOnce() -> Result<(), ParseError>,
 ) -> Result<Option<Vec<u8>>, ParseError> {
     let payload = super::whitespace::XmlBase64Payload::bounded(
         node,
@@ -3997,6 +4037,7 @@ fn decode_x509_base64(
             "{element_name} must not be empty"
         )));
     }
+    admit()?;
     if payload.decoded_len > MAX_X509_DECODED_BINARY_LEN {
         return Err(ParseError::InvalidStructure(format!(
             "{element_name} exceeds maximum allowed binary length"
@@ -5319,6 +5360,45 @@ BA== </Modulus>
         assert!(check(&data(" "), EmptyX509Values::Ignore).is_ok());
         assert!(check(&data(" "), EmptyX509Values::Refuse).is_err());
         assert!(check(&data("AAAA"), EmptyX509Values::Ignore).is_err());
+    }
+
+    #[test]
+    fn a_populated_certificate_is_a_candidate_before_it_is_decoded() {
+        // The candidate allowance refuses a populated certificate before its
+        // bytes are reserved or decoded, so the candidate limit, not a later
+        // size limit, is what the parse reports.
+        use crate::policy::{ResourcePolicy, XmlInputPolicy};
+        let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+                   <X509Certificate>AAAA</X509Certificate></X509Data></KeyInfo>";
+        let doc = Document::parse(xml).unwrap();
+        let resources = ResourcePolicy {
+            max_key_candidates: 0,
+            max_external_resource_bytes: 1,
+            ..ResourcePolicy::default()
+        };
+        let error = parse_key_info_in_session(
+            doc.root_element(),
+            crate::provider::default_provider(),
+            &XmlBaseResolutionBudget::default(),
+            &resources,
+            SourceContext {
+                xml: XmlInputPolicy::default(),
+                ..SourceContext::default()
+            },
+            None,
+            &mut KeyInfoParseUsage::new(&resources),
+        )
+        .expect_err("no candidate is admitted");
+        assert!(
+            matches!(
+                error,
+                ParseError::Policy(crate::policy::PolicyViolation::ResourceLimit {
+                    resource: crate::policy::resource_name::KEY_CANDIDATES,
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -7594,23 +7674,32 @@ BA== </Modulus>
     #[test]
     fn parse_signed_info_rejects_a_second_inclusive_namespaces() {
         // One InclusiveNamespaces parameter, as the replay parser and the
-        // transform parser read it; a second one is refused, not dropped.
-        let xml = r#"<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#"
+        // transform parser read it; a second one is refused, not dropped,
+        // while the first alone reads.
+        let parse = |second: &str| {
+            let xml = format!(
+                r#"<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#"
                                  xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#">
             <CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#">
-                <ec:InclusiveNamespaces/><ec:InclusiveNamespaces PrefixList="a"/>
+                <ec:InclusiveNamespaces PrefixList=""/>{second}
             </CanonicalizationMethod>
             <SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
             <Reference URI="">
                 <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
                 <DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</DigestValue>
             </Reference>
-        </SignedInfo>"#;
-        let doc = Document::parse(xml).unwrap();
-        assert!(matches!(
-            parse_signed_info(doc.root_element()),
-            Err(ParseError::InvalidStructure(_))
-        ));
+        </SignedInfo>"#
+            );
+            let doc = Document::parse(&xml).unwrap();
+            parse_signed_info(doc.root_element()).map(|_| ())
+        };
+        assert!(parse("").is_ok());
+        match parse(r#"<ec:InclusiveNamespaces PrefixList="a"/>"#) {
+            Err(ParseError::InvalidStructure(reason)) => {
+                assert!(reason.contains("more than one"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 
     // ── parse_signed_info: error cases ───────────────────────────────

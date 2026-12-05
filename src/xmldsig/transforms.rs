@@ -4449,7 +4449,6 @@ impl XPathSignatureParseBudget {
         )
     }
 
-    #[cfg(any(test, feature = "xmldsig-sign"))]
     pub(crate) fn from_resources(
         resources: &crate::policy::ResourcePolicy,
         xml: crate::policy::XmlInputPolicy,
@@ -6560,17 +6559,25 @@ mod tests {
     #[test]
     fn parse_transforms_rejects_a_second_inclusive_namespaces() {
         // Exclusive C14N section 4 defines one InclusiveNamespaces parameter:
-        // a second one is refused rather than its PrefixList dropped.
-        let xml = "<Transforms xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
-                   xmlns:ec=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
-                   <Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
-                   <ec:InclusiveNamespaces/><ec:InclusiveNamespaces PrefixList=\"a\"/>\
-                   </Transform></Transforms>";
-        let doc = Document::parse(xml).unwrap();
-        assert!(matches!(
-            parse_transforms(doc.root_element()),
-            Err(TransformError::UnsupportedTransform(_))
-        ));
+        // a second one is refused rather than its PrefixList dropped, while
+        // the first alone reads.
+        let chain = |second: &str| {
+            let xml = format!(
+                "<Transforms xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+                 xmlns:ec=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
+                 <Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\">\
+                 <ec:InclusiveNamespaces PrefixList=\"\"/>{second}</Transform></Transforms>"
+            );
+            let doc = Document::parse(&xml).unwrap();
+            parse_transforms(doc.root_element()).map(|chain| chain.len())
+        };
+        assert_eq!(chain("").expect("one parameter reads"), 1);
+        match chain("<ec:InclusiveNamespaces PrefixList=\"a\"/>") {
+            Err(TransformError::UnsupportedTransform(reason)) => {
+                assert!(reason.contains("more than one"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 
     #[test]
