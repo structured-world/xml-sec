@@ -1073,6 +1073,8 @@ fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy
         resources: xmlsec_compatibility_resources(invocation),
         ..SigningPolicy::default()
     };
+    // A template's parameters read as the profile reads documents.
+    policy.xml.absent_prefix_list = xmlsec_compatibility_xml_reading().absent_prefix_list;
     (policy.rsa_keys, policy.dsa_keys) = xmlsec_compatibility_key_sizes();
     if invocation.values("url-map").next().is_some() {
         policy.uris.references = UriTypeSet::ALL;
@@ -1614,6 +1616,7 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
     policy.xml.x509_name_syntax = reading.x509_name_syntax;
     policy.xml.dh_key_value_group = reading.dh_key_value_group;
     policy.xml.empty_x509_values = reading.empty_x509_values;
+    policy.xml.absent_prefix_list = reading.absent_prefix_list;
     policy.key_trust.allowed_legacy_signature_algorithms = BTreeSet::from([
         SignatureAlgorithm::RsaSha1,
         SignatureAlgorithm::RsaPssSha1,
@@ -6170,6 +6173,10 @@ fn xmlsec_compatibility_encryption_policy() -> EncryptionPolicy {
             ]
             .into(),
         ),
+        xml: XmlInputPolicy {
+            absent_prefix_list: xmlsec_compatibility_xml_reading().absent_prefix_list,
+            ..XmlInputPolicy::default()
+        },
         ..EncryptionPolicy::default()
     }
 }
@@ -6330,6 +6337,7 @@ fn xmlsec_compatibility_decryption_policy() -> DecryptionPolicy {
             x509_name_syntax: reading.x509_name_syntax,
             dh_key_value_group: reading.dh_key_value_group,
             empty_x509_values: reading.empty_x509_values,
+            absent_prefix_list: reading.absent_prefix_list,
             ..XmlInputPolicy::default()
         },
         key_establishment: compatibility.key_establishment,

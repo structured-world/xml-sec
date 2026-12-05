@@ -29,6 +29,7 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         enforce_current_transform_allowed(allowed, uri, work).map_err(processing)?;
         super::super::super::parse::parse_replay_canonicalization_method(
             method,
+            self.context.policy.xml.absent_prefix_list,
             &crate::c14n::scratch::Accounted(work),
         )
         .map_err(replay_parse_failure)

@@ -1021,7 +1021,10 @@ fn native_stylesheet_capture_obeys_operation_work() {
         max_xslt_work: 1000,
         ..Default::default()
     };
-    let mut parse = super::super::XPathSignatureParseBudget::from_resources(&resources);
+    let mut parse = super::super::XPathSignatureParseBudget::from_resources(
+        &resources,
+        crate::policy::XmlInputPolicy::default(),
+    );
     let result = super::super::parse_transforms_with_budget(document.root_element(), &mut parse);
     assert!(
         matches!(

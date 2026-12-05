@@ -90,9 +90,10 @@ impl<'a> SharedKeySourceParseBudget<'a> {
             retained_cipher_bytes: 0,
             transforms: match references {
                 Some(context) => context.transform_parse_budget(),
-                None => {
-                    crate::xmldsig::transforms::XPathSignatureParseBudget::from_resources(resources)
-                }
+                None => crate::xmldsig::transforms::XPathSignatureParseBudget::from_resources(
+                    resources,
+                    *policy.xml,
+                ),
             },
             key_info: crate::xmldsig::parse::KeyInfoParsingSession::new(resources)
                 .map_err(super::agreement::map_key_info_error)?
@@ -2447,8 +2448,10 @@ fn normalize_base64(value: &str) -> Result<String, XmlEncError> {
         format!("<CipherData xmlns='{XMLENC_NS}'><CipherValue>{value}</CipherValue></CipherData>");
     let document = Document::parse(&xml).expect("base64 test text forms XML");
     let policy = crate::policy::DecryptionPolicy::default();
-    let mut budget =
-        crate::xmldsig::transforms::XPathSignatureParseBudget::from_resources(&policy.resources);
+    let mut budget = crate::xmldsig::transforms::XPathSignatureParseBudget::from_resources(
+        &policy.resources,
+        policy.xml,
+    );
     let CipherData::Value { value } = parse_cipher_data(
         document.root_element(),
         false,

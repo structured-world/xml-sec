@@ -2,18 +2,18 @@
 
 use super::PolicyIdentity;
 use super::clock::Instant;
+use super::{
+    AbsentPrefixList, DhKeyValueGroup, DigestAlgorithm, EmptyX509Values, KemContentAuthentication,
+    KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm, KeyEstablishmentPolicy,
+    KeySourceKind, KeySourcePolicy, PolicyViolation, RelationshipTargetModeSemantics,
+    RequestSelections, RsaPssPermission, SameDocumentIdSemantics, SignatureAlgorithm,
+    SigningPolicy, TransformPolicy, TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy,
+    UriTypeSet, VerificationPolicy, X509NameSyntax, XadesSyntax, XsltStylesheetSemantics,
+};
 #[cfg(feature = "xmlenc")]
 use super::{
     DataEncryptionAlgorithm, DecryptionPolicy, EncryptionPolicy, KeyTransportAlgorithm,
     KeyWrapAlgorithm, OaepDigestAlgorithm,
-};
-use super::{
-    DhKeyValueGroup, DigestAlgorithm, EmptyX509Values, KemContentAuthentication, KemSignatureTrust,
-    KeyAgreementAlgorithm, KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourceKind,
-    KeySourcePolicy, PolicyViolation, RelationshipTargetModeSemantics, RequestSelections,
-    RsaPssPermission, SameDocumentIdSemantics, SignatureAlgorithm, SigningPolicy, TransformPolicy,
-    TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy,
-    X509NameSyntax, XadesSyntax, XsltStylesheetSemantics,
 };
 use crate::provider::{CryptoProvider, KeyEncapsulationAlgorithm, ProviderCapability};
 use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, sync::Arc};
@@ -488,6 +488,22 @@ fn profile_policies(
         .flatten()
         {
             resources.max_relationship_source_ids = LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS;
+        }
+    }
+    // libxmlsec1 reads an `InclusiveNamespaces` without `PrefixList` as
+    // naming no prefix, in templates and in documents alike.
+    if compatibility {
+        verification.xml.absent_prefix_list = AbsentPrefixList::NoPrefix;
+        signing.xml.absent_prefix_list = AbsentPrefixList::NoPrefix;
+        #[cfg(feature = "xmlenc")]
+        for xml in [
+            encryption.as_mut().map(|policy| &mut policy.xml),
+            decryption.as_mut().map(|policy| &mut policy.xml),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            xml.absent_prefix_list = AbsentPrefixList::NoPrefix;
         }
     }
     // The compatibility profiles keep the canonical `max_key_info_children`

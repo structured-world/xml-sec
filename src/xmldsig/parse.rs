@@ -1006,7 +1006,9 @@ pub(crate) fn parse_signed_info_with_pending_digests(
         C14nAlgorithm::from_uri(c14n_uri).ok_or_else(|| ParseError::UnsupportedAlgorithm {
             uri: c14n_uri.to_string(),
         })?;
-    if let Some(prefix_list) = parse_inclusive_prefixes(c14n_node) {
+    if let Some(prefix_list) =
+        parse_inclusive_prefixes(c14n_node, xpath_budget.absent_prefix_list())?
+    {
         if c14n_method.mode() == crate::c14n::C14nMode::Exclusive1_0 {
             c14n_method = c14n_method.with_prefix_list(prefix_list);
         } else {
@@ -2293,29 +2295,47 @@ fn required_algorithm_attr<'a>(
 ///
 /// This mirrors transform parsing for Exclusive C14N and keeps `SignedInfo`
 /// canonicalization parameters lossless.
-fn parse_inclusive_prefixes<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+fn parse_inclusive_prefixes<'a>(
+    node: Node<'a, '_>,
+    absent: crate::policy::AbsentPrefixList,
+) -> Result<Option<&'a str>, ParseError> {
     const EXCLUSIVE_C14N_NS_URI: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
 
+    let mut prefixes = None;
     for child in node.children() {
         if child.is_element() {
             let tag = child.tag_name();
             if tag.name() == "InclusiveNamespaces" && tag.namespace() == Some(EXCLUSIVE_C14N_NS_URI)
             {
-                // PrefixList is an optional unqualified attribute: absent, or
-                // only in a namespace, it names no prefix (Exclusive XML
-                // Canonicalization, InclusiveNamespaces PrefixList).
-                return Some(child.attribute("PrefixList").unwrap_or_default());
+                // Exclusive C14N section 4 defines one InclusiveNamespaces
+                // parameter; a second one would otherwise be dropped unread.
+                if prefixes.is_some() {
+                    return Err(ParseError::InvalidStructure(
+                        "more than one <InclusiveNamespaces> parameter".into(),
+                    ));
+                }
+                // The DTD declares only the unqualified PrefixList, so one in
+                // a namespace is no PrefixList; the policy decides its absence.
+                prefixes = Some(
+                    absent
+                        .prefix_list(child.attribute("PrefixList"))
+                        .ok_or_else(|| {
+                            ParseError::InvalidStructure(
+                                "missing PrefixList attribute on <InclusiveNamespaces>".into(),
+                            )
+                        })?,
+                );
             }
         }
     }
-
-    None
+    Ok(prefixes)
 }
 
 /// Read the original timestamp method, not a caller-supplied algorithm hint.
 /// The current query pays for every inspected node and owns each diagnostic.
 pub(crate) fn parse_replay_canonicalization_method<'a, 's, S: transforms::ParseStorage<'s>>(
     node: Node<'a, '_>,
+    absent: crate::policy::AbsentPrefixList,
     scratch: &S,
 ) -> Result<(C14nAlgorithm, Option<&'a str>), ParseError> {
     element_mismatch(node, "CanonicalizationMethod", XMLDSIG_NS, "ds", scratch)?;
@@ -2353,8 +2373,16 @@ pub(crate) fn parse_replay_canonicalization_method<'a, 's, S: transforms::ParseS
         scratch
             .charge(child.attributes().len())
             .map_err(super::types::TransformError::from)?;
-        // An absent PrefixList names no prefix, as for any transform.
-        prefixes = Some(child.attribute("PrefixList").unwrap_or_default());
+        // The policy decides an absent PrefixList, as for any transform.
+        prefixes = Some(
+            absent
+                .prefix_list(child.attribute("PrefixList"))
+                .ok_or_else(|| {
+                    scratch.structure(format_args!(
+                        "missing PrefixList attribute on <InclusiveNamespaces>"
+                    ))
+                })?,
+        );
     }
     Ok((algorithm, prefixes))
 }
@@ -2793,7 +2821,6 @@ pub(crate) fn parse_x509_data_in_session(
     for child in element_children(node) {
         match (child.tag_name().namespace(), child.tag_name().name()) {
             (Some(XMLDSIG_NS), "X509Certificate") => {
-                charge_embedded_key_candidate(embedded_key_candidates, resources)?;
                 ensure_no_element_children(child, "X509Certificate")?;
                 ensure_x509_data_entry_budget(&info)?;
                 let Some(cert) =
@@ -2801,6 +2828,9 @@ pub(crate) fn parse_x509_data_in_session(
                 else {
                     continue;
                 };
+                // Only a certificate that carries a value is a candidate; an
+                // ignored empty element names none.
+                charge_embedded_key_candidate(embedded_key_candidates, resources)?;
                 let parsed_cert = parse_x509_certificate_in(cert.as_slice(), certificates)?;
                 info.parsed_certificates.push(parsed_cert);
                 info.certificates.push(cert);
@@ -2861,16 +2891,28 @@ pub(crate) fn parse_x509_data_in_session(
 
 /// Check untrusted selector requests before parsing hashes embedded certificates.
 /// This borrows the operation's existing policy, without a parallel policy knob.
+/// An empty `X509Digest` that `empty` ignores names no digest, so its
+/// `Algorithm` is not checked.
 pub(crate) fn validate_x509_digest_policy(
     node: Node,
+    empty: crate::policy::EmptyX509Values,
     check: &impl Fn(DigestAlgorithm) -> Result<(), crate::policy::PolicyViolation>,
 ) -> Result<(), ParseError> {
-    fn check_data(
-        data: Node,
-        check: &impl Fn(DigestAlgorithm) -> Result<(), crate::policy::PolicyViolation>,
-    ) -> Result<(), ParseError> {
+    let check_data = |data: Node| -> Result<(), ParseError> {
         for child in element_children(data) {
             if child.has_tag_name((XMLDSIG11_NS, "X509Digest")) {
+                let absent = empty == crate::policy::EmptyX509Values::Ignore
+                    && child.children().all(|text| {
+                        !text.is_text()
+                            || text
+                                .text()
+                                .unwrap_or_default()
+                                .bytes()
+                                .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+                    });
+                if absent {
+                    continue;
+                }
                 let uri = required_algorithm_attr(child, "X509Digest")?;
                 // Unknown URIs retain the parser/resolver's unsupported-
                 // algorithm error, not a policy denial; no primitive can run
@@ -2881,13 +2923,13 @@ pub(crate) fn validate_x509_digest_policy(
             }
         }
         Ok(())
-    }
+    };
     if node.has_tag_name((XMLDSIG_NS, "X509Data")) {
-        return check_data(node, check);
+        return check_data(node);
     }
     for child in element_children(node) {
         if child.has_tag_name((XMLDSIG_NS, "X509Data")) {
-            check_data(child, check)?;
+            check_data(child)?;
         }
     }
     Ok(())
@@ -5253,6 +5295,72 @@ BA== </Modulus>
     }
 
     #[test]
+    fn an_ignored_empty_digest_skips_the_digest_policy_preflight() {
+        // An empty X509Digest under `Ignore` is an absent value: the digest
+        // policy is not asked about its Algorithm, while a populated digest
+        // and an empty one under `Refuse` still are.
+        use crate::policy::EmptyX509Values;
+        let check = |xml: &str, empty| {
+            let doc = Document::parse(xml).unwrap();
+            validate_x509_digest_policy(doc.root_element(), empty, &|_| {
+                Err(crate::policy::PolicyViolation::KeyTrust {
+                    reason: "digest refused",
+                })
+            })
+        };
+        let data = |content: &str| {
+            format!(
+                "<X509Data xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+                 xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\">\
+                 <dsig11:X509Digest Algorithm=\"http://www.w3.org/2000/09/xmldsig#sha1\">\
+                 {content}</dsig11:X509Digest></X509Data>"
+            )
+        };
+        assert!(check(&data(" "), EmptyX509Values::Ignore).is_ok());
+        assert!(check(&data(" "), EmptyX509Values::Refuse).is_err());
+        assert!(check(&data("AAAA"), EmptyX509Values::Ignore).is_err());
+    }
+
+    #[test]
+    fn an_ignored_empty_certificate_is_no_key_candidate() {
+        // Under `Ignore` an empty X509Certificate names no certificate, so it
+        // spends no key-candidate allowance: with an allowance of one, the
+        // real certificate after it is still read.
+        use crate::policy::{EmptyX509Values, ResourcePolicy, XmlInputPolicy};
+        let xml = format!(
+            "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+             <X509Certificate/><X509Certificate>{}</X509Certificate>\
+             </X509Data></KeyInfo>",
+            fixture_rsa_cert_base64()
+        );
+        let doc = Document::parse(&xml).unwrap();
+        let resources = ResourcePolicy {
+            max_key_candidates: 1,
+            ..ResourcePolicy::default()
+        };
+        let key_info = parse_key_info_in_session(
+            doc.root_element(),
+            crate::provider::default_provider(),
+            &XmlBaseResolutionBudget::default(),
+            &resources,
+            SourceContext {
+                xml: XmlInputPolicy {
+                    empty_x509_values: EmptyX509Values::Ignore,
+                    ..XmlInputPolicy::default()
+                },
+                ..SourceContext::default()
+            },
+            None,
+            &mut KeyInfoParseUsage::new(&resources),
+        )
+        .expect("one certificate within an allowance of one");
+        match &key_info.sources[..] {
+            [KeyInfoSource::X509Data(data)] => assert_eq!(data.certificates.len(), 1),
+            other => panic!("unexpected sources: {other:?}"),
+        }
+    }
+
+    #[test]
     fn empty_x509data_values_follow_the_xml_policy() {
         // An empty X509Certificate, X509CRL, X509SKI or X509Digest carries no
         // value: refused by default, as XMLDSig gives each a base64Binary
@@ -7481,6 +7589,28 @@ BA== </Modulus>
         assert!(si.c14n_method.inclusive_prefixes().contains("ds"));
         assert!(si.c14n_method.inclusive_prefixes().contains("saml"));
         assert!(si.c14n_method.inclusive_prefixes().contains(""));
+    }
+
+    #[test]
+    fn parse_signed_info_rejects_a_second_inclusive_namespaces() {
+        // One InclusiveNamespaces parameter, as the replay parser and the
+        // transform parser read it; a second one is refused, not dropped.
+        let xml = r#"<SignedInfo xmlns="http://www.w3.org/2000/09/xmldsig#"
+                                 xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#">
+            <CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#">
+                <ec:InclusiveNamespaces/><ec:InclusiveNamespaces PrefixList="a"/>
+            </CanonicalizationMethod>
+            <SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+            <Reference URI="">
+                <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
+                <DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</DigestValue>
+            </Reference>
+        </SignedInfo>"#;
+        let doc = Document::parse(xml).unwrap();
+        assert!(matches!(
+            parse_signed_info(doc.root_element()),
+            Err(ParseError::InvalidStructure(_))
+        ));
     }
 
     // ── parse_signed_info: error cases ───────────────────────────────

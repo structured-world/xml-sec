@@ -1223,6 +1223,35 @@ pub struct XmlInputPolicy {
     /// What an empty `X509Certificate`, `X509CRL`, `X509SKI` or `X509Digest`
     /// is.
     pub empty_x509_values: EmptyX509Values,
+    /// What an Exclusive C14N `InclusiveNamespaces` without an unqualified
+    /// `PrefixList` is.
+    pub absent_prefix_list: AbsentPrefixList,
+}
+
+/// What an Exclusive C14N `InclusiveNamespaces` parameter without an
+/// unqualified `PrefixList` attribute is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AbsentPrefixList {
+    /// Refused: the Exclusive C14N DTD declares `PrefixList` `#REQUIRED` and
+    /// section 4 describes the parameter as the element with that attribute;
+    /// only its value may be empty.
+    #[default]
+    Refuse,
+    /// libxmlsec1: the parameter names no prefix, as an empty `PrefixList`.
+    NoPrefix,
+}
+
+impl AbsentPrefixList {
+    /// The `PrefixList` of an `InclusiveNamespaces` element whose unqualified
+    /// attribute is `attribute`, or `None` when the parameter is refused.
+    #[must_use]
+    pub fn prefix_list(self, attribute: Option<&str>) -> Option<&str> {
+        match (attribute, self) {
+            (Some(list), _) => Some(list),
+            (None, Self::NoPrefix) => Some(""),
+            (None, Self::Refuse) => None,
+        }
+    }
 }
 
 /// What an `X509Data` child that carries no value is: an empty

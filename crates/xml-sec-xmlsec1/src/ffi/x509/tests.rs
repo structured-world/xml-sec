@@ -365,9 +365,23 @@ unsafe fn read_key_info(
     mngr: *mut crate::ffi::keysmngr::XmlSecKeysMngr,
     xml: &str,
 ) -> (std::ffi::c_int, bool) {
+    // SAFETY: by the caller's contract.
+    unsafe { read_key_info_for(mngr, xml, 0) }
+}
+
+/// [`read_key_info`] by a context of `operation`.
+///
+/// # Safety
+/// As for [`read_key_info`].
+unsafe fn read_key_info_for(
+    mngr: *mut crate::ffi::keysmngr::XmlSecKeysMngr,
+    xml: &str,
+    operation: std::ffi::c_int,
+) -> (std::ffi::c_int, bool) {
     // SAFETY: by the caller's contract; the objects made here are released.
     unsafe {
         let ctx = xmlSecKeyInfoCtxCreate(mngr);
+        (*ctx).operation = operation;
         (*ctx).certs_verification_time = super::time_of(AT).expect("a representable time");
         let enabled = &raw mut (*ctx).enabled_key_data;
         assert_eq!(xmlSecPtrListAdd(enabled, x509_data().cast_mut().cast()), 0);
@@ -518,6 +532,41 @@ fn an_empty_value_follows_the_operations_xml_policy() {
             assert_eq!(read_key_info(mngr, xml).0, read, "{empty:?}");
             xmlSecKeysMngrDestroy(mngr);
         }
+    }
+}
+
+#[test]
+fn an_empty_value_follows_the_policy_of_the_reading_operation() {
+    // A decryption's KeyInfo reads empty values under the decryption
+    // policy, not the verification one, as its other settings are read.
+    crate::ffi::tests::own_process();
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+               <X509Certificate/></X509Data></KeyInfo>";
+    policy::republish(
+        |verification| {
+            verification.resources.max_key_candidates = 64;
+            verification.xml.empty_x509_values = xml_sec::policy::EmptyX509Values::Ignore;
+        },
+        |_| {},
+    )
+    .expect("the library policy compiles");
+    xml_sec_libxml2::policy::republish_encryption(
+        |_| {},
+        |decryption| {
+            decryption.xml.empty_x509_values = xml_sec::policy::EmptyX509Values::Refuse;
+        },
+    )
+    .expect("the library policy compiles");
+    // SAFETY: a manager created and destroyed here.
+    unsafe {
+        let mngr = default_manager(&[LEAF]);
+        assert_eq!(read_key_info(mngr, xml).0, 0, "verification ignores it");
+        assert_eq!(
+            read_key_info_for(mngr, xml, crate::ffi::transforms::OPERATION_DECRYPT).0,
+            -1,
+            "decryption refuses it"
+        );
+        xmlSecKeysMngrDestroy(mngr);
     }
 }
 

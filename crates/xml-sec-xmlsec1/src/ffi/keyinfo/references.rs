@@ -125,7 +125,7 @@ struct Terms<'a> {
 ///
 /// # Safety
 /// `ctx` is a context whose slot is null or a pin.
-pub(super) unsafe fn read_side(ctx: *const XmlSecKeyInfoCtx) -> policy::Side {
+pub(crate) unsafe fn read_side(ctx: *const XmlSecKeyInfoCtx) -> policy::Side {
     // SAFETY: by the caller's contract.
     let (operation, served) = unsafe {
         (

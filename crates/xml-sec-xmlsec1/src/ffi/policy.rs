@@ -122,6 +122,27 @@ impl<'a> OperationPolicy<'a> {
         }
     }
 
+    /// What the operation takes an empty `X509Data` value for.
+    pub(crate) fn empty_x509_values(self) -> xml_sec::policy::EmptyX509Values {
+        match self {
+            Self::Verify(policy) => policy.xml.empty_x509_values,
+            Self::Sign(policy) => policy.xml.empty_x509_values,
+            Self::Encrypt(policy) => policy.xml.empty_x509_values,
+            Self::Decrypt(policy) => policy.xml.empty_x509_values,
+        }
+    }
+
+    /// What the operation takes an `InclusiveNamespaces` without
+    /// `PrefixList` for.
+    pub(crate) fn absent_prefix_list(self) -> xml_sec::policy::AbsentPrefixList {
+        match self {
+            Self::Verify(policy) => policy.xml.absent_prefix_list,
+            Self::Sign(policy) => policy.xml.absent_prefix_list,
+            Self::Encrypt(policy) => policy.xml.absent_prefix_list,
+            Self::Decrypt(policy) => policy.xml.absent_prefix_list,
+        }
+    }
+
     /// The URI-class permissions of the operation.
     fn uris(self) -> xml_sec::policy::UriPolicy {
         match self {

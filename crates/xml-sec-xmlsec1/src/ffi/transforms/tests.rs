@@ -342,9 +342,31 @@ fn exclusive_prefixes(inclusive: &str) -> Option<Vec<String>> {
     }
 }
 
-/// The exclusive C14N `PrefixList` is an optional unqualified attribute of
-/// XML whitespace separated prefixes, as libxmlsec1 reads it: a missing one
-/// includes no prefix, and a namespaced `p:PrefixList` is not it.
+/// An operation whose policy refuses an absent `PrefixList` refuses the
+/// transform, as the core refuses its own; the library's compatible profile
+/// reads one as naming no prefix.
+#[test]
+fn an_absent_prefix_list_follows_the_operations_policy() {
+    crate::ffi::tests::own_process();
+    xml_sec_libxml2::policy::republish(
+        |verification| {
+            verification.xml.absent_prefix_list = xml_sec::policy::AbsentPrefixList::Refuse;
+        },
+        |_| {},
+    )
+    .expect("the library policy compiles");
+    assert_eq!(exclusive_prefixes(""), None);
+    assert_eq!(exclusive_prefixes("p:PrefixList=\"a\""), None);
+    assert_eq!(
+        exclusive_prefixes("PrefixList=\"a\""),
+        Some(vec!["a".to_owned()])
+    );
+}
+
+/// The exclusive C14N `PrefixList` is an unqualified attribute of XML
+/// whitespace separated prefixes; under the library's compatible profile a
+/// missing one includes no prefix, as libxmlsec1 reads it, and a namespaced
+/// `p:PrefixList` is not it.
 #[test]
 fn an_exclusive_prefix_list_is_unqualified_optional_and_whitespace_separated() {
     assert_eq!(exclusive_prefixes(""), Some(vec![]));

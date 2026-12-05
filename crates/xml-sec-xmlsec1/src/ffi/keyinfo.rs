@@ -50,6 +50,7 @@ use super::xmltree::{
 use super::{contain, free, malloc, policy, write_stream};
 
 mod references;
+pub(crate) use references::read_side;
 #[cfg(test)]
 mod tests;
 pub(crate) use references::{

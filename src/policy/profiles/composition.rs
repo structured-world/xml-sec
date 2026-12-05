@@ -1,7 +1,7 @@
 use super::{PolicySet, PolicyValidity, SignatureConstraints, configuration};
 use crate::policy::{
-    CertificateSignatureAlgorithms, DetachedDigestAttestation, DsaKeyPolicy, EmptyDigestInput,
-    EmptyX509Values, HmacPolicy, KemContentAuthentication, KemSignatureTrust,
+    AbsentPrefixList, CertificateSignatureAlgorithms, DetachedDigestAttestation, DsaKeyPolicy,
+    EmptyDigestInput, EmptyX509Values, HmacPolicy, KemContentAuthentication, KemSignatureTrust,
     KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourcePolicy, KeyTrustPolicy,
     ManifestProcessing, PolicyViolation, ResourcePolicy, RsaKeyPolicy, RsaPssPermission,
     SigningPolicy, TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner, UriPolicy,
@@ -326,6 +326,14 @@ fn xml(a: XmlInputPolicy, b: XmlInputPolicy) -> Result<XmlInputPolicy, PolicyVio
             EmptyX509Values::Refuse
         } else {
             EmptyX509Values::Ignore
+        },
+        // A restriction: refusing the parameter is the stricter reading.
+        absent_prefix_list: if a.absent_prefix_list == AbsentPrefixList::Refuse
+            || b.absent_prefix_list == AbsentPrefixList::Refuse
+        {
+            AbsentPrefixList::Refuse
+        } else {
+            AbsentPrefixList::NoPrefix
         },
     })
 }

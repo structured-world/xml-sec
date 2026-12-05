@@ -836,12 +836,24 @@ unsafe extern "C" fn c14n_read_node(
                 errors::invalid_node(here, current, "InclusiveNamespaces", name);
                 return -1;
             }
-            // The unqualified PrefixList attribute, if any, read into the
-            // core's prefixes: the core decides what an absent one means and
-            // how the list separates, as for its own transforms.
+            // The unqualified PrefixList attribute, read into the core's
+            // prefixes: the operation's policy decides what an absent one
+            // means, and the core how the list separates, as for its own
+            // transforms.
+            let Some((pinned, side)) = run_scope(ctx, here) else {
+                return -1;
+            };
             let text = c_text(xmlSecAttrPrefixList.as_ptr())
                 .and_then(|attribute| nodes::namespaced_property(current, attribute, None));
-            for prefix in xml_sec::c14n::inclusive_prefix_tokens(text.as_deref()) {
+            let Some(prefix_list) = pinned
+                .of(side)
+                .absent_prefix_list()
+                .prefix_list(text.as_deref())
+            else {
+                errors::invalid_node_attribute(here, current, c"PrefixList", name, "missing");
+                return -1;
+            };
+            for prefix in xml_sec::c14n::inclusive_prefix_tokens(prefix_list) {
                 let prefix = prefix.as_bytes();
                 let copy = super::super::malloc(prefix.len() + 1).cast::<u8>();
                 if copy.is_null() {

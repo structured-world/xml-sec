@@ -235,6 +235,16 @@ absent value, as libxmlsec1 does, so an `X509Data` holding nothing else names
 no certificate. The `XmlSecCompatible` and `LegacyVerify` bases select
 `Ignore`; composition keeps `Refuse` when either layer selects it.
 
+`xml.absent_prefix_list` decides what an Exclusive C14N `InclusiveNamespaces`
+without an unqualified `PrefixList` attribute is, in a transform, a
+`CanonicalizationMethod` or a replayed timestamp method: `Refuse` (the default)
+refuses it, as the Exclusive C14N DTD declares `PrefixList` `#REQUIRED` and
+section 4 describes the parameter as the element carrying that attribute;
+`NoPrefix` reads it as an empty `PrefixList`, as libxmlsec1 does. A
+`PrefixList` in a namespace is no `PrefixList`. The `XmlSecCompatible` and
+`LegacyVerify` bases select `NoPrefix` for every operation; composition keeps
+`Refuse` when either layer selects it.
+
 Every `resources` value is a nonnegative integer. Field names and units follow
 the public `ResourcePolicy`; they are maxima, not evidence that a deployment can
 raise a hard safety ceiling. Their complete names are grouped here for lookup:

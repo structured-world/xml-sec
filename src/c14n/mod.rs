@@ -50,11 +50,10 @@ use crate::xml::dom::{Document, Node, NodeId};
 use ns_exclusive::ExclusiveNsRenderer;
 use ns_inclusive::InclusiveNsRenderer;
 
-/// The prefixes an Exclusive C14N `InclusiveNamespaces` element names through
-/// its `PrefixList` attribute, `None` when the element has none: the schema
-/// declares that unqualified attribute optional, and an absent one names no
-/// prefix. The value is a list separated by XML whitespace; `#default`
-/// stays as written.
+/// The prefixes an Exclusive C14N `PrefixList` value names: a list separated
+/// by XML whitespace, `#default` kept as written. Whether an element without
+/// the attribute has a list at all is the policy's
+/// [`AbsentPrefixList`](crate::policy::AbsentPrefixList).
 /// <https://www.w3.org/TR/2002/REC-xml-exc-c14n-20020718/#def-InclusiveNamespaces-PrefixList>
 ///
 /// # Examples
@@ -62,12 +61,12 @@ use ns_inclusive::InclusiveNsRenderer;
 /// ```
 /// use xml_sec::c14n::inclusive_prefix_tokens;
 ///
-/// let tokens: Vec<&str> = inclusive_prefix_tokens(Some(" a\tb #default ")).collect();
+/// let tokens: Vec<&str> = inclusive_prefix_tokens(" a\tb #default ").collect();
 /// assert_eq!(tokens, ["a", "b", "#default"]);
-/// assert_eq!(inclusive_prefix_tokens(None).count(), 0);
+/// assert_eq!(inclusive_prefix_tokens("").count(), 0);
 /// ```
-pub fn inclusive_prefix_tokens(prefix_list: Option<&str>) -> impl Iterator<Item = &str> {
-    prefix::inclusive_tokens(prefix_list.unwrap_or_default())
+pub fn inclusive_prefix_tokens(prefix_list: &str) -> impl Iterator<Item = &str> {
+    prefix::inclusive_tokens(prefix_list)
 }
 #[cfg(feature = "xmldsig")]
 use serialize::serialize_canonical_visible_with_positions_bounded;
