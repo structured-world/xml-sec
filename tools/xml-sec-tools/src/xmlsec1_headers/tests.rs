@@ -48,6 +48,27 @@ fn a_field_read_goes_through_the_accessor() {
     );
 }
 
+/// The library is built once, not by its consumer, so the header does not
+/// promise that a compile-time define changes the default `KeyInfo` flags:
+/// only the context's field does.
+#[test]
+fn the_default_flags_are_documented_as_a_runtime_setting() {
+    let header = concat!(
+        " * @details These flags are used when the key info context is created and can be\n",
+        " * changed at compile time or at runtime by setting the flags field of the\n",
+        " * xmlSecKeyInfoCtx struct.\n",
+    );
+    let adapted = String::from_utf8(adapted(header.as_bytes()).expect("UTF-8")).expect("UTF-8");
+    assert_eq!(
+        adapted,
+        concat!(
+            " * @details These flags are used when the key info context is created and can be\n",
+            " * changed at runtime by setting the flags field of the\n",
+            " * xmlSecKeyInfoCtx struct.\n",
+        )
+    );
+}
+
 /// A directory holding every header with its own name as content.
 fn installed(dir: &std::path::Path) {
     for header in HEADERS {

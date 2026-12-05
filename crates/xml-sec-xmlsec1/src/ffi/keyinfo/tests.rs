@@ -185,6 +185,91 @@ fn key_info_reference_depth_is_bounded_by_policy_whatever_the_context_says() {
 }
 
 #[test]
+fn an_xml_result_is_recognized_whatever_its_byte_order_mark_or_encoding() {
+    // The same XML element is XML with a UTF-8 byte order mark, or in UTF-16
+    // of either byte order with its mark; UTF-16 without the mark is not an
+    // XML document (XML 1.0 section 4.3.3), and DER data is not either.
+    let element = "<X509Data xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/>";
+    let utf16 = |big: bool, mark: bool| -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut push = |unit: u16| {
+            let pair = if big {
+                unit.to_be_bytes()
+            } else {
+                unit.to_le_bytes()
+            };
+            bytes.extend_from_slice(&pair);
+        };
+        if mark {
+            push(0xFEFF);
+        }
+        element.encode_utf16().for_each(&mut push);
+        bytes
+    };
+    let mut marked = vec![0xEF, 0xBB, 0xBF];
+    marked.extend_from_slice(element.as_bytes());
+    let here = crate::ffi::errors::here!("test");
+    let pinned = crate::ffi::policy::Pinned::current(here).expect("the library policy");
+    for (bytes, xml) in [
+        (element.as_bytes().to_vec(), true),
+        (marked, true),
+        (utf16(true, true), true),
+        (utf16(false, true), true),
+        (utf16(true, false), false),
+        (utf16(false, false), false),
+        (vec![0x30, 0x82, 0x01, 0x0A], false),
+    ] {
+        let found = super::references::is_xml_element(
+            &bytes,
+            here,
+            std::ptr::null(),
+            (&pinned, crate::ffi::policy::Side::Verify),
+            None,
+        );
+        assert_eq!(found, Ok(xml), "{bytes:02x?}");
+    }
+}
+
+#[test]
+fn the_xml_check_of_a_binary_retrieval_parses_within_the_reads_allowance() {
+    // Whether a binary-typed RetrievalMethod's result is XML is decided by a
+    // parse under the read's policy and its parse-work allowance: an
+    // allowance too small for the result refuses the read as a limit,
+    // rather than taking the bytes as binary data.
+    own_process();
+    crate::ffi::policy::republish(
+        |verification| verification.resources.max_xml_parse_work_bytes = 8,
+        |_| {},
+    )
+    .expect("the library policy compiles");
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\
+               <RetrievalMethod URI=\"#c\" \
+               Type=\"http://www.w3.org/2000/09/xmldsig#rawX509Certificate\"/>\
+               <X509Data Id=\"c\"><X509Certificate>AAAA</X509Certificate></X509Data>\
+               </KeyInfo>";
+    // SAFETY: a context created and destroyed here.
+    unsafe {
+        assert_eq!(xmlSecKeyDataIdsInit(), 0);
+        let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+        let enabled = &raw mut (*ctx).enabled_key_data;
+        for klass in [
+            crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass(),
+            crate::ffi::x509::data::raw_x509_cert(),
+        ] {
+            assert_eq!(xmlSecPtrListAdd(enabled, klass.cast_mut().cast()), 0);
+        }
+        let (read, reasons) = read_reported(xml, ctx);
+        assert_eq!(read, -1);
+        assert_eq!(
+            reasons.first(),
+            Some(&errors::R_INVALID_SIZE),
+            "{reasons:?}"
+        );
+        xmlSecKeyInfoCtxDestroy(ctx);
+    }
+}
+
+#[test]
 fn a_binary_retrieval_type_refuses_an_xml_element() {
     // A RetrievalMethod whose Type is read only in binary form, here a raw
     // certificate, that dereferences to an XML element is a type mismatch

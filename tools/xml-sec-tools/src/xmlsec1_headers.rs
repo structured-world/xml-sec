@@ -102,10 +102,18 @@ pub(crate) const FIELD_READS: [(&str, &str); 1] = [(
     "    (((node)) ? ((const char*)xsNodeName(node)) : NULL)",
 )];
 
+/// Documentation lines of libxmlsec1's headers that promise a build-time
+/// setting, with the line that states what the library does: it is built
+/// once, not by its consumer, so a define changes no default of it.
+pub(crate) const DOC_EDITS: [(&str, &str); 1] = [(
+    " * changed at compile time or at runtime by setting the flags field of the",
+    " * changed at runtime by setting the flags field of the",
+)];
+
 /// `header` with libxml2's includes replaced by one include of the tree
 /// header, every declaration of a [`NOT_OFFERED`] function replaced by a
-/// comment saying so, and every [`FIELD_READS`] line read through the
-/// accessor.
+/// comment saying so, every [`FIELD_READS`] line read through the accessor
+/// and every [`DOC_EDITS`] line restated.
 pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
     let text = std::str::from_utf8(header).map_err(|_| "a header is not UTF-8")?;
     let mut lines = Vec::new();
@@ -135,8 +143,12 @@ pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
             continue;
         }
         let body = line.trim_end_matches(['\r', '\n']);
-        if let Some((_, accessor)) = FIELD_READS.iter().find(|(field, _)| *field == body) {
-            lines.push(format!("{accessor}{}", &line[body.len()..]));
+        if let Some((_, replacement)) = FIELD_READS
+            .iter()
+            .chain(&DOC_EDITS)
+            .find(|(original, _)| *original == body)
+        {
+            lines.push(format!("{replacement}{}", &line[body.len()..]));
             continue;
         }
         lines.push(line.to_owned());

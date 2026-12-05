@@ -180,7 +180,7 @@ typedef enum {
 /**
  * @brief The default flags for the xmlSecKeyInfoCtx struct.
  * @details These flags are used when the key info context is created and can be
- * changed at compile time or at runtime by setting the flags field of the
+ * changed at runtime by setting the flags field of the
  * xmlSecKeyInfoCtx struct.
  */
 #if !defined(XMLSEC_KEYINFO_FLAGS_DEFAULT)
