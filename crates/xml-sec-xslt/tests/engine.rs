@@ -6457,7 +6457,7 @@ fn exslt_node_set_preserves_large_filtered_parameter_fragments() {
           <xsl:value-of select="count(exsl:node-set($selection)/paradigm/form[attribute[@name='caste' and @value='Brahmin']])"/>
         </xsl:template>
       </xsl:stylesheet>"#;
-    let source = include_str!("fixtures/libxslt-1.1.45/upstream/tests/exslt/common/node-set.6.xml");
+    let source = include_str!("fixtures/libxslt/upstream/tests/exslt/common/node-set.6.xml");
     assert_eq!(execute(stylesheet, source), "24|12");
 }
 
