@@ -13,7 +13,7 @@ use std::process::Command;
 #[cfg(test)]
 mod tests;
 
-const DESTINATION: &str = "crates/xml-sec-xslt/tests/fixtures/libxslt-1.1.45";
+const DESTINATION: &str = "crates/xml-sec-xslt/tests/fixtures/libxslt";
 /// The suite directories `runtest.c` registers.
 const RUNTEST_SUITES: [&str; 20] = [
     "REC2",
