@@ -390,7 +390,7 @@ time = { version = "0.3.55", features = ["local-offset"], optional = true }
 url = { version = "2", optional = true }
 
 # Base64 of XMLDSig and XMLEnc values and the Base64 transform.
-structured-base64 = { version = "0.32", features = ["alloc"], optional = true }
+structured-base64 = { version = "0.33", features = ["alloc"], optional = true }
 
 # Error handling
 thiserror = { version = "2", default-features = false }
