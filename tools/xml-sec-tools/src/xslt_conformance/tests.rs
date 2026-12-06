@@ -1,4 +1,4 @@
-use super::{SLICING, execute};
+use super::{UNINHERITED, execute};
 use crate::install_xmlsec1::{MARKER, Source};
 use crate::repo::{Failure, Run, Step};
 use std::os::unix::process::ExitStatusExt as _;
@@ -112,7 +112,25 @@ fn the_gate_never_inherits_a_sliced_corpus_and_cleans_after_both_halves() {
     gate(&mut recorder, &xmlsec, true).0.unwrap();
     assert_eq!(recorder.suites(), ["nextest", "nextest", "clean"]);
     for step in &recorder.steps[..2] {
-        assert_eq!(step.unset, SLICING);
+        assert_eq!(step.unset, UNINHERITED);
+    }
+}
+
+#[test]
+fn the_gate_never_runs_the_engine_on_a_staged_corpus() {
+    // A corpus override left exported after testing another libxslt checkout
+    // would let the gate check the vendored files but run the engine, and
+    // skip the vendored case counts, on the other tree.
+    let directory = tempfile::tempdir().unwrap();
+    let xmlsec = oracle(directory.path(), Some("1.3.14"));
+    let mut recorder = Recorder::new();
+    gate(&mut recorder, &xmlsec, false).0.unwrap();
+    for step in &recorder.steps {
+        assert!(
+            step.unset.iter().any(|key| key == "XML_SEC_LIBXSLT_CORPUS"),
+            "{:?}",
+            step.unset
+        );
     }
 }
 
