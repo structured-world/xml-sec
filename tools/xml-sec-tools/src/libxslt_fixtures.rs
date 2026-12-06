@@ -15,7 +15,7 @@ use std::process::Command;
 #[cfg(test)]
 mod tests;
 
-const DESTINATION: &str = "crates/xml-sec-xslt/tests/fixtures/libxslt-1.1.45";
+const DESTINATION: &str = "crates/xml-sec-xslt/tests/fixtures/libxslt";
 /// What `libxslt-fixtures` does with the imported tree.
 enum Mode {
     /// Replace the vendored corpus.

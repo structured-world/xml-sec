@@ -22,6 +22,9 @@ struct Case {
     kind: String,
 }
 
+/// The namespace of the resource identities the corpus resolver gives.
+const IDENTITY_PREFIX: &str = "libxslt-corpus:";
+
 /// The test tree of another libxslt checkout, staged by
 /// `libxslt-fixtures --into`, which the oracle tests read in place of the
 /// vendored corpus. CI points it at libxslt master to report drift; the
@@ -35,9 +38,8 @@ fn staged_corpus() -> Option<PathBuf> {
 }
 
 fn corpus() -> PathBuf {
-    staged_corpus().unwrap_or_else(|| {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libxslt-1.1.45")
-    })
+    staged_corpus()
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libxslt"))
 }
 
 fn upstream_tests() -> PathBuf {
@@ -146,7 +148,7 @@ impl Resolver for CorpusResolver {
             xml_sec_xslt::ResourceAccess::Dependency(identity) => (
                 identity
                     .0
-                    .strip_prefix("libxslt-1.1.45:")
+                    .strip_prefix(IDENTITY_PREFIX)
                     .ok_or_else(|| Error::StaleResource {
                         identity: identity.clone(),
                     })?,
@@ -160,7 +162,7 @@ impl Resolver for CorpusResolver {
                 | xml_sec_xslt::ResourceAccess::Dependency(identity) = access
                 {
                     let expected = format!(
-                        "libxslt-1.1.45:{}",
+                        "{IDENTITY_PREFIX}{}",
                         path.strip_prefix(&self.root)
                             .expect("authorized path is corpus-confined")
                             .display()
@@ -206,7 +208,7 @@ impl Resolver for CorpusResolver {
         Ok(ResolvedResource {
             canonical_uri: path.to_string_lossy().into_owned(),
             identity: ResourceIdentity(format!(
-                "libxslt-1.1.45:{}",
+                "{IDENTITY_PREFIX}{}",
                 path.strip_prefix(&self.root)
                     .expect("resolved path is corpus-confined")
                     .display()
