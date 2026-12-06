@@ -47,7 +47,6 @@ pub(crate) enum BareNameNode<'a> {
 }
 
 /// Original resource identity, before choosing operation-owned projection storage.
-#[derive(Clone, Copy)]
 pub(crate) enum ReferenceInput<'a> {
     Xml {
         root: Node<'a, 'a>,
@@ -57,6 +56,110 @@ pub(crate) enum ReferenceInput<'a> {
         bytes: &'a [u8],
         uri: &'a str,
     },
+    /// The part a fragment selects inside external bytes, parsed when the
+    /// chain starts.
+    Fragment {
+        bytes: &'a [u8],
+        uri: &'a str,
+        selection: ResourceSelection,
+    },
+}
+
+/// What a fragment selects inside an external resource (`doc.xml#id`),
+/// resolved under the operation's fragment grammar and ID registrations
+/// before the resource is parsed. The forms are the same-document ones
+/// (`XMLDSig` 1.1 section 4.4.3.3): a bare name selects the element carrying
+/// the ID without comments, `xpointer(id('ID'))` with them and `xpointer(/)`
+/// the whole document with them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceSelection {
+    target: SelectionTarget,
+    registrations: Vec<crate::IdAttributeRegistration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SelectionTarget {
+    Root,
+    Id { id: String, with_comments: bool },
+}
+
+/// Where a selection lands in a parsed resource.
+pub(crate) enum SelectedNode<'d, 'input, S: crate::xml::dom::storage::Storage> {
+    /// The node the selection names, and whether comments stay in it.
+    Found(Node<'d, 'input, S>, bool),
+    /// No single element carries the ID, which the diagnostic names.
+    Missing,
+}
+
+impl ResourceSelection {
+    /// The ID a bare name or `xpointer(id())` names; `None` for the root.
+    pub(crate) fn id(&self) -> Option<&str> {
+        match &self.target {
+            SelectionTarget::Root => None,
+            SelectionTarget::Id { id, .. } => Some(id),
+        }
+    }
+
+    /// The node this selection names in `document`, a parse of the resource:
+    /// its root, or the one element carrying the ID under the standard ID
+    /// spellings and the operation's registrations, as the same-document
+    /// index finds it. Every element visited is first admitted by `admit`.
+    ///
+    /// # Errors
+    /// The refusal of `admit`.
+    pub(crate) fn select<'d, 'input, S: crate::xml::dom::storage::Storage>(
+        &self,
+        document: &'d Document<'input, S>,
+        mut admit: impl FnMut() -> Result<(), TransformError>,
+    ) -> Result<SelectedNode<'d, 'input, S>, TransformError> {
+        let (id, with_comments) = match &self.target {
+            SelectionTarget::Root => return Ok(SelectedNode::Found(document.root(), true)),
+            SelectionTarget::Id { id, with_comments } => (id.as_str(), *with_comments),
+        };
+        let mut found = None;
+        for node in document.descendants() {
+            admit()?;
+            if !node.is_element() {
+                continue;
+            }
+            let carries = node.attributes().any(|attribute| {
+                attribute.value() == id
+                    && crate::xml::is_id_attribute(node, attribute, &self.registrations)
+            });
+            if carries {
+                // A value two elements carry names neither, as in the
+                // same-document index.
+                if found.is_some() {
+                    return Ok(SelectedNode::Missing);
+                }
+                found = Some(node);
+            }
+        }
+        Ok(found.map_or(SelectedNode::Missing, |node| {
+            SelectedNode::Found(node, with_comments)
+        }))
+    }
+}
+
+/// The bytes the caller supplied for an external reference, charged to the
+/// external-resource budget.
+struct ChargedResource<'a> {
+    /// The resource's key in the caller's set, without the fragment.
+    key: &'a str,
+    bytes: &'a [u8],
+    /// What a non-empty fragment selects in the bytes.
+    selection: Option<ResourceSelection>,
+}
+
+/// The resource an external `uri` names and the fragment selecting in it, if
+/// a non-empty one: RFC 3986 section 3.5 keeps the fragment out of the
+/// resource's identity, so `doc.xml#a`, `doc.xml#b` and `doc.xml#` name one
+/// resource.
+fn split_fragment(uri: &str) -> (&str, Option<&str>) {
+    match uri.split_once('#') {
+        Some((resource, fragment)) => (resource, (!fragment.is_empty()).then_some(fragment)),
+        None => (uri, None),
+    }
 }
 
 pub(crate) enum NormalizedFragment<'uri, B> {
@@ -80,11 +183,12 @@ fn invalid_fragment() -> TransformError {
     TransformError::InvalidFragment
 }
 
-/// Whether an external `uri` selects part of its resource. An external
-/// resource is octets: a non-empty fragment would select part of it, which
-/// `XMLDSig` 1.1 section 4.4.3.2 leaves optional, so it is refused rather than
-/// silently covering the whole resource. An empty fragment names the whole
-/// resource (RFC 3986 section 4.1).
+/// Whether an external `uri` selects part of its resource with a non-empty
+/// fragment, which `XMLDSig` 1.1 section 4.4.3.2 leaves optional: a consumer
+/// of octets refuses it rather than silently cover the whole resource, and a
+/// `Reference` parses the resource only when its policy dereferences such
+/// fragments. An empty fragment names the whole resource (RFC 3986 section
+/// 4.1).
 fn selects_external_fragment(uri: &str) -> bool {
     uri.split_once('#')
         .is_some_and(|(_, fragment)| !fragment.is_empty())
@@ -573,6 +677,7 @@ pub struct UriReferenceResolver<'a> {
     external_resources: Option<ExternalResourceSet<'a>>,
     external_resource_budget: Rc<ExternalResourceBudget>,
     same_document_id_semantics: SameDocumentIdSemantics,
+    external_resource_fragments: crate::policy::ExternalResourceFragments,
 }
 
 enum ResolverIdIndex<'a> {
@@ -653,6 +758,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resources: None,
             external_resource_budget: Rc::new(ExternalResourceBudget::default()),
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
+            external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
         }
     }
 
@@ -675,6 +781,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resources: None,
             external_resource_budget: Rc::new(ExternalResourceBudget::default()),
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
+            external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
         }
     }
 
@@ -692,6 +799,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resources: None,
             external_resource_budget: Rc::new(ExternalResourceBudget::default()),
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
+            external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
         }
     }
 
@@ -700,6 +808,15 @@ impl<'a> UriReferenceResolver<'a> {
         semantics: SameDocumentIdSemantics,
     ) -> Self {
         self.same_document_id_semantics = semantics;
+        self
+    }
+
+    /// Whether a fragment may select part of an external resource.
+    pub(crate) fn with_external_resource_fragments(
+        mut self,
+        fragments: crate::policy::ExternalResourceFragments,
+    ) -> Self {
+        self.external_resource_fragments = fragments;
         self
     }
 
@@ -721,6 +838,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resources: self.external_resources,
             external_resource_budget: Rc::clone(&self.external_resource_budget),
             same_document_id_semantics: self.same_document_id_semantics,
+            external_resource_fragments: self.external_resource_fragments,
         }
     }
 
@@ -755,8 +873,10 @@ impl<'a> UriReferenceResolver<'a> {
     /// Attach an explicit caller-owned external-resource map.
     ///
     /// No network or filesystem access is performed by this resolver. Keys are
-    /// RFC 3986 resolved URI identities: paths have dot segments removed while
-    /// query and fragment suffixes are retained.
+    /// RFC 3986 resolved URI identities: paths have dot segments removed and
+    /// the query is retained; the fragment is not part of the resource's
+    /// identity (RFC 3986 section 3.5), so `doc.xml#id` is looked up as
+    /// `doc.xml`.
     #[must_use]
     pub fn with_external_resources(mut self, resources: &'a BTreeMap<String, Vec<u8>>) -> Self {
         self.external_resources = Some(ExternalResourceSet::Map(resources));
@@ -784,8 +904,10 @@ impl<'a> UriReferenceResolver<'a> {
     /// ([`Self::with_external_resources`]) holds the resource the external
     /// reference `uri` names from `origin`, the element that carries it:
     /// `uri` resolved against the XML Base `origin` inherits (RFC 3986
-    /// section 5.2), dot segments removed, query and fragment kept, within
-    /// the XML Base limits of `resources`.
+    /// section 5.2), dot segments removed, query kept and fragment dropped,
+    /// within the XML Base limits of `resources`. The fragment selects inside
+    /// the resource and is not part of its identity (RFC 3986 section 3.5),
+    /// so every fragment of one resource shares its key.
     ///
     /// # Errors
     /// [`TransformError`] when the resolution exceeds those limits.
@@ -798,8 +920,12 @@ impl<'a> UriReferenceResolver<'a> {
             resources.max_xml_base_components,
             resources.max_xml_base_resolution_bytes,
         );
-        resolve_uri_from_node_with_budget(origin, uri, &budget)
-            .map_err(map_xml_base_resolution_error)
+        let mut resolved = resolve_uri_from_node_with_budget(origin, uri, &budget)
+            .map_err(map_xml_base_resolution_error)?;
+        if let Some(at) = resolved.find('#') {
+            resolved.truncate(at);
+        }
+        Ok(resolved)
     }
 
     pub(crate) fn with_external_resource_limits(
@@ -814,12 +940,45 @@ impl<'a> UriReferenceResolver<'a> {
         self
     }
 
-    /// The caller-supplied resource for `uri` with its stored key, charged to
-    /// the external-resource budget.
-    fn charged_resource(&self, uri: &str) -> Result<Option<(&'a str, &'a [u8])>, TransformError> {
-        if selects_external_fragment(uri) {
+    /// What a non-empty `fragment` of an external resource selects, when the
+    /// policy dereferences such fragments; the refusal otherwise, naming the
+    /// external `uri` as written.
+    fn resource_selection(
+        &self,
+        uri: &str,
+        fragment: &str,
+    ) -> Result<ResourceSelection, TransformError> {
+        if self.external_resource_fragments == crate::policy::ExternalResourceFragments::Refuse {
             return Err(Native.diagnostic(UriFailureKind::ExternalFragment, &[uri]));
         }
+        let normalized = Self::normalize_fragment(fragment, None, self.same_document_id_semantics)?;
+        let fragment = normalized.as_ref();
+        let target = if is_xpointer_root(fragment) {
+            SelectionTarget::Root
+        } else {
+            let (id, with_comments) = Self::id_fragment(fragment, self.same_document_id_semantics)
+                .ok_or_else(|| Native.diagnostic(UriFailureKind::Unsupported, &[uri]))?;
+            SelectionTarget::Id {
+                id: id.to_owned(),
+                with_comments,
+            }
+        };
+        Ok(ResourceSelection {
+            target,
+            registrations: self.id_registrations.clone(),
+        })
+    }
+
+    /// The caller-supplied resource for `uri` with its stored key, charged to
+    /// the external-resource budget. The resource is looked up without its
+    /// fragment; a non-empty fragment yields what it selects, or the
+    /// policy's refusal before any lookup.
+    fn charged_resource(&self, uri: &str) -> Result<Option<ChargedResource<'a>>, TransformError> {
+        let (resource, fragment) = split_fragment(uri);
+        let selection = fragment
+            .map(|fragment| self.resource_selection(uri, fragment))
+            .transpose()?;
+        let uri = resource;
         self.external_resource_budget.admit()?;
         let most = self.external_resource_budget.allowance();
         let found = match self.external_resources {
@@ -832,21 +991,41 @@ impl<'a> UriReferenceResolver<'a> {
             return Ok(None);
         };
         self.external_resource_budget.charge(bytes.len())?;
-        Ok(Some((uri, bytes)))
+        Ok(Some(ChargedResource {
+            key: uri,
+            bytes,
+            selection,
+        }))
     }
 
+    /// The octets of the external resource `uri` names, for a consumer of
+    /// octets (a `CipherReference`), which a fragment cannot select in.
     #[cfg(feature = "xmlenc")]
     pub(crate) fn external_resource(&self, uri: &str) -> Result<Option<&'a [u8]>, TransformError> {
-        Ok(self.charged_resource(uri)?.map(|(_, bytes)| bytes))
+        if selects_external_fragment(uri) {
+            return Err(Native.diagnostic(UriFailureKind::ExternalFragment, &[uri]));
+        }
+        Ok(self.charged_resource(uri)?.map(|resource| resource.bytes))
     }
 
     fn external_resource_input(
         &self,
         uri: &str,
     ) -> Result<Option<ReferenceInput<'a>>, TransformError> {
-        Ok(self
-            .charged_resource(uri)?
-            .map(|(uri, bytes)| ReferenceInput::Binary { bytes, uri }))
+        Ok(self.charged_resource(uri)?.map(
+            |ChargedResource {
+                 key,
+                 bytes,
+                 selection,
+             }| match selection {
+                None => ReferenceInput::Binary { bytes, uri: key },
+                Some(selection) => ReferenceInput::Fragment {
+                    bytes,
+                    uri: key,
+                    selection,
+                },
+            },
+        ))
     }
 
     /// The external resource `uri` names as key material (an external
@@ -873,11 +1052,13 @@ impl<'a> UriReferenceResolver<'a> {
 
     /// The identity of the resource `uri` names, planned without reading or
     /// fetching it: a lazy resource is fetched, and charged, only when its
-    /// reference is dereferenced.
+    /// reference is dereferenced. A fragment selects inside the resource and
+    /// is not part of its identity.
     pub(crate) fn external_resource_identity(
         &self,
         uri: &str,
     ) -> Option<crate::operation::OperationResourceIdentity> {
+        let (uri, _) = split_fragment(uri);
         self.external_resources
             .and_then(|resources| resources.location(uri))
             .map(|(address, length)| {
@@ -889,11 +1070,13 @@ impl<'a> UriReferenceResolver<'a> {
             })
     }
 
-    /// SHA-256 identity of the bytes mapped to `uri`, when they are at hand;
-    /// a lazy resource no reference dereferenced has none.
+    /// SHA-256 identity of the bytes mapped to the resource `uri` names,
+    /// whatever fragment selects in it, when they are at hand; a lazy
+    /// resource no reference dereferenced has none.
     pub(crate) fn external_resource_fingerprint(&self, uri: &str) -> Option<[u8; 32]> {
         use sha2::Digest as _;
 
+        let (uri, _) = split_fragment(uri);
         self.external_resources
             .and_then(|resources| resources.at_hand(uri))
             .map(|bytes| sha2::Sha256::digest(bytes).into())
@@ -919,6 +1102,7 @@ impl<'a> UriReferenceResolver<'a> {
     /// | `"#xpointer(/)"` | Entire document, comments included |
     /// | `"#xpointer(id('foo'))"` | Subtree rooted at element with ID `foo`, comments included |
     /// | external URI in caller map | `TransformData::Resource` borrowing the mapped bytes and their resolved map key |
+    /// | external URI with a fragment, in caller map | `TransformData::ResourceFragment` when the policy dereferences such fragments, which a transform chain parses; `Err(ExternalResourceFragment)` otherwise |
     /// | external URI not in caller map | `Err(ExternalResourceUnavailable)` |
     /// | other | `Err(UnsupportedUri)` |
     ///
@@ -959,8 +1143,9 @@ impl<'a> UriReferenceResolver<'a> {
     /// The key [`Self::dereference_from_with_budget`] would look the
     /// external `uri` up by from `origin`, when the caller offers no octets
     /// under it; `None` for a same-document URI or an offered resource.
-    /// Nothing is fetched or charged; a fragment selecting inside the
-    /// resource is refused as dereferencing refuses it.
+    /// Nothing is fetched or charged; the key is the resource without its
+    /// fragment, and a fragment the policy refuses is refused as
+    /// dereferencing refuses it.
     #[cfg(feature = "xmldsig-sign")]
     pub(crate) fn missing_external_from(
         &self,
@@ -973,13 +1158,14 @@ impl<'a> UriReferenceResolver<'a> {
         }
         let resolved = resolve_uri_from_node_with_budget(origin, uri, xml_base_budget)
             .map_err(map_xml_base_resolution_error)?;
-        if selects_external_fragment(&resolved) {
-            return Err(Native.diagnostic(UriFailureKind::ExternalFragment, &[&resolved]));
+        let (resource, fragment) = split_fragment(&resolved);
+        if let Some(fragment) = fragment {
+            self.resource_selection(&resolved, fragment)?;
         }
         let offered = self
             .external_resources
-            .is_some_and(|resources| resources.lists(&resolved));
-        Ok((!offered).then_some(resolved))
+            .is_some_and(|resources| resources.lists(resource));
+        Ok((!offered).then(|| resource.to_owned()))
     }
 
     /// Preserve an admitted external lookup's absence. Unsupported fragment
@@ -1025,8 +1211,14 @@ impl<'a> UriReferenceResolver<'a> {
             .charge(resolved.len())
             .map_err(map_xml_base_execution_error)?;
         if selects_external_fragment(resolved) {
-            // The diagnostic stays charged to the replay's scratch.
-            return Err(scratch.diagnostic(UriFailureKind::ExternalFragment, &[resolved]));
+            if self.external_resource_fragments == crate::policy::ExternalResourceFragments::Refuse
+            {
+                // The diagnostic stays charged to the replay's scratch.
+                return Err(scratch.diagnostic(UriFailureKind::ExternalFragment, &[resolved]));
+            }
+            // The selection keeps the fragment's ID, charged as the
+            // same-document fragment of a replay is.
+            scratch.charge(resolved.len())?;
         }
         self.external_resource_input(resolved)
     }
@@ -1064,6 +1256,15 @@ impl<'a> UriReferenceResolver<'a> {
         self.external_resource_input(uri)?
             .map(|input| match input {
                 ReferenceInput::Binary { bytes, uri } => TransformData::Resource { bytes, uri },
+                ReferenceInput::Fragment {
+                    bytes,
+                    uri,
+                    selection,
+                } => TransformData::ResourceFragment {
+                    bytes,
+                    uri,
+                    selection,
+                },
                 ReferenceInput::Xml { .. } => unreachable!("external resources are octets"),
             })
             .ok_or_else(|| TransformError::ExternalResourceUnavailable(uri.to_string()))

@@ -1116,6 +1116,7 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
         }
         ExecutionData::BorrowedBinary(bytes) => octets(bytes, 0, None),
         ExecutionData::Resource { bytes, uri } => octets(bytes, 0, Some(*uri)),
+        ExecutionData::ResourceFragment { .. } => return Err(unparsed_resource_fragment()),
         // XMLDSig 1.1 section 6.6.5 consumes octets; section 4.4.3.2 converts a
         // node-set input with inclusive C14N 1.0 first.
         // https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-XSLT
@@ -1904,6 +1905,9 @@ where
         super::uri::ReferenceInput::Binary { bytes, uri } => {
             ExecutionData::from_resource(bytes, uri)
         }
+        super::uri::ReferenceInput::Fragment {
+            bytes, selection, ..
+        } => ExecutionData::ResourceFragment { bytes, selection },
     };
     let context = TransformExecutionContext {
         document: Some(source.document()),
@@ -2206,6 +2210,13 @@ pub(crate) enum ExecutionData<'a, S: TransformScratch, D: DomStorage = NativeDom
     /// Octets in the query's storage already charged to the canonicalized
     /// output, which keeping them for the caller does not charge again.
     Canonical(S::Bytes),
+    /// External bytes and what a fragment selects in them; the chain parses
+    /// them before its first transform ([`execute_transform_chain`]), so no
+    /// transform or terminal ever receives this.
+    ResourceFragment {
+        bytes: &'a [u8],
+        selection: super::uri::ResourceSelection,
+    },
 }
 
 impl<'a> From<TransformData<'a>> for ExecutionData<'a, Native> {
@@ -2215,6 +2226,9 @@ impl<'a> From<TransformData<'a>> for ExecutionData<'a, Native> {
             TransformData::Binary(bytes) => Self::NativeBinary(bytes),
             TransformData::BorrowedBinary(bytes) => Self::BorrowedBinary(bytes),
             TransformData::Resource { bytes, uri } => Self::from_resource(bytes, uri),
+            TransformData::ResourceFragment {
+                bytes, selection, ..
+            } => Self::ResourceFragment { bytes, selection },
         }
     }
 }
@@ -2242,7 +2256,8 @@ impl<'a, S: TransformScratch, D: DomStorage> ExecutionData<'a, S, D> {
             #[cfg(feature = "xslt")]
             Self::Resource { bytes, .. } => Some(bytes),
             Self::Accounted(bytes) | Self::Canonical(bytes) => Some(bytes),
-            Self::Nodes(_) => None,
+            // Its octets are not what the fragment selects.
+            Self::Nodes(_) | Self::ResourceFragment { .. } => None,
         }
     }
     fn into_nodes(self) -> Result<Projection<'a, S::NodeKeys, D>, TransformError> {
@@ -2312,6 +2327,7 @@ impl TransformTerminal<Native> for CollectTerminal {
             ExecutionData::BorrowedBinary(bytes) => Ok(bytes.to_vec()),
             #[cfg(feature = "xslt")]
             ExecutionData::Resource { bytes, .. } => Ok(bytes.to_vec()),
+            ExecutionData::ResourceFragment { .. } => Err(unparsed_resource_fragment()),
             ExecutionData::Nodes(nodes) => {
                 let algorithm =
                     C14nAlgorithm::from_uri(DEFAULT_IMPLICIT_C14N_URI).expect("constant C14N URI");
@@ -2710,6 +2726,9 @@ impl<'a> ExecutionData<'a, Native> {
             Self::BorrowedBinary(bytes) => TransformData::BorrowedBinary(bytes),
             #[cfg(feature = "xslt")]
             Self::Resource { bytes, uri } => TransformData::Resource { bytes, uri },
+            Self::ResourceFragment { .. } => {
+                unreachable!("the chain parses a resource fragment before any transform")
+            }
         }
     }
 }
@@ -3007,9 +3026,11 @@ pub(crate) fn execute_transforms_with_dependency_nodes<'a>(
         if let Some(node) = signature_node.document().get_node(node_id) {
             let belongs_to_input = match &initial_data {
                 TransformData::NodeSet(nodes) => nodes.contains(node),
+                // An external resource holds no node of the document.
                 TransformData::Binary(_)
                 | TransformData::BorrowedBinary(_)
-                | TransformData::Resource { .. } => false,
+                | TransformData::Resource { .. }
+                | TransformData::ResourceFragment { .. } => false,
             };
             if belongs_to_input {
                 active_nodes.push(TrackedDependencyNode {
@@ -3328,6 +3349,32 @@ where
     E: From<TransformError>,
     F: TransformTerminal<S, Output = T, Error = E>,
 {
+    let ChainStep {
+        enveloped_signature,
+        data,
+        provenance,
+    } = step;
+    let data = match data {
+        ExecutionData::ResourceFragment {
+            bytes, selection, ..
+        } => {
+            return resource_fragment_chain::<STREAM_FINAL_C14N, _, _, _, _, _>(
+                source_signature,
+                bytes,
+                &selection,
+                transforms,
+                dependency_tracking,
+                context,
+                finalize,
+            );
+        }
+        data => data,
+    };
+    let step = ChainStep {
+        enveloped_signature,
+        data,
+        provenance,
+    };
     // The caller's tree the chain starts on stays the document a caller
     // step's node set lands on, also after a step gave octets. Only a chain
     // with a caller step needs it; an empty set allocates nothing.
@@ -3347,6 +3394,86 @@ where
         transforms,
         dependency_tracking,
         caller_tree.as_ref(),
+        context,
+        finalize,
+    )
+}
+
+/// The diagnostic of a resource fragment reaching a consumer before the chain
+/// parsed it, which [`execute_transform_chain`] does first.
+fn unparsed_resource_fragment() -> TransformError {
+    TransformError::TypeMismatch {
+        expected: "NodeSet",
+        got: "ResourceFragment",
+    }
+}
+
+/// Run `transforms` over the node set `selection` picks in a parse of the
+/// external `bytes` (`doc.xml#id`). The bytes are decoded and parsed as a
+/// node-set transform reparses octets: under the operation's XML input
+/// settings and parse work budget. The selection then takes the place of a
+/// same-document dereference, so the chain and its terminal see a node set;
+/// every element the ID search visits is charged to the node-filter budget.
+/// The parsed document outlives the chain, which runs in this frame.
+fn resource_fragment_chain<
+    const STREAM_FINAL_C14N: bool,
+    T,
+    E,
+    F,
+    S: TransformScratch,
+    I: Instruction,
+>(
+    source_signature: Node<'_, '_>,
+    bytes: &[u8],
+    selection: &super::uri::ResourceSelection,
+    transforms: &[I],
+    mut dependency_tracking: Option<DependencyTracking>,
+    context: &TransformExecutionContext<'_, S>,
+    finalize: F,
+) -> Result<TransformChainOutput<T>, E>
+where
+    E: From<TransformError>,
+    F: TransformTerminal<S, Output = T, Error = E>,
+{
+    // The enveloped-signature transform removes the Signature from the
+    // document it sits in, which a parsed resource is not.
+    reject_untracked_enveloped(transforms, context)?;
+    let xml = decode_binary_input(bytes, context)?;
+    let settings = DocumentParseSettings {
+        allow_dtd: context.options.internal_dtd_allowed(),
+        ..context.budget.xml_parse_settings
+    };
+    let document = context
+        .scratch
+        .parse_xml(xml.as_ref(), settings, context.xml_parse)?;
+    context.state.document_reparsed();
+    let node_filter = &context.budget.node_filter;
+    let (root, with_comments) = match selection.select(&document, || node_filter.charge(1))? {
+        super::uri::SelectedNode::Found(node, with_comments) => (node, with_comments),
+        super::uri::SelectedNode::Missing => {
+            return Err(TransformError::ElementNotFound(
+                selection.id().unwrap_or_default().to_owned(),
+            )
+            .into());
+        }
+    };
+    let nodes = Projection::subtree(
+        root,
+        with_comments,
+        &context.budget.node_set_materialization,
+        context.scratch.node_keys(),
+    )?;
+    // No node of the operation's document is in an external resource.
+    if let Some(tracking) = &mut dependency_tracking {
+        tracking.active_nodes.clear();
+    }
+    run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
+        source_signature,
+        ChainStep::untracked(None, ExecutionData::Nodes(nodes)),
+        transforms,
+        dependency_tracking,
+        // A parse of external octets holds no node of a caller's tree.
+        None,
         context,
         finalize,
     )

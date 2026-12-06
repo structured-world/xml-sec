@@ -1568,9 +1568,16 @@ fn bind_external_evidence(
         return;
     }
     // Without transforms a valid SHA-256 DigestValue was just compared against
-    // the digest of exactly these bytes, so it is their fingerprint.
+    // the digest of exactly these bytes, so it is their fingerprint; not when
+    // a fragment selected part of them, whose canonical form it digests.
+    let selects_fragment = reference
+        .uri
+        .as_deref()
+        .and_then(|uri| uri.split_once('#'))
+        .is_some_and(|(_, fragment)| !fragment.is_empty());
     let digested = (result.status == DsigStatus::Valid
         && reference.transforms.is_empty()
+        && !selects_fragment
         && reference.digest_method == DigestAlgorithm::Sha256)
         .then(|| <[u8; 32]>::try_from(reference.digest_value.as_slice()).ok())
         .flatten();
@@ -1898,9 +1905,13 @@ fn process_reference_with_options<C: VerificationCapture>(
             },
         )
         .map_err(ReferenceProcessingError::UriDereference)?;
-    // This Reference obtained the bytes of an external resource itself.
-    let external_payload = matches!(initial_data, super::TransformData::Resource { .. })
-        .then_some(ExternalPayload::Resident);
+    // This Reference obtained the bytes of an external resource itself,
+    // whether it digests them or the part a fragment selects in them.
+    let external_payload = matches!(
+        initial_data,
+        super::TransformData::Resource { .. } | super::TransformData::ResourceFragment { .. }
+    )
+    .then_some(ExternalPayload::Resident);
 
     // 2. Apply transform chain
     let source = reference_node.unwrap_or(signature_node);
@@ -2897,6 +2908,7 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
         let mut operations = storage.operations(count)?;
         let resolver = UriReferenceResolver::with_document_view(view, ctx.id_attributes)
             .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
+            .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
             .with_external_resource_limits(
                 ctx.policy.resources.max_external_resource_bytes,
                 ctx.policy.resources.max_external_resource_total_bytes,
@@ -3014,14 +3026,16 @@ fn verify_signature_view(
 }
 
 /// The resolver of a verification over `view`: the context's ID
-/// registrations and same-document semantics, its external resources within
-/// the policy's external-resource limits.
+/// registrations, same-document semantics and external-resource fragment
+/// decision, its external resources within the policy's external-resource
+/// limits.
 fn verification_resolver<'v, 'a: 'v>(
     view: DocumentView<'v>,
     ctx: &VerifyContext<'a>,
 ) -> UriReferenceResolver<'v> {
     let resolver = UriReferenceResolver::with_document_view(view, ctx.id_attributes)
         .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
+        .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
         .with_external_resource_limits(
             ctx.policy.resources.max_external_resource_bytes,
             ctx.policy.resources.max_external_resource_total_bytes,

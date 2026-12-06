@@ -1424,6 +1424,27 @@ pub enum EmptyDigestInput {
     Refuse,
 }
 
+/// Whether a `Reference` to an external resource may select part of it with a
+/// fragment (`doc.xml#id`, `doc.xml#xpointer(id('id'))`).
+///
+/// `XMLDSig` 1.1 section 4.4.3.2 makes this support optional ("especially all
+/// support for shortname and other `XPointers` in external resources since the
+/// application may not have control over how the document is generated").
+/// An empty fragment (`doc.xml#`) names the whole resource either way.
+#[cfg(feature = "xmldsig")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExternalResourceFragments {
+    /// Refuse the reference with a typed error rather than cover the whole
+    /// resource and ignore the fragment.
+    #[default]
+    Refuse,
+    /// Parse the caller-supplied resource under the operation's XML input
+    /// policy and parse work budget, and select the fragment in it as a
+    /// same-document fragment selects in the signed document, as libxmlsec1
+    /// does.
+    Dereference,
+}
+
 /// How signing completes a `Reference` whose transform chain ends in a node
 /// set. Verification reads both forms: the node set's conversion to octets
 /// with Canonical XML 1.0 is mandatory (`XMLDSig` 1.1 section 4.4.3.2).
@@ -1457,6 +1478,8 @@ pub struct TransformPolicy {
     pub xpath_here_semantics: XPathHereSemantics,
     /// Interpretation of bare same-document ID fragments.
     pub same_document_id_semantics: SameDocumentIdSemantics,
+    /// Whether a fragment may select part of an external resource.
+    pub external_resource_fragments: ExternalResourceFragments,
     /// Trusted normalization edition, not package validation; never inferred from XML.
     pub opc_relationship_edition: OpcRelationshipEdition,
     /// How a Relationships-namespace `TargetMode` is read.

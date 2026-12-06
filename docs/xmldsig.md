@@ -351,7 +351,9 @@ the library performs no I/O.
 
 `pending_detached` lists the `ReferenceUnavailable` References of authenticated signatures whose
 chain consumes octets: no transforms (`DetachedChain::Octets`) or a single Base64 transform
-(`DetachedChain::Base64`). Each entry gives the URI resolved against its XML Base and the declared
+(`DetachedChain::Base64`), and whose URI has no fragment selecting inside the resource (that
+selection needs the resource parsed, so it stays resident). Each entry gives the URI resolved
+against its XML Base and the declared
 `DigestMethod`; choosing the payload is the caller's decision. A chain that needs XML keeps the
 resident path and its ceilings.
 
@@ -624,7 +626,21 @@ the template (also on a `SignContext::without_key`, before the signer chose its 
 `ExternalResource` names its kind, its element, the URI as written and the key the bytes are
 supplied under; a supplied external `KeyInfo` document is read, so what it names is listed by the
 next call. A verified signature's `Reference`s are never listed before the signature value
-verified. Individual resources are limited to 8 MiB and the
+verified.
+
+A resource is supplied under its URI resolved against XML Base, without a fragment: RFC 3986
+section 3.5 keeps the fragment out of the resource's identity, so `doc.xml#a`, `doc.xml#b` and
+`doc.xml#` are all supplied as `doc.xml`. An empty fragment names the whole resource. A non-empty
+one selects part of it, which `XMLDSig` 1.1 section 4.4.3.2 leaves optional, so
+`TransformPolicy::external_resource_fragments` decides: `Refuse`, the default of every profile
+except the compatibility ones, fails the Reference rather than cover the whole resource;
+`Dereference` (the `XmlSecCompatible` and `LegacyVerify` profiles, as libxmlsec1 does) parses the
+supplied bytes under the operation's XML input policy and parse work budget and selects in them as a
+same-document fragment selects: a bare name the element carrying the ID without comments,
+`xpointer(id('ID'))` with them, `xpointer(/)` the whole document. The ID is found under the standard
+spellings and the context's registrations, as in the signed document; an enveloped-signature
+transform has no signature to remove there and fails. The evidence fingerprints the resource's
+bytes. Individual resources are limited to 8 MiB and the
 complete map to 32 MiB. The same aggregate ceiling is charged again per successful dereference,
 so repeatedly referencing one map entry cannot multiply transform work or retained diagnostics
 without bound. Signing dependency analysis and actual digest execution share that aggregate

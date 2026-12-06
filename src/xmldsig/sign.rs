@@ -3786,11 +3786,12 @@ type PlannedReferences = (AnalyzedReferences, OperationNodeId, Option<DeferredSp
 impl<'a, 'resources> SigningReferenceRequest<'a, 'resources> {
     fn uri_resolution(
         self,
-        same_document_id_semantics: crate::policy::SameDocumentIdSemantics,
+        transforms: &crate::policy::TransformPolicy,
     ) -> SigningUriResolution<'a, 'resources> {
         SigningUriResolution {
             id_attributes: self.id_attributes,
-            same_document_id_semantics,
+            same_document_id_semantics: transforms.same_document_id_semantics,
+            external_resource_fragments: transforms.external_resource_fragments,
             external_resources: self.external_resources,
         }
     }
@@ -3936,6 +3937,10 @@ fn compute_prepared_reference_digest_values_with_options(
                 crate::policy::SameDocumentIdSemantics::Specification,
                 |policy| policy.transforms.same_document_id_semantics,
             ),
+            external_resource_fragments: policy
+                .map_or(crate::policy::ExternalResourceFragments::Refuse, |policy| {
+                    policy.transforms.external_resource_fragments
+                }),
             external_resources: &external_resources,
         },
     )
@@ -4204,7 +4209,7 @@ fn current_generation_levels(
             transform_options,
             &budgets.transforms,
             (
-                request.uri_resolution(policy.transforms.same_document_id_semantics),
+                request.uri_resolution(&policy.transforms),
                 request.provider,
                 Retention {
                     kept: budgets.kept,
@@ -4302,7 +4307,7 @@ fn analyze_signing_placeholder_generation(
         transform_options,
         &budgets.transforms,
         (
-            request.uri_resolution(policy.transforms.same_document_id_semantics),
+            request.uri_resolution(&policy.transforms),
             request.provider,
             Retention {
                 kept: budgets.kept,
@@ -4597,7 +4602,7 @@ fn fill_analyzed_reference_digest_values(
         transform_options,
         provider: request.provider,
         target_signature: request.target_signature,
-        uri_resolution: request.uri_resolution(policy.transforms.same_document_id_semantics),
+        uri_resolution: request.uri_resolution(&policy.transforms),
     };
     if can_defer
         && let [level] = dependency_plan.levels.as_slice()
@@ -4764,11 +4769,7 @@ fn reference_dependency_levels(
         Retention,
     ),
 ) -> Result<SigningDependencyPlan, SigningDigestError> {
-    let resolver = uri_resolution.external_resources.bind(
-        doc,
-        uri_resolution.id_attributes,
-        uri_resolution.same_document_id_semantics,
-    );
+    let resolver = uri_resolution.bind(doc);
     let terminal_signature_value_index = references.len();
     let key_info_index = terminal_signature_value_index + 1;
     let tracked_mutable_nodes = tracked_signing_nodes(doc, signature, references, generated)?;
@@ -5145,7 +5146,17 @@ fn validate_signing_signed_info_methods(
 struct SigningUriResolution<'a, 'resources> {
     id_attributes: &'a [crate::IdAttributeRegistration],
     same_document_id_semantics: crate::policy::SameDocumentIdSemantics,
+    external_resource_fragments: crate::policy::ExternalResourceFragments,
     external_resources: &'a ExternalResourceContext<'resources>,
+}
+
+impl SigningUriResolution<'_, '_> {
+    /// The operation's resolver over `doc`, under these URI decisions.
+    fn bind<'doc>(&'doc self, doc: &'doc Document<'doc>) -> super::uri::UriReferenceResolver<'doc> {
+        self.external_resources
+            .bind(doc, self.id_attributes, self.same_document_id_semantics)
+            .with_external_resource_fragments(self.external_resource_fragments)
+    }
 }
 
 /// Digest each `Reference` of a template.
@@ -5194,11 +5205,7 @@ fn compute_signing_reference_digests_retaining(
     uri_resolution: SigningUriResolution<'_, '_>,
     retain: impl Fn(usize) -> bool,
 ) -> Result<Vec<RetainedDigest>, SigningDigestError> {
-    let resolver = uri_resolution.external_resources.bind(
-        doc,
-        uri_resolution.id_attributes,
-        uri_resolution.same_document_id_semantics,
-    );
+    let resolver = uri_resolution.bind(doc);
     references
         .into_iter()
         .enumerate()

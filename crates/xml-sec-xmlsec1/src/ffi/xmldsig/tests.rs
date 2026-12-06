@@ -915,11 +915,14 @@ fn a_reference_processed_on_its_own_takes_the_default_digest_method() {
 }
 
 #[test]
-fn a_fragment_of_an_external_reference_is_refused_before_it_is_read() {
-    // An external resource reaches the core as octets, which select no
-    // fragment: a Reference naming part of one fails the operation instead
-    // of signing the whole resource, and nothing is read for it.
+fn a_fragment_of_an_external_reference_reads_the_resource_without_it() {
+    // The library profile dereferences a fragment of an external resource,
+    // as libxmlsec1 does: the callbacks are asked for the resource, never
+    // its fragment, and the core parses it to select in it. The constant
+    // payload is not XML, so the selection fails the operation rather than
+    // sign the whole resource.
     own_process();
+    CONSTANT_OPENED.lock().expect("opened URIs").clear();
     let template = concat!(
         "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
         "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
@@ -949,9 +952,9 @@ fn a_fragment_of_an_external_reference_is_refused_before_it_is_read() {
         (*ctx).enabled_reference_uris = 0xFFFF;
         assert_eq!(xmlSecDSigCtxSign(ctx, xsDocGetRootElement(doc)), -1);
         assert_eq!(
-            CONSTANT_OPENS.load(std::sync::atomic::Ordering::Relaxed),
-            0,
-            "nothing was read for the fragment"
+            *CONSTANT_OPENED.lock().expect("opened URIs"),
+            ["test:detached"],
+            "the resource is read without its fragment"
         );
         xmlSecDSigCtxDestroy(ctx);
         xsFreeDoc(doc);

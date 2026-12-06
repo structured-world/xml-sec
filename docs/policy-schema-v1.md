@@ -84,6 +84,7 @@ two bound the key references of its key.
 | `denied_algorithms` | Transform-URI array refused whatever `allowed_algorithms` admits; a `deny` table's `transforms` add to it |
 | `xpath_here_semantics` | `Specification`, `XmlSecLegacy` |
 | `same_document_id_semantics` | `Specification`, `XmlSecBarename`, `XmlSecVisa3d` |
+| `external_resource_fragments` | `Refuse`, `Dereference` |
 | `opc_relationship_edition` | `Ecma2012`, `Ecma2021` |
 | `relationship_target_mode_semantics` | `Specification`, `Libxmlsec1` |
 | `xslt_stylesheet_semantics` | `Specification`, `Libxmlsec1` |
@@ -100,9 +101,14 @@ node set; `Implicit` writes nothing and leaves the node set to the Canonical
 XML 1.0 conversion every verifier applies, as libxmlsec1 signs. A layer
 restates its base's choice, so `Implicit` is reached only through a policy
 built in code.
-`empty_digest_input` is the exception: it is a restriction, so a layer that
-refuses to digest a Reference whose transforms produce no octets keeps
-refusing it whatever another layer says.
+`empty_digest_input` and `external_resource_fragments` are the exceptions:
+they are restrictions, so a layer that refuses to digest a Reference whose
+transforms produce no octets, or refuses a fragment selecting part of an
+external resource (`doc.xml#id`), keeps refusing it whatever another layer
+says. `Dereference` parses the caller-supplied resource under the operation's
+XML input policy and parse work budget and selects the fragment in it as a
+same-document fragment selects; the compatibility profiles select it, as
+libxmlsec1 dereferences such fragments, and every other profile refuses them.
 
 ## Key Trust And Sources
 

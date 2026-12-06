@@ -1,11 +1,12 @@
 use super::{PolicySet, PolicyValidity, SignatureConstraints, configuration};
 use crate::policy::{
     AbsentPrefixList, CertificateSignatureAlgorithms, DetachedDigestAttestation, DsaKeyPolicy,
-    EmptyDigestInput, EmptyX509Values, HmacPolicy, KemContentAuthentication, KemSignatureTrust,
-    KeyDerivationAlgorithm, KeyEstablishmentPolicy, KeySourcePolicy, KeyTrustPolicy,
-    ManifestProcessing, PolicyViolation, ResourcePolicy, RsaKeyPolicy, RsaPssPermission,
-    SigningPolicy, TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner, UriPolicy,
-    VerificationPolicy, VerificationTrustMode, XadesSyntax, XmlInputPolicy,
+    EmptyDigestInput, EmptyX509Values, ExternalResourceFragments, HmacPolicy,
+    KemContentAuthentication, KemSignatureTrust, KeyDerivationAlgorithm, KeyEstablishmentPolicy,
+    KeySourcePolicy, KeyTrustPolicy, ManifestProcessing, PolicyViolation, ResourcePolicy,
+    RsaKeyPolicy, RsaPssPermission, SigningPolicy, TimestampTokenEncoding, TransformPolicy,
+    TrustAnchorSigner, UriPolicy, VerificationPolicy, VerificationTrustMode, XadesSyntax,
+    XmlInputPolicy,
 };
 #[cfg(feature = "xmlenc")]
 use crate::policy::{
@@ -273,6 +274,15 @@ fn transforms(
             a.same_document_id_semantics,
             b.same_document_id_semantics,
         )?,
+        // Dereferencing is a capability: a layer that refuses it keeps refusing.
+        external_resource_fragments: if a.external_resource_fragments
+            == ExternalResourceFragments::Refuse
+            || b.external_resource_fragments == ExternalResourceFragments::Refuse
+        {
+            ExternalResourceFragments::Refuse
+        } else {
+            ExternalResourceFragments::Dereference
+        },
         opc_relationship_edition: equal(a.opc_relationship_edition, b.opc_relationship_edition)?,
         relationship_target_mode_semantics: equal(
             a.relationship_target_mode_semantics,
@@ -867,6 +877,33 @@ mod tests {
         assert_eq!(
             composed.transforms.empty_digest_input,
             EmptyDigestInput::Accept
+        );
+    }
+
+    #[test]
+    fn a_layer_refusing_external_resource_fragments_keeps_refusing_them() {
+        // Dereferencing a fragment of an external resource is a capability:
+        // composing a refusing layer with a dereferencing one, in either
+        // order, refuses it, so a restricting layer can take it back.
+        let dereferencing = VerificationPolicy {
+            transforms: TransformPolicy {
+                external_resource_fragments: ExternalResourceFragments::Dereference,
+                ..TransformPolicy::default()
+            },
+            ..VerificationPolicy::default()
+        };
+        let refusing = VerificationPolicy::default();
+        for (a, b) in [(&refusing, &dereferencing), (&dereferencing, &refusing)] {
+            let composed = verification(a, b).expect("compatible policies");
+            assert_eq!(
+                composed.transforms.external_resource_fragments,
+                ExternalResourceFragments::Refuse
+            );
+        }
+        let composed = verification(&dereferencing, &dereferencing).expect("compatible policies");
+        assert_eq!(
+            composed.transforms.external_resource_fragments,
+            ExternalResourceFragments::Dereference
         );
     }
 

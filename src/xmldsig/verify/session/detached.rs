@@ -356,6 +356,17 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
         ) {
             return Ok(None);
         }
+        // A non-empty fragment selects inside the resource, which the chain
+        // parses: streamed octets would be digested whole. Resolution against
+        // XML Base never adds a fragment (RFC 3986 section 5.2.2).
+        if reference
+            .uri
+            .as_deref()
+            .and_then(|uri| uri.split_once('#'))
+            .is_some_and(|(_, fragment)| !fragment.is_empty())
+        {
+            return Ok(None);
+        }
         let reference_index = match &self.evidence.signatures()[signature].result {
             Ok(result) => match set {
                 ReferenceSet::SignedInfo => result.signed_info_references[ordinal].reference_index,
