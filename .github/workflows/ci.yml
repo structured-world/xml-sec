@@ -554,9 +554,13 @@ jobs:
         id: master-source
         run: echo "commit=$(git -C donors/xmlsec rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/nextest
       - uses: ./.github/actions/rust-build-cache
         with:
           domain: ordinary
+      # Setup runs first and stops the job when it fails; every check below
+      # runs once setup succeeded, whatever an earlier check reported, so
+      # one drift never hides another.
       - name: Resolve the libxslt and OpenSSL main heads
         id: master-heads
         run: cargo run --quiet -p xml-sec-tools -- oracle-revisions main >> "$GITHUB_OUTPUT"
@@ -566,41 +570,59 @@ jobs:
           ref: ${{ steps.master-heads.outputs.libxslt }}
           path: donors/libxslt
           persist-credentials: false
-      - name: Check native CLI upstream fixture snapshot
-        if: ${{ !cancelled() }}
-        run: cargo run --quiet -p xml-sec-tools -- donor-fixtures --cli --check
-      - name: Check the libxmlsec1 declaration ledger
-        if: ${{ !cancelled() }}
-        run: >-
-          cargo run -p xml-sec-capability-ledger -- check
-          donors/xmlsec
-          compatibility/libxmlsec1-rules.json
-          compatibility/libxmlsec1.json
-      - name: Check the libxmlsec1 behavior ledger
-        if: ${{ !cancelled() }}
-        run: >-
-          cargo run -p xml-sec-capability-ledger -- behavior-check
-          donors/xmlsec
-          compatibility/libxmlsec1-behavior-rules.json
-          compatibility/libxmlsec1-behavior.json
-      - name: Check the vendored libxslt corpus against libxslt master
-        if: ${{ !cancelled() }}
-        env:
-          LIBXSLT_SOURCE_DIR: ${{ github.workspace }}/donors/libxslt
-        run: cargo run --quiet -p xml-sec-tools -- libxslt-fixtures --check
       - uses: ./.github/actions/xmlsec-oracle-cache
         with:
           profile: modern
           commit: ${{ steps.master-source.outputs.commit }}
           openssl: ${{ steps.master-heads.outputs.openssl }}
           prefix: ${{ env.XMLSEC1_PREFIX }}
+      # cmake and the compressors build the native libxslt of the XSLT measurement.
       - name: Install oracle build dependencies
+        id: master-setup
         uses: ./.github/actions/apt-packages
         with:
-          packages: autoconf automake build-essential curl libltdl-dev libssl-dev libtool libxml2-dev libxslt1-dev perl pkg-config
+          packages: autoconf automake build-essential curl libltdl-dev libssl-dev libtool libxml2-dev libxslt1-dev perl pkg-config cmake zlib1g-dev liblzma-dev
+      - name: Check native CLI upstream fixture snapshot
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
+        run: cargo run --quiet -p xml-sec-tools -- donor-fixtures --cli --check
+      - name: Check the libxmlsec1 declaration ledger
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
+        run: >-
+          cargo run -p xml-sec-capability-ledger -- check
+          donors/xmlsec
+          compatibility/libxmlsec1-rules.json
+          compatibility/libxmlsec1.json
+      - name: Check the libxmlsec1 behavior ledger
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
+        run: >-
+          cargo run -p xml-sec-capability-ledger -- behavior-check
+          donors/xmlsec
+          compatibility/libxmlsec1-behavior-rules.json
+          compatibility/libxmlsec1-behavior.json
+      # The vendored corpus is the newest release's; master's test tree runs
+      # through the same oracle tests, so drift is a case our engine fails.
+      - name: Import the libxslt master test tree
+        id: master-corpus
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
+        env:
+          LIBXSLT_SOURCE_DIR: ${{ github.workspace }}/donors/libxslt
+        run: cargo run --quiet -p xml-sec-tools -- libxslt-fixtures --into "$RUNNER_TEMP/libxslt-master-corpus"
+      - name: Run the libxslt master test tree through our engine
+        if: ${{ !cancelled() && steps.master-corpus.outcome == 'success' }}
+        env:
+          XML_SEC_LIBXSLT_CORPUS: ${{ runner.temp }}/libxslt-master-corpus
+        run: cargo nextest run -p xml-sec-xslt --all-features --test libxslt_oracle
+      # One sample builds native libxslt master and checks both engines'
+      # outputs; it is not a performance measurement.
+      - name: Build libxslt master natively and compare its outputs with ours
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/xslt-measurement
+          LIBXSLT_SOURCE_DIR: ${{ github.workspace }}/donors/libxslt
+        run: cargo run --quiet -p xml-sec-tools -- bench-xslt "$RUNNER_TEMP/xslt-master" 1
       - name: Build the libxmlsec1 oracle from upstream master against OpenSSL master
         id: master-oracle
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
         env:
           XMLSEC1_REVISION: ${{ steps.master-source.outputs.commit }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec

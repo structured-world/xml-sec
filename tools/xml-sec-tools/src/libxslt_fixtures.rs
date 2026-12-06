@@ -1,8 +1,10 @@
-//! `libxslt-fixtures [--check]`: vendors the complete libxslt test tree of
-//! the oracle checkout `LIBXSLT_SOURCE_DIR` stands on, with a case manifest
-//! and a hash of every file; `--check` compares a fresh import with the
-//! committed one. CI runs the check against the newest libxslt release,
-//! which gates a merge, and against master, which reports drift; the
+//! `libxslt-fixtures [--check | --into DIR]`: vendors the complete libxslt
+//! test tree of the oracle checkout `LIBXSLT_SOURCE_DIR` stands on, with a
+//! case manifest and a hash of every file; `--check` compares a fresh import
+//! with the committed one, and `--into` writes the import to a new directory
+//! instead. The vendored corpus is the newest libxslt release's, which CI
+//! checks before a merge; master's tree is imported with `--into` and run
+//! through the oracle tests, so drift shows as cases our engine fails. The
 //! command prints the commit it read.
 
 use crate::repo::{Failure, root};
@@ -14,6 +16,16 @@ use std::process::Command;
 mod tests;
 
 const DESTINATION: &str = "crates/xml-sec-xslt/tests/fixtures/libxslt-1.1.45";
+/// What `libxslt-fixtures` does with the imported tree.
+enum Mode {
+    /// Replace the vendored corpus.
+    Vendor,
+    /// Compare it with the vendored corpus.
+    Check,
+    /// Write it to this new directory.
+    Into(PathBuf),
+}
+
 /// The suite directories `runtest.c` registers.
 const RUNTEST_SUITES: [&str; 20] = [
     "REC2",
@@ -410,22 +422,42 @@ pub(crate) fn differences(expected: &Path, actual: &Path) -> Result<Vec<String>,
 
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<(), Failure> {
     let args: Vec<String> = args.collect();
-    let check = match args.as_slice() {
-        [] => false,
-        [flag] if flag == "--check" => true,
-        _ => return Err("usage: libxslt-fixtures [--check]".into()),
-    };
-    let refuse = |message: &str| Failure {
-        code: 2,
-        message: message.into(),
+    let mode = match args.as_slice() {
+        [] => Mode::Vendor,
+        [flag] if flag == "--check" => Mode::Check,
+        [flag, directory] if flag == "--into" => Mode::Into(PathBuf::from(directory)),
+        _ => return Err("usage: libxslt-fixtures [--check | --into DIR]".into()),
     };
     let source = std::env::var_os("LIBXSLT_SOURCE_DIR")
         .filter(|source| !source.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| refuse("LIBXSLT_SOURCE_DIR must point to a libxslt checkout"))?;
+    import(&source, mode)
+}
+
+fn refuse(message: &str) -> Failure {
+    Failure {
+        code: 2,
+        message: message.into(),
+    }
+}
+
+/// Imports the test tree of the libxslt checkout `source` and does `mode`
+/// with it.
+fn import(source: &Path, mode: Mode) -> Result<(), Failure> {
+    // A staged corpus is a fresh directory: an existing one may hold anything,
+    // and merging into it would mix two test trees.
+    if let Mode::Into(directory) = &mode
+        && directory.exists()
+    {
+        return Err(refuse(&format!(
+            "{} already exists; --into writes a new directory",
+            directory.display()
+        )));
+    }
     let head = Command::new("git")
         .arg("-C")
-        .arg(&source)
+        .arg(source)
         .args(["rev-parse", "HEAD"])
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .output()
@@ -439,24 +471,30 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<(), Failure> {
     println!("libxslt oracle checkout: {commit}");
     let donor = tempfile::tempdir().map_err(|error| error.to_string())?;
     let stage = tempfile::tempdir().map_err(|error| error.to_string())?;
-    archive(&source, &commit, donor.path())?;
+    archive(source, &commit, donor.path())?;
     stage_corpus(donor.path(), stage.path())?;
-    let destination = root().join(DESTINATION);
-    if check {
-        let found = differences(&destination, stage.path())?;
-        if found.is_empty() {
-            println!("the vendored libxslt corpus matches {commit}");
-            return Ok(());
+    let destination = match mode {
+        Mode::Check => {
+            let found = differences(&root().join(DESTINATION), stage.path())?;
+            if found.is_empty() {
+                println!("the vendored libxslt corpus matches {commit}");
+                return Ok(());
+            }
+            return Err(format!(
+                "the vendored libxslt corpus differs from {commit}; regenerate it with `libxslt-fixtures`:\n{}",
+                found.join("\n")
+            )
+            .into());
         }
-        return Err(format!(
-            "the vendored libxslt corpus differs from {commit}; regenerate it with `libxslt-fixtures`:\n{}",
-            found.join("\n")
-        )
-        .into());
-    }
-    if destination.exists() {
-        std::fs::remove_dir_all(&destination).map_err(|error| error.to_string())?;
-    }
+        Mode::Into(directory) => directory,
+        Mode::Vendor => {
+            let destination = root().join(DESTINATION);
+            if destination.exists() {
+                std::fs::remove_dir_all(&destination).map_err(|error| error.to_string())?;
+            }
+            destination
+        }
+    };
     let mut staged = BTreeMap::new();
     files(stage.path(), stage.path(), &mut staged)?;
     for (relative, path) in &staged {
