@@ -3,9 +3,7 @@
 use super::{LIBRARIES, LedgerEntry};
 use object::{BinaryFormat, Object, ObjectSymbol, SymbolKind, SymbolScope};
 use serde::Serialize;
-use sha2::Digest as _;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -20,11 +18,10 @@ const DECLARING_KINDS: [&str; 4] = [
 #[derive(Serialize)]
 pub(super) struct Library {
     pub(super) name: &'static str,
+    /// The exports in the `xmlSec` namespace. The others are the surface of
+    /// the OpenSSL the oracle embeds statically, not libxmlsec1's, and are not
+    /// recorded: that OpenSSL is the newest release or head at run time.
     pub(super) symbols: Vec<Symbol>,
-    /// Exports outside the `xmlSec` namespace: the oracle embeds its OpenSSL
-    /// statically, so they are that library's surface, not libxmlsec1's. They
-    /// are counted and digested rather than listed, which still detects drift.
-    foreign: Foreign,
 }
 
 #[derive(Serialize)]
@@ -45,12 +42,6 @@ pub(super) struct Symbol {
 pub(super) enum Kind {
     Function,
     Data,
-}
-
-#[derive(Serialize)]
-struct Foreign {
-    count: usize,
-    sha256: String,
 }
 
 /// The format and architecture the libraries were built for.
@@ -189,21 +180,8 @@ pub(super) fn library(
             return Err(format!("{} is exported twice", export.name));
         }
     }
-    let mut hasher = sha2::Sha256::new();
-    for name in &foreign {
-        hasher.update(name.as_bytes());
-        hasher.update(b"\n");
-    }
-    let mut sha256 = String::with_capacity(64);
-    for byte in hasher.finalize() {
-        write!(sha256, "{byte:02x}").expect("writing to a String cannot fail");
-    }
     Ok(Library {
         name,
         symbols: own.into_values().collect(),
-        foreign: Foreign {
-            count: foreign.len(),
-            sha256,
-        },
     })
 }

@@ -108,8 +108,9 @@ version the ledger describes, for one platform tuple:
 
 - the exported symbols of `libxmlsec1` and `libxmlsec1-openssl`, each tied to
   the ledger item declaring it, including the internal exports prebuilt
-  backend libraries link against; exports outside the `xmlSec` namespace (the
-  build's statically embedded OpenSSL) are counted and digested, not listed;
+  backend libraries link against; exports outside the `xmlSec` namespace are
+  the surface of the build's statically embedded OpenSSL, which is the newest
+  release or head at run time, so they are not recorded;
 - the size, alignment and field offsets of every public struct, every
   enumerator value, the sizes of pointers, `long`, `size_t` and `time_t`, and
   the sizes of exported data objects, measured by a C program compiled with the

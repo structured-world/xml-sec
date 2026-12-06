@@ -6087,11 +6087,7 @@
           "size": 44,
           "declaration": "export-variable"
         }
-      ],
-      "foreign": {
-        "count": 0,
-        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-      }
+      ]
     },
     {
       "name": "libxmlsec1-openssl",
@@ -7120,11 +7116,7 @@
           "kind": "function",
           "declaration": "backend-api"
         }
-      ],
-      "foreign": {
-        "count": 7419,
-        "sha256": "13f6e36436acf7b4aeb9710c64e9cf80948b8ce33c178c33b03039ba1055661e"
-      }
+      ]
     }
   ],
   "structs": [
