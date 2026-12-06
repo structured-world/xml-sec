@@ -11,7 +11,6 @@ object = { version = "0.41", default-features = false, features = ["read_core", 
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.11"
 syn = { version = "3", features = ["full"] }
 tempfile = "3"
 
