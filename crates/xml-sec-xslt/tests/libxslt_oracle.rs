@@ -25,8 +25,20 @@ struct Case {
 /// The namespace of the resource identities the corpus resolver gives.
 const IDENTITY_PREFIX: &str = "libxslt-corpus:";
 
+/// The test tree of another libxslt checkout, staged by
+/// `libxslt-fixtures --into`, which the oracle tests read in place of the
+/// vendored corpus. CI points it at libxslt master to report drift.
+const CORPUS_OVERRIDE: &str = "XML_SEC_LIBXSLT_CORPUS";
+
+fn staged_corpus() -> Option<PathBuf> {
+    std::env::var_os(CORPUS_OVERRIDE)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
 fn corpus() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libxslt")
+    staged_corpus()
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libxslt"))
 }
 
 fn upstream_tests() -> PathBuf {
@@ -3028,18 +3040,24 @@ fn recommendation_example_selection_is_complete() {
             }
         }
     }
-    assert_eq!(selected.len(), 83, "Recommendation example selection drift");
+    // The counts are the vendored release's; a staged tree is checked for
+    // completeness by its own manifest only.
+    if staged_corpus().is_none() {
+        assert_eq!(selected.len(), 83, "Recommendation example selection drift");
+    }
     assert_eq!(selected, expected, "every selected example must execute");
 }
 
 #[test]
 fn every_registered_libxslt_runtest_case_runs_through_our_engine() {
     let cases = cases();
-    assert_eq!(
-        cases.len(),
-        554,
-        "the pinned runtest manifest must not silently shrink"
-    );
+    if staged_corpus().is_none() {
+        assert_eq!(
+            cases.len(),
+            554,
+            "the vendored runtest manifest must not silently shrink"
+        );
+    }
 
     let selected = selected_case_indices(&cases);
     let executable = std::env::current_exe().expect("test executable path is available");
@@ -3170,14 +3188,16 @@ fn run_case_process(executable: &Path, index: usize, case: &Case) -> Option<Stri
 fn vendored_tree_contains_every_pinned_upstream_test_file() {
     let inventory =
         std::fs::read_to_string(corpus().join("files.sha256")).expect("fixture inventory exists");
-    // Count only files tracked by the pinned donor commit. Copying a configured
-    // donor worktree would add seven ignored Makefile.in artifacts and make the
+    // Count only files tracked by the donor commit. Copying a configured donor
+    // worktree would add seven ignored Makefile.in artifacts and make the
     // supposedly reproducible corpus depend on local build history.
-    assert_eq!(
-        inventory.lines().count(),
-        2_021,
-        "the complete pinned source tree is required"
-    );
+    if staged_corpus().is_none() {
+        assert_eq!(
+            inventory.lines().count(),
+            2_021,
+            "the complete vendored source tree is required"
+        );
+    }
     for line in inventory.lines() {
         let (_, relative) = line
             .split_once("  ")

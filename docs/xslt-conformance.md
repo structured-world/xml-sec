@@ -21,10 +21,12 @@ The REC/REC2 selection comes from libxslt's tests of W3C Recommendation examples
 It is not the complete W3C test suite, the unrelated XSL-FO suite, or an XSLT 3.0
 compatibility-mode claim. Licensing and all fixture hashes are retained with
 the corpus; no fixture is rewritten to match this implementation. The corpus is
-the test tree of the libxslt oracle: CI checks it against the newest libxslt
-release, which gates a merge, and against libxslt master, which reports drift,
-and each check prints the commit it read. A difference against the release is
-regenerated with `libxslt-fixtures` and reviewed like any new baseline.
+the test tree of the newest libxslt release: CI checks it against that release
+before a merge and prints the commit it read. A difference against the release
+is regenerated with `libxslt-fixtures` and reviewed like any new baseline. The
+drift job imports libxslt master's test tree with `libxslt-fixtures --into` and
+runs it through the same oracle tests (`XML_SEC_LIBXSLT_CORPUS` points them at
+it), so a master case our engine fails shows before the next release ships it.
 
 The engine harness compares portable serialized bytes with the corpus's golden output.
 Its narrowly scoped exceptions document the decisive normative clause or donor
