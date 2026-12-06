@@ -446,14 +446,18 @@ fn refuse(message: &str) -> Failure {
 /// with it.
 fn import(source: &Path, mode: Mode) -> Result<(), Failure> {
     // A staged corpus is a fresh directory: an existing one may hold anything,
-    // and merging into it would mix two test trees.
-    if let Mode::Into(directory) = &mode
-        && directory.exists()
-    {
-        return Err(refuse(&format!(
-            "{} already exists; --into writes a new directory",
-            directory.display()
-        )));
+    // and merging into it would mix two test trees. An empty path names none
+    // and would resolve every staged file against the working directory.
+    if let Mode::Into(directory) = &mode {
+        if directory.as_os_str().is_empty() {
+            return Err(refuse("--into needs the path of a new directory"));
+        }
+        if directory.exists() {
+            return Err(refuse(&format!(
+                "{} already exists; --into writes a new directory",
+                directory.display()
+            )));
+        }
     }
     let head = Command::new("git")
         .arg("-C")

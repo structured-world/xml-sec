@@ -20,6 +20,19 @@ fn git(directory: &Path, args: &[&str]) {
 }
 
 #[test]
+fn into_refuses_an_empty_destination() {
+    // An empty path does not exist, yet staging into it would copy the corpus
+    // over same-named files of the working directory.
+    let refusal = import(Path::new("."), Mode::Into(std::path::PathBuf::new())).unwrap_err();
+    assert_eq!(refusal.code, 2);
+    assert!(
+        refusal.message.contains("new directory"),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
 fn into_writes_the_import_of_another_checkout_and_never_merges() {
     // The drift job stages libxslt master's tree beside the vendored corpus;
     // the staged tree carries its own manifest and inventory, and an

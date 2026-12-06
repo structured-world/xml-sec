@@ -27,7 +27,8 @@ const IDENTITY_PREFIX: &str = "libxslt-corpus:";
 
 /// The test tree of another libxslt checkout, staged by
 /// `libxslt-fixtures --into`, which the oracle tests read in place of the
-/// vendored corpus. CI points it at libxslt master to report drift.
+/// vendored corpus. CI points it at libxslt master to report drift; the
+/// `xslt-conformance` gate unsets it, so the gate always runs the vendored one.
 const CORPUS_OVERRIDE: &str = "XML_SEC_LIBXSLT_CORPUS";
 
 fn staged_corpus() -> Option<PathBuf> {
