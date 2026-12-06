@@ -1377,7 +1377,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformConnect(
                 std::ptr::null(),
                 errors::R_INVALID_OPERATION,
                 &format!(
-                    "transform already has a neighbour, left=\"{}\"",
+                    "transform already has a neighbor, left=\"{}\"",
                     // SAFETY: klass names are NUL-terminated.
                     unsafe { klass_text(left_klass.name) }
                 ),

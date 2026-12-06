@@ -526,7 +526,7 @@ unsafe extern "C" fn verify(
                 std::ptr::null(),
                 errors::R_INVALID_SIZE,
                 &format!(
-                    "invalid size for 'HMAC digest': actual={size} is not equal to expected={length}"
+                    "invalid size for 'HMAC output size': actual={size} is not equal to expected={length}"
                 ),
             );
             object.status = STATUS_FAIL;
@@ -547,7 +547,7 @@ unsafe extern "C" fn verify(
                 helper,
                 errors::R_DATA_NOT_MATCH,
                 std::ptr::null(),
-                Some("data and digest do not match"),
+                Some("computed and expected MAC do not match"),
             );
             object.status = STATUS_FAIL;
         }

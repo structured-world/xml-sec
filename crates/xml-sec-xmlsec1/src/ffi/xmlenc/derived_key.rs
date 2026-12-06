@@ -60,7 +60,7 @@ unsafe fn name_of_node(
     unsafe {
         let content = key_name_content(node, key_names);
         if content.is_null() {
-            errors::invalid_node_content(here, node, std::ptr::null(), "empty");
+            errors::internal(here, std::ptr::null(), c"xmlSecGetNodeContentAndTrim");
             return None;
         }
         let name = std::ffi::CStr::from_ptr(content.cast()).to_owned();

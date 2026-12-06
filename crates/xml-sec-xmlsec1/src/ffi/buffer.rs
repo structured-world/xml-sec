@@ -847,10 +847,11 @@ pub(crate) unsafe extern "C" fn xmlSecBufferBase64NodeContentWrite(
         unsafe {
             let (data, size) = (xmlSecBufferGetData(buf), xmlSecBufferGetSize(buf));
             if size > 0 && data.is_null() {
-                errors::internal(
+                errors::other(
                     here!("xmlSecBufferBase64NodeContentWrite"),
+                    errors::R_INVALID_DATA,
                     std::ptr::null(),
-                    c"xmlSecBufferGetData",
+                    Some("buffer size is non-zero but data is NULL"),
                 );
                 return -1;
             }
