@@ -628,8 +628,8 @@ pub(crate) unsafe extern "C" fn xmlSecEncCtxDebugXmlDump(
                 write_stream(output, "</EncryptionKey>\n");
             }
             if !context.result.is_null() {
-                // An empty result is written in hex like a binary one.
                 match result_bytes(context.result) {
+                    None => write_stream(output, "<Result format=\"empty\"></Result>\n"),
                     Some(bytes) if context.result_base64_encoded != 0 => write_stream(
                         output,
                         &format!(
@@ -637,7 +637,7 @@ pub(crate) unsafe extern "C" fn xmlSecEncCtxDebugXmlDump(
                             String::from_utf8_lossy(bytes)
                         ),
                     ),
-                    _ => {
+                    Some(_) => {
                         write_stream(output, "<Result format=\"hex\">");
                         xmlSecBufferDebugHexDump(context.result, output);
                         write_stream(output, "</Result>\n");

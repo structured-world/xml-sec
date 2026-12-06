@@ -598,7 +598,12 @@ unsafe extern "C" fn input_uri_pop_bin(
     else {
         // A transform that never opened its URI has no data, not an empty
         // resource: libxmlsec1 fails the read rather than end the input.
-        errors::internal(here, name, c"URI was not open");
+        errors::other(
+            here,
+            errors::R_INVALID_OPERATION,
+            name,
+            Some("uri is not open"),
+        );
         return -1;
     };
     // Registration requires every callback.

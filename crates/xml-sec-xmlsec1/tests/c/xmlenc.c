@@ -216,6 +216,20 @@ static void binary_round_trip(void) {
     xsFreeDoc(doc);
 }
 
+/* Dumps a context whose result buffer is empty: the dump names the empty
+ * result instead of printing an empty hex block. */
+static void empty_result_dump(void) {
+    xmlSecEncCtxPtr ctx = xmlSecEncCtxCreate(NULL);
+    xmlSecBufferPtr empty = xmlSecBufferCreate(0);
+    printf("empty result dump\n");
+    ctx->result = empty;
+    xmlSecEncCtxDebugXmlDump(ctx, stdout);
+    /* the result buffer is the caller's here, not the context's */
+    ctx->result = NULL;
+    xmlSecBufferDestroy(empty);
+    xmlSecEncCtxDestroy(ctx);
+}
+
 static const char resource[] = "resource bytes read through the caller's callbacks";
 static size_t resource_position;
 /* When set, the resource the callbacks read instead. */
@@ -1036,6 +1050,7 @@ int main(void) {
     round_trip("encrypt content", xmlSecTypeEncContent);
     round_trip("encrypt without a type", NULL);
     binary_round_trip();
+    empty_result_dump();
     uri_round_trip();
     default_method();
     cipher_reference();

@@ -421,7 +421,7 @@ unsafe fn codec_step(
             errors::internal_with(
                 here,
                 name,
-                c"xmlSecBufferSetMaxSize",
+                c"xmlSecBase64Execute",
                 &format!("outSize={size}; outMaxLen={reserve}"),
             );
             return None;
@@ -500,12 +500,12 @@ unsafe fn base64_step(
                 Base64Codec::decoded_capacity(in_size)
             };
             let Some(reserve) = reserve else {
-                errors::internal_with(
-                    here,
-                    name,
-                    c"xmlSecBase64Execute",
-                    &format!("inSize={in_size}"),
-                );
+                let sizer = if (*codec).encode != 0 {
+                    c"xmlSecBase64GetEncodeSize"
+                } else {
+                    c"xmlSecBase64GetDecodeSize"
+                };
+                errors::internal_with(here, name, sizer, &format!("inSize={in_size}"));
                 return None;
             };
             let data = xmlSecBufferGetData(input);

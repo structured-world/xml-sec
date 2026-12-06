@@ -1225,7 +1225,7 @@ unsafe fn read_enc_data(ctx: &mut XmlSecEncCtx, node: *mut XmlNode, add_base64: 
                 let side = operation_side(ctx.operation).unwrap_or(Side::Decrypt);
                 ctx.carried_key_name = key_name_content(cur, pinned.of(side).key_names());
                 if ctx.carried_key_name.is_null() {
-                    errors::invalid_node_content(here, cur, std::ptr::null(), "empty");
+                    errors::internal(here, std::ptr::null(), c"xmlSecGetNodeContentAndTrim");
                     return -1;
                 }
                 cur = next_element(cur);

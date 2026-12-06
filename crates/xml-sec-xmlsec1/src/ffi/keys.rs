@@ -445,9 +445,9 @@ pub(crate) unsafe extern "C" fn xmlSecKeyUseWithDebugXmlDump(
         unsafe {
             write_stream(output, "<KeyUseWith>\n<Application>");
             xmlSecPrintXmlString(output, (*key_use_with).application);
-            write_stream(output, "</Application><Identifier>");
+            write_stream(output, "</Application>\n<Identifier>");
             xmlSecPrintXmlString(output, (*key_use_with).identifier);
-            write_stream(output, "</Identifier></KeyUseWith>\n");
+            write_stream(output, "</Identifier>\n</KeyUseWith>\n");
         }
     });
 }
@@ -1483,7 +1483,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeyGenerate(
                     here,
                     name,
                     c"xmlSecKeyDataGenerate",
-                    &format!("sizeBits={size_bits};type={key_type}"),
+                    &format!("sizeBits={size_bits}; type={key_type}"),
                 );
                 xmlSecKeyDataDestroy(data);
                 return std::ptr::null_mut();

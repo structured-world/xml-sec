@@ -8,6 +8,16 @@
 #include "tree.h"
 #include <xmlsec/xmlsec.h>
 #include <xmlsec/base64.h>
+#include <xmlsec/errors.h>
+
+static void record(const char *file, int line, const char *func, const char *object,
+                   const char *subject, int reason, const char *msg) {
+    (void)file;
+    (void)line;
+    printf("  report: func=%s obj=%s subj=%s reason=%d msg=[%s]\n", func,
+           object != NULL ? object : "(null)", subject != NULL ? subject : "(null)", reason,
+           msg != NULL ? msg : "(null)");
+}
 
 static void encode(const char *label, const xmlSecByte *data, xmlSecSize size, int columns) {
     xmlChar *text = xmlSecBase64Encode(data, size, columns);
@@ -81,7 +91,13 @@ int main(void) {
     for (ii = 0; ii < sizeof(inputs) / sizeof(inputs[0]); ++ii) {
         decode(inputs[ii]);
     }
-    printf("decode too small: %d\n", xmlSecBase64Decode_ex(BAD_CAST "Zm9v", small, sizeof(small), &written));
+    /* A base64 character after the padding and a byte outside the alphabet
+     * are refused for different reasons. */
+    xmlSecErrorsSetCallback(record);
+    decode("Zg=A");
+    decode("Zm9v!");
+    xmlSecErrorsSetCallback(NULL);
+    printf("decode too small: %d\n",xmlSecBase64Decode_ex(BAD_CAST "Zm9v", small, sizeof(small), &written));
     {
         /* the decode runs before its outputs are read */
         int decoded = xmlSecBase64DecodeInPlace(BAD_CAST inPlace, &written);
