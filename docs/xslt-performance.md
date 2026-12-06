@@ -4,13 +4,15 @@
 cargo nextest run -p xml-sec-tools bench::xslt
 cargo nextest run -p xml-sec-xslt --all-features --test phase_contract
 cargo clean
-LIBXSLT_SOURCE_DIR=/path/to/pinned/libxslt RUSTC_WRAPPER= \
+LIBXSLT_SOURCE_DIR=/path/to/libxslt RUSTC_WRAPPER= \
   cargo run -p xml-sec-tools -- bench-xslt /tmp/xslt-measurement 100
 ```
 
 Requires Rust 1.92+, CMake, a C compiler, pkg-config development files for
-libxml2 and macOS/Linux `time`. `LIBXSLT_SOURCE_DIR` must match the committed
-libxslt source pin; the runner builds that native oracle separately. On macOS
+libxml2 and macOS/Linux `time`. `LIBXSLT_SOURCE_DIR` is a clean libxslt
+checkout, in CI the newest release (`oracle-revisions release` prints its
+commit); the runner builds that native oracle separately and records its
+commit and version with the evidence. On macOS
 select non-Apple libxml2 consistently through `CMAKE_PREFIX_PATH` and
 `PKG_CONFIG_PATH` (for example the same Homebrew libxml2 prefix), rather than
 mixing headers/libraries or suppressing Apple's deprecated allocator API warning.

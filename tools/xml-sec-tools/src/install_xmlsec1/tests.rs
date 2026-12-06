@@ -1,5 +1,6 @@
 use super::{
-    COMPATIBILITY, Install, MARKER, MODERN, Revision, configured_version, execute, version_matches,
+    COMPATIBILITY, Install, MARKER, MODERN, Openssl, OpensslSource, Revision, configured_version,
+    execute, openssl_matches, published_digest, version_matches,
 };
 use crate::repo::{Run, Step};
 use std::os::unix::fs::PermissionsExt as _;
@@ -9,6 +10,13 @@ use std::process::ExitStatus;
 
 const COMMIT: &str = "90b3d51a2b6f0c9e8d7c6b5a4f3e2d1c0b9a8f7e";
 const VERSION: &str = "1.3.14";
+/// The OpenSSL release the modern tests ask for unless they resolve one.
+const OPENSSL_VERSION: &str = "3.5.9";
+
+/// The marker of an oracle of [`COMMIT`] built against `openssl`.
+fn marker(openssl: &str) -> String {
+    format!("{COMMIT}\n{VERSION}\n{openssl}\n")
+}
 const CONFIGURE: &str = "dnl Process this file\nAC_PREREQ([2.69])\nAC_INIT([xmlsec1],[1.3.14],[http://www.aleksey.com/xmlsec])\n";
 
 fn listed(transforms: &[&str]) -> String {
@@ -34,6 +42,13 @@ struct Toolchain {
     transforms: String,
     /// What `git ls-remote` lists for upstream master.
     master: String,
+    /// What `git ls-remote --tags` lists for OpenSSL.
+    openssl_tags: String,
+    /// The OpenSSL release archive and its published checksum file, served
+    /// by the downloads; `None` refuses the archive download.
+    openssl_release: Option<(Vec<u8>, String)>,
+    /// What `openssl version` answers.
+    openssl_version: String,
     /// The commit a fetch or a local checkout reports.
     revision: String,
     installs: bool,
@@ -50,6 +65,9 @@ impl Toolchain {
             version: format!("xmlsec1 {VERSION} (openssl)\n"),
             transforms: listed(&COMPATIBILITY),
             master: format!("{COMMIT}\trefs/heads/master\n"),
+            openssl_tags: String::new(),
+            openssl_release: None,
+            openssl_version: format!("OpenSSL {OPENSSL_VERSION} 30 Sep 2026\n"),
             revision: COMMIT.into(),
             installs: true,
             unspawnable: None,
@@ -94,7 +112,18 @@ impl Run for Toolchain {
                 }
                 archive.finish().unwrap();
             }
-            "OpenSSL download" => return Ok(exit(42)),
+            "OpenSSL download" | "OpenSSL checksum download" => {
+                let Some((archive, checksum)) = &self.openssl_release else {
+                    return Ok(exit(42));
+                };
+                let output = step.args[step.args.len() - 1].clone();
+                let data = if step.label == "OpenSSL download" {
+                    archive.clone()
+                } else {
+                    checksum.clone().into_bytes()
+                };
+                std::fs::write(output, data).map_err(|error| error.to_string())?;
+            }
             "xmlsec1 install" if self.installs => {
                 let stage = step
                     .args
@@ -115,15 +144,18 @@ impl Run for Toolchain {
             return Err(format!("{}: cannot start", step.label));
         }
         let answer = match step.label.as_str() {
-            "upstream master" => self.master.clone(),
+            "upstream master" | "OpenSSL master" => self.master.clone(),
+            "OpenSSL releases" => self.openssl_tags.clone(),
             "source repository" => "true\n".to_owned(),
-            "source revision" | "fetched revision" => format!("{}\n", self.revision),
+            "source revision" | "fetched revision" | "fetched OpenSSL revision" => {
+                format!("{}\n", self.revision)
+            }
             "xmlsec1 --version" => self
                 .cached_version
                 .take()
                 .unwrap_or_else(|| self.version.clone()),
             "xmlsec1 --list-transforms" => self.transforms.clone(),
-            "openssl version" => "OpenSSL 3.5.9 30 Sep 2026\n".to_owned(),
+            "openssl version" => self.openssl_version.clone(),
             other => return Err(format!("unexpected query: {other}")),
         };
         Ok((exit(0), answer))
@@ -164,6 +196,7 @@ impl Prefix {
         Install {
             prefix: self.path(),
             modern,
+            openssl: Openssl::Version(OPENSSL_VERSION.into()),
             source,
             library_path: None,
             revision: Revision::Pinned,
@@ -245,7 +278,7 @@ fn a_build_of_the_pin_records_its_commit_and_version() {
     toolchain.master = format!("{}\trefs/heads/master\n", "b".repeat(40));
     execute(&mut toolchain, &prefix.install(false, None)).unwrap();
     assert!(!prefix.path().join("sentinel").exists());
-    assert_eq!(prefix.marker(), Some(format!("{COMMIT}\n{VERSION}\n")));
+    assert_eq!(prefix.marker(), Some(marker("system")));
     assert_eq!(prefix.debris(), Vec::<String>::new());
     assert!(!asked_master(&toolchain));
 }
@@ -260,7 +293,10 @@ fn a_build_of_master_builds_its_current_head() {
     toolchain.revision = head.clone();
     execute(&mut toolchain, &prefix.master()).unwrap();
     assert!(asked_master(&toolchain));
-    assert_eq!(prefix.marker(), Some(format!("{head}\n{VERSION}\n")));
+    assert_eq!(
+        prefix.marker(),
+        Some(format!("{head}\n{VERSION}\nsystem\n"))
+    );
 }
 
 #[test]
@@ -275,7 +311,10 @@ fn an_explicit_commit_is_built_as_asked() {
     };
     execute(&mut toolchain, &install).unwrap();
     assert!(!asked_master(&toolchain));
-    assert_eq!(prefix.marker(), Some(format!("{commit}\n{VERSION}\n")));
+    assert_eq!(
+        prefix.marker(),
+        Some(format!("{commit}\n{VERSION}\nsystem\n"))
+    );
 }
 
 #[test]
@@ -439,7 +478,7 @@ fn a_local_checkout_at_the_pin_is_exported() {
     toolchain.master = String::new();
     execute(&mut toolchain, &prefix.install(false, Some(source))).unwrap();
     assert!(!prefix.path().join("sentinel").exists());
-    assert_eq!(prefix.marker(), Some(format!("{COMMIT}\n{VERSION}\n")));
+    assert_eq!(prefix.marker(), Some(marker("system")));
     assert!(
         toolchain
             .labels
@@ -509,11 +548,22 @@ fn an_oracle_that_cannot_be_queried_restores_the_previous_installation() {
     }
 }
 
-/// A prefix whose previous installation is a cache of `commit`.
+/// A prefix whose previous installation is a cache of `commit` against the
+/// host's OpenSSL.
 fn cached(commit: &str) -> Prefix {
+    cached_with(commit, "system")
+}
+
+/// A prefix whose previous installation is a cache of `commit` against
+/// `openssl`.
+fn cached_with(commit: &str, openssl: &str) -> Prefix {
     let prefix = Prefix::new(true);
     executable(&prefix.path().join("bin/xmlsec1"), "#!/bin/sh\n");
-    std::fs::write(prefix.path().join(MARKER), format!("{commit}\n{VERSION}\n")).unwrap();
+    std::fs::write(
+        prefix.path().join(MARKER),
+        format!("{commit}\n{VERSION}\n{openssl}\n"),
+    )
+    .unwrap();
     prefix
 }
 
@@ -565,7 +615,7 @@ fn a_cache_of_another_commit_is_rebuilt() {
     let mut toolchain = Toolchain::new(&prefix.path());
     execute(&mut toolchain, &prefix.install(false, None)).unwrap();
     assert!(built(&toolchain));
-    assert_eq!(prefix.marker(), Some(format!("{COMMIT}\n{VERSION}\n")));
+    assert_eq!(prefix.marker(), Some(marker("system")));
 }
 
 #[test]
@@ -583,7 +633,7 @@ fn a_cached_binary_of_another_version_is_rebuilt() {
 fn a_modern_cache_without_eddsa_is_rebuilt_and_a_failed_rebuild_keeps_it() {
     // A version marker cannot prove that OpenSSL compiled the required
     // algorithms; an older cached backend never satisfies the modern profile.
-    let prefix = cached(COMMIT);
+    let prefix = cached_with(COMMIT, OPENSSL_VERSION);
     let mut toolchain = Toolchain::new(&prefix.path());
     assert!(
         !MODERN
@@ -601,7 +651,7 @@ fn a_modern_cache_is_reused_only_with_its_openssl_configuration() {
     // `openssl req` works once the build directory is gone; a cache without
     // that file cannot issue certificates and is rebuilt.
     for configured in [true, false] {
-        let prefix = cached(COMMIT);
+        let prefix = cached_with(COMMIT, OPENSSL_VERSION);
         executable(&prefix.path().join("bin/openssl"), "#!/bin/sh\n");
         if configured {
             std::fs::create_dir_all(prefix.path().join("ssl")).unwrap();
@@ -620,4 +670,222 @@ fn a_modern_cache_is_reused_only_with_its_openssl_configuration() {
         assert_eq!(result.is_ok(), configured, "{result:?}");
         assert!(prefix.previous_kept(), "configured: {configured}");
     }
+}
+
+/// A modern prefix holding a usable cache of [`COMMIT`] against `openssl`,
+/// and a toolchain whose oracle lists the modern transforms.
+fn modern_cache(openssl: &str) -> (Prefix, Toolchain) {
+    let prefix = cached_with(COMMIT, openssl);
+    executable(&prefix.path().join("bin/openssl"), "#!/bin/sh\n");
+    std::fs::create_dir_all(prefix.path().join("ssl")).unwrap();
+    std::fs::write(prefix.path().join("ssl/openssl.cnf"), "").unwrap();
+    let mut toolchain = Toolchain::new(&prefix.path());
+    let mut transforms = COMPATIBILITY.to_vec();
+    transforms.extend(MODERN);
+    toolchain.transforms = listed(&transforms);
+    (prefix, toolchain)
+}
+
+#[test]
+fn the_default_openssl_is_the_newest_release_listed_now() {
+    // Without OPENSSL_REVISION the newest release upstream lists when the
+    // command runs is the one asked for: a cache of it is reused, a cache of
+    // the previous release is rebuilt.
+    let tags = "3333333333333333333333333333333333333333\trefs/tags/openssl-4.1.1\n\
+                4444444444444444444444444444444444444444\trefs/tags/openssl-3.5.9\n";
+    let (prefix, mut toolchain) = modern_cache("4.1.1");
+    toolchain.openssl_tags = tags.into();
+    toolchain.openssl_version = "OpenSSL 4.1.1 1 Dec 2026\n".into();
+    let release = Install {
+        openssl: Openssl::Release,
+        ..prefix.install(true, None)
+    };
+    execute(&mut toolchain, &release).unwrap();
+    assert!(!built(&toolchain));
+    assert!(
+        toolchain
+            .labels
+            .iter()
+            .any(|label| label == "OpenSSL releases")
+    );
+
+    let (prefix, mut toolchain) = modern_cache(OPENSSL_VERSION);
+    toolchain.openssl_tags = tags.into();
+    let release = Install {
+        openssl: Openssl::Release,
+        ..prefix.install(true, None)
+    };
+    let error = execute(&mut toolchain, &release).unwrap_err();
+    assert!(error.contains("OpenSSL download"), "{error}");
+    assert!(prefix.previous_kept());
+}
+
+#[test]
+fn a_cached_openssl_binary_of_another_release_is_rebuilt() {
+    // The marker names the OpenSSL asked for; the binary there must be it.
+    let (prefix, mut toolchain) = modern_cache(OPENSSL_VERSION);
+    toolchain.openssl_version = "OpenSSL 3.5.8 1 Jul 2026\n".into();
+    let error = execute(&mut toolchain, &prefix.install(true, None)).unwrap_err();
+    assert!(error.contains("OpenSSL download"), "{error}");
+    assert!(prefix.previous_kept());
+}
+
+#[test]
+fn a_release_archive_must_match_the_checksum_it_publishes() {
+    // The archive is checked against the `.sha256` published beside it; a
+    // mismatch, or a checksum file naming another archive, stops the build
+    // before anything is unpacked or compiled.
+    use sha2::Digest as _;
+    let archive = b"not really a tarball".to_vec();
+    let digest = crate::xades::hex(&sha2::Sha256::digest(&archive));
+    for (checksum, expected) in [
+        (
+            format!("{} *openssl-3.5.9.tar.gz\n", "0".repeat(64)),
+            "checksum mismatch",
+        ),
+        (
+            format!("{digest} *openssl-3.5.8.tar.gz\n"),
+            "unreadable published checksum",
+        ),
+    ] {
+        let prefix = Prefix::new(true);
+        let mut toolchain = Toolchain::new(&prefix.path());
+        toolchain.openssl_release = Some((archive.clone(), checksum.clone()));
+        let error = execute(&mut toolchain, &prefix.install(true, None)).unwrap_err();
+        assert!(error.contains(expected), "{checksum:?}: {error}");
+        assert!(prefix.previous_kept());
+        assert!(
+            !toolchain
+                .labels
+                .iter()
+                .any(|label| label == "OpenSSL configure")
+        );
+    }
+    // A matching checksum passes to unpacking, which this archive fails.
+    let prefix = Prefix::new(true);
+    let mut toolchain = Toolchain::new(&prefix.path());
+    toolchain.openssl_release = Some((archive, format!("{digest} *openssl-3.5.9.tar.gz\n")));
+    let error = execute(&mut toolchain, &prefix.install(true, None)).unwrap_err();
+    assert!(error.contains("unpack OpenSSL"), "{error}");
+}
+
+#[test]
+fn openssl_main_builds_the_head_commit_it_fetched() {
+    // OPENSSL_REVISION=main builds upstream master's head, fetched at that
+    // commit; a fetch that brings another commit is refused before building.
+    let head = "e".repeat(40);
+    let prefix = Prefix::new(true);
+    let mut toolchain = Toolchain::new(&prefix.path());
+    toolchain.master = format!("{head}\trefs/heads/master\n");
+    toolchain.revision = COMMIT.into();
+    let main = Install {
+        openssl: Openssl::Main,
+        ..prefix.install(true, None)
+    };
+    let error = execute(&mut toolchain, &main).unwrap_err();
+    assert!(
+        error.contains("OpenSSL source revision mismatch"),
+        "{error}"
+    );
+    assert!(error.contains(&head), "{error}");
+    assert!(
+        toolchain
+            .labels
+            .iter()
+            .any(|label| label == "OpenSSL master")
+    );
+    assert!(
+        !toolchain
+            .labels
+            .iter()
+            .any(|label| label == "OpenSSL configure")
+    );
+    assert!(prefix.previous_kept());
+}
+
+#[test]
+fn a_cache_of_the_openssl_commit_asked_for_is_reused() {
+    // A commit's build has a development version; the marker records the
+    // commit, and any OpenSSL binary passes for it.
+    let commit = "f".repeat(40);
+    let (prefix, mut toolchain) = modern_cache(&commit);
+    toolchain.openssl_version = "OpenSSL 4.2.0-dev  (Library: OpenSSL 4.2.0-dev )\n".into();
+    let install = Install {
+        openssl: Openssl::Commit(commit),
+        ..prefix.install(true, None)
+    };
+    execute(&mut toolchain, &install).unwrap();
+    assert!(!built(&toolchain));
+}
+
+#[test]
+fn the_openssl_variable_names_release_main_a_version_or_a_commit() {
+    assert_eq!(Openssl::parse(None), Ok(Openssl::Release));
+    assert_eq!(Openssl::parse(Some("release")), Ok(Openssl::Release));
+    assert_eq!(Openssl::parse(Some("main")), Ok(Openssl::Main));
+    assert_eq!(
+        Openssl::parse(Some("4.1.1")),
+        Ok(Openssl::Version("4.1.1".into()))
+    );
+    assert_eq!(
+        Openssl::parse(Some(COMMIT)),
+        Ok(Openssl::Commit(COMMIT.into()))
+    );
+    for value in [
+        "master",
+        "4.1",
+        "4.1.1-alpha1",
+        "latest",
+        "c5ef426d",
+        " main",
+    ] {
+        let error = Openssl::parse(Some(value)).unwrap_err();
+        assert!(error.contains("OPENSSL_REVISION"), "{value:?}: {error}");
+    }
+}
+
+#[test]
+fn a_published_checksum_names_its_archive() {
+    let digest = "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62";
+    for text in [
+        format!("{digest} *openssl-4.1.1.tar.gz\n"),
+        format!("{digest}  openssl-4.1.1.tar.gz\n"),
+    ] {
+        assert_eq!(
+            published_digest(&text, "openssl-4.1.1.tar.gz").as_deref(),
+            Some(digest),
+            "{text:?}"
+        );
+    }
+    for text in [
+        String::new(),
+        format!("{digest}\n"),
+        format!("{digest} *openssl-4.1.0.tar.gz\n"),
+        format!("{} *openssl-4.1.1.tar.gz\n", &digest[1..]),
+        format!("{} *openssl-4.1.1.tar.gz\n", digest.to_uppercase()),
+        format!("{digest} *openssl-4.1.1.tar.gz extra\n"),
+    ] {
+        assert_eq!(
+            published_digest(&text, "openssl-4.1.1.tar.gz"),
+            None,
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn an_openssl_version_line_names_its_release() {
+    let release = OpensslSource::Release("4.1.1".into());
+    assert!(openssl_matches("OpenSSL 4.1.1 1 Dec 2026", &release));
+    for line in [
+        "OpenSSL 4.1.10 1 Dec 2026",
+        "OpenSSL 4.1.1",
+        "LibreSSL 4.1.1 x",
+        "",
+    ] {
+        assert!(!openssl_matches(line, &release), "{line:?}");
+    }
+    let commit = OpensslSource::Commit(COMMIT.into());
+    assert!(openssl_matches("OpenSSL 4.2.0-dev", &commit));
+    assert!(!openssl_matches("LibreSSL 4.2.0", &commit));
 }

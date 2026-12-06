@@ -87,7 +87,8 @@ preserves resource and node-set identity through the shared transform pipeline.
 
 ## Compatibility oracle
 
-The repository vendors the complete libxslt 1.1.45 test tree and registers all
+The repository vendors the complete test tree of the libxslt oracle (checked in
+CI against the newest libxslt release and against master) and registers all
 554 transformations driven by its core, REC/REC2, EXSLT, XSLTMark, DocBook,
 multiple-output, XInclude, and xmlspec suites. Every registered case executes
 through this engine. Portable output is compared byte-for-byte; comparisons are

@@ -8,7 +8,7 @@ quirk; compatibility and secure-policy decisions remain distinct.
 
 | Surface | Executable evidence |
 | --- | --- |
-| Pinned libxslt 1.1.45 corpus | `xml-sec-xslt::libxslt_oracle`: all 554 registered invocations and the complete 2,021-file source inventory |
+| libxslt oracle corpus | `xml-sec-xslt::libxslt_oracle`: all 554 registered invocations and the complete 2,021-file source inventory |
 | Selected W3C Recommendation examples | All 83 REC/REC2 invocations, including standalone stylesheets; independently checked selection, executed by the full corpus harness |
 | Historical XMLDSig XSLT vectors | Second Edition, Merlin and Phaos suites through public sign/verify and compiled reference execution |
 | Certificate-independent reference execution | Phaos XSLT chains verified with an explicit caller key; the separate trust tests retain their exact negative outcomes |
@@ -19,10 +19,14 @@ quirk; compatibility and secure-policy decisions remain distinct.
 
 The REC/REC2 selection comes from libxslt's tests of W3C Recommendation examples.
 It is not the complete W3C test suite, the unrelated XSL-FO suite, or an XSLT 3.0
-compatibility-mode claim. Source revision, licensing and all fixture hashes are
-retained with the corpus; no fixture is rewritten to match this implementation.
+compatibility-mode claim. Licensing and all fixture hashes are retained with
+the corpus; no fixture is rewritten to match this implementation. The corpus is
+the test tree of the libxslt oracle: CI checks it against the newest libxslt
+release, which gates a merge, and against libxslt master, which reports drift,
+and each check prints the commit it read. A difference against the release is
+regenerated with `libxslt-fixtures` and reviewed like any new baseline.
 
-The engine harness compares portable serialized bytes with pinned golden output.
+The engine harness compares portable serialized bytes with the corpus's golden output.
 Its narrowly scoped exceptions document the decisive normative clause or donor
 lexical behavior at the comparison point, and have negative tests against
 truncation and unrelated changes. Examples include generated identifiers, permitted
@@ -36,11 +40,11 @@ pre-digest output and digest mismatch instead of silently skipping it.
 Provision the libxmlsec1 oracle from the pinned upstream commit with
 `cargo run -p xml-sec-tools -- install-xmlsec1` (or from a checkout of it with
 `XMLSEC1_SOURCE_DIR=/path/to/checkout`); the installer records the commit it built.
-Set its reported library path. Use a checkout of the libxslt commit recorded in
-`compatibility/libxslt-1.1.45-donor-commit.txt`:
+Set its reported library path. Use a checkout of the newest libxslt release,
+whose commit `cargo run -p xml-sec-tools -- oracle-revisions release` prints:
 
 ```sh
-LIBXSLT_SOURCE_DIR=/path/to/pinned/libxslt \
+LIBXSLT_SOURCE_DIR=/path/to/libxslt \
 XMLSEC1_BIN=/path/to/provisioned/bin/xmlsec1 \
 cargo run -p xml-sec-tools -- xslt-conformance
 ```

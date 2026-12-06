@@ -1,7 +1,8 @@
-# libxslt 1.1.45 oracle corpus
+# libxslt oracle corpus
 
-`upstream/tests` is the complete test tree from libxslt 1.1.45 commit
-`35323d6a15f6e63c9919ddbc0abe64c90a0dd88a`, not a curated fixture subset.
+`upstream/tests` is the complete test tree of the libxslt oracle, not a
+curated fixture subset; `libxslt-fixtures --check` compares it with the
+oracle checkout and names the commit it read.
 It includes the core `runtest.c` suites, REC/REC2, EXSLT, XSLTMark, DocBook,
 multiple-output, XInclude, xmlspec, fuzz inputs, dependencies, and golden files.
 

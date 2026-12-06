@@ -135,7 +135,7 @@ is declared or not exported, fails generation.
 
 The committed tuple is the CI build: Linux x86_64, OpenSSL backend, built by
 `xml-sec-tools install-xmlsec1` from the pinned commit with
-`XMLSEC1_MODERN_ORACLE=1`. Toolchain
+`XMLSEC1_MODERN_ORACLE=1` against the newest OpenSSL release. Toolchain
 versions are not part of the baseline; the generator prints the compiler it
 used. CI regenerates the baseline from that build, keeps the result as the
 `libxmlsec1-abi-baseline` artifact and fails on any difference, so a reviewed
@@ -246,3 +246,15 @@ install command plus `--pin`, which writes it to the pin file only once its
 oracle has passed the installer's checks. A local checkout must stand on the
 revision asked for; the installer refuses another and names the commands that
 move it.
+
+## The OpenSSL of the oracle
+
+The modern oracle embeds a private static OpenSSL, which `OPENSSL_REVISION`
+selects: unset or `release`, the newest upstream release when the installer
+runs, verified against the `.sha256` published beside its archive; `main`,
+upstream master's head; a release version or a full commit id, that one. No
+version is stored: the installer prints the one it built and records it beside
+the build, and a cache of another OpenSSL is rebuilt. CI builds the newest
+release in its required jobs and master in the advisory upstream drift job;
+`cargo run -p xml-sec-tools -- oracle-revisions release` (or `main`) prints
+what a run would build, together with the libxslt commit.

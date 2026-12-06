@@ -146,7 +146,7 @@ pub(crate) fn execute(
             .filter(|value| !value.is_empty())
             .ok_or_else(|| Failure::from(format!("{name}: set {purpose}")))
     };
-    required("LIBXSLT_SOURCE_DIR", "the pinned libxslt source checkout")?;
+    required("LIBXSLT_SOURCE_DIR", "the libxslt oracle source checkout")?;
     let xmlsec = required("XMLSEC1_BIN", "the explicitly provisioned xmlsec1 oracle")?;
     let oracle = admit(run, Path::new(&xmlsec))?;
     println!(

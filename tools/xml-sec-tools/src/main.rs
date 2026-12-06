@@ -15,6 +15,7 @@ mod hardening;
 mod install_xmlsec1;
 mod kernel_examples;
 mod libxslt_fixtures;
+mod oracle_revisions;
 mod package;
 mod pedantic_lints;
 mod pkcs11;
@@ -56,6 +57,7 @@ commands:
   install-xmlsec1
   kernel-examples roxmltree|xmloxide ROOT SOURCE...
   libxslt-fixtures [--check]
+  oracle-revisions release|main
   package xmlsec1-rs|xml-sec|xml-sec-fips --prefix DIR [--destdir DIR] [--libdir DIR] [--profile NAME] [--check|--coexist]
   pedantic-lints TOOLCHAIN...
   pkcs11-tests MODULE [--workspace] ARGS...
@@ -90,6 +92,7 @@ fn main() -> ExitCode {
         Some("install-xmlsec1") => install_xmlsec1::run(args),
         Some("kernel-examples") => kernel_examples::run(args).map_err(Failure::from),
         Some("libxslt-fixtures") => libxslt_fixtures::run(args),
+        Some("oracle-revisions") => oracle_revisions::run(args),
         Some("package") => package::run(args),
         Some("pedantic-lints") => pedantic_lints::run(args),
         Some("pkcs11-tests") => pkcs11::run(args),
