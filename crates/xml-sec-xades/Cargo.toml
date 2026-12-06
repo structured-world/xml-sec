@@ -15,10 +15,10 @@ structured-pkix = { version = "0.33", default-features = false, features = ["all
 structured-cms = { version = "0.33", default-features = false, features = ["alloc"] }
 structured-ltv = { version = "0.33", default-features = false, features = ["alloc"] }
 thiserror = { version = "2", default-features = false }
-structured-base64 = { version = "0.32", features = ["alloc"], optional = true }
+structured-base64 = { version = "0.33", features = ["alloc"], optional = true }
 
 [dev-dependencies]
-structured-base64 = { version = "0.32", features = ["alloc"] }
+structured-base64 = { version = "0.33", features = ["alloc"] }
 divan = "0.1.21"
 roxmltree = "0.21"
 serde_json = "1"

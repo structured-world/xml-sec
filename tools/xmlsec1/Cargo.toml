@@ -44,7 +44,7 @@ x509-parser = "0.18"
 structured-asn1 = { version = "0.33", default-features = false, features = ["alloc", "std"] }
 structured-pkix = { version = "0.33", default-features = false, features = ["alloc", "std"] }
 zeroize = "1"
-structured-base64 = { version = "0.32", features = ["alloc"] }
+structured-base64 = { version = "0.33", features = ["alloc"] }
 thiserror = "2"
 
 [features]
