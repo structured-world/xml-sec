@@ -1,5 +1,92 @@
-use super::{DESTINATION, database, differences, manifest, xsltmark_pair};
+use super::{DESTINATION, Mode, database, differences, import, manifest, xsltmark_pair};
 use crate::repo::root;
+use std::path::Path;
+use std::process::Command;
+
+fn git(directory: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn into_refuses_an_empty_destination() {
+    // An empty path does not exist, yet staging into it would copy the corpus
+    // over same-named files of the working directory.
+    let refusal = import(Path::new("."), Mode::Into(std::path::PathBuf::new())).unwrap_err();
+    assert_eq!(refusal.code, 2);
+    assert!(
+        refusal.message.contains("new directory"),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn into_writes_the_import_of_another_checkout_and_never_merges() {
+    // The drift job stages libxslt master's tree beside the vendored corpus;
+    // the staged tree carries its own manifest and inventory, and an
+    // existing directory is refused untouched rather than mixed with it.
+    let work = tempfile::tempdir().unwrap();
+    let checkout = work.path().join("libxslt");
+    for (path, text) in [
+        ("tests/REC/case.xsl", "<xsl:stylesheet/>"),
+        ("tests/REC/case.xml", "<doc/>"),
+        ("tests/REC/case.out", "<out/>"),
+        ("tests/XSLTMark/README", "xsltmark"),
+        ("tests/docbook/test/README", "docbook"),
+        ("Copyright", "MIT"),
+    ] {
+        let path = checkout.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    git(work.path(), &["init", "-q", "libxslt"]);
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "-q", "-m", "tests"]);
+
+    let staged = work.path().join("staged");
+    import(&checkout, Mode::Into(staged.clone())).unwrap();
+    let cases = std::fs::read_to_string(staged.join("cases.tsv")).unwrap();
+    assert!(
+        cases.contains("runtest\tREC/case.xsl\tREC/case.xml\tREC/case.out\t\ttransform\n"),
+        "{cases}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(staged.join("upstream/tests/REC/case.out")).unwrap(),
+        "<out/>"
+    );
+    let inventory = std::fs::read_to_string(staged.join("files.sha256")).unwrap();
+    // Five committed test files and the three generated XSLTMark databases.
+    assert_eq!(inventory.lines().count(), 8, "{inventory}");
+    assert_eq!(
+        std::fs::read_to_string(staged.join("LICENSE")).unwrap(),
+        "MIT"
+    );
+
+    std::fs::write(staged.join("cases.tsv"), "kept").unwrap();
+    let refusal = import(&checkout, Mode::Into(staged.clone())).unwrap_err();
+    assert_eq!(refusal.code, 2);
+    assert!(
+        refusal.message.contains("already exists"),
+        "{}",
+        refusal.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(staged.join("cases.tsv")).unwrap(),
+        "kept"
+    );
+}
 
 #[test]
 fn the_generated_databases_match_upstream_dbgen_output() {

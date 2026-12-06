@@ -203,9 +203,9 @@ fn ordinary_jobs_have_one_matrix_writer_and_separate_instrumented_domains() {
 #[test]
 fn cached_native_oracles_still_pass_installer_provenance_and_capability_validation() {
     // A cache hit must not bypass validation or share profiles, and an entry
-    // belongs to the source commit it was built from: a new pin, or a commit
-    // upstream master moves to, gets a new entry instead of a rebuild on
-    // every run.
+    // belongs to the source commit and OpenSSL it was built from: a new pin,
+    // a commit upstream master moves to, or a new OpenSSL release gets a new
+    // entry instead of a rebuild on every run.
     let workflow = read(".github/workflows/ci.yml");
     // Coverage, the test blocks, the ledger, the XML interoperability job,
     // the upstream master job and the C packages job each build one oracle.
@@ -214,10 +214,10 @@ fn cached_native_oracles_still_pass_installer_provenance_and_capability_validati
     let action = read(".github/actions/xmlsec-oracle-cache/action.yml");
     assert!(action.contains("path: ${{ inputs.prefix }}"));
     assert!(action.contains(
-        "${{ inputs.profile }}-${{ inputs.commit }}-${{ hashFiles('tools/xml-sec-tools/src/install_xmlsec1.rs') }}"
+        "${{ inputs.profile }}-${{ inputs.commit }}-${{ inputs.openssl }}-${{ hashFiles('tools/xml-sec-tools/src/install_xmlsec1.rs') }}"
     ));
     let uses = pattern(
-        r"uses: \./\.github/actions/xmlsec-oracle-cache\n\s+with:\n\s+profile: modern\n\s+commit: \$\{\{ steps\.[a-z-]+\.outputs[^\n]+\}\}\n\s+prefix: [^\n]+\n",
+        r"uses: \./\.github/actions/xmlsec-oracle-cache\n\s+with:\n\s+profile: modern\n\s+commit: \$\{\{ steps\.[a-z-]+\.outputs[^\n]+\}\}\n\s+openssl: \$\{\{ steps\.[a-z-]+\.outputs\.openssl \}\}\n\s+prefix: [^\n]+\n",
     );
     assert_eq!(uses.find_iter(&workflow).count(), 6);
     assert_eq!(count(&workflow, "xml-sec-tools -- install-xmlsec1\n"), 6);
@@ -611,12 +611,8 @@ fn coverage_checkout_references_resolve_existing_pinned_oracle_revisions() {
         .unwrap();
     assert!(status.success());
     let pins = std::fs::read_to_string(output).unwrap();
-    let pinned = read("compatibility/libxslt-1.1.45-donor-commit.txt");
-    assert!(
-        pins.lines()
-            .any(|line| line == format!("libxslt={}", pinned.trim()))
-    );
-    assert!(coverage.contains("ref: ${{ steps.coverage-oracles.outputs.libxslt }}"));
+    // libxslt is the newest release, resolved when the job runs.
+    assert!(coverage.contains("ref: ${{ steps.coverage-releases.outputs.libxslt }}"));
     let pinned = read(crate::install_xmlsec1::PIN);
     assert!(
         pins.lines()
@@ -632,6 +628,84 @@ fn coverage_checkout_references_resolve_existing_pinned_oracle_revisions() {
 /// Jobs outside the required aggregate: they report upstream drift and may
 /// fail without blocking a merge.
 const ADVISORY_JOBS: [&str; 1] = ["upstream-master"];
+
+/// The id of the step in `body` that resolves the oracle revisions of
+/// `build` (`release` or `main`), if any.
+fn revision_step(body: &str, build: &str) -> Option<String> {
+    let command = format!("-- oracle-revisions {build} >> \"$GITHUB_OUTPUT\"");
+    let mut id = None;
+    for line in body.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("id: ") {
+            id = Some(name.to_owned());
+        }
+        if line.ends_with(&command) {
+            return id;
+        }
+    }
+    None
+}
+
+#[test]
+fn libxslt_and_openssl_oracles_are_resolved_releases_or_main_heads() {
+    // No libxslt commit or OpenSSL version is stored: every required job
+    // builds the newest releases a step of its own resolves when it runs, and
+    // the advisory job builds the main heads. A libxslt checkout, an OpenSSL
+    // build and its cache key all take the revision from that one step, so a
+    // release landing mid-run cannot make them disagree.
+    assert!(
+        !crate::repo::root()
+            .join("compatibility/libxslt-1.1.45-donor-commit.txt")
+            .exists()
+    );
+    let install = read("tools/xml-sec-tools/src/install_xmlsec1.rs");
+    assert!(!install.contains("OPENSSL_SHA256"));
+    for (path, expected_builds) in [
+        (".github/workflows/ci.yml", 6),
+        (".github/workflows/fuzz.yml", 1),
+    ] {
+        let workflow = read(path);
+        let mut builds = 0;
+        for (job, body) in jobs(&workflow) {
+            let build = if ADVISORY_JOBS.contains(&job.as_str()) {
+                "main"
+            } else {
+                "release"
+            };
+            let step = revision_step(&body, build);
+            let given = |name: &str| -> Vec<String> {
+                body.lines()
+                    .filter_map(|line| line.trim().strip_prefix(name))
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let libxslt = given("repository: GNOME/libxslt");
+            let modern = body.matches("XMLSEC1_MODERN_ORACLE:").count();
+            builds += modern;
+            if libxslt.is_empty() && !body.contains("xmlsec-oracle-cache") {
+                // A build without a cache resolves the release itself.
+                assert!(given("OPENSSL_REVISION: ").is_empty(), "{path} {job}");
+                continue;
+            }
+            let step = step.unwrap_or_else(|| panic!("{path} {job} resolves no {build} revisions"));
+            let reference = format!("${{{{ steps.{step}.outputs.libxslt }}}}");
+            for checkout in body.split("repository: GNOME/libxslt\n").skip(1) {
+                let line = checkout.lines().next().unwrap().trim();
+                assert_eq!(line, format!("ref: {reference}"), "{path} {job}");
+            }
+            let openssl = format!("${{{{ steps.{step}.outputs.openssl }}}}");
+            let revisions = given("OPENSSL_REVISION: ");
+            assert_eq!(revisions.len(), modern, "{path} {job}");
+            assert!(
+                revisions.iter().all(|value| *value == openssl),
+                "{path} {job}"
+            );
+            for key in given("openssl: ") {
+                assert_eq!(key, openssl, "{path} {job}");
+            }
+        }
+        assert_eq!(builds, expected_builds, "{path}");
+    }
+}
 
 #[test]
 fn every_libxmlsec1_oracle_is_the_pin_unless_a_revision_is_asked() {

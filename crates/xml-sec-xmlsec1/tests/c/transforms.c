@@ -15,6 +15,7 @@
 #include <xmlsec/nodeset.h>
 #include <xmlsec/buffer.h>
 #include <xmlsec/membuf.h>
+#include <xmlsec/errors.h>
 
 /* ---- an octet klass on the default methods: upper-cases ASCII ---- */
 static int upper_execute(xmlSecTransformPtr transform, int last, xmlSecTransformCtxPtr ctx) {
@@ -159,6 +160,39 @@ static const char document[] =
     "<t:Transform Algorithm='urn:test:upper'/>"
     "</t:Transforms>"
     "</root>";
+
+static void record(const char *file, int line, const char *func, const char *object,
+                   const char *subject, int reason, const char *msg) {
+    (void)file;
+    (void)line;
+    printf("  report: func=%s obj=%s subj=%s reason=%d msg=[%s]\n", func,
+           object != NULL ? object : "(null)", subject != NULL ? subject : "(null)", reason,
+           msg != NULL ? msg : "(null)");
+}
+
+/* A RelationshipReference without its SourceId is refused when the
+ * Relationship transform is read, naming the transform. */
+static void relationship_without_source_id(void) {
+    static const char text[] =
+        "<t:Transform xmlns:t='http://www.w3.org/2000/09/xmldsig#'"
+        " Algorithm='http://schemas.openxmlformats.org/package/2006/RelationshipTransform'>"
+        "<r:RelationshipReference"
+        " xmlns:r='http://schemas.openxmlformats.org/package/2006/digital-signature'/>"
+        "</t:Transform>";
+    xmlDocPtr doc = xsReadMemory(text, (int)strlen(text), "relationship.xml", NULL, 0);
+    xmlSecTransformCtxPtr ctx = xmlSecTransformCtxCreate();
+    xmlSecTransformPtr read;
+    printf("relationship without SourceId\n");
+    xmlSecErrorsSetCallback(record);
+    read = xmlSecTransformNodeRead(xsDocGetRootElement(doc), xmlSecTransformUsageDSigTransform, ctx);
+    xmlSecErrorsSetCallback(NULL);
+    printf("  read: %s\n", read != NULL ? "transform" : "null");
+    if (read != NULL) {
+        xmlSecTransformDestroy(read);
+    }
+    xmlSecTransformCtxDestroy(ctx);
+    xsFreeDoc(doc);
+}
 
 int main(void) {
     xmlDocPtr doc = xsReadMemory(document, (int)strlen(document), "doc.xml", NULL, 0);
@@ -324,6 +358,8 @@ int main(void) {
         xmlSecTransformDestroy(right);
         xmlSecTransformCtxFinalize(&pumpCtx);
     }
+
+    relationship_without_source_id();
 
     printf("connect mismatch: %d\n", xmlSecTransformConnect(NULL, NULL, NULL));
     printf("object sizes: %d %d\n",

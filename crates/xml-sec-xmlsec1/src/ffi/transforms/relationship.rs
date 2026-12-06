@@ -96,7 +96,7 @@ unsafe fn attribute(node: *mut XmlNode, name: *const u8) -> Result<String, &'sta
     // SAFETY: by the caller's contract.
     unsafe { c_text(name) }
         .and_then(|name| nodes::property(node, name))
-        .ok_or("empty")
+        .ok_or("missing")
 }
 
 /// Reads the selectors: every `RelationshipReference` needs its `SourceId`,
@@ -129,6 +129,7 @@ unsafe extern "C" fn read_node(
     let here = here!("xmlSecRelationshipReadNode");
     // SAFETY: a Relationship transform and a live element of its document.
     unsafe {
+        let object = (*(*transform).id).name.cast();
         let list = &mut **slot;
         let mut current = nodes::first_child(node);
         while !current.is_null() {
@@ -139,13 +140,7 @@ unsafe extern "C" fn read_node(
                     Ok(id) => list.push(RelationshipSelector::SourceId(id)),
                     Err(reason) => {
                         let name = CStr::from_ptr(name.cast());
-                        errors::invalid_node_attribute(
-                            here,
-                            current,
-                            name,
-                            std::ptr::null(),
-                            reason,
-                        );
+                        errors::invalid_node_attribute(here, current, name, object, reason);
                         return -1;
                     }
                 }
@@ -162,7 +157,7 @@ unsafe extern "C" fn read_node(
                             here,
                             current,
                             c"SourceType",
-                            std::ptr::null(),
+                            object,
                             reason,
                         );
                         return -1;

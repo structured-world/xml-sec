@@ -87,7 +87,8 @@ preserves resource and node-set identity through the shared transform pipeline.
 
 ## Compatibility oracle
 
-The repository vendors the complete libxslt 1.1.45 test tree and registers all
+The repository vendors the complete test tree of the libxslt oracle (checked in
+CI against the newest libxslt release and against master) and registers all
 554 transformations driven by its core, REC/REC2, EXSLT, XSLTMark, DocBook,
 multiple-output, XInclude, and xmlspec suites. Every registered case executes
 through this engine. Portable output is compared byte-for-byte; comparisons are
@@ -96,12 +97,12 @@ implementation-defined lexical values. The harness projects donor DTD defaults,
 ID and tokenized attributes, entities, and unparsed-entity system identifiers
 without granting production code implicit filesystem access.
 
-`files.sha256` accounts for all 2,021 files in the pinned upstream source tree, so
+`files.sha256` accounts for all 2,021 files in the vendored upstream source tree, so
 the importer and CI detect fixture omissions and byte drift independently of
 engine behavior.
 
 The selected Recommendation corpus consists of all 83 REC/REC2 example invocations
-registered by the pinned donor, including standalone stylesheets. Its inventory
+registered by the vendored release, including standalone stylesheets. Its inventory
 is checked separately from the other regression suites. This is an explicit
 selection of W3C XSLT 1.0 examples, not a complete W3C certification suite.
 
@@ -113,4 +114,12 @@ Refresh or verify the snapshot from a matching donor checkout with:
 ```console
 LIBXSLT_SOURCE_DIR=/path/to/libxslt cargo run -p xml-sec-tools -- libxslt-fixtures
 LIBXSLT_SOURCE_DIR=/path/to/libxslt cargo run -p xml-sec-tools -- libxslt-fixtures --check
+```
+
+Run the oracle tests against the test tree of another libxslt checkout, such
+as master, without replacing the snapshot:
+
+```console
+LIBXSLT_SOURCE_DIR=/path/to/libxslt cargo run -p xml-sec-tools -- libxslt-fixtures --into /tmp/libxslt-corpus
+XML_SEC_LIBXSLT_CORPUS=/tmp/libxslt-corpus cargo nextest run -p xml-sec-xslt --test libxslt_oracle
 ```

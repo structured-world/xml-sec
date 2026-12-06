@@ -8,14 +8,23 @@ use std::path::Path;
 #[cfg(test)]
 mod tests;
 
-/// Developer case slicing; useful for diagnosis, never for the gate.
-const SLICING: [&str; 2] = ["XML_SEC_LIBXSLT_CASE_RANGE", "XML_SEC_LIBXSLT_CASE"];
+/// Developer case slicing and the staged-corpus override; useful for
+/// diagnosis, never for the gate, which runs the vendored corpus whole.
+const UNINHERITED: [&str; 3] = [
+    "XML_SEC_LIBXSLT_CASE_RANGE",
+    "XML_SEC_LIBXSLT_CASE",
+    "XML_SEC_LIBXSLT_CORPUS",
+];
 
 /// The suites of the gate, then cleanup unless the cache owns the build.
 /// The admitted oracle may live under `target`, so cleanup runs only after
 /// both halves, never between them.
 pub(crate) fn plan(cleanup: bool) -> Vec<Step> {
-    let unsliced = |step: Step| SLICING.iter().fold(step, |step, key| step.without_env(key));
+    let unsliced = |step: Step| {
+        UNINHERITED
+            .iter()
+            .fold(step, |step, key| step.without_env(key))
+    };
     let mut steps = vec![
         unsliced(Step::new(
             "XSLT engine",
@@ -146,7 +155,7 @@ pub(crate) fn execute(
             .filter(|value| !value.is_empty())
             .ok_or_else(|| Failure::from(format!("{name}: set {purpose}")))
     };
-    required("LIBXSLT_SOURCE_DIR", "the pinned libxslt source checkout")?;
+    required("LIBXSLT_SOURCE_DIR", "the libxslt oracle source checkout")?;
     let xmlsec = required("XMLSEC1_BIN", "the explicitly provisioned xmlsec1 oracle")?;
     let oracle = admit(run, Path::new(&xmlsec))?;
     println!(

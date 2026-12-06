@@ -25,6 +25,9 @@ env:
   # compatibility/libxmlsec1-donor-commit.txt pins. The dispatch input or the
   # repository variable XMLSEC1_REVISION (master or a full commit id) builds
   # another revision instead; the upstream-master job always checks master.
+  # The libxslt and OpenSSL oracles are the newest upstream releases, which
+  # `oracle-revisions release` resolves in each job that builds them; the
+  # upstream-master job builds their main heads to report drift.
   XMLSEC1_REVISION: ${{ inputs.xmlsec1_revision || vars.XMLSEC1_REVISION }}
   XMLSEC1_PREFIX: ${{ github.workspace }}/.tools/xmlsec1
   XMLSEC1_BIN: ${{ github.workspace }}/.tools/xmlsec1/bin/xmlsec1
@@ -74,12 +77,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/free-runner-disk
-      - name: Read pinned oracle revisions
+      - name: Read the pinned libxmlsec1 revision
         id: coverage-oracles
         run: |
-          commit="$(cat compatibility/libxslt-1.1.45-donor-commit.txt)"
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          echo "libxslt=$commit" >> "$GITHUB_OUTPUT"
           commit="$(cat compatibility/libxmlsec1-donor-commit.txt)"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
           echo "xmlsec1=$commit" >> "$GITHUB_OUTPUT"
@@ -92,12 +92,6 @@ jobs:
       - name: Record the oracle commit
         id: coverage-source
         run: echo "commit=$(git -C donors/xmlsec rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
-        with:
-          repository: GNOME/libxslt
-          ref: ${{ steps.coverage-oracles.outputs.libxslt }}
-          path: donors/libxslt
-          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
@@ -109,10 +103,20 @@ jobs:
         with:
           domain: coverage
           save: 'true'
+      - name: Resolve the newest libxslt and OpenSSL releases
+        id: coverage-releases
+        run: cargo run --quiet -p xml-sec-tools -- oracle-revisions release >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: GNOME/libxslt
+          ref: ${{ steps.coverage-releases.outputs.libxslt }}
+          path: donors/libxslt
+          persist-credentials: false
       - uses: ./.github/actions/xmlsec-oracle-cache
         with:
           profile: modern
           commit: ${{ steps.coverage-source.outputs.commit }}
+          openssl: ${{ steps.coverage-releases.outputs.openssl }}
           prefix: ${{ env.XMLSEC1_PREFIX }}
       - name: Install oracle build dependencies and token
         uses: ./.github/actions/apt-packages
@@ -123,6 +127,7 @@ jobs:
           XMLSEC1_MODERN_ORACLE: "1"
           XMLSEC1_REVISION: ${{ steps.coverage-source.outputs.commit }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
+          OPENSSL_REVISION: ${{ steps.coverage-releases.outputs.openssl }}
         run: |
           cargo run --quiet -p xml-sec-tools -- install-xmlsec1
           echo "OPENSSL_BIN=$XMLSEC1_PREFIX/bin/openssl" >> "$GITHUB_ENV"
@@ -365,10 +370,15 @@ jobs:
         if: runner.os == 'Linux'
         id: oracle-source
         run: echo "commit=$(git -C donors/xmlsec rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Resolve the newest OpenSSL release
+        if: runner.os == 'Linux'
+        id: package-releases
+        run: cargo run --quiet -p xml-sec-tools -- oracle-revisions release >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/xmlsec-oracle-cache
         with:
           profile: modern
           commit: ${{ steps.oracle-source.outputs.commit }}
+          openssl: ${{ steps.package-releases.outputs.openssl }}
           prefix: ${{ env.XMLSEC1_PREFIX }}
         if: runner.os == 'Linux'
       - name: Install oracle build dependencies
@@ -382,6 +392,7 @@ jobs:
           XMLSEC1_REVISION: ${{ steps.oracle-source.outputs.commit }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           XMLSEC1_MODERN_ORACLE: "1"
+          OPENSSL_REVISION: ${{ steps.package-releases.outputs.openssl }}
         run: cargo run --quiet -p xml-sec-tools -- install-xmlsec1
       # A copy, so the cached oracle prefix never receives our files.
       - name: Install libxmlsec1-rs next to libxmlsec1
@@ -467,10 +478,14 @@ jobs:
           donors/xmlsec
           compatibility/libxmlsec1-behavior-rules.json
           compatibility/libxmlsec1-behavior.json
+      - name: Resolve the newest OpenSSL release
+        id: ledger-releases
+        run: cargo run --quiet -p xml-sec-tools -- oracle-revisions release >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/xmlsec-oracle-cache
         with:
           profile: modern
           commit: ${{ steps.oracle-source.outputs.commit }}
+          openssl: ${{ steps.ledger-releases.outputs.openssl }}
           prefix: ${{ env.XMLSEC1_PREFIX }}
       - name: Install oracle build dependencies
         uses: ./.github/actions/apt-packages
@@ -484,6 +499,7 @@ jobs:
           XMLSEC1_REVISION: ${{ steps.oracle-source.outputs.commit }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           XMLSEC1_MODERN_ORACLE: "1"
+          OPENSSL_REVISION: ${{ steps.ledger-releases.outputs.openssl }}
         run: |
           cargo run --quiet -p xml-sec-tools -- install-xmlsec1
       # The baseline is measured on Linux; a rebuilt one is kept so a
@@ -514,13 +530,15 @@ jobs:
       - name: Qualify the libxmlsec1-compatible library against the oracle
         run: cargo run --quiet -p xml-sec-tools -- capi --xmlsec1
 
-  # Advisory and outside the required aggregate: the oracle-bound checks of
-  # capability-ledger against upstream master's head, so an upstream change
-  # shows here before the pin moves. To move the pin, run these checks
-  # locally with XMLSEC1_REVISION=master, adapt to what failed, and record the
-  # passing commit with `install-xmlsec1 --pin`.
+  # Advisory and outside the required aggregate: the oracle-bound checks
+  # against the main heads of every oracle (libxmlsec1, libxslt, OpenSSL), so
+  # an upstream change shows here before it reaches a release. Each check
+  # runs whatever an earlier one reported, so one drift does not hide
+  # another. To move the libxmlsec1 pin, run these checks locally with
+  # XMLSEC1_REVISION=master, adapt to what failed, and record the passing
+  # commit with `install-xmlsec1 --pin`.
   upstream-master:
-    name: upstream master drift (advisory)
+    name: upstream main drift (advisory)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -536,37 +554,83 @@ jobs:
         id: master-source
         run: echo "commit=$(git -C donors/xmlsec rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/nextest
       - uses: ./.github/actions/rust-build-cache
         with:
           domain: ordinary
-      - name: Check native CLI upstream fixture snapshot
-        run: cargo run --quiet -p xml-sec-tools -- donor-fixtures --cli --check
-      - run: >-
-          cargo run -p xml-sec-capability-ledger -- check
-          donors/xmlsec
-          compatibility/libxmlsec1-rules.json
-          compatibility/libxmlsec1.json
-      - run: >-
-          cargo run -p xml-sec-capability-ledger -- behavior-check
-          donors/xmlsec
-          compatibility/libxmlsec1-behavior-rules.json
-          compatibility/libxmlsec1-behavior.json
+      # Setup runs first and stops the job when it fails; every check below
+      # runs once setup succeeded, whatever an earlier check reported, so
+      # one drift never hides another.
+      - name: Resolve the libxslt and OpenSSL main heads
+        id: master-heads
+        run: cargo run --quiet -p xml-sec-tools -- oracle-revisions main >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: GNOME/libxslt
+          ref: ${{ steps.master-heads.outputs.libxslt }}
+          path: donors/libxslt
+          persist-credentials: false
       - uses: ./.github/actions/xmlsec-oracle-cache
         with:
           profile: modern
           commit: ${{ steps.master-source.outputs.commit }}
+          openssl: ${{ steps.master-heads.outputs.openssl }}
           prefix: ${{ env.XMLSEC1_PREFIX }}
+      # cmake and the compressors build the native libxslt of the XSLT measurement.
       - name: Install oracle build dependencies
+        id: master-setup
         uses: ./.github/actions/apt-packages
         with:
-          packages: autoconf automake build-essential curl libltdl-dev libssl-dev libtool libxml2-dev libxslt1-dev perl pkg-config
-      - name: Build the libxmlsec1 oracle from upstream master
+          packages: autoconf automake build-essential curl libltdl-dev libssl-dev libtool libxml2-dev libxslt1-dev perl pkg-config cmake zlib1g-dev liblzma-dev
+      - name: Check native CLI upstream fixture snapshot
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
+        run: cargo run --quiet -p xml-sec-tools -- donor-fixtures --cli --check
+      - name: Check the libxmlsec1 declaration ledger
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
+        run: >-
+          cargo run -p xml-sec-capability-ledger -- check
+          donors/xmlsec
+          compatibility/libxmlsec1-rules.json
+          compatibility/libxmlsec1.json
+      - name: Check the libxmlsec1 behavior ledger
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
+        run: >-
+          cargo run -p xml-sec-capability-ledger -- behavior-check
+          donors/xmlsec
+          compatibility/libxmlsec1-behavior-rules.json
+          compatibility/libxmlsec1-behavior.json
+      # The vendored corpus is the newest release's; master's test tree runs
+      # through the same oracle tests, so drift is a case our engine fails.
+      - name: Import the libxslt master test tree
+        id: master-corpus
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
+        env:
+          LIBXSLT_SOURCE_DIR: ${{ github.workspace }}/donors/libxslt
+        run: cargo run --quiet -p xml-sec-tools -- libxslt-fixtures --into "$RUNNER_TEMP/libxslt-master-corpus"
+      - name: Run the libxslt master test tree through our engine
+        if: ${{ !cancelled() && steps.master-corpus.outcome == 'success' }}
+        env:
+          XML_SEC_LIBXSLT_CORPUS: ${{ runner.temp }}/libxslt-master-corpus
+        run: cargo nextest run -p xml-sec-xslt --all-features --test libxslt_oracle
+      # One sample builds native libxslt master and checks both engines'
+      # outputs; it is not a performance measurement.
+      - name: Build libxslt master natively and compare its outputs with ours
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/xslt-measurement
+          LIBXSLT_SOURCE_DIR: ${{ github.workspace }}/donors/libxslt
+        run: cargo run --quiet -p xml-sec-tools -- bench-xslt "$RUNNER_TEMP/xslt-master" 1
+      - name: Build the libxmlsec1 oracle from upstream master against OpenSSL master
+        id: master-oracle
+        if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
         env:
           XMLSEC1_REVISION: ${{ steps.master-source.outputs.commit }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           XMLSEC1_MODERN_ORACLE: "1"
+          OPENSSL_REVISION: ${{ steps.master-heads.outputs.openssl }}
         run: cargo run --quiet -p xml-sec-tools -- install-xmlsec1
       - name: Check the binary ABI baseline
+        if: ${{ !cancelled() && steps.master-oracle.outcome == 'success' }}
         run: >-
           cargo run -p xml-sec-capability-ledger -- abi-check
           compatibility/libxmlsec1.json
@@ -574,8 +638,10 @@ jobs:
           "$XMLSEC1_PREFIX"
           compatibility/libxmlsec1-abi-linux-x86_64.json
       - name: Check the libxmlsec1-compatible headers
+        if: ${{ !cancelled() && steps.master-oracle.outcome == 'success' }}
         run: cargo run --quiet -p xml-sec-tools -- xmlsec1-headers --check
       - name: Qualify the libxmlsec1-compatible library against the oracle
+        if: ${{ !cancelled() && steps.master-oracle.outcome == 'success' }}
         run: cargo run --quiet -p xml-sec-tools -- capi --xmlsec1
 
   build:
@@ -696,17 +762,21 @@ jobs:
         uses: ./.github/actions/apt-packages
         with:
           packages: softhsm2
-      - uses: ./.github/actions/xmlsec-oracle-cache
-        with:
-          profile: modern
-          commit: ${{ steps.test-donor-revision.outputs.commit }}
-          prefix: ${{ env.XMLSEC1_PREFIX }}
       - uses: ./.github/actions/rust-build-cache
         with:
           domain: ordinary
           # One complete dependency graph owns writes, not a race between
           # partial feature matrices for the same immutable entry.
           save: ${{ matrix.block == 'extended' }}
+      - name: Resolve the newest OpenSSL release
+        id: test-releases
+        run: cargo run --quiet -p xml-sec-tools -- oracle-revisions release >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/xmlsec-oracle-cache
+        with:
+          profile: modern
+          commit: ${{ steps.test-donor-revision.outputs.commit }}
+          openssl: ${{ steps.test-releases.outputs.openssl }}
+          prefix: ${{ env.XMLSEC1_PREFIX }}
       - name: Install oracle build dependencies
         uses: ./.github/actions/apt-packages
         with:
@@ -716,6 +786,7 @@ jobs:
           XMLSEC1_REVISION: ${{ steps.test-donor-revision.outputs.commit }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           XMLSEC1_MODERN_ORACLE: "1"
+          OPENSSL_REVISION: ${{ steps.test-releases.outputs.openssl }}
         run: |
           cargo run --quiet -p xml-sec-tools -- install-xmlsec1
           "$XMLSEC1_BIN" --version
@@ -769,21 +840,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Read pinned oracle revisions
+      - name: Read the pinned libxmlsec1 revision
         id: xslt-oracle-revisions
         run: |
-          libxslt_commit="$(cat compatibility/libxslt-1.1.45-donor-commit.txt)"
-          [[ "$libxslt_commit" =~ ^[0-9a-f]{40}$ ]]
-          echo "libxslt=$libxslt_commit" >> "$GITHUB_OUTPUT"
           xmlsec1_commit="$(cat compatibility/libxmlsec1-donor-commit.txt)"
           [[ "$xmlsec1_commit" =~ ^[0-9a-f]{40}$ ]]
           echo "xmlsec1=$xmlsec1_commit" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
-        with:
-          repository: GNOME/libxslt
-          ref: ${{ steps.xslt-oracle-revisions.outputs.libxslt }}
-          path: donors/libxslt
-          persist-credentials: false
       - uses: actions/checkout@v7
         with:
           repository: lsh123/xmlsec
@@ -798,6 +860,15 @@ jobs:
       - uses: ./.github/actions/rust-build-cache
         with:
           domain: ordinary
+      - name: Resolve the newest libxslt and OpenSSL releases
+        id: xslt-releases
+        run: cargo run --quiet -p xml-sec-tools -- oracle-revisions release >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: GNOME/libxslt
+          ref: ${{ steps.xslt-releases.outputs.libxslt }}
+          path: donors/libxslt
+          persist-credentials: false
       - name: Verify vendored oracle fixtures
         env:
           LIBXSLT_SOURCE_DIR: ${{ github.workspace }}/donors/libxslt
@@ -808,6 +879,7 @@ jobs:
         with:
           profile: modern
           commit: ${{ steps.xmlsec-source.outputs.commit }}
+          openssl: ${{ steps.xslt-releases.outputs.openssl }}
           prefix: ${{ env.XMLSEC1_PREFIX }}
       # valgrind, cmake and the compressors serve the XSLT phase contracts below.
       - name: Install oracle build dependencies and native test tools
@@ -819,6 +891,7 @@ jobs:
           XMLSEC1_REVISION: ${{ steps.xmlsec-source.outputs.commit }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           XMLSEC1_MODERN_ORACLE: "1"
+          OPENSSL_REVISION: ${{ steps.xslt-releases.outputs.openssl }}
         # The installer keeps that OpenSSL's configuration below the prefix, which
         # is its OPENSSLDIR, so it needs no OPENSSL_CONF.
         run: |

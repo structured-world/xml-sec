@@ -1,6 +1,7 @@
 //! `bench-xslt NEW_OUTPUT [SAMPLES]`: XSLT phase latency and allocations of
-//! xml-sec against the pinned native libxslt, with the evidence kept outside
-//! the cleaned build directory.
+//! xml-sec against the native libxslt of the oracle checkout
+//! `LIBXSLT_SOURCE_DIR`, whose commit and version the evidence records, kept
+//! outside the cleaned build directory.
 
 use super::{
     Captured, capture, digest_file, number, platform, safe_integer, sample_count, to_f64,
@@ -176,12 +177,20 @@ fn write(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-/// Builds the pinned native libxslt and its oracle binaries into `output`.
-fn native(
-    root: &Path,
-    source: &Path,
-    output: &Path,
-) -> Result<(Vec<String>, String, [PathBuf; 2]), String> {
+/// The native libxslt build of a run.
+struct Native {
+    /// The link flags pkg-config gave for it.
+    flags: Vec<String>,
+    /// The libxslt version linked.
+    libxslt: String,
+    /// The libxml2 version linked.
+    libxml: String,
+    /// The latency oracle and its allocation-counting build.
+    binaries: [PathBuf; 2],
+}
+
+/// Builds the native libxslt checkout and its oracle binaries into `output`.
+fn native(root: &Path, source: &Path, output: &Path) -> Result<Native, String> {
     let build = output.join("native-build");
     let prefix = output.join("native");
     let cmake = |args: Vec<String>| run_in(root, "cmake", &args, &[]);
@@ -224,11 +233,12 @@ fn native(
         .split_whitespace()
         .map(String::from)
         .collect();
-    if pkg(&["--variable=prefix", "libxslt"])? != prefix.display().to_string()
-        || pkg(&["--modversion", "libxslt"])? != "1.1.45"
-    {
-        return Err("native link configuration escaped the pinned build".into());
+    // The link must use this build, not a system libxslt; the version linked
+    // is recorded with the evidence.
+    if pkg(&["--variable=prefix", "libxslt"])? != prefix.display().to_string() {
+        return Err("native link configuration escaped the native build".into());
     }
+    let libxslt = pkg(&["--modversion", "libxslt"])?;
     let libxml = pkg(&["--modversion", "libxml-2.0"])?;
     write(
         &output.join("native-cmake-cache.txt"),
@@ -244,7 +254,12 @@ fn native(
         args.extend(["-o".into(), binary.display().to_string()]);
         run_in(root, "cc", &args, &[])?;
     }
-    Ok((flags, libxml, [oracle, allocation]))
+    Ok(Native {
+        flags,
+        libxslt,
+        libxml,
+        binaries: [oracle, allocation],
+    })
 }
 
 /// The measurement loop: three repetitions, alternating which engine runs first.
@@ -423,33 +438,30 @@ fn native_allocations(
     Ok(())
 }
 
-/// The pinned native source, refused unless it is the exact clean revision.
-fn pinned_native(root: &Path) -> Result<(PathBuf, String), String> {
-    let pinned =
-        std::fs::read_to_string(root.join("compatibility/libxslt-1.1.45-donor-commit.txt"))
-            .map_err(|error| error.to_string())?
-            .trim()
-            .to_owned();
+/// The native libxslt source and the commit it stands on, which the evidence
+/// records; refused unless it is a clean checkout.
+fn native_checkout(root: &Path) -> Result<(PathBuf, String), String> {
     let source = std::env::var("LIBXSLT_SOURCE_DIR")
         .ok()
-        .filter(|source| !source.is_empty());
-    let git = |source: &str, args: &[&str]| {
-        let mut all = strings(&["-C", source]);
+        .filter(|source| !source.is_empty())
+        .ok_or("LIBXSLT_SOURCE_DIR must be a libxslt checkout")?;
+    let git = |args: &[&str]| {
+        let mut all = strings(&["-C", &source]);
         all.extend(strings(args));
         run_in(root, "git", &all, &[])
     };
-    let Some(source) = source.filter(|source| {
-        git(source, &["rev-parse", "HEAD"]).is_ok_and(|head| head.trim() == pinned)
-    }) else {
-        return Err("LIBXSLT_SOURCE_DIR must be the pinned libxslt checkout".into());
-    };
-    if !git(&source, &["status", "--porcelain", "--untracked-files=no"])?
+    let commit = git(&["rev-parse", "HEAD"])
+        .map(|head| head.trim().to_owned())
+        .ok()
+        .filter(|head| crate::oracle_revisions::object_id(head))
+        .ok_or("LIBXSLT_SOURCE_DIR must be a libxslt checkout")?;
+    if !git(&["status", "--porcelain", "--untracked-files=no"])?
         .trim()
         .is_empty()
     {
-        return Err("pinned native source has tracked modifications".into());
+        return Err("native libxslt source has tracked modifications".into());
     }
-    Ok((PathBuf::from(source), pinned))
+    Ok((PathBuf::from(source), commit))
 }
 
 /// What the evidence must show unchanged between the start and the end of a run.
@@ -544,7 +556,7 @@ fn build_runner(root: &Path, output: &Path) -> Result<(), String> {
 
 fn execute(directory: &Path, count: &str, samples: usize) -> Result<(), String> {
     let root = root();
-    let (native_source, pinned) = pinned_native(&root)?;
+    let (native_source, native_commit) = native_checkout(&root)?;
     let output = std::path::absolute(directory).map_err(|error| error.to_string())?;
     let target = target_directory(&root)?;
     check_output_location(&output, &target)?;
@@ -568,9 +580,15 @@ fn execute(directory: &Path, count: &str, samples: usize) -> Result<(), String> 
     });
     write_pretty(&output.join("environment.json"), &environment)?;
     build_runner(&root, &output)?;
-    let (flags, libxml, [oracle, allocation]) = native(&root, &native_source, &output)?;
-    environment["native_source"] = pinned.into();
+    let Native {
+        flags,
+        libxslt,
+        libxml,
+        binaries: [oracle, allocation],
+    } = native(&root, &native_source, &output)?;
+    environment["native_source"] = native_commit.into();
     environment["native_flags"] = json!(flags);
+    environment["libxslt_version"] = libxslt.into();
     environment["libxml_version"] = libxml.into();
     write_pretty(&output.join("environment.json"), &environment)?;
     let binary = target.join("release/examples/xslt_latency");

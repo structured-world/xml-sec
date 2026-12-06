@@ -329,11 +329,22 @@ pub(crate) unsafe extern "C" fn xmlSecEncCtxEncryptedKeyXmlRead(
                 // Several EncryptedKey elements may carry the key for
                 // different recipients.
                 if (*key_info).flags & FLAGS_ENCKEY_STOP_ON_FAILED_DECRYPTION != 0 {
-                    errors::internal(
-                        here,
-                        std::ptr::null(),
-                        c"xmlSecEncCtxEncryptOrDecryptToBuffer",
-                    );
+                    // A decryption that ran but produced nothing is reported
+                    // as empty data, not as a failed call.
+                    if result.is_null() {
+                        errors::internal(
+                            here,
+                            std::ptr::null(),
+                            c"xmlSecEncCtxEncryptOrDecryptToBuffer",
+                        );
+                    } else {
+                        errors::other(
+                            here,
+                            errors::R_INVALID_DATA,
+                            std::ptr::null(),
+                            Some("decrypted <enc:EncryptedKey/> data is empty"),
+                        );
+                    }
                     return -1;
                 }
                 return 0;

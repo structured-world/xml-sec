@@ -70,7 +70,7 @@ fn absent_invalid_and_mismatched_measurements_are_refused_instead_of_timing_unsu
 #[test]
 fn the_native_oracle_configures_with_pkg_config_libxml2_without_a_vendor_cmake_config() {
     // Ubuntu libxml2-dev supplies pkg-config metadata, not LibXml2Config.cmake.
-    // Only meaningful where the pinned native source is provisioned.
+    // Only meaningful where the native libxslt source is provisioned.
     let Some(source) = std::env::var_os("LIBXSLT_SOURCE_DIR") else {
         return;
     };

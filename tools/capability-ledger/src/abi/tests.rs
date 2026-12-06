@@ -211,8 +211,9 @@ fn export(name: &str, kind: Kind) -> Export {
     }
 }
 
-/// Own exports are listed with their declaration or none; foreign ones only
-/// counted, with a digest independent of their order.
+/// Own exports are listed with their declaration or none; foreign ones, the
+/// surface of the OpenSSL the oracle embeds, leave no trace, so the baseline
+/// holds whichever OpenSSL release or head the oracle was built against.
 #[test]
 fn symbols_split_own_and_foreign_exports() {
     let declared = BTreeMap::from([("xmlSecDeclared", "export-function")]);
@@ -232,18 +233,19 @@ fn symbols_split_own_and_foreign_exports() {
     assert_eq!(json["symbols"][0]["declaration"], "export-function");
     assert_eq!(json["symbols"][1]["name"], "xmlSecInternal");
     assert!(json["symbols"][1].get("declaration").is_none());
-    assert_eq!(json["foreign"]["count"], 2);
-    let reordered = library(
+    assert_eq!(json["symbols"].as_array().map(Vec::len), Some(2));
+    let other_openssl = library(
         "libxmlsec1",
         vec![
-            export("BIO_new", Kind::Function),
-            export("OPENSSL_free", Kind::Function),
+            export("xmlSecDeclared", Kind::Function),
+            export("EVP_new_in_a_later_openssl", Kind::Function),
+            export("xmlSecInternal", Kind::Function),
         ],
         &declared,
     )
     .expect("library");
-    let other = serde_json::to_value(&reordered).expect("serialize");
-    assert_eq!(json["foreign"]["sha256"], other["foreign"]["sha256"]);
+    let other = serde_json::to_value(&other_openssl).expect("serialize");
+    assert_eq!(json, other);
 
     let duplicate = library(
         "libxmlsec1",

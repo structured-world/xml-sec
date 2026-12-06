@@ -169,6 +169,14 @@ fn decode_stop(before: Base64Codec, input: &[u8]) -> DecodeStop {
                     "invalid data for 'ctx->inPos': actual={position} and expected 2,3"
                 ));
             }
+            // A character of the alphabet is refused only after the padding.
+            Err(Base64Error::InvalidByte(..))
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/') =>
+            {
+                return DecodeStop::Refused(format!(
+                    "invalid data for 'inByte': actual={byte} and expected no data after padding"
+                ));
+            }
             Err(Base64Error::InvalidByte(..)) => {
                 return DecodeStop::Refused(format!(
                     "invalid data for 'inByte': actual={byte} and expected base64 character"

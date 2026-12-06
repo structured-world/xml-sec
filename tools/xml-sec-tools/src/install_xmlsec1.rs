@@ -2,12 +2,17 @@
 //! from the upstream commit [`PIN`] names, or from the revision
 //! `XMLSEC1_REVISION` asks for (`master`: upstream master's head when the
 //! command runs; a full commit id: that commit), and prints the commit and
-//! version it built. `--pin` records the built commit in [`PIN`], which moves
-//! the oracle once the checks against it pass. A cached build is reused only
-//! while it is of that commit and passes its version and transform checks
+//! version it built. The modern profile builds it against the OpenSSL that
+//! `OPENSSL_REVISION` asks for: `release` (the default), the newest upstream
+//! release now, verified against the checksum published with it; `main`,
+//! upstream master's head now; a release version or a full commit id, that
+//! one. `--pin` records the built commit in [`PIN`], which moves the oracle
+//! once the checks against it pass. A cached build is reused only while it
+//! is of that commit and OpenSSL and passes its version and transform checks
 //! again; a new build replaces the previous one only after the same checks
 //! pass, and a failure restores it.
 
+use crate::oracle_revisions::{OPENSSL, object_id};
 use crate::repo::{Failure, Run, Step, System, root};
 use std::path::{Path, PathBuf};
 
@@ -19,12 +24,11 @@ const REPOSITORY: &str = "https://github.com/lsh123/xmlsec.git";
 const BRANCH: &str = "refs/heads/master";
 /// The file naming the upstream commit the oracle is built from.
 pub(crate) const PIN: &str = "compatibility/libxmlsec1-donor-commit.txt";
-/// The file in the prefix naming the source commit and version installed.
+/// The file in the prefix naming the source commit, version and OpenSSL
+/// installed.
 pub(crate) const MARKER: &str = ".xmlsec-source";
-/// libxmlsec1 enables `EdDSA` only with the OpenSSL 3.5 API. This isolated
-/// test-oracle dependency never replaces the host OpenSSL or enters the Rust runtime.
-const OPENSSL_VERSION: &str = "3.5.9";
-const OPENSSL_SHA256: &str = "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a";
+/// The marker's OpenSSL entry of an oracle built against the host's OpenSSL.
+const SYSTEM_OPENSSL: &str = "system";
 /// Where the oracle's OpenSSL reads its configuration, below the prefix: its
 /// `OPENSSLDIR` is the installation, not the build directory removed after it.
 const OPENSSL_CONFIGURATION: &str = "ssl/openssl.cnf";
@@ -61,6 +65,8 @@ pub(crate) struct Install {
     pub(crate) prefix: PathBuf,
     /// Build against a private OpenSSL with `EdDSA` and ML-KEM.
     pub(crate) modern: bool,
+    /// The OpenSSL the modern profile builds against.
+    pub(crate) openssl: Openssl,
     /// A local checkout, at the revision built, exported instead of fetched.
     pub(crate) source: Option<PathBuf>,
     /// The inherited dynamic library path, extended with the oracle's.
@@ -99,6 +105,61 @@ impl Revision {
     }
 }
 
+/// The OpenSSL a modern oracle is built against, as asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Openssl {
+    /// The newest upstream release when the command runs.
+    Release,
+    /// Upstream master's head when the command runs.
+    Main,
+    /// One release, by its version.
+    Version(String),
+    /// One commit.
+    Commit(String),
+}
+
+impl Openssl {
+    /// The OpenSSL `OPENSSL_REVISION` names: unset or `release`, `main`, a
+    /// release version `X.Y.Z` or a full commit id.
+    pub(crate) fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value {
+            None | Some("release") => Ok(Self::Release),
+            Some("main") => Ok(Self::Main),
+            Some(commit) if object_id(commit) => Ok(Self::Commit(commit.to_owned())),
+            Some(version) if release(version) => Ok(Self::Version(version.to_owned())),
+            Some(other) => Err(format!(
+                "OPENSSL_REVISION must be release, main, a release version or a full commit id: {other:?}"
+            )),
+        }
+    }
+}
+
+/// Whether `text` is a release version `X.Y.Z`.
+fn release(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// The OpenSSL a build uses, resolved: one release or one commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OpensslSource {
+    Release(String),
+    Commit(String),
+}
+
+impl OpensslSource {
+    /// What the marker records: the version or the commit.
+    fn identity(&self) -> &str {
+        match self {
+            Self::Release(version) => version,
+            Self::Commit(commit) => commit,
+        }
+    }
+}
+
 impl Install {
     fn oracle(&self) -> PathBuf {
         self.prefix.join("bin/xmlsec1")
@@ -125,28 +186,33 @@ impl Install {
     }
 }
 
-/// The source an installation is built from: a commit and the version its
-/// `configure.ac` declares.
+/// The source an installation is built from: a commit, the version its
+/// `configure.ac` declares, and the OpenSSL it is built against (a release
+/// version, a commit, or [`SYSTEM_OPENSSL`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Source {
     pub(crate) commit: String,
     pub(crate) version: String,
+    pub(crate) openssl: String,
 }
 
 impl Source {
-    /// The marker's text: the commit, then the version, one per line.
+    /// The marker's text: the commit, the version, then the OpenSSL, one per
+    /// line.
     pub(crate) fn marker(&self) -> String {
-        format!("{}\n{}\n", self.commit, self.version)
+        format!("{}\n{}\n{}\n", self.commit, self.version, self.openssl)
     }
 
     /// The source a marker names; `None` for any other text.
     fn from_marker(text: &str) -> Option<Self> {
         let mut lines = text.lines();
-        let (commit, version) = (lines.next()?, lines.next()?);
-        (object_id(commit) && !version.is_empty() && lines.next().is_none()).then(|| Self {
-            commit: commit.to_owned(),
-            version: version.to_owned(),
-        })
+        let (commit, version, openssl) = (lines.next()?, lines.next()?, lines.next()?);
+        (object_id(commit) && !version.is_empty() && !openssl.is_empty() && lines.next().is_none())
+            .then(|| Self {
+                commit: commit.to_owned(),
+                version: version.to_owned(),
+                openssl: openssl.to_owned(),
+            })
     }
 
     fn short(&self) -> &str {
@@ -160,14 +226,6 @@ pub(crate) fn installed(prefix: &Path) -> Option<Source> {
     std::fs::read_to_string(prefix.join(MARKER))
         .ok()
         .and_then(|text| Source::from_marker(&text))
-}
-
-/// Whether `text` is a full Git object id.
-pub(crate) fn object_id(text: &str) -> bool {
-    text.len() == 40
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// The version `AC_INIT` declares in a `configure.ac`, its second bracketed
@@ -208,38 +266,52 @@ fn validated(
     run: &mut impl Run,
     install: &Install,
     expected: &str,
+    openssl: Option<&OpensslSource>,
 ) -> Result<Option<String>, String> {
     let (status, version) = run.stdout(&install.query("--version"))?;
     let version = version.trim_end_matches('\n').to_owned();
     if !status.success() || !version_matches(&version, expected) {
         return Ok(None);
     }
-    Ok(capable(run, install)?.then_some(version))
+    Ok(capable(run, install, openssl)?.then_some(version))
 }
 
-/// Whether the oracle lists every transform its profile requires.
-fn capable(run: &mut impl Run, install: &Install) -> Result<bool, String> {
+/// Whether an `openssl version` line names the OpenSSL `source`: a release
+/// by its version; a commit's build, whose development version no release
+/// names, by being OpenSSL at all (the marker records the commit).
+pub(crate) fn openssl_matches(line: &str, source: &OpensslSource) -> bool {
+    match source {
+        OpensslSource::Release(version) => line.starts_with(&format!("OpenSSL {version} ")),
+        OpensslSource::Commit(_) => line.starts_with("OpenSSL "),
+    }
+}
+
+/// Whether the oracle lists every transform its profile requires, and a
+/// modern one carries the OpenSSL `openssl` it was built against.
+fn capable(
+    run: &mut impl Run,
+    install: &Install,
+    openssl: Option<&OpensslSource>,
+) -> Result<bool, String> {
     let (status, listed) = run.stdout(&install.query("--list-transforms"))?;
     let has = |transform: &&str| listed.contains(&format!("\"{transform}\""));
     if !status.success() || !COMPATIBILITY.iter().all(has) {
         return Ok(false);
     }
-    if !install.modern {
+    let Some(source) = openssl.filter(|_| install.modern) else {
         return Ok(true);
-    }
-    let openssl = install.prefix.join("bin/openssl");
+    };
+    let binary = install.prefix.join("bin/openssl");
     // Without its configuration the binary refuses `req` and `ca`.
-    if !executable(&openssl) || !install.prefix.join(OPENSSL_CONFIGURATION).is_file() {
+    if !executable(&binary) || !install.prefix.join(OPENSSL_CONFIGURATION).is_file() {
         return Ok(false);
     }
     let (status, version) = run.stdout(&Step::new(
         "openssl version",
-        &openssl.display().to_string(),
+        &binary.display().to_string(),
         &["version"],
     ))?;
-    Ok(status.success()
-        && version.starts_with(&format!("OpenSSL {OPENSSL_VERSION} "))
-        && MODERN.iter().all(has))
+    Ok(status.success() && openssl_matches(&version, source) && MODERN.iter().all(has))
 }
 
 fn require(run: &mut impl Run, step: &Step) -> Result<(), String> {
@@ -328,16 +400,29 @@ fn resolve(run: &mut impl Run, install: &Install) -> Result<String, String> {
 
 /// Upstream master's current head commit.
 pub(crate) fn master(run: &mut impl Run) -> Result<String, String> {
-    let listed = query(
-        run,
-        &Step::new("upstream master", "git", &["ls-remote", REPOSITORY, BRANCH]),
-    )?
-    .ok_or("git ls-remote of upstream master failed")?;
-    // `<commit>\t<ref>`, one line for the one ref asked for.
-    match listed.split_whitespace().collect::<Vec<_>>().as_slice() {
-        [commit, branch] if *branch == BRANCH && object_id(commit) => Ok((*commit).to_owned()),
-        _ => Err(format!("unexpected upstream master listing: {listed:?}")),
+    crate::oracle_revisions::head(run, "upstream master", REPOSITORY, BRANCH)
+}
+
+/// The OpenSSL a modern build uses, resolved now; `None` for an oracle built
+/// against the host's OpenSSL.
+fn resolve_openssl(run: &mut impl Run, install: &Install) -> Result<Option<OpensslSource>, String> {
+    if !install.modern {
+        return Ok(None);
     }
+    Ok(Some(match &install.openssl {
+        Openssl::Release => OpensslSource::Release(crate::oracle_revisions::openssl_release(run)?),
+        Openssl::Main => OpensslSource::Commit(crate::oracle_revisions::openssl_main(run)?),
+        Openssl::Version(version) => OpensslSource::Release(version.clone()),
+        Openssl::Commit(commit) => OpensslSource::Commit(commit.clone()),
+    }))
+}
+
+/// What the marker records as the OpenSSL of a build against `openssl`.
+fn openssl_identity(openssl: Option<&OpensslSource>) -> String {
+    openssl.map_or_else(
+        || SYSTEM_OPENSSL.to_owned(),
+        |source| source.identity().to_owned(),
+    )
 }
 
 /// The source of `commit` in `destination`: exported from a local checkout so
@@ -353,10 +438,6 @@ fn obtain_source(
         Some(local) => export(run, local, commit, work, destination),
         None => fetch(run, commit, destination),
     }
-}
-
-fn mismatch(commit: &str, got: &str) -> String {
-    format!("xmlsec1 source revision mismatch: expected {commit}, got {got}")
 }
 
 /// Exports `commit` of a local checkout; configure writes generated files
@@ -382,89 +463,175 @@ fn export(
         .map_err(|error| format!("unpack source: {error}"))
 }
 
+/// The step labels and the name in a mismatch report of one fetched source.
+struct Fetched {
+    init: &'static str,
+    remote: &'static str,
+    fetch: &'static str,
+    revision: &'static str,
+    checkout: &'static str,
+    name: &'static str,
+}
+
+const XMLSEC1_SOURCE: Fetched = Fetched {
+    init: "source init",
+    remote: "source remote",
+    fetch: "source fetch",
+    revision: "fetched revision",
+    checkout: "source checkout",
+    name: "xmlsec1 source",
+};
+
+const OPENSSL_SOURCE: Fetched = Fetched {
+    init: "OpenSSL init",
+    remote: "OpenSSL remote",
+    fetch: "OpenSSL fetch",
+    revision: "fetched OpenSSL revision",
+    checkout: "OpenSSL checkout",
+    name: "OpenSSL source",
+};
+
 /// Fetches exactly `commit` from the upstream repository.
 fn fetch(run: &mut impl Run, commit: &str, destination: &Path) -> Result<(), String> {
+    fetch_commit(run, &XMLSEC1_SOURCE, REPOSITORY, commit, destination)
+}
+
+/// Fetches exactly `commit` of `repository` into `destination`; a fetch that
+/// brings another commit is refused before anything is built from it.
+fn fetch_commit(
+    run: &mut impl Run,
+    labels: &Fetched,
+    repository: &str,
+    commit: &str,
+    destination: &Path,
+) -> Result<(), String> {
     let target = destination.display().to_string();
-    require(run, &Step::new("source init", "git", &["init", &target]))?;
+    require(run, &Step::new(labels.init, "git", &["init", &target]))?;
     require(
         run,
         &git(
-            "source remote",
+            labels.remote,
             destination,
-            &["remote", "add", "origin", REPOSITORY],
+            &["remote", "add", "origin", repository],
         ),
     )?;
     require(
         run,
         &git(
-            "source fetch",
+            labels.fetch,
             destination,
             &["fetch", "--depth=1", "origin", commit],
         ),
     )?;
     let fetched = query(
         run,
-        &git(
-            "fetched revision",
-            destination,
-            &["rev-parse", "FETCH_HEAD"],
-        ),
+        &git(labels.revision, destination, &["rev-parse", "FETCH_HEAD"]),
     )?
     .unwrap_or_default();
     if fetched != commit {
-        return Err(mismatch(commit, &fetched));
+        return Err(format!(
+            "{} revision mismatch: expected {commit}, got {fetched}",
+            labels.name
+        ));
     }
     require(
         run,
         &git(
-            "source checkout",
+            labels.checkout,
             destination,
             &["checkout", "--detach", commit],
         ),
     )
 }
 
-/// A private static OpenSSL with `EdDSA` and ML-KEM, verified by digest. Its
-/// PIC `libcrypto` is embedded in the oracle's backend, so removing the build
-/// directory leaves no runtime dependency on it; its `OPENSSLDIR` is
-/// `openssldir`, where the installation keeps the configuration. Returns the
-/// build prefix and the configuration to install.
-fn build_openssl(
-    run: &mut impl Run,
-    work: &Path,
-    jobs: &str,
-    openssldir: &Path,
-) -> Result<(PathBuf, PathBuf), String> {
-    use sha2::Digest as _;
-    let archive = work.join("openssl.tar.gz");
-    let url = format!(
-        "https://github.com/openssl/openssl/releases/download/openssl-{OPENSSL_VERSION}/openssl-{OPENSSL_VERSION}.tar.gz"
-    );
-    let output = archive.display().to_string();
+/// The digest a release's published `.sha256` file names for `archive`:
+/// `<hex> *<archive>` or `<hex>  <archive>`, one line.
+pub(crate) fn published_digest(text: &str, archive: &str) -> Option<String> {
+    let mut words = text.split_whitespace();
+    let (digest, name) = (words.next()?, words.next()?);
+    let named = name.strip_prefix('*').unwrap_or(name) == archive;
+    let hex = digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    (named && hex && words.next().is_none()).then(|| digest.to_owned())
+}
+
+/// Downloads `url` to `output` under `label`.
+fn download(run: &mut impl Run, label: &str, url: &str, output: &Path) -> Result<(), String> {
+    let output = output.display().to_string();
     require(
         run,
         &Step::new(
-            "OpenSSL download",
+            label,
             "curl",
             &[
                 "--fail",
                 "--location",
                 "--retry",
                 "3",
-                &url,
+                url,
                 "--output",
                 &output,
             ],
         ),
+    )
+}
+
+/// The source of one OpenSSL release, verified against the digest the
+/// release publishes beside its archive; returns the source directory.
+fn openssl_release_source(
+    run: &mut impl Run,
+    work: &Path,
+    version: &str,
+) -> Result<PathBuf, String> {
+    use sha2::Digest as _;
+    let name = format!("openssl-{version}.tar.gz");
+    let url =
+        format!("https://github.com/openssl/openssl/releases/download/openssl-{version}/{name}");
+    let (archive, published) = (work.join(&name), work.join(format!("{name}.sha256")));
+    download(run, "OpenSSL download", &url, &archive)?;
+    download(
+        run,
+        "OpenSSL checksum download",
+        &format!("{url}.sha256"),
+        &published,
     )?;
-    let data = std::fs::read(&archive).map_err(|error| format!("{output}: {error}"))?;
-    if crate::xades::hex(&sha2::Sha256::digest(&data)) != OPENSSL_SHA256 {
-        return Err("OpenSSL oracle source checksum mismatch".into());
+    let published = std::fs::read_to_string(&published)
+        .map_err(|error| format!("{}: {error}", published.display()))?;
+    let expected = published_digest(&published, &name)
+        .ok_or_else(|| format!("unreadable published checksum of {name}: {published:?}"))?;
+    let data =
+        std::fs::read(&archive).map_err(|error| format!("{}: {error}", archive.display()))?;
+    if crate::xades::hex(&sha2::Sha256::digest(&data)) != expected {
+        return Err(format!("OpenSSL {version} source checksum mismatch"));
     }
     tar::Archive::new(flate2::read::GzDecoder::new(data.as_slice()))
         .unpack(work)
         .map_err(|error| format!("unpack OpenSSL: {error}"))?;
-    let source = work.join(format!("openssl-{OPENSSL_VERSION}"));
+    Ok(work.join(format!("openssl-{version}")))
+}
+
+/// A private static OpenSSL with `EdDSA` and ML-KEM, from the release or
+/// commit `source`. Its PIC `libcrypto` is embedded in the oracle's backend,
+/// so removing the build directory leaves no runtime dependency on it; its
+/// `OPENSSLDIR` is `openssldir`, where the installation keeps the
+/// configuration. Returns the build prefix and the configuration to install.
+fn build_openssl(
+    run: &mut impl Run,
+    work: &Path,
+    jobs: &str,
+    openssldir: &Path,
+    origin: &OpensslSource,
+) -> Result<(PathBuf, PathBuf), String> {
+    let source = match origin {
+        OpensslSource::Release(version) => openssl_release_source(run, work, version)?,
+        OpensslSource::Commit(commit) => {
+            let source = work.join("openssl-source");
+            fetch_commit(run, &OPENSSL_SOURCE, OPENSSL, commit, &source)?;
+            source
+        }
+    };
     let prefix = work.join("openssl-install");
     let configure = source.join("Configure").display().to_string();
     let install_prefix = format!("--prefix={}", prefix.display());
@@ -504,12 +671,13 @@ fn build_openssl(
     Ok((prefix, source.join("apps/openssl.cnf")))
 }
 
-/// Builds and installs the oracle of `commit` below `stage`; returns the
-/// staged prefix and the source it was built from.
+/// Builds and installs the oracle of `commit` against `openssl` below
+/// `stage`; returns the staged prefix and the source it was built from.
 fn build(
     run: &mut impl Run,
     install: &Install,
     commit: &str,
+    openssl: Option<&OpensslSource>,
     work: &Path,
 ) -> Result<(PathBuf, Source), String> {
     let (source, build, stage) = (work.join("xmlsec"), work.join("build"), work.join("stage"));
@@ -525,13 +693,15 @@ fn build(
     let origin = Source {
         commit: commit.to_owned(),
         version,
+        openssl: openssl_identity(openssl),
     };
-    let openssl = if install.modern {
-        let openssldir = install.prefix.join(OPENSSL_CONFIGURATION);
-        let openssldir = openssldir.parent().ok_or("configuration directory")?;
-        Some(build_openssl(run, work, &jobs, openssldir)?)
-    } else {
-        None
+    let openssl = match openssl.filter(|_| install.modern) {
+        Some(source) => {
+            let openssldir = install.prefix.join(OPENSSL_CONFIGURATION);
+            let openssldir = openssldir.parent().ok_or("configuration directory")?;
+            Some(build_openssl(run, work, &jobs, openssldir, source)?)
+        }
+        None => None,
     };
     for directory in [&build, &stage] {
         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
@@ -705,7 +875,7 @@ impl Promotion {
 fn accept(
     run: &mut impl Run,
     install: &Install,
-    source: &Source,
+    (source, openssl): (&Source, Option<&OpensslSource>),
     marker: &Path,
 ) -> Result<String, String> {
     let (status, version) = run.stdout(&install.query("--version"))?;
@@ -721,11 +891,11 @@ fn accept(
             source.version
         ));
     }
-    if !capable(run, install)? {
-        return Err(
-            "xmlsec1 oracle is missing required compatibility, XSLT, EdDSA, or ML-KEM transforms"
-                .to_owned(),
-        );
+    if !capable(run, install, openssl)? {
+        return Err(format!(
+            "xmlsec1 oracle is missing required compatibility, XSLT, EdDSA, or ML-KEM transforms, or its OpenSSL is not {}",
+            source.openssl
+        ));
     }
     std::fs::write(marker, source.marker())
         .map_err(|error| format!("record the source commit: {error}"))?;
@@ -749,14 +919,18 @@ fn record_pin(install: &Install, commit: &str) -> Result<(), String> {
 
 pub(crate) fn execute(run: &mut impl Run, install: &Install) -> Result<(), String> {
     let commit = resolve(run, install)?;
-    let recorded = installed(&install.prefix).filter(|recorded| recorded.commit == commit);
+    let openssl = resolve_openssl(run, install)?;
+    let identity = openssl_identity(openssl.as_ref());
+    let recorded = installed(&install.prefix)
+        .filter(|recorded| recorded.commit == commit && recorded.openssl == identity);
     if let Some(recorded) = recorded.filter(|_| executable(&install.oracle())) {
-        if let Some(version) = validated(run, install, &recorded.version)? {
+        if let Some(version) = validated(run, install, &recorded.version, openssl.as_ref())? {
             println!("{version}");
             println!(
-                "xmlsec1 {} of upstream {} is already installed at {}",
+                "xmlsec1 {} of upstream {} with OpenSSL {} is already installed at {}",
                 recorded.version,
                 recorded.short(),
+                recorded.openssl,
                 install.prefix.display()
             );
             return record_pin(install, &commit);
@@ -773,30 +947,32 @@ pub(crate) fn execute(run: &mut impl Run, install: &Install) -> Result<(), Strin
         .prefix(".xmlsec1.")
         .tempdir_in(parent)
         .map_err(|error| error.to_string())?;
-    let (staged, source) = build(run, install, &commit, work.path())?;
+    let (staged, source) = build(run, install, &commit, openssl.as_ref(), work.path())?;
     let promotion = match Promotion::new(&staged, &install.prefix, work.path()) {
         Ok(promotion) => promotion,
         Err(abandoned) => return Err(abandoned.report(work)),
     };
     // Any failure here, including a query that cannot start, restores the
     // previous installation; dropping `work` would otherwise delete its backup.
-    let version = match accept(run, install, &source, &install.prefix.join(MARKER)) {
+    let marker = install.prefix.join(MARKER);
+    let version = match accept(run, install, (&source, openssl.as_ref()), &marker) {
         Ok(version) => version,
         Err(refusal) => return Err(promotion.abandon(refusal).report(work)),
     };
     println!("{version}");
     promotion.commit()?;
     println!(
-        "installed xmlsec1 {} of upstream {} at {}",
+        "installed xmlsec1 {} of upstream {} with OpenSSL {} at {}",
         source.version,
         source.commit,
+        source.openssl,
         install.prefix.display()
     );
     record_pin(install, &source.commit)
 }
 
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
-    const USAGE: &str = "usage: install-xmlsec1 [--pin] (configured by XMLSEC1_PREFIX, XMLSEC1_REVISION, XMLSEC1_SOURCE_DIR, XMLSEC1_MODERN_ORACLE)";
+    const USAGE: &str = "usage: install-xmlsec1 [--pin] (configured by XMLSEC1_PREFIX, XMLSEC1_REVISION, XMLSEC1_SOURCE_DIR, XMLSEC1_MODERN_ORACLE, OPENSSL_REVISION)";
     let record_pin = match (args.next().as_deref(), args.next()) {
         (None, _) => false,
         (Some("--pin"), None) => true,
@@ -804,6 +980,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
     };
     let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let revision = Revision::parse(variable("XMLSEC1_REVISION").as_deref())?;
+    let openssl = Openssl::parse(variable("OPENSSL_REVISION").as_deref())?;
     let modern = match variable("XMLSEC1_MODERN_ORACLE").as_deref() {
         None | Some("0") => false,
         Some("1") => true,
@@ -826,6 +1003,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
     let install = Install {
         prefix,
         modern,
+        openssl,
         source: variable("XMLSEC1_SOURCE_DIR").map(PathBuf::from),
         library_path: variable(library),
         revision,

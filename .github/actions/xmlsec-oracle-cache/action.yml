@@ -7,6 +7,9 @@ inputs:
   commit:
     description: The libxmlsec1 commit the installation is built from
     required: true
+  openssl:
+    description: The OpenSSL release version or commit the installation is built against
+    required: true
   prefix:
     description: The installation directory
     required: true
@@ -18,4 +21,4 @@ runs:
     - uses: actions/cache@v6
       with:
         path: ${{ inputs.prefix }}
-        key: xmlsec-oracle-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.identity }}-${{ inputs.profile }}-${{ inputs.commit }}-${{ hashFiles('tools/xml-sec-tools/src/install_xmlsec1.rs') }}
+        key: xmlsec-oracle-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.identity }}-${{ inputs.profile }}-${{ inputs.commit }}-${{ inputs.openssl }}-${{ hashFiles('tools/xml-sec-tools/src/install_xmlsec1.rs') }}
