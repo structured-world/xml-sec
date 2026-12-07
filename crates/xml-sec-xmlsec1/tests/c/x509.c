@@ -225,6 +225,12 @@ static void verify_first_key(const char *label, xmlSecKeysMngrPtr mngr) {
     xmlDocPtr doc = xsReadMemory((const char *)xml, (int)size, "signature.xml", NULL, 0);
     xmlSecDSigCtxPtr ctx = xmlSecDSigCtxCreate(mngr);
     ctx->keyInfoReadCtx.flags |= XMLSEC_KEYINFO_FLAGS_DONT_STOP_ON_KEY_FOUND;
+    /* The readers upstream's test enables: the DEREncodedKeyValue reader is
+     * disabled by default, and without it the other key is never read. */
+    xmlSecPtrListAdd(&ctx->keyInfoReadCtx.enabledKeyData, (void *)xmlSecKeyDataX509Id);
+    xmlSecPtrListAdd(&ctx->keyInfoReadCtx.enabledKeyData,
+                     (void *)xmlSecKeyDataDEREncodedKeyValueId);
+    xmlSecPtrListAdd(&ctx->keyInfoReadCtx.enabledKeyData, (void *)xmlSecKeyDataEcId);
     printf("%s:\n", label);
     quiet = 1;
     printf("  verify: %d\n", xmlSecDSigCtxVerify(ctx, xsDocGetRootElement(doc)));

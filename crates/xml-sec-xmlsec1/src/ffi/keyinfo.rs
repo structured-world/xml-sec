@@ -1009,6 +1009,10 @@ pub(crate) unsafe extern "C" fn name_xml_read(
                 return -1;
             }
             let mut found = std::ptr::null_mut();
+            // The keys manager is asked only for a key without a value, as
+            // libxmlsec1 asks it: the first value of a KeyInfo wins, even one
+            // the requirements later refuse, so a KeyName after a public
+            // value does not swap in a stored private key.
             if (*key).value.is_null() && !(*ctx).keys_mngr.is_null() {
                 found = xmlSecKeysMngrFindKey((*ctx).keys_mngr, new_name, ctx);
                 if found.is_null() && candidates_exhausted(ctx) {

@@ -1208,14 +1208,15 @@ pub(crate) unsafe extern "C" fn xmlSecKeyCheckAndSetValue(
                 return 0;
             }
             if !current.is_null() {
-                // Data the key already holds in its list stays there: its
-                // release would leave the list a freed entry.
-                let listed = find_data(key, (*value).id).is_some_and(|pos| {
+                // The value is destroyed, as libxmlsec1 documents; data the
+                // key holds in its list leaves the list first, so no freed
+                // entry stays behind.
+                if let Some(pos) = find_data(key, (*value).id).filter(|&pos| {
                     std::ptr::eq(xmlSecPtrListGetItem((*key).data_list, pos), value.cast())
-                });
-                if !listed {
-                    xmlSecKeyDataDestroy(value);
+                }) {
+                    super::list::xmlSecPtrListRemoveAndReturn((*key).data_list, pos);
                 }
+                xmlSecKeyDataDestroy(value);
                 return 0;
             }
             let name = klass_name((*value).id).cast::<std::ffi::c_char>();

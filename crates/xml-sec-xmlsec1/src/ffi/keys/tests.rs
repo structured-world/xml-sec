@@ -221,10 +221,11 @@ fn use_with_fields_set_from_each_other_survive() {
 }
 
 #[test]
-fn checking_a_value_the_key_already_holds_in_its_list_keeps_it() {
-    // Data the key already owns in its list, passed to a key that has a
-    // value, stays with the key: releasing it would leave the list holding
-    // freed data, which destroying the key would free again.
+fn checking_a_value_the_key_already_holds_in_its_list_detaches_it() {
+    // Data the key owns in its list, passed to a key that has a value, is
+    // destroyed as libxmlsec1 documents, after it leaves the list: a freed
+    // entry left there would be used and freed again by the key, and the
+    // key's value stays as it was.
     use super::{xmlSecKeyCheckAndSetValue, xmlSecKeyGetData};
     // SAFETY: objects created and destroyed here.
     unsafe {
@@ -237,8 +238,10 @@ fn checking_a_value_the_key_already_holds_in_its_list_keeps_it() {
         assert_eq!(xmlSecKeyAdoptData(key, listed), 0);
         let mut req = std::mem::MaybeUninit::<XmlSecKeyReq>::zeroed();
         assert_eq!(xmlSecKeyReqInitialize(req.as_mut_ptr()), 0);
+        let value = xmlSecKeyGetValue(key);
         assert_eq!(xmlSecKeyCheckAndSetValue(key, listed, req.as_mut_ptr()), 0);
-        assert_eq!(xmlSecKeyGetData(key, symkeys::aes()), listed);
+        assert!(xmlSecKeyGetData(key, symkeys::aes()).is_null());
+        assert_eq!(xmlSecKeyGetValue(key), value);
         xmlSecKeyReqFinalize(req.as_mut_ptr());
         xmlSecKeyDestroy(key);
     }

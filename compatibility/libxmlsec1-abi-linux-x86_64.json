@@ -1855,6 +1855,11 @@
           "declaration": "export-function"
         },
         {
+          "name": "xmlSecKeyCheckAndSetValue",
+          "kind": "function",
+          "declaration": "export-function"
+        },
+        {
           "name": "xmlSecKeyCopy",
           "kind": "function",
           "declaration": "export-function"
@@ -4277,6 +4282,11 @@
         },
         {
           "name": "xmlSecPrintXmlString",
+          "kind": "function",
+          "declaration": "export-function"
+        },
+        {
+          "name": "xmlSecPrintfOneString",
           "kind": "function",
           "declaration": "export-function"
         },
@@ -10707,6 +10717,15 @@
       ]
     },
     {
+      "name": "xmlSecKeyCheckAndSetValue",
+      "returns": {
+        "kind": "value"
+      },
+      "adopts": [
+        "value"
+      ]
+    },
+    {
       "name": "xmlSecKeyCopy",
       "returns": {
         "kind": "value"
@@ -13053,6 +13072,13 @@
       "name": "xmlSecPrintXmlString",
       "returns": {
         "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecPrintfOneString",
+      "returns": {
+        "kind": "owned",
+        "release": "xmlFree"
       }
     },
     {
