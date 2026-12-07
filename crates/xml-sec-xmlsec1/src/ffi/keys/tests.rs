@@ -221,6 +221,30 @@ fn use_with_fields_set_from_each_other_survive() {
 }
 
 #[test]
+fn checking_a_value_the_key_already_holds_in_its_list_keeps_it() {
+    // Data the key already owns in its list, passed to a key that has a
+    // value, stays with the key: releasing it would leave the list holding
+    // freed data, which destroying the key would free again.
+    use super::{xmlSecKeyCheckAndSetValue, xmlSecKeyGetData};
+    // SAFETY: objects created and destroyed here.
+    unsafe {
+        let key = hmac_key(c"k");
+        let listed = xmlSecKeyDataCreate(symkeys::aes());
+        assert_eq!(
+            xmlSecKeyDataBinaryValueSetBuffer(listed, [0x31; 16].as_ptr(), 16),
+            0
+        );
+        assert_eq!(xmlSecKeyAdoptData(key, listed), 0);
+        let mut req = std::mem::MaybeUninit::<XmlSecKeyReq>::zeroed();
+        assert_eq!(xmlSecKeyReqInitialize(req.as_mut_ptr()), 0);
+        assert_eq!(xmlSecKeyCheckAndSetValue(key, listed, req.as_mut_ptr()), 0);
+        assert_eq!(xmlSecKeyGetData(key, symkeys::aes()), listed);
+        xmlSecKeyReqFinalize(req.as_mut_ptr());
+        xmlSecKeyDestroy(key);
+    }
+}
+
+#[test]
 fn a_sized_name_leaves_out_its_terminating_nul_and_refuses_an_inner_one() {
     // The name is an identity store lookups compare as a NUL-terminated
     // string: a size counting the terminating NUL names the same key, while

@@ -650,24 +650,15 @@ unsafe extern "C" fn xml_write(
             return -1;
         }
         let value = &material.value;
-        // XMLEnc 1.1 section 5.6.1 takes seed and pgenCounter together: a
-        // value carrying one alone would not read back.
-        if let KeyValueInfo::Dh {
-            seed, pgen_counter, ..
-        } = value
-        {
-            let filled = |part: &Option<_>| {
-                part.as_deref()
-                    .is_some_and(|bytes: &[u8]| !bytes.is_empty())
-            };
-            if filled(seed) != filled(pgen_counter) {
-                errors::invalid_data(
-                    here,
-                    object_name,
-                    "DH key value has only one of the seed or pgenCounter components",
-                );
-                return -1;
-            }
+        // A DH value carrying only one of seed and pgenCounter would not read
+        // back; the core decides which values are paired.
+        if !value.dh_generation_paired() {
+            errors::invalid_data(
+                here,
+                object_name,
+                "DH key value has only one of the seed or pgenCounter components",
+            );
+            return -1;
         }
         // SAFETY: a live element of a live document.
         if let Err(failed) = unsafe { write_value(node, value) } {

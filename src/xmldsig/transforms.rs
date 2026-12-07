@@ -107,6 +107,28 @@ pub fn implemented_transform_uris() -> impl Iterator<Item = &'static str> {
     .into_iter()
 }
 
+/// Whether an element named `local_name` in `namespace` is an XSLT
+/// stylesheet: XSLT 1.0 section 2.2 recognizes only `stylesheet` or
+/// `transform` in the XSLT namespace, and reads any other root as a literal
+/// result document.
+///
+/// # Examples
+///
+/// ```
+/// use xml_sec::xmldsig::is_xslt_stylesheet_name;
+///
+/// let xslt = Some("http://www.w3.org/1999/XSL/Transform");
+/// assert!(is_xslt_stylesheet_name(xslt, "stylesheet"));
+/// assert!(is_xslt_stylesheet_name(xslt, "transform"));
+/// assert!(!is_xslt_stylesheet_name(xslt, "template"));
+/// assert!(!is_xslt_stylesheet_name(None, "stylesheet"));
+/// ```
+#[must_use]
+pub fn is_xslt_stylesheet_name(namespace: Option<&str>, local_name: &str) -> bool {
+    namespace == Some("http://www.w3.org/1999/XSL/Transform")
+        && matches!(local_name, "stylesheet" | "transform")
+}
+
 /// The implicit default canonicalization URI applied when no explicit C14N
 /// transform is present in a `<Reference>`.
 pub const DEFAULT_IMPLICIT_C14N_URI: &str = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315";
