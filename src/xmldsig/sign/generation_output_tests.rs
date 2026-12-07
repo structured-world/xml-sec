@@ -33,9 +33,8 @@ fn a_caller_entry_never_reclassifies_a_built_in() {
     ))
     .expect("document");
     document.with_view(|view| {
-        let steps =
-            generation_transform_uris(Some(view.document().root_element()), &callers, false)
-                .expect("supported");
+        let steps = generation_transform_uris(Some(view.document().root_element()), &callers, "")
+            .expect("supported");
         assert!(steps[0].caller.is_none());
         assert!(generation_chain_produces_binary(false, &steps));
     });
@@ -127,10 +126,42 @@ fn generation_uses_the_shape_of_the_element() {
     )
     .expect("tree-backed document");
     document.with_view(|view| {
-        let steps =
-            generation_transform_uris(Some(view.document().root_element()), &callers, false)
-                .expect("admitted");
+        let steps = generation_transform_uris(Some(view.document().root_element()), &callers, "")
+            .expect("admitted");
         assert_eq!(steps[0].caller, Some(OCTETS));
         assert!(generation_chain_produces_binary(false, &steps));
+    });
+}
+
+/// A step taking and giving either gives the caller's node set over a
+/// same-document URI, but octets over a fragment of an external resource,
+/// whose parse holds no node of the caller's tree.
+#[cfg(feature = "external-tree")]
+#[test]
+fn generation_reads_an_external_fragment_as_a_parse() {
+    use crate::xmldsig::caller::{CallerDataKind, CallerTransformShape};
+    const EITHER: CallerTransformShape = CallerTransformShape {
+        input: CallerDataKind::Either,
+        output: CallerDataKind::Either,
+    };
+    let callers = crate::xmldsig::transforms::AdmittedCallers::listing(alloc::vec![(
+        "urn:test:step".to_owned(),
+        EITHER,
+    )]);
+    let document = crate::XmlDocument::from_external_tree(
+        alloc::boxed::Box::new(Template),
+        &crate::policy::VerificationPolicy::default(),
+    )
+    .expect("tree-backed document");
+    document.with_view(|view| {
+        let output = |uri| {
+            generation_transform_uris(Some(view.document().root_element()), &callers, uri)
+                .expect("admitted")[0]
+                .caller
+                .expect("a caller step")
+                .output
+        };
+        assert_eq!(output("#d"), CallerDataKind::NodeSet);
+        assert_eq!(output("doc.xml#d"), CallerDataKind::Octets);
     });
 }

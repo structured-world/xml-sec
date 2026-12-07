@@ -3781,6 +3781,26 @@ pub(crate) fn transform_algorithms(
         .chain(implicit.then_some(DEFAULT_IMPLICIT_C14N_URI))
 }
 
+/// [`transform_algorithms`] of the chain over what the `Reference` `uri`
+/// gives, in a document naming the caller's nodes when `caller_nodes`.
+pub(crate) fn reference_transform_algorithms<'t>(
+    uri: Option<&str>,
+    transforms: &'t [Transform],
+    caller_nodes: bool,
+) -> impl Iterator<Item = &'t str> {
+    let (initial_binary, caller_nodes) = reference_input(uri, caller_nodes);
+    transform_algorithms(initial_binary, transforms, caller_nodes)
+}
+
+/// Whether the `Reference` `uri` gives octets, and whether a node set it
+/// gives holds the caller's nodes in a document naming them (`caller_nodes`).
+fn reference_input(uri: Option<&str>, caller_nodes: bool) -> (bool, bool) {
+    (
+        uri.is_some_and(super::uri::dereferences_to_octets),
+        caller_nodes && uri.is_none_or(super::uri::dereferences_in_document),
+    )
+}
+
 /// Whether a caller step taking either data receives a node set as its
 /// implicit C14N: a node set without the caller's nodes, which a document
 /// not naming them (`caller_nodes` false) gives, and which a chain gives
@@ -3939,28 +3959,26 @@ pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
     signature_budget: &mut XPathSignatureParseBudget,
     scratch: &S,
 ) -> Result<S::Values<S::Instruction>, TransformError> {
-    let initial_binary = transforms_node
+    let uri = transforms_node
         .parent()
-        .and_then(|reference| reference.attribute("URI"))
-        .is_some_and(super::uri::dereferences_to_octets);
+        .and_then(|reference| reference.attribute("URI"));
     parse_reference_transforms_over(
         transforms_node,
         container_namespace,
         signature_budget,
         scratch,
-        initial_binary,
+        uri,
     )
 }
 
-/// The chain of `transforms_node` over input that is octets when
-/// `initial_binary`, for a caller that names the input itself (a replay over
-/// a URI of its own).
+/// The chain of `transforms_node` over what `uri` gives, for a caller that
+/// names the input itself (a replay over a URI of its own).
 pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
     transforms_node: Node<'a, 'a>,
     container_namespace: &str,
     signature_budget: &mut XPathSignatureParseBudget,
     scratch: &S,
-    initial_binary: bool,
+    uri: Option<&str>,
 ) -> Result<S::Values<S::Instruction>, TransformError> {
     // Validate that we received a <ds:Transforms> element.
     if !transforms_node.is_element() {
@@ -3979,10 +3997,8 @@ pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
 
     let mut chain = scratch.values();
     let mut xpath_state = XPathParseState::new(signature_budget);
-    let mut kinds = ChainKinds::start(
-        initial_binary,
-        names_caller_nodes(transforms_node.document().root()),
-    );
+    let mut kinds =
+        ChainKinds::for_reference(uri, names_caller_nodes(transforms_node.document().root()));
 
     scratch.charge(transforms_node.children().len())?;
     for child in transforms_node.children() {
@@ -4500,6 +4516,15 @@ impl ChainKinds {
             reparsed: !caller_tree,
             caller_tree,
         }
+    }
+
+    /// The data the `Reference` `uri` gives a chain in a document naming the
+    /// caller's nodes when `caller_nodes`: an external resource taken whole
+    /// gives octets, a fragment of one a parse of it, and a same-document
+    /// URI (or none) the document's own node set.
+    pub(crate) fn for_reference(uri: Option<&str>, caller_nodes: bool) -> Self {
+        let (initial_binary, caller_nodes) = reference_input(uri, caller_nodes);
+        Self::start(initial_binary, caller_nodes)
     }
 
     /// Whether the data here is octets.

@@ -3562,13 +3562,11 @@ fn record_reference_decisions<P, B>(
         AlgorithmRole::Digest,
         reference.digest_method.uri(),
     ));
-    let octets = reference
-        .uri
-        .as_deref()
-        .is_some_and(super::uri::dereferences_to_octets);
-    for algorithm in
-        super::transforms::transform_algorithms(octets, &reference.transforms, caller_nodes)
-    {
+    for algorithm in super::transforms::reference_transform_algorithms(
+        reference.uri.as_deref(),
+        &reference.transforms,
+        caller_nodes,
+    ) {
         operation.record_policy(PolicyDecision::algorithm(
             AlgorithmRole::Transform,
             algorithm,
@@ -5812,7 +5810,8 @@ fn materialize_raw_certificate<P: KeyInfoReferencePolicy>(
         });
         outcome.unavailable.push(UnavailableKeyResource {
             kind: super::ExternalResourceKind::RetrievalMethod,
-            key: resolved_uri.clone(),
+            // Listed under the key the lookup above used.
+            key: super::uri::resource_key(&resolved_uri).to_owned(),
             origin: None,
             direct: true,
         });

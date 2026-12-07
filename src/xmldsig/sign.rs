@@ -3607,10 +3607,11 @@ fn record_signing_reference(
         AlgorithmRole::Digest,
         reference.digest_method.uri(),
     ));
-    let octets = super::uri::dereferences_to_octets(&reference.uri);
-    for algorithm in
-        super::transforms::transform_algorithms(octets, &reference.transforms, caller_nodes)
-    {
+    for algorithm in super::transforms::reference_transform_algorithms(
+        Some(&reference.uri),
+        &reference.transforms,
+        caller_nodes,
+    ) {
         operation.record_policy(PolicyDecision::algorithm(
             AlgorithmRole::Transform,
             algorithm,
@@ -5673,7 +5674,7 @@ fn generated_c14n_edits(
 
             let initial_binary = super::uri::dereferences_to_octets(structure.uri);
             let transform_uris =
-                generation_transform_uris(structure.transforms_node, callers, initial_binary)?;
+                generation_transform_uris(structure.transforms_node, callers, structure.uri)?;
             if transform_uris.len() > policy.resources.max_transforms_per_reference {
                 return Err(crate::policy::PolicyViolation::ResourceLimit {
                     resource: crate::policy::resource_name::REFERENCE_TRANSFORMS,
@@ -5851,19 +5852,18 @@ struct GenerationStep<'a> {
     caller: Option<super::caller::CallerTransformShape>,
 }
 
-/// The steps of a template's chain over input that is octets when
-/// `initial_binary`, each caller step with the shape the chain parser gives
-/// it there.
+/// The steps of a template's chain over what the `Reference` `uri` gives,
+/// each caller step with the shape the chain parser gives it there.
 fn generation_transform_uris<'a>(
     transforms_node: Option<Node<'a, 'a>>,
     callers: &super::transforms::AdmittedCallers,
-    initial_binary: bool,
+    uri: &str,
 ) -> Result<Vec<GenerationStep<'a>>, SigningDigestError> {
     let Some(transforms_node) = transforms_node else {
         return Ok(Vec::new());
     };
-    let mut kinds = super::transforms::ChainKinds::start(
-        initial_binary,
+    let mut kinds = super::transforms::ChainKinds::for_reference(
+        Some(uri),
         super::transforms::names_caller_nodes(transforms_node.document().root()),
     );
     let mut algorithms = Vec::new();

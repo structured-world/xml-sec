@@ -162,6 +162,12 @@ fn split_fragment(uri: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The key a resolved external `uri` is supplied and listed under: the
+/// resource without its fragment.
+pub(crate) fn resource_key(uri: &str) -> &str {
+    split_fragment(uri).0
+}
+
 pub(crate) enum NormalizedFragment<'uri, B> {
     Borrowed(&'uri str),
     Owned(B),
@@ -201,6 +207,13 @@ fn selects_external_fragment(uri: &str) -> bool {
 /// receives; a policy refusing such fragments refuses them when dereferenced.
 pub(crate) fn dereferences_to_octets(uri: &str) -> bool {
     !uri.is_empty() && !uri.starts_with('#') && !selects_external_fragment(uri)
+}
+
+/// Whether a node set the `Reference` `uri` gives holds nodes of the
+/// operation's own document: a fragment of an external resource selects in
+/// a parse of that resource instead, never in a caller's tree.
+pub(crate) fn dereferences_in_document(uri: &str) -> bool {
+    uri.is_empty() || uri.starts_with('#')
 }
 
 /// The refusal dereferencing gives the resolved external `uri` when it
@@ -1049,11 +1062,10 @@ impl<'a> UriReferenceResolver<'a> {
             return Err(Native.diagnostic(UriFailureKind::ExternalFragment, &[uri]));
         }
         // An empty fragment still names the resource by its fragment-free key.
-        let (resource, _) = split_fragment(uri);
         self.external_resource_budget.admit()?;
         let Some(bytes) = self
             .external_resources
-            .and_then(|resources| resources.key_material(resource))
+            .and_then(|resources| resources.key_material(resource_key(uri)))
         else {
             return Ok(None);
         };

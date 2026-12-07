@@ -1195,7 +1195,7 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
                 namespace,
                 &mut self.session.budgets.xpath_parse.borrow_mut(),
                 &scratch,
-                super::super::uri::dereferences_to_octets(uri),
+                Some(uri),
             )
             .map_err(|error| replay_parse_failure(error.into()))?
         } else {
