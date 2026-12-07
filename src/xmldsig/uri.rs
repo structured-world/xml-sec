@@ -964,14 +964,16 @@ impl<'a> UriReferenceResolver<'a> {
 
     /// What a non-empty `fragment` of an external resource selects, when the
     /// policy dereferences such fragments; the refusal otherwise, naming the
-    /// external `uri` as written.
+    /// external `uri` as written. A refusal's text is held in `scratch`, so a
+    /// replay's diagnostics stay charged to its account.
     fn resource_selection(
         &self,
         uri: &str,
         fragment: &str,
+        scratch: &impl UriScratch,
     ) -> Result<ResourceSelection, TransformError> {
         if self.external_resource_fragments == crate::policy::ExternalResourceFragments::Refuse {
-            return Err(Native.diagnostic(UriFailureKind::ExternalFragment, &[uri]));
+            return Err(scratch.diagnostic(UriFailureKind::ExternalFragment, &[uri]));
         }
         let normalized = Self::normalize_fragment(fragment, None, self.same_document_id_semantics)?;
         let fragment = normalized.as_ref();
@@ -979,7 +981,7 @@ impl<'a> UriReferenceResolver<'a> {
             SelectionTarget::Root
         } else {
             let (id, with_comments) = Self::id_fragment(fragment, self.same_document_id_semantics)
-                .ok_or_else(|| Native.diagnostic(UriFailureKind::Unsupported, &[uri]))?;
+                .ok_or_else(|| scratch.diagnostic(UriFailureKind::Unsupported, &[uri]))?;
             SelectionTarget::Id {
                 id: id.to_owned(),
                 with_comments,
@@ -995,10 +997,14 @@ impl<'a> UriReferenceResolver<'a> {
     /// the external-resource budget. The resource is looked up without its
     /// fragment; a non-empty fragment yields what it selects, or the
     /// policy's refusal before any lookup.
-    fn charged_resource(&self, uri: &str) -> Result<Option<ChargedResource<'a>>, TransformError> {
+    fn charged_resource(
+        &self,
+        uri: &str,
+        scratch: &impl UriScratch,
+    ) -> Result<Option<ChargedResource<'a>>, TransformError> {
         let (resource, fragment) = split_fragment(uri);
         let selection = fragment
-            .map(|fragment| self.resource_selection(uri, fragment))
+            .map(|fragment| self.resource_selection(uri, fragment, scratch))
             .transpose()?;
         let uri = resource;
         self.external_resource_budget.admit()?;
@@ -1027,14 +1033,19 @@ impl<'a> UriReferenceResolver<'a> {
         if selects_external_fragment(uri) {
             return Err(Native.diagnostic(UriFailureKind::ExternalFragment, &[uri]));
         }
-        Ok(self.charged_resource(uri)?.map(|resource| resource.bytes))
+        Ok(self
+            .charged_resource(uri, &Native)?
+            .map(|resource| resource.bytes))
     }
 
+    /// The input the external `uri` gives, a refusal's text held in
+    /// `scratch`.
     fn external_resource_input(
         &self,
         uri: &str,
+        scratch: &impl UriScratch,
     ) -> Result<Option<ReferenceInput<'a>>, TransformError> {
-        Ok(self.charged_resource(uri)?.map(
+        Ok(self.charged_resource(uri, scratch)?.map(
             |ChargedResource {
                  key,
                  bytes,
@@ -1183,7 +1194,7 @@ impl<'a> UriReferenceResolver<'a> {
             .map_err(map_xml_base_resolution_error)?;
         let (resource, fragment) = split_fragment(&resolved);
         if let Some(fragment) = fragment {
-            self.resource_selection(&resolved, fragment)?;
+            self.resource_selection(&resolved, fragment, &Native)?;
         }
         let offered = self
             .external_resources
@@ -1243,7 +1254,7 @@ impl<'a> UriReferenceResolver<'a> {
             // same-document fragment of a replay is.
             scratch.charge(resolved.len())?;
         }
-        self.external_resource_input(resolved)
+        self.external_resource_input(resolved, scratch)
     }
 
     fn dereference_with_optional_budget(
@@ -1276,7 +1287,7 @@ impl<'a> UriReferenceResolver<'a> {
     /// whatever form `uri` took once resolved: a resolution that leaves only
     /// a fragment still selects part of that resource, not of this document.
     fn dereference_external(&self, uri: &str) -> Result<TransformData<'a>, TransformError> {
-        self.external_resource_input(uri)?
+        self.external_resource_input(uri, &Native)?
             .map(|input| match input {
                 ReferenceInput::Binary { bytes, uri } => TransformData::Resource { bytes, uri },
                 ReferenceInput::Fragment {

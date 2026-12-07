@@ -918,8 +918,9 @@ fn a_lax_key_search_spends_the_candidates_of_its_lookup() {
 
 #[test]
 fn a_der_encoded_key_value_does_not_replace_a_key_already_found() {
-    // A key resolved earlier (a manager entry, say) keeps its material: a
-    // later DEREncodedKeyValue is refused, as the other value readers refuse.
+    // A key resolved earlier (a manager entry, say) keeps its material: the
+    // first value of a KeyInfo wins, so a later DEREncodedKeyValue is
+    // skipped, as the other value readers skip it.
     const PEM: &str = include_str!("../../../../../tests/fixtures/keys/rsa/rsa-2048-pubkey.pem");
     let body: String = PEM
         .lines()
@@ -945,7 +946,7 @@ fn a_der_encoded_key_value_does_not_replace_a_key_already_found() {
             xsDocGetRootElement(doc).cast(),
             ctx.cast(),
         );
-        assert_eq!(read, -1);
+        assert_eq!(read, 0);
         assert_eq!(xmlSecKeyGetValue(key), data, "the found value stays");
         xmlSecKeyDestroy(key);
         xmlSecKeyInfoCtxDestroy(ctx);
@@ -1235,9 +1236,10 @@ fn a_key_reference_opens_its_uri_under_the_key_reference_classes() {
 }
 
 #[test]
-fn a_key_value_the_requirements_refuse_leaves_the_key_for_a_later_one() {
-    // An EC value read while an RSA key is required is no candidate: the key
-    // stays empty, so the RSA value that follows can still become its value.
+fn a_key_value_the_requirements_refuse_fails_the_read() {
+    // libxmlsec1 sets a value through xmlSecKeyCheckAndSetValue: an EC value
+    // read while an RSA key is required fails the read and leaves the key
+    // empty, while the RSA value becomes its value.
     const EC: &str = include_str!("../../../../../tests/fixtures/keys/ec/ec-prime256v1-pubkey.pem");
     const RSA: &str = include_str!("../../../../../tests/fixtures/keys/rsa/rsa-2048-pubkey.pem");
     let body = |pem: &str| -> String {
@@ -1258,14 +1260,14 @@ fn a_key_value_the_requirements_refuse_leaves_the_key_for_a_later_one() {
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
         (*ctx).key_req.key_id = asymkeys::rsa().cast();
         let key = xmlSecKeyCreate();
-        for (doc, expected_value) in [(ec, false), (rsa, true)] {
+        for (doc, expected_read, expected_value) in [(ec, -1, false), (rsa, 0, true)] {
             let read = xmlSecKeyDataXmlRead(
                 asymkeys::der_encoded_key_value(),
                 key.cast(),
                 xsDocGetRootElement(doc).cast(),
                 ctx.cast(),
             );
-            assert_eq!(read, 0);
+            assert_eq!(read, expected_read);
             assert_eq!(!xmlSecKeyGetValue(key).is_null(), expected_value);
         }
         xmlSecKeyDestroy(key);
@@ -1276,10 +1278,11 @@ fn a_key_value_the_requirements_refuse_leaves_the_key_for_a_later_one() {
 }
 
 #[test]
-fn a_public_value_is_not_installed_when_a_private_key_is_required() {
-    // Signing asks for a private key: a public KeyValue does not become the
-    // key's value, so a KeyName after it can still fetch the private key the
-    // manager holds instead of finding the key already filled.
+fn a_value_is_matched_by_klass_and_size_not_by_key_type() {
+    // xmlSecKeyCheckAndSetValue matches a value as xmlSecKeyReqMatchKeyValue
+    // does, by klass and size: a public RSA value becomes the key's value
+    // even when a private key is required, and the match of the whole key
+    // refuses it afterwards; a KeyName that finds a stored key replaces it.
     const RSA: &str = include_str!("../../../../../tests/fixtures/keys/rsa/rsa-2048-pubkey.pem");
     let body: String = RSA
         .lines()
@@ -1302,7 +1305,11 @@ fn a_public_value_is_not_installed_when_a_private_key_is_required() {
             ctx.cast(),
         );
         assert_eq!(read, 0);
-        assert!(xmlSecKeyGetValue(key).is_null());
+        assert!(!xmlSecKeyGetValue(key).is_null());
+        assert_eq!(
+            crate::ffi::keys::xmlSecKeyMatch(key, std::ptr::null(), &raw mut (*ctx).key_req),
+            0
+        );
         xmlSecKeyDestroy(key);
         xmlSecKeyInfoCtxDestroy(ctx);
         xsFreeDoc(doc);
@@ -1311,10 +1318,10 @@ fn a_public_value_is_not_installed_when_a_private_key_is_required() {
 
 #[test]
 fn every_key_value_read_is_a_candidate_of_the_read() {
-    // Values the requirements refuse are decoded all the same: each one is a
-    // candidate of the read, so two EC values before the RSA one that is
-    // wanted spend an allowance of two, and the RSA value is never decoded.
-    const EC: &str = include_str!("../../../../../tests/fixtures/keys/ec/ec-prime256v1-pubkey.pem");
+    // Each key value a read reaches is a candidate, charged before the
+    // reader runs: with every child read, the first RSA value becomes the
+    // key's value and the two after it are skipped, yet three values spend
+    // an allowance of three, and an allowance of two refuses the third.
     const RSA: &str = include_str!("../../../../../tests/fixtures/keys/rsa/rsa-2048-pubkey.pem");
     own_process();
     let der = |pem: &str| -> String {
@@ -1327,8 +1334,8 @@ fn every_key_value_read_is_a_candidate_of_the_read() {
     let xml = format!(
         "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
          xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\">{}{}{}</KeyInfo>",
-        der(EC),
-        der(EC),
+        der(RSA),
+        der(RSA),
         der(RSA)
     );
     // SAFETY: a context created and destroyed here.
@@ -1336,6 +1343,7 @@ fn every_key_value_read_is_a_candidate_of_the_read() {
         assert_eq!(xmlSecKeyDataIdsInit(), 0);
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
         (*ctx).key_req.key_id = asymkeys::rsa().cast();
+        (*ctx).flags |= super::FLAGS_DONT_STOP_ON_KEY_FOUND;
         let enabled = &raw mut (*ctx).enabled_key_data;
         assert_eq!(
             xmlSecPtrListAdd(enabled, asymkeys::der_encoded_key_value().cast_mut().cast()),

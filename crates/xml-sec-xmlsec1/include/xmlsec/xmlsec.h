@@ -144,6 +144,8 @@ XMLSEC_EXPORT const xmlChar *                   xmlSecGetDefaultCrypto  (void);
 
 /* xmlSecSetExternalEntityLoader is not offered: the library loads no external entity. */
 XMLSEC_EXPORT xmlSecSize                        xmlSecStrlen            (const xmlChar * str);
+XMLSEC_EXPORT xmlChar *                         xmlSecPrintfOneString   (const xmlChar* tmpl,
+                                                                         const xmlChar* str);
 
 
 

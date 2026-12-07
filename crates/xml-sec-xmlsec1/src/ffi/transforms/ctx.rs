@@ -1670,22 +1670,25 @@ unsafe fn select_fragment(
         // literal of `xpointer(id('...'))` below: a quote would end the
         // literal and a parenthesis or circumflex change the scheme data
         // (XPointer Framework section 3.1, `escaped`). libxmlsec1 refuses
-        // the quote and parentheses before it consults the enabled list;
-        // the circumflex is refused alike.
+        // the quote, parentheses and `%` (no XML Name holds one, and a later
+        // percent-decoding could turn an escape into those) before it
+        // consults the enabled list; the circumflex is refused alike.
         if !scheme
             && !visa3d
             && fragment[1..]
                 .iter()
-                .any(|byte| matches!(byte, b'\'' | b'(' | b')' | b'^'))
+                .any(|byte| matches!(byte, b'\'' | b'(' | b')' | b'^' | b'%'))
         {
-            errors::other(
+            // libxmlsec1's `xmlSecOtherError2`: the message as it is.
+            errors::report(
                 location,
-                errors::R_INVALID_FORMAT,
                 std::ptr::null(),
-                Some(&format!(
+                std::ptr::null(),
+                errors::R_INVALID_FORMAT,
+                &format!(
                     "invalid character in barename xpointer fragment: uri={}",
                     String::from_utf8_lossy(uri)
-                )),
+                ),
             );
             return -1;
         }

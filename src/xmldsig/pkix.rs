@@ -208,7 +208,18 @@ fn surface_name_pieces(
         }
         emit(kind)?;
         emit("=")?;
-        at = skip(at + 1);
+        // RFC 4514 2.4 lets only a space stand unescaped after '=', which
+        // libxmlsec1 skips; any other white space there is escaped and so is
+        // part of the value. Java's RFC 1779 reader, EU DSS's, skips any.
+        at = if eu_dss {
+            skip(at + 1)
+        } else {
+            let mut after = at + 1;
+            while after < bytes.len() && bytes[after] == b' ' {
+                after += 1;
+            }
+            after
+        };
         // libxmlsec1 keeps a name as a zero-terminated string, so it refuses
         // a hex escape of a zero octet; EU DSS reads as Java does.
         let refuse_zero = !eu_dss;
@@ -2727,6 +2738,13 @@ mod tests {
         ] {
             assert!(equal(syntax, surface, canonical), "{syntax:?} {surface:?}");
         }
+        // libxmlsec1 skips only spaces after '=' (RFC 4514 2.4): other white
+        // space there belongs to the value, which matching then prepares as
+        // RFC 4518 2.2 and 2.6.1 do, mapping it to a space and dropping it at
+        // the value's start, as OpenSSL's comparison drops it too.
+        assert!(equal(XmlSec, "CN= a,O=b", "CN=a,O=b"));
+        assert!(equal(XmlSec, "CN=\ta,O=b", "CN=a,O=b"));
+        assert!(!equal(XmlSec, "CN=\tb,O=b", "CN=a,O=b"));
         // Distinct values stay distinct after rewriting.
         assert!(!equal(XmlSec, "CN=\"a\",O=b", "CN=b,O=b"));
         assert!(!equal(EuDss, "CN=a;O=b", "CN=a\\;O=b"));

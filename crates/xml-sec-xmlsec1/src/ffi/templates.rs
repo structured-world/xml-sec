@@ -2284,6 +2284,28 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddXsltStylesheet(
                 xsFreeDoc(doc);
                 return -1;
             }
+            // XSLT 1.0 section 2.2 recognizes a stylesheet only by a
+            // `stylesheet` or `transform` root in the XSLT namespace; any
+            // other root would be a literal result document, not Transform
+            // content.
+            let xslt_ns = c"http://www.w3.org/1999/XSL/Transform";
+            let stylesheet = [c"stylesheet", c"transform"].iter().any(|name| {
+                super::xmltree::xmlSecCheckNodeName(
+                    parsed_root,
+                    name.as_ptr().cast(),
+                    xslt_ns.as_ptr().cast(),
+                ) != 0
+            });
+            if !stylesheet {
+                errors::invalid_node(
+                    here,
+                    parsed_root,
+                    "stylesheet or transform",
+                    std::ptr::null(),
+                );
+                xsFreeDoc(doc);
+                return -1;
+            }
             let root = xsDocCopyNode(parsed_root, nodes::doc(transform_node), 1);
             xsFreeDoc(doc);
             if root.is_null() || xmlSecReplaceContent(transform_node, root) < 0 {

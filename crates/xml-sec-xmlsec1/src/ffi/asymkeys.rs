@@ -25,17 +25,17 @@ use super::buffer::{
 use super::errors::{self, Here, here};
 use super::keyinfo::{MODE_READ, MODE_WRITE, XmlSecKeyInfoCtx, read_policy};
 use super::keys::{
-    TYPE_PRIVATE, TYPE_PUBLIC, TYPE_UNKNOWN, XmlSecKey, XmlSecKeyReq, xmlSecKeyGetValue,
-    xmlSecKeyReqMatchKeyValue, xmlSecKeySetValue,
+    TYPE_PRIVATE, TYPE_PUBLIC, TYPE_UNKNOWN, XmlSecKey, XmlSecKeyReq, xmlSecKeyCheckAndSetValue,
+    xmlSecKeyGetValue,
 };
 use super::keysdata::{
     USAGE_KEY_INFO_NODE, USAGE_KEY_VALUE_NODE, USAGE_READ_FROM_FILE,
     USAGE_RETRIEVAL_METHOD_NODE_XML, XmlSecKeyData, XmlSecKeyDataKlass, check_id, data_valid,
-    xmlSecKeyDataCreate, xmlSecKeyDataDestroy, xmlSecKeyDataGetSize, xmlSecKeyDataGetType,
+    xmlSecKeyDataCreate, xmlSecKeyDataDestroy, xmlSecKeyDataGetSize,
 };
 use super::strings::{
-    xmlSecAttrURI, xmlSecDSig11Ns, xmlSecDSigNs, xmlSecEncNs, xmlSecHrefDHKeyValue,
-    xmlSecHrefDSAKeyValue, xmlSecHrefECKeyValue, xmlSecHrefRSAKeyValue,
+    xmlSecAttrURI, xmlSecDSig11Ns, xmlSecDSigNs, xmlSecEncNs, xmlSecHrefDEREncodedKeyValue,
+    xmlSecHrefDHKeyValue, xmlSecHrefDSAKeyValue, xmlSecHrefECKeyValue, xmlSecHrefRSAKeyValue,
     xmlSecNameDEREncodedKeyValue, xmlSecNameDHKeyValue, xmlSecNameDSAKeyValue,
     xmlSecNameECKeyValue, xmlSecNameRSAKeyValue, xmlSecNodeDEREncodedKeyValue,
     xmlSecNodeDHGenerator, xmlSecNodeDHKeyValue, xmlSecNodeDHP, xmlSecNodeDHPgenCounter,
@@ -404,15 +404,11 @@ unsafe extern "C" fn xml_read(
         }
         // SAFETY: a klass of this module.
         let object_name = unsafe { klass_name(id) };
+        // The first value of a `KeyInfo` wins: a key that has one skips this
+        // element.
         // SAFETY: a key.
         if !unsafe { xmlSecKeyGetValue(key) }.is_null() {
-            errors::other(
-                here,
-                errors::R_INVALID_KEY_DATA,
-                object_name,
-                Some("key already has a value"),
-            );
-            return -1;
+            return 0;
         }
         // SAFETY: a live element of a live document.
         let value = match unsafe { read_value(here, node, ctx) } {
@@ -654,6 +650,25 @@ unsafe extern "C" fn xml_write(
             return -1;
         }
         let value = &material.value;
+        // XMLEnc 1.1 section 5.6.1 takes seed and pgenCounter together: a
+        // value carrying one alone would not read back.
+        if let KeyValueInfo::Dh {
+            seed, pgen_counter, ..
+        } = value
+        {
+            let filled = |part: &Option<_>| {
+                part.as_deref()
+                    .is_some_and(|bytes: &[u8]| !bytes.is_empty())
+            };
+            if filled(seed) != filled(pgen_counter) {
+                errors::invalid_data(
+                    here,
+                    object_name,
+                    "DH key value has only one of the seed or pgenCounter components",
+                );
+                return -1;
+            }
+        }
         // SAFETY: a live element of a live document.
         if let Err(failed) = unsafe { write_value(node, value) } {
             errors::internal(here, object_name, failed);
@@ -703,7 +718,9 @@ static DER_ENCODED_KEY_VALUE: XmlSecKeyDataKlass = XmlSecKeyDataKlass {
     obj_size: size_of::<XmlSecKeyData>(),
     name: xmlSecNameDEREncodedKeyValue.as_ptr(),
     usage: USAGE_KEY_INFO_NODE | USAGE_RETRIEVAL_METHOD_NODE_XML,
-    href: std::ptr::null(),
+    // The `RetrievalMethod` `Type` naming the element (XMLDSig 1.1 section
+    // 4.5.9), so a retrieval of it finds this klass.
+    href: xmlSecHrefDEREncodedKeyValue.as_ptr(),
     data_node_name: xmlSecNodeDEREncodedKeyValue.as_ptr(),
     data_node_ns: xmlSecDSig11Ns.as_ptr(),
     initialize: None,
@@ -785,18 +802,11 @@ unsafe extern "C" fn der_xml_read(
             return -1;
         }
         let object_name = xmlSecNameDEREncodedKeyValue.as_ptr().cast::<c_char>();
-        // A key that already has a value keeps it, as the other key-value
-        // readers keep it: replacing it would leave a key resolved from one
-        // source (a manager entry, say) holding another source's material.
+        // The first value of a `KeyInfo` wins: a key that has one skips this
+        // element.
         // SAFETY: a key.
         if !unsafe { xmlSecKeyGetValue(key) }.is_null() {
-            errors::other(
-                here,
-                errors::R_INVALID_KEY_DATA,
-                object_name,
-                Some("key already has a value"),
-            );
-            return -1;
+            return 0;
         }
         // SAFETY: a live element; its children are live.
         let child = unsafe { xmlSecGetNextElementNode(nodes::first_child(node)) };
@@ -888,17 +898,13 @@ unsafe fn der_adopt(
     }
 }
 
-/// Makes `data` the value of `key` when it meets `req`: its klass, size and
-/// key type (a public value is no answer to a request for a private key). A
-/// value the requirements refuse is released and the key keeps none, so a
-/// later candidate of the same `KeyInfo`, a `KeyName` naming a stored
-/// private key included, can still supply it. libxmlsec1 installs the first
-/// value whatever it is and then fails the next reader with "key already
-/// has a value".
+/// Makes `data` the value of `key` through `xmlSecKeyCheckAndSetValue`, as
+/// libxmlsec1's key-value readers do: the first value of a `KeyInfo` wins,
+/// and a value whose klass or size `req` refuses fails the read.
 ///
 /// # Safety
-/// `key` is a key without a value, `data` key data it may adopt, `req`
-/// initialized requirements.
+/// `key` is a key, `data` key data it may adopt, `req` initialized
+/// requirements.
 unsafe fn install_value(
     here: Here,
     object_name: *const c_char,
@@ -908,14 +914,8 @@ unsafe fn install_value(
 ) -> c_int {
     // SAFETY: by the caller's contract.
     unsafe {
-        let wanted = (*req).key_type;
-        let typed = wanted == TYPE_UNKNOWN || xmlSecKeyDataGetType(data) & wanted != 0;
-        if !typed || xmlSecKeyReqMatchKeyValue(req, data) != 1 {
-            xmlSecKeyDataDestroy(data);
-            return 0;
-        }
-        if xmlSecKeySetValue(key, data) < 0 {
-            errors::internal(here, object_name, c"xmlSecKeySetValue");
+        if xmlSecKeyCheckAndSetValue(key, data, req) < 0 {
+            errors::internal(here, object_name, c"xmlSecKeyCheckAndSetValue");
             xmlSecKeyDataDestroy(data);
             return -1;
         }

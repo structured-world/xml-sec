@@ -34,14 +34,21 @@ pub(crate) extern "C" fn xmlSecGetDefaultLineFeed() -> *const u8 {
     LINE_FEED.load(Ordering::Acquire)
 }
 
-/// `xmlSecSetDefaultLineFeed`: replaces the line feed; the caller keeps the
-/// string alive until it sets another.
+/// `xmlSecSetDefaultLineFeed`: replaces the line feed, which must not be
+/// null; the caller keeps the string alive until it sets another.
 ///
 /// # Safety
-/// `linefeed` is NUL-terminated and outlives its use.
+/// `linefeed` is null or NUL-terminated and outlives its use.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn xmlSecSetDefaultLineFeed(linefeed: *const u8) {
-    LINE_FEED.store(linefeed.cast_mut(), Ordering::Release);
+    contain((), || {
+        check!(
+            !linefeed.is_null(),
+            "xmlSecSetDefaultLineFeed",
+            c"linefeed != NULL"
+        );
+        LINE_FEED.store(linefeed.cast_mut(), Ordering::Release);
+    });
 }
 
 /// A new text node of `node`'s document holding the default line feed; null
@@ -224,6 +231,14 @@ pub(crate) unsafe extern "C" fn xmlSecAddChildNode(
             c"child != NULL",
             std::ptr::null_mut()
         );
+        check!(
+            child != parent,
+            "xmlSecAddChildNode",
+            c"child != parent",
+            std::ptr::null_mut()
+        );
+        // A child attached elsewhere moves: the tree detaches it from its
+        // old parent as it links it here.
         let empty = nodes::first_child(parent).is_null();
         if empty && !add_line_feed(parent, here, c"xmlAddChild") {
             return std::ptr::null_mut();

@@ -165,8 +165,9 @@ pub(crate) unsafe extern "C" fn xmlSecParseMemoryExt(
     })
 }
 
-/// `xmlSecParseMemory`: the document in `buffer`. The core produces only
-/// well-formed documents, so `recovery` changes nothing.
+/// `xmlSecParseMemory`: the document in `buffer`, which must not be empty.
+/// The core produces only well-formed documents, so `recovery` changes
+/// nothing.
 ///
 /// # Safety
 /// `buffer` is null or holds `size` bytes.
@@ -183,6 +184,16 @@ pub(crate) unsafe extern "C" fn xmlSecParseMemory(
             c"buffer != NULL",
             std::ptr::null_mut()
         );
+        if size == 0 {
+            errors::report(
+                here!("xmlSecParseMemory"),
+                std::ptr::null(),
+                std::ptr::null(),
+                errors::R_INVALID_DATA,
+                "invalid data for 'size': actual=0 and expected non-zero",
+            );
+            return std::ptr::null_mut();
+        }
         // SAFETY: `buffer` holds `size` bytes by the caller's contract.
         parse(unsafe { chunk(buffer, size) }, here!("xmlSecParseMemory"))
     })

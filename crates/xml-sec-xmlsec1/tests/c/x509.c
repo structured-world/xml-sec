@@ -24,6 +24,7 @@
 #include <xmlsec/keysdata.h>
 #include <xmlsec/keyinfo.h>
 #include <xmlsec/keysmngr.h>
+#include <xmlsec/xmldsig.h>
 #ifndef XS_ORACLE
 #include <xmlsec/xs_x509.h>
 #endif
@@ -39,6 +40,12 @@
 #define LEAF_KEY "tests/fixtures/keys/rsa/rsa-2048-key.pem"
 #define CRL "tests/fixtures/keys/rsa/rsa-2048-cert-revoked-crl.pem"
 #define PKCS12 "tests/fixtures/keys/pkcs12/rsa-key-unrelated-ca.p12.b64"
+/* An ECDSA signature whose KeyInfo names its signer's certificate in
+ * X509Data, then carries another P-256 key in DEREncodedKeyValue. */
+#define FIRST_KEY_SIGNATURE                                                                        \
+    "tests/fixtures/xmldsig/aleksey-xmldsig-01/"                                                   \
+    "enveloping-sha256-ec-prime256v1-x509-data-der-encoded-key-value.xml"
+#define FIRST_KEY_CERT "tests/fixtures/xmldsig/keys/ec/ec-prime256v1-cert.der"
 
 #define DSIG "http://www.w3.org/2000/09/xmldsig#"
 
@@ -206,6 +213,24 @@ static void write_template(const char *label, xmlSecKeyPtr key, const char *xml)
     printf("%.*s", size, text != NULL ? (const char *)text : "");
     xsFree(text);
     xmlSecKeyInfoCtxDestroy(ctx);
+    xsFreeDoc(doc);
+}
+
+/* Verifies FIRST_KEY_SIGNATURE with `mngr`, reading every KeyInfo child
+ * after a key is found: the first key value wins, so the signer's key the
+ * X509Data finds is not replaced by the DEREncodedKeyValue after it. */
+static void verify_first_key(const char *label, xmlSecKeysMngrPtr mngr) {
+    static xmlSecByte xml[16384];
+    xmlSecSize size = read_file(FIRST_KEY_SIGNATURE, xml, sizeof(xml));
+    xmlDocPtr doc = xsReadMemory((const char *)xml, (int)size, "signature.xml", NULL, 0);
+    xmlSecDSigCtxPtr ctx = xmlSecDSigCtxCreate(mngr);
+    ctx->keyInfoReadCtx.flags |= XMLSEC_KEYINFO_FLAGS_DONT_STOP_ON_KEY_FOUND;
+    printf("%s:\n", label);
+    quiet = 1;
+    printf("  verify: %d\n", xmlSecDSigCtxVerify(ctx, xsDocGetRootElement(doc)));
+    quiet = 0;
+    printf("  status: %d\n", (int)ctx->status);
+    xmlSecDSigCtxDestroy(ctx);
     xsFreeDoc(doc);
 }
 
@@ -405,6 +430,20 @@ int main(void) {
     xmlSecKeyInfoCtxDestroy(ctx);
     xmlSecKeysMngrDestroy(mngr);
     xmlSecKeyDestroy(key);
+
+    /* The first key of a KeyInfo wins: the signer's key the X509Data finds
+     * in the keys manager verifies, though a DEREncodedKeyValue with another
+     * key follows; without it, that other key alone does not. */
+    mngr = manager("keys manager holding the signer's certificate", 0, 0);
+    size = read_file(FIRST_KEY_CERT, bytes, sizeof(bytes));
+    key = xmlSecCryptoAppKeyLoadMemory(bytes, size, xmlSecKeyDataFormatCertDer, NULL, NULL, NULL);
+    printf("  name: %d\n", xmlSecKeySetName(key, BAD_CAST "TestKeyName-ec-prime256v1"));
+    printf("  adopt: %d\n", xmlSecCryptoAppDefaultKeysMngrAdoptKey(mngr, key));
+    verify_first_key("first key wins", mngr);
+    xmlSecKeysMngrDestroy(mngr);
+    mngr = manager("keys manager without the signer", 0, 0);
+    verify_first_key("only the other key", mngr);
+    xmlSecKeysMngrDestroy(mngr);
 
     /* A PKCS#12 key with an unrelated CA: the CA is the key's certificate
      * data, not its key certificate. */

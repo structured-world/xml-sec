@@ -1159,12 +1159,13 @@ unsafe fn read_enc_data(ctx: &mut XmlSecEncCtx, node: *mut XmlNode, add_base64: 
             ctx.operation == OPERATION_ENCRYPT || ctx.operation == OPERATION_DECRYPT,
             c"(encCtx->operation == xmlSecTransformOperationEncrypt) || (encCtx->operation == xmlSecTransformOperationDecrypt)",
         ),
+        // A context is reset before a new operation.
+        (ctx.enc_method.is_null(), c"encCtx->encMethod == NULL"),
         (ctx.enc_data_node.is_null(), c"encCtx->encDataNode == NULL"),
         (ctx.id.is_null(), c"encCtx->id == NULL"),
         (ctx.type_.is_null(), c"encCtx->type == NULL"),
         (ctx.enc_method_node.is_null(), c"encCtx->encMethodNode == NULL"),
         (ctx.key_info_node.is_null(), c"encCtx->keyInfoNode == NULL"),
-        (ctx.enc_method.is_null(), c"encCtx->encMethod == NULL"),
     ] {
         if !holds {
             errors::assertion(here, expression);
@@ -1178,8 +1179,15 @@ unsafe fn read_enc_data(ctx: &mut XmlSecEncCtx, node: *mut XmlNode, add_base64: 
             MODE_ENCRYPTED_KEY => (name!(xmlSecNodeEncryptedKey), "EncryptedKey"),
             _ => (name!(xmlSecNodeEncryptedData), "EncryptedData"),
         };
+        // An unknown mode must not skip the element name check.
         if ctx.mode != MODE_ENCRYPTED_DATA && ctx.mode != MODE_ENCRYPTED_KEY {
-            errors::unsupported_enum(here, std::ptr::null(), "mode", ctx.mode);
+            errors::report(
+                here,
+                std::ptr::null(),
+                std::ptr::null(),
+                errors::R_INVALID_DATA,
+                &format!("invalid encryption context mode={}", ctx.mode),
+            );
             return -1;
         }
         if !is(node, expected, enc_ns) {
@@ -1351,13 +1359,14 @@ unsafe fn read_method_and_key(ctx: &mut XmlSecEncCtx, add_base64: bool) -> c_int
             errors::internal(here, method_name, c"xmlSecTransformSetKeyReq");
             return -1;
         }
-        // A decryption read for a KeyInfo expects the key width that KeyInfo
-        // requires; a key transport (ML-KEM) cuts its secret to it.
+        // A read for a KeyInfo, encrypting or decrypting, expects the key
+        // width that KeyInfo requires (0 leaves the output alone); a key
+        // transport (ML-KEM) cuts its secret to it.
         let parent = ctx
             .transform_ctx
             .parent_key_info_ctx
             .cast::<super::super::keyinfo::XmlSecKeyInfoCtx>();
-        if ctx.operation == OPERATION_DECRYPT && !parent.is_null() {
+        if !parent.is_null() {
             // Rounded up, as libxmlsec1's XMLSEC_BITS_TO_BYTES does.
             (*ctx.enc_method).expected_output_size = (*parent).key_req.key_bits_size.div_ceil(8);
         }
@@ -1365,8 +1374,9 @@ unsafe fn read_method_and_key(ctx: &mut XmlSecEncCtx, add_base64: bool) -> c_int
         if !read_key(ctx, here) {
             return -1;
         }
+        // `xmlSecKeyMatch` is tri-state: only 1 is a match, an error is not.
         if ctx.enc_key.is_null()
-            || xmlSecKeyMatch(ctx.enc_key, std::ptr::null(), &raw mut (*read).key_req) == 0
+            || xmlSecKeyMatch(ctx.enc_key, std::ptr::null(), &raw mut (*read).key_req) != 1
         {
             let method = c_text((*(*ctx.enc_method).id).name).unwrap_or("NULL");
             errors::other(

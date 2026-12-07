@@ -616,12 +616,15 @@ unsafe extern "C" fn input_uri_pop_bin(
         return -1;
     };
     let resources = pinned.of(served).resources();
-    // libxmlsec1 fails a URI once the octets read from it reach the
-    // context's `uriReadBytesLimit`: one octet less is the most it gives, and
-    // a context limit only narrows the policy's per-resource one.
+    // libxmlsec1 fails a URI once the octets read from it exceed the
+    // context's `uriReadBytesLimit` (0 disables it): a resource of exactly
+    // the limit is accepted, except that its counter saturating at the
+    // largest size fails too, so that limit gives one octet less. A context
+    // limit only narrows the policy's per-resource one.
     // SAFETY: an initialized context.
-    let narrowed = unsafe { (*ctx).uri_read_bytes_limit }
-        .checked_sub(1)
+    let limit = unsafe { (*ctx).uri_read_bytes_limit };
+    let narrowed = (limit != 0)
+        .then(|| limit.min(usize::MAX - 1))
         .filter(|most| *most < resources.max_external_resource_bytes);
     // SAFETY: the context's run budget.
     let budget = unsafe { run_budget(ctx) };

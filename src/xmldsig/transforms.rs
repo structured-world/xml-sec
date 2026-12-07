@@ -2012,7 +2012,7 @@ fn retain_visible_dependencies<K: super::types::projection::Keys, D: DomStorage>
     failure.map_or(Ok(()), |error| Err(error.into()))
 }
 
-pub(crate) trait TransformScratch: Scratch {
+pub(crate) trait TransformScratch: super::uri::UriScratch {
     type NodeKeys: Keys;
     type Decoder: crate::xml_input_shared::DecodeStorage;
     type Dom: NameStorage;
@@ -3466,10 +3466,15 @@ where
     let (root, with_comments) = match selection.select(&document, || node_filter.charge(1))? {
         super::uri::SelectedNode::Found(node, with_comments) => (node, with_comments),
         super::uri::SelectedNode::Missing => {
-            return Err(TransformError::ElementNotFound(
-                selection.id().unwrap_or_default().to_owned(),
-            )
-            .into());
+            // Held in the chain's storage: a replay's diagnostic stays
+            // charged to its account.
+            return Err(context
+                .scratch
+                .diagnostic(
+                    super::uri::UriFailureKind::MissingId,
+                    &[selection.id().unwrap_or_default()],
+                )
+                .into());
         }
     };
     let nodes = Projection::subtree(
