@@ -24,9 +24,12 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 mod tests;
 
-/// The donor examples, in the checkout of the oracle's build (CI checks out
-/// the release or master commit it builds).
-const EXAMPLES: &str = "donors/xmlsec/examples";
+/// The libxmlsec1 checkout the examples are exported from, at the commit the
+/// oracle was built from.
+const DONOR: &str = "donors/xmlsec";
+
+/// The examples' directory in the donor's tree.
+const EXAMPLES: &str = "examples";
 
 /// The directory of `port.h`, relative to the crate.
 const PORT: &str = "tests/examples";
@@ -290,25 +293,48 @@ pub(crate) fn qualify(
     scratch: &Path,
     runner: &mut impl Run,
 ) -> Result<(), Failure> {
-    let examples = root().join(EXAMPLES);
-    // The examples and their recipes are the installed build's own: a
-    // checkout of another commit would run another build's `make check`.
+    // The examples, their recipes and fixtures are the installed build's own,
+    // exported from its commit as the installer exports a local source: a
+    // checkout at another commit, or edits in it, cannot change the cases.
     let installed = crate::xmlsec1_headers::installed_commit(prefix)?;
-    let donor = root().join("donors/xmlsec").display().to_string();
-    let (status, head) = runner.stdout(&crate::repo::Step::new(
-        "donor revision",
+    let donor = root().join(DONOR).display().to_string();
+    let archive = scratch.join("donor-examples.tar");
+    let exported = runner.stdout(&crate::repo::Step::new(
+        "export the donor examples",
         "git",
-        &["-C", &donor, "rev-parse", "HEAD"],
+        &[
+            "-C",
+            &donor,
+            "archive",
+            "--format=tar",
+            "-o",
+            &archive.display().to_string(),
+            &installed,
+            EXAMPLES,
+        ],
     ))?;
-    if !status.success() || head.trim() != installed {
+    if !exported.0.success() {
         return Err(format!(
-            "{donor} is at {:?}, the oracle under {} was built from {installed}; \
-             run `git -C {donor} checkout --detach {installed}`",
-            head.trim(),
+            "{donor} has no commit {installed}, which the oracle under {} was built from; \
+             run `git -C {donor} fetch origin {installed}`",
             prefix.display()
         )
         .into());
     }
+    let (status, _) = runner.stdout(&crate::repo::Step::new(
+        "unpack the donor examples",
+        "tar",
+        &[
+            "-xf",
+            &archive.display().to_string(),
+            "-C",
+            &scratch.display().to_string(),
+        ],
+    ))?;
+    if !status.success() {
+        return Err(format!("unpack {}", archive.display()).into());
+    }
+    let examples = scratch.join(EXAMPLES);
     let makefile = examples.join("Makefile");
     let cases = cases(
         &std::fs::read_to_string(&makefile)
@@ -411,9 +437,9 @@ impl Runs<'_> {
                 let theirs = self.output(runner, &each.oracle, &args, true)?;
                 if *printed {
                     compare(
-                        &format!("{label} but for line breaks"),
-                        &theirs.replace('\n', ""),
-                        &ours.replace('\n', ""),
+                        &format!("{label} but for line breaks between elements"),
+                        &line_breaks_between_elements(&theirs),
+                        &line_breaks_between_elements(&ours),
                     )?;
                 }
                 let produced = write("ours", &ours)?;
@@ -509,6 +535,36 @@ fn build(
         });
     }
     Ok(built)
+}
+
+/// `xml` without the runs of line breaks that stand between a `>` and a `<`:
+/// the layout master writes differently from the release. A line break
+/// inside an element's text (a key name, base64) is kept, so a changed value
+/// still differs.
+pub(crate) fn line_breaks_between_elements(xml: &str) -> String {
+    let bytes = xml.as_bytes();
+    let mut kept = String::with_capacity(xml.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\n' {
+            let end = bytes[index..]
+                .iter()
+                .position(|&byte| byte != b'\n')
+                .map_or(bytes.len(), |offset| index + offset);
+            let between = index > 0 && bytes[index - 1] == b'>' && bytes.get(end) == Some(&b'<');
+            if !between {
+                kept.push_str(&xml[index..end]);
+            }
+            index = end;
+            continue;
+        }
+        let next = xml[index..]
+            .find('\n')
+            .map_or(xml.len(), |offset| index + offset);
+        kept.push_str(&xml[index..next]);
+        index = next;
+    }
+    kept
 }
 
 /// Fails with the first line where `actual` differs from `expected`.

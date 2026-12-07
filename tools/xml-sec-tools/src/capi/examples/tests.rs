@@ -1,4 +1,4 @@
-use super::{Case, Check, cases, check, compare, port};
+use super::{Case, Check, cases, check, compare, line_breaks_between_elements, port};
 
 /// The port renames each libxml2 tree call and each file read to the call
 /// of the library or of `port.h` with the same parameters, and puts
@@ -152,6 +152,25 @@ fn cases_are_the_check_recipes_of_the_makefile() {
     assert_eq!(
         cases("all:\n\tmake\n"),
         Err("the examples' Makefile has no check recipe".into())
+    );
+}
+
+/// The line breaks master lays out between elements are left out of the
+/// comparison; a line break inside an element's text is not.
+#[test]
+fn only_line_breaks_between_elements_are_left_out() {
+    assert_eq!(
+        line_breaks_between_elements("<a>\n<b>x</b>\n\n</a>\n"),
+        "<a><b>x</b></a>\n"
+    );
+    assert_ne!(
+        line_breaks_between_elements("<KeyName>test-key-name</KeyName>"),
+        line_breaks_between_elements("<KeyName>test-key\n-name</KeyName>")
+    );
+    // Base64 text keeps its own line breaks.
+    assert_eq!(
+        line_breaks_between_elements("<V>\nAAAA\nBBBB\n</V>"),
+        "<V>\nAAAA\nBBBB\n</V>"
     );
 }
 

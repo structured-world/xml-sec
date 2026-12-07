@@ -561,7 +561,8 @@ fn required_test_runners_fail_closed() {
 /// a URI may not.
 #[test]
 fn strings_are_uris_or_wire_strings_with_their_values() {
-    let donor = std::env::temp_dir().join(format!("xml-sec-ledger-strings-{}", std::process::id()));
+    let fixture = tempfile::tempdir().expect("strings fixture must be creatable");
+    let donor = fixture.path();
     fs::create_dir_all(donor.join("src")).expect("strings fixture must be creatable");
     fs::write(
         donor.join("src/strings.c"),
@@ -572,7 +573,7 @@ fn strings_are_uris_or_wire_strings_with_their_values() {
     )
     .expect("strings fixture must be writable");
     let mut items = Vec::new();
-    extract_algorithm_uris(&donor, &mut items).expect("strings are extracted");
+    extract_algorithm_uris(donor, &mut items).expect("strings are extracted");
     let found: Vec<(&str, &str, &str)> = items
         .iter()
         .map(|item| (item.kind.as_str(), item.name.as_str(), item.detail.as_str()))
@@ -590,9 +591,8 @@ fn strings_are_uris_or_wire_strings_with_their_values() {
         "const xmlChar xmlSecHrefNothing[] = \"\";\n",
     )
     .expect("strings fixture must be writable");
-    let error = extract_algorithm_uris(&donor, &mut Vec::new()).expect_err("an empty URI fails");
+    let error = extract_algorithm_uris(donor, &mut Vec::new()).expect_err("an empty URI fails");
     assert!(error.contains("xmlSecHrefNothing"), "{error}");
-    fs::remove_dir_all(donor).expect("strings fixture must be removable");
 }
 
 /// A value is recorded as exported: escapes decoded whatever their spelling,
@@ -600,7 +600,8 @@ fn strings_are_uris_or_wire_strings_with_their_values() {
 /// end of the initializer.
 #[test]
 fn wire_values_are_decoded_and_literals_keep_their_punctuation() {
-    let donor = std::env::temp_dir().join(format!("xml-sec-ledger-escapes-{}", std::process::id()));
+    let fixture = tempfile::tempdir().expect("strings fixture must be creatable");
+    let donor = fixture.path();
     fs::create_dir_all(donor.join("src")).expect("strings fixture must be creatable");
     fs::write(
         donor.join("src/strings.c"),
@@ -611,7 +612,7 @@ fn wire_values_are_decoded_and_literals_keep_their_punctuation() {
     )
     .expect("strings fixture must be writable");
     let mut items = Vec::new();
-    extract_algorithm_uris(&donor, &mut items).expect("strings are extracted");
+    extract_algorithm_uris(donor, &mut items).expect("strings are extracted");
     let found: Vec<(&str, &str)> = items
         .iter()
         .map(|item| (item.name.as_str(), item.detail.as_str()))
@@ -625,7 +626,6 @@ fn wire_values_are_decoded_and_literals_keep_their_punctuation() {
             ("xmlSecNodeQuoted", "say \"hi\""),
         ]
     );
-    fs::remove_dir_all(donor).expect("strings fixture must be removable");
 }
 
 #[test]

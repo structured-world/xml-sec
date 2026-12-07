@@ -284,15 +284,31 @@ fn a_followed_release_declaration_is_declared_by_the_library_headers() {
             item.divergence.as_deref().unwrap_or_default()
         );
         // A name master keeps: the shipped declaration is the release's when
-        // the divergence follows it (but for formatting and the deprecation
-        // marker master added), and master's other one when it does not.
+        // the divergence follows it, and master's when it does not (but for
+        // formatting, parameter names and the deprecation marker master added).
         if master_names.contains(item.name.as_str()) {
             let shipped = header_declaration(&headers, &item.name)
                 .unwrap_or_else(|| panic!("{} is declared", item.name));
+            let expected = if divergence.followed {
+                item.detail.as_str()
+            } else {
+                ledger
+                    .items
+                    .iter()
+                    .find(|other| {
+                        other.kind == item.kind
+                            && other.name == item.name
+                            && other.only_in.as_deref() == Some("master")
+                    })
+                    .map_or_else(
+                        || panic!("{} has a master declaration", item.name),
+                        |other| other.detail.as_str(),
+                    )
+            };
             assert_eq!(
-                normalized_declaration(&shipped) == normalized_declaration(&item.detail),
-                divergence.followed,
-                "{} ({}): shipped {shipped:?}",
+                normalized_declaration(&shipped),
+                normalized_declaration(expected),
+                "{} ({})",
                 item_id(item),
                 item.divergence.as_deref().unwrap_or_default()
             );
@@ -347,19 +363,7 @@ fn normalized_declaration(text: &str) -> String {
     }
     let parameters: Vec<&str> = compact[open + 1..close]
         .split(',')
-        .map(|parameter| {
-            // The trailing identifier after a type (a space or a `*` before
-            // it) is the parameter's name.
-            let start = parameter
-                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .map_or(0, |index| index + 1);
-            let kind = &parameter[..start];
-            if kind.trim().is_empty() {
-                parameter
-            } else {
-                kind.trim_end()
-            }
-        })
+        .map(parameter_type)
         .collect();
     format!(
         "{}({}){}",
@@ -367,6 +371,55 @@ fn normalized_declaration(text: &str) -> String {
         parameters.join(","),
         &compact[close + 1..]
     )
+}
+
+/// The type of a compacted `parameter`, its name left out. The trailing
+/// identifier is a name only when a type stands before it: not when it is a
+/// C type keyword itself (`unsigned int`), and not when only qualifiers
+/// precede it (`const xmlSecByte`), so unnamed types keep every word.
+fn parameter_type(parameter: &str) -> &str {
+    const TYPE_WORDS: [&str; 10] = [
+        "void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "_Bool",
+    ];
+    const QUALIFIERS: [&str; 8] = [
+        "const", "volatile", "struct", "enum", "union", "signed", "unsigned", "register",
+    ];
+    let start = parameter
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(0, |index| index + 1);
+    let (kind, identifier) = parameter.split_at(start);
+    let only_qualifiers = !kind.contains('*')
+        && kind
+            .split_whitespace()
+            .all(|word| QUALIFIERS.contains(&word));
+    if TYPE_WORDS.contains(&identifier) || only_qualifiers {
+        parameter
+    } else {
+        kind.trim_end()
+    }
+}
+
+/// Parameter names are left out, the types of unnamed parameters kept whole.
+#[test]
+fn parameter_names_are_left_out_and_unnamed_types_kept() {
+    // Different names of one type compare equal.
+    assert_eq!(
+        normalized_declaration("int f (FILE * fd, const xmlChar * str);"),
+        normalized_declaration("int f (FILE * file, const xmlChar * text);")
+    );
+    // Unnamed types differing in one word do not.
+    assert_ne!(
+        normalized_declaration("int f (unsigned int);"),
+        normalized_declaration("int f (unsigned long);")
+    );
+    assert_ne!(
+        normalized_declaration("int f (const xmlSecByte);"),
+        normalized_declaration("int f (const xmlChar);")
+    );
+    assert_eq!(
+        normalized_declaration("int f (unsigned long count);"),
+        normalized_declaration("int f (unsigned long);")
+    );
 }
 
 /// A declaration with its formatting and master's deprecation marker

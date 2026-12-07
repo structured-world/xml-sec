@@ -92,15 +92,19 @@ impl Corpus {
     /// report one is taken for the release; its own commands then fail.
     fn refuses_empty_input(&self) -> bool {
         *self.refuses_empty_input.get_or_init(|| {
-            let log = std::env::temp_dir().join(format!(
-                "xml-sec-xades-oracle-version-{}",
-                std::process::id()
-            ));
-            self.command(&line(&[&self.xmlsec, &"--version"]), &log)
-                .ok()
-                .filter(Logged::success)
-                .and_then(|version| parse_version(&String::from_utf8_lossy(&version.stdout)))
-                .is_some_and(|version| version >= (1, 3, 14))
+            // A directory of its own, kept until the probe has read its log,
+            // so no earlier run's file can stand in the way.
+            let Ok(logs) = tempfile::tempdir() else {
+                return false;
+            };
+            self.command(
+                &line(&[&self.xmlsec, &"--version"]),
+                &logs.path().join("xmlsec1-version"),
+            )
+            .ok()
+            .filter(Logged::success)
+            .and_then(|version| parse_version(&String::from_utf8_lossy(&version.stdout)))
+            .is_some_and(|version| version >= (1, 3, 14))
         })
     }
 

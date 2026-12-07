@@ -227,9 +227,10 @@ The same split runs through the other oracle checks:
   `-DXS_ORACLE_RELEASE`, which leaves out the scenarios master changed
   (`XS_MASTER_BEHAVIOR` in the programs' `tree.h`); the library's lines of such
   a scenario start with `master: ` and are dropped before the comparison. The
-  donor examples come from the build's own checkout (`donors/xmlsec` must stand
-  on the commit the installation was built from) and run as its `make check`
-  runs them; an encryption, and against the release a signature master lays
+  donor examples are exported from `donors/xmlsec` at the commit the
+  installation was built from (the checkout must have that commit; its
+  working tree does not matter) and run as that commit's `make check` runs
+  them; an encryption, and against the release a signature master lays
   out differently, is checked by the example that reads its result back, the
   signature also compared as printed but for its line breaks.
 
