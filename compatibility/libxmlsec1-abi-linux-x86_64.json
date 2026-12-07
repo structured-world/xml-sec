@@ -6092,77 +6092,92 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrAlgorithm"
+          "name": "xmlSecAttrAlgorithm",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrConcatKDFAlgorithmID"
+          "name": "xmlSecAttrConcatKDFAlgorithmID",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrConcatKDFPartyUInfo"
+          "name": "xmlSecAttrConcatKDFPartyUInfo",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrConcatKDFPartyVInfo"
+          "name": "xmlSecAttrConcatKDFPartyVInfo",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrConcatKDFSuppPrivInfo"
+          "name": "xmlSecAttrConcatKDFSuppPrivInfo",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrConcatKDFSuppPubInfo"
+          "name": "xmlSecAttrConcatKDFSuppPubInfo",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrEncoding"
+          "name": "xmlSecAttrEncoding",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrFilter"
+          "name": "xmlSecAttrFilter",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrId"
+          "name": "xmlSecAttrId",
+          "size": 3
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrMimeType"
+          "name": "xmlSecAttrMimeType",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrPrefixList"
+          "name": "xmlSecAttrPrefixList",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrRecipient"
+          "name": "xmlSecAttrRecipient",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrTarget"
+          "name": "xmlSecAttrTarget",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrType"
+          "name": "xmlSecAttrType",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecAttrURI"
+          "name": "xmlSecAttrURI",
+          "size": 4
         },
         {
           "declaration": "export-function",
@@ -6642,12 +6657,14 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecDSig11Ns"
+          "name": "xmlSecDSig11Ns",
+          "size": 34
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecDSig2021MoreNs"
+          "name": "xmlSecDSig2021MoreNs",
+          "size": 40
         },
         {
           "declaration": "export-function",
@@ -6717,7 +6734,8 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecDSigNs"
+          "name": "xmlSecDSigNs",
+          "size": 35
         },
         {
           "declaration": "export-function",
@@ -6773,12 +6791,14 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecEdDSANs",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 52
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecEnc11Ns"
+          "name": "xmlSecEnc11Ns",
+          "size": 33
         },
         {
           "declaration": "export-function",
@@ -6897,7 +6917,8 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecEncNs"
+          "name": "xmlSecEncNs",
+          "size": 34
         },
         {
           "declaration": "export-function",
@@ -6968,7 +6989,8 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecExperimental202512Ns",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 52
         },
         {
           "declaration": "export-function",
@@ -7033,703 +7055,938 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefAESKeyValue"
+          "name": "xmlSecHrefAESKeyValue",
+          "size": 47
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefAes128Cbc"
+          "name": "xmlSecHrefAes128Cbc",
+          "size": 44
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefAes128Gcm"
+          "name": "xmlSecHrefAes128Gcm",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefAes192Cbc"
+          "name": "xmlSecHrefAes192Cbc",
+          "size": 44
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefAes192Gcm"
+          "name": "xmlSecHrefAes192Gcm",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefAes256Cbc"
+          "name": "xmlSecHrefAes256Cbc",
+          "size": 44
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefAes256Gcm"
+          "name": "xmlSecHrefAes256Gcm",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefAgreementMethod",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 50
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefBase64"
+          "name": "xmlSecHrefBase64",
+          "size": 41
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefC14N"
+          "name": "xmlSecHrefC14N",
+          "size": 48
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefC14N11"
+          "name": "xmlSecHrefC14N11",
+          "size": 37
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefC14N11WithComments"
+          "name": "xmlSecHrefC14N11WithComments",
+          "size": 50
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefC14NWithComments"
+          "name": "xmlSecHrefC14NWithComments",
+          "size": 61
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefCamellia128Cbc"
+          "name": "xmlSecHrefCamellia128Cbc",
+          "size": 55
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefCamellia192Cbc"
+          "name": "xmlSecHrefCamellia192Cbc",
+          "size": 55
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefCamellia256Cbc"
+          "name": "xmlSecHrefCamellia256Cbc",
+          "size": 55
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefCamelliaKeyValue"
+          "name": "xmlSecHrefCamelliaKeyValue",
+          "size": 52
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefChaCha20"
+          "name": "xmlSecHrefChaCha20",
+          "size": 48
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefChaCha20KeyValue"
+          "name": "xmlSecHrefChaCha20KeyValue",
+          "size": 52
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefChaCha20Poly1305"
+          "name": "xmlSecHrefChaCha20Poly1305",
+          "size": 56
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefConcatKdf"
+          "name": "xmlSecHrefConcatKdf",
+          "size": 42
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefDEREncodedKeyValue"
+          "name": "xmlSecHrefDEREncodedKeyValue",
+          "size": 52
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefDESKeyValue"
+          "name": "xmlSecHrefDESKeyValue",
+          "size": 47
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefDHKeyValue"
+          "name": "xmlSecHrefDHKeyValue",
+          "size": 44
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefDSAKeyValue"
+          "name": "xmlSecHrefDSAKeyValue",
+          "size": 46
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefDerivedKey"
+          "name": "xmlSecHrefDerivedKey",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefDes3Cbc"
+          "name": "xmlSecHrefDes3Cbc",
+          "size": 47
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefDhEs"
+          "name": "xmlSecHrefDhEs",
+          "size": 38
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefDsaSha1"
+          "name": "xmlSecHrefDsaSha1",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefDsaSha256"
+          "name": "xmlSecHrefDsaSha256",
+          "size": 44
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefECKeyValue"
+          "name": "xmlSecHrefECKeyValue",
+          "size": 44
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdh"
+          "name": "xmlSecHrefEcdh",
+          "size": 40
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdsaRipemd160"
+          "name": "xmlSecHrefEcdsaRipemd160",
+          "size": 55
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdsaSha1"
+          "name": "xmlSecHrefEcdsaSha1",
+          "size": 50
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdsaSha224"
+          "name": "xmlSecHrefEcdsaSha224",
+          "size": 52
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdsaSha256"
+          "name": "xmlSecHrefEcdsaSha256",
+          "size": 52
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdsaSha384"
+          "name": "xmlSecHrefEcdsaSha384",
+          "size": 52
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdsaSha3_224"
+          "name": "xmlSecHrefEcdsaSha3_224",
+          "size": 54
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdsaSha3_256"
+          "name": "xmlSecHrefEcdsaSha3_256",
+          "size": 54
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdsaSha3_384"
+          "name": "xmlSecHrefEcdsaSha3_384",
+          "size": 54
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdsaSha3_512"
+          "name": "xmlSecHrefEcdsaSha3_512",
+          "size": 54
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEcdsaSha512"
+          "name": "xmlSecHrefEcdsaSha512",
+          "size": 52
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEdDSAEd25519"
+          "name": "xmlSecHrefEdDSAEd25519",
+          "size": 53
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEdDSAEd25519ctx"
+          "name": "xmlSecHrefEdDSAEd25519ctx",
+          "size": 56
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEdDSAEd25519ph"
+          "name": "xmlSecHrefEdDSAEd25519ph",
+          "size": 55
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEdDSAEd448"
+          "name": "xmlSecHrefEdDSAEd448",
+          "size": 51
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEdDSAEd448ph"
+          "name": "xmlSecHrefEdDSAEd448ph",
+          "size": 53
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefEdDSAKeyValue",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefEncapsulationMechanism",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 74
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEncryptedKey"
+          "name": "xmlSecHrefEncryptedKey",
+          "size": 46
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEnveloped"
+          "name": "xmlSecHrefEnveloped",
+          "size": 54
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefExcC14N"
+          "name": "xmlSecHrefExcC14N",
+          "size": 40
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefExcC14NWithComments"
+          "name": "xmlSecHrefExcC14NWithComments",
+          "size": 52
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefGOST2001KeyValue"
+          "name": "xmlSecHrefGOST2001KeyValue",
+          "size": 63
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefGost2001GostR3411_94"
+          "name": "xmlSecHrefGost2001GostR3411_94",
+          "size": 63
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefGostR3410_2012GostR3411_2012_256"
+          "name": "xmlSecHrefGostR3410_2012GostR3411_2012_256",
+          "size": 75
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefGostR3410_2012GostR3411_2012_512"
+          "name": "xmlSecHrefGostR3410_2012GostR3411_2012_512",
+          "size": 75
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefGostR3410_2012_256KeyValue"
+          "name": "xmlSecHrefGostR3410_2012_256KeyValue",
+          "size": 61
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefGostR3410_2012_512KeyValue"
+          "name": "xmlSecHrefGostR3410_2012_512KeyValue",
+          "size": 61
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefGostR3411_2012_256"
+          "name": "xmlSecHrefGostR3411_2012_256",
+          "size": 61
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefGostR3411_2012_512"
+          "name": "xmlSecHrefGostR3411_2012_512",
+          "size": 61
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefGostR3411_94"
+          "name": "xmlSecHrefGostR3411_94",
+          "size": 49
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefHMACKeyValue"
+          "name": "xmlSecHrefHMACKeyValue",
+          "size": 48
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefHkdf"
+          "name": "xmlSecHrefHkdf",
+          "size": 44
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefHmacMd5"
+          "name": "xmlSecHrefHmacMd5",
+          "size": 48
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefHmacRipemd160"
+          "name": "xmlSecHrefHmacRipemd160",
+          "size": 54
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefHmacSha1"
+          "name": "xmlSecHrefHmacSha1",
+          "size": 44
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefHmacSha224"
+          "name": "xmlSecHrefHmacSha224",
+          "size": 51
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefHmacSha256"
+          "name": "xmlSecHrefHmacSha256",
+          "size": 51
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefHmacSha384"
+          "name": "xmlSecHrefHmacSha384",
+          "size": 51
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefHmacSha512"
+          "name": "xmlSecHrefHmacSha512",
+          "size": 51
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefKWAes128"
+          "name": "xmlSecHrefKWAes128",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefKWAes192"
+          "name": "xmlSecHrefKWAes192",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefKWAes256"
+          "name": "xmlSecHrefKWAes256",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefKWCamellia128"
+          "name": "xmlSecHrefKWCamellia128",
+          "size": 54
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefKWCamellia192"
+          "name": "xmlSecHrefKWCamellia192",
+          "size": 54
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefKWCamellia256"
+          "name": "xmlSecHrefKWCamellia256",
+          "size": 54
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefKWDes3"
+          "name": "xmlSecHrefKWDes3",
+          "size": 46
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMLDSA44"
+          "name": "xmlSecHrefMLDSA44",
+          "only_in": "master",
+          "size": 49
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMLDSA65"
+          "name": "xmlSecHrefMLDSA44",
+          "only_in": "release",
+          "size": 61
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMLDSA87"
+          "name": "xmlSecHrefMLDSA65",
+          "only_in": "master",
+          "size": 49
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefMLDSA65",
+          "only_in": "release",
+          "size": 61
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefMLDSA87",
+          "only_in": "master",
+          "size": 49
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefMLDSA87",
+          "only_in": "release",
+          "size": 61
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefMLDSAKeyValue",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 58
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMLKEM1024"
+          "name": "xmlSecHrefMLKEM1024",
+          "only_in": "master",
+          "size": 51
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMLKEM512"
+          "name": "xmlSecHrefMLKEM1024",
+          "only_in": "release",
+          "size": 63
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMLKEM768"
+          "name": "xmlSecHrefMLKEM512",
+          "only_in": "master",
+          "size": 50
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefMLKEM512",
+          "only_in": "release",
+          "size": 62
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefMLKEM768",
+          "only_in": "master",
+          "size": 50
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefMLKEM768",
+          "only_in": "release",
+          "size": 62
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefMLKEMKeyValue",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 58
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMd5"
+          "name": "xmlSecHrefMd5",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMgf1Sha1"
+          "name": "xmlSecHrefMgf1Sha1",
+          "size": 41
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMgf1Sha224"
+          "name": "xmlSecHrefMgf1Sha224",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMgf1Sha256"
+          "name": "xmlSecHrefMgf1Sha256",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMgf1Sha384"
+          "name": "xmlSecHrefMgf1Sha384",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMgf1Sha512"
+          "name": "xmlSecHrefMgf1Sha512",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefPGPData"
+          "name": "xmlSecHrefPGPData",
+          "size": 42
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefPbkdf2"
+          "name": "xmlSecHrefPbkdf2",
+          "size": 39
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRSAKeyValue"
+          "name": "xmlSecHrefRSAKeyValue",
+          "size": 46
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRawX509Cert"
+          "name": "xmlSecHrefRawX509Cert",
+          "size": 53
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRelationship"
+          "name": "xmlSecHrefRelationship",
+          "size": 69
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRipemd160"
+          "name": "xmlSecHrefRipemd160",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaMd5"
+          "name": "xmlSecHrefRsaMd5",
+          "size": 47
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaOaep"
+          "name": "xmlSecHrefRsaOaep",
+          "size": 48
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaOaepEnc11"
+          "name": "xmlSecHrefRsaOaepEnc11",
+          "size": 41
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaPkcs1"
+          "name": "xmlSecHrefRsaPkcs1",
+          "size": 41
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaPssSha1"
+          "name": "xmlSecHrefRsaPssSha1",
+          "size": 53
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaPssSha224"
+          "name": "xmlSecHrefRsaPssSha224",
+          "size": 55
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaPssSha256"
+          "name": "xmlSecHrefRsaPssSha256",
+          "size": 55
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaPssSha384"
+          "name": "xmlSecHrefRsaPssSha384",
+          "size": 55
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaPssSha3_224"
+          "name": "xmlSecHrefRsaPssSha3_224",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaPssSha3_256"
+          "name": "xmlSecHrefRsaPssSha3_256",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaPssSha3_384"
+          "name": "xmlSecHrefRsaPssSha3_384",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaPssSha3_512"
+          "name": "xmlSecHrefRsaPssSha3_512",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaPssSha512"
+          "name": "xmlSecHrefRsaPssSha512",
+          "size": 55
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaRipemd160"
+          "name": "xmlSecHrefRsaRipemd160",
+          "size": 53
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaSha1"
+          "name": "xmlSecHrefRsaSha1",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaSha224"
+          "name": "xmlSecHrefRsaSha224",
+          "size": 50
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaSha256"
+          "name": "xmlSecHrefRsaSha256",
+          "size": 50
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaSha384"
+          "name": "xmlSecHrefRsaSha384",
+          "size": 50
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefRsaSha512"
+          "name": "xmlSecHrefRsaSha512",
+          "size": 50
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefSLHDSAKeyValue",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 59
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_128f"
+          "name": "xmlSecHrefSLHDSA_SHA2_128f",
+          "only_in": "master",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_128s"
+          "name": "xmlSecHrefSLHDSA_SHA2_128f",
+          "only_in": "release",
+          "size": 69
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_192f"
+          "name": "xmlSecHrefSLHDSA_SHA2_128s",
+          "only_in": "master",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_192s"
+          "name": "xmlSecHrefSLHDSA_SHA2_128s",
+          "only_in": "release",
+          "size": 69
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_256f"
+          "name": "xmlSecHrefSLHDSA_SHA2_192f",
+          "only_in": "master",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_256s"
+          "name": "xmlSecHrefSLHDSA_SHA2_192f",
+          "only_in": "release",
+          "size": 69
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSPKIData"
+          "name": "xmlSecHrefSLHDSA_SHA2_192s",
+          "only_in": "master",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSha1"
+          "name": "xmlSecHrefSLHDSA_SHA2_192s",
+          "only_in": "release",
+          "size": 69
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSha224"
+          "name": "xmlSecHrefSLHDSA_SHA2_256f",
+          "only_in": "master",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSha256"
+          "name": "xmlSecHrefSLHDSA_SHA2_256f",
+          "only_in": "release",
+          "size": 69
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSha384"
+          "name": "xmlSecHrefSLHDSA_SHA2_256s",
+          "only_in": "master",
+          "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSha3_224"
+          "name": "xmlSecHrefSLHDSA_SHA2_256s",
+          "only_in": "release",
+          "size": 69
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSha3_256"
+          "name": "xmlSecHrefSPKIData",
+          "size": 43
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSha3_384"
+          "name": "xmlSecHrefSha1",
+          "size": 39
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSha3_512"
+          "name": "xmlSecHrefSha224",
+          "size": 46
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSha512"
+          "name": "xmlSecHrefSha256",
+          "size": 40
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefX25519"
+          "name": "xmlSecHrefSha384",
+          "size": 46
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefX448"
+          "name": "xmlSecHrefSha3_224",
+          "size": 48
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefX509Data"
+          "name": "xmlSecHrefSha3_256",
+          "size": 48
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefXDHKeyValue"
+          "name": "xmlSecHrefSha3_384",
+          "size": 48
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefXslt"
+          "name": "xmlSecHrefSha3_512",
+          "size": 48
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefSha512",
+          "size": 40
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefX25519",
+          "size": 46
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefX448",
+          "size": 44
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefX509Data",
+          "size": 43
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefXDHKeyValue",
+          "size": 55
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecHrefXslt",
+          "size": 44
         },
         {
           "declaration": "export-function",
@@ -8604,7 +8861,8 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecMLDSANs",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 52
         },
         {
           "declaration": "export-function",
@@ -8619,938 +8877,1132 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameAESKeyValue"
+          "name": "xmlSecNameAESKeyValue",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameAes128Cbc"
+          "name": "xmlSecNameAes128Cbc",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameAes128Gcm"
+          "name": "xmlSecNameAes128Gcm",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameAes192Cbc"
+          "name": "xmlSecNameAes192Cbc",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameAes192Gcm"
+          "name": "xmlSecNameAes192Gcm",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameAes256Cbc"
+          "name": "xmlSecNameAes256Cbc",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameAes256Gcm"
+          "name": "xmlSecNameAes256Gcm",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameAgreementMethod"
+          "name": "xmlSecNameAgreementMethod",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameBase64"
+          "name": "xmlSecNameBase64",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameC14N"
+          "name": "xmlSecNameC14N",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameC14N11"
+          "name": "xmlSecNameC14N11",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameC14N11WithComments"
+          "name": "xmlSecNameC14N11WithComments",
+          "size": 21
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameC14NWithComments"
+          "name": "xmlSecNameC14NWithComments",
+          "size": 19
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameCamellia128Cbc"
+          "name": "xmlSecNameCamellia128Cbc",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameCamellia192Cbc"
+          "name": "xmlSecNameCamellia192Cbc",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameCamellia256Cbc"
+          "name": "xmlSecNameCamellia256Cbc",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameCamelliaKeyValue"
+          "name": "xmlSecNameCamelliaKeyValue",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameChaCha20"
+          "name": "xmlSecNameChaCha20",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameChaCha20KeyValue"
+          "name": "xmlSecNameChaCha20KeyValue",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameChaCha20Poly1305"
+          "name": "xmlSecNameChaCha20Poly1305",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameConcatKdf"
+          "name": "xmlSecNameConcatKdf",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNameConcatKdfKey",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameDEREncodedKeyValue"
+          "name": "xmlSecNameDEREncodedKeyValue",
+          "size": 22
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameDESKeyValue"
+          "name": "xmlSecNameDESKeyValue",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameDHKeyValue"
+          "name": "xmlSecNameDHKeyValue",
+          "size": 3
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameDSAKeyValue"
+          "name": "xmlSecNameDSAKeyValue",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameDerivedKey"
+          "name": "xmlSecNameDerivedKey",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameDes3Cbc"
+          "name": "xmlSecNameDes3Cbc",
+          "size": 14
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameDhEs"
+          "name": "xmlSecNameDhEs",
+          "size": 6
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameDsaSha1"
+          "name": "xmlSecNameDsaSha1",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameDsaSha256"
+          "name": "xmlSecNameDsaSha256",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameECKeyValue"
+          "name": "xmlSecNameECKeyValue",
+          "size": 3
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdh"
+          "name": "xmlSecNameEcdh",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdsaRipemd160"
+          "name": "xmlSecNameEcdsaRipemd160",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdsaSha1"
+          "name": "xmlSecNameEcdsaSha1",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdsaSha224"
+          "name": "xmlSecNameEcdsaSha224",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdsaSha256"
+          "name": "xmlSecNameEcdsaSha256",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdsaSha384"
+          "name": "xmlSecNameEcdsaSha384",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdsaSha3_224"
+          "name": "xmlSecNameEcdsaSha3_224",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdsaSha3_256"
+          "name": "xmlSecNameEcdsaSha3_256",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdsaSha3_384"
+          "name": "xmlSecNameEcdsaSha3_384",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdsaSha3_512"
+          "name": "xmlSecNameEcdsaSha3_512",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEcdsaSha512"
+          "name": "xmlSecNameEcdsaSha512",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEdDSAEd25519"
+          "name": "xmlSecNameEdDSAEd25519",
+          "size": 14
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEdDSAEd25519ctx"
+          "name": "xmlSecNameEdDSAEd25519ctx",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEdDSAEd25519ph"
+          "name": "xmlSecNameEdDSAEd25519ph",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEdDSAEd448"
+          "name": "xmlSecNameEdDSAEd448",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEdDSAEd448ph"
+          "name": "xmlSecNameEdDSAEd448ph",
+          "size": 14
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEdDSAKeyValue"
+          "name": "xmlSecNameEdDSAKeyValue",
+          "size": 6
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNameEncapsulationMechanism",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 24
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEncryptedKey"
+          "name": "xmlSecNameEncryptedKey",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEnveloped"
+          "name": "xmlSecNameEnveloped",
+          "size": 20
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameExcC14N"
+          "name": "xmlSecNameExcC14N",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameExcC14NWithComments"
+          "name": "xmlSecNameExcC14NWithComments",
+          "size": 23
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameGOST2001KeyValue"
+          "name": "xmlSecNameGOST2001KeyValue",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameGost2001GostR3411_94"
+          "name": "xmlSecNameGost2001GostR3411_94",
+          "size": 24
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameGostR3410_2012GostR3411_2012_256"
+          "name": "xmlSecNameGostR3410_2012GostR3411_2012_256",
+          "size": 32
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameGostR3410_2012GostR3411_2012_512"
+          "name": "xmlSecNameGostR3410_2012GostR3411_2012_512",
+          "size": 32
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameGostR3410_2012_256KeyValue"
+          "name": "xmlSecNameGostR3410_2012_256KeyValue",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameGostR3410_2012_512KeyValue"
+          "name": "xmlSecNameGostR3410_2012_512KeyValue",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameGostR3411_2012_256"
+          "name": "xmlSecNameGostR3411_2012_256",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameGostR3411_2012_512"
+          "name": "xmlSecNameGostR3411_2012_512",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameGostR3411_94"
+          "name": "xmlSecNameGostR3411_94",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameHMACKeyValue"
+          "name": "xmlSecNameHMACKeyValue",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameHkdf"
+          "name": "xmlSecNameHkdf",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNameHkdfKey",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameHmacMd5"
+          "name": "xmlSecNameHmacMd5",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameHmacRipemd160"
+          "name": "xmlSecNameHmacRipemd160",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameHmacSha1"
+          "name": "xmlSecNameHmacSha1",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameHmacSha224"
+          "name": "xmlSecNameHmacSha224",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameHmacSha256"
+          "name": "xmlSecNameHmacSha256",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameHmacSha384"
+          "name": "xmlSecNameHmacSha384",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameHmacSha512"
+          "name": "xmlSecNameHmacSha512",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameKWAes128"
+          "name": "xmlSecNameKWAes128",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameKWAes192"
+          "name": "xmlSecNameKWAes192",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameKWAes256"
+          "name": "xmlSecNameKWAes256",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameKWCamellia128"
+          "name": "xmlSecNameKWCamellia128",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameKWCamellia192"
+          "name": "xmlSecNameKWCamellia192",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameKWCamellia256"
+          "name": "xmlSecNameKWCamellia256",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameKWDes3"
+          "name": "xmlSecNameKWDes3",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameKeyInfoReference"
+          "name": "xmlSecNameKeyInfoReference",
+          "size": 19
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameKeyName"
+          "name": "xmlSecNameKeyName",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameKeyValue"
+          "name": "xmlSecNameKeyValue",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameMLDSA44"
+          "name": "xmlSecNameMLDSA44",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameMLDSA65"
+          "name": "xmlSecNameMLDSA65",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameMLDSA87"
+          "name": "xmlSecNameMLDSA87",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameMLDSAKeyValue"
+          "name": "xmlSecNameMLDSAKeyValue",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameMLKEM1024"
+          "name": "xmlSecNameMLKEM1024",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameMLKEM512"
+          "name": "xmlSecNameMLKEM512",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameMLKEM768"
+          "name": "xmlSecNameMLKEM768",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameMLKEMKeyValue"
+          "name": "xmlSecNameMLKEMKeyValue",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameMd5"
+          "name": "xmlSecNameMd5",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameMemBuf"
+          "name": "xmlSecNameMemBuf",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNamePGPData"
+          "name": "xmlSecNamePGPData",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNamePbkdf2"
+          "name": "xmlSecNamePbkdf2",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNamePbkdf2Key",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRSAKeyValue"
+          "name": "xmlSecNameRSAKeyValue",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRawX509Cert"
+          "name": "xmlSecNameRawX509Cert",
+          "size": 14
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRelationship"
+          "name": "xmlSecNameRelationship",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRetrievalMethod"
+          "name": "xmlSecNameRetrievalMethod",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRipemd160"
+          "name": "xmlSecNameRipemd160",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaMd5"
+          "name": "xmlSecNameRsaMd5",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaOaep"
+          "name": "xmlSecNameRsaOaep",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaOaepEnc11"
+          "name": "xmlSecNameRsaOaepEnc11",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaPkcs1"
+          "name": "xmlSecNameRsaPkcs1",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaPssSha1"
+          "name": "xmlSecNameRsaPssSha1",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaPssSha224"
+          "name": "xmlSecNameRsaPssSha224",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaPssSha256"
+          "name": "xmlSecNameRsaPssSha256",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaPssSha384"
+          "name": "xmlSecNameRsaPssSha384",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaPssSha3_224"
+          "name": "xmlSecNameRsaPssSha3_224",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaPssSha3_256"
+          "name": "xmlSecNameRsaPssSha3_256",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaPssSha3_384"
+          "name": "xmlSecNameRsaPssSha3_384",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaPssSha3_512"
+          "name": "xmlSecNameRsaPssSha3_512",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaPssSha512"
+          "name": "xmlSecNameRsaPssSha512",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaRipemd160"
+          "name": "xmlSecNameRsaRipemd160",
+          "size": 14
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaSha1"
+          "name": "xmlSecNameRsaSha1",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaSha224"
+          "name": "xmlSecNameRsaSha224",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaSha256"
+          "name": "xmlSecNameRsaSha256",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaSha384"
+          "name": "xmlSecNameRsaSha384",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameRsaSha512"
+          "name": "xmlSecNameRsaSha512",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSLHDSAKeyValue"
+          "name": "xmlSecNameSLHDSAKeyValue",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSLHDSA_SHA2_128f"
+          "name": "xmlSecNameSLHDSA_SHA2_128f",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSLHDSA_SHA2_128s"
+          "name": "xmlSecNameSLHDSA_SHA2_128s",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSLHDSA_SHA2_192f"
+          "name": "xmlSecNameSLHDSA_SHA2_192f",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSLHDSA_SHA2_192s"
+          "name": "xmlSecNameSLHDSA_SHA2_192s",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSLHDSA_SHA2_256f"
+          "name": "xmlSecNameSLHDSA_SHA2_256f",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSLHDSA_SHA2_256s"
+          "name": "xmlSecNameSLHDSA_SHA2_256s",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSPKIData"
+          "name": "xmlSecNameSPKIData",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSha1"
+          "name": "xmlSecNameSha1",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSha224"
+          "name": "xmlSecNameSha224",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSha256"
+          "name": "xmlSecNameSha256",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSha384"
+          "name": "xmlSecNameSha384",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSha3_224"
+          "name": "xmlSecNameSha3_224",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSha3_256"
+          "name": "xmlSecNameSha3_256",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSha3_384"
+          "name": "xmlSecNameSha3_384",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSha3_512"
+          "name": "xmlSecNameSha3_512",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameSha512"
+          "name": "xmlSecNameSha512",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameX25519"
+          "name": "xmlSecNameX25519",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameX448"
+          "name": "xmlSecNameX448",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameX509Data"
+          "name": "xmlSecNameX509Data",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameX509Store"
+          "name": "xmlSecNameX509Store",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameXDHKeyValue"
+          "name": "xmlSecNameXDHKeyValue",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameXPath"
+          "name": "xmlSecNameXPath",
+          "size": 6
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameXPath2"
+          "name": "xmlSecNameXPath2",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameXPointer"
+          "name": "xmlSecNameXPointer",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNameXPointerLegacy",
-          "only_in": "master"
+          "only_in": "master",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameXslt"
+          "name": "xmlSecNameXslt",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeAESKeyValue"
+          "name": "xmlSecNodeAESKeyValue",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeAgreementMethod"
+          "name": "xmlSecNodeAgreementMethod",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeCamelliaKeyValue"
+          "name": "xmlSecNodeCamelliaKeyValue",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeCanonicalizationMethod"
+          "name": "xmlSecNodeCanonicalizationMethod",
+          "size": 23
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeCarriedKeyName"
+          "name": "xmlSecNodeCarriedKeyName",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeChaCha20Counter"
+          "name": "xmlSecNodeChaCha20Counter",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeChaCha20KeyValue"
+          "name": "xmlSecNodeChaCha20KeyValue",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeChaCha20Nonce"
+          "name": "xmlSecNodeChaCha20Nonce",
+          "size": 6
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeChaCha20Poly1305AAD"
+          "name": "xmlSecNodeChaCha20Poly1305AAD",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeCipherData"
+          "name": "xmlSecNodeCipherData",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeCipherReference"
+          "name": "xmlSecNodeCipherReference",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeCipherValue"
+          "name": "xmlSecNodeCipherValue",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeConcatKDFParams"
+          "name": "xmlSecNodeConcatKDFParams",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDEREncodedKeyValue"
+          "name": "xmlSecNodeDEREncodedKeyValue",
+          "size": 19
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDESKeyValue"
+          "name": "xmlSecNodeDESKeyValue",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDHGenerator"
+          "name": "xmlSecNodeDHGenerator",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDHKeyValue"
+          "name": "xmlSecNodeDHKeyValue",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDHP"
+          "name": "xmlSecNodeDHP",
+          "size": 2
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDHPgenCounter"
+          "name": "xmlSecNodeDHPgenCounter",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDHPublic"
+          "name": "xmlSecNodeDHPublic",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDHQ"
+          "name": "xmlSecNodeDHQ",
+          "size": 2
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDHSeed"
+          "name": "xmlSecNodeDHSeed",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDSAG"
+          "name": "xmlSecNodeDSAG",
+          "size": 2
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDSAJ"
+          "name": "xmlSecNodeDSAJ",
+          "size": 2
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDSAKeyValue"
+          "name": "xmlSecNodeDSAKeyValue",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDSAP"
+          "name": "xmlSecNodeDSAP",
+          "size": 2
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDSAPgenCounter"
+          "name": "xmlSecNodeDSAPgenCounter",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDSAQ"
+          "name": "xmlSecNodeDSAQ",
+          "size": 2
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDSASeed"
+          "name": "xmlSecNodeDSASeed",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDSAX"
+          "name": "xmlSecNodeDSAX",
+          "size": 2
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDSAY"
+          "name": "xmlSecNodeDSAY",
+          "size": 2
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDataReference"
+          "name": "xmlSecNodeDataReference",
+          "size": 14
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDerivedKey"
+          "name": "xmlSecNodeDerivedKey",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDerivedKeyName"
+          "name": "xmlSecNodeDerivedKeyName",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDigestMethod"
+          "name": "xmlSecNodeDigestMethod",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeDigestValue"
+          "name": "xmlSecNodeDigestValue",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeECKeyValue"
+          "name": "xmlSecNodeECKeyValue",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeEdDSAContextString"
+          "name": "xmlSecNodeEdDSAContextString",
+          "only_in": "master",
+          "size": 17
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecNodeEdDSAContextString",
+          "only_in": "release",
+          "size": 19
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNodeEncapsulationMechanism",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 23
         },
         {
           "declaration": "export-function",
@@ -9560,257 +10012,324 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeEncryptedData"
+          "name": "xmlSecNodeEncryptedData",
+          "size": 14
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeEncryptedKey"
+          "name": "xmlSecNodeEncryptedKey",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeEncryptionMethod"
+          "name": "xmlSecNodeEncryptionMethod",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeEncryptionProperties"
+          "name": "xmlSecNodeEncryptionProperties",
+          "size": 21
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeEncryptionProperty"
+          "name": "xmlSecNodeEncryptionProperty",
+          "size": 19
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeGOST2001KeyValue"
+          "name": "xmlSecNodeGOST2001KeyValue",
+          "size": 24
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeGostR3410_2012_256KeyValue"
+          "name": "xmlSecNodeGostR3410_2012_256KeyValue",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeGostR3410_2012_512KeyValue"
+          "name": "xmlSecNodeGostR3410_2012_512KeyValue",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeHMACKeyValue"
+          "name": "xmlSecNodeHMACKeyValue",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeHMACOutputLength"
+          "name": "xmlSecNodeHMACOutputLength",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeHkdfInfo"
+          "name": "xmlSecNodeHkdfInfo",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeHkdfKeyLength"
+          "name": "xmlSecNodeHkdfKeyLength",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeHkdfPRF"
+          "name": "xmlSecNodeHkdfPRF",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeHkdfParams"
+          "name": "xmlSecNodeHkdfParams",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeHkdfSalt"
+          "name": "xmlSecNodeHkdfSalt",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeInclusiveNamespaces"
+          "name": "xmlSecNodeInclusiveNamespaces",
+          "size": 20
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeKANonce"
+          "name": "xmlSecNodeKANonce",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeKeyDerivationMethod"
+          "name": "xmlSecNodeKeyDerivationMethod",
+          "size": 20
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeKeyInfo"
+          "name": "xmlSecNodeKeyInfo",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeKeyInfoReference"
+          "name": "xmlSecNodeKeyInfoReference",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeKeyName"
+          "name": "xmlSecNodeKeyName",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeKeyReference"
+          "name": "xmlSecNodeKeyReference",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeKeyValue"
+          "name": "xmlSecNodeKeyValue",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeMLDSAContextString"
+          "name": "xmlSecNodeMLDSAContextString",
+          "only_in": "master",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeManifest"
+          "name": "xmlSecNodeMLDSAContextString",
+          "only_in": "release",
+          "size": 19
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeMasterKeyName"
+          "name": "xmlSecNodeManifest",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeNamedCurve"
+          "name": "xmlSecNodeMasterKeyName",
+          "size": 14
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeObject"
+          "name": "xmlSecNodeNamedCurve",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeOriginatorKeyInfo"
+          "name": "xmlSecNodeObject",
+          "size": 7
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodePGPData"
+          "name": "xmlSecNodeOriginatorKeyInfo",
+          "size": 18
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodePbkdf2IterationCount"
+          "name": "xmlSecNodePGPData",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodePbkdf2KeyLength"
+          "name": "xmlSecNodePbkdf2IterationCount",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodePbkdf2PRF"
+          "name": "xmlSecNodePbkdf2KeyLength",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodePbkdf2Params"
+          "name": "xmlSecNodePbkdf2PRF",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodePbkdf2Salt"
+          "name": "xmlSecNodePbkdf2Params",
+          "size": 14
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodePbkdf2SaltSpecified"
+          "name": "xmlSecNodePbkdf2Salt",
+          "size": 5
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodePublicKey"
+          "name": "xmlSecNodePbkdf2SaltSpecified",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeRSAExponent"
+          "name": "xmlSecNodePublicKey",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeRSAKeyValue"
+          "name": "xmlSecNodeRSAExponent",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeRSAModulus"
+          "name": "xmlSecNodeRSAKeyValue",
+          "size": 12
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeRSAPrivateExponent"
+          "name": "xmlSecNodeRSAModulus",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeRecipientKeyInfo"
+          "name": "xmlSecNodeRSAPrivateExponent",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeReference"
+          "name": "xmlSecNodeRecipientKeyInfo",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeReferenceList"
+          "name": "xmlSecNodeReference",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeRelationship"
+          "name": "xmlSecNodeReferenceList",
+          "size": 14
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeRelationshipReference"
+          "name": "xmlSecNodeRelationship",
+          "size": 13
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeRetrievalMethod"
+          "name": "xmlSecNodeRelationshipReference",
+          "size": 22
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeRsaMGF"
+          "name": "xmlSecNodeRetrievalMethod",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeRsaOAEPparams"
+          "name": "xmlSecNodeRsaMGF",
+          "size": 4
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeSLHDSAContextString"
+          "name": "xmlSecNodeRsaOAEPparams",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeSPKIData"
+          "name": "xmlSecNodeSLHDSAContextString",
+          "only_in": "master",
+          "size": 17
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecNodeSLHDSAContextString",
+          "only_in": "release",
+          "size": 20
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecNodeSPKIData",
+          "size": 9
         },
         {
           "declaration": "export-function",
@@ -9871,131 +10390,156 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeSignature"
+          "name": "xmlSecNodeSignature",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeSignatureMethod"
+          "name": "xmlSecNodeSignatureMethod",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeSignatureProperties"
+          "name": "xmlSecNodeSignatureProperties",
+          "size": 20
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeSignatureValue"
+          "name": "xmlSecNodeSignatureValue",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeSignedInfo"
+          "name": "xmlSecNodeSignedInfo",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeTransform"
+          "name": "xmlSecNodeTransform",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeTransforms"
+          "name": "xmlSecNodeTransforms",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeX509CRL"
+          "name": "xmlSecNodeX509CRL",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeX509Certificate"
+          "name": "xmlSecNodeX509Certificate",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeX509Data"
+          "name": "xmlSecNodeX509Data",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeX509Digest"
+          "name": "xmlSecNodeX509Digest",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeX509IssuerName"
+          "name": "xmlSecNodeX509IssuerName",
+          "size": 15
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeX509IssuerSerial"
+          "name": "xmlSecNodeX509IssuerSerial",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeX509SKI"
+          "name": "xmlSecNodeX509SKI",
+          "size": 8
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeX509SerialNumber"
+          "name": "xmlSecNodeX509SerialNumber",
+          "size": 17
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeX509SubjectName"
+          "name": "xmlSecNodeX509SubjectName",
+          "size": 16
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeXPath"
+          "name": "xmlSecNodeXPath",
+          "size": 6
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeXPath2"
+          "name": "xmlSecNodeXPath2",
+          "size": 6
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeXPointer"
+          "name": "xmlSecNodeXPointer",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNs"
+          "name": "xmlSecNs",
+          "size": 35
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNsEdDSAContextString",
-          "only_in": "master"
+          "only_in": "master",
+          "size": 40
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNsExcC14N"
+          "name": "xmlSecNsExcC14N",
+          "size": 40
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNsExcC14NWithComments",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 52
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNsMLDSAContextString",
-          "only_in": "master"
+          "only_in": "master",
+          "size": 40
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNsSLHDSAContextString",
-          "only_in": "master"
+          "only_in": "master",
+          "size": 40
         },
         {
           "declaration": "export-function",
@@ -10226,27 +10770,32 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecRelationshipAttrId"
+          "name": "xmlSecRelationshipAttrId",
+          "size": 3
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecRelationshipAttrSourceId"
+          "name": "xmlSecRelationshipAttrSourceId",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecRelationshipAttrTargetMode"
+          "name": "xmlSecRelationshipAttrTargetMode",
+          "size": 11
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecRelationshipReferenceNs"
+          "name": "xmlSecRelationshipReferenceNs",
+          "size": 65
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecRelationshipsNs"
+          "name": "xmlSecRelationshipsNs",
+          "size": 61
         },
         {
           "declaration": "export-function",
@@ -10282,7 +10831,8 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecSLHDSANs",
-          "only_in": "release"
+          "only_in": "release",
+          "size": 52
         },
         {
           "declaration": "export-function",
@@ -10337,17 +10887,20 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecStringCR"
+          "name": "xmlSecStringCR",
+          "size": 2
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecStringEmpty"
+          "name": "xmlSecStringEmpty",
+          "size": 1
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecStringLF"
+          "name": "xmlSecStringLF",
+          "size": 2
         },
         {
           "declaration": "export-function",
@@ -11775,12 +12328,14 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecTypeEncContent"
+          "name": "xmlSecTypeEncContent",
+          "size": 41
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecTypeEncElement"
+          "name": "xmlSecTypeEncElement",
+          "size": 41
         },
         {
           "declaration": "internal-export",
@@ -11821,38 +12376,45 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecXPath2FilterIntersect"
+          "name": "xmlSecXPath2FilterIntersect",
+          "size": 10
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecXPath2FilterSubtract"
+          "name": "xmlSecXPath2FilterSubtract",
+          "size": 9
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecXPath2FilterUnion"
+          "name": "xmlSecXPath2FilterUnion",
+          "size": 6
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecXPath2Ns"
+          "name": "xmlSecXPath2Ns",
+          "size": 42
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecXPathNs"
+          "name": "xmlSecXPathNs",
+          "size": 45
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecXPointerLegacyNs",
-          "only_in": "master"
+          "only_in": "master",
+          "size": 44
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecXPointerNs"
+          "name": "xmlSecXPointerNs",
+          "size": 44
         }
       ]
     },
@@ -16576,7 +17138,7 @@
     }
   ],
   "tuple": {
-    "architecture": "aarch64",
+    "architecture": "x86_64",
     "crypto": "openssl",
     "data_model": {
       "long": 8,
@@ -16613,8 +17175,8 @@
         "define": "-DXMLSEC_NO_SLHDSA=1"
       }
     ],
-    "object_format": "macho",
-    "os": "macos"
+    "object_format": "elf",
+    "os": "linux"
   },
   "upstream": {
     "master": "1.3.14",
