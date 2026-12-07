@@ -22,8 +22,7 @@ use crate::ffi::buffer::{
 use crate::ffi::errors::{self, Here, check, here};
 use crate::ffi::keyinfo::XmlSecKeyInfoCtx;
 use crate::ffi::keys::{
-    TYPE_SYMMETRIC, XmlSecKey, XmlSecKeyReq, xmlSecKeyGetValue, xmlSecKeyReqMatchKeyValue,
-    xmlSecKeySetValue,
+    TYPE_SYMMETRIC, XmlSecKey, XmlSecKeyReq, xmlSecKeyCheckAndSetValue, xmlSecKeyGetValue,
 };
 use crate::ffi::transforms::klass_text;
 use crate::ffi::tree::{XmlNode, c_text, nodes};
@@ -189,11 +188,8 @@ unsafe fn adopt_value(
                 &format!("size={size}"),
             );
             true
-        } else if xmlSecKeyReqMatchKeyValue(key_req, data) != 1 {
-            errors::internal(here, object, c"xmlSecKeyReqMatchKeyValue");
-            true
-        } else if xmlSecKeySetValue(key, data) < 0 {
-            errors::internal(here, object, c"xmlSecKeySetValue");
+        } else if xmlSecKeyCheckAndSetValue(key, data, key_req) < 0 {
+            errors::internal(here, object, c"xmlSecKeyCheckAndSetValue");
             true
         } else {
             false
@@ -225,17 +221,6 @@ pub(crate) unsafe extern "C" fn value_xml_read(
     );
     contain(-1, || {
         method_arguments!("xmlSecKeyDataBinaryValueXmlRead", id, key);
-        // SAFETY: a key.
-        if !unsafe { xmlSecKeyGetValue(key) }.is_null() {
-            errors::other(
-                here!("xmlSecKeyDataBinaryValueXmlRead"),
-                errors::R_INVALID_KEY_DATA,
-                // SAFETY: a klass.
-                unsafe { klass_name(id) },
-                Some("key already has a value"),
-            );
-            return -1;
-        }
         check!(
             !node.is_null(),
             "xmlSecKeyDataBinaryValueXmlRead",
@@ -248,6 +233,12 @@ pub(crate) unsafe extern "C" fn value_xml_read(
             c"keyInfoCtx != NULL",
             -1
         );
+        // The first value of a `KeyInfo` wins: a key that has one skips this
+        // element.
+        // SAFETY: a key.
+        if !unsafe { xmlSecKeyGetValue(key) }.is_null() {
+            return 0;
+        }
         let here = here!("xmlSecKeyDataBinaryValueXmlRead");
         // SAFETY: a klass, a key, a live node and a context; the content is
         // decoded in place and freed here.
@@ -443,19 +434,6 @@ pub(crate) unsafe extern "C" fn value_bin_read(
     let (key, ctx) = (key.cast::<XmlSecKey>(), ctx.cast::<XmlSecKeyInfoCtx>());
     contain(-1, || {
         method_arguments!("xmlSecKeyDataBinaryValueBinRead", id, key);
-        // A key that already holds a value is the caller's error, which
-        // libxmlsec1 reports as such rather than as a broken assertion.
-        // SAFETY: a key.
-        if unsafe { !xmlSecKeyGetValue(key).is_null() } {
-            errors::other(
-                here!("xmlSecKeyDataBinaryValueBinRead"),
-                errors::R_INVALID_KEY_DATA,
-                // SAFETY: a klass, checked above.
-                unsafe { (*id).name.cast() },
-                Some("key already has a value"),
-            );
-            return -1;
-        }
         check!(
             !buf.is_null(),
             "xmlSecKeyDataBinaryValueBinRead",
@@ -474,6 +452,11 @@ pub(crate) unsafe extern "C" fn value_bin_read(
             c"keyInfoCtx != NULL",
             -1
         );
+        // The first value wins: a key that has one skips these bytes.
+        // SAFETY: a key.
+        if unsafe { !xmlSecKeyGetValue(key).is_null() } {
+            return 0;
+        }
         let here = here!("xmlSecKeyDataBinaryValueBinRead");
         // The bytes are external key material, bounded as the XML reader
         // bounds the same value before anything is copied.

@@ -5,10 +5,10 @@ use super::{
     Node, NodeIdentity, OperationExecutionContext, OperationPlanError, OperationResourceIdentity,
     RefCell, ReferenceProcessingError, ReferenceResult, ReferenceSet, ScopedCapture,
     ScopedRequestStorage, SelectedSignatureMethod, SignatureAlgorithm, SignatureEvidence,
-    TransformError, TransformExecutionBudget, UriClass, UriReferenceResolver,
-    VerificationOperationBudgets, VerificationRequest, VerifyContext, VerifyEvidence, XMLDSIG_NS,
-    XmlDocument, classify_uri, enforce_current_transform_allowed, enforce_transform_allowed,
-    is_xml_whitespace_only, transform_chain_uses_implicit_c14n, with_verified_document,
+    TransformError, TransformExecutionBudget, UriReferenceResolver, VerificationOperationBudgets,
+    VerificationRequest, VerifyContext, VerifyEvidence, XMLDSIG_NS, XmlDocument,
+    enforce_current_transform_allowed, enforce_transform_allowed, is_xml_whitespace_only,
+    transform_chain_uses_implicit_c14n, with_verified_document,
 };
 use structured_asn1::memory::{MemoryError, OwnedMap, OwnedText, OwnedVec, Work};
 
@@ -1195,14 +1195,17 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
                 namespace,
                 &mut self.session.budgets.xpath_parse.borrow_mut(),
                 &scratch,
-                classify_uri(uri) == UriClass::External,
+                Some(uri),
             )
             .map_err(|error| replay_parse_failure(error.into()))?
         } else {
             use crate::c14n::scratch::Scratch as _;
             scratch.values()
         };
-        if transform_chain_uses_implicit_c14n(classify_uri(uri) == UriClass::External, &parsed) {
+        if transform_chain_uses_implicit_c14n(
+            super::super::uri::dereferences_to_octets(uri),
+            &parsed,
+        ) {
             enforce_transform_allowed(allowed, DEFAULT_IMPLICIT_C14N_URI).map_err(processing)?;
         }
         let budget = &self.session.budgets.transforms;
@@ -1285,7 +1288,7 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
         .map_err(replay_parse_failure)?;
         if matches!(mode, ReplayMode::ReferenceOutput)
             && transform_chain_uses_implicit_c14n(
-                classify_uri(uri) == UriClass::External,
+                super::super::uri::dereferences_to_octets(uri),
                 &transforms,
             )
         {

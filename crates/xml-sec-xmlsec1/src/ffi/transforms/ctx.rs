@@ -1670,22 +1670,25 @@ unsafe fn select_fragment(
         // literal of `xpointer(id('...'))` below: a quote would end the
         // literal and a parenthesis or circumflex change the scheme data
         // (XPointer Framework section 3.1, `escaped`). libxmlsec1 refuses
-        // the quote and parentheses before it consults the enabled list;
-        // the circumflex is refused alike.
+        // the quote, parentheses and `%` (no XML Name holds one, and a later
+        // percent-decoding could turn an escape into those) before it
+        // consults the enabled list; the circumflex is refused alike.
         if !scheme
             && !visa3d
             && fragment[1..]
                 .iter()
-                .any(|byte| matches!(byte, b'\'' | b'(' | b')' | b'^'))
+                .any(|byte| matches!(byte, b'\'' | b'(' | b')' | b'^' | b'%'))
         {
-            errors::other(
+            // libxmlsec1's `xmlSecOtherError2`: the message as it is.
+            errors::report(
                 location,
-                errors::R_INVALID_FORMAT,
                 std::ptr::null(),
-                Some(&format!(
+                std::ptr::null(),
+                errors::R_INVALID_FORMAT,
+                &format!(
                     "invalid character in barename xpointer fragment: uri={}",
                     String::from_utf8_lossy(uri)
-                )),
+                ),
             );
             return -1;
         }
@@ -2446,13 +2449,13 @@ pub(crate) unsafe fn run_pre_executes(
 }
 
 /// The octets of the external resource `uri` names, read through the
-/// caller's input callbacks as a chain with no transform reads it, the
-/// whole resource for an empty fragment and refused before any read for a
-/// fragment selecting part of it, which octets cannot: under the URI classes
-/// `prefs` enables and those of the operation `scope` describes, within what
-/// is left of its external-resource budgets, which the read charges. A core
-/// operation is handed these octets, as it performs no I/O itself. `None`
-/// after a report.
+/// caller's input callbacks as a chain with no transform reads it: the
+/// resource without its fragment, which the core selects in when the
+/// operation's policy dereferences such fragments and refuses otherwise,
+/// under the URI classes `prefs` enables and those of the operation `scope`
+/// describes, within what is left of its external-resource budgets, which
+/// the read charges. A core operation is handed these octets, as it performs
+/// no I/O itself. `None` after a report.
 ///
 /// # Safety
 /// `prefs` is an initialized context; `here` a live node of `doc`.
@@ -2464,23 +2467,7 @@ pub(crate) unsafe fn read_resource(
     scope: &mut ResourceScope<'_>,
 ) -> Option<Vec<u8>> {
     let location = here!("xmlSecTransformCtxUriExecute");
-    let mut parts = uri.splitn(2, |&byte| byte == b'#');
-    let base = parts.next().unwrap_or(uri);
-    // XMLDSig 1.1 section 4.4.3.2 leaves fragments of external resources
-    // optional; the core refuses them, so nothing is read for one.
-    if parts.next().is_some_and(|fragment| !fragment.is_empty()) {
-        errors::report(
-            location,
-            std::ptr::null(),
-            std::ptr::null(),
-            errors::R_INVALID_URI_TYPE,
-            &format!(
-                "fragment of an external resource is not supported: uri={}",
-                String::from_utf8_lossy(uri)
-            ),
-        );
-        return None;
-    }
+    let base = uri.splitn(2, |&byte| byte == b'#').next().unwrap_or(uri);
     // A limit that refused earlier work of the operation, a key lookup's
     // included, spent its budget: nothing more is read, and the refusal
     // names that limit.

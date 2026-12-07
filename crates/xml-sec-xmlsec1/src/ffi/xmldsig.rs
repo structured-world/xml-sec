@@ -629,13 +629,13 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxDebugDump(
             if has_data((*ctx).result) {
                 write_stream(output, "== Result - start buffer:\n");
                 xmlSecBufferDebugHexDump((*ctx).result, output);
-                write_stream(output, "\n== Result - end buffer\n");
+                write_stream(output, "\n== Result - end buffer:\n");
             }
             let pre_sign = xmlSecDSigCtxGetPreSignBuffer(ctx);
             if (*ctx).flags & FLAGS_STORE_SIGNATURE != 0 && has_data(pre_sign) {
                 write_stream(output, "== PreSign data - start buffer:\n");
                 xmlSecBufferDebugHexDump(pre_sign, output);
-                write_stream(output, "\n== PreSign data - end buffer\n");
+                write_stream(output, "\n== PreSign data - end buffer:\n");
             }
         }
     });
@@ -819,6 +819,9 @@ pub(crate) unsafe extern "C" fn xmlSecDSigReferenceCtxInitialize(
             let parent = &mut *dsig_ctx;
             context.dsig_ctx = dsig_ctx;
             context.origin = origin;
+            // The application's data reaches each Reference context, as it
+            // reaches its transform context below.
+            context.user_data = parent.user_data;
             if xmlSecTransformCtxInitialize(&raw mut context.transform_ctx) < 0 {
                 errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxInitialize");
                 return -1;
@@ -1035,13 +1038,13 @@ pub(crate) unsafe extern "C" fn xmlSecDSigReferenceCtxDebugDump(
             if has_data(context.result) {
                 write_stream(output, "== Result - start buffer:\n");
                 xmlSecBufferDebugHexDump(context.result, output);
-                write_stream(output, "\n== Result - end buffer\n");
+                write_stream(output, "\n== Result - end buffer:\n");
             }
             let pre_digest = xmlSecDSigReferenceCtxGetPreDigestBuffer(ctx);
             if has_data(pre_digest) {
                 write_stream(output, "== PreDigest data - start buffer:\n");
                 xmlSecBufferDebugHexDump(pre_digest, output);
-                write_stream(output, "\n== PreDigest data - end buffer\n");
+                write_stream(output, "\n== PreDigest data - end buffer:\n");
             }
         }
     });

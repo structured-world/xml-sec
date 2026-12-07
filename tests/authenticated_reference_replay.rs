@@ -401,6 +401,57 @@ fn current_query_admits_external_uri_scratch_before_lookup_output() {
 }
 
 #[test]
+fn external_fragment_replay_keeps_its_diagnostics_in_query_storage() {
+    // A replayed fragment of an external resource that names no element, or
+    // that no reading selects, fails with a diagnostic held in the query's
+    // storage, as the same failures of a same-document fragment are: a caller
+    // keeping the error keeps nothing outside the query's account.
+    use xml_sec::policy::{ExternalResourceFragments, VerificationPolicy};
+    for (fragment, expected) in [
+        ("missing", "AccountedElementNotFound"),
+        ("xpointer(bad)", "AccountedUnsupportedUri"),
+    ] {
+        let uri = format!("https://example.test/doc.xml#{fragment}");
+        let (xml, key) = signed_manifest(&uri, "http://www.w3.org/2001/04/xmlenc#sha256", "");
+        let document = XmlDocument::parse(xml).unwrap();
+        let resources =
+            BTreeMap::from([("https://example.test/doc.xml".to_owned(), b"<r/>".to_vec())]);
+        let request = VerificationRequest {
+            external_resources: Some(&resources),
+            ..Default::default()
+        };
+        let mut policy = VerificationPolicy::default();
+        policy.transforms.external_resource_fragments = ExternalResourceFragments::Dereference;
+        let context = VerifyContext::new()
+            .policy(policy)
+            .key(&key)
+            .allowed_uri_types(UriTypeSet::ALL)
+            .process_manifests(true);
+        with_verified_request(&document, &context, &request, &account(), |session| {
+            let current = Memory::new(Arc::new(MemoryAccount::new(1 << 20, 1 << 24)));
+            session
+                .with_query(
+                    session.evidence().signatures()[0].identity(),
+                    &current,
+                    |selected| {
+                        let result = selected.replay_reference(
+                            session.view().node_for_id("inside", &[]).unwrap(),
+                            ReplayMode::ReferenceOutput,
+                            &mut |_: &[u8]| Ok::<_, ()>(()),
+                        );
+                        let error = format!("{result:?}");
+                        assert!(error.contains(expected), "{fragment}: {error}");
+                        Ok::<_, ()>(())
+                    },
+                )
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn current_query_base64_charges_local_and_aggregate_once() {
     // Memory and a narrower Execution must pay the same aggregate cost.
     // Exact local work succeeds; one less refuses before receiver effects.

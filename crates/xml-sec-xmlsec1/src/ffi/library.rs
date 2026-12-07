@@ -177,6 +177,89 @@ pub(crate) unsafe extern "C" fn xmlSecStrlen(text: *const u8) -> usize {
         .len()
 }
 
+/// `xmlSecPrintfOneString`: `tmpl` with its first `%s` replaced by `text`,
+/// in a new string the caller frees with libxml2's allocator; null on
+/// failure.
+///
+/// # Safety
+/// `tmpl` and `text` are null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecPrintfOneString(tmpl: *const u8, text: *const u8) -> *mut u8 {
+    contain(std::ptr::null_mut(), || {
+        let here = here!("xmlSecPrintfOneString");
+        errors::check!(
+            !tmpl.is_null(),
+            "xmlSecPrintfOneString",
+            c"tmpl != NULL",
+            std::ptr::null_mut()
+        );
+        errors::check!(
+            !text.is_null(),
+            "xmlSecPrintfOneString",
+            c"str != NULL",
+            std::ptr::null_mut()
+        );
+        // SAFETY: both NUL-terminated.
+        let (template, fragment) = unsafe {
+            (
+                std::ffi::CStr::from_ptr(tmpl.cast()).to_bytes(),
+                std::ffi::CStr::from_ptr(text.cast()).to_bytes(),
+            )
+        };
+        let at = template.windows(2).position(|pair| pair == b"%s");
+        errors::check!(
+            at.is_some(),
+            "xmlSecPrintfOneString",
+            c"insertionPoint != NULL",
+            std::ptr::null_mut()
+        );
+        let at = at.expect("checked above");
+        // libxmlsec1 measures both with `xmlStrlen`, an `int`.
+        let int_max = usize::try_from(c_int::MAX).expect("c_int fits usize");
+        if template.len() > int_max - 1 {
+            errors::size_more_than(
+                here,
+                std::ptr::null(),
+                "templateLen",
+                template.len(),
+                int_max - 1,
+            );
+            return std::ptr::null_mut();
+        }
+        let fragment_max = int_max - template.len() + 1;
+        if fragment.len() > fragment_max {
+            errors::size_more_than(
+                here,
+                std::ptr::null(),
+                "fragmentLen",
+                fragment.len(),
+                fragment_max,
+            );
+            return std::ptr::null_mut();
+        }
+        let size = template.len() - 2 + fragment.len() + 1;
+        let output = super::malloc(size).cast::<u8>();
+        if output.is_null() {
+            errors::malloc_failed(here, std::ptr::null(), size);
+            return std::ptr::null_mut();
+        }
+        let tail = &template[at + 2..];
+        // SAFETY: `output` holds `size` bytes, exactly the three parts and
+        // the NUL.
+        unsafe {
+            output.copy_from_nonoverlapping(template.as_ptr(), at);
+            output
+                .add(at)
+                .copy_from_nonoverlapping(fragment.as_ptr(), fragment.len());
+            output
+                .add(at + fragment.len())
+                .copy_from_nonoverlapping(tail.as_ptr(), tail.len());
+            output.add(size - 1).write(0);
+        }
+        output
+    })
+}
+
 /// `xmlSecCheckVersionExt`: 1 when a caller built against libxmlsec1
 /// `major.minor.subminor` can use this library under `mode`, otherwise 0
 /// with libxmlsec1's report.

@@ -221,15 +221,44 @@ fn use_with_fields_set_from_each_other_survive() {
 }
 
 #[test]
-fn a_bounded_name_reads_only_up_to_its_nul() {
-    // `name_size` bounds the read; a NUL before it ends the name, and the
-    // bytes past the NUL need not exist.
-    let name = b"ab\0";
-    // SAFETY: a key created and destroyed here; the name has a NUL within
-    // the allocation, as the contract requires.
+fn checking_a_value_the_key_already_holds_in_its_list_detaches_it() {
+    // Data the key owns in its list, passed to a key that has a value, is
+    // destroyed as libxmlsec1 documents, after it leaves the list: a freed
+    // entry left there would be used and freed again by the key, and the
+    // key's value stays as it was.
+    use super::{xmlSecKeyCheckAndSetValue, xmlSecKeyGetData};
+    // SAFETY: objects created and destroyed here.
     unsafe {
         let key = hmac_key(c"k");
-        assert_eq!(xmlSecKeySetNameEx(key, name.as_ptr(), 1024), 0);
+        let listed = xmlSecKeyDataCreate(symkeys::aes());
+        assert_eq!(
+            xmlSecKeyDataBinaryValueSetBuffer(listed, [0x31; 16].as_ptr(), 16),
+            0
+        );
+        assert_eq!(xmlSecKeyAdoptData(key, listed), 0);
+        let mut req = std::mem::MaybeUninit::<XmlSecKeyReq>::zeroed();
+        assert_eq!(xmlSecKeyReqInitialize(req.as_mut_ptr()), 0);
+        let value = xmlSecKeyGetValue(key);
+        assert_eq!(xmlSecKeyCheckAndSetValue(key, listed, req.as_mut_ptr()), 0);
+        assert!(xmlSecKeyGetData(key, symkeys::aes()).is_null());
+        assert_eq!(xmlSecKeyGetValue(key), value);
+        xmlSecKeyReqFinalize(req.as_mut_ptr());
+        xmlSecKeyDestroy(key);
+    }
+}
+
+#[test]
+fn a_sized_name_leaves_out_its_terminating_nul_and_refuses_an_inner_one() {
+    // The name is an identity store lookups compare as a NUL-terminated
+    // string: a size counting the terminating NUL names the same key, while
+    // a NUL inside the name would make it match a shorter requested name, so
+    // it is refused and the key keeps its name.
+    // SAFETY: a key created and destroyed here; each name holds its size.
+    unsafe {
+        let key = hmac_key(c"k");
+        assert_eq!(xmlSecKeySetNameEx(key, c"ab".as_ptr().cast(), 3), 0);
+        assert_eq!(CStr::from_ptr(xmlSecKeyGetName(key).cast()), c"ab");
+        assert_eq!(xmlSecKeySetNameEx(key, b"a\0b".as_ptr(), 3), -1);
         assert_eq!(CStr::from_ptr(xmlSecKeyGetName(key).cast()), c"ab");
         xmlSecKeyDestroy(key);
     }

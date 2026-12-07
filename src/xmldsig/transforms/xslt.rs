@@ -533,9 +533,8 @@ impl<S: TransformScratch> crate::xml_input_shared::DecodeStorage for WorkspaceDe
 /// simplified stylesheet (XSLT 1.0 section 2.3) is not accepted.
 /// <https://www.w3.org/TR/xmldsig-core1/#sec-XSLT>
 pub(super) fn is_stylesheet_element(element: crate::xml::dom::Node<'_, '_>) -> bool {
-    const XSLT_NS: &str = "http://www.w3.org/1999/XSL/Transform";
     let name = element.tag_name();
-    name.namespace() == Some(XSLT_NS) && matches!(name.name(), "stylesheet" | "transform")
+    super::is_xslt_stylesheet_name(name.namespace(), name.name())
 }
 
 /// Append `value`, writing each byte `escape` maps as its reference and the runs

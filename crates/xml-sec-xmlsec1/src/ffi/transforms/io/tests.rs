@@ -193,13 +193,13 @@ fn resource_of_the_limit_is_read_and_one_more_refused() {
 }
 
 /// A context's `uriReadBytesLimit` fails a URI once the octets read from it
-/// reach the limit, as libxmlsec1 checks it after each read: one octet less
-/// is read whole. Zero leaves the policy's limit alone.
+/// exceed the limit, as libxmlsec1 checks it after each read: a resource of
+/// exactly the limit is read whole. Zero leaves the policy's limit alone.
 #[test]
-fn the_context_limit_fails_a_uri_that_reaches_it() {
-    LEFT.store(9, Ordering::Relaxed);
-    assert_eq!(read_resource_within(10), Some(9));
+fn the_context_limit_fails_a_uri_that_exceeds_it() {
     LEFT.store(10, Ordering::Relaxed);
+    assert_eq!(read_resource_within(10), Some(10));
+    LEFT.store(11, Ordering::Relaxed);
     assert_eq!(read_resource_within(10), None);
     LEFT.store(10, Ordering::Relaxed);
     assert_eq!(read_resource_within(0), Some(10));

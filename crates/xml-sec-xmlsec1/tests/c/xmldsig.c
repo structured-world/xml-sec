@@ -241,23 +241,29 @@ static void callbacks(void) {
 }
 
 static const char resource[] = "detached payload read through the caller's callbacks";
+/* An XML resource a fragment selects in; xml:id is an ID without a DTD or a
+ * registration in both libraries. */
+static const char xml_resource[] =
+    "<doc><a xml:id=\"target\">text<!--note--></a><b>outside</b></doc>";
+static const char *resource_data = resource;
 static size_t resource_position;
 
 static int match_resource(const char *uri) {
     return strncmp(uri, "example:", 8) == 0;
 }
 
+/* The callbacks are asked for the resource, never its fragment. */
 static void *open_resource(const char *uri) {
-    (void)uri;
+    resource_data = strcmp(uri, "example:doc.xml") == 0 ? xml_resource : resource;
     resource_position = 0;
     return &resource_position;
 }
 
 static int read_resource(void *context, char *buffer, int len) {
-    size_t left = sizeof(resource) - 1 - resource_position;
+    size_t left = strlen(resource_data) - resource_position;
     size_t count = left < (size_t)len ? left : (size_t)len;
     (void)context;
-    memcpy(buffer, resource + resource_position, count);
+    memcpy(buffer, resource_data + resource_position, count);
     resource_position += count;
     return (int)count;
 }
@@ -280,6 +286,32 @@ static void detached(void) {
     printf("detached\n");
     printf("  register: %d\n", xmlSecIORegisterCallbacks(match_resource, open_resource,
                                                          read_resource, close_resource));
+    ctx->signKey = hmac_key();
+    ctx->enabledReferenceUris = xmlSecTransformUriTypeAny;
+    printf("  sign: %d\n", xmlSecDSigCtxSign(ctx, signature));
+    dump("  signed", doc);
+    xmlSecDSigCtxDestroy(ctx);
+    ctx = xmlSecDSigCtxCreate(NULL);
+    ctx->signKey = hmac_key();
+    ctx->enabledReferenceUris = xmlSecTransformUriTypeAny;
+    printf("  verify: %d", xmlSecDSigCtxVerify(ctx, signature));
+    printf(" status=%s\n", xmlSecDSigCtxGetStatusString(ctx->status));
+    xmlSecDSigCtxDestroy(ctx);
+    xsFreeDoc(doc);
+}
+
+/* A reference to the element a bare-name fragment selects in an external
+ * XML resource the callbacks read: the resource is parsed and the element,
+ * without its comment, digested through the implicit Canonical XML 1.0. */
+static void detached_fragment(void) {
+    xmlDocPtr doc = xsNewDoc(BAD_CAST "1.0");
+    xmlNodePtr signature =
+        xmlSecTmplSignatureCreate(doc, xmlSecTransformExclC14NId, xmlSecTransformHmacSha256Id, NULL);
+    xmlSecDSigCtxPtr ctx = xmlSecDSigCtxCreate(NULL);
+    xsDocSetRootElement(doc, signature);
+    xmlSecTmplSignatureAddReference(signature, xmlSecTransformSha256Id, NULL,
+                                    BAD_CAST "example:doc.xml#target", NULL);
+    printf("detached fragment\n");
     ctx->signKey = hmac_key();
     ctx->enabledReferenceUris = xmlSecTransformUriTypeAny;
     printf("  sign: %d\n", xmlSecDSigCtxSign(ctx, signature));
@@ -515,6 +547,7 @@ int main(void) {
     callbacks();
     detached();
     detached_added();
+    detached_fragment();
     manifest();
     kem_signature_vector("enveloping-sha256-hmac-sha256-kt-ml-kem-512", "ml-kem-512-key.pem",
                          "TestKeyName-ml-kem-512");

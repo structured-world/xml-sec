@@ -3,12 +3,13 @@
 use super::PolicyIdentity;
 use super::clock::Instant;
 use super::{
-    AbsentPrefixList, DhKeyValueGroup, DigestAlgorithm, EmptyX509Values, KemContentAuthentication,
-    KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm, KeyEstablishmentPolicy,
-    KeySourceKind, KeySourcePolicy, PolicyViolation, RelationshipTargetModeSemantics,
-    RequestSelections, RsaPssPermission, SameDocumentIdSemantics, SignatureAlgorithm,
-    SigningPolicy, TransformPolicy, TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy,
-    UriTypeSet, VerificationPolicy, X509NameSyntax, XadesSyntax, XsltStylesheetSemantics,
+    AbsentPrefixList, DhKeyValueGroup, DigestAlgorithm, EmptyX509Values, ExternalResourceFragments,
+    KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm,
+    KeyEstablishmentPolicy, KeySourceKind, KeySourcePolicy, PolicyViolation,
+    RelationshipTargetModeSemantics, RequestSelections, RsaPssPermission, SameDocumentIdSemantics,
+    SignatureAlgorithm, SigningPolicy, TransformPolicy, TrustAnchorSigner,
+    UnknownX509CertificateSemantics, UriPolicy, UriTypeSet, VerificationPolicy, X509NameSyntax,
+    XadesSyntax, XsltStylesheetSemantics,
 };
 #[cfg(feature = "xmlenc")]
 use super::{
@@ -685,9 +686,12 @@ fn profile_transforms(compatibility: bool, breadth: Breadth) -> TransformPolicy 
         // otherwise writes what
         // the specification recommends; byte-for-byte libxmlsec1 templates
         // are the business of the C library and the xmlsec1 command.
+        // libxmlsec1 parses an external resource a fragment selects in and
+        // applies the fragment, where the other profiles refuse it.
         TransformPolicy {
             xslt_stylesheet_semantics: XsltStylesheetSemantics::Libxmlsec1,
             relationship_target_mode_semantics: RelationshipTargetModeSemantics::Libxmlsec1,
+            external_resource_fragments: ExternalResourceFragments::Dereference,
             ..TransformPolicy::default()
         }
     } else {

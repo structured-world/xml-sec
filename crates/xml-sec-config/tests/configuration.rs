@@ -1280,6 +1280,44 @@ fn empty_digest_input_reaches_the_compiled_snapshots() {
 }
 
 #[test]
+fn external_resource_fragments_reach_the_compiled_snapshots() {
+    // Refusing a fragment of an external resource is the default of the
+    // strict profiles, a restricting layer keeps it refused on top of the
+    // compatibility profile, and unknown names are schema errors.
+    use xml_sec::policy::ExternalResourceFragments;
+    let config = |base: &str, extra: &str| {
+        Configuration::from_str(
+            &format!("schema_version = 1\n[profiles.team]\nbase = '{base}'\n{extra}"),
+            LoadLimits::default(),
+        )
+    };
+    let decision = |base: &str, extra: &str| {
+        effective(&config(base, extra).expect("strict config"), "team")
+            .compiled()
+            .verification()
+            .unwrap()
+            .transforms
+            .external_resource_fragments
+    };
+    assert_eq!(decision("Modern", ""), ExternalResourceFragments::Refuse);
+    assert_eq!(
+        decision("XmlSecCompatible", ""),
+        ExternalResourceFragments::Dereference
+    );
+    assert_eq!(
+        decision(
+            "XmlSecCompatible",
+            "[profiles.team.verification.transforms]\nexternal_resource_fragments='Refuse'"
+        ),
+        ExternalResourceFragments::Refuse
+    );
+    assert!(matches!(
+        config("Modern", "[profiles.team.verification.transforms]\nexternal_resource_fragments='Sometimes'"),
+        Err(xml_sec_config::Error::Schema(message)) if message.contains("external_resource_fragments")
+    ));
+}
+
+#[test]
 fn generated_canonicalization_reaches_the_compiled_snapshots() {
     // How signing completes a node-set chain reaches the compiled signing
     // snapshot: explicit Exclusive C14N in every profile, the

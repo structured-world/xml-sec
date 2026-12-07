@@ -763,8 +763,10 @@ impl<'a> VerifyContext<'a> {
     /// The map is the complete external I/O boundary: verification never
     /// performs network or filesystem access. External URIs must also be
     /// enabled through [`UriTypeSet`]. Map keys are RFC 3986 resolved URI
-    /// identities: use normalized paths with dot segments removed and retain
-    /// query or fragment suffixes.
+    /// identities: use normalized paths with dot segments removed, retain
+    /// query suffixes and remove fragment suffixes, which select inside a
+    /// resource (section 3.5): bytes for `doc.xml#a` and `doc.xml#` are
+    /// supplied as `doc.xml`.
     pub fn external_resources(mut self, resources: &'a BTreeMap<String, Vec<u8>>) -> Self {
         self.external_resources = Some(ExternalResourceSet::Map(resources));
         self
@@ -1568,9 +1570,16 @@ fn bind_external_evidence(
         return;
     }
     // Without transforms a valid SHA-256 DigestValue was just compared against
-    // the digest of exactly these bytes, so it is their fingerprint.
+    // the digest of exactly these bytes, so it is their fingerprint; not when
+    // a fragment selected part of them, whose canonical form it digests.
+    let selects_fragment = reference
+        .uri
+        .as_deref()
+        .and_then(|uri| uri.split_once('#'))
+        .is_some_and(|(_, fragment)| !fragment.is_empty());
     let digested = (result.status == DsigStatus::Valid
         && reference.transforms.is_empty()
+        && !selects_fragment
         && reference.digest_method == DigestAlgorithm::Sha256)
         .then(|| <[u8; 32]>::try_from(reference.digest_value.as_slice()).ok())
         .flatten();
@@ -1898,9 +1907,13 @@ fn process_reference_with_options<C: VerificationCapture>(
             },
         )
         .map_err(ReferenceProcessingError::UriDereference)?;
-    // This Reference obtained the bytes of an external resource itself.
-    let external_payload = matches!(initial_data, super::TransformData::Resource { .. })
-        .then_some(ExternalPayload::Resident);
+    // This Reference obtained the bytes of an external resource itself,
+    // whether it digests them or the part a fragment selects in them.
+    let external_payload = matches!(
+        initial_data,
+        super::TransformData::Resource { .. } | super::TransformData::ResourceFragment { .. }
+    )
+    .then_some(ExternalPayload::Resident);
 
     // 2. Apply transform chain
     let source = reference_node.unwrap_or(signature_node);
@@ -2897,6 +2910,7 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
         let mut operations = storage.operations(count)?;
         let resolver = UriReferenceResolver::with_document_view(view, ctx.id_attributes)
             .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
+            .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
             .with_external_resource_limits(
                 ctx.policy.resources.max_external_resource_bytes,
                 ctx.policy.resources.max_external_resource_total_bytes,
@@ -3014,14 +3028,16 @@ fn verify_signature_view(
 }
 
 /// The resolver of a verification over `view`: the context's ID
-/// registrations and same-document semantics, its external resources within
-/// the policy's external-resource limits.
+/// registrations, same-document semantics and external-resource fragment
+/// decision, its external resources within the policy's external-resource
+/// limits.
 fn verification_resolver<'v, 'a: 'v>(
     view: DocumentView<'v>,
     ctx: &VerifyContext<'a>,
 ) -> UriReferenceResolver<'v> {
     let resolver = UriReferenceResolver::with_document_view(view, ctx.id_attributes)
         .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
+        .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
         .with_external_resource_limits(
             ctx.policy.resources.max_external_resource_bytes,
             ctx.policy.resources.max_external_resource_total_bytes,
@@ -3546,10 +3562,11 @@ fn record_reference_decisions<P, B>(
         AlgorithmRole::Digest,
         reference.digest_method.uri(),
     ));
-    let external = class == Some(UriClass::External);
-    for algorithm in
-        super::transforms::transform_algorithms(external, &reference.transforms, caller_nodes)
-    {
+    for algorithm in super::transforms::reference_transform_algorithms(
+        reference.uri.as_deref(),
+        &reference.transforms,
+        caller_nodes,
+    ) {
         operation.record_policy(PolicyDecision::algorithm(
             AlgorithmRole::Transform,
             algorithm,
@@ -5793,7 +5810,8 @@ fn materialize_raw_certificate<P: KeyInfoReferencePolicy>(
         });
         outcome.unavailable.push(UnavailableKeyResource {
             kind: super::ExternalResourceKind::RetrievalMethod,
-            key: resolved_uri.clone(),
+            // Listed under the key the lookup above used.
+            key: super::uri::resource_key(&resolved_uri).to_owned(),
             origin: None,
             direct: true,
         });
@@ -6864,12 +6882,13 @@ fn enforce_reference_policies(
                 enforce_transform_allowed(allowed_transforms, transform_uri)?;
             }
 
-            // External dereference has an octet-stream data type independent of
-            // whether the caller supplied the resource. Every transform then
+            // An external resource taken whole has an octet-stream data type
+            // independent of whether the caller supplied it; a fragment of it
+            // is a node set (XMLDSig 1.1 section 4.4.3.2). Every transform then
             // determines the next type, including implicit binary-to-node-set
             // adapters before XML-level transforms.
             if transform_chain_uses_implicit_c14n(
-                classify_uri(uri) == UriClass::External,
+                super::uri::dereferences_to_octets(uri),
                 &reference.transforms,
             ) {
                 enforce_transform_allowed(allowed_transforms, DEFAULT_IMPLICIT_C14N_URI)?;

@@ -98,11 +98,15 @@ impl SignContext<'_> {
             collect_signing_reference_inputs(document, &self.policy, &mut budgets, request)?;
         document.with_view(|view| {
             let doc = view.document();
-            let resolver = external.bind(
-                doc,
-                self.id_attributes,
-                self.policy.transforms.same_document_id_semantics,
-            );
+            let resolver = external
+                .bind(
+                    doc,
+                    self.id_attributes,
+                    self.policy.transforms.same_document_id_semantics,
+                )
+                .with_external_resource_fragments(
+                    self.policy.transforms.external_resource_fragments,
+                );
             let mut listed = Vec::new();
             for reference in inputs.signed_info.iter().chain(&inputs.manifests) {
                 let origin = signing_reference_origin(doc, reference)?;

@@ -221,6 +221,12 @@ static void stylesheet(void) {
     printf("  xslt: %d\n", xmlSecTmplTransformAddXsltStylesheet(
                                transform, BAD_CAST "<xsl:stylesheet xmlns:xsl='http://www.w3.org/1999/XSL/Transform' version='1.0'/>"));
     printf("  bad xslt: %d\n", xmlSecTmplTransformAddXsltStylesheet(transform, BAD_CAST "<a>"));
+    /* Only a stylesheet or transform root in the XSLT namespace is one. */
+    printf("  literal result root: %d\n",
+           xmlSecTmplTransformAddXsltStylesheet(transform, BAD_CAST "<a/>"));
+    printf("  transform root: %d\n",
+           xmlSecTmplTransformAddXsltStylesheet(
+               transform, BAD_CAST "<xsl:transform xmlns:xsl='http://www.w3.org/1999/XSL/Transform' version='1.0'/>"));
     dump_node("  tree", doc, transform);
     xsFreeDoc(doc);
 }

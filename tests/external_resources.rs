@@ -105,6 +105,19 @@ fn key_retrievals_are_listed_and_references_are_not() {
     );
 }
 
+/// A raw certificate named with an empty fragment is listed under the key
+/// verification looks it up by, which leaves the fragment out (RFC 3986
+/// section 3.5), so bytes supplied under the listed key are found.
+#[test]
+fn an_empty_fragment_is_left_out_of_a_listed_key() {
+    let xml = signature().replace(r#"URI="certs/leaf.der""#, r#"URI="certs/leaf.der#""#);
+    let listed =
+        listed(&VerifyContext::new().policy(policy()), &xml).expect("the listing completes");
+    assert_eq!(listed[0].kind, ExternalResourceKind::RetrievalMethod);
+    assert_eq!(listed[0].key, "certs/leaf.der");
+    assert_eq!(listed[0].uri.as_deref(), Some("certs/leaf.der#"));
+}
+
 /// The merlin vector naming its signing certificate by an external raw
 /// `RetrievalMethod` lists that certificate, never its external `Reference`.
 #[test]
@@ -362,6 +375,41 @@ mod decryption {
             .external_resources(&resources)
             .decrypt(&xml)
             .expect("every resource is supplied");
+        assert_eq!(
+            decrypted.output,
+            DecryptedContent::Bytes(b"external parts".to_vec())
+        );
+    }
+
+    /// A `CipherReference` naming its ciphertext with an empty fragment is
+    /// listed under the key decryption looks it up by, which leaves the
+    /// fragment out (RFC 3986 section 3.5): bytes supplied under the listed
+    /// keys decrypt.
+    #[test]
+    fn an_empty_fragment_is_left_out_of_a_listed_cipher_reference() {
+        let (xml, resources) = referenced();
+        let xml = xml.replace(r#"URI="content.bin""#, r#"URI="content.bin#""#);
+        let resolver = KekDecryptor::new(KEK);
+        let listed =
+            needed(&resolver, policy(), &BTreeMap::new(), &xml).expect("the listing completes");
+        let keys: Vec<_> = listed
+            .iter()
+            .map(|resource| resource.key.as_str())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "https://example.test/enc/key.bin",
+                "https://example.test/enc/content.bin"
+            ]
+        );
+        let listed = needed(&resolver, policy(), &resources, &xml).expect("the listing completes");
+        assert!(listed.is_empty(), "{listed:?}");
+        let decrypted = DecryptContext::new(&resolver)
+            .policy(policy())
+            .external_resources(&resources)
+            .decrypt(&xml)
+            .expect("the listed keys are supplied");
         assert_eq!(
             decrypted.output,
             DecryptedContent::Bytes(b"external parts".to_vec())

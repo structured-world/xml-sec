@@ -471,6 +471,14 @@ pub(crate) unsafe extern "C" fn xmlSecCryptoDLInit() -> c_int {
     contain(-1, || {
         // SAFETY: the list has a fixed address.
         if std::ptr::eq(unsafe { (*LIBRARIES.get()).id }, &raw const LIBRARY_LIST) {
+            errors::other(
+                here!("xmlSecCryptoDLInit"),
+                errors::R_DL_FAILED,
+                std::ptr::null(),
+                Some(
+                    "the dynamic loading engine is already initialized (xmlSecInit() was called more than once)",
+                ),
+            );
             return -1;
         }
         // SAFETY: the list has a fixed address and is not in use.

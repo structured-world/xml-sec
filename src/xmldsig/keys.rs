@@ -2812,6 +2812,37 @@ impl<'a> DhGroup<'a> {
 }
 
 impl KeyValueInfo {
+    /// Whether a DH value carries its `seed` and `pgenCounter` together, as
+    /// XML Encryption 1.1 section 5.6.1 groups them, so it reads back; every
+    /// other value holds no such pair and is paired.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::KeyValueInfo;
+    ///
+    /// let dh = |seed: Option<Vec<u8>>, pgen_counter: Option<Vec<u8>>| KeyValueInfo::Dh {
+    ///     p: None,
+    ///     q: None,
+    ///     generator: None,
+    ///     public: vec![0x07],
+    ///     seed,
+    ///     pgen_counter,
+    /// };
+    /// assert!(dh(None, None).dh_generation_paired());
+    /// assert!(dh(Some(vec![1]), Some(vec![2])).dh_generation_paired());
+    /// assert!(!dh(Some(vec![1]), None).dh_generation_paired());
+    /// ```
+    #[must_use]
+    pub fn dh_generation_paired(&self) -> bool {
+        match self {
+            Self::Dh {
+                seed, pgen_counter, ..
+            } => seed.is_some() == pgen_counter.is_some(),
+            _ => true,
+        }
+    }
+
     /// Whether `peer`, the other party's DH key value, is of this DH key's
     /// group, the one an agreement with this key computes in.
     ///

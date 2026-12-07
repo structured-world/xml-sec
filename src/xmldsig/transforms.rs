@@ -107,6 +107,28 @@ pub fn implemented_transform_uris() -> impl Iterator<Item = &'static str> {
     .into_iter()
 }
 
+/// Whether an element named `local_name` in `namespace` is an XSLT
+/// stylesheet: XSLT 1.0 section 2.2 recognizes only `stylesheet` or
+/// `transform` in the XSLT namespace, and reads any other root as a literal
+/// result document.
+///
+/// # Examples
+///
+/// ```
+/// use xml_sec::xmldsig::is_xslt_stylesheet_name;
+///
+/// let xslt = Some("http://www.w3.org/1999/XSL/Transform");
+/// assert!(is_xslt_stylesheet_name(xslt, "stylesheet"));
+/// assert!(is_xslt_stylesheet_name(xslt, "transform"));
+/// assert!(!is_xslt_stylesheet_name(xslt, "template"));
+/// assert!(!is_xslt_stylesheet_name(None, "stylesheet"));
+/// ```
+#[must_use]
+pub fn is_xslt_stylesheet_name(namespace: Option<&str>, local_name: &str) -> bool {
+    namespace == Some("http://www.w3.org/1999/XSL/Transform")
+        && matches!(local_name, "stylesheet" | "transform")
+}
+
 /// The implicit default canonicalization URI applied when no explicit C14N
 /// transform is present in a `<Reference>`.
 pub const DEFAULT_IMPLICIT_C14N_URI: &str = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315";
@@ -1116,6 +1138,7 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
         }
         ExecutionData::BorrowedBinary(bytes) => octets(bytes, 0, None),
         ExecutionData::Resource { bytes, uri } => octets(bytes, 0, Some(*uri)),
+        ExecutionData::ResourceFragment { .. } => return Err(unparsed_resource_fragment()),
         // XMLDSig 1.1 section 6.6.5 consumes octets; section 4.4.3.2 converts a
         // node-set input with inclusive C14N 1.0 first.
         // https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-XSLT
@@ -1904,6 +1927,9 @@ where
         super::uri::ReferenceInput::Binary { bytes, uri } => {
             ExecutionData::from_resource(bytes, uri)
         }
+        super::uri::ReferenceInput::Fragment {
+            bytes, selection, ..
+        } => ExecutionData::ResourceFragment { bytes, selection },
     };
     let context = TransformExecutionContext {
         document: Some(source.document()),
@@ -2008,7 +2034,7 @@ fn retain_visible_dependencies<K: super::types::projection::Keys, D: DomStorage>
     failure.map_or(Ok(()), |error| Err(error.into()))
 }
 
-pub(crate) trait TransformScratch: Scratch {
+pub(crate) trait TransformScratch: super::uri::UriScratch {
     type NodeKeys: Keys;
     type Decoder: crate::xml_input_shared::DecodeStorage;
     type Dom: NameStorage;
@@ -2206,6 +2232,13 @@ pub(crate) enum ExecutionData<'a, S: TransformScratch, D: DomStorage = NativeDom
     /// Octets in the query's storage already charged to the canonicalized
     /// output, which keeping them for the caller does not charge again.
     Canonical(S::Bytes),
+    /// External bytes and what a fragment selects in them; the chain parses
+    /// them before its first transform ([`execute_transform_chain`]), so no
+    /// transform or terminal ever receives this.
+    ResourceFragment {
+        bytes: &'a [u8],
+        selection: super::uri::ResourceSelection,
+    },
 }
 
 impl<'a> From<TransformData<'a>> for ExecutionData<'a, Native> {
@@ -2215,6 +2248,9 @@ impl<'a> From<TransformData<'a>> for ExecutionData<'a, Native> {
             TransformData::Binary(bytes) => Self::NativeBinary(bytes),
             TransformData::BorrowedBinary(bytes) => Self::BorrowedBinary(bytes),
             TransformData::Resource { bytes, uri } => Self::from_resource(bytes, uri),
+            TransformData::ResourceFragment {
+                bytes, selection, ..
+            } => Self::ResourceFragment { bytes, selection },
         }
     }
 }
@@ -2242,7 +2278,8 @@ impl<'a, S: TransformScratch, D: DomStorage> ExecutionData<'a, S, D> {
             #[cfg(feature = "xslt")]
             Self::Resource { bytes, .. } => Some(bytes),
             Self::Accounted(bytes) | Self::Canonical(bytes) => Some(bytes),
-            Self::Nodes(_) => None,
+            // Its octets are not what the fragment selects.
+            Self::Nodes(_) | Self::ResourceFragment { .. } => None,
         }
     }
     fn into_nodes(self) -> Result<Projection<'a, S::NodeKeys, D>, TransformError> {
@@ -2312,6 +2349,7 @@ impl TransformTerminal<Native> for CollectTerminal {
             ExecutionData::BorrowedBinary(bytes) => Ok(bytes.to_vec()),
             #[cfg(feature = "xslt")]
             ExecutionData::Resource { bytes, .. } => Ok(bytes.to_vec()),
+            ExecutionData::ResourceFragment { .. } => Err(unparsed_resource_fragment()),
             ExecutionData::Nodes(nodes) => {
                 let algorithm =
                     C14nAlgorithm::from_uri(DEFAULT_IMPLICIT_C14N_URI).expect("constant C14N URI");
@@ -2710,6 +2748,9 @@ impl<'a> ExecutionData<'a, Native> {
             Self::BorrowedBinary(bytes) => TransformData::BorrowedBinary(bytes),
             #[cfg(feature = "xslt")]
             Self::Resource { bytes, uri } => TransformData::Resource { bytes, uri },
+            Self::ResourceFragment { .. } => {
+                unreachable!("the chain parses a resource fragment before any transform")
+            }
         }
     }
 }
@@ -2773,6 +2814,21 @@ impl DependencyTracking {
             }
         }
         self.active_nodes = remapped;
+    }
+
+    /// Rebind dependencies to the parse of chain octets of `provenance`.
+    /// Untracked octets (an external resource) hold no node of the
+    /// signature's document, and `XPath` `here()` cannot cross into their parse,
+    /// so its dormant nodes are no longer readable.
+    fn enter_parse<D: DomStorage>(
+        &mut self,
+        document: &Document<'_, D>,
+        provenance: SignatureProvenance,
+    ) {
+        self.remap_reparsed(document);
+        if matches!(provenance, SignatureProvenance::Untracked) {
+            self.dormant_indexes.clear();
+        }
     }
 
     /// Record where each active dependency landed in canonical output; returns
@@ -3007,9 +3063,11 @@ pub(crate) fn execute_transforms_with_dependency_nodes<'a>(
         if let Some(node) = signature_node.document().get_node(node_id) {
             let belongs_to_input = match &initial_data {
                 TransformData::NodeSet(nodes) => nodes.contains(node),
+                // An external resource holds no node of the document.
                 TransformData::Binary(_)
                 | TransformData::BorrowedBinary(_)
-                | TransformData::Resource { .. } => false,
+                | TransformData::Resource { .. }
+                | TransformData::ResourceFragment { .. } => false,
             };
             if belongs_to_input {
                 active_nodes.push(TrackedDependencyNode {
@@ -3328,6 +3386,32 @@ where
     E: From<TransformError>,
     F: TransformTerminal<S, Output = T, Error = E>,
 {
+    let ChainStep {
+        enveloped_signature,
+        data,
+        provenance,
+    } = step;
+    let data = match data {
+        ExecutionData::ResourceFragment {
+            bytes, selection, ..
+        } => {
+            return resource_fragment_chain::<STREAM_FINAL_C14N, _, _, _, _, _>(
+                source_signature,
+                bytes,
+                &selection,
+                transforms,
+                dependency_tracking,
+                context,
+                finalize,
+            );
+        }
+        data => data,
+    };
+    let step = ChainStep {
+        enveloped_signature,
+        data,
+        provenance,
+    };
     // The caller's tree the chain starts on stays the document a caller
     // step's node set lands on, also after a step gave octets. Only a chain
     // with a caller step needs it; an empty set allocates nothing.
@@ -3347,6 +3431,94 @@ where
         transforms,
         dependency_tracking,
         caller_tree.as_ref(),
+        context,
+        finalize,
+    )
+}
+
+/// The diagnostic of a resource fragment reaching a consumer before the chain
+/// parsed it, which [`execute_transform_chain`] does first.
+fn unparsed_resource_fragment() -> TransformError {
+    TransformError::TypeMismatch {
+        expected: "NodeSet",
+        got: "ResourceFragment",
+    }
+}
+
+/// Run `transforms` over the node set `selection` picks in a parse of the
+/// external `bytes` (`doc.xml#id`). The bytes are decoded and parsed as a
+/// node-set transform reparses octets: under the operation's XML input
+/// settings and parse work budget. The selection then takes the place of a
+/// same-document dereference, so the chain and its terminal see a node set;
+/// every element the ID search visits is charged to the node-filter budget.
+/// The parsed document outlives the chain, which runs in this frame.
+fn resource_fragment_chain<
+    const STREAM_FINAL_C14N: bool,
+    T,
+    E,
+    F,
+    S: TransformScratch,
+    I: Instruction,
+>(
+    source_signature: Node<'_, '_>,
+    bytes: &[u8],
+    selection: &super::uri::ResourceSelection,
+    transforms: &[I],
+    mut dependency_tracking: Option<DependencyTracking>,
+    context: &TransformExecutionContext<'_, S>,
+    finalize: F,
+) -> Result<TransformChainOutput<T>, E>
+where
+    E: From<TransformError>,
+    F: TransformTerminal<S, Output = T, Error = E>,
+{
+    // The enveloped-signature transform removes the Signature from the
+    // document it sits in, which a parsed resource is not.
+    reject_untracked_enveloped(transforms, context)?;
+    let xml = decode_binary_input(bytes, context)?;
+    let settings = DocumentParseSettings {
+        allow_dtd: context.options.internal_dtd_allowed(),
+        ..context.budget.xml_parse_settings
+    };
+    let document = context
+        .scratch
+        .parse_xml(xml.as_ref(), settings, context.xml_parse)?;
+    context.state.document_reparsed();
+    let node_filter = &context.budget.node_filter;
+    let (root, with_comments) = match selection.select(&document, || node_filter.charge(1))? {
+        super::uri::SelectedNode::Found(node, with_comments) => (node, with_comments),
+        super::uri::SelectedNode::Missing => {
+            // Held in the chain's storage: a replay's diagnostic stays
+            // charged to its account.
+            return Err(context
+                .scratch
+                .diagnostic(
+                    super::uri::UriFailureKind::MissingId,
+                    &[selection.id().unwrap_or_default()],
+                )
+                .into());
+        }
+    };
+    let nodes = Projection::subtree(
+        root,
+        with_comments,
+        &context.budget.node_set_materialization,
+        context.scratch.node_keys(),
+    )?;
+    // No node of the operation's document is in an external resource, and
+    // XPath here() cannot cross into it from the parsed resource, so neither
+    // active nor dormant signature nodes are inputs of the rest of the chain.
+    if let Some(tracking) = &mut dependency_tracking {
+        tracking.active_nodes.clear();
+        tracking.dormant_indexes.clear();
+    }
+    run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
+        source_signature,
+        ChainStep::untracked(None, ExecutionData::Nodes(nodes)),
+        transforms,
+        dependency_tracking,
+        // A parse of external octets holds no node of a caller's tree.
+        None,
         context,
         finalize,
     )
@@ -3415,7 +3587,7 @@ where
             context.scratch.node_keys(),
         )?;
         if let Some(tracking) = &mut dependency_tracking {
-            tracking.remap_reparsed(&document);
+            tracking.enter_parse(&document, provenance);
         }
         let remapped = remap_enveloped_signature(&document, provenance, enveloped_signature)?;
         return run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
@@ -3636,6 +3808,26 @@ pub(crate) fn transform_algorithms(
         .chain(implicit.then_some(DEFAULT_IMPLICIT_C14N_URI))
 }
 
+/// [`transform_algorithms`] of the chain over what the `Reference` `uri`
+/// gives, in a document naming the caller's nodes when `caller_nodes`.
+pub(crate) fn reference_transform_algorithms<'t>(
+    uri: Option<&str>,
+    transforms: &'t [Transform],
+    caller_nodes: bool,
+) -> impl Iterator<Item = &'t str> {
+    let (initial_binary, caller_nodes) = reference_input(uri, caller_nodes);
+    transform_algorithms(initial_binary, transforms, caller_nodes)
+}
+
+/// Whether the `Reference` `uri` gives octets, and whether a node set it
+/// gives holds the caller's nodes in a document naming them (`caller_nodes`).
+fn reference_input(uri: Option<&str>, caller_nodes: bool) -> (bool, bool) {
+    (
+        uri.is_some_and(super::uri::dereferences_to_octets),
+        caller_nodes && uri.is_none_or(super::uri::dereferences_in_document),
+    )
+}
+
 /// Whether a caller step taking either data receives a node set as its
 /// implicit C14N: a node set without the caller's nodes, which a document
 /// not naming them (`caller_nodes` false) gives, and which a chain gives
@@ -3787,35 +3979,33 @@ pub(crate) fn parse_reference_transforms_with_budget(
 }
 
 /// The chain of `transforms_node` over the input its holding `Reference` or
-/// `CipherReference` names: a dereference outside the document gives octets.
+/// `CipherReference` names: an external resource taken whole gives octets.
 pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
     transforms_node: Node<'a, 'a>,
     container_namespace: &str,
     signature_budget: &mut XPathSignatureParseBudget,
     scratch: &S,
 ) -> Result<S::Values<S::Instruction>, TransformError> {
-    let initial_binary = transforms_node
+    let uri = transforms_node
         .parent()
-        .and_then(|reference| reference.attribute("URI"))
-        .is_some_and(|uri| !uri.is_empty() && !uri.starts_with('#'));
+        .and_then(|reference| reference.attribute("URI"));
     parse_reference_transforms_over(
         transforms_node,
         container_namespace,
         signature_budget,
         scratch,
-        initial_binary,
+        uri,
     )
 }
 
-/// The chain of `transforms_node` over input that is octets when
-/// `initial_binary`, for a caller that names the input itself (a replay over
-/// a URI of its own).
+/// The chain of `transforms_node` over what `uri` gives, for a caller that
+/// names the input itself (a replay over a URI of its own).
 pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
     transforms_node: Node<'a, 'a>,
     container_namespace: &str,
     signature_budget: &mut XPathSignatureParseBudget,
     scratch: &S,
-    initial_binary: bool,
+    uri: Option<&str>,
 ) -> Result<S::Values<S::Instruction>, TransformError> {
     // Validate that we received a <ds:Transforms> element.
     if !transforms_node.is_element() {
@@ -3834,10 +4024,8 @@ pub(crate) fn parse_reference_transforms_over<'a, S: ParseStorage<'a>>(
 
     let mut chain = scratch.values();
     let mut xpath_state = XPathParseState::new(signature_budget);
-    let mut kinds = ChainKinds::start(
-        initial_binary,
-        names_caller_nodes(transforms_node.document().root()),
-    );
+    let mut kinds =
+        ChainKinds::for_reference(uri, names_caller_nodes(transforms_node.document().root()));
 
     scratch.charge(transforms_node.children().len())?;
     for child in transforms_node.children() {
@@ -4355,6 +4543,15 @@ impl ChainKinds {
             reparsed: !caller_tree,
             caller_tree,
         }
+    }
+
+    /// The data the `Reference` `uri` gives a chain in a document naming the
+    /// caller's nodes when `caller_nodes`: an external resource taken whole
+    /// gives octets, a fragment of one a parse of it, and a same-document
+    /// URI (or none) the document's own node set.
+    pub(crate) fn for_reference(uri: Option<&str>, caller_nodes: bool) -> Self {
+        let (initial_binary, caller_nodes) = reference_input(uri, caller_nodes);
+        Self::start(initial_binary, caller_nodes)
     }
 
     /// Whether the data here is octets.

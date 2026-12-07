@@ -12,15 +12,15 @@ use xml_sec::{
         AbsentPrefixList, CertificateSignatureAlgorithms, CertificateValidityModel,
         CompiledPolicies, DetachedDigestAttestation, DhKeyValueGroup, DsaKeyPolicy,
         EcdsaSignatureValueEncoding, EmptyDigestInput, EmptyX509Values, ExtendedKeyPurpose,
-        GeneratedCanonicalization, HmacPolicy, Instant, KemContentAuthentication,
-        KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm, KeyEstablishmentPolicy,
-        KeyNameSemantics, KeySourceKind, KeySourcePolicy, KeyTrustPolicy, ManifestProcessing,
-        OpcRelationshipEdition, PolicySet, PolicyValidity, RelationshipTargetModeSemantics,
-        RequestSelections, ResourcePolicy, RsaKeyPolicy, RsaPssPermission, SameDocumentIdSemantics,
-        SignatureConstraints, SigningPolicy, TimestampTokenEncoding, TransformPolicy,
-        TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy,
-        VerificationTrustMode, X509NameSyntax, XadesSyntax, XmlInputPolicy,
-        XsltStylesheetSemantics,
+        ExternalResourceFragments, GeneratedCanonicalization, HmacPolicy, Instant,
+        KemContentAuthentication, KemSignatureTrust, KeyAgreementAlgorithm, KeyDerivationAlgorithm,
+        KeyEstablishmentPolicy, KeyNameSemantics, KeySourceKind, KeySourcePolicy, KeyTrustPolicy,
+        ManifestProcessing, OpcRelationshipEdition, PolicySet, PolicyValidity,
+        RelationshipTargetModeSemantics, RequestSelections, ResourcePolicy, RsaKeyPolicy,
+        RsaPssPermission, SameDocumentIdSemantics, SignatureConstraints, SigningPolicy,
+        TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner,
+        UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy, VerificationTrustMode,
+        X509NameSyntax, XadesSyntax, XmlInputPolicy, XsltStylesheetSemantics,
     },
     provider::{KeyEncapsulationAlgorithm, X509SignatureAlgorithm},
     xmldsig::{
@@ -279,6 +279,14 @@ fn transforms(p: &mut TransformPolicy, v: &Value, of: TransformTable) -> Result<
                     SameDocumentIdSemantics::Specification,
                     SameDocumentIdSemantics::XmlSecBarename,
                     SameDocumentIdSemantics::XmlSecVisa3d
+                );
+            }
+            "external_resource_fragments" => {
+                p.external_resource_fragments = choice!(
+                    value,
+                    key,
+                    ExternalResourceFragments::Refuse,
+                    ExternalResourceFragments::Dereference
                 );
             }
             "opc_relationship_edition" => {
@@ -983,6 +991,10 @@ fn transform_snapshot(p: &TransformPolicy, of: TransformTable) -> Value {
         (
             "same_document_id_semantics".into(),
             named(p.same_document_id_semantics),
+        ),
+        (
+            "external_resource_fragments".into(),
+            named(p.external_resource_fragments),
         ),
         (
             "opc_relationship_edition".into(),
@@ -1879,6 +1891,23 @@ mod tests {
         );
         assert_eq!(
             direction(field, Some(&refuse), Some(&accept)),
+            Direction::Relaxing
+        );
+    }
+
+    #[test]
+    fn refusing_external_resource_fragments_is_restrictive() {
+        // Refusing a fragment of an external resource removes a capability;
+        // dereferencing it again restores one.
+        let field = "verification.transforms.external_resource_fragments";
+        let dereference = Value::String("Dereference".into());
+        let refuse = Value::String("Refuse".into());
+        assert_eq!(
+            direction(field, Some(&dereference), Some(&refuse)),
+            Direction::Restrictive
+        );
+        assert_eq!(
+            direction(field, Some(&refuse), Some(&dereference)),
             Direction::Relaxing
         );
     }

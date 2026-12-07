@@ -293,7 +293,8 @@ unsafe fn key_method(
             }
         }
         if ctx.enc_key.is_null()
-            || xmlSecKeyMatch(ctx.enc_key, std::ptr::null(), &raw mut (*read).key_req) == 0
+            // `xmlSecKeyMatch` is tri-state: only 1 is a match.
+            || xmlSecKeyMatch(ctx.enc_key, std::ptr::null(), &raw mut (*read).key_req) != 1
         {
             let method = c_text((*(*ctx.enc_method).id).name).unwrap_or("NULL");
             errors::other(

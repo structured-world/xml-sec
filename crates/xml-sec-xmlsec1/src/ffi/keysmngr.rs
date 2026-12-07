@@ -588,13 +588,33 @@ pub(crate) unsafe extern "C" fn xmlSecKeyStoreFindKey(
             c"keyInfoCtx != NULL",
             std::ptr::null_mut()
         );
+        let klass = klass.expect("checked above");
+        let Some(find) = klass.find_key else {
+            // A store that cannot look keys up by name says so, apart from
+            // one that found no key.
+            unsupported_lookup(here!("xmlSecKeyStoreFindKey"), klass, "name-based");
+            return std::ptr::null_mut();
+        };
         // SAFETY: a valid store's method.
-        klass
-            .and_then(|klass| klass.find_key)
-            .map_or(std::ptr::null_mut(), |find| unsafe {
-                find(store, name, ctx)
-            })
+        unsafe { find(store, name, ctx) }
     })
+}
+
+/// libxmlsec1's report of a store klass without the `kind` key lookup.
+fn unsupported_lookup(here: errors::Here, klass: &XmlSecKeyStoreKlass, kind: &str) {
+    let name = if klass.name.is_null() {
+        "NULL".into()
+    } else {
+        // SAFETY: a non-null klass name is NUL-terminated.
+        unsafe { std::ffi::CStr::from_ptr(klass.name.cast()) }.to_string_lossy()
+    };
+    errors::report(
+        here,
+        std::ptr::null(),
+        std::ptr::null(),
+        errors::R_NOT_IMPLEMENTED,
+        &format!("keys store \"{name}\" does not support {kind} key lookup"),
+    );
 }
 
 /// `xmlSecKeyStoreFindKeyFromX509Data`: the store klass's key for the X.509
@@ -630,12 +650,17 @@ pub(crate) unsafe extern "C" fn xmlSecKeyStoreFindKeyFromX509Data(
             c"keyInfoCtx != NULL",
             std::ptr::null_mut()
         );
+        let klass = klass.expect("checked above");
+        let Some(find) = klass.find_key_from_x509_data else {
+            unsupported_lookup(
+                here!("xmlSecKeyStoreFindKeyFromX509Data"),
+                klass,
+                "X.509 data-based",
+            );
+            return std::ptr::null_mut();
+        };
         // SAFETY: a valid store's method.
-        klass
-            .and_then(|klass| klass.find_key_from_x509_data)
-            .map_or(std::ptr::null_mut(), |find| unsafe {
-                find(store, x509_data, ctx)
-            })
+        unsafe { find(store, x509_data, ctx) }
     })
 }
 

@@ -274,7 +274,75 @@ fn a_reparsed_node_set_reaches_a_step_as_its_implicit_conversion() {
     };
     assert!(names_conversion(&reparsed));
     // The document's own node set crosses as it is.
-    assert!(!names_conversion(&[either]));
+    assert!(!names_conversion(core::slice::from_ref(&either)));
+    // A fragment of an external resource selects in a parse of it, which a
+    // step taking either receives as its implicit C14N: the signing and
+    // verification audits name the conversion there.
+    let audited = |uri| {
+        super::super::reference_transform_algorithms(
+            Some(uri),
+            core::slice::from_ref(&either),
+            true,
+        )
+        .any(|algorithm| algorithm == DEFAULT_IMPLICIT_C14N_URI)
+    };
+    assert!(!audited("#target"));
+    assert!(audited("doc.xml#target"));
+}
+
+/// A fragment of an external resource selects in a parse of that resource,
+/// never in the caller's tree, so in a document naming the caller's nodes a
+/// step taking and giving either still gives octets there; a same-document
+/// URI hands it the caller's node set.
+#[cfg(feature = "owned-tree")]
+#[test]
+fn an_external_fragment_holds_no_node_of_the_callers_tree() {
+    use super::super::super::caller::{CallerDataKind, CallerTransformShape};
+    use super::super::{
+        AdmittedCallers, Transform, XPathSignatureParseBudget, parse_reference_transforms_in,
+    };
+    let policy = VerificationPolicy::default();
+    let either = CallerTransformShape {
+        input: CallerDataKind::Either,
+        output: CallerDataKind::Either,
+    };
+    let gives = |uri: &str| {
+        let tree = crate::document::owned_tree::OwnedTree::parse_with_policy(
+            &alloc::format!(
+                r#"<Reference xmlns="http://www.w3.org/2000/09/xmldsig#" URI="{uri}"><Transforms><Transform Algorithm="urn:test:step"/></Transforms></Reference>"#
+            ),
+            &policy,
+        )
+        .expect("the document parses");
+        let document = crate::XmlDocument::from_external_tree(Box::new(tree), &policy)
+            .expect("the tree projects");
+        document.with_view(|view| {
+            let transforms = view
+                .document()
+                .root_element()
+                .children()
+                .find(crate::xml::dom::Node::is_element)
+                .expect("Transforms");
+            let mut budget = XPathSignatureParseBudget::default();
+            budget.admit_callers(AdmittedCallers {
+                algorithms: alloc::vec![("urn:test:step".into(), either)],
+                elements: Vec::new(),
+            });
+            let chain = parse_reference_transforms_in(
+                transforms,
+                crate::xmldsig::parse::XMLDSIG_NS,
+                &mut budget,
+                &crate::c14n::scratch::Native,
+            )
+            .expect("the chain parses");
+            let [Transform::Caller(step)] = chain.as_slice() else {
+                panic!("{chain:?}");
+            };
+            step.shape().output
+        })
+    };
+    assert_eq!(gives("doc.xml#target"), CallerDataKind::Octets);
+    assert_eq!(gives("#target"), CallerDataKind::NodeSet);
 }
 
 /// The list of the caller's nodes is held in the operation's scratch storage:

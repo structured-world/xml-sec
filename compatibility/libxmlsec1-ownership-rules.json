@@ -93,9 +93,9 @@
     },
     {
       "id": "strings",
-      "names": ["xmlSecBase64Encode", "xmlSecBnToString", "xmlSecBnToHexString", "xmlSecBnToDecString", "xmlSecGetNodeContentAndTrim", "xmlSecGetQName", "xmlSecQName2IntegerGetStringFromInteger", "xmlSecQName2BitMaskGetStringFromBitMask", "xmlSecX509SerialNumberWrite"],
+      "names": ["xmlSecBase64Encode", "xmlSecBnToString", "xmlSecBnToHexString", "xmlSecBnToDecString", "xmlSecGetNodeContentAndTrim", "xmlSecGetQName", "xmlSecQName2IntegerGetStringFromInteger", "xmlSecQName2BitMaskGetStringFromBitMask", "xmlSecX509SerialNumberWrite", "xmlSecPrintfOneString"],
       "returns": {"kind": "owned", "release": "xmlFree"},
-      "rationale": "Documented as freed with xmlFree (base64.c, bn.c, xmltree.c, x509_helpers.c); xmlSecGetNodeContentAndTrim returns the xmlNodeGetContent allocation."
+      "rationale": "Documented as freed with xmlFree (base64.c, bn.c, xmltree.c, x509_helpers.c, xmlsec.c); xmlSecGetNodeContentAndTrim returns the xmlNodeGetContent allocation."
     },
     {
       "id": "template-roots",
@@ -227,9 +227,9 @@
     },
     {
       "id": "key-value",
-      "names": ["xmlSecKeySetValue"],
+      "names": ["xmlSecKeySetValue", "xmlSecKeyCheckAndSetValue"],
       "parameters": ["value"],
-      "rationale": "The key destroys its previous value and keeps the new one (keys.c)."
+      "rationale": "The key destroys its previous value and keeps the new one (keys.c); xmlSecKeyCheckAndSetValue destroys the value instead when the key already has one, and leaves it to the caller on failure."
     },
     {
       "id": "list-items",

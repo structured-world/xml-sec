@@ -137,6 +137,19 @@ pub enum TransformData<'a> {
         /// Resolved RFC 3986 identity of that map entry, not a filesystem path.
         uri: &'a str,
     },
+    /// The part a fragment selects inside caller-owned detached bytes
+    /// (`doc.xml#id`), admitted by
+    /// [`crate::policy::ExternalResourceFragments::Dereference`]: the transform
+    /// chain parses the bytes as XML and starts from the selected node set.
+    /// It is neither octets nor a node set until then.
+    ResourceFragment {
+        /// Original bytes supplied by the caller's external-resource map.
+        bytes: &'a [u8],
+        /// Resolved RFC 3986 identity of that map entry, without the fragment.
+        uri: &'a str,
+        /// What the fragment selects in the parsed bytes.
+        selection: super::uri::ResourceSelection,
+    },
 }
 
 impl core::fmt::Debug for TransformData<'_> {
@@ -150,6 +163,16 @@ impl core::fmt::Debug for TransformData<'_> {
                 .field("bytes", &bytes.len())
                 .field("uri", uri)
                 .finish(),
+            Self::ResourceFragment {
+                bytes,
+                uri,
+                selection,
+            } => f
+                .debug_struct("ResourceFragment")
+                .field("bytes", &bytes.len())
+                .field("uri", uri)
+                .field("selection", selection)
+                .finish(),
         }
     }
 }
@@ -158,7 +181,8 @@ impl<'a> TransformData<'a> {
     /// Convert to `NodeSet`, returning an error if this is `Binary` data.
     ///
     /// # Errors
-    /// Returns `TypeMismatch` for owned, borrowed or resource binary data.
+    /// Returns `TypeMismatch` for owned, borrowed or resource binary data,
+    /// and for a resource fragment, which only a transform chain parses.
     pub fn into_node_set(self) -> Result<NodeSet<'a>, TransformError> {
         match self {
             Self::NodeSet(ns) => Ok(ns),
@@ -168,13 +192,18 @@ impl<'a> TransformData<'a> {
                     got: "Binary",
                 })
             }
+            Self::ResourceFragment { .. } => Err(TransformError::TypeMismatch {
+                expected: "NodeSet",
+                got: "ResourceFragment",
+            }),
         }
     }
 
     /// Convert to binary bytes, returning an error if this is a `NodeSet`.
     ///
     /// # Errors
-    /// Returns `TypeMismatch` if the value is a node set.
+    /// Returns `TypeMismatch` if the value is a node set, or a resource
+    /// fragment, whose octets are not what the fragment selects.
     pub fn into_binary(self) -> Result<Vec<u8>, TransformError> {
         match self {
             Self::Binary(b) => Ok(b),
@@ -183,6 +212,10 @@ impl<'a> TransformData<'a> {
             Self::NodeSet(_) => Err(TransformError::TypeMismatch {
                 expected: "Binary",
                 got: "NodeSet",
+            }),
+            Self::ResourceFragment { .. } => Err(TransformError::TypeMismatch {
+                expected: "Binary",
+                got: "ResourceFragment",
             }),
         }
     }

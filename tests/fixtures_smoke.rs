@@ -262,7 +262,9 @@ fn fixture_file_count_matches_expected() {
         // their provenance note. Upstream's signature-context vectors add
         // both placements for twelve methods and three documents with two contexts.
         // The PTB calibration certificate adds its unsigned and signed forms.
-        ("xmldsig", 429),
+        // The first-key-wins vector adds its signature, template, certificate
+        // and key.
+        ("xmldsig", 433),
         ("saml", 2),
         // Complete Merlin, Phaos and Aleksey snapshots, plus shared XDH keys.
         // Agreement recipes additionally need all 66 EC and 12 DHX key files.

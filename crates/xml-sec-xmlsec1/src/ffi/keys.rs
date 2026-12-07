@@ -734,6 +734,11 @@ pub(crate) unsafe extern "C" fn xmlSecKeyReqDebugDump(
                     req.key_bits_size
                 ),
             );
+            // An embedded list is valid once initialized with its klass.
+            if !req.key_use_with_list.id.is_null() {
+                write_stream(output, "==== keyUseWithList:\n");
+                xmlSecPtrListDebugDump(&raw mut req.key_use_with_list, output);
+            }
         }
     });
 }
@@ -770,6 +775,9 @@ pub(crate) unsafe extern "C" fn xmlSecKeyReqDebugXmlDump(
                     req.key_type, req.key_usage, req.key_bits_size
                 ),
             );
+            if !req.key_use_with_list.id.is_null() {
+                xmlSecPtrListDebugXmlDump(&raw mut req.key_use_with_list, output);
+            }
             write_stream(output, "</KeyReq>\n");
         }
     });
@@ -1030,12 +1038,13 @@ pub(crate) unsafe extern "C" fn xmlSecKeySetName(key: *mut XmlSecKey, name: *con
     })
 }
 
-/// `xmlSecKeySetNameEx`: replaces the key's name with the first
-/// `name_size` bytes of `name` (up to a NUL), or none for an empty name.
+/// `xmlSecKeySetNameEx`: replaces the key's name with the `name_size` bytes
+/// of `name` (a terminating NUL among them is left out), or none for an
+/// empty name. A NUL inside the name is refused: the name is an identity
+/// that store lookups compare as a NUL-terminated string.
 ///
 /// # Safety
-/// `key` is null or a key; `name` null or holding `name_size` bytes or a
-/// NUL before them.
+/// `key` is null or a key; `name` null or holding `name_size` bytes.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn xmlSecKeySetNameEx(
     key: *mut XmlSecKey,
@@ -1045,23 +1054,29 @@ pub(crate) unsafe extern "C" fn xmlSecKeySetNameEx(
     contain(-1, || {
         check!(!key.is_null(), "xmlSecKeySetNameEx", c"key != NULL", -1);
         let here = here!("xmlSecKeySetNameEx");
-        // SAFETY: a key; `name` holds `name_size` bytes or a NUL before
-        // them, so the scan reads no further than the first of the two.
-        // libxml2's `xmlStrndup` stops at a NUL too. The copy is made before
-        // the old name is released: `name` may point into it.
+        // SAFETY: a key; `name` holds `name_size` bytes. The copy is made
+        // before the old name is released: `name` may point into it.
         unsafe {
             let owned = &mut *key;
             let copy = if name.is_null() || name_size == 0 {
                 std::ptr::null_mut()
             } else {
-                if c_int::try_from(name_size).is_err() {
-                    errors::size_to_int_impossible(here, name_size);
+                let mut bytes = std::slice::from_raw_parts(name, name_size);
+                if let [rest @ .., 0] = bytes {
+                    bytes = rest;
+                }
+                if c_int::try_from(bytes.len()).is_err() {
+                    errors::size_to_int_impossible(here, bytes.len());
                     return -1;
                 }
-                let end = (0..name_size)
-                    .find(|&at| *name.add(at) == 0)
-                    .unwrap_or(name_size);
-                let bytes = std::slice::from_raw_parts(name, end);
+                if bytes.contains(&0) {
+                    errors::invalid_data(
+                        here,
+                        std::ptr::null(),
+                        "the key name contains an embedded NUL byte",
+                    );
+                    return -1;
+                }
                 let copy = duplicate(bytes);
                 if copy.is_null() {
                     // libxmlsec1 reports the allocation, not the string:
@@ -1139,6 +1154,85 @@ pub(crate) unsafe extern "C" fn xmlSecKeySetValue(
                 xmlSecKeyDataDestroy(owned.value);
             }
             owned.value = value;
+        }
+        0
+    })
+}
+
+/// `xmlSecKeyCheckAndSetValue`: sets `value` as the key's value when the key
+/// has none and `value` matches `key_req`; a key that already has a value
+/// keeps it and `value` is released (the first value wins). On failure the
+/// caller still owns `value`.
+///
+/// # Safety
+/// `key` is null or a key; `value` null or key data the key may own;
+/// `key_req` null or initialized requirements.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecKeyCheckAndSetValue(
+    key: *mut XmlSecKey,
+    value: *mut XmlSecKeyData,
+    key_req: *mut XmlSecKeyReq,
+) -> c_int {
+    contain(-1, || {
+        let here = here!("xmlSecKeyCheckAndSetValue");
+        check!(
+            !key.is_null(),
+            "xmlSecKeyCheckAndSetValue",
+            c"key != NULL",
+            -1
+        );
+        check!(
+            !value.is_null(),
+            "xmlSecKeyCheckAndSetValue",
+            c"value != NULL",
+            -1
+        );
+        // SAFETY: non-null key data.
+        let valid = unsafe { super::keysdata::data_valid(value) };
+        check!(
+            valid,
+            "xmlSecKeyCheckAndSetValue",
+            c"xmlSecKeyDataIsValid(value)",
+            -1
+        );
+        check!(
+            !key_req.is_null(),
+            "xmlSecKeyCheckAndSetValue",
+            c"keyReq != NULL",
+            -1
+        );
+        // SAFETY: a key, valid key data and initialized requirements.
+        unsafe {
+            let current = (*key).value;
+            if std::ptr::eq(current, value) {
+                return 0;
+            }
+            if !current.is_null() {
+                // The value is destroyed, as libxmlsec1 documents; data the
+                // key holds in its list leaves the list first, so no freed
+                // entry stays behind.
+                if let Some(pos) = find_data(key, (*value).id).filter(|&pos| {
+                    std::ptr::eq(xmlSecPtrListGetItem((*key).data_list, pos), value.cast())
+                }) {
+                    super::list::xmlSecPtrListRemoveAndReturn((*key).data_list, pos);
+                }
+                xmlSecKeyDataDestroy(value);
+                return 0;
+            }
+            let name = klass_name((*value).id).cast::<std::ffi::c_char>();
+            if xmlSecKeyReqMatchKeyValue(key_req, value) != 1 {
+                errors::other(
+                    here,
+                    errors::R_INVALID_KEY_DATA,
+                    name,
+                    Some("key data does not match the key requirements"),
+                );
+                return -1;
+            }
+            if xmlSecKeySetValue(key, value) < 0 {
+                errors::internal(here, name, c"xmlSecKeySetValue");
+                return -1;
+            }
         }
         0
     })

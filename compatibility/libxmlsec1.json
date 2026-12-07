@@ -27271,6 +27271,16 @@
     },
     {
       "kind": "export-function",
+      "name": "xmlSecKeyCheckAndSetValue",
+      "source": "include/xmlsec/keys.h",
+      "detail": "XMLSEC_EXPORT int xmlSecKeyCheckAndSetValue (xmlSecKeyPtr key, xmlSecKeyDataPtr value, xmlSecKeyReqPtr keyReq);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYS_H"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "export-function",
       "name": "xmlSecKeyCopy",
       "source": "include/xmlsec/keys.h",
       "detail": "XMLSEC_EXPORT int xmlSecKeyCopy (xmlSecKeyPtr keyDst, xmlSecKeyPtr keySrc);",
@@ -28812,6 +28822,16 @@
       "detail": "XMLSEC_EXPORT int xmlSecPrintXmlString (FILE * file, const xmlChar * str);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "classification": "binary-c-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecPrintfOneString",
+      "source": "include/xmlsec/xmlsec.h",
+      "detail": "XMLSEC_EXPORT xmlChar * xmlSecPrintfOneString (const xmlChar* tmpl, const xmlChar* str);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLSEC_H"
       ],
       "classification": "binary-c-surface"
     },

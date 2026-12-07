@@ -812,13 +812,6 @@ pub(crate) unsafe fn verify_and_adopt(
             errors::internal(here, x509_name(), c"xmlSecOpenSSLX509CertGetKey");
             return Err(());
         }
-        // A verified certificate whose key the requirements refuse fails the
-        // read, as libxmlsec1 refuses it after verification.
-        if super::super::keys::xmlSecKeyReqMatchKeyValue(&raw mut (*ctx).key_req, value) != 1 {
-            errors::internal(here, x509_name(), c"xmlSecKeyReqMatchKeyValue");
-            xmlSecKeyDataDestroy(value);
-            return Err(());
-        }
         // A validity the target's `time_t` cannot hold fails the read, as
         // libxmlsec1's conversion of the certificate's times fails it.
         let (Some(not_before), Some(not_after)) = (
@@ -829,8 +822,10 @@ pub(crate) unsafe fn verify_and_adopt(
             xmlSecKeyDataDestroy(value);
             return Err(());
         };
-        if super::super::keys::xmlSecKeySetValue(key, value) < 0 {
-            errors::internal(here, x509_name(), c"xmlSecKeySetValue");
+        // A verified certificate whose key the requirements refuse fails the
+        // read: no unrelated key is expected in the `KeyInfo`.
+        if super::super::keys::xmlSecKeyCheckAndSetValue(key, value, &raw mut (*ctx).key_req) < 0 {
+            errors::internal(here, x509_name(), c"xmlSecKeyCheckAndSetValue");
             xmlSecKeyDataDestroy(value);
             return Err(());
         }
@@ -969,9 +964,30 @@ unsafe fn read_children(
             true
         };
         let mut done = read();
-        if done && !found.is_null() && xmlSecKeySwap(key, found) < 0 {
-            errors::internal(here, x509_name(), c"xmlSecKeySwap");
-            done = false;
+        // The manager's key joins `key` only when it meets the requirements:
+        // otherwise `key` stays as it was, so a later `KeyInfo` child can
+        // still supply a value (the first matching value wins).
+        if done && !found.is_null() {
+            match super::super::keys::xmlSecKeyMatch(
+                found,
+                std::ptr::null(),
+                &raw mut (*ctx).key_req,
+            ) {
+                matched if matched < 0 => {
+                    errors::internal(here, std::ptr::null(), c"xmlSecKeyMatch");
+                    done = false;
+                }
+                1 if xmlSecKeySwap(key, found) < 0 => {
+                    errors::other(
+                        here,
+                        errors::R_INVALID_KEY_DATA,
+                        std::ptr::null(),
+                        Some("key data does not match the key requirements"),
+                    );
+                    done = false;
+                }
+                _ => {}
+            }
         }
         if !found.is_null() {
             xmlSecKeyDestroy(found);

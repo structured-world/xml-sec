@@ -1232,6 +1232,10 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecKeyCheckAndSetValue",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecKeyCopy",
       "kind": "function"
     },
@@ -2849,6 +2853,10 @@
     },
     {
       "name": "xmlSecPrintXmlString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecPrintfOneString",
       "kind": "function"
     },
     {

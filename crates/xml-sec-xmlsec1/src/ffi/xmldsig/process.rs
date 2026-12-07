@@ -780,6 +780,7 @@ unsafe fn read_signed_info(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) -> Optio
             errors::invalid_node(here, cur, "SignatureMethod", std::ptr::null());
             return None;
         }
+        (*ctx.c14n_method).operation = ctx.operation;
         (*ctx.sign_method).operation = ctx.operation;
         let first = cur;
         let mut count = 0_usize;
@@ -853,7 +854,8 @@ unsafe fn read_key(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode, pinned: &Pinned)
             }
         }
         if ctx.sign_key.is_null()
-            || xmlSecKeyMatch(ctx.sign_key, std::ptr::null(), &raw mut (*read).key_req) == 0
+            // `xmlSecKeyMatch` is tri-state: only 1 is a match.
+            || xmlSecKeyMatch(ctx.sign_key, std::ptr::null(), &raw mut (*read).key_req) != 1
         {
             errors::other(here, errors::R_KEY_NOT_FOUND, std::ptr::null(), None);
             mark_failed(ctx, FAILURE_KEY_NOT_FOUND);

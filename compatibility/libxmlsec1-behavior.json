@@ -233,7 +233,7 @@
       "donor_anchors": [
         {
           "source": "src/xpath.c",
-          "needle": "xmlSecTransformXPathNodeRead(xmlSecTransformPtr transform, xmlNodePtr node, xmlSecTransformCtxPtr transformCtx)"
+          "needle": "xmlSecTransformXPathNodeRead(\n    xmlSecTransformPtr transform,\n    xmlNodePtr node,\n    xmlSecTransformCtxPtr transformCtx\n)"
         },
         {
           "source": "src/xpath.c",

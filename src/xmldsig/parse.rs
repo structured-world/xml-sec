@@ -2629,19 +2629,20 @@ fn parse_dh_key_value(
         .ok_or_else(|| ParseError::InvalidStructure("DHKeyValue requires Public".into()))?;
     let seed = take("seed")?;
     let pgen_counter = take("pgenCounter")?;
-    if seed.is_some() != pgen_counter.is_some() || children.next().is_some() {
-        return Err(ParseError::InvalidStructure(
-            "DHKeyValue children do not match the XMLEnc schema order".into(),
-        ));
-    }
-    Ok(KeyValueInfo::Dh {
+    let value = KeyValueInfo::Dh {
         p,
         q,
         generator,
         public,
         seed,
         pgen_counter,
-    })
+    };
+    if !value.dh_generation_paired() || children.next().is_some() {
+        return Err(ParseError::InvalidStructure(
+            "DHKeyValue children do not match the XMLEnc schema order".into(),
+        ));
+    }
+    Ok(value)
 }
 
 fn take_dsa_crypto_binary(
