@@ -2794,6 +2794,21 @@ impl DependencyTracking {
         self.active_nodes = remapped;
     }
 
+    /// Rebind dependencies to the parse of chain octets of `provenance`.
+    /// Untracked octets (an external resource) hold no node of the
+    /// signature's document, and `XPath` `here()` cannot cross into their parse,
+    /// so its dormant nodes are no longer readable.
+    fn enter_parse<D: DomStorage>(
+        &mut self,
+        document: &Document<'_, D>,
+        provenance: SignatureProvenance,
+    ) {
+        self.remap_reparsed(document);
+        if matches!(provenance, SignatureProvenance::Untracked) {
+            self.dormant_indexes.clear();
+        }
+    }
+
     /// Record where each active dependency landed in canonical output; returns
     /// the position of `tracked_element` when it was serialized.
     fn record_canonical_positions(
@@ -3463,9 +3478,12 @@ where
         &context.budget.node_set_materialization,
         context.scratch.node_keys(),
     )?;
-    // No node of the operation's document is in an external resource.
+    // No node of the operation's document is in an external resource, and
+    // XPath here() cannot cross into it from the parsed resource, so neither
+    // active nor dormant signature nodes are inputs of the rest of the chain.
     if let Some(tracking) = &mut dependency_tracking {
         tracking.active_nodes.clear();
+        tracking.dormant_indexes.clear();
     }
     run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
         source_signature,
@@ -3542,7 +3560,7 @@ where
             context.scratch.node_keys(),
         )?;
         if let Some(tracking) = &mut dependency_tracking {
-            tracking.remap_reparsed(&document);
+            tracking.enter_parse(&document, provenance);
         }
         let remapped = remap_enveloped_signature(&document, provenance, enveloped_signature)?;
         return run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
@@ -3914,7 +3932,7 @@ pub(crate) fn parse_reference_transforms_with_budget(
 }
 
 /// The chain of `transforms_node` over the input its holding `Reference` or
-/// `CipherReference` names: a dereference outside the document gives octets.
+/// `CipherReference` names: an external resource taken whole gives octets.
 pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
     transforms_node: Node<'a, 'a>,
     container_namespace: &str,
@@ -3924,7 +3942,7 @@ pub(crate) fn parse_reference_transforms_in<'a, S: ParseStorage<'a>>(
     let initial_binary = transforms_node
         .parent()
         .and_then(|reference| reference.attribute("URI"))
-        .is_some_and(|uri| !uri.is_empty() && !uri.starts_with('#'));
+        .is_some_and(super::uri::dereferences_to_octets);
     parse_reference_transforms_over(
         transforms_node,
         container_namespace,

@@ -21,7 +21,7 @@ use super::transforms::{
     XPathSignatureParseBudget, map_c14n_resource_policy_violation, transform_chain_produces_binary,
     validate_signing_transform_policy, validate_xpath_namespace_budget_with_resources,
 };
-use super::uri::validate_signing_reference_uri;
+use super::uri::{dereferences_to_octets, validate_signing_reference_uri};
 use super::{
     BASE64_TRANSFORM_URI, DigestAlgorithm, ENVELOPED_SIGNATURE_URI, SignatureAlgorithm,
     SignatureContext, Transform, XPATH_FILTER2_TRANSFORM_URI, XPATH_TRANSFORM_URI, XPathExpression,
@@ -1120,9 +1120,8 @@ fn validate_reference_transforms(
         }
         .into());
     }
-    let initial_binary = !reference.uri.is_empty() && !reference.uri.starts_with('#');
     validate_signing_transform_policy(
-        initial_binary,
+        dereferences_to_octets(&reference.uri),
         &generated_transforms,
         policy.transforms.admission(),
     )?;
@@ -1337,9 +1336,8 @@ fn reference_transforms_for_generation(
     generated: crate::policy::GeneratedCanonicalization,
 ) -> Vec<Transform> {
     let mut transforms = reference.transforms.clone();
-    let initial_binary = !reference.uri.is_empty() && !reference.uri.starts_with('#');
     if generated != crate::policy::GeneratedCanonicalization::Implicit
-        && !transform_chain_produces_binary(initial_binary, &transforms)
+        && !transform_chain_produces_binary(dereferences_to_octets(&reference.uri), &transforms)
     {
         transforms.push(Transform::C14n(C14nAlgorithm::new(
             super::sign::GENERATED_C14N_MODE,

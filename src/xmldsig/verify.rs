@@ -763,8 +763,10 @@ impl<'a> VerifyContext<'a> {
     /// The map is the complete external I/O boundary: verification never
     /// performs network or filesystem access. External URIs must also be
     /// enabled through [`UriTypeSet`]. Map keys are RFC 3986 resolved URI
-    /// identities: use normalized paths with dot segments removed and retain
-    /// query or fragment suffixes.
+    /// identities: use normalized paths with dot segments removed, retain
+    /// query suffixes and remove fragment suffixes, which select inside a
+    /// resource (section 3.5): bytes for `doc.xml#a` and `doc.xml#` are
+    /// supplied as `doc.xml`.
     pub fn external_resources(mut self, resources: &'a BTreeMap<String, Vec<u8>>) -> Self {
         self.external_resources = Some(ExternalResourceSet::Map(resources));
         self
@@ -3560,9 +3562,12 @@ fn record_reference_decisions<P, B>(
         AlgorithmRole::Digest,
         reference.digest_method.uri(),
     ));
-    let external = class == Some(UriClass::External);
+    let octets = reference
+        .uri
+        .as_deref()
+        .is_some_and(super::uri::dereferences_to_octets);
     for algorithm in
-        super::transforms::transform_algorithms(external, &reference.transforms, caller_nodes)
+        super::transforms::transform_algorithms(octets, &reference.transforms, caller_nodes)
     {
         operation.record_policy(PolicyDecision::algorithm(
             AlgorithmRole::Transform,
@@ -6878,12 +6883,13 @@ fn enforce_reference_policies(
                 enforce_transform_allowed(allowed_transforms, transform_uri)?;
             }
 
-            // External dereference has an octet-stream data type independent of
-            // whether the caller supplied the resource. Every transform then
+            // An external resource taken whole has an octet-stream data type
+            // independent of whether the caller supplied it; a fragment of it
+            // is a node set (XMLDSig 1.1 section 4.4.3.2). Every transform then
             // determines the next type, including implicit binary-to-node-set
             // adapters before XML-level transforms.
             if transform_chain_uses_implicit_c14n(
-                classify_uri(uri) == UriClass::External,
+                super::uri::dereferences_to_octets(uri),
                 &reference.transforms,
             ) {
                 enforce_transform_allowed(allowed_transforms, DEFAULT_IMPLICIT_C14N_URI)?;

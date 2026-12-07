@@ -194,6 +194,15 @@ fn selects_external_fragment(uri: &str) -> bool {
         .is_some_and(|(_, fragment)| !fragment.is_empty())
 }
 
+/// Whether dereferencing the `Reference` `uri` gives octets: an external
+/// resource taken whole. A same-document URI and a fragment of an external
+/// resource give a node set (`XMLDSig` 1.1 section 4.4.3.2), so admission,
+/// generated canonicalization and the audit follow the data the chain
+/// receives; a policy refusing such fragments refuses them when dereferenced.
+pub(crate) fn dereferences_to_octets(uri: &str) -> bool {
+    !uri.is_empty() && !uri.starts_with('#') && !selects_external_fragment(uri)
+}
+
 /// The refusal dereferencing gives the resolved external `uri` when it
 /// selects part of its resource, so a listing never asks for bytes the
 /// operation could not take.
@@ -1039,10 +1048,12 @@ impl<'a> UriReferenceResolver<'a> {
         if selects_external_fragment(uri) {
             return Err(Native.diagnostic(UriFailureKind::ExternalFragment, &[uri]));
         }
+        // An empty fragment still names the resource by its fragment-free key.
+        let (resource, _) = split_fragment(uri);
         self.external_resource_budget.admit()?;
         let Some(bytes) = self
             .external_resources
-            .and_then(|resources| resources.key_material(uri))
+            .and_then(|resources| resources.key_material(resource))
         else {
             return Ok(None);
         };
@@ -2234,6 +2245,12 @@ mod tests {
         let resolver = UriReferenceResolver::new(&doc).with_external_resources(&resources);
         assert_eq!(
             resolver.key_material_resource("urn:cert").unwrap(),
+            Some(&[0x30, 0x00][..])
+        );
+        // An empty fragment names the whole resource, looked up by the key
+        // that leaves the fragment out (RFC 3986 section 3.5).
+        assert_eq!(
+            resolver.key_material_resource("urn:cert#").unwrap(),
             Some(&[0x30, 0x00][..])
         );
     }

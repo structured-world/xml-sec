@@ -3607,9 +3607,9 @@ fn record_signing_reference(
         AlgorithmRole::Digest,
         reference.digest_method.uri(),
     ));
-    let external = class == super::UriClass::External;
+    let octets = super::uri::dereferences_to_octets(&reference.uri);
     for algorithm in
-        super::transforms::transform_algorithms(external, &reference.transforms, caller_nodes)
+        super::transforms::transform_algorithms(octets, &reference.transforms, caller_nodes)
     {
         operation.record_policy(PolicyDecision::algorithm(
             AlgorithmRole::Transform,
@@ -5096,9 +5096,8 @@ fn validate_signing_references(
                 uri: reference.digest_method.uri(),
             });
         }
-        let initial_binary = !reference.uri.is_empty() && !reference.uri.starts_with('#');
         validate_signing_transform_policy(
-            initial_binary,
+            super::uri::dereferences_to_octets(&reference.uri),
             &reference.transforms,
             policy.map_or_else(crate::policy::TransformAdmission::all, |policy| {
                 policy.transforms.admission()
@@ -5672,7 +5671,7 @@ fn generated_c14n_edits(
             })?;
             policy.check_digest_algorithm(digest_method)?;
 
-            let initial_binary = !structure.uri.is_empty() && !structure.uri.starts_with('#');
+            let initial_binary = super::uri::dereferences_to_octets(structure.uri);
             let transform_uris =
                 generation_transform_uris(structure.transforms_node, callers, initial_binary)?;
             if transform_uris.len() > policy.resources.max_transforms_per_reference {

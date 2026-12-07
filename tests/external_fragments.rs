@@ -263,6 +263,187 @@ fn an_enveloped_transform_over_an_external_fragment_fails() {
     );
 }
 
+/// The node set a fragment selects reaches digesting as a node set, so the
+/// implicit Canonical XML 1.0 conversion is admitted by the policy like any
+/// transform: a policy denying it refuses the reference in signing, in
+/// verification and in a verified session.
+#[test]
+fn a_policy_denying_the_implicit_canonicalization_refuses_a_fragment_reference() {
+    use xml_sec::xmldsig::{DEFAULT_IMPLICIT_C14N_URI, VerificationRequest, with_verified_request};
+
+    let names_implicit =
+        |error: &dyn std::fmt::Display| error.to_string().contains(DEFAULT_IMPLICIT_C14N_URI);
+    let key = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let mut denying = signing(ExternalResourceFragments::Dereference);
+    denying
+        .transforms
+        .denied_algorithms
+        .insert(DEFAULT_IMPLICIT_C14N_URI.to_owned());
+    let error = SignContext::new(&key)
+        .policy(denying)
+        .external_resources(&resources(RESOURCE))
+        .sign_template(&template("doc.xml#target", ""))
+        .expect_err("signing refuses the denied conversion");
+    assert!(names_implicit(&error), "{error}");
+
+    let signed = sign("doc.xml#target", "", RESOURCE);
+    let mut denying = verification(ExternalResourceFragments::Dereference);
+    denying
+        .transforms
+        .denied_algorithms
+        .insert(DEFAULT_IMPLICIT_C14N_URI.to_owned());
+    let verifier = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let error = VerifyContext::new()
+        .policy(denying.clone())
+        .key(&verifier)
+        .external_resources(&resources(RESOURCE))
+        .verify(&signed)
+        .expect_err("verification refuses the denied conversion");
+    assert!(names_implicit(&error), "{error}");
+
+    let document = xml_sec::XmlDocument::parse(signed).expect("the signed document parses");
+    let supplied = resources(RESOURCE);
+    let context = VerifyContext::new()
+        .policy(denying)
+        .key(&verifier)
+        .external_resources(&supplied);
+    let work = structured_asn1::memory::Memory::new(std::sync::Arc::new(
+        structured_asn1::memory::MemoryAccount::new(1 << 22, 1 << 28),
+    ));
+    // A session keeps each signature's failure in its evidence.
+    let outcome = with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &work,
+        |session| {
+            Ok(match session.evidence().signatures()[0].result() {
+                Ok(result) => Ok(result.status),
+                Err(error) => Err(error.to_string()),
+            })
+        },
+    )
+    .expect("the session completes");
+    match outcome {
+        Err(error) => assert!(names_implicit(&error), "{error}"),
+        Ok(status) => panic!("a verified session refuses the denied conversion: {status:?}"),
+    }
+}
+
+/// Signing completes a fragment reference like a same-document one: under
+/// the default generated canonicalization the node set ends in an explicit
+/// Exclusive C14N transform, which the audit names, never the implicit one.
+#[test]
+fn signing_writes_the_generated_canonicalization_after_a_fragment() {
+    use xml_sec::policy::{AlgorithmRole, PolicyDecision};
+    use xml_sec::xmldsig::DEFAULT_IMPLICIT_C14N_URI;
+
+    const EXCLUSIVE: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
+    let key = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    let mut policy = signing(ExternalResourceFragments::Dereference);
+    policy.transforms.generated_canonicalization = GeneratedCanonicalization::ExplicitExclusiveC14n;
+    let signed = SignContext::new(&key)
+        .policy(policy)
+        .external_resources(&resources(RESOURCE))
+        .sign_template(&template("doc.xml#target", ""))
+        .expect("the fragment is signed");
+    assert!(
+        signed.output.contains(&format!(
+            r#"<Transforms><Transform Algorithm="{EXCLUSIVE}"/></Transforms>"#
+        )),
+        "{}",
+        signed.output
+    );
+    let transforms: Vec<_> = signed
+        .policy
+        .decisions
+        .iter()
+        .filter_map(|decision| match decision {
+            PolicyDecision::Algorithm {
+                role: AlgorithmRole::Transform,
+                uri,
+            } => Some(uri.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(transforms.contains(&EXCLUSIVE), "{transforms:?}");
+    assert!(
+        !transforms.contains(&DEFAULT_IMPLICIT_C14N_URI),
+        "{transforms:?}"
+    );
+    assert_eq!(verify(&signed.output, RESOURCE), DsigStatus::Valid);
+}
+
+/// The verification audit names the implicit Canonical XML 1.0 conversion a
+/// fragment reference without transforms is digested through.
+#[test]
+fn the_audit_names_the_implicit_canonicalization_of_a_fragment() {
+    use xml_sec::policy::{AlgorithmRole, PolicyDecision};
+    use xml_sec::xmldsig::DEFAULT_IMPLICIT_C14N_URI;
+
+    let signed = sign("doc.xml#target", "", RESOURCE);
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let result = VerifyContext::new()
+        .policy(verification(ExternalResourceFragments::Dereference))
+        .key(&key)
+        .external_resources(&resources(RESOURCE))
+        .verify(&signed)
+        .expect("verification completes");
+    assert_eq!(result.status, DsigStatus::Valid);
+    assert!(result.policy.decisions.iter().any(|decision| matches!(
+        decision,
+        PolicyDecision::Algorithm { role: AlgorithmRole::Transform, uri }
+            if uri == DEFAULT_IMPLICIT_C14N_URI
+    )));
+}
+
+/// An `XPath` transform over a fragment reads only the parsed resource,
+/// which holds no node of the signature, so signing finds no dependency on
+/// the `SignatureValue` it is about to write.
+#[test]
+fn an_xpath_transform_over_a_fragment_signs() {
+    let signed = sign(
+        "doc.xml#target",
+        r#"<Transform Algorithm="http://www.w3.org/TR/1999/REC-xpath-19991116"><XPath>string(.) != ''</XPath></Transform>"#,
+        RESOURCE,
+    );
+    assert_eq!(verify(&signed, RESOURCE), DsigStatus::Valid);
+}
+
+/// The same holds for a whole external resource the chain parses for an
+/// `XPath` transform.
+#[test]
+fn an_xpath_transform_over_a_whole_resource_signs() {
+    let signed = sign(
+        "doc.xml",
+        r#"<Transform Algorithm="http://www.w3.org/TR/1999/REC-xpath-19991116"><XPath>string(.) != ''</XPath></Transform>"#,
+        RESOURCE,
+    );
+    assert_eq!(verify(&signed, RESOURCE), DsigStatus::Valid);
+}
+
+/// `here()` names a node of the signature's document, which is not the
+/// parsed resource, so an expression cannot reach the signature through it:
+/// the evaluation fails rather than read the `SignatureValue`.
+#[test]
+fn here_cannot_reach_the_signature_from_a_parsed_resource() {
+    let key = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
+    for uri in ["doc.xml", "doc.xml#target"] {
+        let error = SignContext::new(&key)
+            .policy(signing(ExternalResourceFragments::Dereference))
+            .external_resources(&resources(RESOURCE))
+            .sign_template(&template(
+                uri,
+                r#"<Transform Algorithm="http://www.w3.org/TR/1999/REC-xpath-19991116"><XPath xmlns:ds="http://www.w3.org/2000/09/xmldsig#">string(here()/ancestor::ds:Signature/ds:SignatureValue) = ''</XPath></Transform>"#,
+            ))
+            .expect_err("here() stays in the signature's document");
+        assert!(
+            error.to_string().contains("same XML document"),
+            "{uri}: {error}"
+        );
+    }
+}
+
 /// The evidence of a fragment reference records the fingerprint of the
 /// resource it parsed, not its `DigestValue`, which covers only what the
 /// fragment selected.
