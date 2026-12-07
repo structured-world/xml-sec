@@ -152,8 +152,12 @@ static void wrap(xmlSecTransformId id, xmlSecKeyDataId keyId, xmlSecSize kekSize
          * which printf's arguments are evaluated is unspecified. */
         unwrapped_size =
             run(id, xmlSecTransformOperationDecrypt, kek, wrapped, (xmlSecSize)size, unwrapped);
-        printf("  unwrapped: %d same=%d secure=%d\n", unwrapped_size,
-               same(unwrapped, unwrapped_size, content_key, sizeof(content_key)), last_secure);
+        printf("  unwrapped: %d same=%d\n", unwrapped_size,
+               same(unwrapped, unwrapped_size, content_key, sizeof(content_key)));
+        /* master keeps an unwrapped key in a secure buffer. */
+#if XS_MASTER_BEHAVIOR
+        printf("master: unwrapped secure=%d\n", last_secure);
+#endif
         wrapped[0] ^= 0x01;
         printf("  tampered: %d\n",
                run(id, xmlSecTransformOperationDecrypt, kek, wrapped, (xmlSecSize)size, unwrapped));
@@ -224,8 +228,12 @@ static void oaep(const char *label, xmlSecTransformId id, const char *xml) {
     if (produced(size)) {
         recovered_size = transport(id, xml, xmlSecTransformOperationDecrypt, key, transported,
                                    (xmlSecSize)size, recovered);
-        printf("  recovered: %d same=%d secure=%d\n", recovered_size,
-               same(recovered, recovered_size, content_key, sizeof(content_key)), last_secure);
+        printf("  recovered: %d same=%d\n", recovered_size,
+               same(recovered, recovered_size, content_key, sizeof(content_key)));
+        /* master keeps a recovered key in a secure buffer. */
+#if XS_MASTER_BEHAVIOR
+        printf("master: recovered secure=%d\n", last_secure);
+#endif
         transported[0] ^= 0x01;
         printf("  tampered: %d\n", transport(id, xml, xmlSecTransformOperationDecrypt, key,
                                              transported, (xmlSecSize)size, recovered));

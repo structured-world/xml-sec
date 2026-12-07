@@ -1,14 +1,16 @@
-//! `oracle-revisions release|main`: the upstream revisions the libxslt and
-//! OpenSSL oracles are built from, resolved when the command runs, printed
-//! as `name=value` lines for a CI step's outputs. Each oracle is built twice:
-//! from its newest release, which gates a merge, and from its main head,
-//! which reports drift. No revision is stored in the repository.
+//! `oracle-revisions release|main`: the upstream revisions the libxmlsec1,
+//! libxslt and OpenSSL oracles are built from, resolved when the command
+//! runs, printed as `name=value` lines for a CI step's outputs. Each oracle
+//! is built twice: from its newest release, which gates a merge, and from its
+//! main head, which reports drift. No revision is stored in the repository.
 
 use crate::repo::{Failure, Run, Step, System};
 
 #[cfg(test)]
 mod tests;
 
+/// The libxmlsec1 repository the oracle and the ledgers are built from.
+pub(crate) const XMLSEC1: &str = "https://github.com/lsh123/xmlsec.git";
 /// The libxslt repository CI checks out.
 pub(crate) const LIBXSLT: &str = "https://github.com/GNOME/libxslt.git";
 /// The OpenSSL repository its releases and main head come from.
@@ -43,10 +45,10 @@ pub(crate) fn object_id(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// The numeric components of a release version `X.Y.Z`; `None` for anything
-/// else, prereleases included.
-fn release_version(text: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = text.split('.');
+/// The numeric components of a release version `X.Y.Z` whose parts are
+/// joined by `separator`; `None` for anything else, prereleases included.
+fn release_version(text: &str, separator: char) -> Option<(u64, u64, u64)> {
+    let mut parts = text.split(separator);
     let mut number = || -> Option<u64> {
         let part = parts.next()?;
         (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
@@ -56,11 +58,33 @@ fn release_version(text: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(version)
 }
 
+/// How a project names its release tags: a prefix and the separator of the
+/// version's numbers (`v1.1.45`, `openssl-4.1.1`, `xmlsec_1_3_13`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tags {
+    pub(crate) prefix: &'static str,
+    pub(crate) separator: char,
+}
+
+const LIBXSLT_TAGS: Tags = Tags {
+    prefix: "v",
+    separator: '.',
+};
+const OPENSSL_TAGS: Tags = Tags {
+    prefix: "openssl-",
+    separator: '.',
+};
+const XMLSEC1_TAGS: Tags = Tags {
+    prefix: "xmlsec_",
+    separator: '_',
+};
+
 /// The newest release among the tags a `git ls-remote --tags` `listing`
-/// shows, as its version and the commit it names: tags `{prefix}X.Y.Z`
-/// only, an annotated tag's commit taken from its peeled `^{}` line.
-pub(crate) fn newest_release(listing: &str, prefix: &str) -> Option<(String, String)> {
-    let mut found: Vec<((u64, u64, u64), String, String)> = Vec::new();
+/// shows, as its version (`X.Y.Z`) and the commit it names: tags of the form
+/// `tags` describes only, an annotated tag's commit taken from its peeled
+/// `^{}` line.
+pub(crate) fn newest_release(listing: &str, tags: Tags) -> Option<(String, String)> {
+    let mut found: Vec<((u64, u64, u64), String)> = Vec::new();
     for line in listing.lines() {
         let Some((object, reference)) = line.split_once('\t') else {
             continue;
@@ -72,26 +96,26 @@ pub(crate) fn newest_release(listing: &str, prefix: &str) -> Option<(String, Str
             Some(tag) => (tag, true),
             None => (tag, false),
         };
-        let Some(version) = tag.strip_prefix(prefix) else {
+        let Some(version) = tag.strip_prefix(tags.prefix) else {
             continue;
         };
-        let Some(number) = release_version(version) else {
+        let Some(number) = release_version(version, tags.separator) else {
             continue;
         };
         if !object_id(object) {
             continue;
         }
-        match found.iter_mut().find(|(_, name, _)| name == version) {
+        match found.iter_mut().find(|(known, _)| *known == number) {
             // The peeled line names the commit an annotated tag points at.
-            Some(entry) if peeled => object.clone_into(&mut entry.2),
+            Some(entry) if peeled => object.clone_into(&mut entry.1),
             Some(_) => {}
-            None => found.push((number, version.to_owned(), object.to_owned())),
+            None => found.push((number, object.to_owned())),
         }
     }
     found
         .into_iter()
-        .max_by_key(|(number, _, _)| *number)
-        .map(|(_, version, commit)| (version, commit))
+        .max_by_key(|(number, _)| *number)
+        .map(|((major, minor, patch), commit)| (format!("{major}.{minor}.{patch}"), commit))
 }
 
 fn query(run: &mut impl Run, step: &Step) -> Result<String, String> {
@@ -125,25 +149,40 @@ pub(crate) fn head(
     }
 }
 
-/// The newest release of `repository` among its `{prefix}X.Y.Z` tags now.
+/// The newest release of `repository` among its tags of the form `tags`
+/// describes, now.
 fn release(
     run: &mut impl Run,
     label: &str,
     repository: &str,
-    prefix: &str,
+    tags: Tags,
 ) -> Result<(String, String), String> {
     let listed = query(
         run,
         &Step::new(label, "git", &["ls-remote", "--tags", repository]),
     )?;
-    newest_release(&listed, prefix).ok_or_else(|| format!("{label}: no release tag listed"))
+    newest_release(&listed, tags).ok_or_else(|| format!("{label}: no release tag listed"))
+}
+
+/// The libxmlsec1 oracle: its commit and what it is (`1.3.13` or `master`).
+pub(crate) fn xmlsec1(run: &mut impl Run, build: Build) -> Result<(String, String), String> {
+    match build {
+        Build::Release => {
+            let (version, commit) = release(run, "libxmlsec1 releases", XMLSEC1, XMLSEC1_TAGS)?;
+            Ok((commit, version))
+        }
+        Build::Main => Ok((
+            head(run, "libxmlsec1 master", XMLSEC1, MASTER)?,
+            "master".into(),
+        )),
+    }
 }
 
 /// The libxslt oracle: its commit and what it is (`v1.1.45` or `master`).
 pub(crate) fn libxslt(run: &mut impl Run, build: Build) -> Result<(String, String), String> {
     match build {
         Build::Release => {
-            let (version, commit) = release(run, "libxslt releases", LIBXSLT, "v")?;
+            let (version, commit) = release(run, "libxslt releases", LIBXSLT, LIBXSLT_TAGS)?;
             Ok((commit, format!("v{version}")))
         }
         Build::Main => Ok((
@@ -155,7 +194,7 @@ pub(crate) fn libxslt(run: &mut impl Run, build: Build) -> Result<(String, Strin
 
 /// The newest OpenSSL release's version (`4.1.1`).
 pub(crate) fn openssl_release(run: &mut impl Run) -> Result<String, String> {
-    release(run, "OpenSSL releases", OPENSSL, "openssl-").map(|(version, _)| version)
+    release(run, "OpenSSL releases", OPENSSL, OPENSSL_TAGS).map(|(version, _)| version)
 }
 
 /// OpenSSL master's head commit.
@@ -165,13 +204,14 @@ pub(crate) fn openssl_main(run: &mut impl Run) -> Result<String, String> {
 
 /// The `name=value` lines naming the oracle revisions of `build`.
 pub(crate) fn lines(run: &mut impl Run, build: Build) -> Result<String, String> {
+    let (xmlsec1, xmlsec1_label) = xmlsec1(run, build)?;
     let (libxslt, label) = libxslt(run, build)?;
     let openssl = match build {
         Build::Release => openssl_release(run)?,
         Build::Main => openssl_main(run)?,
     };
     Ok(format!(
-        "libxslt={libxslt}\nlibxslt_label={label}\nopenssl={openssl}\n"
+        "xmlsec1={xmlsec1}\nxmlsec1_label={xmlsec1_label}\nlibxslt={libxslt}\nlibxslt_label={label}\nopenssl={openssl}\n"
     ))
 }
 

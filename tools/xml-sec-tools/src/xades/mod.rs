@@ -54,6 +54,23 @@ pub(crate) struct Corpus {
     /// options need OpenSSL 3.4 or later, which the provisioned oracle has and
     /// a distribution's may not.
     pub(crate) openssl: OsString,
+    /// The oracle refuses an empty digest input unless `--allow-empty-input`
+    /// asks for it, as libxmlsec1 does from 1.3.14 (master); the 1.3.13
+    /// release accepts it and does not know the option.
+    pub(crate) refuses_empty_input: bool,
+}
+
+/// The `(major, minor, patch)` version `binary --version` reports, `None`
+/// when it cannot run or reports none.
+fn reported_version(binary: &std::ffi::OsStr) -> Option<(u32, u32, u32)> {
+    let output = std::process::Command::new(binary)
+        .arg("--version")
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let mut parts = text.split_whitespace().nth(1)?.split('.');
+    let mut next = || parts.next()?.parse::<u32>().ok();
+    Some((next()?, next()?, next()?))
 }
 
 impl Corpus {
@@ -65,9 +82,12 @@ impl Corpus {
                 .filter(|binary| !binary.is_empty())
                 .unwrap_or_else(|| default.into())
         };
+        let xmlsec = binary("XMLSEC1_BIN", "xmlsec1");
         Self {
             root: crate::repo::root(),
-            xmlsec: binary("XMLSEC1_BIN", "xmlsec1"),
+            refuses_empty_input: reported_version(&xmlsec)
+                .is_some_and(|version| version >= (1, 3, 14)),
+            xmlsec,
             openssl: binary("OPENSSL_BIN", "openssl"),
         }
     }
@@ -116,11 +136,13 @@ impl Corpus {
             &"Data",
             &"--id-attr:Id",
             &"Outside",
-            // The corpus judges XMLDSig validity, under which the digest of an
-            // empty node set is defined (XMLDSig 1.1 section 4.4.3.2); upstream
-            // refuses empty digest input unless asked, as an xml-sec policy can.
-            &"--allow-empty-input",
         ]);
+        // The corpus judges XMLDSig validity, under which the digest of an
+        // empty node set is defined (XMLDSig 1.1 section 4.4.3.2); master
+        // refuses empty digest input unless asked, as an xml-sec policy can.
+        if self.refuses_empty_input {
+            args.push("--allow-empty-input".into());
+        }
         if action == "--verify" {
             args.extend(line(&[
                 &"--trusted-der",
@@ -259,6 +281,16 @@ pub(crate) fn compare(expected: &[u8], actual: &[u8]) -> Map<String, Value> {
 /// hex, not XML text. A zero-allocation empty buffer is omitted by the dump,
 /// so absence is `None`, never an implicit empty buffer.
 /// <https://github.com/lsh123/xmlsec/blob/1.3.12/src/xmldsig.c>
+/// The canonical `SignedInfo` bytes of an oracle's `--print-debug` output:
+/// libxmlsec1 master labels the buffer `PreSign data`, its 1.3.13 release
+/// `PreSigned data`.
+pub(crate) fn signed_info_buffer(stdout: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    match debug_buffer(stdout, "PreSign")? {
+        Some(data) => Ok(Some(data)),
+        None => debug_buffer(stdout, "PreSigned"),
+    }
+}
+
 pub(crate) fn debug_buffer(block: &[u8], kind: &str) -> Result<Option<Vec<u8>>, String> {
     let kind = regex::escape(kind);
     let pattern = regex::bytes::Regex::new(&format!(

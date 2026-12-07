@@ -183,7 +183,7 @@
     },
     {
       "id": "binary-c-surface",
-      "kinds": ["header", "export-function", "export-variable", "macro", "build-define", "enum", "struct-layout", "callback", "typedef", "class-id"],
+      "kinds": ["header", "export-function", "export-variable", "wire-string", "macro", "build-define", "enum", "struct-layout", "callback", "typedef", "class-id"],
       "outcome": "binary-abi-incompatible",
       "rationale": "No C tier is claimed yet: the libxmlsec1-compatible headers declare this item as libxmlsec1 does, a declared function the library does not implement yet fails at link time under its own name, and no generic source or binary ABI tier gate has passed.",
       "evidence": "c-surface-inventory"
@@ -278,6 +278,120 @@
       "outcome": "planned",
       "rationale": "The upstream family is tracked as a parity target; individual covered vectors are recorded by native interoperability tests rather than claiming the whole family.",
       "evidence": "planned-surface"
+    }
+  ],
+  "divergences": [
+    {
+      "id": "release-backend-surface",
+      "only_in": "release",
+      "kinds": ["header", "macro", "class-id", "backend-api", "deprecated-api", "typedef", "export-function", "export-variable", "struct-layout", "enum", "callback"],
+      "source_regex": "^include/xmlsec/(?:gcrypt|gnutls|mscng|mscrypto|nss|openssl)/",
+      "followed": false,
+      "rationale": "A backend header of the release; no backend header is shipped for any build."
+    },
+    {
+      "id": "release-internal-exports",
+      "only_in": "release",
+      "kinds": ["internal-export"],
+      "followed": false,
+      "rationale": "The release's internal crypto-library export; such exports are not offered for any build."
+    },
+    {
+      "id": "release-experimental-pq-uris",
+      "only_in": "release",
+      "kinds": ["algorithm-uri"],
+      "name_regex": "^xmlSecHref(?:MLDSA(?:44|65|87)|MLKEM(?:512|768|1024)|SLHDSA_SHA2_(?:128|192|256)[fs])$",
+      "followed": false,
+      "rationale": "The release names the ML-DSA, ML-KEM and SLH-DSA algorithms by experimental identifiers (http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#...); master replaced them with the xmldsig-more identifiers (http://www.w3.org/2026/08/xmldsig-more#...), which the core implements and the only ones it accepts."
+    },
+    {
+      "id": "release-removed-surface",
+      "only_in": "release",
+      "kinds": ["export-function", "export-variable", "algorithm-uri", "class-id", "macro"],
+      "name_regex": "EncapsulationMechanism|^xmlSec(?:Experimental202512|EdDSA|MLDSA|SLHDSA)Ns$|^xmlSecHref(?:EdDSA|MLDSA|MLKEM|SLHDSA)KeyValue$|^xmlSecHrefAgreementMethod$|^xmlSecNsExcC14NWithComments$|^xmlSecName(?:ConcatKdf|Hkdf|Pbkdf2)Key$",
+      "followed": false,
+      "rationale": "Removed on master, which the library follows: the experimental EncapsulationMechanism key data and its context functions (master carries ML-KEM key transport in EncryptedKey), the experimental key-value identifiers and namespaces, and strings master no longer exports."
+    },
+    {
+      "id": "release-undeprecated-declarations",
+      "only_in": "release",
+      "kinds": ["export-function"],
+      "name_regex": "^xmlSec(?:AddIDs|GetQName|QName2(?:BitMask|Integer)[A-Za-z]+|TransformVisa3DHack(?:GetKlass|SetID))$",
+      "followed": true,
+      "rationale": "The same function and signature as on master, which only marks it deprecated; a release program calling it compiles against the library's header with a deprecation warning."
+    },
+    {
+      "id": "release-reformatted-declarations",
+      "only_in": "release",
+      "kinds": ["export-function", "typedef"],
+      "name_regex": "^xmlSec(?:CryptoDLGetLibraryFunctions|PrintXmlString|KeyX509DataValue(?:Ptr)?)$",
+      "followed": true,
+      "rationale": "The same declaration as on master in another spelling (a renamed parameter, whitespace, or both typedef names in one declaration); the library's header declares the same types and signature."
+    },
+    {
+      "id": "release-equal-value-macros",
+      "only_in": "release",
+      "kinds": ["macro"],
+      "name_regex": "^xmlSec(?:KeyDataUsage(?:KeyInfoNodeRead|KeyInfoNodeWrite|KeyValueNodeRead|KeyValueNodeWrite|ReadFromFile|RetrievalMethodNodeBin|RetrievalMethodNodeXml|Unknown)|PtrListIdUnknown)$",
+      "followed": true,
+      "rationale": "The same value as on master written differently (fewer leading zeros, a cast of NULL to the list id type)."
+    },
+    {
+      "id": "release-changed-macros",
+      "only_in": "release",
+      "kinds": ["macro"],
+      "followed": false,
+      "rationale": "Master defines the macro differently: the version it reports, the export plumbing of exports.h, the widened xmlSecKeyDataUsageAny mask of the release, and the big-number limits private.h gives crypto libraries; the library's headers carry master's definitions."
+    },
+    {
+      "id": "release-struct-layouts",
+      "only_in": "release",
+      "kinds": ["struct-layout"],
+      "followed": false,
+      "rationale": "Master changed the layout (new fields in xmlSecTransformCtx, xmlSecTransform, xmlSecNodeSet and xmlSecKeyInfoCtx, version fields at the head of xmlSecCryptoDLFunctions, renamed deprecated members); the library has master's layout. Release sources naming the fields compile; binaries built against the release are outside every claimed tier."
+    },
+    {
+      "id": "release-cli-options",
+      "only_in": "release",
+      "kinds": ["cli-option"],
+      "followed": false,
+      "rationale": "Master changed the option's definition (its canonical spelling, as --pbkdf2-key for --pbkdf2key, its help text, topic or flags); the xmlsec1 command follows master's definition."
+    },
+    {
+      "id": "release-test-families",
+      "only_in": "release",
+      "kinds": ["test-family"],
+      "followed": false,
+      "rationale": "Master renamed the test directory (01-phaos-xmlenc-3 is phaos-xmlenc-three-01); the corpus follows master's layout."
+    },
+    {
+      "id": "release-wire-strings",
+      "only_in": "release",
+      "kinds": ["wire-string"],
+      "followed": false,
+      "rationale": "The release's value of a wire name or namespace master changed or dropped (as the DH key value's Seed element, now seed, or the EdDSA, ML-DSA and SLH-DSA context elements, now SignatureContext in the 2026 xmldsig-more namespace); the library writes and reads master's."
+    },
+    {
+      "id": "master-backend-surface",
+      "only_in": "master",
+      "kinds": ["header", "macro", "class-id", "backend-api", "deprecated-api", "typedef", "export-function", "export-variable", "struct-layout", "enum", "callback"],
+      "source_regex": "^include/xmlsec/(?:gcrypt|gnutls|mscng|mscrypto|nss|openssl)/",
+      "followed": false,
+      "rationale": "A backend header of master; no backend header is shipped for any build."
+    },
+    {
+      "id": "master-internal-exports",
+      "only_in": "master",
+      "kinds": ["internal-export"],
+      "followed": false,
+      "rationale": "Master's internal crypto-library export; such exports are not offered for any build."
+    },
+    {
+      "id": "master-surface",
+      "only_in": "master",
+      "kinds": ["header", "export-function", "export-variable", "macro", "build-define", "enum", "struct-layout", "callback", "typedef", "class-id", "deprecated-api", "registry", "algorithm-uri", "wire-string", "cli-command", "cli-option", "cli-exit-status", "key-format", "test-family"],
+      "followed": true,
+      "rationale": "Master's form, which the library, the xmlsec1 command and the corpus follow: its added and changed declarations, layouts, identifiers, wire names, options and test directories."
     }
   ]
 }

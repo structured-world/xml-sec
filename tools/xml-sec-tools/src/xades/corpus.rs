@@ -475,6 +475,19 @@ pub(crate) fn which(program: &std::ffi::OsStr) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Whether `version`, as `xmlsec1 --version` prints it, names the OpenSSL
+/// build of libxmlsec1 1.3.13 or later.
+pub(crate) fn oracle_version_supported(version: &str) -> bool {
+    let Some(number) = version
+        .strip_prefix("xmlsec1 ")
+        .and_then(|rest| rest.strip_suffix(" (openssl)"))
+    else {
+        return false;
+    };
+    let parts: Option<Vec<u32>> = number.split('.').map(|part| part.parse().ok()).collect();
+    matches!(parts.as_deref(), Some(&[major, minor, patch]) if (major, minor, patch) >= (1, 3, 13))
+}
+
 fn text(data: &[u8]) -> String {
     String::from_utf8_lossy(data).into_owned()
 }
@@ -487,12 +500,12 @@ fn versions(corpus: &Corpus, results: &Path) -> Result<Map<String, Value>, Strin
         return Err("oracle version query failed; inspect versions/xmlsec1.stderr".into());
     }
     let oracle_version = text(&oracle.stdout).trim().to_owned();
-    // The byte-dump parser reads the oracle's debug output in the format of
-    // the pinned upstream commit; a new upstream version fails here until the
-    // corpus has been run against it.
-    if oracle_version != "xmlsec1 1.3.14 (openssl)" {
+    // The byte-dump parser reads the debug output of the OpenSSL build of
+    // libxmlsec1 1.3.13 (the newest release, the required gate) and later
+    // (master); a format it cannot read fails the case that dumps it.
+    if !oracle_version_supported(&oracle_version) {
         return Err(format!(
-            "byte-dump parser requires qualified native xmlsec1 1.3.14 (openssl), got: {oracle_version}"
+            "byte-dump parser requires native xmlsec1 1.3.13 or later (openssl), got: {oracle_version}"
         ));
     }
     let commit = corpus.command(&line(&[&"git", &"rev-parse", &"HEAD"]), &log("commit"))?;
@@ -568,7 +581,11 @@ fn versions(corpus: &Corpus, results: &Path) -> Result<Map<String, Value>, Strin
 /// The oracle's Reference and `SignedInfo` octets. libxmlsec1's `--store-*`
 /// wraps the exact bytes in diagnostic markers; a Reference without a buffer
 /// counts as empty only after successful processing of a signed SHA-256(empty).
-fn oracle_octets(stdout: &[u8], succeeded: bool, values: &[String]) -> Result<Octets, String> {
+pub(crate) fn oracle_octets(
+    stdout: &[u8],
+    succeeded: bool,
+    values: &[String],
+) -> Result<Octets, String> {
     let mut references = Vec::new();
     for (index, block) in after_each(stdout, b"= REFERENCE VERIFICATION CONTEXT\n")
         .into_iter()
@@ -592,15 +609,14 @@ fn oracle_octets(stdout: &[u8], succeeded: bool, values: &[String]) -> Result<Oc
     }
     Ok(Octets {
         references,
-        // Upstream master labels the SignedInfo buffer "PreSign data".
-        signed_info: debug_buffer(stdout, "PreSign")?,
+        signed_info: super::signed_info_buffer(stdout)?,
     })
 }
 
 /// The canonical octets the native oracle printed for one case.
-struct Octets {
-    references: Vec<Vec<u8>>,
-    signed_info: Option<Vec<u8>>,
+pub(crate) struct Octets {
+    pub(crate) references: Vec<Vec<u8>>,
+    pub(crate) signed_info: Option<Vec<u8>>,
 }
 
 fn sha2_empty() -> Vec<u8> {

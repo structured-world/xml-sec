@@ -164,7 +164,7 @@ fn encoded_payload_xml(id_attribute: &str) -> String {
 }
 
 #[test]
-fn xmlsec1_version_gate_requires_pinned_snapshot() {
+fn xmlsec1_version_gate_requires_the_newest_release_or_later() {
     assert!(!xmlsec1::version_supports_interop(
         "xmlsec1 1.3.8 (openssl)"
     ));
@@ -269,7 +269,7 @@ fn visa3d_direct_id_compatibility_matches_pinned_xmlsec1() {
         .arg(public_key)
         .arg(&input.path)
         .output()
-        .expect("pinned xmlsec1 must run");
+        .expect("the oracle xmlsec1 must run");
     assert!(!donor_default.status.success());
     let donor_compatible = xmlsec1::command()
         .args([
@@ -283,7 +283,7 @@ fn visa3d_direct_id_compatibility_matches_pinned_xmlsec1() {
         .arg(public_key)
         .arg(&input.path)
         .output()
-        .expect("pinned xmlsec1 must run");
+        .expect("the oracle xmlsec1 must run");
     assert!(
         donor_compatible.status.success(),
         "{}",

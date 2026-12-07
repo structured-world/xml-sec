@@ -223,7 +223,15 @@ static void empty_result_dump(void) {
     xmlSecBufferPtr empty = xmlSecBufferCreate(0);
     printf("empty result dump\n");
     ctx->result = empty;
+    /* Both are master's: the empty result element, and the key info
+     * contexts an encryption context starts with flags 0x20. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    fflush(stdout);
     xmlSecEncCtxDebugXmlDump(ctx, stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
     /* the result buffer is the caller's here, not the context's */
     ctx->result = NULL;
     xmlSecBufferDestroy(empty);
@@ -1099,6 +1107,10 @@ int main(void) {
     dh_agreement_round_trip();
     direct_agreement_round_trip("agreement in the data KeyInfo", 0);
     direct_agreement_round_trip("agreement in the data KeyInfo with another originator key", 1);
+    /* ML-KEM key transport is master's: the release reads none of these
+     * keys. A runtime test keeps the functions compiled in both builds. */
+    if (XS_MASTER_BEHAVIOR) {
+    XS_MASTER_BEGIN();
     mlkem_vector("enc-aes128gcm-kt-ml-kem-512", "ml-kem-512-key.pem", "TestKeyName-ml-kem-512");
     mlkem_vector("enc-aes256gcm-kt-ml-kem-1024", "ml-kem-1024-key.pem", "TestKeyName-ml-kem-1024");
     mlkem_vector("enc-aes256-kt-ml-kem-512", "ml-kem-512-key.pem", "TestKeyName-ml-kem-512");
@@ -1113,6 +1125,8 @@ int main(void) {
                      "TestKeyName-ml-kem-768");
     mlkem_round_trip("enc-aes256gcm-kt-ml-kem-1024", "ml-kem-1024-pubkey.pem",
                      "ml-kem-1024-key.pem", "TestKeyName-ml-kem-1024");
+    XS_MASTER_END();
+    }
     chacha_vector("enc-chacha20-keyname", CHACHA20_KEY, "test-chacha20");
     chacha_vector("enc-chacha20poly1305-keyname", CHACHA20_POLY1305_KEY, "test-chacha20poly1305");
     chacha_vector("enc-chacha20poly1305-aad-keyname", CHACHA20_POLY1305_KEY,

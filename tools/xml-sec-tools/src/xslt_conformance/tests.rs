@@ -66,6 +66,7 @@ fn oracle(directory: &Path, version: Option<&str>) -> String {
             commit: COMMIT.to_owned(),
             version: version.to_owned(),
             openssl: "4.1.1".to_owned(),
+            build: "release".to_owned(),
         };
         std::fs::write(directory.join(MARKER), source.marker()).unwrap();
     }

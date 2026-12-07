@@ -36,6 +36,16 @@ static void buffers(void) {
     xmlSecBuffer local;
     static const xmlSecByte big[3000] = { 1 };
 
+#if XS_MASTER_BEHAVIOR
+    /* master allocates buffers exactly by default, the release doubles. */
+    buf = xmlSecBufferCreate(0);
+    xmlSecBufferAppend(buf, big, sizeof(big));
+    dump("master: default mode", buf, 0);
+    xmlSecBufferDestroy(buf);
+#endif
+    /* The scenarios below set the allocation mode they exercise. */
+    xmlSecBufferSetDefaultAllocMode(xmlSecAllocModeDouble, 1024);
+
     buf = xmlSecBufferCreate(0);
     dump("created empty", buf, 0);
     printf("append: %d\n", xmlSecBufferAppend(buf, BAD_CAST "world", 5));

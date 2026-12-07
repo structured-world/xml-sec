@@ -1,6 +1,7 @@
 //! The built-in provider's symmetric cipher transform klasses: the AES-CBC,
-//! AES-GCM, Camellia-CBC, `ChaCha20` and `ChaCha20-Poly1305` content ciphers and
-//! the AES and Camellia key wraps.
+//! AES-GCM, Triple-DES-CBC (with the legacy algorithms), Camellia-CBC,
+//! `ChaCha20` and `ChaCha20-Poly1305` content ciphers and the AES,
+//! Triple-DES and Camellia key wraps.
 //!
 //! A transform collects its binary input. On the final chunk it encrypts or
 //! decrypts it as one `XMLEnc` cipher value (the IV or nonce in front, CBC
@@ -154,6 +155,8 @@ ciphers! {
     #[cfg(feature = "legacy-algorithms")]
     AES192_GCM, aes192_gcm, cipher_klass(xmlSecNameAes192Gcm, xmlSecHrefAes192Gcm), Method::Data(DataEncryptionAlgorithm::Aes192Gcm);
     AES256_GCM, aes256_gcm, cipher_klass(xmlSecNameAes256Gcm, xmlSecHrefAes256Gcm), Method::Data(DataEncryptionAlgorithm::Aes256Gcm);
+    #[cfg(feature = "legacy-algorithms")]
+    DES3_CBC, des3_cbc, cipher_klass(xmlSecNameDes3Cbc, xmlSecHrefDes3Cbc), Method::Data(DataEncryptionAlgorithm::TripleDesCbc);
     CAMELLIA128_CBC, camellia128_cbc, cipher_klass(xmlSecNameCamellia128Cbc, xmlSecHrefCamellia128Cbc), Method::Data(DataEncryptionAlgorithm::Camellia128Cbc);
     CAMELLIA192_CBC, camellia192_cbc, cipher_klass(xmlSecNameCamellia192Cbc, xmlSecHrefCamellia192Cbc), Method::Data(DataEncryptionAlgorithm::Camellia192Cbc);
     CAMELLIA256_CBC, camellia256_cbc, cipher_klass(xmlSecNameCamellia256Cbc, xmlSecHrefCamellia256Cbc), Method::Data(DataEncryptionAlgorithm::Camellia256Cbc);
@@ -163,6 +166,8 @@ ciphers! {
     #[cfg(feature = "legacy-algorithms")]
     KW_AES192, kw_aes192, cipher_klass(xmlSecNameKWAes192, xmlSecHrefKWAes192), Method::Wrap(KeyWrapAlgorithm::AesKw192);
     KW_AES256, kw_aes256, cipher_klass(xmlSecNameKWAes256, xmlSecHrefKWAes256), Method::Wrap(KeyWrapAlgorithm::AesKw256);
+    #[cfg(feature = "legacy-algorithms")]
+    KW_DES3, kw_des3, cipher_klass(xmlSecNameKWDes3, xmlSecHrefKWDes3), Method::Wrap(KeyWrapAlgorithm::TripleDes);
     KW_CAMELLIA128, kw_camellia128, cipher_klass(xmlSecNameKWCamellia128, xmlSecHrefKWCamellia128), Method::Wrap(KeyWrapAlgorithm::CamelliaKw128);
     KW_CAMELLIA192, kw_camellia192, cipher_klass(xmlSecNameKWCamellia192, xmlSecHrefKWCamellia192), Method::Wrap(KeyWrapAlgorithm::CamelliaKw192);
     KW_CAMELLIA256, kw_camellia256, cipher_klass(xmlSecNameKWCamellia256, xmlSecHrefKWCamellia256), Method::Wrap(KeyWrapAlgorithm::CamelliaKw256);
@@ -173,6 +178,8 @@ fn key_klass(method: Method) -> *const XmlSecKeyDataKlass {
     match method.key_kind() {
         xml_sec::key_manager::SymmetricKeyKind::Camellia => symkeys::camellia(),
         xml_sec::key_manager::SymmetricKeyKind::ChaCha20 => symkeys::chacha20(),
+        #[cfg(feature = "legacy-algorithms")]
+        xml_sec::key_manager::SymmetricKeyKind::Des => symkeys::des(),
         _ => symkeys::aes(),
     }
 }

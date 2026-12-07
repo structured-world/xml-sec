@@ -1,4 +1,7 @@
-use super::{HEADERS, LEDGER, adapted, copy, declared_strings, differences, render};
+use super::{
+    HEADERS, LEDGER, adapted, changed_strings, copy, declared_strings, differences,
+    divergent_identifiers, installed_build, render,
+};
 use crate::test_support::read;
 
 /// libxml2's includes become one include of the tree header, and a
@@ -109,11 +112,81 @@ fn edited_or_missing_headers_are_reported() {
 /// the count follows the upstream line it is generated from.
 #[test]
 fn the_ledger_names_the_string_constants() {
-    let names = declared_strings(&read(LEDGER)).expect("ledger");
+    let names = declared_strings(&read(LEDGER), "master").expect("ledger");
     assert!(names.contains(&"xmlSecDSigNs".to_owned()));
     assert!(names.contains(&"xmlSecXPointerNs".to_owned()));
     assert!(names.is_sorted());
     assert!(names.windows(2).all(|pair| pair[0] != pair[1]), "unique");
+}
+
+/// Each build's constants are its own: a string master removed is named for
+/// the release only, one master added for master only.
+#[test]
+fn each_build_names_its_own_string_constants() {
+    let ledger = read(LEDGER);
+    let release = declared_strings(&ledger, "release").expect("ledger");
+    let master = declared_strings(&ledger, "master").expect("ledger");
+    assert!(release.contains(&"xmlSecNodeEncapsulationMechanism".to_owned()));
+    assert!(!master.contains(&"xmlSecNodeEncapsulationMechanism".to_owned()));
+    assert!(master.contains(&"xmlSecXPointerLegacyNs".to_owned()));
+    assert!(!release.contains(&"xmlSecXPointerLegacyNs".to_owned()));
+    assert!(
+        release.contains(&"xmlSecDSigNs".to_owned()) && master.contains(&"xmlSecDSigNs".to_owned())
+    );
+    // The identifiers whose values differ are the URIs and wire strings of
+    // one build only: master renamed the DH key value's Seed element.
+    let divergent = divergent_identifiers(&ledger).expect("ledger");
+    assert!(divergent.contains(&"xmlSecHrefMLKEM512".to_owned()));
+    assert!(divergent.contains(&"xmlSecNodeDHSeed".to_owned()));
+    assert!(!divergent.contains(&"xmlSecHrefRsaSha256".to_owned()));
+    assert!(!divergent.contains(&"xmlSecNodeDHKeyValue".to_owned()));
+}
+
+/// Against the release, a string both export must carry the same bytes; an
+/// identifier the ledger records as divergent, and one master no longer
+/// exports, are left out.
+#[test]
+fn a_release_string_with_other_bytes_is_reported() {
+    let table = render(&[
+        ("xmlSecSame".to_owned(), b"a\0".to_vec()),
+        ("xmlSecChanged".to_owned(), b"new\0".to_vec()),
+        ("xmlSecDivergent".to_owned(), b"final\0".to_vec()),
+    ]);
+    let release = [
+        ("xmlSecSame".to_owned(), b"a\0".to_vec()),
+        ("xmlSecChanged".to_owned(), b"old\0".to_vec()),
+        ("xmlSecDivergent".to_owned(), b"experimental\0".to_vec()),
+        ("xmlSecRemoved".to_owned(), b"gone\0".to_vec()),
+    ];
+    assert_eq!(
+        changed_strings(&table, &release, &["xmlSecDivergent".to_owned()]),
+        ["xmlSecChanged"]
+    );
+}
+
+/// The build is the one the installer recorded; an installation of a bare
+/// commit, or an earlier marker without a build, is refused.
+#[test]
+fn the_oracle_build_comes_from_its_marker() {
+    let prefix = tempfile::tempdir().expect("prefix");
+    let marker = prefix.path().join(crate::install_xmlsec1::MARKER);
+    let commit = "a".repeat(40);
+    for (text, expected) in [
+        (
+            format!("{commit}\n1.3.13\n4.1.1\nrelease\n"),
+            Some("release"),
+        ),
+        (format!("{commit}\n1.3.14\n4.1.1\nmaster\n"), Some("master")),
+        (format!("{commit}\n1.3.14\n4.1.1\ncommit\n"), None),
+        (format!("{commit}\n1.3.14\n4.1.1\n"), None),
+    ] {
+        std::fs::write(&marker, &text).expect("marker");
+        assert_eq!(
+            installed_build(prefix.path()).ok().as_deref(),
+            expected,
+            "{text:?}"
+        );
+    }
 }
 
 /// The table exports each constant with its exact bytes and NUL, escapes

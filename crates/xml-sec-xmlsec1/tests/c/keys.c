@@ -151,7 +151,14 @@ static void use_with(void) {
      * the fields it sets are never printed in one statement. */
     printf("use with\n");
     xmlSecKeyUseWithDebugDump(a, stdout);
+    /* master writes each child of KeyUseWith on its own line. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    fflush(stdout);
     xmlSecKeyUseWithDebugXmlDump(a, stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
     b = xmlSecKeyUseWithDuplicate(a);
     printf("  duplicate: %s %s\n", shown(b->application), shown(b->identifier));
     printf("  set: %d\n", xmlSecKeyUseWithSet(b, NULL, BAD_CAST "only"));
@@ -166,7 +173,13 @@ static void use_with(void) {
     xmlSecPtrListAdd(&list, a);
     xmlSecPtrListAdd(&list, b);
     xmlSecPtrListDebugDump(&list, stdout);
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    fflush(stdout);
     xmlSecPtrListDebugXmlDump(&list, stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
     printf("  list name: %s\n", shown(xmlSecPtrListGetName(&list)));
     xmlSecPtrListFinalize(&list);
     printf("  null: %d\n", xmlSecKeyUseWithSet(NULL, NULL, NULL));
@@ -209,10 +222,23 @@ static void requirements(void) {
     xmlSecKeyReqInitialize(&copy);
     ret = xmlSecKeyReqCopy(&copy, &req);
     printf("  copy: %d uses=%d\n", ret, (int)xmlSecPtrListGetSize(&copy.keyUseWithList));
+    /* master's dumps of the requirements print the use-with list. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    fflush(stdout);
     xmlSecKeyReqDebugDump(&copy, stdout);
     xmlSecKeyReqDebugXmlDump(&copy, stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
     xmlSecKeyReqReset(&copy);
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    fflush(stdout);
     xmlSecKeyReqDebugDump(&copy, stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
     printf("  invalid key: %d\n", xmlSecKeyReqMatchKey(&req, NULL));
     xmlSecKeyReqFinalize(&copy);
     xmlSecKeyReqFinalize(&req);
@@ -260,8 +286,16 @@ static void keys(void) {
     key->notValidBefore = 1000;
     key->notValidAfter = 2000;
     key->usage = xmlSecKeyUsageSign | xmlSecKeyUsageVerify;
+    /* master's key dumps open with "=== KEY" and write validity times as
+     * fractions of seconds. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    fflush(stdout);
     xmlSecKeyDebugDump(key, stdout);
     xmlSecKeyDebugXmlDump(key, stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
 
     copy = xmlSecKeyDuplicate(key);
     printf("  duplicate: %s usage=%u valid=%ld..%ld data=%d value=%d\n", shown(copy->name), copy->usage,
@@ -275,21 +309,42 @@ static void keys(void) {
     ret = xmlSecKeyCopy(copy, key);
     printf("  copy into: %d %s\n", ret, shown(copy->name));
     xmlSecKeyEmpty(copy);
-    printf("  emptied: usage=%u name=%p value=%p list=%p\n", copy->usage, (void *)copy->name, (void *)copy->value,
+    /* master resets an emptied key's usage to any, the release to none. */
+#if XS_MASTER_BEHAVIOR
+    printf("master: emptied: usage=%u\n", copy->usage);
+#endif
+    printf("  emptied: name=%p value=%p list=%p\n", (void *)copy->name, (void *)copy->value,
            (void *)copy->dataList);
     printf("  match empty: %d\n", xmlSecKeyMatch(copy, NULL, &req));
 
     xmlSecPtrListInitialize(&list, xmlSecKeyPtrListId);
     xmlSecPtrListAdd(&list, xmlSecKeyDuplicate(key));
     printf("  list: %s %d\n", shown(xmlSecPtrListGetName(&list)), (int)xmlSecPtrListGetSize(&list));
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    fflush(stdout);
     xmlSecPtrListDebugDump(&list, stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
     xmlSecPtrListFinalize(&list);
 
+    /* master's reports of a failed generation name the size in bits. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     printf("  generate fails: %p\n", (void *)xmlSecKeyGenerate(&secretKlass, 0, xmlSecKeyDataTypeSession));
+    XS_MASTER_END();
+#endif
     printf("  generate by unknown name: %p\n", (void *)xmlSecKeyGenerateByName(BAD_CAST "nope", 128, 0));
     xmlSecKeyDataIdsRegister(&secretKlass);
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     printf("  invalid dump:\n");
+    fflush(stdout);
     xmlSecKeyDebugDump(copy, stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
     xmlSecKeyDestroy(copy);
     copy = xmlSecKeyGenerateByName(BAD_CAST "test-secret", 64, xmlSecKeyDataTypeSession);
     printf("  generate by name: %d\n", copy != NULL ? (int)xmlSecKeyGetSize(copy) : -1);

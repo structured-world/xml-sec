@@ -151,8 +151,10 @@ fn pe_exports(file: &object::File<'_>) -> Result<Vec<Export>, String> {
 }
 
 /// The layout program of `baseline`, beginning with the tuple's data model.
+/// The library's headers follow libxmlsec1 master, so it measures master's
+/// structures.
 pub(crate) fn abi_layout_program(baseline: &str) -> Result<String, String> {
-    let program = layout_program(baseline)?;
+    let program = layout_program(baseline, "master")?;
     let mut model = String::new();
     for (label, ty) in [
         ("pointer", "void *"),

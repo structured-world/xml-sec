@@ -1,9 +1,10 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "upstream": {
     "project": "libxmlsec1",
-    "version": "1.3.14",
-    "repository": "https://github.com/lsh123/xmlsec"
+    "repository": "https://github.com/lsh123/xmlsec",
+    "release": "1.3.13",
+    "master": "1.3.14"
   },
   "generated_by": "xml-sec-capability-ledger behavior-generate",
   "evidence": {
@@ -233,7 +234,13 @@
       "donor_anchors": [
         {
           "source": "src/xpath.c",
-          "needle": "xmlSecTransformXPathNodeRead(\n    xmlSecTransformPtr transform,\n    xmlNodePtr node,\n    xmlSecTransformCtxPtr transformCtx\n)"
+          "needle": "xmlSecTransformXPathNodeRead(\n    xmlSecTransformPtr transform,\n    xmlNodePtr node,\n    xmlSecTransformCtxPtr transformCtx\n)",
+          "only_in": "master"
+        },
+        {
+          "source": "src/xpath.c",
+          "needle": "xmlSecTransformXPathNodeRead(xmlSecTransformPtr transform, xmlNodePtr node, xmlSecTransformCtxPtr transformCtx)",
+          "only_in": "release"
         },
         {
           "source": "src/xpath.c",
@@ -351,7 +358,13 @@
         },
         {
           "source": "apps/xmlsec.c",
-          "needle": "ret = xmlSecAddIDsWithNs(data->doc, NULL, idAttr, NULL);"
+          "needle": "ret = xmlSecAddIDsWithNs(data->doc, NULL, idAttr, NULL);",
+          "only_in": "master"
+        },
+        {
+          "source": "apps/xmlsec.c",
+          "needle": "xmlSecAddIDs(data->doc, NULL, idAttr);",
+          "only_in": "release"
         }
       ]
     },

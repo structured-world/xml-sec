@@ -13,6 +13,12 @@
 //! table from the oracle installed under `XMLSEC1_PREFIX`; `--check` fails on
 //! any difference. Backend headers (`xmlsec/openssl/...`) are not part of the
 //! generic tier.
+//!
+//! The headers follow libxmlsec1 master, so they are generated from and
+//! checked against a master build. Against the newest release `--check`
+//! compares the string constants both export: their bytes are the same,
+//! except the identifiers the ledger records as divergent; the rest of the
+//! release's surface is checked by the ledger.
 
 use crate::repo::{Failure, root};
 use object::{NameOrOrdinal, Object as _, ObjectSection as _};
@@ -163,19 +169,80 @@ pub(crate) const STRINGS: &str = "crates/xml-sec-xmlsec1/src/ffi/strings.rs";
 /// The ledger listing every exported string constant.
 const LEDGER: &str = "compatibility/libxmlsec1.json";
 
-/// The string constants the ledger records as exported variables.
-pub(crate) fn declared_strings(ledger: &str) -> Result<Vec<String>, String> {
+/// Whether a ledger `item` is one `build` (`release` or `master`) declares:
+/// an item both builds share, or one of that build only.
+fn in_build(item: &Value, build: &str) -> bool {
+    item.get("only_in")
+        .and_then(Value::as_str)
+        .is_none_or(|only| only == build)
+}
+
+/// The string constants the ledger records as exported variables of `build`.
+pub(crate) fn declared_strings(ledger: &str, build: &str) -> Result<Vec<String>, String> {
     let ledger: Value =
         serde_json::from_str(ledger).map_err(|error| format!("parse {LEDGER}: {error}"))?;
     let mut names: Vec<String> = ledger["items"]
         .as_array()
         .ok_or("the ledger has no items")?
         .iter()
-        .filter(|item| item["kind"] == "export-variable")
+        .filter(|item| item["kind"] == "export-variable" && in_build(item, build))
         .filter_map(|item| item["name"].as_str().map(str::to_owned))
         .collect();
     names.sort();
+    names.dedup();
     Ok(names)
+}
+
+/// The identifiers whose value the ledger records as differing between the
+/// builds: the algorithm URIs and wire strings of one build only.
+pub(crate) fn divergent_identifiers(ledger: &str) -> Result<Vec<String>, String> {
+    let ledger: Value =
+        serde_json::from_str(ledger).map_err(|error| format!("parse {LEDGER}: {error}"))?;
+    let mut names: Vec<String> = ledger["items"]
+        .as_array()
+        .ok_or("the ledger has no items")?
+        .iter()
+        .filter(|item| {
+            (item["kind"] == "algorithm-uri" || item["kind"] == "wire-string")
+                && item.get("only_in").is_some()
+        })
+        .filter_map(|item| item["name"].as_str().map(str::to_owned))
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// The build of the oracle installed under `prefix`, as its installer
+/// recorded it: `release` or `master`.
+pub(crate) fn installed_build(prefix: &Path) -> Result<String, String> {
+    let marker = prefix.join(crate::install_xmlsec1::MARKER);
+    let text = std::fs::read_to_string(&marker)
+        .map_err(|error| format!("read {}: {error}", marker.display()))?;
+    match text.lines().nth(3) {
+        Some(build @ ("release" | "master")) => Ok(build.to_owned()),
+        other => Err(format!(
+            "{} is not a release or master build ({other:?}); install it with XMLSEC1_REVISION=release or master",
+            prefix.display()
+        )),
+    }
+}
+
+/// The strings of the release `release` that the generated `table` exports
+/// with other bytes, leaving out the `divergent` identifiers and the names
+/// the table does not export (they are absent from master).
+pub(crate) fn changed_strings(
+    table: &str,
+    release: &[(String, Vec<u8>)],
+    divergent: &[String],
+) -> Vec<String> {
+    release
+        .iter()
+        .filter(|(name, _)| !divergent.contains(name))
+        .filter(|(name, _)| table.contains(&format!("static {name}: ")))
+        .filter(|(name, bytes)| !table.contains(&render_entry(name, bytes)))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// The oracle's shared library under `prefix`.
@@ -257,31 +324,35 @@ pub(crate) fn render(strings: &[(String, Vec<u8>)]) -> String {
         "//! `xml-sec-tools xmlsec1-headers`; edits are overwritten.".to_owned(),
     ];
     for (name, bytes) in strings {
-        let text: String = bytes
-            .iter()
-            .map(|&byte| match byte {
-                b'"' => "\\\"".to_owned(),
-                b'\\' => "\\\\".to_owned(),
-                0 => "\\0".to_owned(),
-                0x20..=0x7e => char::from(byte).to_string(),
-                _ => format!("\\x{byte:02x}"),
-            })
-            .collect();
         lines.push(String::new());
         lines.push("#[unsafe(no_mangle)]".to_owned());
-        let declaration = format!("pub(crate) static {name}: [u8; {}] =", bytes.len());
-        let value = format!("*b\"{text}\";");
-        // rustfmt's layout: one line within 100 columns, else the value on
-        // its own indented line.
-        if declaration.len() + 1 + value.len() <= 100 {
-            lines.push(format!("{declaration} {value}"));
-        } else {
-            lines.push(declaration);
-            lines.push(format!("    {value}"));
-        }
+        lines.push(render_entry(name, bytes));
     }
     lines.push(String::new());
     lines.join("\n")
+}
+
+/// The Rust declaration exporting one string under its C name.
+fn render_entry(name: &str, bytes: &[u8]) -> String {
+    let text: String = bytes
+        .iter()
+        .map(|&byte| match byte {
+            b'"' => "\\\"".to_owned(),
+            b'\\' => "\\\\".to_owned(),
+            0 => "\\0".to_owned(),
+            0x20..=0x7e => char::from(byte).to_string(),
+            _ => format!("\\x{byte:02x}"),
+        })
+        .collect();
+    let declaration = format!("pub(crate) static {name}: [u8; {}] =", bytes.len());
+    let value = format!("*b\"{text}\";");
+    // rustfmt's layout: one line within 100 columns, else the value on its
+    // own indented line.
+    if declaration.len() + 1 + value.len() <= 100 {
+        format!("{declaration} {value}")
+    } else {
+        format!("{declaration}\n    {value}")
+    }
 }
 
 /// The Rust version module of the crate.
@@ -325,17 +396,41 @@ pub(crate) fn render_version((major, minor, subminor): (u32, u32, u32)) -> Strin
     .join("\n")
 }
 
-/// The string table generated from the oracle under `prefix`.
-fn generated_strings(prefix: &Path) -> Result<String, Failure> {
+/// The strings the `build` oracle under `prefix` exports, of those the
+/// ledger records for that build.
+fn oracle_strings(prefix: &Path, build: &str) -> Result<Vec<(String, Vec<u8>)>, Failure> {
     let ledger = std::fs::read_to_string(root().join(LEDGER))
         .map_err(|error| format!("read {LEDGER}: {error}"))?;
     let path = library(prefix);
     let bytes =
         std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
-    Ok(render(&exported_strings(
+    Ok(exported_strings(
         &bytes,
-        &declared_strings(&ledger)?,
-    )?))
+        &declared_strings(&ledger, build)?,
+    )?)
+}
+
+/// `--check` against the release: the strings both export carry the same
+/// bytes, but for the identifiers the ledger records as divergent.
+fn check_release(prefix: &Path) -> Result<(), Failure> {
+    let ledger = std::fs::read_to_string(root().join(LEDGER))
+        .map_err(|error| format!("read {LEDGER}: {error}"))?;
+    let table = std::fs::read_to_string(root().join(STRINGS))
+        .map_err(|error| format!("read {STRINGS}: {error}"))?;
+    let changed = changed_strings(
+        &table,
+        &oracle_strings(prefix, "release")?,
+        &divergent_identifiers(&ledger)?,
+    );
+    if changed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{STRINGS} carries other bytes than the release {} exports for {changed:?}; record the divergence in the ledger or follow it",
+            prefix.display()
+        )
+        .into())
+    }
 }
 
 /// The installed headers of the oracle under `prefix`.
@@ -395,9 +490,18 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
     let prefix = std::env::var_os("XMLSEC1_PREFIX")
         .map(PathBuf::from)
         .ok_or("XMLSEC1_PREFIX must name the installed libxmlsec1 oracle")?;
+    match (installed_build(&prefix)?.as_str(), check) {
+        ("release", true) => return check_release(&prefix),
+        ("release", false) => {
+            return Err(
+                "the headers follow libxmlsec1 master: generate them from a master build".into(),
+            );
+        }
+        _ => {}
+    }
     let source = source(&prefix);
     let target = root().join(TARGET);
-    let strings = generated_strings(&prefix)?;
+    let strings = render(&oracle_strings(&prefix, "master")?);
     let version_h = source.join("version.h");
     let version = header_version(
         &std::fs::read_to_string(&version_h)

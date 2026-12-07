@@ -74,6 +74,61 @@ fn a_cipher_value_round_trips_and_carries_its_iv() {
     unsafe { xmlSecKeyDestroy(key) };
 }
 
+/// A key of the Triple-DES klass holding `bytes`.
+#[cfg(feature = "legacy-algorithms")]
+fn des_key(bytes: &[u8]) -> *mut XmlSecKey {
+    // SAFETY: a key and key data created here.
+    unsafe {
+        let data = xmlSecKeyDataCreate(symkeys::des());
+        assert_eq!(
+            xmlSecKeyDataBinaryValueSetBuffer(data, bytes.as_ptr(), bytes.len()),
+            0
+        );
+        let key = xmlSecKeyCreate();
+        assert_eq!(xmlSecKeySetValue(key, data), 0);
+        key
+    }
+}
+
+/// The Triple-DES klasses libxmlsec1 names `xmlSecTransformDes3CbcId` and
+/// `xmlSecTransformKWDes3Id` take a 192-bit key of the DES klass, encrypt
+/// content as an 8-octet IV and whole blocks (`XMLEnc` 1.1 section 5.2.1), and
+/// wrap a key as the CMS Triple-DES key wrap (section 5.6.2), each round
+/// tripping; a key of another family is refused.
+#[cfg(feature = "legacy-algorithms")]
+#[test]
+fn triple_des_encrypts_and_wraps_with_a_des_key() {
+    let key = des_key(&[0x5a; 24]);
+    let plaintext = b"Triple-DES content of the libxmlsec1 examples";
+    let encrypted = run(des3_cbc(), OPERATION_ENCRYPT, key, plaintext).expect("encrypts");
+    assert_eq!(encrypted.len(), 8 + (plaintext.len() / 8 + 1) * 8);
+    assert_eq!(
+        run(des3_cbc(), OPERATION_DECRYPT, key, &encrypted).as_deref(),
+        Some(&plaintext[..])
+    );
+    let content_key = [0x33; 24];
+    let wrapped = run(kw_des3(), OPERATION_ENCRYPT, key, &content_key).expect("wraps");
+    assert_eq!(
+        run(kw_des3(), OPERATION_DECRYPT, key, &wrapped).as_deref(),
+        Some(&content_key[..])
+    );
+    // SAFETY: requirements and a key created here.
+    unsafe {
+        let ctx = xmlSecTransformCtxCreate();
+        let transform = xmlSecTransformCtxCreateAndAppend(ctx, des3_cbc());
+        (*transform).operation = OPERATION_DECRYPT;
+        let mut req: XmlSecKeyReq = std::mem::zeroed();
+        assert_eq!(xmlSecTransformSetKeyReq(transform, &raw mut req), 0);
+        assert!(std::ptr::eq(req.key_id, symkeys::des()));
+        assert_eq!(req.key_bits_size, 192);
+        xmlSecTransformCtxDestroy(ctx);
+        let aes = aes_key(&[0x5a; 24]);
+        assert_eq!(run(des3_cbc(), OPERATION_DECRYPT, aes, &encrypted), None);
+        xmlSecKeyDestroy(aes);
+        xmlSecKeyDestroy(key);
+    }
+}
+
 /// The reasons the library reported, in order.
 static REASONS: std::sync::Mutex<Vec<c_int>> = std::sync::Mutex::new(Vec::new());
 

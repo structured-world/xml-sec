@@ -177,7 +177,11 @@ int main(void) {
     printf("dump:\n");
     xmlSecKeyDataDebugDump(xmlSecKeyGetValue(key), stdout);
     xmlSecKeyDataDebugXmlDump(xmlSecKeyGetValue(key), stdout);
-    /* a self-duplicate through the klass is refused and keeps the value */
+    /* master refuses a self-duplicate through the klass and keeps the
+     * value (the release's wipes it), and a key keeps its first value: a
+     * later one is skipped, where the release fails. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     printf("self duplicate: %d", xmlSecKeyGetValue(key)->id->duplicate(xmlSecKeyGetValue(key),
                                                                        xmlSecKeyGetValue(key)));
     printf(" size=%d\n", (int)xmlSecKeyDataGetSize(xmlSecKeyGetValue(key)));
@@ -185,6 +189,8 @@ int main(void) {
     printf("other bytes: %d\n", read_value(xmlSecKeyDataAesId, key, ctx, "DwECAwQFBgcICQoLDA0ODw=="));
     printf("other size: %d\n", read_value(xmlSecKeyDataAesId, key, ctx, "AAECAw=="));
     printf("other klass: %d\n", read_value(xmlSecKeyDataHmacId, key, ctx, "AAECAwQFBgcICQoLDA0ODw=="));
+    XS_MASTER_END();
+#endif
 
     /* Duplicating copies the value. */
     copy = xmlSecKeyDuplicate(key);
@@ -213,10 +219,20 @@ int main(void) {
     /* The key requirements decide what is accepted. */
     xmlSecKeyInfoCtxReset(ctx);
     ctx->keyReq.keyId = xmlSecKeyDataAesId;
+    /* master reports a value the requirements refuse through
+     * xmlSecKeyCheckAndSetValue. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     printf("wrong required klass: %d\n", read_value(xmlSecKeyDataHmacId, key, ctx, "AAECAw=="));
+    XS_MASTER_END();
+#endif
     ctx->keyReq.keyId = xmlSecKeyDataHmacId;
     ctx->keyReq.keyBitsSize = 64;
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     printf("too short: %d\n", read_value(xmlSecKeyDataHmacId, key, ctx, "AAECAw=="));
+    XS_MASTER_END();
+#endif
     printf("long enough: %d\n", read_value(xmlSecKeyDataHmacId, key, ctx, "AAECAwQFBgc="));
     show_key("required", key);
     xmlSecKeyDestroy(key);
@@ -226,10 +242,16 @@ int main(void) {
     key = xmlSecKeyCreate();
     printf("bin read: %d\n", xmlSecKeyDataBinRead(xmlSecKeyDataHmacId, key, raw, sizeof(raw), ctx));
     show_key("bin read", key);
+    /* master keeps the first value and checks an empty buffer first; the
+     * release refuses a key that already has a value. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     printf("bin read same: %d\n",
            xmlSecKeyDataBinRead(xmlSecKeyDataHmacId, key, raw, sizeof(raw), ctx));
     printf("bin read shorter: %d\n", xmlSecKeyDataBinRead(xmlSecKeyDataHmacId, key, raw, 4, ctx));
     printf("bin read empty: %d\n", xmlSecKeyDataBinRead(xmlSecKeyDataHmacId, key, raw, 0, ctx));
+    XS_MASTER_END();
+#endif
     ctx->keyReq.keyType = xmlSecKeyDataTypeSymmetric;
     bin_write("bin write hmac", xmlSecKeyDataHmacId, key, ctx);
     xmlSecKeyDestroy(key);

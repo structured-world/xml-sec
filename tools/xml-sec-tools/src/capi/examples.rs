@@ -1,7 +1,7 @@
 //! The libxmlsec1 example programs under the generic source tier. Each donor
 //! example is built unmodified against the oracle and, ported, against the
 //! library, which must print what the oracle prints: the donor's result is
-//! what libxmlsec1 at the pinned commit prints, since the result files the
+//! what the oracle built from the same checkout prints, since the result files the
 //! donor commits beside the examples are not all regenerated with its code
 //! (they stay inputs of the verification and decryption runs). The port is
 //! the tier's edits only: libxml2 tree
@@ -24,7 +24,8 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 mod tests;
 
-/// The donor examples, in the checkout of the pinned libxmlsec1.
+/// The donor examples, in the checkout of the oracle's build (CI checks out
+/// the release or master commit it builds).
 const EXAMPLES: &str = "donors/xmlsec/examples";
 
 /// The directory of `port.h`, relative to the crate.
@@ -171,145 +172,95 @@ pub(crate) fn port(source: &str) -> Result<String, String> {
     Ok(ported)
 }
 
-/// What one run of an example must print.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Check {
-    /// The library prints what the oracle prints.
-    Oracle,
-    /// The output is random: the oracle's `decrypt` example, given `key`
-    /// after the document, recovers from the library's output what it
-    /// recovers from the oracle's own output of the same run.
-    Decrypted {
-        decrypt: &'static str,
-        key: &'static [&'static str],
-    },
-}
-
-/// One run of an example: its program, its arguments and what it must print.
-#[derive(Debug, Clone, Copy)]
+/// One run of an example in the donor's `make check`: its program and its
+/// arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Case {
-    pub(crate) program: &'static str,
-    pub(crate) args: &'static [&'static str],
-    pub(crate) check: Check,
+    pub(crate) program: String,
+    pub(crate) args: Vec<String>,
 }
 
-const fn case(program: &'static str, args: &'static [&'static str], check: Check) -> Case {
-    Case {
-        program,
-        args,
-        check,
+impl Case {
+    /// The result file the donor commits for this run, which a later run
+    /// reads.
+    fn result(&self) -> String {
+        format!("{}-res.xml", self.program)
     }
 }
 
-/// The runs of the donor's `make check`, in its order.
-pub(crate) const CASES: [Case; 21] = [
-    case(
-        "sign1",
-        &["sign1-tmpl.xml", "rsakey.pem", "test-key-name"],
-        Check::Oracle,
-    ),
-    case(
-        "sign2",
-        &["sign2-doc.xml", "rsakey.pem", "test-key-name"],
-        Check::Oracle,
-    ),
-    case(
-        "sign3",
-        &["sign3-doc.xml", "rsakey.pem", "rsacert.pem"],
-        Check::Oracle,
-    ),
-    case(
-        "sign4",
-        &["sign4-doc.xml", "data", "rsakey.pem", "rsacert.pem"],
-        Check::Oracle,
-    ),
-    case(
-        "verify1",
-        &["sign1-res.xml", "rsapub.pem", "test-key-name"],
-        Check::Oracle,
-    ),
-    case(
-        "verify1",
-        &["sign2-res.xml", "rsapub.pem", "test-key-name"],
-        Check::Oracle,
-    ),
-    case(
-        "verify2",
-        &["sign1-res.xml", "rsapub.pem", "test-key-name"],
-        Check::Oracle,
-    ),
-    case(
-        "verify2",
-        &["sign2-res.xml", "rsapub.pem", "test-key-name"],
-        Check::Oracle,
-    ),
-    case(
-        "verify3",
-        &["sign3-res.xml", "ca2cert.pem", "cacert.pem"],
-        Check::Oracle,
-    ),
-    case(
-        "verify4",
-        &["sign4-res.xml", "data", "ca2cert.pem", "cacert.pem"],
-        Check::Oracle,
-    ),
-    case(
-        "verify-saml",
-        &["verify-saml-res.xml", "ca2cert.pem", "cacert.pem"],
-        Check::Oracle,
-    ),
-    case(
-        "encrypt1",
-        &["encrypt1-tmpl.xml", "aeskey.bin"],
-        Check::Decrypted {
-            decrypt: "decrypt1",
-            key: &["aeskey.bin"],
-        },
-    ),
-    case(
-        "encrypt2",
-        &["encrypt2-doc.xml", "aeskey.bin"],
-        Check::Decrypted {
-            decrypt: "decrypt1",
-            key: &["aeskey.bin"],
-        },
-    ),
-    case(
-        "encrypt3",
-        &["encrypt3-doc.xml", "rsakey.pem"],
-        Check::Decrypted {
-            decrypt: "decrypt3",
-            key: &[],
-        },
-    ),
-    case(
-        "decrypt1",
-        &["encrypt1-res.xml", "aeskey.bin"],
-        Check::Oracle,
-    ),
-    case(
-        "decrypt1",
-        &["encrypt2-res.xml", "aeskey.bin"],
-        Check::Oracle,
-    ),
-    case(
-        "decrypt2",
-        &["encrypt1-res.xml", "aeskey.bin"],
-        Check::Oracle,
-    ),
-    case(
-        "decrypt2",
-        &["encrypt2-res.xml", "aeskey.bin"],
-        Check::Oracle,
-    ),
-    case("decrypt3", &["encrypt1-res.xml"], Check::Oracle),
-    case("decrypt3", &["encrypt2-res.xml"], Check::Oracle),
-    case("decrypt3", &["encrypt3-res.xml"], Check::Oracle),
-];
+/// The runs of the donor's `make check`, in its order: each recipe line
+/// `./PROGRAM ARGS...` of its `check-*` targets. They follow the checked-out
+/// build, whose runs differ (the release encrypts with `deskey.bin`, master
+/// with `aeskey.bin`).
+///
+/// # Errors
+/// A Makefile with no such recipe line.
+pub(crate) fn cases(makefile: &str) -> Result<Vec<Case>, String> {
+    let mut cases = Vec::new();
+    let mut in_check = false;
+    for line in makefile.lines() {
+        if let Some(recipe) = line.strip_prefix('\t') {
+            if in_check && let Some(command) = recipe.trim().strip_prefix("./") {
+                let mut words = command
+                    .split_whitespace()
+                    .map(|word| word.trim_matches('"').to_owned());
+                let program = words.next().ok_or("an empty recipe line")?;
+                cases.push(Case {
+                    program,
+                    args: words.collect(),
+                });
+            }
+            continue;
+        }
+        in_check = line.starts_with("check-") && line.contains(':');
+    }
+    if cases.is_empty() {
+        return Err("the examples' Makefile has no check recipe".into());
+    }
+    Ok(cases)
+}
+
+/// How a case is compared.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Check<'c> {
+    /// The library prints what the oracle prints.
+    Oracle,
+    /// The output is checked by `reader`, the later case that reads this
+    /// case's result file: the oracle's build of it, given the library's
+    /// output in place of that file, prints what it prints given the
+    /// oracle's own output of the same run.
+    Read(&'c Case),
+}
+
+/// The signing examples whose output carries the `KeyInfo` the template
+/// functions add, which master writes with other line breaks than the
+/// release. Against the release they are checked by their verification.
+const MASTER_LAYOUT: [&str; 3] = ["sign2", "sign3", "sign4"];
+
+/// How `case` of `cases` is compared against a `build` oracle. An
+/// encryption's output is random, and a signature master lays out
+/// differently from the release is valid all the same: both are read back
+/// by the case that reads their result file.
+///
+/// # Errors
+/// Such a case that no later case reads.
+pub(crate) fn check<'c>(case: &Case, cases: &'c [Case], build: &str) -> Result<Check<'c>, String> {
+    let random = case.program.starts_with("encrypt");
+    let layout = build == "release" && MASTER_LAYOUT.contains(&case.program.as_str());
+    if !random && !layout {
+        return Ok(Check::Oracle);
+    }
+    let result = case.result();
+    cases
+        .iter()
+        .find(|other| other.args.first() == Some(&result))
+        .map(Check::Read)
+        .ok_or_else(|| format!("no case reads {result}, which {} writes", case.program))
+}
 
 /// The two builds of one example.
 struct Built {
-    program: &'static str,
+    program: String,
     ours: PathBuf,
     oracle: PathBuf,
 }
@@ -321,44 +272,106 @@ pub(crate) struct Flags<'a> {
     pub(crate) oracle: &'a [String],
 }
 
-/// Builds every example once against the oracle as the donor wrote it and
-/// once ported against the library, then runs each case.
+/// Builds every example of the donor's `make check` once against the
+/// `build` oracle as the donor wrote it and once ported against the library,
+/// then runs each case.
 pub(crate) fn qualify(
     host: &str,
     prefix: &Path,
     library: &Library,
     flags: &Flags<'_>,
+    build_name: &str,
     scratch: &Path,
     runner: &mut impl Run,
 ) -> Result<(), Failure> {
     let examples = root().join(EXAMPLES);
-    let built = build(host, &examples, library, flags, scratch, runner)?;
-    let find = |program: &str| {
-        built
+    let makefile = examples.join("Makefile");
+    let cases = cases(
+        &std::fs::read_to_string(&makefile)
+            .map_err(|error| format!("read {}: {error}", makefile.display()))?,
+    )?;
+    let built = build(host, &examples, &cases, library, flags, scratch, runner)?;
+    let run = Runs {
+        examples: &examples,
+        prefix,
+        library,
+        built: &built,
+    };
+    // Every case runs, so one pass names every difference.
+    let mut differing = Vec::new();
+    for (index, case) in cases.iter().enumerate() {
+        let outcome = check(case, &cases, build_name)
+            .map_err(Failure::from)
+            .and_then(|check| run.case(index, case, &check, runner));
+        match outcome {
+            Ok(label) => println!("xml-sec-xmlsec1: example {label}: as libxmlsec1 prints it"),
+            Err(failure) => differing.push(failure.message),
+        }
+    }
+    if differing.is_empty() {
+        Ok(())
+    } else {
+        Err(differing.join("\n").into())
+    }
+}
+
+/// What running a case needs: the examples' directory, the oracle and the
+/// library, and the builds of every example.
+struct Runs<'a> {
+    examples: &'a Path,
+    prefix: &'a Path,
+    library: &'a Library,
+    built: &'a [Built],
+}
+
+impl Runs<'_> {
+    fn find(&self, program: &str) -> Result<&Built, String> {
+        self.built
             .iter()
             .find(|each| each.program == program)
             .ok_or_else(|| format!("example {program} was not built"))
-    };
-    for (index, case) in CASES.iter().enumerate() {
-        let each = find(case.program)?;
+    }
+
+    /// The output of `program` run with `args` in the examples' directory,
+    /// the oracle's build when `oracle`.
+    fn output(
+        &self,
+        runner: &mut impl Run,
+        program: &Path,
+        args: &[PathBuf],
+        oracle: bool,
+    ) -> Result<String, Failure> {
+        let mut step = if oracle {
+            oracle_program_step(program, args, self.prefix, self.library)
+        } else {
+            program_step(program, args, self.library)
+        };
+        step.directory = Some(self.examples.to_path_buf());
+        standard_output(runner, &step)
+    }
+
+    /// Runs `case` against both builds as `check` compares it and returns
+    /// its label when they agree.
+    fn case(
+        &self,
+        index: usize,
+        case: &Case,
+        check: &Check<'_>,
+        runner: &mut impl Run,
+    ) -> Result<String, Failure> {
+        let each = self.find(&case.program)?;
         let args: Vec<PathBuf> = case.args.iter().map(PathBuf::from).collect();
-        let run_ours = |runner: &mut _| {
-            let mut step = program_step(&each.ours, &args, library);
-            step.directory = Some(examples.clone());
-            standard_output(runner, &step)
-        };
-        let run_oracle = |runner: &mut _, program: &Path, args: &[PathBuf]| {
-            let mut step = oracle_program_step(program, args, prefix, library);
-            step.directory = Some(examples.clone());
-            standard_output(runner, &step)
-        };
         let label = format!("{} {}", case.program, case.args.join(" "));
-        match case.check {
+        match check {
             Check::Oracle => {
-                let expected = run_oracle(runner, &each.oracle, &args)?;
-                compare(&label, &expected, &run_ours(runner)?)?;
+                let expected = self.output(runner, &each.oracle, &args, true)?;
+                compare(
+                    &label,
+                    &expected,
+                    &self.output(runner, &each.ours, &args, false)?,
+                )?;
             }
-            Check::Decrypted { decrypt, key } => {
+            Check::Read(reader) => {
                 // Kept where a failed comparison keeps its outputs: a random
                 // encryption cannot be produced again to inspect it.
                 let kept = root().join(KEPT);
@@ -370,26 +383,26 @@ pub(crate) fn qualify(
                         .map_err(|error| format!("write {}: {error}", path.display()))?;
                     Ok::<_, String>(path)
                 };
-                let produced = write("ours", run_ours(runner)?)?;
-                let reference = write("oracle", run_oracle(runner, &each.oracle, &args)?)?;
-                let decryptor = &find(decrypt)?.oracle;
-                let with_key = |document: PathBuf| {
+                let produced = write("ours", self.output(runner, &each.ours, &args, false)?)?;
+                let reference = write("oracle", self.output(runner, &each.oracle, &args, true)?)?;
+                let program = &self.find(&reader.program)?.oracle;
+                // The reader's own arguments, the document first.
+                let with = |document: PathBuf| {
                     let mut args = vec![document];
-                    args.extend(key.iter().map(PathBuf::from));
+                    args.extend(reader.args.iter().skip(1).map(PathBuf::from));
                     args
                 };
-                let expected = run_oracle(runner, decryptor, &with_key(reference))?;
-                let recovered = run_oracle(runner, decryptor, &with_key(produced))?;
+                let expected = self.output(runner, program, &with(reference), true)?;
+                let read = self.output(runner, program, &with(produced), true)?;
                 compare(
-                    &format!("{label} decrypted by {decrypt}"),
+                    &format!("{label} read by {}", reader.program),
                     &expected,
-                    &recovered,
+                    &read,
                 )?;
             }
         }
-        println!("xml-sec-xmlsec1: example {label}: as libxmlsec1 prints it");
+        Ok(label)
     }
-    Ok(())
 }
 
 /// Each example of the cases, built from the donor source against the oracle
@@ -397,6 +410,7 @@ pub(crate) fn qualify(
 fn build(
     host: &str,
     examples: &Path,
+    cases: &[Case],
     library: &Library,
     flags: &Flags<'_>,
     scratch: &Path,
@@ -407,7 +421,7 @@ fn build(
         "-I{}",
         root().join(XMLSEC1_CRATE).join(PORT).display()
     ));
-    let mut programs: Vec<&'static str> = CASES.iter().map(|case| case.program).collect();
+    let mut programs: Vec<&str> = cases.iter().map(|case| case.program.as_str()).collect();
     programs.sort_unstable();
     programs.dedup();
     let mut built = Vec::new();
@@ -456,7 +470,7 @@ fn build(
             ),
         )?;
         built.push(Built {
-            program,
+            program: program.to_owned(),
             ours,
             oracle,
         });

@@ -130,7 +130,7 @@ fn pinned_c_oracle_reports_context_callback_and_dom_contracts() {
     let flags = Command::new(&config)
         .args(["--cflags", "--libs"])
         .output()
-        .expect("pinned xmlsec1-config must run");
+        .expect("the oracle's xmlsec1-config must run");
     assert!(
         flags.status.success(),
         "{}",

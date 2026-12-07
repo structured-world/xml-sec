@@ -28,7 +28,7 @@ fn asn1_ecdsa_compatibility_matches_pinned_xmlsec1() {
         .arg(public_key)
         .arg(fixture)
         .output()
-        .expect("pinned xmlsec1 must run");
+        .expect("the oracle xmlsec1 must run");
     assert!(!donor_default.status.success());
     let donor_compatible = xmlsec1::command()
         .args([
@@ -39,7 +39,7 @@ fn asn1_ecdsa_compatibility_matches_pinned_xmlsec1() {
         .arg(public_key)
         .arg(fixture)
         .output()
-        .expect("pinned xmlsec1 must run");
+        .expect("the oracle xmlsec1 must run");
     assert!(
         donor_compatible.status.success(),
         "{}",

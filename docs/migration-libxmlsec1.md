@@ -1,8 +1,9 @@
 # Migrating From libxmlsec1
 
-The comparison baseline is upstream libxmlsec1 at the commit
-`compatibility/libxmlsec1-donor-commit.txt` pins. Consult the generated
-[declaration and behavior ledgers](compatibility-ledger.md) for exact outcomes.
+The comparison baseline is upstream libxmlsec1: its newest release, and master,
+whose form the library follows where the two differ. Consult the generated
+[declaration and behavior ledgers](compatibility-ledger.md) for exact outcomes
+and for each difference between the builds.
 Native Rust, the process CLI, C source compatibility, libxml2 DOM compatibility
 and binary ABI are independent tiers. The `xml-sec-xmlsec1` library implements
 part of libxmlsec1's generic C headers over the core, but claims no C tier yet:

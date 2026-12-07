@@ -550,7 +550,7 @@ static xmlDocPtr template_with(xmlSecTransformId first, xmlSecTransformId second
     xmlNodePtr signature = xmlSecTmplSignatureCreate(doc, xmlSecTransformExclC14NId,
                                                      xmlSecTransformHmacSha256Id, NULL);
     xmlNodePtr reference;
-    xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+    xsTestAddIDs(doc, ids);
     reference = xmlSecTmplSignatureAddReference(signature, xmlSecTransformSha256Id, NULL,
                                                 BAD_CAST "#data", NULL);
     xmlSecTmplReferenceAddTransform(reference, xmlSecTransformEnvelopedId);
@@ -805,7 +805,7 @@ static void cipher_reference(void) {
              (const char *)text);
     xsFree(text);
     doc = xsReadMemory(source, (int)strlen(source), "enc.xml", NULL, 0);
-    xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+    xsTestAddIDs(doc, ids);
     tmpl = xmlSecTmplEncDataCreate(doc, xmlSecTransformAes128CbcId, NULL, NULL, NULL, NULL);
     reference = xmlSecTmplEncDataEnsureCipherReference(tmpl, BAD_CAST "#c");
     xmlSecTmplCipherReferenceAddTransform(reference, xmlSecTransformBase64Id);
@@ -906,7 +906,7 @@ int main(void) {
     doc = xsReadMemory(pass_signed, (int)strlen(pass_signed), "pass.xml", NULL, 0);
     {
         static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
-        xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+        xsTestAddIDs(doc, ids);
     }
     verify("verify", doc);
     printf("  runs: %d\n", pass_runs);
@@ -942,7 +942,7 @@ int main(void) {
     doc = xsReadMemory(pushed_signed, (int)strlen(pushed_signed), "pushed.xml", NULL, 0);
     {
         static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
-        xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+        xsTestAddIDs(doc, ids);
     }
     verify("verify", doc);
     xsFreeDoc(doc);
@@ -954,7 +954,7 @@ int main(void) {
     doc = xsReadMemory(relayed_signed, (int)strlen(relayed_signed), "relayed.xml", NULL, 0);
     {
         static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
-        xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+        xsTestAddIDs(doc, ids);
     }
     verify("verify", doc);
     xsFreeDoc(doc);
@@ -963,7 +963,7 @@ int main(void) {
                        NULL, 0);
     {
         static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
-        xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+        xsTestAddIDs(doc, ids);
     }
     verify("verify before both kinds", doc);
     xsFreeDoc(doc);
@@ -974,9 +974,15 @@ int main(void) {
     doc = xsReadMemory(dropped_signed, (int)strlen(dropped_signed), "dropped.xml", NULL, 0);
     {
         static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
-        xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+        xsTestAddIDs(doc, ids);
     }
+    /* master reports the step's failure as such; the release fails an
+     * assertion on the missing nodes. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     verify("verify", doc);
+    XS_MASTER_END();
+#endif
     xsFreeDoc(doc);
 
     /* A document libxmlsec1 signed with the node-set klass: the library
@@ -986,7 +992,7 @@ int main(void) {
     doc = xsReadMemory(note_signed, (int)strlen(note_signed), "note.xml", NULL, 0);
     {
         static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
-        xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+        xsTestAddIDs(doc, ids);
     }
     verify("verify", doc);
     xsNodeSetContent(xmlSecFindNode(xsDocGetRootElement(doc), BAD_CAST "Note",
@@ -1002,7 +1008,7 @@ int main(void) {
     doc = xsReadMemory(binnote_signed, (int)strlen(binnote_signed), "binnote.xml", NULL, 0);
     {
         static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
-        xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+        xsTestAddIDs(doc, ids);
     }
     verify("verify", doc);
     xsNodeSetContent(xmlSecFindNode(xsDocGetRootElement(doc), BAD_CAST "Note",

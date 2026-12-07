@@ -49,6 +49,140 @@ fn rule(id: &str, kinds: &[&str], name_regex: Option<&str>) -> Rule {
     }
 }
 
+fn upstream() -> Upstream {
+    Upstream::libxmlsec1(Versions {
+        release: "1.3.13".into(),
+        master: "1.3.14".into(),
+    })
+}
+
+#[test]
+fn an_item_declared_alike_by_both_builds_is_recorded_once() {
+    // A declaration both builds have is one item without a build; one the
+    // master changed is two items, each naming the build that declares it.
+    let merged = merge_surface(
+        vec![
+            item("macro", "Same", "a.h", 1, "same"),
+            item("macro", "Changed", "a.h", 2, "old"),
+            item("macro", "Removed", "a.h", 3, "gone"),
+        ],
+        vec![
+            item("macro", "Same", "a.h", 7, "same"),
+            item("macro", "Changed", "a.h", 8, "new"),
+            item("macro", "Added", "a.h", 9, "added"),
+        ],
+    );
+    let found: Vec<(&str, &str, Option<Build>)> = merged
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.detail.as_str(), entry.only_in))
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            ("Added", "added", Some(Build::Master)),
+            ("Changed", "new", Some(Build::Master)),
+            ("Changed", "old", Some(Build::Release)),
+            ("Removed", "gone", Some(Build::Release)),
+            ("Same", "same", None),
+        ]
+    );
+}
+
+fn divergence(id: &str, only_in: Build, followed: bool) -> DivergenceRule {
+    DivergenceRule {
+        id: id.into(),
+        only_in,
+        kinds: vec!["macro".into()],
+        name_regex: None,
+        source_regex: None,
+        followed,
+        rationale: "reviewed".into(),
+    }
+}
+
+#[test]
+fn an_item_of_one_build_needs_a_divergence_naming_that_build() {
+    // Every item is classified by the ordinary rules whatever its build; an
+    // item one build declares differently must also be covered by a reviewed
+    // divergence for that build, which says whether the library offers it.
+    let mut master_only = item("macro", "Added", "a.h", 1, "added");
+    master_only.only_in = Some(Build::Master);
+    let shared = item("macro", "Same", "a.h", 2, "same");
+    let rules = |divergences: Vec<DivergenceRule>| RulesFile {
+        schema_version: 1,
+        evidence: evidence(),
+        rules: vec![rule("macros", &["macro"], None)],
+        divergences,
+    };
+    // No divergence, or one for the other build, leaves the item uncovered.
+    for divergences in [
+        Vec::new(),
+        vec![divergence("release-macros", Build::Release, false)],
+    ] {
+        let error = classify(
+            vec![master_only.clone(), shared.clone()],
+            rules(divergences),
+            upstream(),
+        )
+        .expect_err("a master item needs a master divergence");
+        assert!(error.contains("no divergence rule"), "{error}");
+        assert!(error.contains("Added"), "{error}");
+        assert!(!error.contains("Same"), "{error}");
+    }
+    let ledger = classify(
+        vec![master_only, shared],
+        rules(vec![divergence("master-macros", Build::Master, true)]),
+        upstream(),
+    )
+    .expect("both items are classified");
+    assert_eq!(ledger.items[0].classification, "macros");
+    assert_eq!(ledger.items[0].only_in, Some(Build::Master));
+    assert_eq!(ledger.items[0].divergence.as_deref(), Some("master-macros"));
+    assert_eq!(ledger.items[1].divergence, None);
+    assert!(ledger.divergences["master-macros"].followed);
+}
+
+#[test]
+fn a_divergence_that_covers_nothing_is_refused() {
+    // A reviewed divergence upstream resolved must be removed, not kept.
+    let error = classify(
+        vec![item("macro", "Same", "a.h", 1, "same")],
+        RulesFile {
+            schema_version: 1,
+            evidence: evidence(),
+            divergences: vec![divergence("stale", Build::Master, true)],
+            rules: vec![rule("macros", &["macro"], None)],
+        },
+        upstream(),
+    )
+    .expect_err("an unused divergence fails");
+    assert!(error.contains("stale"), "{error}");
+}
+
+#[test]
+fn every_unclassified_item_is_reported_at_once() {
+    // A new upstream build is reviewed in one pass, not one item per run.
+    let error = classify(
+        vec![
+            item("new-kind", "first", "a.h", 1, "a"),
+            item("new-kind", "second", "a.h", 2, "b"),
+        ],
+        RulesFile {
+            schema_version: 1,
+            evidence: evidence(),
+            divergences: Vec::new(),
+            rules: vec![rule("headers", &["header"], None)],
+        },
+        upstream(),
+    )
+    .expect_err("unclassified items fail");
+    assert!(error.starts_with("2 items"), "{error}");
+    assert!(
+        error.contains("first") && error.contains("second"),
+        "{error}"
+    );
+}
+
 #[test]
 fn behavior_evidence_requires_an_exact_test_declaration() {
     // A renamed test whose new name extends the old one, or a comment that
@@ -369,6 +503,46 @@ fn required_test_runners_fail_closed() {
     fs::remove_dir_all(directory).expect("runner fixture must be removable");
 }
 
+/// `strings.c` gives an algorithm URI and every other exported string,
+/// a wire name or namespace whose value the ledger records, so that a value
+/// one build changes is an item of each build. A wire string may be empty;
+/// a URI may not.
+#[test]
+fn strings_are_uris_or_wire_strings_with_their_values() {
+    let donor = std::env::temp_dir().join(format!("xml-sec-ledger-strings-{}", std::process::id()));
+    fs::create_dir_all(donor.join("src")).expect("strings fixture must be creatable");
+    fs::write(
+        donor.join("src/strings.c"),
+        "#define NS \"urn:ns#\"\n\
+         const xmlChar xmlSecHrefThing[] = NS \"thing\";\n\
+         const xmlChar xmlSecNodeDHSeed[]  = \"seed\";\n\
+         const xmlChar xmlSecStringEmpty[] = \"\";\n",
+    )
+    .expect("strings fixture must be writable");
+    let mut items = Vec::new();
+    extract_algorithm_uris(&donor, &mut items).expect("strings are extracted");
+    let found: Vec<(&str, &str, &str)> = items
+        .iter()
+        .map(|item| (item.kind.as_str(), item.name.as_str(), item.detail.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("algorithm-uri", "xmlSecHrefThing", "urn:ns#thing"),
+            ("wire-string", "xmlSecNodeDHSeed", "seed"),
+            ("wire-string", "xmlSecStringEmpty", ""),
+        ]
+    );
+    fs::write(
+        donor.join("src/strings.c"),
+        "const xmlChar xmlSecHrefNothing[] = \"\";\n",
+    )
+    .expect("strings fixture must be writable");
+    let error = extract_algorithm_uris(&donor, &mut Vec::new()).expect_err("an empty URI fails");
+    assert!(error.contains("xmlSecHrefNothing"), "{error}");
+    fs::remove_dir_all(donor).expect("strings fixture must be removable");
+}
+
 #[test]
 fn first_matching_rule_wins() {
     // Ordered rules allow a precise supported subset before a planned fallback.
@@ -386,12 +560,13 @@ fn first_matching_rule_wins() {
         RulesFile {
             schema_version: 1,
             evidence: evidence(),
+            divergences: Vec::new(),
             rules: vec![
                 rule("supported", &["algorithm-uri"], Some("^supported$")),
                 rule("fallback", &["algorithm-uri"], None),
             ],
         },
-        Upstream::libxmlsec1("1.3.14"),
+        upstream(),
     )
     .expect("both ordered rules must classify at least one item");
     assert_eq!(ledger.items[0].classification, "supported");
@@ -407,9 +582,10 @@ fn rejects_items_without_a_classification() {
         RulesFile {
             schema_version: 1,
             evidence: evidence(),
+            divergences: Vec::new(),
             rules: vec![rule("headers", &["header"], None)],
         },
-        Upstream::libxmlsec1("1.3.14"),
+        upstream(),
     )
     .expect_err("unclassified item must fail");
     assert!(error.contains("matched no classification rule"));
@@ -423,12 +599,13 @@ fn rejects_rules_that_no_longer_match_upstream() {
         RulesFile {
             schema_version: 1,
             evidence: evidence(),
+            divergences: Vec::new(),
             rules: vec![
                 rule("current", &["header"], None),
                 rule("removed", &["algorithm-uri"], None),
             ],
         },
-        Upstream::libxmlsec1("1.3.14"),
+        upstream(),
     )
     .expect_err("unused rule must fail");
     assert!(error.contains("removed"));
@@ -617,9 +794,10 @@ fn serialized_ledger(surface: Vec<SurfaceItem>) -> String {
         RulesFile {
             schema_version: 1,
             evidence: evidence(),
+            divergences: Vec::new(),
             rules: vec![rule("macros", &["macro"], None)],
         },
-        Upstream::libxmlsec1("1.3.14"),
+        upstream(),
     )
     .expect("every macro is classified");
     serde_json::to_string_pretty(&ledger).expect("the ledger serializes")
@@ -662,9 +840,10 @@ fn each_item_carries_its_own_preprocessor_conditions() {
         RulesFile {
             schema_version: 1,
             evidence: evidence(),
+            divergences: Vec::new(),
             rules: vec![rule("macros", &["macro"], None)],
         },
-        Upstream::libxmlsec1("1.3.14"),
+        upstream(),
     )
     .expect("every macro is classified");
     assert_eq!(ledger.items[0].conditions, ["#ifndef XMLSEC_NO_A"]);
@@ -711,22 +890,35 @@ fn an_anonymous_enum_is_named_by_its_first_enumerator() {
 
 #[test]
 fn donor_anchors_name_their_text_not_its_position() {
-    // A behavior anchor is the unique donor text it quotes; its line would
-    // make every unrelated upstream edit above it a ledger change.
+    // A behavior anchor is the unique donor text it quotes, wherever it is;
+    // its line would make every unrelated upstream edit above it a ledger
+    // change. A text a build does not state is absent from it, a text it
+    // states twice is ambiguous.
     let donor = tempfile::tempdir().expect("donor fixture directory");
-    fs::write(donor.path().join("dsig.c"), "/* moved */\nint anchor;\n").expect("donor fixture");
-    let anchor = resolve_donor_anchor(
-        donor.path(),
-        DonorAnchorRule {
-            source: "dsig.c".into(),
-            needle: "int anchor;".into(),
-        },
+    fs::write(
+        donor.path().join("dsig.c"),
+        "/* moved */\nint anchor;\nint twice; int twice;\n",
     )
-    .expect("the needle matches once");
+    .expect("donor fixture");
+    let anchor = |source: &str, needle: &str| DonorAnchorRule {
+        source: source.into(),
+        needle: needle.into(),
+    };
     assert_eq!(
-        serde_json::to_value(&anchor).expect("the anchor serializes"),
-        serde_json::json!({"source": "dsig.c", "needle": "int anchor;"})
+        resolve_donor_anchor(donor.path(), &anchor("dsig.c", "int anchor;")),
+        Ok(true)
     );
+    assert_eq!(
+        resolve_donor_anchor(donor.path(), &anchor("dsig.c", "int removed;")),
+        Ok(false)
+    );
+    assert_eq!(
+        resolve_donor_anchor(donor.path(), &anchor("removed.c", "int anchor;")),
+        Ok(false)
+    );
+    let error = resolve_donor_anchor(donor.path(), &anchor("dsig.c", "int twice;")).unwrap_err();
+    assert!(error.contains("2 times"), "{error}");
+    assert!(resolve_donor_anchor(donor.path(), &anchor("../dsig.c", "int anchor;")).is_err());
 }
 
 #[test]

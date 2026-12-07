@@ -1265,7 +1265,7 @@ and trailer restrictions; an unrestricted RSA key does not add those restriction
 `RustCrypto` supports independent hashes and exact salts. Other providers expose only their native
 capabilities, with no fallback; see [provider capabilities](crypto-providers.md). The narrow
 [local RSA-PSS adaptation](rsa-pss-patch.md) retains the existing RSA arithmetic, blinding, and
-fault checks. Tests cover every pinned xmlsec1 RSA-PSS fixture, reciprocal signing, restricted
+fault checks. Tests cover every vendored xmlsec1 RSA-PSS fixture, reciprocal signing, restricted
 keys, malformed encodings, mixed hashes, and salt/modulus boundaries.
 Saved OpenSSL vectors run without external programs; set `OPENSSL_BIN` to additionally require
 live reciprocal OpenSSL checks. A configured but unavailable oracle fails the test. CI enables it.

@@ -163,8 +163,7 @@ fn capture_native_octets(directory: &Path) -> Result<(), String> {
             expected,
         )?;
     }
-    // Upstream master labels the SignedInfo buffer "PreSign data".
-    let signed_info = debug_buffer(&stdout, "PreSign")?
+    let signed_info = super::signed_info_buffer(&stdout)?
         .ok_or_else(|| format!("missing native SignedInfo: {name}"))?;
     write(&directory.join("expected-signedinfo.bin"), signed_info)
 }

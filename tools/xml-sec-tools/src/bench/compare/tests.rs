@@ -15,6 +15,7 @@ fn the_libxmlsec1_identity_is_the_commit_the_installation_was_built_from() {
         commit: "90b3d51a25c734c667d5d37896586d3d60b862ff".to_owned(),
         version: "1.3.14".to_owned(),
         openssl: "4.1.1".to_owned(),
+        build: "release".to_owned(),
     };
     std::fs::write(directory.path().join(MARKER), source.marker()).unwrap();
     assert_eq!(installed_commit(directory.path()).unwrap(), source.commit);

@@ -2,13 +2,16 @@
 
 The machine-readable ledger at
 [`compatibility/libxmlsec1.json`](../compatibility/libxmlsec1.json)
-is the compatibility baseline for libxmlsec1 at the upstream commit
-[`compatibility/libxmlsec1-donor-commit.txt`](../compatibility/libxmlsec1-donor-commit.txt)
-pins. It records the version upstream's `configure.ac` declares at that commit.
-The required CI jobs check it against the pinned commit; the advisory
-`upstream master drift` job checks it against master's head, so an upstream
-change to the surface it records shows there before the pin moves (see
-[moving the pin](#moving-the-pin)). It inventories the public surface:
+is the compatibility baseline for two builds of libxmlsec1: its newest release
+and upstream master's head. No commit is stored: each CI run resolves the
+newest `xmlsec_*` release tag and master's head when it starts
+(`xml-sec-tools oracle-revisions release` or `main` prints them). The ledger
+records the version upstream's `configure.ac` declares in each build. An item
+both builds declare alike is one entry; an item one build declares differently
+or alone carries `only_in` (`release` or `master`) and names a reviewed
+`divergence` (see [two builds](#two-builds)). The required CI jobs check the
+ledger against the release, the advisory `upstream master drift` job against
+master. It inventories the public surface:
 
 - installed headers (including configured template values), exported functions
   and variables, the functions libxmlsec1 exports for its crypto backends from
@@ -18,7 +21,9 @@ change to the surface it records shows there before the pin moves (see
   IDs, complete registry families, and the exact nested preprocessor branch
   path controlling every header item;
 - generic and crypto-backend-specific APIs;
-- algorithm and key-data URI constants and key serialization formats;
+- algorithm and key-data URI constants, the value of every other exported
+  string (element names and namespaces of the wire format, kind
+  `wire-string`), and key serialization formats;
 - `xmlsec1` CLI commands, typed option definitions (including aliases, argument
   syntax, topic availability, value types, and flags), and exit statuses;
 - top-level upstream conformance and interoperability test families.
@@ -89,9 +94,9 @@ literals fail generation.
 
 The ledger records what upstream declares, never where: an item carries no
 donor line number, and a behavior anchor is the unique donor text it quotes.
-When the pin moves, a comment or a reordering upstream that
-changes no declaration leaves the committed ledger unchanged, while a changed
-declaration, guard or anchor text is a ledger diff.
+When upstream moves, a comment or a reordering that changes no declaration
+leaves the committed ledger unchanged, while a changed declaration, guard or
+anchor text is a ledger diff.
 
 An item's `conditions` record the complete active directive history, including
 prior `#if` branches before `#elif` or `#else`, so changing platform or feature
@@ -135,12 +140,17 @@ its rationale; any other export without a declaration, or a listed name that
 is declared or not exported, fails generation.
 
 The committed tuple is the CI build: Linux x86_64, OpenSSL backend, built by
-`xml-sec-tools install-xmlsec1` from the pinned commit with
-`XMLSEC1_MODERN_ORACLE=1` against the newest OpenSSL release. Toolchain
+`xml-sec-tools install-xmlsec1` with `XMLSEC1_MODERN_ORACLE=1` against the
+newest OpenSSL release. It holds both builds the way the ledger does: a record
+both share once, a record of one build with its `only_in`. `abi-generate`
+measures the build the installation's marker names and keeps the other
+build's records from the baseline file it rewrites, so regenerating one build
+never loses the other; the shared records of both must agree. Toolchain
 versions are not part of the baseline; the generator prints the compiler it
-used. CI regenerates the baseline from that build, keeps the result as the
-`libxmlsec1-abi-baseline` artifact and fails on any difference, so a reviewed
-change can be committed from the artifact.
+used. The required CI job regenerates the release's side, keeps the result as
+the `libxmlsec1-abi-baseline` artifact and fails on any difference; the
+upstream drift job does the same for master (`libxmlsec1-abi-baseline-master`),
+so a reviewed change can be committed from the artifacts.
 
 ```sh
 cargo run -p xml-sec-capability-ledger -- abi-check \
@@ -182,71 +192,85 @@ cargo run -p xml-sec-tools -- capi --abi --target i686-unknown-linux-gnu
 Where no libxmlsec1 baseline exists for a tuple, the snapshot proves the
 library's ABI stable between its releases, not equal to libxmlsec1's.
 
+<a id="two-builds"></a>
+## Two builds
+
+The library follows master: its headers, its behavior and the `xmlsec1`
+command take master's form. The release still matters, since it is what
+distributions ship and what a caller's program was written against, so each
+difference between the builds is reviewed. The rules file classifies every
+item as before, and its `divergences` list must cover every item of one build:
+each divergence names the build (`only_in`), the item kinds and names it
+covers, a rationale, and `followed`, whether the library offers that build's
+form. A release declaration master only marked deprecated is followed; a
+release declaration master removed is not. An item of one build that no
+divergence covers fails generation, and so does a divergence that covers
+nothing.
+
+The same split runs through the other oracle checks:
+
+- `xmlsec1-headers --check` against the release requires every string both
+  builds export to carry the release's bytes, but for the URIs and wire strings
+  the ledger records as divergent;
+- `capi --xmlsec1` builds its programs against the release with
+  `-DXS_ORACLE_RELEASE`, which leaves out the scenarios master changed
+  (`XS_MASTER_BEHAVIOR` in the programs' `tree.h`); the library's lines of such
+  a scenario start with `master: ` and are dropped before the comparison. The
+  donor examples come from the build's own checkout and run as its `make check`
+  runs them; an encryption, and against the release a signature master lays
+  out differently, is checked by the example that reads its result back.
+
 ## Regenerating
 
-Check out the pinned commit under `donors/xmlsec`, then run:
+Generation reads both builds: a checkout of the newest release tag and one of
+master's head. A check reads one, compares its side of the ledger with that
+checkout and takes the other side from the committed file.
+
+`oracle-revisions release` prints the release commit on its `xmlsec1=` line;
+one checkout per build:
 
 ```sh
+cargo run -q -p xml-sec-tools -- oracle-revisions release
+git -C donors/xmlsec fetch origin master <release commit>
+git -C donors/xmlsec worktree add --detach ../xmlsec-release <release commit>
+git -C donors/xmlsec checkout --detach origin/master
+
 cargo run -p xml-sec-capability-ledger -- generate \
-  donors/xmlsec \
+  donors/xmlsec-release donors/xmlsec \
   compatibility/libxmlsec1-rules.json \
   compatibility/libxmlsec1.json
+
+cargo run -p xml-sec-capability-ledger -- check release donors/xmlsec-release \
+  compatibility/libxmlsec1-rules.json compatibility/libxmlsec1.json
+cargo run -p xml-sec-capability-ledger -- check master donors/xmlsec \
+  compatibility/libxmlsec1-rules.json compatibility/libxmlsec1.json
 ```
 
-To verify the committed artifact without rewriting it:
-
-```sh
-cargo run -p xml-sec-capability-ledger -- check \
-  donors/xmlsec \
-  compatibility/libxmlsec1-rules.json \
-  compatibility/libxmlsec1.json
-```
-
-Generate and check the behavioral artifact with the same donor checkout:
-
-```sh
-cargo run -p xml-sec-capability-ledger -- behavior-generate \
-  donors/xmlsec \
-  compatibility/libxmlsec1-behavior-rules.json \
-  compatibility/libxmlsec1-behavior.json
-
-cargo run -p xml-sec-capability-ledger -- behavior-check \
-  donors/xmlsec \
-  compatibility/libxmlsec1-behavior-rules.json \
-  compatibility/libxmlsec1-behavior.json
-```
+The behavioral artifact takes the same arguments with `behavior-generate` and
+`behavior-check`; an anchor present in one build only names it with `only_in`.
 
 Each command prints the version and commit it read. Extraction reads a detached
 snapshot of the checkout's `HEAD`, so tracked edits and build-generated files in
 the donor checkout cannot affect the artifact or be overwritten by generation.
-CI runs the checks from a fresh checkout of the pinned commit. An upstream
-change to the recorded surface requires reviewing the extracted diff, changing
-classification rules where capabilities changed, and updating category-count
-regression tests.
+CI checks out the commit its revisions step resolved. An upstream change to the
+recorded surface requires reviewing the extracted diff, covering a new
+difference between the builds with a divergence, changing classification rules
+where capabilities changed, and updating category-count regression tests.
 
-<a id="moving-the-pin"></a>
-## Moving the pin
+## Building an oracle
 
-`XMLSEC1_REVISION` selects the oracle revision in place of the pin: `master`
-builds upstream master's head, a full commit id builds that commit. It is read
-by `install-xmlsec1` locally, and in CI by every oracle job from the
-repository variable of that name or the `xmlsec1_revision` input of a manual
-CI run. Unset, everything uses the pin. To move it:
+`XMLSEC1_REVISION` selects what `install-xmlsec1` builds: `release` (the
+default) the newest release tag, `master` master's head, a full commit id that
+commit. The installer records the commit, version, OpenSSL and build beside the
+installation, and the checks above read the build from there. A checkout given
+as `XMLSEC1_SOURCE_DIR` must stand on the revision asked for; the installer
+refuses another and names the commands that move it.
 
 ```sh
-git -C donors/xmlsec fetch origin master
-git -C donors/xmlsec checkout --detach FETCH_HEAD
-XMLSEC1_REVISION=master XMLSEC1_MODERN_ORACLE=1 \
-  XMLSEC1_SOURCE_DIR="$PWD/donors/xmlsec" \
+XMLSEC1_REVISION=release XMLSEC1_MODERN_ORACLE=1 XMLSEC1_PREFIX=/tmp/xmlsec1-release \
   cargo run -p xml-sec-tools -- install-xmlsec1
+XMLSEC1_PREFIX=/tmp/xmlsec1-release cargo run -p xml-sec-tools -- capi --xmlsec1
 ```
-
-then run the checks above, `xmlsec1-headers --check`, `capi --xmlsec1` and the
-oracle tests, adapt what upstream changed, and record the commit with the same
-install command plus `--pin`, which writes it to the pin file only once its
-oracle has passed the installer's checks. A local checkout must stand on the
-revision asked for; the installer refuses another and names the commands that
-move it.
 
 ## The OpenSSL of the oracle
 

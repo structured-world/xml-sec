@@ -241,7 +241,7 @@ keys. Direct KEM composition requires explicit external-authentication
 permission. ChaCha20-Poly1305 provides authenticated decryption. The reader
 accepts both the unqualified parameters in RFC 9231 §§2.6.7-2.6.8 and the
 namespaced draft form; the writer emits the latter for compatibility with
-the pinned libxmlsec1, which does not accept the RFC example form.
+libxmlsec1, which does not accept the RFC example form.
 CLI encryption preserves a template's nonce in either accepted namespace form
 and adds a generated nonce only when the template does not contain one.
 AWS-LC FIPS and PKCS#11 do not advertise these mechanisms and never fall back
@@ -351,7 +351,7 @@ salt/context fields; xml-sec does not invent an extra nonce concatenation.
 Applications requiring fresh output with the same agreement keys must vary
 those explicit KDF inputs as well, not merely the transported nonce.
 
-Reciprocal tests against the pinned libxmlsec1 cover all five SHA-1/SHA-2 families for PBKDF2,
+Reciprocal tests against libxmlsec1 cover all five SHA-1/SHA-2 families for PBKDF2,
 HKDFParams and byte-aligned ConcatKDF fields. The four SHA-3 ConcatKDF families
 also run reciprocally with byte-aligned fields. Non-octet-aligned ConcatKDF follows
 [XMLEnc 1.1 section 5.4.1](https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-ConcatKDF)
@@ -401,7 +401,7 @@ decryption and owned-document replacement, preserving the original signature
 and the unselected ciphertext in the Except example. This is not signature
 transform support: those files use the historical `2001/04/decrypt#` URI,
 whereas the [Decryption Transform Recommendation, sections 2–3](https://www.w3.org/TR/xmlenc-decrypt/)
-specifies `2002/07/decrypt#XML`. The pinned libxmlsec1 test script excludes both
+specifies `2002/07/decrypt#XML`. The libxmlsec1 test script excludes both
 signature-transform examples; their XMLDSig transformation is not an oracle
 parity pass.
 

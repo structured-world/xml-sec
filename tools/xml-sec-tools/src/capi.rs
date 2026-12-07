@@ -508,11 +508,23 @@ pub(crate) fn oracle_compile_step(compiler: &cc::Tool, program: &Program<'_>) ->
     compiler_step(compiler, program.source, args)
 }
 
+/// Whether a baseline `record` is one the library and an oracle of `build`
+/// share: a record both libxmlsec1 builds have, or master's own when the
+/// oracle is master, which the library follows. A record of the release only,
+/// or master's own against the release, is a divergence the baseline names.
+fn shared_with(record: &Value, build: &str) -> bool {
+    match record.get("only_in").and_then(Value::as_str) {
+        None => true,
+        Some(only) => only == "master" && build == "master",
+    }
+}
+
 /// A C program printing the size and alignment of every structure of the
-/// binary `baseline`, the offset and size of each of its fields, and the
-/// value of each enumerator, one per line. Built against the oracle and the
-/// library, it compares their layouts under each one's own defines.
-pub(crate) fn layout_program(baseline: &str) -> Result<String, String> {
+/// binary `baseline` the library shares with the `build` oracle, the offset
+/// and size of each of its fields, and the value of each enumerator, one per
+/// line. Built against the oracle and the library, it compares their layouts
+/// under each one's own defines.
+pub(crate) fn layout_program(baseline: &str, build: &str) -> Result<String, String> {
     let baseline: Value =
         serde_json::from_str(baseline).map_err(|error| format!("parse baseline: {error}"))?;
     // `private.h` declares the crypto-library function table and is read
@@ -541,7 +553,7 @@ pub(crate) fn layout_program(baseline: &str) -> Result<String, String> {
         .ok_or("the baseline has no structs")?;
     // Sizes print as `unsigned long`: the C runtime MinGW links (msvcrt)
     // has no `%zu`.
-    for record in structs {
+    for record in structs.iter().filter(|record| shared_with(record, build)) {
         let name = record["name"].as_str().ok_or("a struct without a name")?;
         lines.push(format!(
             "    printf(\"{name} %lu %lu\\n\", (unsigned long)sizeof(struct {name}), \
@@ -556,7 +568,12 @@ pub(crate) fn layout_program(baseline: &str) -> Result<String, String> {
             ));
         }
     }
-    for record in baseline["enums"].as_array().into_iter().flatten() {
+    for record in baseline["enums"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|record| shared_with(record, build))
+    {
         for value in record["values"].as_array().into_iter().flatten() {
             let value = value["name"]
                 .as_str()
@@ -874,6 +891,27 @@ fn standard_output(runner: &mut impl Run, step: &Step) -> Result<String, Failure
     }
 }
 
+/// Every export of the libxmlsec1-compatible `library` is declared: a
+/// libxmlsec1 function by its headers, and any clean C API function its
+/// dependencies bring along by the clean headers. A libxmlsec1 declaration
+/// without an implementation fails a consumer at link time under its own name.
+fn require_declared_exports(library: &Library) -> Result<(), Failure> {
+    let target = Target::Xmlsec1;
+    let mut declared = xmlsec1_declarations()?;
+    declared.extend(declarations(target)?);
+    let exported = self::exported(&library.shared)?;
+    let undeclared: Vec<&String> = exported.difference(&declared).collect();
+    if undeclared.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: exported but not declared: {undeclared:?}",
+            target.package()
+        )
+        .into())
+    }
+}
+
 /// Builds the libxmlsec1-compatible library, checks its exports, and builds
 /// each program against the oracle under `prefix` and against the library,
 /// requiring both to print the same.
@@ -888,21 +926,7 @@ fn qualify_xmlsec1(
     let (status, messages) = runner.stdout(&build_step(target, Mode::Plain, host, rustflags))?;
     require(status)?;
     let library = library(&messages, target, std::env::consts::DLL_SUFFIX)?;
-    // Every export is declared: a libxmlsec1 function by its headers, and any
-    // clean C API function its dependencies bring along by the clean
-    // headers. A libxmlsec1 declaration without an implementation fails a
-    // consumer at link time under its own name.
-    let mut declared = xmlsec1_declarations()?;
-    declared.extend(declarations(target)?);
-    let exported = self::exported(&library.shared)?;
-    let undeclared: Vec<&String> = exported.difference(&declared).collect();
-    if !undeclared.is_empty() {
-        return Err(format!(
-            "{}: exported but not declared: {undeclared:?}",
-            target.package()
-        )
-        .into());
-    }
+    require_declared_exports(&library)?;
     let ours = crate::c_package::consumer_defines(&crate::c_package::xmlsec1_manifest()?)?;
     let plain_oracle = oracle_flags(runner, prefix)?;
     let mut oracle = plain_oracle.clone();
@@ -912,10 +936,16 @@ fn qualify_xmlsec1(
         "-DXS_ORACLE".to_owned(),
         format!("-I{}", root().join(XMLSEC1_CRATE).join("tests/c").display()),
     ]);
+    let build = crate::xmlsec1_headers::installed_build(prefix)?;
+    if build == "release" {
+        // Against the release the programs leave out what master changed.
+        oracle.push(RELEASE_DEFINE.to_owned());
+    }
+    let mut differing = Vec::new();
     let baseline = std::fs::read_to_string(root().join(ABI_BASELINE))
         .map_err(|error| format!("read {ABI_BASELINE}: {error}"))?;
     let layout = scratch.join("layout.c");
-    std::fs::write(&layout, layout_program(&baseline)?)
+    std::fs::write(&layout, layout_program(&baseline, &build)?)
         .map_err(|error| format!("write {}: {error}", layout.display()))?;
     let mut sources = vec![layout];
     sources.extend(
@@ -946,36 +976,102 @@ fn qualify_xmlsec1(
             output: &theirs,
             flags: &oracle,
         };
-        checked(runner, &oracle_compile_step(&compiler, &program))?;
-        let expected =
-            standard_output(runner, &oracle_program_step(&theirs, &[], prefix, &library))?;
-        let actual = standard_output(runner, &program_step(&mine, &[], &library))?;
+        // A program that fails against the oracle is reported with the
+        // others, so one pass names every difference.
+        let expected = checked(runner, &oracle_compile_step(&compiler, &program)).and_then(|_| {
+            standard_output(runner, &oracle_program_step(&theirs, &[], prefix, &library))
+        });
+        let expected = match expected {
+            Ok(expected) => expected,
+            Err(failure) => {
+                differing.push(format!("{}: {}", source.display(), failure.message));
+                continue;
+            }
+        };
+        let actual = shared_output(
+            &standard_output(runner, &program_step(&mine, &[], &library))?,
+            &build,
+        )
+        .map_err(|error| format!("{}: {error}", source.display()))?;
         let kept = keep_outputs(&name, &expected, &actual);
         if let Some(difference) = first_difference(&expected, &actual) {
-            return Err(format!(
-                "{}: {} prints differently from libxmlsec1: {difference}{kept}",
+            // Every program runs, so one pass names every difference.
+            differing.push(format!(
+                "{}: {} prints differently from libxmlsec1 {build}: {difference}{kept}",
                 target.package(),
                 source.display()
-            )
-            .into());
+            ));
+            continue;
         }
         println!(
-            "{}: {name}: {} lines as libxmlsec1 prints them",
+            "{}: {name}: {} lines as libxmlsec1 {build} prints them",
             target.package(),
             actual.lines().count()
         );
+    }
+    if !differing.is_empty() {
+        return Err(differing.join("\n").into());
+    }
+    // The release's examples call functions master deprecated, which the
+    // library's headers mark as master does (the ledger's
+    // `release-undeprecated-declarations`): the warning stays, it is not an
+    // error. An MSVC build passes on only the defines of these flags.
+    let mut ours_examples = ours.clone();
+    if build == "release" {
+        ours_examples.push("-Wno-error=deprecated-declarations".to_owned());
     }
     examples::qualify(
         host,
         prefix,
         &library,
         &examples::Flags {
-            ours: &ours,
+            ours: &ours_examples,
             oracle: &plain_oracle,
         },
+        &build,
         scratch,
         runner,
     )
+}
+
+/// The define a program is built with against a release oracle: it leaves
+/// out the scenarios whose behavior libxmlsec1 master changed since its
+/// newest release (`XS_MASTER_BEHAVIOR` in the programs' `tree.h`).
+const RELEASE_DEFINE: &str = "-DXS_ORACLE_RELEASE";
+
+/// What a program prints only for behavior master changed: a line starting
+/// with this tag, or every line from `master: {` through `master: }`. The
+/// library and a master oracle print them, a release oracle does not.
+const MASTER_TAG: &str = "master: ";
+const MASTER_OPEN: &str = "master: {";
+const MASTER_CLOSE: &str = "master: }";
+
+/// The output of a program built against the library that an oracle of
+/// `build` prints too: against the release, without the lines of behavior
+/// master changed, which the library follows.
+pub(crate) fn shared_output(output: &str, build: &str) -> Result<String, String> {
+    if build != "release" {
+        return Ok(output.to_owned());
+    }
+    let mut depth = 0_usize;
+    let mut shared = String::with_capacity(output.len());
+    for line in output.split_inclusive('\n') {
+        let text = line.trim_end_matches(['\r', '\n']);
+        if text == MASTER_OPEN {
+            depth += 1;
+        } else if text == MASTER_CLOSE {
+            depth = depth
+                .checked_sub(1)
+                .ok_or("a master block closes that never opened")?;
+        } else if depth == 0 && !line.starts_with(MASTER_TAG) {
+            shared.push_str(line);
+        }
+    }
+    if depth == 0 {
+        Ok(shared)
+    } else {
+        Err("a master block never closes".into())
+    }
 }
 
 /// Keeps both outputs of the program `name` under `target/capi-xmlsec1`, so
