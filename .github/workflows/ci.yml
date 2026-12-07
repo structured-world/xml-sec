@@ -108,6 +108,7 @@ jobs:
         env:
           XMLSEC1_MODERN_ORACLE: "1"
           XMLSEC1_REVISION: release
+          XMLSEC1_COMMIT: ${{ steps.coverage-releases.outputs.xmlsec1 }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           OPENSSL_REVISION: ${{ steps.coverage-releases.outputs.openssl }}
         run: |
@@ -361,6 +362,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           XMLSEC1_REVISION: release
+          XMLSEC1_COMMIT: ${{ steps.package-releases.outputs.xmlsec1 }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           XMLSEC1_MODERN_ORACLE: "1"
           OPENSSL_REVISION: ${{ steps.package-releases.outputs.openssl }}
@@ -459,6 +461,7 @@ jobs:
       - name: Build the libxmlsec1 oracle from the checked-out source
         env:
           XMLSEC1_REVISION: release
+          XMLSEC1_COMMIT: ${{ steps.ledger-releases.outputs.xmlsec1 }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           XMLSEC1_MODERN_ORACLE: "1"
           OPENSSL_REVISION: ${{ steps.ledger-releases.outputs.openssl }}
@@ -588,6 +591,7 @@ jobs:
         if: ${{ !cancelled() && steps.master-setup.outcome == 'success' }}
         env:
           XMLSEC1_REVISION: master
+          XMLSEC1_COMMIT: ${{ steps.master-heads.outputs.xmlsec1 }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           XMLSEC1_MODERN_ORACLE: "1"
           OPENSSL_REVISION: ${{ steps.master-heads.outputs.openssl }}
@@ -595,6 +599,7 @@ jobs:
       # A rebuilt baseline, its master side regenerated beside the committed
       # release side, so a reviewed drift can be committed.
       - name: Regenerate the binary ABI baseline
+        id: master-abi-baseline
         if: ${{ !cancelled() && steps.master-oracle.outcome == 'success' }}
         run: |
           cp compatibility/libxmlsec1-abi-linux-x86_64.json "$RUNNER_TEMP/libxmlsec1-abi-linux-x86_64.json"
@@ -603,8 +608,10 @@ jobs:
             compatibility/libxmlsec1-ownership-rules.json \
             "$XMLSEC1_PREFIX" \
             "$RUNNER_TEMP/libxmlsec1-abi-linux-x86_64.json"
+      # Only a regenerated file: a failed regeneration leaves the committed
+      # copy, which must not pass for a master snapshot.
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() && steps.master-oracle.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.master-abi-baseline.outcome == 'success' }}
         with:
           name: libxmlsec1-abi-baseline-master
           path: ${{ runner.temp }}/libxmlsec1-abi-linux-x86_64.json
@@ -755,6 +762,7 @@ jobs:
       - name: Build the xmlsec1 oracle from the checked-out source
         env:
           XMLSEC1_REVISION: release
+          XMLSEC1_COMMIT: ${{ steps.test-releases.outputs.xmlsec1 }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           XMLSEC1_MODERN_ORACLE: "1"
           OPENSSL_REVISION: ${{ steps.test-releases.outputs.openssl }}
@@ -851,6 +859,7 @@ jobs:
       - name: Provision the XML signature oracle from the checked-out source
         env:
           XMLSEC1_REVISION: release
+          XMLSEC1_COMMIT: ${{ steps.xslt-releases.outputs.xmlsec1 }}
           XMLSEC1_SOURCE_DIR: ${{ github.workspace }}/donors/xmlsec
           XMLSEC1_MODERN_ORACLE: "1"
           OPENSSL_REVISION: ${{ steps.xslt-releases.outputs.openssl }}

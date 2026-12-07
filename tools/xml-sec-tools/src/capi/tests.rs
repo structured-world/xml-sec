@@ -288,18 +288,21 @@ fn against_the_release_the_lines_of_behavior_master_changed_are_left_out() {
 
 #[test]
 fn the_layout_program_compares_only_records_the_library_shares_with_the_oracle() {
-    // The library follows master: against the release it prints only the
-    // records both builds share, since a structure master changed has
-    // another layout in each; against master it adds master's own. A record
-    // of the release only is never printed.
+    // The library follows master: against the release it prints the records
+    // both builds share and, of a structure master changed, only the fields
+    // both builds record alike (not its size); against master it adds
+    // master's own. A field of the release only is never printed.
     let baseline = r#"{"structs":[
         {"name":"_Shared","fields":[{"name":"a"}]},
-        {"name":"_Changed","fields":[{"name":"old"}],"only_in":"release"},
-        {"name":"_Changed","fields":[{"name":"new"}],"only_in":"master"}],
+        {"name":"_Changed","fields":[{"name":"kept","offset":0,"size":8},{"name":"old","offset":8,"size":8}],"only_in":"release"},
+        {"name":"_Changed","fields":[{"name":"kept","offset":0,"size":8},{"name":"new","offset":8,"size":8}],"only_in":"master"}],
         "enums":[{"name":"E","values":[{"name":"eAdded"}],"only_in":"master"}]}"#;
     let release = layout_program(baseline, "release").unwrap();
     assert!(release.contains("offsetof(struct _Shared, a)"));
-    assert!(!release.contains("_Changed"));
+    assert!(release.contains("offsetof(struct _Changed, kept)"));
+    assert!(!release.contains("offsetof(struct _Changed, old)"));
+    assert!(!release.contains("offsetof(struct _Changed, new)"));
+    assert!(!release.contains("sizeof(struct _Changed)"));
     assert!(!release.contains("eAdded"));
     let master = layout_program(baseline, "master").unwrap();
     assert!(master.contains("offsetof(struct _Changed, new)"));

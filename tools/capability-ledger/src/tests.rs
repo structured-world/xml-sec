@@ -94,10 +94,62 @@ fn divergence(id: &str, only_in: Build, followed: bool) -> DivergenceRule {
         only_in,
         kinds: vec!["macro".into()],
         name_regex: None,
+        detail_regex: None,
         source_regex: None,
         followed,
         rationale: "reviewed".into(),
     }
+}
+
+/// A divergence reviewed for a string's value covers that value only: a new
+/// value of the same string needs a new review.
+#[test]
+fn a_divergence_with_reviewed_values_covers_no_other_value() {
+    let mut reviewed = item("macro", "xmlSecNodeDHSeed", "s.c", 1, "seed");
+    reviewed.only_in = Some(Build::Master);
+    let mut changed = item("macro", "xmlSecNodeDHSeed", "s.c", 1, "SEED");
+    changed.only_in = Some(Build::Master);
+    let rules = |surface| {
+        classify(
+            surface,
+            RulesFile {
+                schema_version: 1,
+                evidence: evidence(),
+                divergences: vec![DivergenceRule {
+                    name_regex: Some("^xmlSecNodeDHSeed$".into()),
+                    detail_regex: Some("^seed$".into()),
+                    ..divergence("master-values", Build::Master, true)
+                }],
+                rules: vec![rule("macros", &["macro"], None)],
+            },
+            upstream(),
+        )
+    };
+    assert!(rules(vec![reviewed]).is_ok());
+    let error = rules(vec![changed]).expect_err("an unreviewed value");
+    assert!(error.contains("matched no divergence rule"), "{error}");
+}
+
+/// One divergence id names one decision.
+#[test]
+fn duplicate_divergence_ids_are_refused() {
+    let mut master_only = item("macro", "Added", "a.h", 1, "added");
+    master_only.only_in = Some(Build::Master);
+    let error = classify(
+        vec![master_only],
+        RulesFile {
+            schema_version: 1,
+            evidence: evidence(),
+            divergences: vec![
+                divergence("same", Build::Master, true),
+                divergence("same", Build::Master, false),
+            ],
+            rules: vec![rule("macros", &["macro"], None)],
+        },
+        upstream(),
+    )
+    .expect_err("duplicate ids");
+    assert!(error.contains("duplicate divergence id same"), "{error}");
 }
 
 #[test]
@@ -540,6 +592,39 @@ fn strings_are_uris_or_wire_strings_with_their_values() {
     .expect("strings fixture must be writable");
     let error = extract_algorithm_uris(&donor, &mut Vec::new()).expect_err("an empty URI fails");
     assert!(error.contains("xmlSecHrefNothing"), "{error}");
+    fs::remove_dir_all(donor).expect("strings fixture must be removable");
+}
+
+/// A value is recorded as exported: escapes decoded whatever their spelling,
+/// a semicolon or an escaped quote inside a literal kept, not taken for the
+/// end of the initializer.
+#[test]
+fn wire_values_are_decoded_and_literals_keep_their_punctuation() {
+    let donor = std::env::temp_dir().join(format!("xml-sec-ledger-escapes-{}", std::process::id()));
+    fs::create_dir_all(donor.join("src")).expect("strings fixture must be creatable");
+    fs::write(
+        donor.join("src/strings.c"),
+        "const xmlChar xmlSecStringLF[] = \"\\n\";\n\
+         const xmlChar xmlSecStringHexLF[] = \"\\x0a\";\n\
+         const xmlChar xmlSecNodeExample[] = \"a;b\";\n\
+         const xmlChar xmlSecNodeQuoted[] = \"say \\\"hi\\\"\";\n",
+    )
+    .expect("strings fixture must be writable");
+    let mut items = Vec::new();
+    extract_algorithm_uris(&donor, &mut items).expect("strings are extracted");
+    let found: Vec<(&str, &str)> = items
+        .iter()
+        .map(|item| (item.name.as_str(), item.detail.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("xmlSecStringLF", "\n"),
+            ("xmlSecStringHexLF", "\n"),
+            ("xmlSecNodeExample", "a;b"),
+            ("xmlSecNodeQuoted", "say \"hi\""),
+        ]
+    );
     fs::remove_dir_all(donor).expect("strings fixture must be removable");
 }
 

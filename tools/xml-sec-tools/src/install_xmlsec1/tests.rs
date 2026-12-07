@@ -202,14 +202,14 @@ impl Prefix {
             openssl: Openssl::Version(OPENSSL_VERSION.into()),
             source,
             library_path: None,
-            revision: Revision::Release,
+            revision: Revision::Release(None),
         }
     }
 
     /// An installation of upstream master's head.
     fn master(&self) -> Install {
         Install {
-            revision: Revision::Master,
+            revision: Revision::Master(None),
             ..self.install(false, None)
         }
     }
@@ -321,14 +321,63 @@ fn an_explicit_commit_is_built_as_asked() {
     );
 }
 
+/// A release or master build whose commit was resolved before (CI resolves it
+/// once for the checkout, the cache and the installation) is built from that
+/// commit under its build's name, without listing upstream again: a release
+/// published or a master push between the steps cannot split them.
+#[test]
+fn a_resolved_commit_is_built_under_its_build_without_listing_again() {
+    let prefix = Prefix::new(true);
+    let mut toolchain = Toolchain::new(&prefix.path());
+    let resolved = "d".repeat(40);
+    toolchain.revision = resolved.clone();
+    let install = Install {
+        revision: Revision::Master(Some(resolved.clone())),
+        ..prefix.install(false, None)
+    };
+    execute(&mut toolchain, &install).unwrap();
+    assert!(!asked(&toolchain, "libxmlsec1 master"));
+    assert!(!asked(&toolchain, "libxmlsec1 releases"));
+    assert_eq!(
+        prefix.marker(),
+        Some(format!("{resolved}\n{VERSION}\nsystem\nmaster\n"))
+    );
+}
+
 #[test]
 fn the_revision_variable_names_the_release_master_or_one_commit() {
-    assert_eq!(Revision::parse(None), Ok(Revision::Release));
-    assert_eq!(Revision::parse(Some("release")), Ok(Revision::Release));
-    assert_eq!(Revision::parse(Some("master")), Ok(Revision::Master));
+    assert_eq!(Revision::parse(None, None), Ok(Revision::Release(None)));
     assert_eq!(
-        Revision::parse(Some(COMMIT)),
+        Revision::parse(Some("release"), None),
+        Ok(Revision::Release(None))
+    );
+    assert_eq!(
+        Revision::parse(Some("master"), None),
+        Ok(Revision::Master(None))
+    );
+    assert_eq!(
+        Revision::parse(Some(COMMIT), None),
         Ok(Revision::Commit(COMMIT.into()))
+    );
+    // XMLSEC1_COMMIT gives a release or master build its resolved commit; it
+    // is a full id, and a revision that is itself a commit takes none.
+    assert_eq!(
+        Revision::parse(Some("release"), Some(COMMIT)),
+        Ok(Revision::Release(Some(COMMIT.into())))
+    );
+    assert_eq!(
+        Revision::parse(None, Some(COMMIT)),
+        Ok(Revision::Release(Some(COMMIT.into())))
+    );
+    assert!(
+        Revision::parse(Some("master"), Some("c5ef426d"))
+            .unwrap_err()
+            .contains("XMLSEC1_COMMIT")
+    );
+    assert!(
+        Revision::parse(Some(COMMIT), Some(COMMIT))
+            .unwrap_err()
+            .contains("XMLSEC1_COMMIT")
     );
     // A branch other than master, a short id, an uppercase id or a version
     // names no build the installer resolves.
@@ -341,7 +390,7 @@ fn the_revision_variable_names_the_release_master_or_one_commit() {
         "1.3.13",
         "Release",
     ] {
-        let error = Revision::parse(Some(value)).unwrap_err();
+        let error = Revision::parse(Some(value), None).unwrap_err();
         assert!(error.contains("XMLSEC1_REVISION"), "{value:?}: {error}");
     }
 }

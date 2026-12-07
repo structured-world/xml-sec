@@ -213,6 +213,19 @@ pub(crate) fn divergent_identifiers(ledger: &str) -> Result<Vec<String>, String>
     Ok(names)
 }
 
+/// The commit the oracle installed under `prefix` was built from, as its
+/// installer recorded it.
+pub(crate) fn installed_commit(prefix: &Path) -> Result<String, String> {
+    let marker = prefix.join(crate::install_xmlsec1::MARKER);
+    let text = std::fs::read_to_string(&marker)
+        .map_err(|error| format!("read {}: {error}", marker.display()))?;
+    text.lines()
+        .next()
+        .filter(|commit| !commit.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{} names no commit", marker.display()))
+}
+
 /// The build of the oracle installed under `prefix`, as its installer
 /// recorded it: `release` or `master`.
 pub(crate) fn installed_build(prefix: &Path) -> Result<String, String> {
@@ -229,17 +242,19 @@ pub(crate) fn installed_build(prefix: &Path) -> Result<String, String> {
 }
 
 /// The strings of the release `release` that the generated `table` exports
-/// with other bytes, leaving out the `divergent` identifiers and the names
-/// the table does not export (they are absent from master).
+/// with other bytes or not at all, leaving out the `divergent` identifiers
+/// and the names the ledger does not record for master (`master` lists those
+/// it does), which master removed. Which strings must be exported comes from
+/// the ledger, not from the table under test.
 pub(crate) fn changed_strings(
     table: &str,
     release: &[(String, Vec<u8>)],
+    master: &[String],
     divergent: &[String],
 ) -> Vec<String> {
     release
         .iter()
-        .filter(|(name, _)| !divergent.contains(name))
-        .filter(|(name, _)| table.contains(&format!("static {name}: ")))
+        .filter(|(name, _)| !divergent.contains(name) && master.contains(name))
         .filter(|(name, bytes)| !table.contains(&render_entry(name, bytes)))
         .map(|(name, _)| name.clone())
         .collect()
@@ -420,13 +435,14 @@ fn check_release(prefix: &Path) -> Result<(), Failure> {
     let changed = changed_strings(
         &table,
         &oracle_strings(prefix, "release")?,
+        &declared_strings(&ledger, "master")?,
         &divergent_identifiers(&ledger)?,
     );
     if changed.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "{STRINGS} carries other bytes than the release {} exports for {changed:?}; record the divergence in the ledger or follow it",
+            "{STRINGS} exports other bytes than the release {}, or none, for {changed:?}; record the divergence in the ledger or follow it",
             prefix.display()
         )
         .into())

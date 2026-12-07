@@ -302,7 +302,8 @@ The same corpus and keys drive one in-process harness per engine:
   line from that commit, moves the library harness to the same commit, and
   records the commit in the evidence;
 - libxmlsec1 through its C API (`benchmarks/libxmlsec1-library.c`), linked
-  against the oracle build of upstream's newest release and the OpenSSL inside it; the
+  against the same oracle build as the command-line comparison (upstream's newest
+  release, or the revision `XMLSEC1_REVISION` selects) and the OpenSSL inside it; the
   evidence records the commit the installation was built from.
 
 Each process loads keys, trust anchors and settings once, validates its first

@@ -30,6 +30,11 @@ struct DivergenceRule {
     kinds: Vec<String>,
     #[serde(default)]
     name_regex: Option<String>,
+    /// The values the rule was reviewed for: a divergence of a string's value
+    /// names both the string and the value, so a new value of a reviewed
+    /// string needs a new review.
+    #[serde(default)]
+    detail_regex: Option<String>,
     #[serde(default)]
     source_regex: Option<String>,
     /// Whether the library offers the form this build declares.
@@ -1551,14 +1556,17 @@ fn extract_algorithm_uris(donor: &Path, items: &mut Vec<SurfaceItem>) -> Result<
     let source = "src/strings.c";
     let content = fs::read_to_string(donor.join(source))
         .map_err(|error| format!("read donor {source}: {error}"))?;
-    let macro_regex = Regex::new(r#"(?m)^#define\s+([A-Z][A-Z0-9_]+)\s+\"([^\"]*)\""#)
+    let macro_regex = Regex::new(r#"(?m)^#define\s+([A-Z][A-Z0-9_]+)\s+"((?:[^"\\]|\\.)*)""#)
         .expect("valid string macro regex");
     let macros: BTreeMap<_, _> = macro_regex
         .captures_iter(&content)
-        .map(|capture| (capture[1].to_owned(), capture[2].to_owned()))
-        .collect();
-    let regex = Regex::new(r"(?m)^const xmlChar (xmlSec[A-Za-z0-9_]+)\[\]\s*=\s*([^;]+);")
-        .expect("valid string declaration regex");
+        .map(|capture| Ok((capture[1].to_owned(), decode_c_literal(&capture[2])?)))
+        .collect::<Result<_, String>>()?;
+    // The initializer ends at the first semicolon outside a string literal.
+    let regex = Regex::new(
+        r#"(?m)^const xmlChar (xmlSec[A-Za-z0-9_]+)\[\]\s*=\s*((?:"(?:[^"\\]|\\.)*"|[^;"])+);"#,
+    )
+    .expect("valid string declaration regex");
     // An algorithm or transform identifier is a URI the classification
     // judges; every other string is a name or namespace of the wire format,
     // recorded so that a value one build changed is an item of each build.
@@ -1586,12 +1594,65 @@ fn extract_algorithm_uris(donor: &Path, items: &mut Vec<SurfaceItem>) -> Result<
     Ok(())
 }
 
+/// The characters the body of a C string literal stands for (C11 6.4.4.4):
+/// the simple escapes and the octal and hexadecimal ones, so a value is
+/// recorded as exported, whatever its spelling. A wire string is ASCII; an
+/// escape outside it is refused.
+fn decode_c_literal(body: &str) -> Result<String, String> {
+    let mut decoded = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            decoded.push(c);
+            continue;
+        }
+        let escape = chars
+            .next()
+            .ok_or_else(|| format!("a C literal ends in a backslash: {body}"))?;
+        let code: u32 = match escape {
+            'n' => 0x0a,
+            't' => 0x09,
+            'r' => 0x0d,
+            'a' => 0x07,
+            'b' => 0x08,
+            'f' => 0x0c,
+            'v' => 0x0b,
+            '\\' | '"' | '\'' | '?' => u32::from(escape),
+            'x' => {
+                let mut digits = String::new();
+                while let Some(&digit) = chars.peek().filter(|digit| digit.is_ascii_hexdigit()) {
+                    digits.push(digit);
+                    chars.next();
+                }
+                u32::from_str_radix(&digits, 16)
+                    .map_err(|_| format!("a hexadecimal escape without digits: {body}"))?
+            }
+            '0'..='7' => {
+                let mut digits = String::from(escape);
+                while digits.len() < 3
+                    && let Some(&digit) = chars.peek().filter(|digit| ('0'..='7').contains(*digit))
+                {
+                    digits.push(digit);
+                    chars.next();
+                }
+                u32::from_str_radix(&digits, 8).expect("octal digits")
+            }
+            other => return Err(format!("unknown escape \\{other} in a C literal: {body}")),
+        };
+        let decoded_char = char::from_u32(code)
+            .filter(char::is_ascii)
+            .ok_or_else(|| format!("a non-ASCII escape in a C literal: {body}"))?;
+        decoded.push(decoded_char);
+    }
+    Ok(decoded)
+}
+
 fn resolve_c_string_expression(
     expression: &str,
     macros: &BTreeMap<String, String>,
 ) -> Result<String, String> {
     let token =
-        Regex::new(r#"([A-Z][A-Z0-9_]+)|\"([^\"]*)\""#).expect("valid C string token regex");
+        Regex::new(r#"([A-Z][A-Z0-9_]+)|"((?:[^"\\]|\\.)*)""#).expect("valid C string token regex");
     let mut value = String::new();
     let mut cursor = 0;
     for capture in token.captures_iter(expression) {
@@ -1603,7 +1664,7 @@ fn resolve_c_string_expression(
         }
         cursor = whole.end();
         if let Some(literal) = capture.get(2) {
-            value.push_str(literal.as_str());
+            value.push_str(&decode_c_literal(literal.as_str())?);
         } else {
             let name = capture.get(1).expect("macro token").as_str();
             value.push_str(
@@ -1776,10 +1837,11 @@ fn required_test_runner_items(tests: &Path) -> Result<Vec<SurfaceItem>, String> 
 }
 
 /// A rule's item filter: the kinds, and the regular expressions over the
-/// name or detail and over the source.
+/// name or detail, over the detail alone and over the source.
 struct Matcher<'a> {
     kinds: &'a [String],
     name: Option<Regex>,
+    detail: Option<Regex>,
     source: Option<Regex>,
 }
 
@@ -1787,7 +1849,7 @@ impl<'a> Matcher<'a> {
     fn new(
         id: &str,
         kinds: &'a [String],
-        name: Option<&String>,
+        (name, detail): (Option<&String>, Option<&String>),
         source: Option<&String>,
     ) -> Result<Self, String> {
         let compile = |what: &str, value: Option<&String>| {
@@ -1800,6 +1862,7 @@ impl<'a> Matcher<'a> {
         Ok(Self {
             kinds,
             name: compile("name", name)?,
+            detail: compile("detail", detail)?,
             source: compile("source", source)?,
         })
     }
@@ -1810,6 +1873,10 @@ impl<'a> Matcher<'a> {
                 .name
                 .as_ref()
                 .is_none_or(|regex| regex.is_match(&entry.name) || regex.is_match(&entry.detail))
+            && self
+                .detail
+                .as_ref()
+                .is_none_or(|regex| regex.is_match(&entry.detail))
             && self
                 .source
                 .as_ref()
@@ -1882,35 +1949,47 @@ fn require_coverage(
     Ok(())
 }
 
-fn classify(
-    surface: Vec<SurfaceItem>,
-    rules: RulesFile,
-    upstream: Upstream,
-) -> Result<Ledger, String> {
-    let compiled = rules
+/// The item filters of the classification rules and of the divergences.
+fn matchers(rules: &RulesFile) -> Result<(Vec<Matcher<'_>>, Vec<Matcher<'_>>), String> {
+    let classifications = rules
         .rules
         .iter()
         .map(|rule| {
             Matcher::new(
                 &rule.id,
                 &rule.kinds,
-                rule.name_regex.as_ref(),
+                (rule.name_regex.as_ref(), None),
                 rule.source_regex.as_ref(),
             )
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let compiled_divergences = rules
+    // A divergence id names one decision: two rules under one id would record
+    // one rule's `followed` for the other's items.
+    let mut ids = BTreeSet::new();
+    if let Some(rule) = rules.divergences.iter().find(|rule| !ids.insert(&rule.id)) {
+        return Err(format!("duplicate divergence id {}", rule.id));
+    }
+    let divergences = rules
         .divergences
         .iter()
         .map(|rule| {
             Matcher::new(
                 &rule.id,
                 &rule.kinds,
-                rule.name_regex.as_ref(),
+                (rule.name_regex.as_ref(), rule.detail_regex.as_ref()),
                 rule.source_regex.as_ref(),
             )
         })
         .collect::<Result<Vec<_>, String>>()?;
+    Ok((classifications, divergences))
+}
+
+fn classify(
+    surface: Vec<SurfaceItem>,
+    rules: RulesFile,
+    upstream: Upstream,
+) -> Result<Ledger, String> {
+    let (compiled, compiled_divergences) = matchers(&rules)?;
     let mut items = Vec::with_capacity(surface.len());
     let mut classifications = BTreeMap::new();
     let mut divergences = BTreeMap::new();

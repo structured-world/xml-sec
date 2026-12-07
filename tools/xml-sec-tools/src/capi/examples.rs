@@ -228,8 +228,10 @@ pub(crate) enum Check<'c> {
     /// The output is checked by `reader`, the later case that reads this
     /// case's result file: the oracle's build of it, given the library's
     /// output in place of that file, prints what it prints given the
-    /// oracle's own output of the same run.
-    Read(&'c Case),
+    /// oracle's own output of the same run. When `printed`, the outputs
+    /// themselves also agree but for their line breaks: a reader that does
+    /// not check every element (a key name) cannot hide a wrong one.
+    Read { reader: &'c Case, printed: bool },
 }
 
 /// The signing examples whose output carries the `KeyInfo` the template
@@ -254,7 +256,11 @@ pub(crate) fn check<'c>(case: &Case, cases: &'c [Case], build: &str) -> Result<C
     cases
         .iter()
         .find(|other| other.args.first() == Some(&result))
-        .map(Check::Read)
+        .map(|reader| Check::Read {
+            reader,
+            // A random output has nothing to compare as printed.
+            printed: !random,
+        })
         .ok_or_else(|| format!("no case reads {result}, which {} writes", case.program))
 }
 
@@ -285,6 +291,24 @@ pub(crate) fn qualify(
     runner: &mut impl Run,
 ) -> Result<(), Failure> {
     let examples = root().join(EXAMPLES);
+    // The examples and their recipes are the installed build's own: a
+    // checkout of another commit would run another build's `make check`.
+    let installed = crate::xmlsec1_headers::installed_commit(prefix)?;
+    let donor = root().join("donors/xmlsec").display().to_string();
+    let (status, head) = runner.stdout(&crate::repo::Step::new(
+        "donor revision",
+        "git",
+        &["-C", &donor, "rev-parse", "HEAD"],
+    ))?;
+    if !status.success() || head.trim() != installed {
+        return Err(format!(
+            "{donor} is at {:?}, the oracle under {} was built from {installed}; \
+             run `git -C {donor} checkout --detach {installed}`",
+            head.trim(),
+            prefix.display()
+        )
+        .into());
+    }
     let makefile = examples.join("Makefile");
     let cases = cases(
         &std::fs::read_to_string(&makefile)
@@ -371,20 +395,29 @@ impl Runs<'_> {
                     &self.output(runner, &each.ours, &args, false)?,
                 )?;
             }
-            Check::Read(reader) => {
+            Check::Read { reader, printed } => {
                 // Kept where a failed comparison keeps its outputs: a random
                 // encryption cannot be produced again to inspect it.
                 let kept = root().join(KEPT);
                 std::fs::create_dir_all(&kept)
                     .map_err(|error| format!("create {}: {error}", kept.display()))?;
-                let write = |side: &str, text: String| {
+                let write = |side: &str, text: &str| {
                     let path = kept.join(format!("example-{index}-{}-{side}.xml", case.program));
                     std::fs::write(&path, text)
                         .map_err(|error| format!("write {}: {error}", path.display()))?;
                     Ok::<_, String>(path)
                 };
-                let produced = write("ours", self.output(runner, &each.ours, &args, false)?)?;
-                let reference = write("oracle", self.output(runner, &each.oracle, &args, true)?)?;
+                let ours = self.output(runner, &each.ours, &args, false)?;
+                let theirs = self.output(runner, &each.oracle, &args, true)?;
+                if *printed {
+                    compare(
+                        &format!("{label} but for line breaks"),
+                        &theirs.replace('\n', ""),
+                        &ours.replace('\n', ""),
+                    )?;
+                }
+                let produced = write("ours", &ours)?;
+                let reference = write("oracle", &theirs)?;
                 let program = &self.find(&reader.program)?.oracle;
                 // The reader's own arguments, the document first.
                 let with = |document: PathBuf| {

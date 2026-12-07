@@ -72,23 +72,42 @@ pub(crate) struct Install {
 /// The upstream revision an installation is built from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Revision {
-    /// The newest upstream release when the command runs.
-    Release,
-    /// Upstream master's head when the command runs.
-    Master,
-    /// One exact commit.
+    /// The newest upstream release: its commit as already resolved, or
+    /// resolved when the command runs.
+    Release(Option<String>),
+    /// Upstream master's head: its commit as already resolved, or resolved
+    /// when the command runs.
+    Master(Option<String>),
+    /// One exact commit, of no named build.
     Commit(String),
 }
 
 impl Revision {
-    /// The revision `XMLSEC1_REVISION` names: unset or `release`, `master`,
-    /// or a full commit id.
-    pub(crate) fn parse(value: Option<&str>) -> Result<Self, String> {
-        match value {
-            None | Some("release") => Ok(Self::Release),
-            Some("master") => Ok(Self::Master),
-            Some(commit) if object_id(commit) => Ok(Self::Commit(commit.to_owned())),
-            Some(other) => Err(format!(
+    /// The revision `XMLSEC1_REVISION` names (unset or `release`, `master`,
+    /// or a full commit id), with the commit `XMLSEC1_COMMIT` gives a release
+    /// or master build that was resolved before: CI resolves it once for the
+    /// checkout, the cache and the installation, so upstream moving between
+    /// the steps cannot split them.
+    pub(crate) fn parse(value: Option<&str>, commit: Option<&str>) -> Result<Self, String> {
+        let resolved = match commit {
+            None => None,
+            Some(commit) if object_id(commit) => Some(commit.to_owned()),
+            Some(other) => {
+                return Err(format!(
+                    "XMLSEC1_COMMIT must be a full commit id: {other:?}"
+                ));
+            }
+        };
+        match (value, resolved) {
+            (None | Some("release"), resolved) => Ok(Self::Release(resolved)),
+            (Some("master"), resolved) => Ok(Self::Master(resolved)),
+            (Some(commit), None) if object_id(commit) => Ok(Self::Commit(commit.to_owned())),
+            (Some(commit), Some(_)) if object_id(commit) => Err(
+                "XMLSEC1_COMMIT names the commit of a release or master build; \
+                 XMLSEC1_REVISION already names a commit"
+                    .to_owned(),
+            ),
+            (Some(other), _) => Err(format!(
                 "XMLSEC1_REVISION must be release, master or a full commit id: {other:?}"
             )),
         }
@@ -98,8 +117,8 @@ impl Revision {
     /// revision named by its commit alone.
     pub(crate) const fn build(&self) -> &'static str {
         match self {
-            Self::Release => "release",
-            Self::Master => "master",
+            Self::Release(_) => "release",
+            Self::Master(_) => "master",
             Self::Commit(_) => "commit",
         }
     }
@@ -355,9 +374,11 @@ fn git(label: &str, directory: &Path, args: &[&str]) -> Step {
 /// a stale checkout never builds another oracle than the one asked for.
 fn resolve(run: &mut impl Run, install: &Install) -> Result<String, String> {
     let commit = match &install.revision {
-        Revision::Release => crate::oracle_revisions::xmlsec1(run, Build::Release)?.0,
-        Revision::Master => crate::oracle_revisions::xmlsec1(run, Build::Main)?.0,
-        Revision::Commit(commit) => commit.clone(),
+        Revision::Release(Some(commit))
+        | Revision::Master(Some(commit))
+        | Revision::Commit(commit) => commit.clone(),
+        Revision::Release(None) => crate::oracle_revisions::xmlsec1(run, Build::Release)?.0,
+        Revision::Master(None) => crate::oracle_revisions::xmlsec1(run, Build::Main)?.0,
     };
     let Some(local) = &install.source else {
         return Ok(commit);
@@ -952,12 +973,15 @@ pub(crate) fn execute(run: &mut impl Run, install: &Install) -> Result<(), Strin
 }
 
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
-    const USAGE: &str = "usage: install-xmlsec1 (configured by XMLSEC1_PREFIX, XMLSEC1_REVISION, XMLSEC1_SOURCE_DIR, XMLSEC1_MODERN_ORACLE, OPENSSL_REVISION)";
+    const USAGE: &str = "usage: install-xmlsec1 (configured by XMLSEC1_PREFIX, XMLSEC1_REVISION, XMLSEC1_COMMIT, XMLSEC1_SOURCE_DIR, XMLSEC1_MODERN_ORACLE, OPENSSL_REVISION)";
     if args.next().is_some() {
         return Err(USAGE.into());
     }
     let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let revision = Revision::parse(variable("XMLSEC1_REVISION").as_deref())?;
+    let revision = Revision::parse(
+        variable("XMLSEC1_REVISION").as_deref(),
+        variable("XMLSEC1_COMMIT").as_deref(),
+    )?;
     let openssl = Openssl::parse(variable("OPENSSL_REVISION").as_deref())?;
     let modern = match variable("XMLSEC1_MODERN_ORACLE").as_deref() {
         None | Some("0") => false,

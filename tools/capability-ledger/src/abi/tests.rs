@@ -389,18 +389,20 @@ fn a_baseline_regenerated_from_either_build_is_the_same() {
     let release = side_with(40, "-DXMLSEC_A", "xmlSecShared");
     let master = side_with(48, "-DXMLSEC_A", "xmlSecAdded");
     let first = super::snapshot(&versions(), Build::Release, &release, None).unwrap();
+    // The master side is not measured yet.
+    assert_eq!(first["upstream"]["master"], serde_json::Value::Null);
     let second = super::snapshot(
         &versions(),
         Build::Master,
         &master,
-        Some(&super::side_of(&first, Build::Release).unwrap()),
+        Some((&super::side_of(&first, Build::Release).unwrap(), "1.3.13")),
     )
     .unwrap();
     let again = super::snapshot(
         &versions(),
         Build::Release,
         &release,
-        Some(&super::side_of(&second, Build::Master).unwrap()),
+        Some((&super::side_of(&second, Build::Master).unwrap(), "1.3.14")),
     )
     .unwrap();
     assert_eq!(second, again);
@@ -433,8 +435,30 @@ fn builds_measured_on_different_platforms_are_refused() {
     let release = side_with(40, "-DXMLSEC_A", "xmlSecShared");
     let mut master = side_with(40, "-DXMLSEC_A", "xmlSecShared");
     master["tuple"]["architecture"] = serde_json::json!("aarch64");
-    let error = super::snapshot(&versions(), Build::Master, &master, Some(&release)).unwrap_err();
+    let error = super::snapshot(
+        &versions(),
+        Build::Master,
+        &master,
+        Some((&release, "1.3.13")),
+    )
+    .unwrap_err();
     assert!(error.contains("architecture"), "{error}");
+}
+
+/// A side kept from the committed baseline keeps the version it was measured
+/// at: when the ledger moves to a new release, regenerating master does not
+/// label the old release measurements with the new release's version.
+#[test]
+fn a_kept_side_keeps_the_version_it_was_measured_at() {
+    let release = side_with(40, "-DXMLSEC_A", "xmlSecShared");
+    let master = side_with(48, "-DXMLSEC_A", "xmlSecAdded");
+    let mut moved = versions();
+    moved.versions.release = "1.3.14".into();
+    moved.versions.master = "1.3.15".into();
+    let regenerated =
+        super::snapshot(&moved, Build::Master, &master, Some((&release, "1.3.13"))).unwrap();
+    assert_eq!(regenerated["upstream"]["release"], "1.3.13");
+    assert_eq!(regenerated["upstream"]["master"], "1.3.15");
 }
 
 fn ledger() -> Vec<LedgerEntry> {

@@ -43,7 +43,11 @@ impl Build {
 }
 
 /// The key that orders and tells entries apart: their name (a `name` or
-/// `define` field), then their whole JSON text, `only_in` aside.
+/// `define` field), then their whole JSON text in sorted key order,
+/// `only_in` aside. The order is fixed here, not by the map type: a build of
+/// `serde_json` with `preserve_order` (which another workspace member can
+/// switch on) keeps insertion order, and one record measured and read back
+/// must give one key.
 fn key(value: &Value) -> (String, String) {
     let mut value = value.clone();
     if let Value::Object(object) = &mut value {
@@ -54,7 +58,27 @@ fn key(value: &Value) -> (String, String) {
         .find_map(|field| value.get(field).and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
-    (name, value.to_string())
+    (name, canonical(&value))
+}
+
+/// `value` as JSON text with every object's keys in sorted order.
+fn canonical(value: &Value) -> String {
+    match value {
+        Value::Object(object) => {
+            let mut fields: Vec<(&String, &Value)> = object.iter().collect();
+            fields.sort_by(|left, right| left.0.cmp(right.0));
+            let inner: Vec<String> = fields
+                .into_iter()
+                .map(|(name, field)| format!("{}:{}", Value::from(name.as_str()), canonical(field)))
+                .collect();
+            format!("{{{}}}", inner.join(","))
+        }
+        Value::Array(items) => {
+            let inner: Vec<String> = items.iter().map(canonical).collect();
+            format!("[{}]", inner.join(","))
+        }
+        scalar => scalar.to_string(),
+    }
 }
 
 /// The entries of both builds as one list: an entry both builds have once,
@@ -93,6 +117,11 @@ pub(crate) fn merge(release: Vec<Value>, master: Vec<Value>) -> Result<Vec<Value
 pub(crate) fn side(entries: &[Value], build: Build) -> Result<Vec<Value>, String> {
     let mut found = Vec::new();
     for entry in entries {
+        // Every measured entry is an object; anything else was not measured
+        // by any build and must not pass as shared.
+        if !entry.is_object() {
+            return Err(format!("an artifact entry is not an object: {entry}"));
+        }
         let only = match entry.get("only_in") {
             None => None,
             Some(Value::String(name)) => Some(Build::parse(name)?),

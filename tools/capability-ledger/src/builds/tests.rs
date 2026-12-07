@@ -54,6 +54,33 @@ fn an_entry_twice_in_one_build_is_refused() {
     assert!(error.contains("twice"), "{error}");
 }
 
+/// One record in another key order is the same record: the key does not
+/// depend on the map type `serde_json` was built with.
+#[test]
+fn the_key_does_not_depend_on_the_order_of_fields() {
+    let mut measured = serde_json::Map::new();
+    measured.insert("size".into(), json!(40));
+    measured.insert("name".into(), json!("_xmlSecKey"));
+    let mut committed = serde_json::Map::new();
+    committed.insert("name".into(), json!("_xmlSecKey"));
+    committed.insert("size".into(), json!(40));
+    assert_eq!(
+        super::key(&serde_json::Value::Object(measured)),
+        super::key(&serde_json::Value::Object(committed))
+    );
+}
+
+/// An entry that is not an object was measured by no build.
+#[test]
+fn a_non_object_entry_is_refused() {
+    for entry in [json!(null), json!("define"), json!(3)] {
+        assert!(
+            side(std::slice::from_ref(&entry), Build::Release).is_err(),
+            "{entry}"
+        );
+    }
+}
+
 #[test]
 fn a_mark_that_names_no_build_is_refused() {
     for mark in [json!("main"), json!(1), json!(null)] {

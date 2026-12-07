@@ -519,6 +519,40 @@ fn shared_with(record: &Value, build: &str) -> bool {
     }
 }
 
+/// For each structure recorded once per build, the names of the fields both
+/// records give with the same offset and size, in the release's order.
+fn common_fields(structs: &[Value]) -> Vec<(&str, Vec<&str>)> {
+    let record = |name: &str, build: &str| {
+        structs.iter().find(|record| {
+            record["name"] == name && record.get("only_in").and_then(Value::as_str) == Some(build)
+        })
+    };
+    let mut common = Vec::new();
+    for release in structs
+        .iter()
+        .filter(|record| record.get("only_in").and_then(Value::as_str) == Some("release"))
+    {
+        let Some(name) = release["name"].as_str() else {
+            continue;
+        };
+        let Some(master) = record(name, "master") else {
+            continue;
+        };
+        let master_fields = master["fields"].as_array().map_or(&[][..], Vec::as_slice);
+        let fields: Vec<&str> = release["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|field| master_fields.contains(field))
+            .filter_map(|field| field["name"].as_str())
+            .collect();
+        if !fields.is_empty() {
+            common.push((name, fields));
+        }
+    }
+    common
+}
+
 /// A C program printing the size and alignment of every structure of the
 /// binary `baseline` the library shares with the `build` oracle, the offset
 /// and size of each of its fields, and the value of each enumerator, one per
@@ -566,6 +600,20 @@ pub(crate) fn layout_program(baseline: &str, build: &str) -> Result<String, Stri
                  (unsigned long)offsetof(struct {name}, {field}), \
                  (unsigned long)sizeof(((struct {name} *)0)->{field}));"
             ));
+        }
+    }
+    // Against the release, a structure master changed is not compared whole,
+    // but its fields both builds record with one offset and size are: the
+    // library has master's layout, which agrees with the release there.
+    if build == "release" {
+        for (name, fields) in common_fields(structs) {
+            for field in fields {
+                lines.push(format!(
+                    "    printf(\"{name}.{field} %lu %lu\\n\", \
+                     (unsigned long)offsetof(struct {name}, {field}), \
+                     (unsigned long)sizeof(((struct {name} *)0)->{field}));"
+                ));
+            }
         }
     }
     for record in baseline["enums"]
@@ -891,6 +939,73 @@ fn standard_output(runner: &mut impl Run, step: &Step) -> Result<String, Failure
     }
 }
 
+/// What building one program against the oracle and the library needs: the
+/// library, the oracle's prefix, where the builds go, each side's flags
+/// (ours, the oracle's) and the oracle's build.
+struct ProgramPair<'a> {
+    host: &'a str,
+    library: &'a Library,
+    prefix: &'a Path,
+    scratch: &'a Path,
+    flags: (&'a [String], &'a [String]),
+    build: &'a str,
+}
+
+impl ProgramPair<'_> {
+    /// Builds and runs `source` against both and returns the number of lines
+    /// both print alike, or the message naming the failure or the first
+    /// difference.
+    fn compare(&self, source: &Path, runner: &mut impl Run) -> Result<usize, String> {
+        let target = Target::Xmlsec1;
+        let named = |failure: Failure| format!("{}: {}", source.display(), failure.message);
+        let compiler = compiler(self.host, source).map_err(named)?;
+        let name = source
+            .file_stem()
+            .expect("a source file name")
+            .to_string_lossy();
+        let mine = self
+            .scratch
+            .join(format!("{name}-ours{}", std::env::consts::EXE_SUFFIX));
+        let theirs = self
+            .scratch
+            .join(format!("{name}-oracle{}", std::env::consts::EXE_SUFFIX));
+        let (ours, oracle) = self.flags;
+        let program = Program {
+            source,
+            output: &mine,
+            flags: ours,
+        };
+        let step = compile_step(&compiler, Mode::Plain, target, &program, self.library)
+            .map_err(|error| format!("{}: {error}", source.display()))?;
+        checked(runner, &step).map_err(named)?;
+        let program = Program {
+            source,
+            output: &theirs,
+            flags: oracle,
+        };
+        checked(runner, &oracle_compile_step(&compiler, &program)).map_err(named)?;
+        let expected = standard_output(
+            runner,
+            &oracle_program_step(&theirs, &[], self.prefix, self.library),
+        )
+        .map_err(named)?;
+        let printed =
+            standard_output(runner, &program_step(&mine, &[], self.library)).map_err(named)?;
+        let actual = shared_output(&printed, self.build)
+            .map_err(|error| format!("{}: {error}", source.display()))?;
+        let kept = keep_outputs(&name, &expected, &actual);
+        if let Some(difference) = first_difference(&expected, &actual) {
+            return Err(format!(
+                "{}: {} prints differently from libxmlsec1 {}: {difference}{kept}",
+                target.package(),
+                source.display(),
+                self.build
+            ));
+        }
+        Ok(actual.lines().count())
+    }
+}
+
 /// Every export of the libxmlsec1-compatible `library` is declared: a
 /// libxmlsec1 function by its headers, and any clean C API function its
 /// dependencies bring along by the clean headers. A libxmlsec1 declaration
@@ -954,60 +1069,28 @@ fn qualify_xmlsec1(
             .iter()
             .map(|source| root().join(XMLSEC1_CRATE).join(source)),
     );
+    let pair = ProgramPair {
+        host,
+        library: &library,
+        prefix,
+        scratch,
+        flags: (&ours, &oracle),
+        build: &build,
+    };
     for source in &sources {
-        let compiler = compiler(host, source)?;
-        let name = source
-            .file_stem()
-            .expect("a source file name")
-            .to_string_lossy();
-        let mine = scratch.join(format!("{name}-ours{}", std::env::consts::EXE_SUFFIX));
-        let theirs = scratch.join(format!("{name}-oracle{}", std::env::consts::EXE_SUFFIX));
-        let program = Program {
-            source,
-            output: &mine,
-            flags: &ours,
-        };
-        checked(
-            runner,
-            &compile_step(&compiler, Mode::Plain, target, &program, &library)?,
-        )?;
-        let program = Program {
-            source,
-            output: &theirs,
-            flags: &oracle,
-        };
-        // A program that fails against the oracle is reported with the
-        // others, so one pass names every difference.
-        let expected = checked(runner, &oracle_compile_step(&compiler, &program)).and_then(|_| {
-            standard_output(runner, &oracle_program_step(&theirs, &[], prefix, &library))
-        });
-        let expected = match expected {
-            Ok(expected) => expected,
-            Err(failure) => {
-                differing.push(format!("{}: {}", source.display(), failure.message));
-                continue;
-            }
-        };
-        let actual = shared_output(
-            &standard_output(runner, &program_step(&mine, &[], &library))?,
-            &build,
-        )
-        .map_err(|error| format!("{}: {error}", source.display()))?;
-        let kept = keep_outputs(&name, &expected, &actual);
-        if let Some(difference) = first_difference(&expected, &actual) {
-            // Every program runs, so one pass names every difference.
-            differing.push(format!(
-                "{}: {} prints differently from libxmlsec1 {build}: {difference}{kept}",
+        // Every program runs, a failure on either side included, so one pass
+        // names every difference.
+        match pair.compare(source, runner) {
+            Ok(lines) => println!(
+                "{}: {}: {lines} lines as libxmlsec1 {build} prints them",
                 target.package(),
-                source.display()
-            ));
-            continue;
+                source
+                    .file_stem()
+                    .expect("a source file name")
+                    .to_string_lossy()
+            ),
+            Err(message) => differing.push(message),
         }
-        println!(
-            "{}: {name}: {} lines as libxmlsec1 {build} prints them",
-            target.package(),
-            actual.lines().count()
-        );
     }
     if !differing.is_empty() {
         return Err(differing.join("\n").into());

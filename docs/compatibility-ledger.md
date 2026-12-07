@@ -3,9 +3,12 @@
 The machine-readable ledger at
 [`compatibility/libxmlsec1.json`](../compatibility/libxmlsec1.json)
 is the compatibility baseline for two builds of libxmlsec1: its newest release
-and upstream master's head. No commit is stored: each CI run resolves the
-newest `xmlsec_*` release tag and master's head when it starts
-(`xml-sec-tools oracle-revisions release` or `main` prints them). The ledger
+and upstream master's head. No commit is stored: each CI job resolves the
+newest `xmlsec_*` release tag or master's head when it starts
+(`xml-sec-tools oracle-revisions release` or `main` prints them) and uses
+that one commit for its checkout, its cache and its oracle build. Jobs resolve
+independently, so a release published while a run is in progress can reach
+its later jobs only. The ledger
 records the version upstream's `configure.ac` declares in each build. An item
 both builds declare alike is one entry; an item one build declares differently
 or alone carries `only_in` (`release` or `master`) and names a reviewed
@@ -140,12 +143,17 @@ its rationale; any other export without a declaration, or a listed name that
 is declared or not exported, fails generation.
 
 The committed tuple is the CI build: Linux x86_64, OpenSSL backend, built by
-`xml-sec-tools install-xmlsec1` with `XMLSEC1_MODERN_ORACLE=1` against the
-newest OpenSSL release. It holds both builds the way the ledger does: a record
+`xml-sec-tools install-xmlsec1` with `XMLSEC1_MODERN_ORACLE=1`: the release
+side against the newest OpenSSL release (`OPENSSL_REVISION=release`), the
+master side against OpenSSL's main head (`OPENSSL_REVISION=main`), as the
+two CI jobs build them. It holds both builds the way the ledger does: a record
 both share once, a record of one build with its `only_in`. `abi-generate`
 measures the build the installation's marker names and keeps the other
 build's records from the baseline file it rewrites, so regenerating one build
-never loses the other; the shared records of both must agree. Toolchain
+never loses the other; the shared records of both must agree. The `upstream`
+versions are the ones each side was measured at: a kept side keeps its
+version until it is measured again, and a side not measured yet is `null`,
+which `abi-check` refuses. Toolchain
 versions are not part of the baseline; the generator prints the compiler it
 used. The required CI job regenerates the release's side, keeps the result as
 the `libxmlsec1-abi-baseline` artifact and fails on any difference; the
@@ -201,24 +209,29 @@ distributions ship and what a caller's program was written against, so each
 difference between the builds is reviewed. The rules file classifies every
 item as before, and its `divergences` list must cover every item of one build:
 each divergence names the build (`only_in`), the item kinds and names it
-covers, a rationale, and `followed`, whether the library offers that build's
-form. A release declaration master only marked deprecated is followed; a
-release declaration master removed is not. An item of one build that no
-divergence covers fails generation, and so does a divergence that covers
-nothing.
+covers (and, for a string's value, the values it was reviewed for, so a new
+value needs a new review), a rationale, and `followed`, whether the library
+takes that build's form. Whether the library offers the item at all is its
+classification: a master option the command does not implement yet is
+followed and planned. A release declaration master only marked deprecated is
+followed; a release declaration master removed is not. An item of one build
+that no divergence covers fails generation, and so does a divergence that
+covers nothing or shares its id with another.
 
 The same split runs through the other oracle checks:
 
 - `xmlsec1-headers --check` against the release requires every string both
-  builds export to carry the release's bytes, but for the URIs and wire strings
-  the ledger records as divergent;
+  builds export to be exported with the release's bytes, but for the URIs and
+  wire strings the ledger records as divergent;
 - `capi --xmlsec1` builds its programs against the release with
   `-DXS_ORACLE_RELEASE`, which leaves out the scenarios master changed
   (`XS_MASTER_BEHAVIOR` in the programs' `tree.h`); the library's lines of such
   a scenario start with `master: ` and are dropped before the comparison. The
-  donor examples come from the build's own checkout and run as its `make check`
+  donor examples come from the build's own checkout (`donors/xmlsec` must stand
+  on the commit the installation was built from) and run as its `make check`
   runs them; an encryption, and against the release a signature master lays
-  out differently, is checked by the example that reads its result back.
+  out differently, is checked by the example that reads its result back, the
+  signature also compared as printed but for its line breaks.
 
 ## Regenerating
 
@@ -232,7 +245,10 @@ one checkout per build:
 ```sh
 cargo run -q -p xml-sec-tools -- oracle-revisions release
 git -C donors/xmlsec fetch origin master <release commit>
+# the first time:
 git -C donors/xmlsec worktree add --detach ../xmlsec-release <release commit>
+# later, when the release moves:
+git -C donors/xmlsec-release checkout --detach <release commit>
 git -C donors/xmlsec checkout --detach origin/master
 
 cargo run -p xml-sec-capability-ledger -- generate \
@@ -261,9 +277,14 @@ where capabilities changed, and updating category-count regression tests.
 
 `XMLSEC1_REVISION` selects what `install-xmlsec1` builds: `release` (the
 default) the newest release tag, `master` master's head, a full commit id that
-commit. The installer records the commit, version, OpenSSL and build beside the
-installation, and the checks above read the build from there. A checkout given
-as `XMLSEC1_SOURCE_DIR` must stand on the revision asked for; the installer
+commit. `XMLSEC1_COMMIT` gives a release or master build the commit already
+resolved for it, as each CI job passes the one its checkout and cache use. The
+installer records the commit, version, OpenSSL and build beside the
+installation, and the checks above read the build from there: they need a
+`release` or `master` build, so a commit is checked as one with
+`XMLSEC1_REVISION=release XMLSEC1_COMMIT=<commit>`; a build of a bare
+commit names no build and is refused. A checkout given as
+`XMLSEC1_SOURCE_DIR` must stand on the revision asked for; the installer
 refuses another and names the commands that move it.
 
 ```sh

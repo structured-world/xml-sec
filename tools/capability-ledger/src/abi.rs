@@ -99,16 +99,33 @@ pub(crate) fn run(check: bool, mut args: impl Iterator<Item = String>) -> Result
     }
     let ledger: LedgerFile = read_json(&ledger_path)?;
     let build = installed_build(&prefix, &ledger.upstream.versions)?;
-    // The other build's side as committed; a first generation has none.
-    let theirs = match fs::read(&output) {
-        Ok(bytes) => {
-            let committed: Value = serde_json::from_slice(&bytes)
-                .map_err(|error| format!("parse {}: {error}", output.display()))?;
-            Some(side_of(&committed, build.other())?)
-        }
+    // The other build's side as committed, with the version it was measured
+    // at; a first generation has none.
+    let committed = match fs::read(&output) {
+        Ok(bytes) => Some(
+            serde_json::from_slice::<Value>(&bytes)
+                .map_err(|error| format!("parse {}: {error}", output.display()))?,
+        ),
         Err(error) if !check && error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(format!("read ABI snapshot {}: {error}", output.display())),
     };
+    let theirs = committed
+        .as_ref()
+        .map(|committed| side_of(committed, build.other()))
+        .transpose()?;
+    let theirs_version = committed
+        .as_ref()
+        .and_then(|committed| committed["upstream"][build.other().name()].as_str())
+        .map(str::to_owned);
+    // A check compares a baseline both builds were measured for.
+    if check && theirs_version.is_none() {
+        return Err(format!(
+            "{} has no measured {} side; generate it on a {} installation",
+            output.display(),
+            build.other().name(),
+            build.other().name()
+        ));
+    }
     let declared_in = |wanted: Build| {
         ledger
             .items
@@ -116,7 +133,12 @@ pub(crate) fn run(check: bool, mut args: impl Iterator<Item = String>) -> Result
             .filter(move |item| item.only_in.is_none_or(|only| only == wanted))
     };
     let items: Vec<LedgerEntry> = declared_in(build).cloned().collect();
-    let other = theirs.as_ref().map(|theirs| ownership::OtherBuild {
+    // A rule unused by both builds is stale, which only a check judges: a
+    // generation measures one build against the other's committed side, which
+    // may predate a rule written for that build's new export, so it validates
+    // the measured build's coverage alone.
+    let peer = if check { theirs.as_ref() } else { None };
+    let other = peer.map(|theirs| ownership::OtherBuild {
         ledger: declared_in(build.other()).collect(),
         functions: names(theirs.get("functions"), |_| true),
         undeclared: theirs
@@ -155,7 +177,12 @@ pub(crate) fn run(check: bool, mut args: impl Iterator<Item = String>) -> Result
         functions,
     };
     let own = serde_json::to_value(own).map_err(|error| error.to_string())?;
-    let snapshot = snapshot(&ledger.upstream, build, &own, theirs.as_ref())?;
+    let snapshot = snapshot(
+        &ledger.upstream,
+        build,
+        &own,
+        theirs.as_ref().zip(theirs_version.as_deref()),
+    )?;
     let mut bytes = serde_json::to_vec_pretty(&snapshot).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
     if check {
@@ -216,14 +243,19 @@ pub(crate) fn side_of(snapshot: &Value, build: Build) -> Result<Value, String> {
     Ok(Value::Object(side))
 }
 
-/// The baseline of `own`, measured on an installation of `build`, and the
-/// other build's side `theirs` (none before its first measurement).
+/// The baseline of `own`, measured on an installation of `build` at the
+/// version `upstream` records for it, and the other build's side `theirs`
+/// with the version it was measured at (none before its first measurement,
+/// recorded as `null`). A kept side keeps its version until it is measured
+/// again, so no measurement is labeled with a version it was not taken at.
 pub(crate) fn snapshot(
     upstream: &Upstream,
     build: Build,
     own: &Value,
-    theirs: Option<&Value>,
+    theirs: Option<(&Value, &str)>,
 ) -> Result<Value, String> {
+    let theirs_version = theirs.map(|(_, version)| version);
+    let theirs = theirs.map(|(side, _)| side);
     let empty = json!({});
     let (release, master) = match (build, theirs) {
         (Build::Release, theirs) => (own, theirs.unwrap_or(&empty)),
@@ -275,10 +307,9 @@ pub(crate) fn snapshot(
     }
     let mut snapshot = Map::new();
     snapshot.insert("schema_version".into(), json!(2));
-    snapshot.insert(
-        "upstream".into(),
-        serde_json::to_value(upstream).map_err(|error| error.to_string())?,
-    );
+    let mut recorded = serde_json::to_value(upstream).map_err(|error| error.to_string())?;
+    recorded[build.other().name()] = theirs_version.map_or(Value::Null, Value::from);
+    snapshot.insert("upstream".into(), recorded);
     snapshot.insert(
         "generated_by".into(),
         json!("xml-sec-capability-ledger abi-generate"),

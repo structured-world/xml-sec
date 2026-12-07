@@ -157,10 +157,20 @@ fn a_release_string_with_other_bytes_is_reported() {
         ("xmlSecChanged".to_owned(), b"old\0".to_vec()),
         ("xmlSecDivergent".to_owned(), b"experimental\0".to_vec()),
         ("xmlSecRemoved".to_owned(), b"gone\0".to_vec()),
+        ("xmlSecDeleted".to_owned(), b"shared\0".to_vec()),
     ];
+    // Master exports every name but the one it removed; a shared string the
+    // table lost is reported, not left out with master's removals.
+    let master = [
+        "xmlSecSame",
+        "xmlSecChanged",
+        "xmlSecDivergent",
+        "xmlSecDeleted",
+    ]
+    .map(str::to_owned);
     assert_eq!(
-        changed_strings(&table, &release, &["xmlSecDivergent".to_owned()]),
-        ["xmlSecChanged"]
+        changed_strings(&table, &release, &master, &["xmlSecDivergent".to_owned()]),
+        ["xmlSecChanged", "xmlSecDeleted"]
     );
 }
 

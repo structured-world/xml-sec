@@ -156,15 +156,18 @@ fn cases_are_the_check_recipes_of_the_makefile() {
 }
 
 /// An encryption is read back by the case reading its result file against
-/// either build; a signature master lays out differently is read back only
-/// against the release, and compared as printed against master.
+/// either build, with nothing to compare as printed; a signature master lays
+/// out differently is read back only against the release, and its output is
+/// also compared but for line breaks; against master it is compared as
+/// printed.
 #[test]
 fn random_and_relaid_outputs_are_read_back_by_their_reader() {
     let all = cases(MAKEFILE).expect("cases");
-    assert_eq!(check(&all[4], &all, "master"), Ok(Check::Read(&all[5])));
-    assert_eq!(check(&all[4], &all, "release"), Ok(Check::Read(&all[5])));
+    let read = |reader, printed| Ok(Check::Read { reader, printed });
+    assert_eq!(check(&all[4], &all, "master"), read(&all[5], false));
+    assert_eq!(check(&all[4], &all, "release"), read(&all[5], false));
     assert_eq!(check(&all[0], &all, "master"), Ok(Check::Oracle));
-    assert_eq!(check(&all[0], &all, "release"), Ok(Check::Read(&all[2])));
+    assert_eq!(check(&all[0], &all, "release"), read(&all[2], true));
     assert_eq!(check(&all[2], &all, "release"), Ok(Check::Oracle));
     // A case to read back that nothing reads is an error, not a pass.
     let alone = [case("encrypt9", &["x.xml"])];

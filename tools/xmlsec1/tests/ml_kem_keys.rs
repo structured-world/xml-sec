@@ -19,16 +19,28 @@ fn fixture(name: &str) -> Vec<u8> {
     .expect("imported ML-KEM fixture")
 }
 
-/// The version `oracle --version` reports, `None` when it reports none.
-fn oracle_version(oracle: &std::ffi::OsStr) -> Option<(u16, u16, u16)> {
+/// The version `oracle --version` reports. An oracle that cannot report one
+/// is broken, not the release: its failures must not pass for the release's
+/// refusals.
+fn oracle_version(oracle: &std::ffi::OsStr) -> (u16, u16, u16) {
     let output = std::process::Command::new(oracle)
         .arg("--version")
         .output()
-        .ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
-    let mut parts = text.split_whitespace().nth(1)?.split('.');
-    let mut next = || parts.next()?.parse::<u16>().ok();
-    Some((next()?, next()?, next()?))
+        .expect("the oracle runs");
+    assert!(output.status.success(), "the oracle reports its version");
+    let text = String::from_utf8(output.stdout).expect("a UTF-8 version report");
+    let mut parts = text
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_else(|| panic!("a version in {text:?}"))
+        .split('.');
+    let mut next = || {
+        parts
+            .next()
+            .and_then(|part| part.parse::<u16>().ok())
+            .unwrap_or_else(|| panic!("a version in {text:?}"))
+    };
+    (next(), next(), next())
 }
 
 fn fixture_path(path: &str) -> std::path::PathBuf {
@@ -215,7 +227,7 @@ fn check_kem_signing(
         // 1.3.13 release knows only its experimental ones and refuses them.
         assert_eq!(
             output.status.success(),
-            oracle_version(&oracle).is_some_and(|version| version >= (1, 3, 14)),
+            oracle_version(&oracle) >= (1, 3, 14),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -293,7 +305,7 @@ fn oracle_decrypts_kem_output(size: u16, encrypted: &std::path::Path) {
         .unwrap();
     // The library writes master's ML-KEM URIs (libxmlsec1 1.3.14); the
     // 1.3.13 release knows only its experimental ones and refuses them.
-    if oracle_version(&oracle).is_none_or(|version| version < (1, 3, 14)) {
+    if oracle_version(&oracle) < (1, 3, 14) {
         assert!(
             !output.status.success(),
             "the release refuses master's URIs"

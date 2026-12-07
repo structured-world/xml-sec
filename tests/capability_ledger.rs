@@ -283,9 +283,109 @@ fn a_followed_release_declaration_is_declared_by_the_library_headers() {
             item_id(item),
             item.divergence.as_deref().unwrap_or_default()
         );
+        // A name master keeps: the shipped declaration is the release's when
+        // the divergence follows it (but for formatting and the deprecation
+        // marker master added), and master's other one when it does not.
+        if master_names.contains(item.name.as_str()) {
+            let shipped = header_declaration(&headers, &item.name)
+                .unwrap_or_else(|| panic!("{} is declared", item.name));
+            assert_eq!(
+                normalized_declaration(&shipped) == normalized_declaration(&item.detail),
+                divergence.followed,
+                "{} ({}): shipped {shipped:?}",
+                item_id(item),
+                item.divergence.as_deref().unwrap_or_default()
+            );
+        }
         checked += 1;
     }
     assert!(checked > 0, "the release declares functions master changed");
+}
+
+/// The declaration statement of `name` in `headers`: the text up to its
+/// semicolon that declares `name` before a parameter list or an array.
+fn header_declaration(headers: &str, name: &str) -> Option<String> {
+    headers
+        .split(';')
+        .map(|statement| {
+            // A statement leaves out preprocessor lines, with their
+            // backslash continuations, and line comments.
+            let mut directive = false;
+            statement
+                .lines()
+                .filter(|line| {
+                    let trimmed = line.trim_start();
+                    let skipped = directive || trimmed.starts_with('#');
+                    directive = skipped && line.trim_end().ends_with('\\');
+                    !skipped && !trimmed.starts_with("//")
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .map(|statement| {
+            statement
+                .rsplit_once("*/")
+                .map_or(statement.as_str(), |(_, rest)| rest)
+                .to_owned()
+        })
+        .find(|statement| {
+            let compact = normalized_declaration(statement);
+            compact.contains(&format!("{name}(")) || compact.contains(&format!("{name}["))
+        })
+}
+
+/// A declaration with its formatting, its parameter names (which change no
+/// prototype) and master's deprecation marker removed, for comparing what it
+/// declares.
+fn normalized_declaration(text: &str) -> String {
+    let compact = compact_declaration(text);
+    let (Some(open), Some(close)) = (compact.find('('), compact.rfind(')')) else {
+        return compact;
+    };
+    if open > close {
+        return compact;
+    }
+    let parameters: Vec<&str> = compact[open + 1..close]
+        .split(',')
+        .map(|parameter| {
+            // The trailing identifier after a type (a space or a `*` before
+            // it) is the parameter's name.
+            let start = parameter
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .map_or(0, |index| index + 1);
+            let kind = &parameter[..start];
+            if kind.trim().is_empty() {
+                parameter
+            } else {
+                kind.trim_end()
+            }
+        })
+        .collect();
+    format!(
+        "{}({}){}",
+        &compact[..open],
+        parameters.join(","),
+        &compact[close + 1..]
+    )
+}
+
+/// A declaration with its formatting and master's deprecation marker
+/// removed.
+fn compact_declaration(text: &str) -> String {
+    let text = text
+        .trim()
+        .trim_end_matches(';')
+        .replace("XMLSEC_DEPRECATED", " ");
+    let mut compact = String::new();
+    for word in text.split_whitespace() {
+        let joins =
+            compact.ends_with(['(', '*', ',']) || word.starts_with(['(', ')', ',', '*', '[']);
+        if !compact.is_empty() && !joins {
+            compact.push(' ');
+        }
+        compact.push_str(word);
+    }
+    compact
 }
 
 #[test]

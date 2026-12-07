@@ -222,10 +222,20 @@
       "followed": false,
       "rationale": "Master's internal crypto-library export; such exports are not offered for any build."
     },
+    "master-pq-uris": {
+      "only_in": "master",
+      "followed": true,
+      "rationale": "Master's xmldsig-more identifiers of ML-DSA, ML-KEM and SLH-DSA, which the core implements."
+    },
     "master-surface": {
       "only_in": "master",
       "followed": true,
-      "rationale": "Master's form, which the library, the xmlsec1 command and the corpus follow: its added and changed declarations, layouts, identifiers, wire names, options and test directories."
+      "rationale": "Master's form, which the library, the xmlsec1 command and the corpus take: its added and changed declarations, layouts, identifiers, options and test directories. Whether an item is offered yet is its classification: a master option the command does not implement is planned in master's form."
+    },
+    "master-wire-strings": {
+      "only_in": "master",
+      "followed": true,
+      "rationale": "Master's wire names and namespaces, which the library writes and reads: the DH key value's seed element, the SignatureContext element in the 2026 xmldsig-more namespace, and the XPointer namespace with its legacy spelling."
     },
     "release-backend-surface": {
       "only_in": "release",
@@ -240,7 +250,7 @@
     "release-cli-options": {
       "only_in": "release",
       "followed": false,
-      "rationale": "Master changed the option's definition (its canonical spelling, as --pbkdf2-key for --pbkdf2key, its help text, topic or flags); the xmlsec1 command follows master's definition."
+      "rationale": "Master changed the option's definition (its canonical spelling, as --pbkdf2-key for --pbkdf2key, its help text, topic or flags); the xmlsec1 command takes master's definition where it offers the option, and an option it does not offer yet (as --pbkdf2-key) is planned in master's form."
     },
     "release-equal-value-macros": {
       "only_in": "release",
@@ -270,7 +280,7 @@
     "release-struct-layouts": {
       "only_in": "release",
       "followed": false,
-      "rationale": "Master changed the layout (new fields in xmlSecTransformCtx, xmlSecTransform, xmlSecNodeSet and xmlSecKeyInfoCtx, version fields at the head of xmlSecCryptoDLFunctions, renamed deprecated members); the library has master's layout. Release sources naming the fields compile; binaries built against the release are outside every claimed tier."
+      "rationale": "Master changed the layout (new fields in xmlSecTransformCtx, xmlSecTransform, xmlSecNodeSet and xmlSecKeyInfoCtx, version fields at the head of xmlSecCryptoDLFunctions, renamed deprecated members); the library has master's layout. Release sources naming a member that keeps its name compile; a member master renames or removes, such as xmlSecKeyInfoCtx.deprecated0, does not compile against this header; binaries built against the release are outside every claimed tier."
     },
     "release-test-families": {
       "only_in": "release",
@@ -857,7 +867,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -875,7 +885,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-65",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -893,7 +903,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-87",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -920,7 +930,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-kem-1024",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -938,7 +948,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-kem-512",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -956,7 +966,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-kem-768",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -1209,7 +1219,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128f",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -1227,7 +1237,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128s",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -1245,7 +1255,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-192f",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -1263,7 +1273,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-192s",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -1281,7 +1291,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-256f",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -1299,7 +1309,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-256s",
       "only_in": "master",
       "classification": "remaining-uri-surface",
-      "divergence": "master-surface"
+      "divergence": "master-pq-uris"
     },
     {
       "kind": "algorithm-uri",
@@ -62038,7 +62048,7 @@
       "detail": "xpointer-legacy",
       "only_in": "master",
       "classification": "binary-c-surface",
-      "divergence": "master-surface"
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -62210,7 +62220,7 @@
       "detail": "seed",
       "only_in": "master",
       "classification": "binary-c-surface",
-      "divergence": "master-surface"
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -62333,7 +62343,7 @@
       "detail": "SignatureContext",
       "only_in": "master",
       "classification": "binary-c-surface",
-      "divergence": "master-surface"
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -62521,7 +62531,7 @@
       "detail": "SignatureContext",
       "only_in": "master",
       "classification": "binary-c-surface",
-      "divergence": "master-surface"
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -62714,7 +62724,7 @@
       "detail": "SignatureContext",
       "only_in": "master",
       "classification": "binary-c-surface",
-      "divergence": "master-surface"
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -62870,7 +62880,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#",
       "only_in": "master",
       "classification": "binary-c-surface",
-      "divergence": "master-surface"
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -62895,7 +62905,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#",
       "only_in": "master",
       "classification": "binary-c-surface",
-      "divergence": "master-surface"
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -62904,7 +62914,7 @@
       "detail": "http://www.w3.org/2026/08/xmldsig-more#",
       "only_in": "master",
       "classification": "binary-c-surface",
-      "divergence": "master-surface"
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -62954,7 +62964,7 @@
       "kind": "wire-string",
       "name": "xmlSecStringCR",
       "source": "src/strings.c",
-      "detail": "\\n",
+      "detail": "\n",
       "classification": "binary-c-surface"
     },
     {
@@ -62968,7 +62978,7 @@
       "kind": "wire-string",
       "name": "xmlSecStringLF",
       "source": "src/strings.c",
-      "detail": "\\n",
+      "detail": "\n",
       "classification": "binary-c-surface"
     },
     {
@@ -63013,7 +63023,7 @@
       "detail": "http://www.w3.org/2001/04/xmldsig-more/xptr",
       "only_in": "master",
       "classification": "binary-c-surface",
-      "divergence": "master-surface"
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -63022,7 +63032,7 @@
       "detail": "http://www.w3.org/2001/04/xmldsig-more#xptr",
       "only_in": "master",
       "classification": "binary-c-surface",
-      "divergence": "master-surface"
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",

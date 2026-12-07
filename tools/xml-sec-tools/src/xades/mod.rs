@@ -54,21 +54,17 @@ pub(crate) struct Corpus {
     /// options need OpenSSL 3.4 or later, which the provisioned oracle has and
     /// a distribution's may not.
     pub(crate) openssl: OsString,
-    /// The oracle refuses an empty digest input unless `--allow-empty-input`
-    /// asks for it, as libxmlsec1 does from 1.3.14 (master); the 1.3.13
-    /// release accepts it and does not know the option.
-    pub(crate) refuses_empty_input: bool,
+    /// Whether the oracle refuses an empty digest input unless
+    /// `--allow-empty-input` asks for it, as libxmlsec1 does from 1.3.14
+    /// (master); the 1.3.13 release accepts it and does not know the option.
+    /// Asked of the oracle the first time an oracle command is built, so an
+    /// action that runs no oracle never starts it.
+    pub(crate) refuses_empty_input: std::sync::OnceLock<bool>,
 }
 
-/// The `(major, minor, patch)` version `binary --version` reports, `None`
-/// when it cannot run or reports none.
-fn reported_version(binary: &std::ffi::OsStr) -> Option<(u32, u32, u32)> {
-    let output = std::process::Command::new(binary)
-        .arg("--version")
-        .output()
-        .ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
-    let mut parts = text.split_whitespace().nth(1)?.split('.');
+/// The `(major, minor, patch)` of an `xmlsec1 --version` report.
+fn parse_version(report: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = report.split_whitespace().nth(1)?.split('.');
     let mut next = || parts.next()?.parse::<u32>().ok();
     Some((next()?, next()?, next()?))
 }
@@ -82,14 +78,30 @@ impl Corpus {
                 .filter(|binary| !binary.is_empty())
                 .unwrap_or_else(|| default.into())
         };
-        let xmlsec = binary("XMLSEC1_BIN", "xmlsec1");
         Self {
             root: crate::repo::root(),
-            refuses_empty_input: reported_version(&xmlsec)
-                .is_some_and(|version| version >= (1, 3, 14)),
-            xmlsec,
+            xmlsec: binary("XMLSEC1_BIN", "xmlsec1"),
             openssl: binary("OPENSSL_BIN", "openssl"),
+            refuses_empty_input: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Whether the oracle refuses an empty digest input by default: its
+    /// version, asked once through the same deadline-bounded runner and from
+    /// the same directory as every oracle command. An oracle that cannot
+    /// report one is taken for the release; its own commands then fail.
+    fn refuses_empty_input(&self) -> bool {
+        *self.refuses_empty_input.get_or_init(|| {
+            let log = std::env::temp_dir().join(format!(
+                "xml-sec-xades-oracle-version-{}",
+                std::process::id()
+            ));
+            self.command(&line(&[&self.xmlsec, &"--version"]), &log)
+                .ok()
+                .filter(Logged::success)
+                .and_then(|version| parse_version(&String::from_utf8_lossy(&version.stdout)))
+                .is_some_and(|version| version >= (1, 3, 14))
+        })
     }
 
     pub(crate) fn package(&self) -> PathBuf {
@@ -140,7 +152,7 @@ impl Corpus {
         // The corpus judges XMLDSig validity, under which the digest of an
         // empty node set is defined (XMLDSig 1.1 section 4.4.3.2); master
         // refuses empty digest input unless asked, as an xml-sec policy can.
-        if self.refuses_empty_input {
+        if self.refuses_empty_input() {
             args.push("--allow-empty-input".into());
         }
         if action == "--verify" {
