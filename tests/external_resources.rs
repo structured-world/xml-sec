@@ -381,6 +381,41 @@ mod decryption {
         );
     }
 
+    /// A `CipherReference` naming its ciphertext with an empty fragment is
+    /// listed under the key decryption looks it up by, which leaves the
+    /// fragment out (RFC 3986 section 3.5): bytes supplied under the listed
+    /// keys decrypt.
+    #[test]
+    fn an_empty_fragment_is_left_out_of_a_listed_cipher_reference() {
+        let (xml, resources) = referenced();
+        let xml = xml.replace(r#"URI="content.bin""#, r#"URI="content.bin#""#);
+        let resolver = KekDecryptor::new(KEK);
+        let listed =
+            needed(&resolver, policy(), &BTreeMap::new(), &xml).expect("the listing completes");
+        let keys: Vec<_> = listed
+            .iter()
+            .map(|resource| resource.key.as_str())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "https://example.test/enc/key.bin",
+                "https://example.test/enc/content.bin"
+            ]
+        );
+        let listed = needed(&resolver, policy(), &resources, &xml).expect("the listing completes");
+        assert!(listed.is_empty(), "{listed:?}");
+        let decrypted = DecryptContext::new(&resolver)
+            .policy(policy())
+            .external_resources(&resources)
+            .decrypt(&xml)
+            .expect("the listed keys are supplied");
+        assert_eq!(
+            decrypted.output,
+            DecryptedContent::Bytes(b"external parts".to_vec())
+        );
+    }
+
     /// A resolver supplying the content key itself consults no recipient, so
     /// only the content is needed.
     #[test]

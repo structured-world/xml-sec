@@ -414,6 +414,8 @@ impl<'a> CipherReferenceContext<'a> {
         let Some(listing) = &self.listing else {
             return false;
         };
+        // Listed and checked under the fragment-free key the lookup uses.
+        let key = crate::xmldsig::uri::resource_key(key);
         if self.external.has(key) {
             return false;
         }
