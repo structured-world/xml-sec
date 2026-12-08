@@ -1429,6 +1429,21 @@ pub enum EcdsaSignatureValueEncoding {
     XmlSecAsn1Der,
 }
 
+/// The `DigestInfo` encodings an RSASSA-PKCS1-v1_5 signature value may carry
+/// when it is verified.
+#[cfg(feature = "xmldsig")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RsaPkcs1DigestInfo {
+    /// The digest algorithm's parameters are ASN.1 NULL, as RFC 8017
+    /// section 9.2 encodes them.
+    #[default]
+    NullParameters,
+    /// Also a `DigestInfo` without the parameters, as some older
+    /// implementations wrote it; the rest must be the exact DER encoding of
+    /// the expected digest. Built-in verification only.
+    AbsentParametersAccepted,
+}
+
 /// Whether a Reference whose transforms produce no octets is digested.
 ///
 /// `XMLDSig` 1.1 section 4.4.3.2 digests whatever octets the transforms
@@ -1937,6 +1952,9 @@ pub struct RequestSelections {
     pub same_document_id_semantics: BTreeSet<SameDocumentIdSemantics>,
     /// ECDSA `SignatureValue` encodings a request may select.
     pub ecdsa_signature_value_encodings: BTreeSet<EcdsaSignatureValueEncoding>,
+    /// RSASSA-PKCS1-v1_5 `DigestInfo` encodings a verification request may
+    /// select.
+    pub rsa_pkcs1_digest_infos: BTreeSet<RsaPkcs1DigestInfo>,
     /// Manifest processing a request may select.
     pub manifest_processing: BTreeSet<ManifestProcessing>,
 }
@@ -1951,6 +1969,7 @@ impl RequestSelections {
             ecdsa_signature_value_encodings: BTreeSet::from([
                 EcdsaSignatureValueEncoding::XmlSecAsn1Der,
             ]),
+            rsa_pkcs1_digest_infos: BTreeSet::from([RsaPkcs1DigestInfo::AbsentParametersAccepted]),
             manifest_processing: BTreeSet::from([
                 ManifestProcessing::Ignore,
                 ManifestProcessing::Process,
@@ -1970,6 +1989,11 @@ impl RequestSelections {
             ecdsa_signature_value_encodings: self
                 .ecdsa_signature_value_encodings
                 .intersection(&other.ecdsa_signature_value_encodings)
+                .copied()
+                .collect(),
+            rsa_pkcs1_digest_infos: self
+                .rsa_pkcs1_digest_infos
+                .intersection(&other.rsa_pkcs1_digest_infos)
                 .copied()
                 .collect(),
             manifest_processing: self
@@ -2059,6 +2083,27 @@ macro_rules! select_methods {
 
 #[cfg(feature = "xmldsig")]
 select_methods!(VerificationPolicy);
+
+#[cfg(feature = "xmldsig")]
+impl VerificationPolicy {
+    /// Selects `digest_info` for this request's RSASSA-PKCS1-v1_5 signature
+    /// values.
+    ///
+    /// # Errors
+    /// [`PolicyViolation::RequestSelection`] when the policy does not list it.
+    pub fn select_rsa_pkcs1_digest_info(
+        &mut self,
+        digest_info: RsaPkcs1DigestInfo,
+    ) -> Result<(), PolicyViolation> {
+        self.rsa_pkcs1_digest_info = RequestSelections::admit(
+            &self.request_selections.rsa_pkcs1_digest_infos,
+            self.rsa_pkcs1_digest_info,
+            digest_info,
+            "rsa_pkcs1_digest_info",
+        )?;
+        Ok(())
+    }
+}
 #[cfg(feature = "xmldsig")]
 select_methods!(SigningPolicy);
 
@@ -2088,6 +2133,8 @@ pub struct VerificationPolicy {
     pub hmac: HmacPolicy,
     /// Required ECDSA `SignatureValue` wire representation.
     pub ecdsa_signature_value_encoding: EcdsaSignatureValueEncoding,
+    /// `DigestInfo` encodings an RSASSA-PKCS1-v1_5 signature value may carry.
+    pub rsa_pkcs1_digest_info: RsaPkcs1DigestInfo,
     /// Key and certificate trust rules.
     pub key_trust: KeyTrustPolicy,
     /// `KeyInfo` source permissions.

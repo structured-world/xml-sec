@@ -17,8 +17,8 @@ use xml_sec::{
         KeyEstablishmentPolicy, KeyNameSemantics, KeySourceKind, KeySourcePolicy, KeyTrustPolicy,
         ManifestProcessing, OpcRelationshipEdition, PolicySet, PolicyValidity,
         RelationshipTargetModeSemantics, RequestSelections, ResourcePolicy, RsaKeyPolicy,
-        RsaPssPermission, SameDocumentIdSemantics, SignatureConstraints, SigningPolicy,
-        TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner,
+        RsaPkcs1DigestInfo, RsaPssPermission, SameDocumentIdSemantics, SignatureConstraints,
+        SigningPolicy, TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner,
         UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy, VerificationTrustMode,
         X509NameSyntax, XadesSyntax, XmlInputPolicy, XsltStylesheetSemantics,
     },
@@ -589,6 +589,15 @@ fn key_trust(p: &mut KeyTrustPolicy, v: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+fn rsa_pkcs1_digest_info(value: &Value, key: &str) -> Result<RsaPkcs1DigestInfo, Error> {
+    Ok(choice!(
+        value,
+        key,
+        RsaPkcs1DigestInfo::NullParameters,
+        RsaPkcs1DigestInfo::AbsentParametersAccepted
+    ))
+}
+
 fn request_selections(p: &mut RequestSelections, v: &Value) -> Result<(), Error> {
     for (key, value) in table(v, "request_selections")? {
         match key.as_str() {
@@ -612,6 +621,9 @@ fn request_selections(p: &mut RequestSelections, v: &Value) -> Result<(), Error>
                         EcdsaSignatureValueEncoding::XmlSecAsn1Der
                     ))
                 })?;
+            }
+            "rsa_pkcs1_digest_infos" => {
+                p.rsa_pkcs1_digest_infos = selected(value, key, |v| rsa_pkcs1_digest_info(v, key))?;
             }
             "manifest_processing" => {
                 p.manifest_processing = selected(value, key, |v| {
@@ -713,6 +725,7 @@ fn verification(p: &mut VerificationPolicy, t: &Table, syntax_only: bool) -> Res
                     XadesSyntax::WithHistoricalVocabularies
                 );
             }
+            "rsa_pkcs1_digest_info" => p.rsa_pkcs1_digest_info = rsa_pkcs1_digest_info(value, key)?,
             _ => signature_fields!(p, key, value, TransformTable::Processing),
         }
     }
@@ -946,6 +959,7 @@ fn request_selections_snapshot(p: &RequestSelections) -> Value {
     let RequestSelections {
         same_document_id_semantics,
         ecdsa_signature_value_encodings,
+        rsa_pkcs1_digest_infos,
         manifest_processing,
     } = p;
     let list = |values: Vec<Value>| Value::Array(values);
@@ -967,6 +981,10 @@ fn request_selections_snapshot(p: &RequestSelections) -> Value {
                     .map(|v| named(*v))
                     .collect(),
             ),
+        ),
+        (
+            "rsa_pkcs1_digest_infos".into(),
+            list(rsa_pkcs1_digest_infos.iter().map(|v| named(*v)).collect()),
         ),
         (
             "manifest_processing".into(),
@@ -1321,6 +1339,7 @@ fn verification_snapshot(p: &VerificationPolicy) -> Result<Value, Error> {
         digest_algorithms: _,
         hmac: _,
         ecdsa_signature_value_encoding: _,
+        rsa_pkcs1_digest_info: _,
         key_trust: _,
         key_sources: _,
         uris: _,
@@ -1345,6 +1364,10 @@ fn verification_snapshot(p: &VerificationPolicy) -> Result<Value, Error> {
         named(p.timestamp_token_encoding),
     );
     t.insert("xades_syntax".into(), named(p.xades_syntax));
+    t.insert(
+        "rsa_pkcs1_digest_info".into(),
+        named(p.rsa_pkcs1_digest_info),
+    );
     Ok(Value::Table(t))
 }
 

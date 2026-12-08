@@ -137,9 +137,14 @@ begins with `-`.
 
 ### XMLDSig compatibility modes
 
-`sign` and `verify` accept two explicit libxmlsec1 compatibility flags. They
+`sign` and `verify` accept three explicit libxmlsec1 compatibility flags. They
 are recognized but reported as inapplicable for other commands.
 
+- `--rsa-pkcs1-allow-absent-digest-params` makes `verify` also accept an RSA
+  PKCS#1 v1.5 signature whose `DigestInfo` omits the digest algorithm's
+  parameters instead of encoding them as ASN.1 NULL, as some older
+  implementations wrote it; the rest must be the exact encoding of the digest.
+  `sign` accepts the flag and always writes the NULL parameters.
 - `--enable-asn1-signatures-hack` emits and accepts ECDSA `SignatureValue` as
   canonical ASN.1 DER. Without it, ECDSA uses the XMLDSig fixed-width `r || s`
   representation and DER is rejected rather than auto-detected.

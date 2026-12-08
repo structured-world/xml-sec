@@ -299,7 +299,7 @@
     {
       "id": "native-cli-behavior-options",
       "kinds": ["cli-option"],
-      "name_regex": "^--(?:add-id-attr|binary-data|enable-asn1-signatures-hack|enable-visa3d-hack|help|id-attr|ignore-manifests|insecure|lax-key-search|node-id|node-name|output|print-debug|print-xml-debug|pwd|url-map|verify-crls|xml-data)$",
+      "name_regex": "^--(?:add-id-attr|binary-data|enable-asn1-signatures-hack|enable-visa3d-hack|help|id-attr|ignore-manifests|insecure|lax-key-search|node-id|node-name|output|print-debug|print-xml-debug|pwd|rsa-pkcs1-allow-absent-digest-params|url-map|verify-crls|xml-data)$",
       "outcome": "behavior-compatible",
       "rationale": "The native CLI implements this provider-independent option with donor-compatible parsing and command behavior for the commands that list it.",
       "evidence": "native-cli-tests"

@@ -16,7 +16,7 @@ use xml_sec::document::external::ExternalNode;
 use xml_sec::key_establishment::EstablishedEncapsulation;
 use xml_sec::policy::{
     EcdsaSignatureValueEncoding, EmptyDigestInput, ManifestProcessing, PolicyViolation,
-    SameDocumentIdSemantics, SigningPolicy, VerificationPolicy,
+    RsaPkcs1DigestInfo, SameDocumentIdSemantics, SigningPolicy, VerificationPolicy,
 };
 use xml_sec::xmldsig::{
     DsigStatus, FailureReason, HmacSigningKey, HmacVerificationKey, KeptInputs, ReferenceResult,
@@ -60,10 +60,12 @@ use super::super::xmltree::{
 };
 use super::{
     FAILURE_KEY_NOT_FOUND, FAILURE_REFERENCE, FAILURE_SIGNATURE, FAILURE_UNKNOWN,
-    FLAGS_ALLOW_EMPTY_INPUT_DSIG, FLAGS_IGNORE_MANIFESTS, FLAGS_STORE_MANIFEST_REFERENCES,
+    FLAGS_ALLOW_EMPTY_INPUT_DSIG, FLAGS_IGNORE_MANIFESTS,
+    FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, FLAGS_STORE_MANIFEST_REFERENCES,
     FLAGS_STORE_SIGNATURE, FLAGS_STORE_SIGNEDINFO_REFERENCES, FLAGS_USE_ASN1_SIGNATURE_VALUES,
     FLAGS_USE_VISA3D_HACK, ORIGIN_MANIFEST, ORIGIN_SIGNED_INFO, STATUS_INVALID, STATUS_SUCCEEDED,
-    STATUS_UNKNOWN, TRANSFORMCTX_ASN1_SIGNATURE_VALUES, XmlSecDSigCtx, XmlSecDSigReferenceCtx,
+    STATUS_UNKNOWN, TRANSFORMCTX_ASN1_SIGNATURE_VALUES,
+    TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, XmlSecDSigCtx, XmlSecDSigReferenceCtx,
     xmlSecDSigReferenceCtxCreate, xmlSecDSigReferenceCtxDestroy,
 };
 
@@ -324,6 +326,9 @@ unsafe fn process_signature_node(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) ->
         if ctx.flags & FLAGS_ALLOW_EMPTY_INPUT_DSIG != 0 {
             ctx.transform_ctx.flags |= super::super::transforms::ctx::FLAGS_ALLOW_EMPTY_INPUT;
         }
+        if ctx.flags & FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS != 0 {
+            ctx.transform_ctx.flags |= TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS;
+        }
         ctx.id = attribute(node, "Id");
 
         let Some((signed_info, sign_value, key_info)) =
@@ -499,7 +504,17 @@ fn policies_for(
     Ok(if sign {
         OperationPolicies::Sign(select!(&pinned.signing))
     } else {
-        OperationPolicies::Verify(select!(&pinned.verification))
+        let mut policy = select!(&pinned.verification);
+        // libxmlsec1 reads the request from the SignedInfo transform
+        // context, which the signature context's flag sets; a caller may set
+        // the transform context's flag itself.
+        if ctx.flags & FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS != 0
+            || ctx.transform_ctx.flags & TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS != 0
+        {
+            Arc::make_mut(&mut policy)
+                .select_rsa_pkcs1_digest_info(RsaPkcs1DigestInfo::AbsentParametersAccepted)?;
+        }
+        OperationPolicies::Verify(policy)
     })
 }
 

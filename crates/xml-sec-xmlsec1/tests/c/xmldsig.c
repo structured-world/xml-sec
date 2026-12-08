@@ -527,6 +527,35 @@ static void kem_signature_round_trip(const char *name, const char *public, const
     xsFreeDoc(doc);
 }
 
+#if XS_MASTER_BEHAVIOR
+/* The donor's RSA PKCS#1 v1.5 vector `name`, whose DigestInfo omits the
+ * NULL digest parameters, verified with the RSA key under the signature
+ * context's `flags` and the SignedInfo transform context's
+ * `transform_flags`. */
+static void absent_digest_params(const char *label, const char *name, unsigned int flags,
+                                 unsigned int transform_flags) {
+    char file[256];
+    xmlDocPtr doc;
+    xmlSecDSigCtxPtr ctx;
+    int ret;
+    printf("%s\n", label);
+    snprintf(file, sizeof(file), "%s.xml", name);
+    doc = kem_document(file);
+    if (doc == NULL) {
+        return;
+    }
+    ctx = xmlSecDSigCtxCreate(NULL);
+    ctx->flags = flags;
+    ctx->transformCtx.flags = transform_flags;
+    ctx->signKey = rsa_key();
+    ret = xmlSecDSigCtxVerify(ctx, signature_of(doc));
+    printf("  verify: %d status=%s reason=%s\n", ret, xmlSecDSigCtxGetStatusString(ctx->status),
+           xmlSecDSigCtxGetFailureReasonString(ctx->failureReason));
+    xmlSecDSigCtxDestroy(ctx);
+    xsFreeDoc(doc);
+}
+#endif
+
 int main(void) {
     xmlDocPtr doc;
     xmlSecDSigCtxPtr ctx;
@@ -563,6 +592,23 @@ int main(void) {
                              "ml-kem-512-key.pem", "TestKeyName-ml-kem-512");
     XS_MASTER_END();
     }
+#if XS_MASTER_BEHAVIOR
+    /* master accepts a DigestInfo without its NULL parameters only when the
+     * signature context's flag, or the transform context's, asks for it. */
+    XS_MASTER_BEGIN();
+    absent_digest_params("absent digest params", "enveloping-sha256-rsa-sha256-absent-digest-params",
+                         0, 0);
+    absent_digest_params("absent digest params allowed",
+                         "enveloping-sha256-rsa-sha256-absent-digest-params",
+                         XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, 0);
+    absent_digest_params("absent digest params allowed by the transform context",
+                         "enveloping-sha256-rsa-sha256-absent-digest-params", 0,
+                         XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS);
+    absent_digest_params("absent digest params with a wrong digest",
+                         "enveloping-sha256-rsa-sha256-absent-digest-params-bad-digest",
+                         XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, 0);
+    XS_MASTER_END();
+#endif
 
     doc = sign("hmac sign", xmlSecTransformHmacSha256Id, hmac_key());
     verify("hmac verify", doc, hmac_key(), 0);
