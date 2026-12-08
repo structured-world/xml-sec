@@ -47,5 +47,5 @@ xml-sec-xml-input = { version = "0.1.0", path = "../xml-sec-xml-input" }
 
 [dev-dependencies]
 pretty_assertions = "1"
-divan = "=0.1.21"
+divan = "0.1.21"
 serde_json = "1"

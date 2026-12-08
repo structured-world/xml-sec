@@ -328,7 +328,7 @@ sponge-cursor = { version = "0.1", default-features = false, features = ["zeroiz
 camellia = { version = "0.2.1", default-features = false, features = ["zeroize"], optional = true }
 chacha20 = { version = "0.10.2", default-features = false, features = ["zeroize"], optional = true }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"], optional = true }
-ed448-goldilocks = { version = "=0.14.0-pre.15", default-features = false, features = ["alloc", "signing", "pkcs8"], optional = true }
+ed448-goldilocks = { version = "0.14.0-pre.15", default-features = false, features = ["alloc", "signing", "pkcs8"], optional = true }
 # Dependencies of the embedded, patched RustCrypto ML-DSA implementation.
 common = { package = "crypto-common", version = "0.2", default-features = false, features = ["rand_core"], optional = true }
 ctutils = { version = "0.4", default-features = false, optional = true }
@@ -355,7 +355,7 @@ curve25519-dalek = { version = "5", default-features = false, features = ["alloc
 hmac = { version = "0.13", features = ["zeroize"], optional = true }
 hkdf = { version = "0.13", default-features = false, optional = true }
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"], optional = true }
-x448 = { version = "=0.14.0-pre.12", default-features = false, features = ["static_secrets"], optional = true }
+x448 = { version = "0.14.0-pre.12", default-features = false, features = ["static_secrets"], optional = true }
 signature = { version = "3", optional = true }
 subtle = { version = "2", default-features = false, optional = true }
 getrandom = { version = "0.4", features = ["sys_rng"], optional = true }
@@ -403,7 +403,7 @@ portable-atomic = { version = "1.15", default-features = false, features = ["fal
 # The embedded XPath engine's tests build documents with its XML parser.
 peresil = "0.3"
 sha3 = { version = "0.12", default-features = false, features = ["oid", "zeroize"] }
-divan = "=0.1.21"
+divan = "0.1.21"
 ml-dsa = { version = "0.1.1", default-features = false, features = ["alloc", "pkcs8", "rand_core", "zeroize"] }
 hex-literal = "1"
 roxmltree = { version = "0.21", features = ["positions"] }
