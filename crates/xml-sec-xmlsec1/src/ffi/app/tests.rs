@@ -190,6 +190,36 @@ fn an_xdh_pkcs12_bundle_loads_as_xdh_key_data() {
 }
 
 #[test]
+fn the_pkcs12_format_loads_a_bundle_through_the_key_loader() {
+    // libxmlsec1's key loader reads xmlSecKeyDataFormatPkcs12 as a PKCS#12
+    // bundle (src/openssl/app.c, xmlSecOpenSSLAppKeyLoadBIO), as the PKCS#12
+    // loader does; it is not an invalid format.
+    use crate::ffi::keys::{xmlSecKeyDestroy, xmlSecKeyGetValue};
+    use crate::ffi::xdhkeys::key_of;
+    const BUNDLE: &[u8] =
+        include_bytes!("../../../../../tests/fixtures/xmlenc/keys/xdh/xdh-x25519-first-key.p12");
+    // SAFETY: the fixture's bytes and a NUL-terminated password.
+    let key = unsafe {
+        super::key_load_memory(
+            BUNDLE.as_ptr(),
+            BUNDLE.len(),
+            super::FORMAT_PKCS12,
+            c"secret123".as_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    }
+    .cast::<crate::ffi::keys::XmlSecKey>();
+    assert!(!key.is_null(), "the bundle loads");
+    // SAFETY: the key loaded above, released here.
+    unsafe {
+        let xdh = key_of(xmlSecKeyGetValue(key)).expect("XDH key data");
+        assert!(xdh.private.is_some());
+        xmlSecKeyDestroy(key);
+    }
+}
+
+#[test]
 fn xdh_keys_load_as_xdh_key_data() {
     // X25519 and X448 key files, the private key also in password-protected
     // PKCS#8, load as XDH keys: the private key with its PKCS#8 and the
