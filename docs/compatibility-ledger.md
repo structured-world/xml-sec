@@ -225,9 +225,12 @@ covers (and, for a string's value, the values it was reviewed for, so a new
 value needs a new review), a rationale, and `followed`, whether the library
 takes that build's form. Whether the library offers the item at all is its
 classification: a master option the command does not implement yet is
-followed and planned, and the C form of a build the library does not follow
-is intentionally unsupported (a rule with `"followed": false` selects the
-items whose divergence the library does not follow). A release declaration master only marked deprecated is
+followed and planned, and a generic C form of a build the library does not
+follow is intentionally unsupported (a rule with `"followed": false` selects
+the items whose divergence the library does not follow). An item of a backend
+header keeps the backend classification whatever its build: a transform klass
+getter whose algorithm the provider implements is `provider-limited`, every
+other backend item `intentionally-unsupported`. A release declaration master only marked deprecated is
 followed; a release declaration master removed is not. An item of one build
 that no divergence covers fails generation, and so does a divergence that
 covers nothing or shares its id with another.
