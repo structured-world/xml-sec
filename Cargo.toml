@@ -336,7 +336,7 @@ hybrid-array = { version = "0.4", default-features = false, features = ["extra-s
 module-lattice = { version = "0.2.3", default-features = false, features = ["ctutils", "alloc", "zeroize"], optional = true }
 shake = { version = "0.1", default-features = false, features = ["zeroize"], optional = true }
 const-oid = { version = "0.10", default-features = false, features = ["db"], optional = true }
-slh-dsa = { version = "=0.2.0-rc.5", default-features = false, features = ["alloc", "zeroize"], optional = true }
+slh-dsa = { version = "0.2", default-features = false, features = ["alloc", "zeroize"], optional = true }
 ml-kem = { version = "0.3.2", default-features = false, features = ["alloc", "zeroize"], optional = true }
 # Without the curves' `std`/`getrandom`: every random draw goes through the
 # selected CryptoProvider, so no build carries an operating-system RNG here.
