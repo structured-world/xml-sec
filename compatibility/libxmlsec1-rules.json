@@ -110,7 +110,7 @@
     {
       "id": "native-supported-uri",
       "kinds": ["algorithm-uri"],
-      "name_regex": "^xmlSecHref(?:Aes128Cbc|Aes256Cbc|Aes128Gcm|Aes256Gcm|KWAes128|KWAes256|Base64|C14N|C14NWithComments|C14N11|C14N11WithComments|ExcC14N|ExcC14NWithComments|DEREncodedKeyValue|DSAKeyValue|ECKeyValue|Enveloped|RSAKeyValue|DsaSha256|HmacSha224|HmacSha256|HmacSha384|HmacSha512|RsaSha224|RsaSha256|RsaSha384|RsaSha512|EcdsaSha224|EcdsaSha256|EcdsaSha384|EcdsaSha512|Sha224|Sha256|Sha384|Sha512|RsaOaep|RsaOaepEnc11|Mgf1Sha1|Mgf1Sha224|Mgf1Sha256|Mgf1Sha384|Mgf1Sha512|X509Data|RawX509Cert|EncryptedKey|Sha3_224|Sha3_256|Sha3_384|Sha3_512|EcdsaSha3_224|EcdsaSha3_256|EcdsaSha3_384|EcdsaSha3_512|EdDSAEd25519|EdDSAEd25519ctx|EdDSAEd25519ph|EdDSAEd448|EdDSAEd448ph|MLDSA44|MLDSA65|MLDSA87|ConcatKdf|Pbkdf2|Hkdf|Ecdh|DhEs|X25519|X448|DerivedKey|DHKeyValue)$",
+      "name_regex": "^xmlSecHref(?:Aes128Cbc|Aes256Cbc|Aes128Gcm|Aes256Gcm|KWAes128|KWAes256|Base64|C14N|C14NWithComments|C14N11|C14N11WithComments|ExcC14N|ExcC14NWithComments|DEREncodedKeyValue|DSAKeyValue|ECKeyValue|Enveloped|RSAKeyValue|DsaSha256|HmacSha224|HmacSha256|HmacSha384|HmacSha512|RsaSha224|RsaSha256|RsaSha384|RsaSha512|EcdsaSha224|EcdsaSha256|EcdsaSha384|EcdsaSha512|Sha224|Sha256|Sha384|Sha512|RsaOaep|RsaOaepEnc11|Mgf1Sha1|Mgf1Sha224|Mgf1Sha256|Mgf1Sha384|Mgf1Sha512|X509Data|RawX509Cert|EncryptedKey|Sha3_224|Sha3_256|Sha3_384|Sha3_512|EcdsaSha3_224|EcdsaSha3_256|EcdsaSha3_384|EcdsaSha3_512|EdDSAEd25519|EdDSAEd25519ctx|EdDSAEd25519ph|EdDSAEd448|EdDSAEd448ph|ConcatKdf|Pbkdf2|Hkdf|Ecdh|X25519|DerivedKey|DHKeyValue)$",
       "outcome": "behavior-compatible",
       "rationale": "The native Rust API parses and executes this standard URI under the default policies, with unit or interoperability coverage in the repository.",
       "evidence": "native-algorithm-tests"
@@ -134,18 +134,10 @@
     {
       "id": "policy-gated-modern-uri",
       "kinds": ["algorithm-uri"],
-      "name_regex": "^xmlSecHref(?:Camellia128Cbc|Camellia192Cbc|Camellia256Cbc|KWCamellia128|KWCamellia192|KWCamellia256|ChaCha20|ChaCha20Poly1305|MLKEM512|MLKEM768|MLKEM1024)$",
+      "name_regex": "^xmlSecHref(?:Camellia128Cbc|Camellia192Cbc|Camellia256Cbc|KWCamellia128|KWCamellia192|KWCamellia256|ChaCha20|ChaCha20Poly1305|MLKEM512|MLKEM768|MLKEM1024|MLDSA44|MLDSA65|MLDSA87|SLHDSA_SHA2_(?:128|192|256)[fs]|DhEs|X448)$",
       "outcome": "compatibility-profile-only",
-      "rationale": "The native Rust API implements this mechanism, but the default policies leave it out: the cipher must be listed in the operation's algorithm allowlist, and ML-KEM key transport in the key establishment policy's encapsulation set, as the libxmlsec1-compatible profile lists them. ML-KEM also requires the experimental-pq build feature.",
+      "rationale": "The native Rust API implements this mechanism, but the default policies refuse it: the cipher and the post-quantum signature must be listed in the operation's algorithm allowlist, the agreement in the key establishment policy's agreement list (the defaults admit only ECDH-ES and X25519), and ML-KEM key transport in its encapsulation set, as the libxmlsec1-compatible profile lists them. SLH-DSA and ML-KEM also require the experimental-pq build feature.",
       "evidence": "modern-policy-tests"
-    },
-    {
-      "id": "feature-gated-pq-uri",
-      "kinds": ["algorithm-uri"],
-      "name_regex": "^xmlSecHrefSLHDSA_SHA2_(?:128|192|256)[fs]$",
-      "outcome": "behavior-compatible",
-      "rationale": "The experimental-pq build feature implements this SLH-DSA parameter set, which the default signature policies admit when it is built; without the feature the URI is recognized and the operation reports the capability unavailable.",
-      "evidence": "native-algorithm-tests"
     },
     {
       "id": "opc-relationship-uri",
@@ -251,8 +243,24 @@
       "evidence": "c-library-surface"
     },
     {
+      "id": "removed-release-declarations",
+      "kinds": ["export-function", "export-variable", "class-id"],
+      "name_regex": "EncapsulationMechanism|^xmlSec(?:Experimental202512|EdDSA|MLDSA|SLHDSA)Ns$|^xmlSecHref(?:EdDSA|MLDSA|MLKEM|SLHDSA)KeyValue$|^xmlSecHrefAgreementMethod$|^xmlSecNsExcC14NWithComments$|^xmlSecName(?:ConcatKdf|Hkdf|Pbkdf2)Key$",
+      "outcome": "intentionally-unsupported",
+      "rationale": "The release declares this experimental item and master removed it; the library follows master, so its headers do not declare it and it does not export it.",
+      "evidence": "c-library-surface"
+    },
+    {
+      "id": "c-registry-functions",
+      "kinds": ["registry"],
+      "name_regex": "^xmlSec(?:CryptoDLFunctionsRegisterKeyDataAndTransforms|IORegisterCallbacks|IORegisterDefaultCallbacks|KeyDataIds(?:Get|GetEnabled|Init|Register|RegisterDefault|RegisterDisabled|Shutdown)|TransformIds(?:Get|Init|Register|RegisterDefault|Shutdown))$",
+      "outcome": "binary-abi-incompatible",
+      "rationale": "The library exports this registry function with libxmlsec1's behavior over its emulated process-global registries (klass registries keeping libxmlsec1's order and enabled subset, input callbacks the caller registers); no C tier is claimed yet.",
+      "evidence": "c-library-surface"
+    },
+    {
       "id": "binary-c-surface",
-      "kinds": ["header", "export-function", "export-variable", "wire-string", "macro", "build-define", "enum", "struct-layout", "callback", "typedef", "class-id", "registry"],
+      "kinds": ["header", "export-function", "export-variable", "wire-string", "macro", "build-define", "enum", "struct-layout", "callback", "typedef", "class-id"],
       "outcome": "binary-abi-incompatible",
       "rationale": "No C tier is claimed yet: the libxmlsec1-compatible headers declare this item as libxmlsec1 does and the library implements it (a declared function is exported, a klass identity resolves to a klass), but no generic source or binary ABI tier gate has passed.",
       "evidence": "c-library-surface"

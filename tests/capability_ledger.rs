@@ -201,7 +201,7 @@ fn complete_surface_categories_are_stable() {
     );
     assert!(!ledger.upstream.release.is_empty() && !ledger.upstream.master.is_empty());
     assert_eq!(ledger.generated_by, "xml-sec-capability-ledger/4");
-    assert_eq!(ledger.classifications.len(), 37);
+    assert_eq!(ledger.classifications.len(), 38);
 
     let counts = ledger
         .items
@@ -692,8 +692,9 @@ fn c_library_classifications_follow_its_exports() {
     // resolves to a klass, is implemented (without a C tier, so no item
     // claims source or binary compatibility); one it does not export, or
     // whose getter returns null, is planned or intentionally unsupported.
-    // Master's surface is the one the library follows.
-    let ledger = ledger();
+    // Both builds' declarations are checked: a release declaration master
+    // removed is not exported and must say so.
+    let ledger = full_ledger();
     let snapshot = library_snapshot();
     let (mut implemented, mut missing) = (0, 0);
     for item in ledger
@@ -728,7 +729,7 @@ fn c_library_classifications_follow_its_exports() {
         }
     }
     assert!(implemented > 0);
-    assert_eq!(missing, 68);
+    assert_eq!(missing, 88);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
@@ -778,7 +779,9 @@ fn native_algorithm_claims_match_the_rust_api() {
 
 /// Whether a parser or reader of the core accepts the URI `item` records:
 /// an algorithm identifier, a transform, a `KeyInfo` element or `RetrievalMethod`
-/// type, or a key value of an xmlsec key store.
+/// type, or a key value of an xmlsec key store. Any parser counts: the item
+/// classifies the URI, and the constant's name is the donor's pairing, which
+/// `xmlsec1-headers --check` holds to the donor's bytes.
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
 fn core_accepts(item: &Item) -> bool {
     use xml_sec::c14n::C14nAlgorithm;
@@ -1045,38 +1048,102 @@ fn xslt_transform_contract_executes() {
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
 #[test]
 fn modern_profile_only_claims_are_left_out_of_the_default_policies() {
-    // The modern mechanisms classified profile-only are the ones the default
-    // policies leave out: the ciphers need an allowlist entry and ML-KEM a
-    // place in the encapsulation set, which is empty by default.
+    // The default policies decide between the native and the profile-only
+    // modern mechanisms: every URI classified native that a policy check
+    // governs is admitted by the default policies, and every modern URI
+    // classified profile-only is refused by them, whatever flag or allowlist
+    // the check consults.
     let ledger = ledger();
     let mut gated_items = 0;
-    for item in ledger
-        .items
-        .iter()
-        .filter(|item| item.classification == "policy-gated-modern-uri")
-    {
-        let uri = item.detail.as_str();
-        let gated = xml_sec::xmlenc::DataEncryptionAlgorithm::from_uri(uri)
-            .is_ok_and(xml_sec::xmlenc::DataEncryptionAlgorithm::requires_explicit_permission)
-            || xml_sec::xmlenc::KeyWrapAlgorithm::from_uri(uri)
-                .is_ok_and(xml_sec::xmlenc::KeyWrapAlgorithm::requires_explicit_permission)
-            || xml_sec::provider::KeyEncapsulationAlgorithm::from_uri(uri).is_some_and(|kem| {
-                !xml_sec::policy::KeyEstablishmentPolicy::default()
-                    .encapsulation_algorithms
-                    .contains(&kem)
-            });
-        assert!(
-            gated,
-            "{} is admitted by the default policies",
-            item_id(item)
-        );
-        gated_items += 1;
+    for item in &ledger.items {
+        let id = item_id(item);
+        let admitted = default_policies_admit(&item.detail);
+        match item.classification.as_str() {
+            "native-supported-uri" | "native-rsa-pss-uri" => {
+                assert_ne!(
+                    admitted,
+                    Some(false),
+                    "{id} is refused by the default policies"
+                );
+            }
+            "policy-gated-modern-uri" => {
+                assert_eq!(
+                    admitted,
+                    Some(false),
+                    "{id} is admitted by the default policies"
+                );
+                gated_items += 1;
+            }
+            _ => {}
+        }
     }
-    assert_eq!(gated_items, 11);
+    assert_eq!(gated_items, 22);
+}
+
+/// Whether the default policies admit the algorithm `uri` names in some role
+/// it has (a role is admitted when every check of it passes: an AES-CBC URI
+/// is a content cipher by default and a CBC key wrap only by permission);
+/// `None` when no policy check governs it.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
+fn default_policies_admit(uri: &str) -> Option<bool> {
+    use xml_sec::policy::{
+        DecryptionPolicy, EncryptionPolicy, KeyAgreementAlgorithm, KeyEstablishmentPolicy,
+        SigningPolicy, VerificationPolicy,
+    };
+    use xml_sec::provider::KeyEncapsulationAlgorithm;
+    use xml_sec::xmldsig::SignatureAlgorithm;
+    use xml_sec::xmlenc::{DataEncryptionAlgorithm, KeyWrapAlgorithm};
+    let mut roles = Vec::new();
+    if let Some(algorithm) = SignatureAlgorithm::from_uri(uri) {
+        roles.push(
+            VerificationPolicy::default()
+                .check_signature_algorithm(algorithm)
+                .is_ok()
+                && SigningPolicy::default()
+                    .check_signature_algorithm(algorithm)
+                    .is_ok(),
+        );
+    }
+    if let Ok(algorithm) = DataEncryptionAlgorithm::from_uri(uri) {
+        roles.push(
+            EncryptionPolicy::default()
+                .check_data_algorithm(algorithm)
+                .is_ok()
+                && DecryptionPolicy::default()
+                    .check_data_algorithm(algorithm)
+                    .is_ok(),
+        );
+    }
+    if let Ok(algorithm) = KeyWrapAlgorithm::from_uri(uri) {
+        roles.push(
+            EncryptionPolicy::default()
+                .check_key_wrap_algorithm(algorithm)
+                .is_ok()
+                && DecryptionPolicy::default()
+                    .check_key_wrap_algorithm(algorithm)
+                    .is_ok(),
+        );
+    }
+    if let Some(algorithm) = KeyAgreementAlgorithm::from_uri(uri) {
+        roles.push(
+            KeyEstablishmentPolicy::default()
+                .check_agreement(algorithm)
+                .is_ok(),
+        );
+    }
+    if let Some(algorithm) = KeyEncapsulationAlgorithm::from_uri(uri) {
+        roles.push(
+            KeyEstablishmentPolicy::default()
+                .check_encapsulation(algorithm)
+                .is_ok(),
+        );
+    }
+    (!roles.is_empty()).then(|| roles.into_iter().any(|admitted| admitted))
 }
 
 /// Every item the ledger classifies profile-only.
-const PROFILE_ONLY_ITEMS: [&str; 36] = [
+#[cfg(feature = "xmldsig")]
+const PROFILE_ONLY_ITEMS: [&str; 47] = [
     "xmlSecHrefRelationship",
     "xmlSecHrefDsaSha1",
     "xmlSecHrefEcdsaSha1",
@@ -1110,6 +1177,18 @@ const PROFILE_ONLY_ITEMS: [&str; 36] = [
     "xmlSecHrefMLKEM512",
     "xmlSecHrefMLKEM768",
     "xmlSecHrefMLKEM1024",
+    // Post-quantum signatures and agreements the default policies refuse.
+    "xmlSecHrefMLDSA44",
+    "xmlSecHrefMLDSA65",
+    "xmlSecHrefMLDSA87",
+    "xmlSecHrefSLHDSA_SHA2_128f",
+    "xmlSecHrefSLHDSA_SHA2_128s",
+    "xmlSecHrefSLHDSA_SHA2_192f",
+    "xmlSecHrefSLHDSA_SHA2_192s",
+    "xmlSecHrefSLHDSA_SHA2_256f",
+    "xmlSecHrefSLHDSA_SHA2_256s",
+    "xmlSecHrefDhEs",
+    "xmlSecHrefX448",
     // The Triple-DES key option of builds with the legacy algorithms.
     "--des-key",
     // libxmlsec1 limits the command maps onto the profile's resources.

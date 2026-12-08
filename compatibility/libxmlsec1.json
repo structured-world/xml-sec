@@ -102,6 +102,11 @@
       "rationale": "The C library's memory key loader treats this format as libxmlsec1's does: PEM, DER, PKCS#8, PKCS#12 and certificate key material loads, Unknown fails its assertion and Binary is refused as an invalid format; no C tier is claimed yet.",
       "evidence": "c-key-format-tests"
     },
+    "c-registry-functions": {
+      "outcome": "binary-abi-incompatible",
+      "rationale": "The library exports this registry function with libxmlsec1's behavior over its emulated process-global registries (klass registries keeping libxmlsec1's order and enabled subset, input callbacks the caller registers); no C tier is claimed yet.",
+      "evidence": "c-library-surface"
+    },
     "deprecated-generic-surface": {
       "outcome": "binary-abi-incompatible",
       "rationale": "The libxmlsec1-compatible headers declare this deprecated function with libxmlsec1's behavior, like the rest of the generic C surface, for which no C tier is claimed yet.",
@@ -126,11 +131,6 @@
       "outcome": "compatibility-profile-only",
       "rationale": "The legacy-algorithms feature implements this mechanism through RustCrypto. Library defaults deny it; an explicit immutable algorithm allowlist is required. Other providers may report the capability unavailable without fallback.",
       "evidence": "legacy-policy-tests"
-    },
-    "feature-gated-pq-uri": {
-      "outcome": "behavior-compatible",
-      "rationale": "The experimental-pq build feature implements this SLH-DSA parameter set, which the default signature policies admit when it is built; without the feature the URI is recognized and the operation reports the capability unavailable.",
-      "evidence": "native-algorithm-tests"
     },
     "feature-gated-xslt-uri": {
       "outcome": "compatibility-profile-only",
@@ -249,8 +249,13 @@
     },
     "policy-gated-modern-uri": {
       "outcome": "compatibility-profile-only",
-      "rationale": "The native Rust API implements this mechanism, but the default policies leave it out: the cipher must be listed in the operation's algorithm allowlist, and ML-KEM key transport in the key establishment policy's encapsulation set, as the libxmlsec1-compatible profile lists them. ML-KEM also requires the experimental-pq build feature.",
+      "rationale": "The native Rust API implements this mechanism, but the default policies refuse it: the cipher and the post-quantum signature must be listed in the operation's algorithm allowlist, the agreement in the key establishment policy's agreement list (the defaults admit only ECDH-ES and X25519), and ML-KEM key transport in its encapsulation set, as the libxmlsec1-compatible profile lists them. SLH-DSA and ML-KEM also require the experimental-pq build feature.",
       "evidence": "modern-policy-tests"
+    },
+    "removed-release-declarations": {
+      "outcome": "intentionally-unsupported",
+      "rationale": "The release declares this experimental item and master removed it; the library follows master, so its headers do not declare it and it does not export it.",
+      "evidence": "c-library-surface"
     },
     "replaced-release-uri": {
       "outcome": "intentionally-unsupported",
@@ -552,7 +557,7 @@
       "name": "xmlSecHrefDhEs",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2009/xmlenc11#dh-es",
-      "classification": "native-supported-uri"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -923,7 +928,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44",
       "only_in": "master",
-      "classification": "native-supported-uri",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -941,7 +946,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-65",
       "only_in": "master",
-      "classification": "native-supported-uri",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -959,7 +964,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-87",
       "only_in": "master",
-      "classification": "native-supported-uri",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1275,7 +1280,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128f",
       "only_in": "master",
-      "classification": "feature-gated-pq-uri",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1293,7 +1298,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128s",
       "only_in": "master",
-      "classification": "feature-gated-pq-uri",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1311,7 +1316,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-192f",
       "only_in": "master",
-      "classification": "feature-gated-pq-uri",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1329,7 +1334,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-192s",
       "only_in": "master",
-      "classification": "feature-gated-pq-uri",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1347,7 +1352,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-256f",
       "only_in": "master",
-      "classification": "feature-gated-pq-uri",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1365,7 +1370,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-256s",
       "only_in": "master",
-      "classification": "feature-gated-pq-uri",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1450,7 +1455,7 @@
       "name": "xmlSecHrefX448",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#x448",
-      "classification": "native-supported-uri"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -14572,7 +14577,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -27934,7 +27939,7 @@
         "#ifndef XMLSEC_NO_XMLENC"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -27947,7 +27952,7 @@
         "#ifndef XMLSEC_NO_XMLENC"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -28681,7 +28686,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -33617,7 +33622,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -33649,7 +33654,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -33731,7 +33736,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -34140,7 +34145,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -34152,7 +34157,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -34487,7 +34492,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -34529,7 +34534,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -34851,7 +34856,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -35073,7 +35078,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -35302,7 +35307,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -35584,7 +35589,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -35746,7 +35751,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -36051,7 +36056,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -36960,7 +36965,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -37704,7 +37709,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -37790,7 +37795,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "removed-release-declarations",
       "divergence": "release-removed-surface"
     },
     {
@@ -59487,7 +59492,7 @@
       "conditions": [
         "#ifndef XMLSEC_DL_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59497,7 +59502,7 @@
       "conditions": [
         "#ifndef XMLSEC_IO_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59507,7 +59512,7 @@
       "conditions": [
         "#ifndef XMLSEC_IO_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59517,7 +59522,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59527,7 +59532,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59537,7 +59542,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59547,7 +59552,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59557,7 +59562,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59567,7 +59572,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59577,7 +59582,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59587,7 +59592,7 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59597,7 +59602,7 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59607,7 +59612,7 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59617,7 +59622,7 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59627,7 +59632,7 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "struct-layout",

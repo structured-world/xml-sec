@@ -114,17 +114,34 @@ fn registered_klasses_follow_the_ledger() {
             "behavior-compatible" | "compatibility-profile-only" | "provider-limited"
         )
     };
-    let mut classified = 0;
-    for (name, uri, outcome) in &uris {
-        if registered.contains(uri) {
-            classified += 1;
-            assert!(
-                positive(outcome),
-                "{name} ({uri}) is carried by a registered klass but classified {outcome}"
-            );
-        }
-    }
-    assert!(classified > 50, "the registered klasses carry ledger URIs");
+    // Every identifier is checked, not only the ones the ledger lists: an
+    // identifier of a klass the ledger does not know, or knows as anything
+    // but offered, fails. Identifiers of wire elements that are no algorithm
+    // URI in libxmlsec1 either (none today) would need a ledger entry first.
+    // libxmlsec1 names a few klass identifiers by a namespace string rather
+    // than an `xmlSecHref*` constant (the XPointer transform's
+    // `xmlSecXPointerNs` and `xmlSecXPointerLegacyNs`); the ledger records
+    // those as wire strings, which must be implemented.
+    let strings = master_outcomes("wire-string");
+    let unclassified: Vec<_> = registered
+        .iter()
+        .filter(|uri| {
+            !uris
+                .iter()
+                .any(|(_, item, outcome)| item == *uri && positive(outcome))
+                && !strings
+                    .iter()
+                    .any(|(_, item, outcome)| item == *uri && outcome == "binary-abi-incompatible")
+        })
+        .collect();
+    assert!(
+        unclassified.is_empty(),
+        "registered klasses carry identifiers the ledger does not classify as offered: {unclassified:?}"
+    );
+    assert!(
+        registered.len() > 50,
+        "the built-in table registers its klasses"
+    );
     for name in [
         "xmlSecHrefAESKeyValue",
         "xmlSecHrefHMACKeyValue",
