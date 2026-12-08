@@ -178,6 +178,14 @@ pub(crate) const OPC_PARAMETER_BYTE_CEILING: usize = 1024 * 1024;
 /// compares each with every `Relationship` of the part.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const RELATIONSHIP_SOURCE_ID_CEILING: usize = 16_384;
+/// Absolute octets of an integer written as digits: the conversion costs the
+/// square of the length, and 2,048 octets hold the largest RSA modulus in use.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const BIG_INTEGER_BYTE_CEILING: usize = 2_048;
+/// Absolute bytes of a digit string read as an integer: the radix 2 writing
+/// of a value of [`BIG_INTEGER_BYTE_CEILING`] octets.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const BIG_INTEGER_TEXT_BYTE_CEILING: usize = BIG_INTEGER_BYTE_CEILING * 8;
 /// Absolute XSLT work of each kind across one operation.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const XSLT_WORK_CEILING: usize = 16_000_000;

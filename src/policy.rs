@@ -143,6 +143,8 @@ pub(crate) mod resource_name {
     pub const KEY_INFO_CHILDREN: &str = "KeyInfo children";
     pub const BASE64_TRANSFORM_INPUT_BYTES: &str = "Base64 transform input bytes";
     pub const BASE64_TRANSFORM_OUTPUT_BYTES: &str = "Base64 transform output bytes";
+    pub const BIG_INTEGER_BYTES: &str = "big integer bytes";
+    pub const BIG_INTEGER_TEXT_BYTES: &str = "big integer text bytes";
     pub const XPATH_EXPRESSIONS: &str = "XPath expressions";
     pub const XPATH_EXPRESSION_BYTES: &str = "XPath expression bytes";
     pub const XPATH_EXPRESSION_COMPLEXITY: &str = "XPath expression complexity";
@@ -671,6 +673,12 @@ pub struct ResourcePolicy {
     pub max_base64_transform_input_bytes: usize,
     /// Maximum cumulative bytes emitted by Base64 transforms in one operation.
     pub max_base64_transform_output_bytes: usize,
+    /// Maximum octets of an integer written as digits
+    /// ([`crate::integer::to_digits`]); the work is the square of the length.
+    pub max_big_integer_bytes: usize,
+    /// Maximum bytes of a digit string read as an integer
+    /// ([`crate::integer::from_digits`]); the work is the square of the length.
+    pub max_big_integer_text_bytes: usize,
     /// Maximum `XPath` expressions evaluated by one signature operation.
     pub max_xpath_expressions: usize,
     /// Maximum UTF-8 bytes in one `XPath` expression.
@@ -758,6 +766,8 @@ impl Default for ResourcePolicy {
                 crate::hard_limits::BASE64_TRANSFORM_INPUT_BYTE_CEILING,
             max_base64_transform_output_bytes:
                 crate::hard_limits::BASE64_TRANSFORM_OUTPUT_BYTE_CEILING,
+            max_big_integer_bytes: crate::hard_limits::BIG_INTEGER_BYTE_CEILING,
+            max_big_integer_text_bytes: crate::hard_limits::BIG_INTEGER_TEXT_BYTE_CEILING,
             max_xpath_expressions: crate::hard_limits::XPATH_EXPRESSION_COUNT_CEILING,
             max_xpath_expression_bytes: crate::hard_limits::XPATH_EXPRESSION_BYTE_CEILING,
             max_xpath_expression_complexity:
@@ -939,6 +949,16 @@ impl ResourcePolicy {
                 resource_name::BASE64_TRANSFORM_OUTPUT_BYTES,
                 self.max_base64_transform_output_bytes,
                 crate::hard_limits::BASE64_TRANSFORM_OUTPUT_BYTE_CEILING,
+            ),
+            (
+                resource_name::BIG_INTEGER_BYTES,
+                self.max_big_integer_bytes,
+                crate::hard_limits::BIG_INTEGER_BYTE_CEILING,
+            ),
+            (
+                resource_name::BIG_INTEGER_TEXT_BYTES,
+                self.max_big_integer_text_bytes,
+                crate::hard_limits::BIG_INTEGER_TEXT_BYTE_CEILING,
             ),
         ] {
             Self::within(resource, selected, ceiling)?;
@@ -2806,9 +2826,10 @@ mod tests {
                 => max_base64_transform_input_bytes;
             BASE64_TRANSFORM_OUTPUT_BYTES: limit::BASE64_TRANSFORM_OUTPUT_BYTE_CEILING
                 => max_base64_transform_output_bytes;
+            BIG_INTEGER_BYTES: limit::BIG_INTEGER_BYTE_CEILING => max_big_integer_bytes;
+            BIG_INTEGER_TEXT_BYTES: limit::BIG_INTEGER_TEXT_BYTE_CEILING => max_big_integer_text_bytes;
             XPATH_EXPRESSIONS: limit::XPATH_EXPRESSION_COUNT_CEILING => max_xpath_expressions;
-            XPATH_EXPRESSION_BYTES: limit::XPATH_EXPRESSION_BYTE_CEILING
-                => max_xpath_expression_bytes;
+            XPATH_EXPRESSION_BYTES: limit::XPATH_EXPRESSION_BYTE_CEILING => max_xpath_expression_bytes;
             XPATH_EXPRESSION_COMPLEXITY: limit::XPATH_EXPRESSION_COMPLEXITY_CEILING
                 => max_xpath_expression_complexity;
             XPATH_CONTEXT_EVALUATIONS: limit::XPATH_CONTEXT_EVALUATION_CEILING
@@ -2821,8 +2842,7 @@ mod tests {
                 => max_xpath_string_work_bytes;
             XPATH_NAMESPACE_BINDINGS: limit::XPATH_NAMESPACE_BINDING_CEILING
                 => max_xpath_namespace_bindings;
-            XPATH_NAMESPACE_BYTES: limit::XPATH_NAMESPACE_BYTE_CEILING
-                => max_xpath_namespace_bytes;
+            XPATH_NAMESPACE_BYTES: limit::XPATH_NAMESPACE_BYTE_CEILING => max_xpath_namespace_bytes;
             XPATH_FILTERS: limit::XPATH_FILTER_COUNT_CEILING => max_xpath_filters;
             NODE_SET_FILTER_WORK: limit::NODE_SET_FILTER_WORK_CEILING => max_node_set_filter_work;
             OPC_PARAMETER_BYTES: limit::OPC_PARAMETER_BYTE_CEILING => max_opc_parameter_bytes;
@@ -2889,6 +2909,8 @@ mod tests {
             max_key_info_children: 0,
             max_base64_transform_input_bytes: 0,
             max_base64_transform_output_bytes: 0,
+            max_big_integer_bytes: 0,
+            max_big_integer_text_bytes: 0,
             max_xpath_expressions: 0,
             max_xpath_expression_bytes: 0,
             max_xpath_expression_complexity: 0,

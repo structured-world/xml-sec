@@ -4298,32 +4298,7 @@ pub fn unsigned_decimal(magnitude: &[u8]) -> String {
 /// form `X509SerialNumber` carries (`XMLDSig` 1.1 section 4.5.4.1:
 /// `xsd:integer`).
 fn format_x509_serial_decimal(serial: &[u8]) -> String {
-    // The last decimal digit of `value`.
-    fn last_digit(value: u32) -> u8 {
-        u8::try_from(value % 10).expect("a remainder of division by 10 fits a byte")
-    }
-    // Little-endian decimal digits, multiplied by 256 per input octet.
-    let mut digits = vec![0_u8];
-    for byte in serial {
-        let mut carry = u32::from(*byte);
-        for digit in &mut digits {
-            let value = u32::from(*digit) * 256 + carry;
-            *digit = last_digit(value);
-            carry = value / 10;
-        }
-        while carry > 0 {
-            digits.push(last_digit(carry));
-            carry /= 10;
-        }
-    }
-    while digits.len() > 1 && digits.last() == Some(&0) {
-        digits.pop();
-    }
-    digits
-        .iter()
-        .rev()
-        .map(|digit| char::from(b'0' + digit))
-        .collect()
+    crate::integer::digits(serial, crate::integer::Radix::DECIMAL)
 }
 
 fn x509_serial_decimal_bytes(serial: &str) -> Option<[u8; MAX_X509_SERIAL_NUMBER_BYTES]> {

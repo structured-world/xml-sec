@@ -154,6 +154,17 @@ static void limits(void) {
 #endif
 }
 
+/* Divides `bn` by `divider` and prints the result, the remainder and the
+ * quotient. The remainder is read after the call returns: C leaves the order
+ * in which a call's arguments are evaluated unspecified. */
+static void divide(xmlSecBnPtr bn, int divider) {
+    int mod = -1;
+    int ret = xmlSecBnDiv(bn, divider, &mod);
+
+    printf("div %d: %d mod %d\n", divider, ret, mod);
+    show("  value", bn);
+}
+
 static void arithmetic(void) {
     xmlSecBn bn;
     static const xmlSecByte ff[] = { 0xff };
@@ -175,21 +186,17 @@ static void arithmetic(void) {
     printf("mul -3: %d\n", xmlSecBnMul(&bn, -3));
 
     set(&bn, two_bytes, sizeof(two_bytes));
-    printf("div 2: %d mod %d\n", xmlSecBnDiv(&bn, 2, &mod), mod);
-    show("  value", &bn);
-    printf("div 3: %d mod %d\n", xmlSecBnDiv(&bn, 3, &mod), mod);
-    show("  value", &bn);
+    divide(&bn, 2);
+    divide(&bn, 3);
     printf("div 0: %d\n", xmlSecBnDiv(&bn, 0, &mod));
     printf("div null mod: %d\n", xmlSecBnDiv(&bn, 2, NULL));
 #if XS_MASTER_BEHAVIOR
     /* master keeps a zero quotient as the canonical 0x00 byte and
      * normalizes a division by one. */
     XS_MASTER_BEGIN();
-    printf("div 100: %d mod %d\n", xmlSecBnDiv(&bn, 100, &mod), mod);
-    show("  value", &bn);
+    divide(&bn, 100);
     set(&bn, padded, sizeof(padded));
-    printf("div 1: %d mod %d\n", xmlSecBnDiv(&bn, 1, &mod), mod);
-    show("  value", &bn);
+    divide(&bn, 1);
     XS_MASTER_END();
 #endif
 

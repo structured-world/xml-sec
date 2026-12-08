@@ -439,6 +439,8 @@ fn resources(a: &ResourcePolicy, b: &ResourcePolicy) -> ResourcePolicy {
         max_key_info_children,
         max_base64_transform_input_bytes,
         max_base64_transform_output_bytes,
+        max_big_integer_bytes,
+        max_big_integer_text_bytes,
         max_xpath_expressions,
         max_xpath_expression_bytes,
         max_xpath_expression_complexity,

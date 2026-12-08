@@ -2,7 +2,8 @@
 //! code page and UTF-16 strings. Each result is allocated for the caller to
 //! release with the library's free function. The `Tstr` helpers take and
 //! give UTF-16 strings, as libxmlsec1 builds for Windows with `UNICODE` by
-//! default.
+//! default, and the headers declare them with UTF-16 types whatever the
+//! consumer's `UNICODE` define.
 
 use std::ffi::c_char;
 

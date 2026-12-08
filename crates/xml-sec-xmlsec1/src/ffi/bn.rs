@@ -1,18 +1,24 @@
 //! `xmlsec/bn.h`: unsigned big numbers kept big-endian in an `xmlSecBuffer`.
 //!
-//! The arithmetic multiplies, divides and adds by a small integer in place,
-//! as libxmlsec1's does; a canonical value has no leading zero byte, and zero
-//! is a single 0x00 byte. The string limits are `XMLSEC_BN_TO_STRING_MAX_SIZE`
-//! and `XMLSEC_BN_FROM_STRING_MAX_LEN` of `private.h`, which bound the
-//! quadratic conversions.
+//! The values and their arithmetic are [`xml_sec::integer`]'s; this module
+//! maps them onto the caller's buffers and libxmlsec1's reports. A canonical
+//! value has no leading zero byte, and zero is a single 0x00 byte. The string
+//! conversions are bounded by the library policy's `max_big_integer_bytes`
+//! and `max_big_integer_text_bytes`, which the compatibility profile sets to
+//! libxmlsec1's `XMLSEC_BN_TO_STRING_MAX_SIZE` and
+//! `XMLSEC_BN_FROM_STRING_MAX_LEN`.
 
+use std::cmp::Ordering;
 use std::ffi::{CStr, c_char, c_int};
+use std::num::NonZeroU32;
+
+use xml_sec::integer::{self, DigitsError, Radix};
 
 use super::buffer::{
     XmlSecBuffer, xmlSecBufferBase64NodeContentRead, xmlSecBufferCreate, xmlSecBufferDestroy,
     xmlSecBufferEmpty, xmlSecBufferFinalize, xmlSecBufferGetData, xmlSecBufferGetSize,
     xmlSecBufferInitialize, xmlSecBufferPrepend, xmlSecBufferRemoveHead, xmlSecBufferReverse,
-    xmlSecBufferSetData, xmlSecBufferSetMaxSize,
+    xmlSecBufferSetData,
 };
 use super::errors::{self, check, here};
 use super::tree::XmlNode;
@@ -31,27 +37,65 @@ const FORMAT_DEC: c_int = 2;
 
 /// `XMLSEC_BN_REV_MAX`: the largest base, whose digits are `0-9A-F`.
 const MAX_BASE: usize = 16;
-/// `XMLSEC_BN_TO_STRING_MAX_SIZE` (`private.h`): the largest value, in
-/// bytes, written as a string.
-const TO_STRING_MAX_SIZE: usize = 256;
-/// `XMLSEC_BN_FROM_STRING_MAX_LEN` (`private.h`): the longest string read,
-/// the base 2 writing of a value of `TO_STRING_MAX_SIZE` bytes.
-const FROM_STRING_MAX_LEN: usize = TO_STRING_MAX_SIZE * 8;
 
-/// The value of the digit `ch` in any base up to 16, either case.
-fn digit_value(ch: u8) -> Option<u8> {
-    match ch {
-        b'0'..=b'9' => Some(ch - b'0'),
-        b'a'..=b'f' => Some(ch - b'a' + 10),
-        b'A'..=b'F' => Some(ch - b'A' + 10),
-        _ => None,
+/// The radix of a `base` already checked to lie between 2 and 16.
+fn radix(base: usize) -> Radix {
+    u32::try_from(base)
+        .ok()
+        .and_then(|base| Radix::try_from(base).ok())
+        .expect("the base was checked to lie between 2 and 16")
+}
+
+/// The C result of a comparison: the sign `memcmp` reports.
+fn compared(ordering: Ordering) -> c_int {
+    match ordering {
+        Ordering::Less => -1,
+        Ordering::Equal => 0,
+        Ordering::Greater => 1,
     }
 }
 
-/// `xmlIsBlank_ch`: the blanks a value may hold anywhere, as pretty-printed
-/// node content does.
-fn is_blank(ch: u8) -> bool {
-    matches!(ch, b' ' | b'\t' | b'\n' | b'\r')
+/// Whether the value `bn` has data for its size, as its arithmetic asserts.
+///
+/// # Safety
+/// `bn` is a valid value.
+unsafe fn has_data(bn: *const XmlSecBn) -> bool {
+    // SAFETY: a valid value.
+    unsafe { (*bn).size == 0 || !(*bn).data.is_null() }
+}
+
+/// The bytes of the valid value `bn` as a mutable slice, or none for a value
+/// without data.
+///
+/// # Safety
+/// `bn` is a valid value for which [`has_data`] holds; the slice is not used
+/// past a change of it.
+unsafe fn bytes_mut<'a>(bn: *mut XmlSecBn) -> &'a mut [u8] {
+    // SAFETY: a valid value's data holds `size` bytes.
+    unsafe {
+        if (*bn).size == 0 {
+            &mut []
+        } else {
+            std::slice::from_raw_parts_mut((*bn).data, (*bn).size)
+        }
+    }
+}
+
+/// Prepends the carried `octets` to `bn` one byte at a time, least
+/// significant first, as libxmlsec1 does; false after reporting a failure at
+/// `here`.
+///
+/// # Safety
+/// `bn` is a valid value.
+unsafe fn prepend_carry(bn: *mut XmlSecBn, octets: &[u8], here: errors::Here) -> bool {
+    for octet in octets.iter().rev() {
+        // SAFETY: a valid value and one readable byte.
+        if unsafe { xmlSecBufferPrepend(bn, octet, 1) } < 0 {
+            errors::internal(here, std::ptr::null(), c"xmlSecBufferPrepend(1)");
+            return false;
+        }
+    }
+    true
 }
 
 /// `xmlSecBnCreate`: a new value with room for `size` bytes, released with
@@ -193,65 +237,41 @@ pub(crate) unsafe extern "C" fn xmlSecBnFromString(
                 -1
             );
             let text = CStr::from_ptr(str.cast::<c_char>()).to_bytes();
-            if text.len() > FROM_STRING_MAX_LEN {
-                errors::size_more_than(
-                    here,
-                    std::ptr::null(),
-                    "input string length",
-                    text.len(),
-                    FROM_STRING_MAX_LEN,
-                );
+            let Some(policy) = super::policy::verification_at(here) else {
                 return -1;
-            }
-            // A digit of a base up to 16 carries at most 4 bits; the second
-            // spare byte holds the canonical zero.
-            let size = text.len() / 2 + 2;
-            if xmlSecBufferSetMaxSize(bn, size) < 0 {
-                errors::internal_with(
-                    here,
-                    std::ptr::null(),
-                    c"xmlSecBufferSetMaxSize",
-                    &format!("size={size}"),
-                );
-                return -1;
-            }
-            let base_int = c_int::try_from(base).expect("the base was checked to be at most 16");
-            for &ch in text {
-                if is_blank(ch) {
-                    continue;
+            };
+            let limit = policy.resources.max_big_integer_text_bytes;
+            let value = match integer::from_digits(text, radix(base), limit) {
+                Ok(value) => value,
+                Err(DigitsError::TooLong { actual, maximum }) => {
+                    errors::size_more_than(
+                        here,
+                        std::ptr::null(),
+                        "input string length",
+                        actual,
+                        maximum,
+                    );
+                    return -1;
                 }
-                let Some(digit) = digit_value(ch).filter(|digit| usize::from(*digit) < base) else {
+                Err(DigitsError::InvalidDigit { octet, radix }) => {
                     errors::report(
                         here,
                         std::ptr::null(),
                         std::ptr::null(),
                         errors::R_INVALID_DATA,
                         &format!(
-                            "invalid data: actual value 'char'={ch}, actual value 'base'={base_int} and expected 0 <= char < base"
+                            "invalid data: actual value 'char'={octet}, actual value 'base'={radix} and expected 0 <= char < base"
                         ),
                     );
                     return -1;
-                };
-                if xmlSecBnMul(bn, base_int) < 0 {
-                    errors::internal_with(
-                        here,
-                        std::ptr::null(),
-                        c"xmlSecBnMul",
-                        &format!("base={base}"),
-                    );
+                }
+                Err(error) => {
+                    errors::invalid_data(here, std::ptr::null(), &error.to_string());
                     return -1;
                 }
-                if xmlSecBnAdd(bn, c_int::from(digit)) < 0 {
-                    errors::internal_with(
-                        here,
-                        std::ptr::null(),
-                        c"xmlSecBnAdd",
-                        &format!("delta={digit}"),
-                    );
-                    return -1;
-                }
-            }
-            if xmlSecBufferGetSize(bn) == 0 && !prepend_zero(bn, here) {
+            };
+            if xmlSecBufferSetData(bn, value.as_ptr(), value.len()) < 0 {
+                errors::internal(here, std::ptr::null(), c"xmlSecBufferSetData");
                 return -1;
             }
         }
@@ -303,19 +323,19 @@ pub(crate) unsafe extern "C" fn xmlSecBnToString(bn: *mut XmlSecBn, base: usize)
             std::ptr::null_mut()
         );
         let here = here!("xmlSecBnToString");
+        let Some(policy) = super::policy::verification_at(here) else {
+            return std::ptr::null_mut();
+        };
         // SAFETY: a valid value, read before anything changes it.
         let value = unsafe { bytes(bn) };
-        if value.len() > TO_STRING_MAX_SIZE {
-            errors::size_more_than(
-                here,
-                std::ptr::null(),
-                "size",
-                value.len(),
-                TO_STRING_MAX_SIZE,
-            );
-            return std::ptr::null_mut();
-        }
-        let digits = to_digits(value, base);
+        let limit = policy.resources.max_big_integer_bytes;
+        let digits = match integer::to_digits(value, radix(base), limit) {
+            Ok(digits) => digits,
+            Err(error) => {
+                errors::size_more_than(here, std::ptr::null(), "size", error.actual, error.maximum);
+                return std::ptr::null_mut();
+            }
+        };
         let text = malloc(digits.len() + 1).cast::<u8>();
         if text.is_null() {
             errors::malloc_failed(here, std::ptr::null(), digits.len() + 1);
@@ -328,41 +348,6 @@ pub(crate) unsafe extern "C" fn xmlSecBnToString(bn: *mut XmlSecBn, base: usize)
         }
         text
     })
-}
-
-/// The digits of the unsigned value `value` in `base`, most significant
-/// first; zero, an empty value included, is `0`.
-fn to_digits(value: &[u8], base: usize) -> Vec<u8> {
-    const DIGITS: &[u8; MAX_BASE] = b"0123456789ABCDEF";
-    let start = value
-        .iter()
-        .position(|byte| *byte != 0)
-        .unwrap_or(value.len());
-    let mut quotient = value[start..].to_vec();
-    // A byte holds at most 8 digits of base 2.
-    let mut digits = Vec::with_capacity(quotient.len() * 8 + 1);
-    // `base` is at most 16, so each step stays far below `u32::MAX`.
-    let base = u32::try_from(base).expect("the base was checked to be at most 16");
-    while !quotient.is_empty() {
-        let mut remainder = 0_u32;
-        for byte in &mut quotient {
-            let current = remainder * 256 + u32::from(*byte);
-            *byte = u8::try_from(current / base).expect("current < base * 256");
-            remainder = current % base;
-        }
-        // `remainder < base <= 16`, an index of `DIGITS`.
-        digits.push(DIGITS[remainder as usize]);
-        let lead = quotient
-            .iter()
-            .position(|byte| *byte != 0)
-            .unwrap_or(quotient.len());
-        quotient.drain(..lead);
-    }
-    if digits.is_empty() {
-        digits.push(b'0');
-    }
-    digits.reverse();
-    digits
 }
 
 /// `xmlSecBnFromHexString`: [`xmlSecBnFromString`] in base 16.
@@ -418,33 +403,14 @@ pub(crate) unsafe extern "C" fn xmlSecBnMul(bn: *mut XmlSecBn, multiplier: c_int
         if multiplier == 1 {
             return 0;
         }
-        // `multiplier` is positive, so its magnitude is its value.
-        let multiplier = u64::from(multiplier.unsigned_abs());
-        // SAFETY: a valid value; its data holds `size` bytes until the
-        // prepends below, which come after the last use of them.
+        let multiplier = NonZeroU32::new(multiplier.unsigned_abs())
+            .expect("the multiplier was checked positive");
+        // SAFETY: a valid value; its bytes are used before the prepends.
         unsafe {
-            let (data, size) = ((*bn).data, (*bn).size);
-            let mut carry = 0_u64;
-            if size > 0 {
-                check!(!data.is_null(), "xmlSecBnMul", c"data != NULL", -1);
-                // The carry stays below `multiplier`, so the sum fits.
-                for byte in std::slice::from_raw_parts_mut(data, size).iter_mut().rev() {
-                    carry += multiplier * u64::from(*byte);
-                    *byte = carry.to_le_bytes()[0];
-                    carry /= 256;
-                }
-            }
-            while carry > 0 {
-                let byte = carry.to_le_bytes()[0];
-                carry /= 256;
-                if xmlSecBufferPrepend(bn, &raw const byte, 1) < 0 {
-                    errors::internal(
-                        here!("xmlSecBnMul"),
-                        std::ptr::null(),
-                        c"xmlSecBufferPrepend(1)",
-                    );
-                    return -1;
-                }
+            check!(has_data(bn), "xmlSecBnMul", c"data != NULL", -1);
+            let carry = integer::multiply(bytes_mut(bn), multiplier);
+            if !prepend_carry(bn, carry.octets(), here!("xmlSecBnMul")) {
+                return -1;
             }
         }
         0
@@ -460,10 +426,8 @@ unsafe fn normalize(bn: *mut XmlSecBn) -> bool {
     let here = here!("xmlSecBnNormalize");
     // SAFETY: a valid value.
     unsafe {
-        let lead = bytes(bn)
-            .iter()
-            .position(|byte| *byte != 0)
-            .unwrap_or((*bn).size);
+        let value = bytes(bn);
+        let lead = value.len() - integer::significant(value).len();
         if lead > 0 && xmlSecBufferRemoveHead(bn, lead) < 0 {
             errors::internal_with(
                 here,
@@ -496,22 +460,14 @@ pub(crate) unsafe extern "C" fn xmlSecBnDiv(
         // SAFETY: a valid value and a writable remainder; the data holds
         // `size` bytes until the normalization, after their last use.
         unsafe {
-            let mut remainder = 0_u64;
+            let mut remainder = 0;
             if divider > 1 {
-                // `divider` is positive, so its magnitude is its value.
-                let divider = u64::from(divider.unsigned_abs());
-                let (data, size) = ((*bn).data, (*bn).size);
-                if size > 0 {
-                    check!(!data.is_null(), "xmlSecBnDiv", c"data != NULL", -1);
-                    for byte in std::slice::from_raw_parts_mut(data, size) {
-                        let current = remainder * 256 + u64::from(*byte);
-                        *byte = u8::try_from(current / divider).expect("current < divider * 256");
-                        remainder = current % divider;
-                    }
-                }
+                let divider = NonZeroU32::new(divider.unsigned_abs())
+                    .expect("the divider was checked positive");
+                check!(has_data(bn), "xmlSecBnDiv", c"data != NULL", -1);
+                remainder = integer::divide(bytes_mut(bn), divider);
             }
-            let remainder = c_int::try_from(remainder).expect("the remainder is below the divider");
-            r#mod.write(remainder);
+            r#mod.write(c_int::try_from(remainder).expect("the remainder is below the divider"));
             if !normalize(bn) {
                 errors::internal(here, std::ptr::null(), c"xmlSecBnNormalize");
                 return -1;
@@ -538,48 +494,16 @@ pub(crate) unsafe extern "C" fn xmlSecBnAdd(bn: *mut XmlSecBn, delta: c_int) -> 
         // SAFETY: a valid value; its data holds `size` bytes until the
         // prepends or the normalization, after the last use of them.
         unsafe {
-            let (data, size) = ((*bn).data, (*bn).size);
-            let digits: &mut [u8] = if size > 0 {
-                check!(!data.is_null(), "xmlSecBnAdd", c"data != NULL", -1);
-                std::slice::from_raw_parts_mut(data, size)
-            } else {
-                &mut []
-            };
+            check!(has_data(bn), "xmlSecBnAdd", c"data != NULL", -1);
+            let digits = bytes_mut(bn);
             let magnitude = delta.unsigned_abs();
             if delta > 0 {
-                // The carry stays below 2^31 + 256, inside `u32`.
-                let mut carry = magnitude;
-                for byte in digits.iter_mut().rev() {
-                    if carry == 0 {
-                        break;
-                    }
-                    carry += u32::from(*byte);
-                    *byte = carry.to_le_bytes()[0];
-                    carry /= 256;
-                }
-                while carry > 0 {
-                    let byte = carry.to_le_bytes()[0];
-                    carry /= 256;
-                    if xmlSecBufferPrepend(bn, &raw const byte, 1) < 0 {
-                        errors::internal(here, std::ptr::null(), c"xmlSecBufferPrepend(1)");
-                        return -1;
-                    }
+                let carry = integer::add(digits, magnitude);
+                if !prepend_carry(bn, carry.octets(), here) {
+                    return -1;
                 }
             } else {
-                let mut borrow = magnitude;
-                for byte in digits.iter_mut().rev() {
-                    if borrow == 0 {
-                        break;
-                    }
-                    let take = borrow.to_le_bytes()[0];
-                    borrow /= 256;
-                    // Byte arithmetic modulo 256: a wrap borrows from the
-                    // next byte.
-                    let (difference, wrapped) = byte.overflowing_sub(take);
-                    *byte = difference;
-                    borrow += u32::from(wrapped);
-                }
-                if borrow > 0 {
+                if integer::subtract(digits, magnitude).is_err() {
                     errors::report(
                         here,
                         std::ptr::null(),
@@ -669,31 +593,6 @@ unsafe fn caller_bytes<'a>(data: *const u8, size: usize, here: errors::Here) -> 
     Some(unsafe { std::slice::from_raw_parts(data, size) })
 }
 
-/// The bytes of `value` after its leading zeros.
-fn significant(value: &[u8]) -> &[u8] {
-    let start = value
-        .iter()
-        .position(|byte| *byte != 0)
-        .unwrap_or(value.len());
-    &value[start..]
-}
-
-/// The comparison of two canonical magnitudes as `memcmp` reports it for
-/// equal lengths (the difference of the first differing bytes), and the
-/// sign of the length difference otherwise.
-fn compare_magnitudes(value: &[u8], other: impl ExactSizeIterator<Item = u8>) -> c_int {
-    use std::cmp::Ordering;
-    match value.len().cmp(&other.len()) {
-        Ordering::Less => -1,
-        Ordering::Greater => 1,
-        Ordering::Equal => value
-            .iter()
-            .zip(other)
-            .find(|(left, right)| *left != right)
-            .map_or(0, |(left, right)| c_int::from(*left) - c_int::from(right)),
-    }
-}
-
 /// `xmlSecBnCompare`: compares the value with the big-endian `data`,
 /// leading zeros of either ignored: zero when equal, negative when the value
 /// is less (or on failure), positive when greater.
@@ -715,8 +614,7 @@ pub(crate) unsafe extern "C" fn xmlSecBnCompare(
             return -1;
         };
         // SAFETY: a valid value, only read.
-        let value = significant(unsafe { bytes(bn) });
-        compare_magnitudes(value, significant(other).iter().copied())
+        compared(integer::compare(unsafe { bytes(bn) }, other))
     })
 }
 
@@ -739,14 +637,8 @@ pub(crate) unsafe extern "C" fn xmlSecBnCompareReverse(
         else {
             return -1;
         };
-        // The little-endian value's leading zeros are its trailing bytes.
-        let end = other
-            .iter()
-            .rposition(|byte| *byte != 0)
-            .map_or(0, |last| last + 1);
         // SAFETY: a valid value, only read.
-        let value = significant(unsafe { bytes(bn) });
-        compare_magnitudes(value, other[..end].iter().rev().copied())
+        compared(integer::compare_reversed(unsafe { bytes(bn) }, other))
     })
 }
 

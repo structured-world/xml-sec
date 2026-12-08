@@ -5,13 +5,19 @@
 use std::ffi::{CStr, c_int};
 
 use super::{
-    FROM_STRING_MAX_LEN, TO_STRING_MAX_SIZE, XmlSecBn, xmlSecBnAdd, xmlSecBnCompare,
-    xmlSecBnCompareReverse, xmlSecBnCreate, xmlSecBnDestroy, xmlSecBnDiv, xmlSecBnFromDecString,
-    xmlSecBnFromHexString, xmlSecBnFromString, xmlSecBnGetData, xmlSecBnGetSize, xmlSecBnMul,
-    xmlSecBnPrependZeroIfMsbSet, xmlSecBnSetData, xmlSecBnToDecString, xmlSecBnToHexString,
-    xmlSecBnToString,
+    XmlSecBn, xmlSecBnAdd, xmlSecBnCompare, xmlSecBnCompareReverse, xmlSecBnCreate,
+    xmlSecBnDestroy, xmlSecBnDiv, xmlSecBnFromDecString, xmlSecBnFromHexString, xmlSecBnFromString,
+    xmlSecBnGetData, xmlSecBnGetSize, xmlSecBnMul, xmlSecBnPrependZeroIfMsbSet, xmlSecBnSetData,
+    xmlSecBnToDecString, xmlSecBnToHexString, xmlSecBnToString,
 };
 use crate::ffi::free;
+
+/// `XMLSEC_BN_TO_STRING_MAX_SIZE`: the compatibility profile's
+/// `max_big_integer_bytes`, under which the library runs by default.
+const TO_STRING_MAX_SIZE: usize = 256;
+/// `XMLSEC_BN_FROM_STRING_MAX_LEN`: the compatibility profile's
+/// `max_big_integer_text_bytes`.
+const FROM_STRING_MAX_LEN: usize = TO_STRING_MAX_SIZE * 8;
 
 /// A created value, destroyed on drop.
 struct Bn(*mut XmlSecBn);
@@ -134,6 +140,34 @@ fn the_string_length_limit_admits_its_bound_and_refuses_one_more() {
     assert_eq!(bn.bytes(), vec![0xff; TO_STRING_MAX_SIZE]);
     let over = std::ffi::CString::new("1".repeat(FROM_STRING_MAX_LEN + 1)).unwrap();
     assert_eq!(bn.read(&over, 2), -1);
+}
+
+#[test]
+fn a_deployment_policy_narrows_both_string_limits() {
+    // The limits come from the library's policy: a deployment layer that
+    // narrows them refuses a string and a value the default admits.
+    crate::ffi::tests::own_process();
+    let bn = Bn::new(&[0xff, 0xff, 0xff]);
+    assert_eq!(bn.to_string(16).as_deref(), Some("FFFFFF"));
+    assert_eq!(bn.read(c"123456", 10), 0);
+    let toml = r#"
+schema_version = 1
+[profiles.deployment]
+base = "XmlSecCompatible"
+[profiles.deployment.verification.resources]
+max_big_integer_bytes = 2
+max_big_integer_text_bytes = 5
+"#;
+    // SAFETY: the document's bytes and a NUL-terminated name.
+    let restricted = unsafe {
+        crate::ffi::policy::xsPolicyRestrict(toml.as_ptr(), toml.len(), c"deployment".as_ptr())
+    };
+    assert_eq!(restricted, 0);
+    assert_eq!(bn.read(c"12345", 10), 0);
+    assert_eq!(bn.bytes(), [0x30, 0x39]);
+    assert_eq!(bn.to_string(10).as_deref(), Some("12345"));
+    assert_eq!(bn.read(c"123456", 10), -1);
+    assert_eq!(Bn::new(&[1, 0, 0]).to_string(16), None);
 }
 
 #[test]
