@@ -39,6 +39,8 @@ pub(crate) mod xmlenc;
 pub(crate) mod xmltree;
 
 #[cfg(test)]
+mod ledger;
+#[cfg(test)]
 mod tests;
 
 /// `xmlSecAllocModeExact`: grow to the requested size plus a little.

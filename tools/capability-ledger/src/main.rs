@@ -64,6 +64,10 @@ struct Rule {
     name_regex: Option<String>,
     #[serde(default)]
     source_regex: Option<String>,
+    /// Matches only items of one build whose divergence has this `followed`:
+    /// `false` selects the forms of one build the library does not take.
+    #[serde(default)]
+    followed: Option<bool>,
     outcome: Outcome,
     rationale: String,
     evidence: String,
@@ -2000,7 +2004,33 @@ fn classify(
     let mut unmatched = Vec::new();
     let mut uncovered = Vec::new();
     for entry in surface {
-        let Some(rule_index) = compiled.iter().position(|matcher| matcher.matches(&entry)) else {
+        // An item of one build needs a reviewed divergence naming that build;
+        // it is found first, since a rule may select by whether it is followed.
+        let divergence_index = match entry.only_in {
+            None => None,
+            Some(build) => {
+                let found = rules
+                    .divergences
+                    .iter()
+                    .zip(&compiled_divergences)
+                    .position(|(rule, matcher)| rule.only_in == build && matcher.matches(&entry));
+                let Some(index) = found else {
+                    uncovered.push(describe_item(&entry));
+                    continue;
+                };
+                Some(index)
+            }
+        };
+        let followed = divergence_index.map(|index| rules.divergences[index].followed);
+        let Some(rule_index) = rules
+            .rules
+            .iter()
+            .zip(&compiled)
+            .position(|(rule, matcher)| {
+                matcher.matches(&entry)
+                    && rule.followed.is_none_or(|wanted| followed == Some(wanted))
+            })
+        else {
             unmatched.push(describe_item(&entry));
             continue;
         };
@@ -2020,26 +2050,10 @@ fn classify(
                 evidence: rule.evidence.clone(),
             },
         );
-        // An item of one build needs a reviewed divergence naming that build.
-        let divergence = match entry.only_in {
-            None => None,
-            Some(build) => {
-                let found = rules
-                    .divergences
-                    .iter()
-                    .zip(&compiled_divergences)
-                    .position(|(rule, matcher)| rule.only_in == build && matcher.matches(&entry));
-                let Some(index) = found else {
-                    uncovered.push(describe_item(&entry));
-                    continue;
-                };
-                divergence_matches[index] += 1;
-                Some(record_divergence(
-                    &rules.divergences[index],
-                    &mut divergences,
-                ))
-            }
-        };
+        let divergence = divergence_index.map(|index| {
+            divergence_matches[index] += 1;
+            record_divergence(&rules.divergences[index], &mut divergences)
+        });
         items.push(LedgerItem {
             kind: entry.kind,
             name: entry.name,

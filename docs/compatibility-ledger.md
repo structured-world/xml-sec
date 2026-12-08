@@ -69,10 +69,10 @@ for thousands of items:
 | `source-compatible` | Existing libxmlsec1 source can use the compatibility surface without call-site changes, while binary ABI identity is not implied. Reserved until the generic source tier gate passes for the item. |
 | `behavior-compatible` | The native Rust API implements the wire behavior and has repository test coverage. |
 | `compatibility-profile-only` | The behavior exists but requires an explicit compatibility policy, normally for a legacy algorithm. |
-| `provider-limited` | The Rust provider abstraction implements the corresponding cryptographic transform, whose URI the native API claims, but not the backend-specific C symbol. From C, the generic klass identity runs digest, signature and HMAC algorithms; cipher, key-wrap and key-transport klasses are not provided yet. |
-| `binary-abi-incompatible` | The item belongs to libxmlsec1's generic C source/ABI surface, for which no C tier is claimed yet; the libxmlsec1-compatible library may already declare and implement it. |
-| `intentionally-unsupported` | The item is deliberately excluded, with the reason in its classification: the backend-specific headers, the functions that read a file or take a libxml2 parser context, and the internal exports of libxmlsec1's crypto libraries. |
-| `planned` | The item is a visible parity target and is not implemented yet. |
+| `provider-limited` | The Rust provider abstraction implements the corresponding cryptographic transform, whose URI the native API claims, but not the backend-specific C symbol; from C the generic klass identity runs it, except the EdDSA, ML-DSA and SLH-DSA klasses, which are not provided yet. For a CLI option: implemented for the formats and algorithms the provider offers. |
+| `binary-abi-incompatible` | The item belongs to libxmlsec1's generic C source/ABI surface and the libxmlsec1-compatible library implements it (a declared function is exported, a klass identity resolves to a klass), but no C tier is claimed yet. |
+| `intentionally-unsupported` | The item is deliberately excluded, with the reason in its classification: the backend-specific headers, the functions that read a file or take a libxml2 parser context, the internal exports of libxmlsec1's crypto libraries, the key formats and CLI options that name a crypto library's own key source, and the release identifiers and declarations master replaced or removed. |
+| `planned` | The item is a visible parity target and is not implemented yet: the core refuses the URI, the library does not export the function or its klass getter returns null, no command accepts the option. |
 
 A planned donor test family may reference executable corpus evidence. This
 means every vector is imported, run, and assigned an exact current outcome; it
@@ -81,10 +81,22 @@ depends on a planned algorithm or transform.
 
 The classification source is
 [`compatibility/libxmlsec1-rules.json`](../compatibility/libxmlsec1-rules.json).
-Rules are evaluated in order, so precise supported and policy-gated URI and
-backend-transform rules precede explicit planned fallbacks. A rule that matches
-nothing fails generation, as does an extracted item without a rule or evidence
-reference. Declaration extraction is comment-, literal-, and nesting-aware;
+Rules are evaluated in order, and every rule names the items it covers: there
+is no catch-all rule for the algorithm URIs, the CLI options, the key formats
+or the registry functions, so a new upstream item of those kinds fails
+generation until it is classified. A rule that matches nothing fails
+generation, as does an extracted item without a rule or evidence reference.
+
+A classification follows what the code does, and the ledger tests fail when
+it does not: an item classified planned or intentionally unsupported must not
+be offered, and an offered item must have a behavior outcome. Offered means a
+core parser or reader accepts the URI, or a klass the C library registers
+carries it; the library's ABI snapshot exports the function, or the klass
+getter returns a klass; a command of the `xmlsec1` binary accepts the option
+(its command option lists are what it implements); the C key loader loads the
+key format. The C library's half of the checks runs in its own crate
+(`xml-sec-xmlsec1`, `ffi::ledger`), against its initialized klass registry and
+key loader. Declaration extraction is comment-, literal-, and nesting-aware;
 multiline macro bodies and typedef aliases therefore participate in donor-drift
 checks rather than only their first physical line. Definitions in separate
 preprocessor branches remain separate entries, and configured header templates
@@ -213,7 +225,13 @@ covers (and, for a string's value, the values it was reviewed for, so a new
 value needs a new review), a rationale, and `followed`, whether the library
 takes that build's form. Whether the library offers the item at all is its
 classification: a master option the command does not implement yet is
-followed and planned. A release declaration master only marked deprecated is
+followed and planned, and a generic C form of a build the library does not
+follow is intentionally unsupported (a rule with `"followed": false` selects
+the items whose divergence the library does not follow). An item of a backend
+header keeps the backend classification whatever its build: a transform klass
+getter function (kind `backend-api`) whose algorithm the provider implements
+is `provider-limited`, every other backend item `intentionally-unsupported`,
+including the getter macros a backend header defines (some expand to null). A release declaration master only marked deprecated is
 followed; a release declaration master removed is not. An item of one build
 that no divergence covers fails generation, and so does a divergence that
 covers nothing or shares its id with another.

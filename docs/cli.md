@@ -91,9 +91,12 @@ the document reaches signing, verification, or encryption processing.
 provider adapters expose no process-global OpenSSL error queue, so the flag
 does not add a second diagnostic stream beyond the operation error already
 reported by the CLI.
-`--verbose` is likewise accepted so unmodified donor runners can invoke the
-binary, but libxmlsec1's flag-controlled detailed error mode is not implemented
-yet and remains classified as planned compatibility work.
+`--verbose` is accepted too: libxmlsec1's flag adds the detailed reason of a
+failure to stderr, and the CLI always writes the detailed reason, with or
+without it (the text is the CLI's own, not libxmlsec1's error records).
+An option a command does not implement is refused with that command named,
+including the donor options the CLI parses but implements nowhere yet; an
+unknown or missing command fails after printing the usage on stdout.
 PEM, DER, and PKCS#8 key and certificate options enforce the encoding and
 container named by the selected option; the CLI does not guess another format
 when decoding fails.

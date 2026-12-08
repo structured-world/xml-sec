@@ -43,6 +43,7 @@ fn rule(id: &str, kinds: &[&str], name_regex: Option<&str>) -> Rule {
         kinds: kinds.iter().map(|kind| (*kind).into()).collect(),
         name_regex: name_regex.map(str::to_owned),
         source_regex: None,
+        followed: None,
         outcome: Outcome::Planned,
         rationale: "not implemented".into(),
         evidence: "test".into(),
@@ -192,6 +193,51 @@ fn an_item_of_one_build_needs_a_divergence_naming_that_build() {
     assert_eq!(ledger.items[0].divergence.as_deref(), Some("master-macros"));
     assert_eq!(ledger.items[1].divergence, None);
     assert!(ledger.divergences["master-macros"].followed);
+}
+
+#[test]
+fn a_rule_can_select_the_forms_the_library_does_not_follow() {
+    // A rule with `followed: false` takes only items of one build whose
+    // divergence the library does not follow; items of both builds and items
+    // of a followed divergence fall through to the next rule.
+    let mut unfollowed = item("macro", "Old", "a.h", 1, "old");
+    unfollowed.only_in = Some(Build::Release);
+    let mut followed = item("macro", "Kept", "a.h", 2, "kept");
+    followed.only_in = Some(Build::Master);
+    let shared = item("macro", "Same", "a.h", 3, "same");
+    let ledger = classify(
+        vec![unfollowed, followed, shared],
+        RulesFile {
+            schema_version: 1,
+            evidence: evidence(),
+            divergences: vec![
+                divergence("release-macros", Build::Release, false),
+                divergence("master-macros", Build::Master, true),
+            ],
+            rules: vec![
+                Rule {
+                    followed: Some(false),
+                    ..rule("unfollowed", &["macro"], None)
+                },
+                rule("macros", &["macro"], None),
+            ],
+        },
+        upstream(),
+    )
+    .expect("every item is classified");
+    let classes: Vec<_> = ledger
+        .items
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.classification.as_str()))
+        .collect();
+    assert_eq!(
+        classes,
+        [
+            ("Old", "unfollowed"),
+            ("Kept", "macros"),
+            ("Same", "macros")
+        ]
+    );
 }
 
 #[test]

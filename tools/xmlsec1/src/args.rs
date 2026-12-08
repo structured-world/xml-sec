@@ -259,6 +259,127 @@ pub(crate) const OPTION_SPECS: &[OptionSpec] = &[
     option_spec!("help", ["h"], FLAG, false, SINGLE),
 ];
 
+// What each command implements: an option is accepted only by a command
+// listing it, so these lists are what the command offers and every option
+// they name has its behavior. A parsed option no list names is refused as
+// inapplicable.
+
+/// Options every command takes.
+pub(crate) const GENERIC_OPTIONS: &[&str] = &[
+    // These options only select this fixed backend or control diagnostics; none
+    // authorizes the core library to discover configuration or external data.
+    "crypto",
+    "crypto-config",
+    "xpath-ops-limit",
+    "uri-read-bytes-limit",
+    "verbose",
+    "print-crypto-library-errors",
+    "help",
+];
+pub(crate) const SIGN_OPTIONS: &[&str] = &[
+    "pubkey-pem",
+    "pubkey-der",
+    "xml-backend",
+    "print-debug",
+    "print-xml-debug",
+    "output",
+    "ignore-manifests",
+    "privkey-pem",
+    "privkey-der",
+    "pkcs8-pem",
+    "pkcs8-der",
+    "pkcs12",
+    "hmac-key",
+    "keys-file",
+    "pwd",
+    "lax-key-search",
+    "node-id",
+    "id-attr",
+    "add-id-attr",
+    "url-map",
+    "enable-visa3d-hack",
+    "enable-asn1-signatures-hack",
+    "max-key-info-children",
+];
+pub(crate) const VERIFY_OPTIONS: &[&str] = &[
+    "privkey-pem",
+    "privkey-der",
+    "pkcs8-pem",
+    "pkcs8-der",
+    "pwd",
+    "xml-backend",
+    "print-debug",
+    "print-xml-debug",
+    "pubkey-pem",
+    "pubkey-der",
+    "pubkey-cert-pem",
+    "pubkey-cert-der",
+    "hmac-key",
+    "keys-file",
+    "trusted-pem",
+    "trusted-der",
+    "untrusted-pem",
+    "untrusted-der",
+    "ignore-manifests",
+    "lax-key-search",
+    "verify-crls",
+    "utc-facts",
+    "X509-skip-strict-checks",
+    "insecure",
+    "node-id",
+    "id-attr",
+    "add-id-attr",
+    "url-map",
+    "enable-visa3d-hack",
+    "enable-asn1-signatures-hack",
+    "max-key-info-children",
+];
+pub(crate) const ENCRYPT_OPTIONS: &[&str] = &[
+    #[cfg(feature = "legacy-algorithms")]
+    "des-key",
+    "xml-backend",
+    "print-debug",
+    "print-xml-debug",
+    "output",
+    "binary-data",
+    "xml-data",
+    "aes-key",
+    "keys-file",
+    "pubkey-pem",
+    "pubkey-der",
+    "pubkey-cert-pem",
+    "pubkey-cert-der",
+    "lax-key-search",
+    "node-id",
+    "node-name",
+    "id-attr",
+    "add-id-attr",
+    "session-key",
+    "max-key-info-children",
+];
+pub(crate) const DECRYPT_OPTIONS: &[&str] = &[
+    #[cfg(feature = "legacy-algorithms")]
+    "des-key",
+    "xml-backend",
+    "print-debug",
+    "print-xml-debug",
+    "output",
+    "aes-key",
+    "keys-file",
+    "privkey-pem",
+    "privkey-der",
+    "pkcs8-pem",
+    "pkcs8-der",
+    "pkcs12",
+    "pwd",
+    "lax-key-search",
+    "node-id",
+    "id-attr",
+    "add-id-attr",
+    "max-key-info-children",
+];
+pub(crate) const KEYS_OPTIONS: &[&str] = &["gen-key"];
+
 impl Invocation {
     /// Parse `argv` with libxmlsec1's command, option and positional rules.
     ///

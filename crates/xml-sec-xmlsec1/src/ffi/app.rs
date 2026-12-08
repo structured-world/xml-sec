@@ -31,6 +31,8 @@ const FORMAT_DER: c_int = 3;
 const FORMAT_PKCS8_PEM: c_int = 4;
 /// `xmlSecKeyDataFormatPkcs8Der`.
 const FORMAT_PKCS8_DER: c_int = 5;
+/// `xmlSecKeyDataFormatPkcs12`.
+const FORMAT_PKCS12: c_int = 6;
 /// The largest password a callback may return, as OpenSSL's `PEM_BUFSIZE`
 /// buffer (1024 bytes).
 const PASSWORD_CAPACITY: c_int = 1024;
@@ -352,6 +354,12 @@ pub(crate) unsafe extern "C" fn key_load_memory(
             super::x509::FORMAT_CERT_PEM | super::x509::FORMAT_CERT_DER
         ) {
             return super::x509::load::key_from_certificate(here, bytes, format);
+        }
+        if format == FORMAT_PKCS12 {
+            // libxmlsec1's key loader reads a PKCS#12 bundle as its PKCS#12
+            // loader does (src/openssl/app.c, xmlSecOpenSSLAppKeyLoadBIO).
+            // SAFETY: the caller's `size` bytes and password sources.
+            return unsafe { pkcs12_load_memory(data, size, pwd, callback, context) };
         }
         let password = Password {
             explicit: pwd,

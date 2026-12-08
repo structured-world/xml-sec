@@ -12,13 +12,21 @@
       "test": "capability_ledger::backend_source_tier_is_not_claimed",
       "description": "No backend header is shipped, and every backend-specific entry point is either a provider-limited transform or explicitly unsupported; none is planned or aliased."
     },
+    "c-key-format-tests": {
+      "test": "xml-sec-xmlsec1::ffi::ledger::tests::key_formats_follow_the_ledger",
+      "description": "The C library's memory key loader loads a key of every format the ledger classifies as implemented and refuses the excluded formats as invalid, as libxmlsec1's does."
+    },
+    "c-klass-registry": {
+      "test": "xml-sec-xmlsec1::ffi::ledger::tests::registered_klasses_follow_the_ledger",
+      "description": "With the built-in crypto table initialized, every identifier a registered transform or key-data klass carries is a URI the ledger classifies as offered, and every offered URI the core's parsers do not accept is carried by a registered klass."
+    },
     "c-layer-exclusions": {
       "test": "capability_ledger::c_layer_exclusions_are_explicit",
       "description": "The libxmlsec1-compatible headers replace every function the library does not offer by a note naming it and declare none of libxmlsec1's internal crypto-library exports."
     },
-    "c-surface-inventory": {
-      "test": "capability_ledger::c_surface_is_explicitly_incompatible",
-      "description": "No C tier gate has passed yet, so no generic C item claims source or binary compatibility, whatever part of it the libxmlsec1-compatible library already implements."
+    "c-library-surface": {
+      "test": "capability_ledger::c_library_classifications_follow_its_exports",
+      "description": "Against the library's ABI snapshot: every declared function the library exports and every klass identity that resolves is classified as implemented without a C tier, and every one it does not export or that resolves to null is planned; no generic C item claims source or binary compatibility."
     },
     "deprecated-surface": {
       "test": "capability_ledger::deprecated_surface_is_explicitly_classified",
@@ -27,6 +35,10 @@
     "legacy-policy-tests": {
       "test": "capability_ledger::legacy_algorithm_claims_are_policy_gated",
       "description": "Legacy SHA-1 and optional historical mechanisms require explicit compatibility policy permission; optional methods also require the legacy-algorithms build feature."
+    },
+    "modern-policy-tests": {
+      "test": "capability_ledger::modern_profile_only_claims_are_left_out_of_the_default_policies",
+      "description": "Every modern mechanism classified profile-only needs an explicit allowlist entry or encapsulation-set member that the default policies do not have."
     },
     "native-algorithm-tests": {
       "test": "capability_ledger::native_algorithm_claims_match_the_rust_api",
@@ -72,7 +84,7 @@
   "classifications": {
     "backend-provider-transform-surface": {
       "outcome": "provider-limited",
-      "rationale": "The native provider contract implements the algorithm of this transform, whose URI the native API claims; this backend-specific symbol is not provided, because no backend header is shipped. From C, the generic klass identity of a digest, signature or HMAC algorithm runs it through the provider; the cipher, key-wrap and key-transport klasses report not implemented until the encryption context is provided.",
+      "rationale": "The native provider contract implements the algorithm of this transform, whose URI the native API claims; this backend-specific symbol is not provided, because no backend header is shipped. From C, the generic klass identity of the algorithm runs it through the provider, except the EdDSA, ML-DSA and SLH-DSA klasses, which the C library does not provide yet.",
       "evidence": "provider-contract"
     },
     "backend-specific-surface": {
@@ -82,13 +94,38 @@
     },
     "binary-c-surface": {
       "outcome": "binary-abi-incompatible",
-      "rationale": "No C tier is claimed yet: the libxmlsec1-compatible headers declare this item as libxmlsec1 does, a declared function the library does not implement yet fails at link time under its own name, and no generic source or binary ABI tier gate has passed.",
-      "evidence": "c-surface-inventory"
+      "rationale": "No C tier is claimed yet: the libxmlsec1-compatible headers declare this item as libxmlsec1 does and the library implements it (a declared function is exported, a klass identity resolves to a klass), but no generic source or binary ABI tier gate has passed.",
+      "evidence": "c-library-surface"
+    },
+    "c-key-formats": {
+      "outcome": "binary-abi-incompatible",
+      "rationale": "The C library's memory key loader treats this format as libxmlsec1's does: PEM, DER, PKCS#8, PKCS#12 and certificate key material loads, Unknown fails its assertion and Binary is refused as an invalid format; no C tier is claimed yet.",
+      "evidence": "c-key-format-tests"
+    },
+    "c-registry-functions": {
+      "outcome": "binary-abi-incompatible",
+      "rationale": "The library exports this registry function with libxmlsec1's behavior over its emulated process-global registries (klass registries keeping libxmlsec1's order and enabled subset, input callbacks the caller registers); no C tier is claimed yet.",
+      "evidence": "c-library-surface"
     },
     "deprecated-generic-surface": {
       "outcome": "binary-abi-incompatible",
       "rationale": "The libxmlsec1-compatible headers declare this deprecated function with libxmlsec1's behavior, like the rest of the generic C surface, for which no C tier is claimed yet.",
       "evidence": "deprecated-surface"
+    },
+    "excluded-cli-options": {
+      "outcome": "intentionally-unsupported",
+      "rationale": "The command does not parse this option: an OpenSSL ENGINE or OSSL_STORE key source and persisting a PKCS#12 key into the backend's system store need a crypto library the binary does not load; external entities are never loaded, whatever the options; and the release's spellings of the KDF key options are replaced by master's.",
+      "evidence": "native-cli-tests"
+    },
+    "excluded-key-formats": {
+      "outcome": "intentionally-unsupported",
+      "rationale": "The format names an OpenSSL ENGINE or OSSL_STORE source that reads the key itself; the library loads no C library and reads no resource, so the key loader refuses it as an invalid format and the caller passes the key bytes in another format.",
+      "evidence": "c-key-format-tests"
+    },
+    "feature-gated-cli-options": {
+      "outcome": "compatibility-profile-only",
+      "rationale": "The option exists in builds with the legacy-algorithms feature, where the encrypt and decrypt commands load Triple-DES keys for the compatibility profile's Triple-DES ciphers; without the feature it is not parsed.",
+      "evidence": "native-cli-tests"
     },
     "feature-gated-legacy-uri": {
       "outcome": "compatibility-profile-only",
@@ -112,7 +149,7 @@
     },
     "native-cli-behavior-options": {
       "outcome": "behavior-compatible",
-      "rationale": "The native CLI implements this provider-independent option with donor-compatible parsing and command behavior.",
+      "rationale": "The native CLI implements this provider-independent option with donor-compatible parsing and command behavior for the commands that list it.",
       "evidence": "native-cli-tests"
     },
     "native-cli-commands": {
@@ -122,7 +159,7 @@
     },
     "native-cli-exit-status": {
       "outcome": "behavior-compatible",
-      "rationale": "Successful operations exit zero and parse, policy, capability, verification, cryptographic, and I/O failures exit non-zero.",
+      "rationale": "Successful operations exit zero; parse, policy, capability, verification, cryptographic and I/O failures exit non-zero; an unknown or missing command exits 1 after the error on stderr and the usage on stdout.",
       "evidence": "native-cli-tests"
     },
     "native-cli-provider-options": {
@@ -134,6 +171,16 @@
       "outcome": "compatibility-profile-only",
       "rationale": "The native CLI maps this libxmlsec1 limit onto the compatibility profile's typed resource policy: the KeyInfo child count, which the core takes over every child before selecting a key (libxmlsec1 stops at the child that yields it) and caps at its own ceiling, so the profile keeps that ceiling rather than libxmlsec1's default of 10; the XPath evaluation work, which the core measures itself rather than in libxml2 operations; and the octets one URI the command reads (a --url-map file) may give, one less than the URI read limit because libxmlsec1 fails a URI once the octets read reach it, leaving the material limit of embedded keys and certificates alone.",
       "evidence": "native-cli-tests"
+    },
+    "native-cli-verbose": {
+      "outcome": "behavior-compatible",
+      "rationale": "libxmlsec1's flag adds the detailed reason of a failure to stderr; the native CLI always writes the detailed reason on stderr, so the flag is accepted and the failure is reported in detail with or without it. The text of the reason is the native CLI's, not libxmlsec1's error records.",
+      "evidence": "native-cli-tests"
+    },
+    "native-key-store-uri": {
+      "outcome": "behavior-compatible",
+      "rationale": "The identifier of a libxmlsec1 key-data klass: the core reads the key value element of the same name from an xmlsec key store (the XDH klass has none, its keys come from key files), and the C library's klass of that kind carries the identifier.",
+      "evidence": "c-klass-registry"
     },
     "native-rsa-pss-uri": {
       "outcome": "behavior-compatible",
@@ -147,7 +194,7 @@
     },
     "native-supported-uri": {
       "outcome": "behavior-compatible",
-      "rationale": "The native Rust API parses and executes this standard URI, with unit or interoperability coverage in the repository.",
+      "rationale": "The native Rust API parses and executes this standard URI under the default policies, with unit or interoperability coverage in the repository.",
       "evidence": "native-algorithm-tests"
     },
     "native-xpath-uri": {
@@ -170,29 +217,29 @@
       "rationale": "Every signature vector is executable and classified by the native public-pipeline suite; full family parity remains planned until its explicitly reported HMAC-MD5 and MD5-signed certificate dependencies are implemented. Its XSLT vectors execute when the optional xslt feature is built.",
       "evidence": "phaos-xmldsig-tests"
     },
-    "planned-cli-surface": {
+    "planned-c-functions": {
       "outcome": "planned",
-      "rationale": "This libxmlsec1 option or special status behavior is inventoried but is not yet reproduced by the native CLI.",
-      "evidence": "planned-surface"
+      "rationale": "The libxmlsec1-compatible headers declare this function as libxmlsec1 does, but the library does not define it yet, so a program using it fails to link: the big-number API of bn.h, the Windows conversion helpers of xmltree.h and the XSLT transform klass.",
+      "evidence": "c-library-surface"
     },
-    "planned-cli-verbose": {
+    "planned-c-klasses": {
       "outcome": "planned",
-      "rationale": "The native CLI accepts this donor runner argument, but does not yet implement libxmlsec1's flag-controlled detailed error mode.",
-      "evidence": "planned-surface"
+      "rationale": "The built-in provider table has no klass of this kind, so its getter reports libxmlsec1's missing-method error and returns null: no provider implements GOST, and the EdDSA, ML-DSA and SLH-DSA klasses over the core's implementations are not provided yet.",
+      "evidence": "c-library-surface"
+    },
+    "planned-cli-options": {
+      "outcome": "planned",
+      "rationale": "No command implements this libxmlsec1 option yet; the command refuses it, as not applicable when it parses the name, as unsupported otherwise.",
+      "evidence": "native-cli-tests"
     },
     "planned-donor-families": {
       "outcome": "planned",
       "rationale": "The upstream family is tracked as a parity target; individual covered vectors are recorded by native interoperability tests rather than claiming the whole family.",
       "evidence": "planned-surface"
     },
-    "planned-key-format-surface": {
+    "planned-gost-uri": {
       "outcome": "planned",
-      "rationale": "Native Rust key parsing exists, but the libxmlsec1 key-format enum contract is not yet reproduced.",
-      "evidence": "planned-surface"
-    },
-    "planned-registry-surface": {
-      "outcome": "planned",
-      "rationale": "libxmlsec1 registry entry points are inventoried for the future compatibility layer and are not exposed by the native API.",
+      "rationale": "No provider implements the GOST R 34.10/34.11 mechanism, so the core refuses the URI and the C library's GOST klasses are null, as libxmlsec1's are with a backend without GOST.",
       "evidence": "planned-surface"
     },
     "policy-gated-legacy-uri": {
@@ -200,10 +247,25 @@
       "rationale": "The implementation retains this legacy algorithm for interoperability, but the compiled policy must explicitly permit it.",
       "evidence": "legacy-policy-tests"
     },
-    "remaining-uri-surface": {
-      "outcome": "planned",
-      "rationale": "The URI is part of the libxmlsec1 1.3.13 public vocabulary but is not yet implemented by the native Rust API.",
-      "evidence": "planned-surface"
+    "policy-gated-modern-uri": {
+      "outcome": "compatibility-profile-only",
+      "rationale": "The native Rust API implements this mechanism, but the default policies refuse it. The cipher must be listed in the operation's algorithm allowlist, the agreement in the key establishment policy's agreement list (the defaults admit only ECDH-ES and X25519) and ML-KEM key transport in its encapsulation set, as the libxmlsec1-compatible profile lists them; ML-DSA and SLH-DSA signatures need a signature allowlist the caller writes, since no built-in profile lists them. SLH-DSA and ML-KEM also require the experimental-pq build feature.",
+      "evidence": "modern-policy-tests"
+    },
+    "replaced-release-uri": {
+      "outcome": "intentionally-unsupported",
+      "rationale": "The release's experimental identifier, which master replaced or removed; the library follows master, so the core and the C library accept master's identifier and refuse this one.",
+      "evidence": "native-algorithm-tests"
+    },
+    "unfollowed-release-surface": {
+      "outcome": "intentionally-unsupported",
+      "rationale": "The release's form of this item, which master changed or removed; the library follows master, so its headers and exports carry master's form (or nothing, for an item master removed) and not this one.",
+      "evidence": "c-library-surface"
+    },
+    "unread-key-info-uri": {
+      "outcome": "behavior-compatible",
+      "rationale": "libxmlsec1 defines the identifier but no key-data klass reads it: a KeyInfo element of this type yields no key in libxmlsec1 or in the core, and no klass of the C library carries it.",
+      "evidence": "native-algorithm-tests"
     },
     "xmldsig2ed-exhaustive": {
       "outcome": "planned",
@@ -304,7 +366,7 @@
       "name": "xmlSecHrefAESKeyValue",
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2002#AESKeyValue",
-      "classification": "remaining-uri-surface"
+      "classification": "native-key-store-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -354,7 +416,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2000/09/xmldsig#AgreementMethod",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-removed-surface"
     },
     {
@@ -397,56 +459,56 @@
       "name": "xmlSecHrefCamellia128Cbc",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more#camellia128-cbc",
-      "classification": "remaining-uri-surface"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefCamellia192Cbc",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more#camellia192-cbc",
-      "classification": "remaining-uri-surface"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefCamellia256Cbc",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more#camellia256-cbc",
-      "classification": "remaining-uri-surface"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefCamelliaKeyValue",
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2002#CamelliaKeyValue",
-      "classification": "remaining-uri-surface"
+      "classification": "native-key-store-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefChaCha20",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#chacha20",
-      "classification": "remaining-uri-surface"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefChaCha20KeyValue",
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2002#ChaCha20KeyValue",
-      "classification": "remaining-uri-surface"
+      "classification": "native-key-store-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefChaCha20Poly1305",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#chacha20poly1305",
-      "classification": "remaining-uri-surface"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefConcatKdf",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2009/xmlenc11#ConcatKDF",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -460,14 +522,14 @@
       "name": "xmlSecHrefDESKeyValue",
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2002#DESKeyValue",
-      "classification": "remaining-uri-surface"
+      "classification": "feature-gated-legacy-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefDHKeyValue",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmlenc#DHKeyValue",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -481,7 +543,7 @@
       "name": "xmlSecHrefDerivedKey",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2009/xmlenc11#DerivedKey",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -495,7 +557,7 @@
       "name": "xmlSecHrefDhEs",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2009/xmlenc11#dh-es",
-      "classification": "remaining-uri-surface"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -523,7 +585,7 @@
       "name": "xmlSecHrefEcdh",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2009/xmlenc11#ECDH-ES",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -565,28 +627,28 @@
       "name": "xmlSecHrefEcdsaSha3_224",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#ecdsa-sha3-224",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefEcdsaSha3_256",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#ecdsa-sha3-256",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefEcdsaSha3_384",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#ecdsa-sha3-384",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefEcdsaSha3_512",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#ecdsa-sha3-512",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -600,35 +662,35 @@
       "name": "xmlSecHrefEdDSAEd25519",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#eddsa-ed25519",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefEdDSAEd25519ctx",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#eddsa-ed25519ctx",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefEdDSAEd25519ph",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#eddsa-ed25519ph",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefEdDSAEd448",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#eddsa-ed448",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefEdDSAEd448ph",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#eddsa-ed448ph",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -636,7 +698,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#eddsa",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-removed-surface"
     },
     {
@@ -645,7 +707,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#EncapsulationMechanism",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-removed-surface"
     },
     {
@@ -681,77 +743,77 @@
       "name": "xmlSecHrefGOST2001KeyValue",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more#gostr34102001-gostr3411",
-      "classification": "remaining-uri-surface"
+      "classification": "planned-gost-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefGost2001GostR3411_94",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more#gostr34102001-gostr3411",
-      "classification": "remaining-uri-surface"
+      "classification": "planned-gost-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefGostR3410_2012GostR3411_2012_256",
       "source": "src/strings.c",
       "detail": "urn:ietf:params:xml:ns:cpxmlsec:algorithms:gostr34102012-gostr34112012-256",
-      "classification": "remaining-uri-surface"
+      "classification": "planned-gost-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefGostR3410_2012GostR3411_2012_512",
       "source": "src/strings.c",
       "detail": "urn:ietf:params:xml:ns:cpxmlsec:algorithms:gostr34102012-gostr34112012-512",
-      "classification": "remaining-uri-surface"
+      "classification": "planned-gost-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefGostR3410_2012_256KeyValue",
       "source": "src/strings.c",
       "detail": "urn:ietf:params:xml:ns:cpxmlsec:algorithms:gostr34102012-256",
-      "classification": "remaining-uri-surface"
+      "classification": "planned-gost-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefGostR3410_2012_512KeyValue",
       "source": "src/strings.c",
       "detail": "urn:ietf:params:xml:ns:cpxmlsec:algorithms:gostr34102012-512",
-      "classification": "remaining-uri-surface"
+      "classification": "planned-gost-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefGostR3411_2012_256",
       "source": "src/strings.c",
       "detail": "urn:ietf:params:xml:ns:cpxmlsec:algorithms:gostr34112012-256",
-      "classification": "remaining-uri-surface"
+      "classification": "planned-gost-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefGostR3411_2012_512",
       "source": "src/strings.c",
       "detail": "urn:ietf:params:xml:ns:cpxmlsec:algorithms:gostr34112012-512",
-      "classification": "remaining-uri-surface"
+      "classification": "planned-gost-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefGostR3411_94",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more#gostr3411",
-      "classification": "remaining-uri-surface"
+      "classification": "planned-gost-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefHMACKeyValue",
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2002#HMACKeyValue",
-      "classification": "remaining-uri-surface"
+      "classification": "native-key-store-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefHkdf",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#hkdf",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -828,21 +890,21 @@
       "name": "xmlSecHrefKWCamellia128",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more#kw-camellia128",
-      "classification": "remaining-uri-surface"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefKWCamellia192",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more#kw-camellia192",
-      "classification": "remaining-uri-surface"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefKWCamellia256",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more#kw-camellia256",
-      "classification": "remaining-uri-surface"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -857,7 +919,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#ml-dsa-44",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -866,7 +928,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -875,7 +937,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#ml-dsa-65",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -884,7 +946,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-65",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -893,7 +955,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#ml-dsa-87",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -902,7 +964,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-87",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -911,7 +973,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#ml-dsa",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-removed-surface"
     },
     {
@@ -920,7 +982,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#ml-kem-1024",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -929,7 +991,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-kem-1024",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -938,7 +1000,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#ml-kem-512",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -947,7 +1009,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-kem-512",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -956,7 +1018,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#ml-kem-768",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -965,7 +1027,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#ml-kem-768",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -974,7 +1036,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#ml-kem",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-removed-surface"
     },
     {
@@ -996,7 +1058,7 @@
       "name": "xmlSecHrefMgf1Sha224",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2009/xmlenc11#mgf1sha224",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -1024,14 +1086,14 @@
       "name": "xmlSecHrefPGPData",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2000/09/xmldsig#PGPData",
-      "classification": "remaining-uri-surface"
+      "classification": "unread-key-info-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefPbkdf2",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2009/xmlenc11#pbkdf2",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -1200,7 +1262,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#slh-dsa",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-removed-surface"
     },
     {
@@ -1209,7 +1271,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#slh-dsa-sha2-128f",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -1218,7 +1280,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128f",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1227,7 +1289,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#slh-dsa-sha2-128s",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -1236,7 +1298,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128s",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1245,7 +1307,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#slh-dsa-sha2-192f",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -1254,7 +1316,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-192f",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1263,7 +1325,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#slh-dsa-sha2-192s",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -1272,7 +1334,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-192s",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1281,7 +1343,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#slh-dsa-sha2-256f",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -1290,7 +1352,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-256f",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1299,7 +1361,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#slh-dsa-sha2-256s",
       "only_in": "release",
-      "classification": "remaining-uri-surface",
+      "classification": "replaced-release-uri",
       "divergence": "release-experimental-pq-uris"
     },
     {
@@ -1308,7 +1370,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-256s",
       "only_in": "master",
-      "classification": "remaining-uri-surface",
+      "classification": "policy-gated-modern-uri",
       "divergence": "master-pq-uris"
     },
     {
@@ -1316,7 +1378,7 @@
       "name": "xmlSecHrefSPKIData",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2000/09/xmldsig#SPKIData",
-      "classification": "remaining-uri-surface"
+      "classification": "unread-key-info-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -1351,28 +1413,28 @@
       "name": "xmlSecHrefSha3_224",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2007/05/xmldsig-more#sha3-224",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefSha3_256",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2007/05/xmldsig-more#sha3-256",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefSha3_384",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2007/05/xmldsig-more#sha3-384",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefSha3_512",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2007/05/xmldsig-more#sha3-512",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -1386,14 +1448,14 @@
       "name": "xmlSecHrefX25519",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#x25519",
-      "classification": "remaining-uri-surface"
+      "classification": "native-supported-uri"
     },
     {
       "kind": "algorithm-uri",
       "name": "xmlSecHrefX448",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2021/04/xmldsig-more#x448",
-      "classification": "remaining-uri-surface"
+      "classification": "policy-gated-modern-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -1407,7 +1469,7 @@
       "name": "xmlSecHrefXDHKeyValue",
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#xdh",
-      "classification": "remaining-uri-surface"
+      "classification": "native-key-store-uri"
     },
     {
       "kind": "algorithm-uri",
@@ -2062,7 +2124,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -2074,7 +2136,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -2086,7 +2148,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -2472,7 +2534,7 @@
         "#ifndef XMLSEC_GCRYPT_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -2483,7 +2545,7 @@
         "#ifndef XMLSEC_GCRYPT_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -2494,7 +2556,7 @@
         "#ifndef XMLSEC_GCRYPT_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3604,7 +3666,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3615,7 +3677,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3626,7 +3688,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3637,7 +3699,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CHACHA20"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3648,7 +3710,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CHACHA20"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3659,7 +3721,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CONCATKDF"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3705,7 +3767,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_EC"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3765,7 +3827,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3777,7 +3839,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3789,7 +3851,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3801,7 +3863,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3824,7 +3886,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_EDDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3835,7 +3897,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_EDDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -3912,7 +3974,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_HKDF"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4016,7 +4078,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4027,7 +4089,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4038,7 +4100,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4060,7 +4122,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_MLDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4071,7 +4133,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_MLDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4082,7 +4144,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_MLDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4093,7 +4155,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_PBKDF2"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4280,7 +4342,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4291,7 +4353,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4302,7 +4364,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4313,7 +4375,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4335,7 +4397,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_XDH"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -4346,7 +4408,7 @@
         "#ifndef XMLSEC_GNUTLS_CRYPTO_H",
         "#ifndef XMLSEC_NO_XDH"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5126,7 +5188,7 @@
         "#ifndef XMLSEC_NO_CHACHA20"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -5138,7 +5200,7 @@
         "#ifndef XMLSEC_MSCNG_CRYPTO_H",
         "#ifndef XMLSEC_NO_CONCATKDF"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5160,7 +5222,7 @@
         "#ifndef XMLSEC_MSCNG_CRYPTO_H",
         "#ifndef XMLSEC_NO_DH"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5195,7 +5257,7 @@
         "#ifndef XMLSEC_MSCNG_CRYPTO_H",
         "#ifndef XMLSEC_NO_EC"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5243,7 +5305,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5255,7 +5317,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5267,7 +5329,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5290,7 +5352,7 @@
         "#ifndef XMLSEC_MSCNG_CRYPTO_H",
         "#ifndef XMLSEC_NO_HKDF"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5406,7 +5468,7 @@
         "#ifndef XMLSEC_NO_MLDSA"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -5419,7 +5481,7 @@
         "#ifndef XMLSEC_NO_MLDSA"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -5432,7 +5494,7 @@
         "#ifndef XMLSEC_NO_MLDSA"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -5445,7 +5507,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -5458,7 +5520,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -5471,7 +5533,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -5494,7 +5556,7 @@
         "#ifndef XMLSEC_MSCNG_CRYPTO_H",
         "#ifndef XMLSEC_NO_PBKDF2"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5718,7 +5780,7 @@
         "#ifndef XMLSEC_MSCNG_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5729,7 +5791,7 @@
         "#ifndef XMLSEC_MSCNG_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5740,7 +5802,7 @@
         "#ifndef XMLSEC_MSCNG_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -5762,7 +5824,7 @@
         "#ifndef XMLSEC_MSCNG_CRYPTO_H",
         "#ifndef XMLSEC_NO_XDH"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -7904,7 +7966,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -7915,7 +7977,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -7926,7 +7988,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -7937,7 +7999,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CHACHA20"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -7948,7 +8010,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CONCATKDF"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -7994,7 +8056,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_EC"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8065,7 +8127,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_EDDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8076,7 +8138,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_HKDF"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8180,7 +8242,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8191,7 +8253,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8202,7 +8264,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8225,7 +8287,7 @@
         "#ifndef XMLSEC_NO_MLDSA"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -8238,7 +8300,7 @@
         "#ifndef XMLSEC_NO_MLDSA"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -8251,7 +8313,7 @@
         "#ifndef XMLSEC_NO_MLDSA"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -8264,7 +8326,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -8277,7 +8339,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -8290,7 +8352,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "master",
-      "classification": "backend-specific-surface",
+      "classification": "backend-provider-transform-surface",
       "divergence": "master-backend-surface"
     },
     {
@@ -8302,7 +8364,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_PBKDF2"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8513,7 +8575,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8524,7 +8586,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8535,7 +8597,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8546,7 +8608,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -8568,7 +8630,7 @@
         "#ifndef XMLSEC_NSS_CRYPTO_H",
         "#ifndef XMLSEC_NO_XDH"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -9986,7 +10048,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -9997,7 +10059,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10008,7 +10070,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10019,7 +10081,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_CHACHA20"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10030,7 +10092,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_CHACHA20"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10041,7 +10103,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_CONCATKDF"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10063,7 +10125,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_DH"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10098,7 +10160,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_EC"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10170,7 +10232,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10182,7 +10244,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10194,7 +10256,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10206,7 +10268,7 @@
         "#ifndef XMLSEC_NO_EC",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10229,7 +10291,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_EDDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10240,7 +10302,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_EDDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10251,7 +10313,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_EDDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10262,7 +10324,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_EDDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10273,7 +10335,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_EDDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10350,7 +10412,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_HKDF"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10478,7 +10540,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10489,7 +10551,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10500,7 +10562,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_CAMELLIA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10522,7 +10584,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_MLDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10533,7 +10595,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_MLDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10544,7 +10606,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_MLDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10555,7 +10617,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_MLKEM"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10566,7 +10628,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_MLKEM"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10577,7 +10639,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_MLKEM"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10599,7 +10661,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_PBKDF2"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10849,7 +10911,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_SLHDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10860,7 +10922,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_SLHDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10871,7 +10933,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_SLHDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10882,7 +10944,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_SLHDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10893,7 +10955,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_SLHDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10904,7 +10966,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_SLHDSA"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10959,7 +11021,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10970,7 +11032,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10981,7 +11043,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -10992,7 +11054,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_SHA3"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -11014,7 +11076,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_XDH"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -11025,7 +11087,7 @@
         "#ifndef XMLSEC_OPENSSL_CRYPTO_H",
         "#ifndef XMLSEC_NO_XDH"
       ],
-      "classification": "backend-specific-surface"
+      "classification": "backend-provider-transform-surface"
     },
     {
       "kind": "backend-api",
@@ -14469,7 +14531,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -14515,7 +14577,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -14538,7 +14600,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -14582,7 +14644,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -14626,7 +14688,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -14832,7 +14894,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -15189,7 +15251,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -20791,7 +20853,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -20835,7 +20897,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -20857,7 +20919,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -20879,7 +20941,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -20912,7 +20974,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -20964,7 +21026,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -21030,7 +21092,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -21074,7 +21136,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -21118,7 +21180,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -21162,7 +21224,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -21206,7 +21268,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -22289,7 +22351,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -22348,7 +22410,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -22407,7 +22469,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -23905,7 +23967,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -23927,7 +23989,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -23949,7 +24011,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -23971,7 +24033,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -23993,7 +24055,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -24015,7 +24077,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-klasses"
     },
     {
       "kind": "class-id",
@@ -24781,7 +24843,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H",
         "#ifndef XMLSEC_NO_XSLT"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "class-id",
@@ -25071,7 +25133,7 @@
       "source": "apps/xmlsec.c",
       "detail": "1 after printing usage",
       "exit_code": 1,
-      "classification": "planned-cli-surface"
+      "classification": "native-cli-exit-status"
     },
     {
       "kind": "cli-option",
@@ -25085,7 +25147,7 @@
       "name": "--X509-skip-time-checks",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam X509SkipTimeChecksParam = { xmlSecAppCmdLineTopicX509Certs, \"--X509-skip-time-checks\", NULL, \"--X509-skip-time-checks\" \"\\n\\tskip time checking of X509 certificates and CRLs\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25118,7 +25180,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam allowEmptyInputParam = { xmlSecAppCmdLineTopicDSigCommon, \"--allow-empty-input\", NULL, \"--allow-empty-input\" \"\\n\\tallow empty (0-length) input for digest and signature transforms. By default\" \"\\n\\tdigest and signature transforms reject empty (0-length) input with an error.\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25126,7 +25188,7 @@
       "name": "--base64-line-size",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam base64LineSizeParam = { xmlSecAppCmdLineTopicCryptoConfig, \"--base64-line-size\", NULL, \"--base64-line-size <size>\" \"\\n\\tsets the max line size for base64 encodings to <size>; use 0 to disable\" \"\\n\\tline breaks, otherwise <size> must be greater than 1\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25140,14 +25202,14 @@
       "name": "--camellia-key",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam camelliaKeyParam = { xmlSecAppCmdLineTopicKeysMngr, \"--camellia-key\", \"--camelliakey\", \"--camellia-key[:<name>] <file>\" \"\\n\\tload Camellia key from binary file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--chacha20-key",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam chacha20KeyParam = { xmlSecAppCmdLineTopicKeysMngr, \"--chacha20-key\", \"--chacha20key\", \"--chacha20-key[:<name>] <file>\" \"\\n\\tload ChaCha20 key from binary file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25155,7 +25217,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam concatKdfKeyParam = { xmlSecAppCmdLineTopicKeysMngr, \"--concatkdf-key\", \"--concatkdfkey\", \"--concatkdf-key[:<name>] <file>\" \"\\n\\tload ConcatKDF key from binary file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25164,7 +25226,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam concatKdfKeyParam = { xmlSecAppCmdLineTopicKeysMngr, \"--concatkdfkey\", \"--concatkdf-key\", \"--concatkdf-key[:<name>] <file>\" \"\\n\\tload ConcatKDF key from binary file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-surface",
+      "classification": "excluded-cli-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25172,14 +25234,14 @@
       "name": "--crl-der",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam crlDerParam = { xmlSecAppCmdLineTopicX509Certs, \"--crl-der\", NULL, \"--crl-der <file>\" \"\\n\\tload CRLs from DER file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--crl-pem",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam crlPemParam = { xmlSecAppCmdLineTopicX509Certs, \"--crl-pem\", \"--crl\", \"--crl-pem <file>\" \"\\n\\tload CRLs from PEM file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25211,21 +25273,21 @@
       "name": "--depth",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam depthParam = { xmlSecAppCmdLineTopicX509Certs, \"--depth\", NULL, \"--depth <number>\" \"\\n\\tmaximum certificates chain depth\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--des-key",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam desKeyParam = { xmlSecAppCmdLineTopicKeysMngr, \"--des-key\", \"--deskey\", \"--des-key[:<name>] <file>\" \"\\n\\tload DES key from binary file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "feature-gated-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--dtd-file",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam dtdFileParam = { xmlSecAppCmdLineTopicDSigCommon | xmlSecAppCmdLineTopicEncCommon, \"--dtd-file\", NULL, \"--dtd-file <file>\" \"\\n\\tload the specified file as the DTD\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25258,7 +25320,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledCipherRefUrisParam = { xmlSecAppCmdLineTopicEncCommon, \"--enabled-cipher-reference-uris\", NULL, \"--enabled-cipher-reference-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\" to restrict possible URI\" \"\\n\\tattribute values for the <enc:CipherReference> element\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25267,7 +25329,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledCipherRefUrisParam = { xmlSecAppCmdLineTopicEncCommon, \"--enabled-cipher-reference-uris\", NULL, \"--enabled-cipher-reference-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\", \\\"any\\\" to restrict possible URI\" \"\\n\\tattribute values for the <enc:CipherReference> element\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25276,7 +25338,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledKeyDataParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-key-data\", NULL, \"--enabled-key-data <list>\" \"\\n\\tcomma-separated list of key-data types to enable.\" \"\\n\\tExample:\" \"\\n\\t  rsa,key-value,x509  -> populates <RSAKeyValue> and keeps <X509Data>\" \"\\n\\t                         when <KeyValue/> and <X509Data/> placeholders\" \"\\n\\t                         are present in the template.\" \"\\n\\tUse \\\"--list-key-data\\\" to view full list of registered key data klasses.\" \"\\n\\tBy default, all registered key data are enabled.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25285,7 +25347,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledKeyDataParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-key-data\", NULL, \"--enabled-key-data <list>\" \"\\n\\tcomma-separated list of key-data types to enable.\" \"\\n\\tExample:\" \"\\n\\t  rsa,key-value,x509  -> populates <RSAKeyValue> and keeps <X509Data>\" \"\\n\\t                         when <KeyValue/> and <X509Data/> placeholders\" \"\\n\\t                         are present in the template.\" \"\\n\\tUse \\\"--list-key-data\\\" to view the full list of registered key data klasses.\" \"\\n\\tBy default, all registered key data are enabled.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25294,7 +25356,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledKeyInfoReferenceUrisParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-key-info-reference-uris\", NULL, \"--enabled-key-info-reference-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig11:KeyInfoReference> element.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25303,7 +25365,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledKeyInfoReferenceUrisParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-key-info-reference-uris\", NULL, \"--enabled-key-info-reference-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\", \\\"any\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig11:KeyInfoReference> element.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25312,7 +25374,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledRefUrisParam = { xmlSecAppCmdLineTopicDSigCommon, \"--enabled-reference-uris\", NULL, \"--enabled-reference-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig:Reference> element\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25321,7 +25383,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledRefUrisParam = { xmlSecAppCmdLineTopicDSigCommon, \"--enabled-reference-uris\", NULL, \"--enabled-reference-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\", \\\"any\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig:Reference> element\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25330,7 +25392,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledRetrievalMethodUrisParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-retrieval-method-uris\", NULL, \"--enabled-retrieval-method-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig:RetrievalMethod> element.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25339,7 +25401,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledRetrievalMethodUrisParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-retrieval-method-uris\", NULL, \"--enabled-retrieval-method-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\", \\\"any\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig:RetrievalMethod> element.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25373,7 +25435,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam hkdfKeyParam = { xmlSecAppCmdLineTopicKeysMngr, \"--hkdf-key\", \"--hkdfkey\", \"--hkdf-key[:<name>] <file>\" \"\\n\\tload HKDF key (IKM) from binary file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25382,7 +25444,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam hkdfKeyParam = { xmlSecAppCmdLineTopicKeysMngr, \"--hkdfkey\", \"--hkdf-key\", \"--hkdf-key[:<name>] <file>\" \"\\n\\tload HKDF key (IKM) from binary file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-surface",
+      "classification": "excluded-cli-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25398,7 +25460,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam hmacMinOutputLenParam = { xmlSecAppCmdLineTopicDSigCommon, \"--hmac-min-out-len\", NULL, \"--hmac-min-out-len <bits>\" \"\\n\\tsets minimum HMAC output length to <bits> (0 disables the check,\" \"\\n\\ta value above 1024 is capped at 1024)\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25407,7 +25469,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam hmacMinOutputLenParam = { xmlSecAppCmdLineTopicKeysMngr, \"--hmac-min-out-len\", NULL, \"--hmac-min-out-len <bits>\" \"\\n\\tsets minimum HMAC output length to <bits>\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagParamNameValue, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25448,7 +25510,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam keyInfoFlagsParam = { xmlSecAppCmdLineTopicDSigCommon | xmlSecAppCmdLineTopicEncCommon, \"--keyinfo-flags\", NULL, \"--keyinfo-flags <list>\" \"\\n\\tcomma separated list of the <dsig:KeyInfo /> processing flags to\" \"\\n\\tenable (or disable when prefixed with \\\"no-\\\") on top of the default flags:\" \"\\n\\t\\\"dont-stop-on-key-found\\\", \\\"stop-on-unknown-child\\\",\" \"\\n\\t\\\"keyvalue-stop-on-unknown-child\\\", \\\"retrieval-method-stop-on-unknown-href\\\",\" \"\\n\\t\\\"retrieval-method-stop-on-mismatch-href\\\", \\\"x509data-stop-on-unknown-child\\\",\" \"\\n\\t\\\"x509data-stop-on-unknown-cert\\\", \\\"x509data-stop-on-invalid-cert\\\",\" \"\\n\\t\\\"enckey-stop-on-failed-decryption\\\", \\\"stop-on-empty-node\\\".\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25456,7 +25518,7 @@
       "name": "--keys-file",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam keysFileParam = { xmlSecAppCmdLineTopicKeysMngr, \"--keys-file\", \"-k\", \"--keys-file <file>\" \"\\n\\tload keys from XML file\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "native-cli-provider-options"
     },
     {
       "kind": "cli-option",
@@ -25470,7 +25532,7 @@
       "name": "--max-encrypted-key-level",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam maxEncryptedKeyLevelParam = { xmlSecAppCmdLineTopicDSigCommon | xmlSecAppCmdLineTopicEncCommon, \"--max-encrypted-key-level\", NULL, \"--max-encrypted-key-level <level>\" \"\\n\\tsets the max depth level when processing encrypted keys, key agreements, etc.\" \"\\n\\tto <level>; default is 1\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25493,14 +25555,14 @@
       "name": "--node-name",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam nodeNameParam = { xmlSecAppCmdLineTopicDSigCommon | xmlSecAppCmdLineTopicEncCommon, \"--node-name\", NULL, \"--node-name [<namespace-uri>:]<name>\" \"\\n\\tset the operation start point to the first node\" \"\\n\\twith given <name> and <namespace> URI\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "native-cli-behavior-options"
     },
     {
       "kind": "cli-option",
       "name": "--node-xpath",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam nodeXPathParam = { xmlSecAppCmdLineTopicDSigCommon | xmlSecAppCmdLineTopicEncCommon, \"--node-xpath\", NULL, \"--node-xpath <expr>\" \"\\n\\tset the operation start point to the first node\" \"\\n\\tselected by the specified XPath expression\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25526,7 +25588,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam pbkdf2KeyParam = { xmlSecAppCmdLineTopicKeysMngr, \"--pbkdf2-key\", \"--pbkdf2key\", \"--pbkdf2-key[:<name>] <file>\" \"\\n\\tload PBKDF2 key from binary file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "planned-cli-options",
       "divergence": "master-surface"
     },
     {
@@ -25535,7 +25597,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam pbkdf2KeyParam = { xmlSecAppCmdLineTopicKeysMngr, \"--pbkdf2key\", \"--pbkdf2-key\", \"--pbkdf2-key[:<name>] <file>\" \"\\n\\tload Pbkdf2 key from binary file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-surface",
+      "classification": "excluded-cli-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25543,14 +25605,14 @@
       "name": "--pkcs12",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam pkcs12Param = { xmlSecAppCmdLineTopicKeysMngr, \"--pkcs12\", NULL, \"--pkcs12[:<name>] <file>\" \"\\n\\tload private key from pkcs12 file <file>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "native-cli-provider-options"
     },
     {
       "kind": "cli-option",
       "name": "--pkcs12-persist",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam pkcs12PersistParam = { xmlSecAppCmdLineTopicKeysMngr, \"--pkcs12-persist\", NULL, \"--pkcs12-persist\" \"\\n\\tpersist loaded private key\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "excluded-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25599,14 +25661,14 @@
       "name": "--privkey-openssl-engine",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam privkeyOpensslEngineParam = { xmlSecAppCmdLineTopicKeysMngr, \"--privkey-openssl-engine\", NULL, \"--privkey-openssl-engine[:<name>] <openssl-engine>;<openssl-key-id>[,<crtfile>[,<crtfile>[...]]]\" \"\\n\\tload private key by OpenSSL ENGINE interface; specify the name of engine\" \"\\n\\t(like with -engine params), the key specs (like with -inkey or -key params)\" \"\\n\\tand optionally certificates that verify this key\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "excluded-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--privkey-openssl-store",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam privkeyOpensslStoreParam = { xmlSecAppCmdLineTopicKeysMngr, \"--privkey-openssl-store\", NULL, \"--privkey-openssl-store[:<name>] <uri>\" \"\\n\\tload private key and certs through OpenSSL ossl_store interface (e.g. from HSM)\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "excluded-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25641,14 +25703,14 @@
       "name": "--pubkey-openssl-engine",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam pubkeyOpensslEngineParam = { xmlSecAppCmdLineTopicKeysMngr, \"--pubkey-openssl-engine\", NULL, \"--pubkey-openssl-engine[:<name>] <openssl-engine>;<openssl-key-id>[,<crtfile>[,<crtfile>[...]]]\" \"\\n\\tload public key by OpenSSL ENGINE interface; specify the name of engine\" \"\\n\\t(like with -engine params), the key specs (like with -inkey or -key params)\" \"\\n\\tand optionally certificates that verify this key\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "excluded-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--pubkey-openssl-store",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam pubkeyOpensslStoreParam = { xmlSecAppCmdLineTopicKeysMngr, \"--pubkey-openssl-store\", NULL, \"--pubkey-openssl-store[:<name>] <uri>\" \"\\n\\tload public key and certs through OpenSSL ossl_store interface (e.g. from HSM)\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "excluded-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25662,21 +25724,21 @@
       "name": "--pwd",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam pwdParam = { xmlSecAppCmdLineTopicKeysMngr, \"--pwd\", NULL, \"--pwd <password>\" \"\\n\\tthe password to use for reading keys and certs\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "native-cli-behavior-options"
     },
     {
       "kind": "cli-option",
       "name": "--relationship-legacy",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam relationshipLegacyParam = { xmlSecAppCmdLineTopicDSigCommon, \"--relationship-legacy\", NULL, \"--relationship-legacy\" \"\\n\\tuse the legacy Relationship transform behaviour: keep foreign namespace\" \"\\n\\tdeclarations (written as a single unprefixed xmlns=\\\"...\\\") and do not remove\" \"\\n\\ttext/comment nodes. This restores the pre-spec-conformance output for backward\" \"\\n\\tcompatibility with documents signed by older xmlsec versions.\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--repeat",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam repeatParam = { xmlSecAppCmdLineTopicCryptoConfig, \"--repeat\", \"-r\", \"--repeat <number>\" \"\\n\\trepeat the operation <number> times\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25684,7 +25746,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam sessionKeyParam = { xmlSecAppCmdLineTopicDSigSign | xmlSecAppCmdLineTopicEncEncrypt, \"--session-key\", NULL, \"--session-key <keyKlass>-<keySize>\" \"\\n\\tgenerate new session <keyKlass> key of <keySize> bits size\" \"\\n\\t(for example, \\\"--session des-192\\\" generates a new 192 bits\" \"\\n\\tDES key for DES3 encryption)\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-surface",
+      "classification": "native-cli-provider-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25693,7 +25755,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam sessionKeyParam = { xmlSecAppCmdLineTopicDSigSign | xmlSecAppCmdLineTopicEncEncrypt, \"--session-key\", NULL, \"--session-key <keyKlass>-<keySize>\" \"\\n\\tgenerate new session <keyKlass> key of <keySize> bits size\" \"\\n\\t(for example, \\\"--session-key aes-256\\\" generates a new 256 bits\" \"\\n\\tAES key for encryption)\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-surface",
+      "classification": "native-cli-provider-options",
       "divergence": "master-surface"
     },
     {
@@ -25701,28 +25763,28 @@
       "name": "--store-references",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam storeReferencesParam = { xmlSecAppCmdLineTopicDSigCommon, \"--store-references\", NULL, \"--store-references\" \"\\n\\tstore and print the result of <dsig:Reference/> element processing\" \"\\n\\tjust before calculating digest\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--store-signatures",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam storeSignaturesParam = { xmlSecAppCmdLineTopicDSigCommon, \"--store-signatures\", NULL, \"--store-signatures\" \"\\n\\tstore and print the result of <dsig:Signature> processing\" \"\\n\\tjust before calculating signature\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--transform-binary-chunk-size",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam transformBinChunkSizeParam = { xmlSecAppCmdLineTopicCryptoConfig, \"--transform-binary-chunk-size\", NULL, \"--transform-binary-chunk-size <size>\" \"\\n\\tsets the transforms binary processing chunk size to <size>; \" \"\\n\\tincreasing chunk size might improve performance at the expense\" \"\\n\\tof increased memory usage\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--transform-max-depth",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam transformMaxDepthParam = { xmlSecAppCmdLineTopicCryptoConfig, \"--transform-max-depth\", NULL, \"--transform-max-depth <depth>\" \"\\n\\tsets the max depth for transforms execution to <depth>; \" \"\\n\\tset to 0 to disable max depth check\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25766,28 +25828,28 @@
       "name": "--url-map",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam urlMapParam = { xmlSecAppCmdLineTopicDSigCommon | xmlSecAppCmdLineTopicEncCommon, \"--url-map\", NULL, \"--url-map:<url> <file>\" \"\\n\\tmaps a given <url> to the given <file> for loading external resources\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "native-cli-behavior-options"
     },
     {
       "kind": "cli-option",
       "name": "--verbose",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam verboseParam = { xmlSecAppCmdLineTopicGeneral, \"--verbose\", NULL, \"--verbose\" \"\\n\\tprint detailed error messages\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-verbose"
+      "classification": "native-cli-verbose"
     },
     {
       "kind": "cli-option",
       "name": "--verification-gmt-time",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam verificationGmtTimeParam = { xmlSecAppCmdLineTopicX509Certs, \"--verification-gmt-time\", NULL, \"--verification-gmt-time <time>\" \"\\n\\tthe GMT time in \\\"YYYY-MM-DD HH:MM:SS\\\" format\" \"\\n\\tused for certificates verification\", xmlSecAppCmdLineParamTypeGmtTime, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
       "name": "--verification-time",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam verificationTimeParam = { xmlSecAppCmdLineTopicX509Certs, \"--verification-time\", NULL, \"--verification-time <time>\" \"\\n\\tthe local time in \\\"YYYY-MM-DD HH:MM:SS\\\" format\" \"\\n\\tused for certificates verification\", xmlSecAppCmdLineParamTypeTime, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25801,7 +25863,7 @@
       "name": "--verify-keys",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam verifyKeysParam = { xmlSecAppCmdLineTopicKeysMngr, \"--verify-keys\", NULL, \"--verify-keys\" \"\\n\\tforce verification of public/private keys loaded from the command: keys are required\" \"\\n\\tto have a key certificate that will be verified against the certificates in the key store\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "planned-cli-options"
     },
     {
       "kind": "cli-option",
@@ -25824,7 +25886,7 @@
       "name": "--xxe",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam xxeParam = { xmlSecAppCmdLineTopicAll, \"--xxe\", NULL, \"--xxe\" \"\\n\\tenable External Entity resolution.\" \"\\n\\tWARNING: this may allow the reading of arbitrary files and URLs,\" \"\\n\\tcontrolled by the input XML document.  Use with caution!\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
-      "classification": "planned-cli-surface"
+      "classification": "excluded-cli-options"
     },
     {
       "kind": "deprecated-api",
@@ -26618,7 +26680,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26628,7 +26690,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26638,7 +26700,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26648,7 +26710,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26658,7 +26720,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26668,7 +26730,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26678,7 +26740,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26688,7 +26750,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26698,7 +26760,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26708,7 +26770,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26718,7 +26780,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26728,7 +26790,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26738,7 +26800,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26748,7 +26810,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26758,7 +26820,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26768,7 +26830,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26778,7 +26840,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26788,7 +26850,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26798,7 +26860,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26808,7 +26870,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26818,7 +26880,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26828,7 +26890,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26838,7 +26900,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -26848,7 +26910,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -27877,7 +27939,7 @@
         "#ifndef XMLSEC_NO_XMLENC"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -27890,7 +27952,7 @@
         "#ifndef XMLSEC_NO_XMLENC"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -28624,7 +28686,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -33270,7 +33332,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H",
         "#ifndef XMLSEC_NO_XSLT"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -33281,7 +33343,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H",
         "#ifndef XMLSEC_NO_XSLT"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -33292,7 +33354,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -33303,7 +33365,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -33314,7 +33376,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -33325,7 +33387,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -33336,7 +33398,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -33347,7 +33409,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -33358,7 +33420,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "binary-c-surface"
+      "classification": "planned-c-functions"
     },
     {
       "kind": "export-function",
@@ -33560,7 +33622,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -33592,7 +33654,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -33674,7 +33736,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -34083,7 +34145,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -34095,7 +34157,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -34430,7 +34492,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -34472,7 +34534,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -34794,7 +34856,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -35016,7 +35078,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -35245,7 +35307,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -35527,7 +35589,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -35689,7 +35751,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -35994,7 +36056,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -36903,7 +36965,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -37647,7 +37709,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -37733,7 +37795,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -39174,7 +39236,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "c-key-formats"
     },
     {
       "kind": "key-format",
@@ -39184,7 +39246,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "c-key-formats"
     },
     {
       "kind": "key-format",
@@ -39194,7 +39256,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "c-key-formats"
     },
     {
       "kind": "key-format",
@@ -39204,7 +39266,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "c-key-formats"
     },
     {
       "kind": "key-format",
@@ -39214,7 +39276,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "excluded-key-formats"
     },
     {
       "kind": "key-format",
@@ -39224,7 +39286,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "c-key-formats"
     },
     {
       "kind": "key-format",
@@ -39234,7 +39296,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "c-key-formats"
     },
     {
       "kind": "key-format",
@@ -39244,7 +39306,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "c-key-formats"
     },
     {
       "kind": "key-format",
@@ -39254,7 +39316,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "c-key-formats"
     },
     {
       "kind": "key-format",
@@ -39264,7 +39326,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "excluded-key-formats"
     },
     {
       "kind": "key-format",
@@ -39274,7 +39336,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-key-format-surface"
+      "classification": "c-key-formats"
     },
     {
       "kind": "macro",
@@ -39341,7 +39403,7 @@
         "#ifndef XMLSEC_BN_FROM_STRING_MAX_LEN"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39404,7 +39466,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39437,7 +39499,7 @@
         "# if defined(__GNUC__) || defined(__clang__)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39469,7 +39531,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39502,7 +39564,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39537,7 +39599,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39554,7 +39616,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40513,7 +40575,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40546,7 +40608,7 @@
         "# if defined(__GNUC__) || defined(__clang__)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40578,7 +40640,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40611,7 +40673,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40646,7 +40708,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40663,7 +40725,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40724,7 +40786,7 @@
         "# if defined(__GNUC__) || defined(__clang__)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40757,7 +40819,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40773,7 +40835,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40824,7 +40886,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40859,7 +40921,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40878,7 +40940,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40896,7 +40958,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40913,7 +40975,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -43305,7 +43367,7 @@
         "#ifndef XMLSEC_VERSION_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -43339,7 +43401,7 @@
         "#ifndef XMLSEC_VERSION_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -43383,7 +43445,7 @@
         "#ifndef XMLSEC_VERSION_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -43471,7 +43533,7 @@
         "#if defined(WIN32) || defined(_WIN32) || defined(__CYGWIN__) || defined(__MINGW32__) || defined(__MINGW64__) || defined(WINDOWS) || defined(_WINDOWS) || defined(_MSC_VER)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -47942,7 +48004,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -48850,7 +48912,7 @@
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -59110,7 +59172,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -59430,7 +59492,7 @@
       "conditions": [
         "#ifndef XMLSEC_DL_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59440,7 +59502,7 @@
       "conditions": [
         "#ifndef XMLSEC_IO_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59450,7 +59512,7 @@
       "conditions": [
         "#ifndef XMLSEC_IO_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59460,7 +59522,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59470,7 +59532,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59480,7 +59542,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59490,7 +59552,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59500,7 +59562,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59510,7 +59572,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59520,7 +59582,7 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59530,7 +59592,7 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59540,7 +59602,7 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59550,7 +59612,7 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59560,7 +59622,7 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "registry",
@@ -59570,7 +59632,7 @@
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
-      "classification": "planned-registry-surface"
+      "classification": "c-registry-functions"
     },
     {
       "kind": "struct-layout",
@@ -59603,7 +59665,7 @@
         "#ifndef XMLSEC_PRIVATE_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59668,7 +59730,7 @@
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59724,7 +59786,7 @@
         "#ifndef XMLSEC_KEYINFO_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59748,7 +59810,7 @@
         "#ifndef XMLSEC_KEYS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59822,7 +59884,7 @@
         "#ifndef XMLSEC_NODESET_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59874,7 +59936,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59910,7 +59972,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -60983,7 +61045,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61006,7 +61068,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61015,7 +61077,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61171,7 +61233,7 @@
       "source": "src/strings.c",
       "detail": "concatkdf",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61369,7 +61431,7 @@
       "source": "src/strings.c",
       "detail": "encapsulation-mechanism",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61483,7 +61545,7 @@
       "source": "src/strings.c",
       "detail": "hkdf",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61695,7 +61757,7 @@
       "source": "src/strings.c",
       "detail": "pbkdf2",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62210,7 +62272,7 @@
       "source": "src/strings.c",
       "detail": "Seed",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62333,7 +62395,7 @@
       "source": "src/strings.c",
       "detail": "EdDSAContextString",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62351,7 +62413,7 @@
       "source": "src/strings.c",
       "detail": "EncapsulationMechanism",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62521,7 +62583,7 @@
       "source": "src/strings.c",
       "detail": "MLDSAContextString",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62714,7 +62776,7 @@
       "source": "src/strings.c",
       "detail": "SLHDSAContextString",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62895,7 +62957,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/10/xml-exc-c14n#WithComments",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62957,7 +63019,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -63040,7 +63102,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more/xptr",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     }
   ]
