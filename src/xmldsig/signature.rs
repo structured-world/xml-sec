@@ -581,10 +581,11 @@ pub(crate) fn verify_rsa_signature_spki_primitive(
 /// `signed_data` whose `DigestInfo` omits the digest algorithm's parameters
 /// rather than encoding them as ASN.1 NULL (RFC 8017 section 9.2), as some
 /// older implementations wrote it. The rest must be the exact DER encoding
-/// of the expected digest. RSA-PSS and other methods never match.
+/// of the expected digest. The check is `structured_pkix::rsa`'s, for SHA-1
+/// and SHA-2; RSA-PSS, MD5, RIPEMD-160 and other methods never match.
 ///
 /// # Errors
-/// An SPKI that is not a readable RSA key.
+/// An SPKI that is not a readable RSA key, or a refused work charge.
 #[cfg(feature = "rustcrypto")]
 pub(crate) fn verify_rsa_pkcs1_absent_digest_parameters(
     algorithm: SignatureAlgorithm,
@@ -593,68 +594,35 @@ pub(crate) fn verify_rsa_pkcs1_absent_digest_parameters(
     signature_value: &[u8],
     session: &CertificateSession,
 ) -> Result<bool, SignatureVerificationError> {
-    let (scheme, digest): (rsa::Pkcs1v15Sign, Vec<u8>) = match algorithm {
-        #[cfg(feature = "legacy-algorithms")]
-        SignatureAlgorithm::RsaMd5 => (
-            rsa::Pkcs1v15Sign::new::<md5::Md5>(),
-            md5::Md5::digest(signed_data).to_vec(),
-        ),
-        #[cfg(feature = "legacy-algorithms")]
-        SignatureAlgorithm::RsaRipemd160 => (
-            rsa::Pkcs1v15Sign::new::<ripemd::Ripemd160>(),
-            ripemd::Ripemd160::digest(signed_data).to_vec(),
-        ),
-        SignatureAlgorithm::RsaSha1 => (
-            rsa::Pkcs1v15Sign::new::<Sha1>(),
-            Sha1::digest(signed_data).to_vec(),
-        ),
-        SignatureAlgorithm::RsaSha224 => (
-            rsa::Pkcs1v15Sign::new::<Sha224>(),
-            Sha224::digest(signed_data).to_vec(),
-        ),
-        SignatureAlgorithm::RsaSha256 => (
-            rsa::Pkcs1v15Sign::new::<Sha256>(),
-            Sha256::digest(signed_data).to_vec(),
-        ),
-        SignatureAlgorithm::RsaSha384 => (
-            rsa::Pkcs1v15Sign::new::<Sha384>(),
-            Sha384::digest(signed_data).to_vec(),
-        ),
-        SignatureAlgorithm::RsaSha512 => (
-            rsa::Pkcs1v15Sign::new::<Sha512>(),
-            Sha512::digest(signed_data).to_vec(),
-        ),
+    use structured_pkix::algorithm::digest::Algorithm;
+    use structured_pkix::rsa::{Error, Scheme, verify_prehash};
+    let (hash, digest): (Algorithm, Vec<u8>) = match algorithm {
+        SignatureAlgorithm::RsaSha1 => (Algorithm::Sha1, Sha1::digest(signed_data).to_vec()),
+        SignatureAlgorithm::RsaSha224 => (Algorithm::Sha224, Sha224::digest(signed_data).to_vec()),
+        SignatureAlgorithm::RsaSha256 => (Algorithm::Sha256, Sha256::digest(signed_data).to_vec()),
+        SignatureAlgorithm::RsaSha384 => (Algorithm::Sha384, Sha384::digest(signed_data).to_vec()),
+        SignatureAlgorithm::RsaSha512 => (Algorithm::Sha512, Sha512::digest(signed_data).to_vec()),
         _ => return Ok(false),
     };
-    let Some(prefix) = absent_parameters_prefix(&scheme.prefix) else {
-        return Ok(false);
-    };
-    let key = software_rsa_public_key(session, public_key_spki_der)?;
-    let scheme = rsa::Pkcs1v15Sign {
-        hash_len: scheme.hash_len,
-        prefix: prefix.into_boxed_slice(),
-    };
-    Ok(key.verify(scheme, &digest, signature_value).is_ok())
-}
-
-/// The `DigestInfo` prefix of `prefix` without the digest algorithm's NULL
-/// parameters: `SEQUENCE { SEQUENCE { OID }, OCTET STRING }` with both
-/// lengths two octets shorter. `None` for any other layout.
-#[cfg(feature = "rustcrypto")]
-fn absent_parameters_prefix(prefix: &[u8]) -> Option<Vec<u8>> {
-    let [0x30, outer, 0x30, inner, 0x06, oid_length, rest @ ..] = prefix else {
-        return None;
-    };
-    let (oid, tail) = rest.split_at_checked(usize::from(*oid_length))?;
-    let [0x05, 0x00, 0x04, digest_length] = tail else {
-        return None;
-    };
-    let mut without = Vec::with_capacity(prefix.len() - 2);
-    without.extend_from_slice(&[0x30, outer.checked_sub(2)?, 0x30, inner.checked_sub(2)?]);
-    without.extend_from_slice(&[0x06, *oid_length]);
-    without.extend_from_slice(oid);
-    without.extend_from_slice(&[0x04, *digest_length]);
-    Some(without)
+    let key = read_rsa_public_key(session, public_key_spki_der, None)?;
+    match verify_prehash(
+        key,
+        Scheme::Pkcs1v15AbsentParameters(hash),
+        &digest,
+        signature_value,
+        session.memory(),
+    ) {
+        Ok(verified) => Ok(verified),
+        Err(Error::Resource(reason)) => Err(key_read_error(
+            session,
+            &structured_pkix::Error::resource(reason, "rsa signature", 0),
+        )),
+        Err(Error::InvalidKey | Error::UnsupportedSize) => {
+            Err(SignatureVerificationError::InvalidKeyDer)
+        }
+        // A digest the shared check does not take is a form it never matches.
+        Err(_) => Ok(false),
+    }
 }
 
 /// Verify an `XMLDSig` DSA-SHA1 or DSA-SHA256 signature using a DER SPKI public key.
@@ -1478,22 +1446,6 @@ mod tests {
             )
             .unwrap()
         );
-    }
-
-    #[cfg(feature = "rustcrypto")]
-    #[test]
-    fn the_absent_parameter_prefix_drops_only_the_null() {
-        // SHA-256's DigestInfo prefix with NULL parameters (RFC 8017 section
-        // 9.2 note 1) loses `05 00` and two octets from each length.
-        let with_null = rsa::Pkcs1v15Sign::new::<Sha256>().prefix;
-        assert_eq!(
-            absent_parameters_prefix(&with_null).unwrap(),
-            [
-                0x30, 0x2f, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
-                0x01, 0x04, 0x20
-            ]
-        );
-        assert_eq!(absent_parameters_prefix(&[0x30, 0x01]), None);
     }
 
     #[test]
