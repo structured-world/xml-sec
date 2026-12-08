@@ -35,6 +35,15 @@ fn run(
     }
     let invocation = match args::Invocation::parse(program.into_iter().chain(command).chain(args)) {
         Ok(invocation) => invocation,
+        Err(error @ (ParseError::UnknownCommand(_) | ParseError::MissingCommand)) => {
+            // libxmlsec1 follows the error with its usage on stdout
+            // (apps/xmlsec.c, main); a usage that cannot be written changes
+            // nothing, the process fails either way.
+            let status = failure(stderr, &error);
+            match commands::help(stdout).map(|()| stdout.flush()) {
+                Ok(_) | Err(_) => return status,
+            }
+        }
         Err(error) => return failure(stderr, &error),
     };
     match commands::execute(&invocation, stdout, stderr) {

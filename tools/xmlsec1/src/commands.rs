@@ -43,138 +43,15 @@ use xml_sec_xml_input::lexical::{escape_attribute, escape_text};
 
 use crate::{
     Command, Invocation,
-    args::{Arity, HelpTarget, OPTION_SPECS},
+    args::{
+        Arity, DECRYPT_OPTIONS, ENCRYPT_OPTIONS, GENERIC_OPTIONS, HelpTarget, KEYS_OPTIONS,
+        OPTION_SPECS, SIGN_OPTIONS, VERIFY_OPTIONS,
+    },
     capabilities::{self, KEY_DATA, TRANSFORMS},
     key_material,
     utc_facts::UtcFacts,
 };
 
-const GENERIC_OPTIONS: &[&str] = &[
-    // These options only select this fixed backend or control diagnostics; none
-    // authorizes the core library to discover configuration or external data.
-    "crypto",
-    "crypto-config",
-    "xpath-ops-limit",
-    "uri-read-bytes-limit",
-    "verbose",
-    "print-crypto-library-errors",
-    "help",
-];
-const SIGN_OPTIONS: &[&str] = &[
-    "pubkey-pem",
-    "pubkey-der",
-    "xml-backend",
-    "print-debug",
-    "print-xml-debug",
-    "output",
-    "ignore-manifests",
-    "privkey-pem",
-    "privkey-der",
-    "pkcs8-pem",
-    "pkcs8-der",
-    "pkcs12",
-    "hmac-key",
-    "keys-file",
-    "pwd",
-    "lax-key-search",
-    "node-id",
-    "node-name",
-    "node-xpath",
-    "id-attr",
-    "add-id-attr",
-    "url-map",
-    "enable-visa3d-hack",
-    "enable-asn1-signatures-hack",
-    "max-key-info-children",
-];
-const VERIFY_OPTIONS: &[&str] = &[
-    "privkey-pem",
-    "privkey-der",
-    "pkcs8-pem",
-    "pkcs8-der",
-    "pwd",
-    "xml-backend",
-    "print-debug",
-    "print-xml-debug",
-    "pubkey-pem",
-    "pubkey-der",
-    "pubkey-cert-pem",
-    "pubkey-cert-der",
-    "hmac-key",
-    "keys-file",
-    "trusted-pem",
-    "trusted-der",
-    "untrusted-pem",
-    "untrusted-der",
-    "enabled-reference-uris",
-    "enabled-retrieval-method-uris",
-    "ignore-manifests",
-    "lax-key-search",
-    "verify-crls",
-    "utc-facts",
-    "X509-skip-time-checks",
-    "X509-skip-strict-checks",
-    "insecure",
-    "verification-time",
-    "depth",
-    "node-id",
-    "node-name",
-    "node-xpath",
-    "id-attr",
-    "add-id-attr",
-    "url-map",
-    "enable-visa3d-hack",
-    "enable-asn1-signatures-hack",
-    "max-key-info-children",
-];
-const ENCRYPT_OPTIONS: &[&str] = &[
-    #[cfg(feature = "legacy-algorithms")]
-    "des-key",
-    "xml-backend",
-    "print-debug",
-    "print-xml-debug",
-    "output",
-    "binary-data",
-    "xml-data",
-    "aes-key",
-    "keys-file",
-    "pubkey-pem",
-    "pubkey-der",
-    "pubkey-cert-pem",
-    "pubkey-cert-der",
-    "lax-key-search",
-    "node-id",
-    "node-name",
-    "node-xpath",
-    "id-attr",
-    "add-id-attr",
-    "session-key",
-    "max-key-info-children",
-];
-const DECRYPT_OPTIONS: &[&str] = &[
-    #[cfg(feature = "legacy-algorithms")]
-    "des-key",
-    "xml-backend",
-    "print-debug",
-    "print-xml-debug",
-    "output",
-    "aes-key",
-    "keys-file",
-    "privkey-pem",
-    "privkey-der",
-    "pkcs8-pem",
-    "pkcs8-der",
-    "pkcs12",
-    "pwd",
-    "lax-key-search",
-    "node-id",
-    "node-name",
-    "node-xpath",
-    "id-attr",
-    "add-id-attr",
-    "max-key-info-children",
-];
-const KEYS_OPTIONS: &[&str] = &["gen-key"];
 const XMLDSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const XMLENC_NS: &str = "http://www.w3.org/2001/04/xmlenc#";
 const XMLDSIG11_NS: &str = "http://www.w3.org/2009/xmldsig11#";
@@ -321,7 +198,7 @@ pub fn execute(
     }
 }
 
-fn help(output: &mut dyn Write) -> Result<(), CommandError> {
+pub(crate) fn help(output: &mut dyn Write) -> Result<(), CommandError> {
     writeln!(output, "Usage: xmlsec1 <command> [options] [files]").map_err(stdout_error)?;
     write_command_list(PRIMARY_COMMANDS, output)
 }
@@ -944,7 +821,6 @@ fn sign_with_policy(
 ) -> Result<(), CommandError> {
     validate_options(invocation, SIGN_OPTIONS)?;
     let xml_backend = selected_xml_backend(invocation)?;
-    validate_supported_selectors(invocation, &["node-id", "id-attr", "add-id-attr"])?;
     let password = invocation.password_bytes();
     // This binary is an explicit libxmlsec1 compatibility boundary. Its sign
     // and verify commands must bind XPath here() identically for round trips.
@@ -1930,8 +1806,6 @@ fn verification_key_source(
 fn verify(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), CommandError> {
     validate_options(invocation, VERIFY_OPTIONS)?;
     let xml_backend = selected_xml_backend(invocation)?;
-    validate_supported_selectors(invocation, &["node-id", "id-attr", "add-id-attr"])?;
-    reject_unimplemented_verification_policy(invocation)?;
     let key_options = verify_key_options(invocation)?;
     let lax_key_search = invocation.flag("lax-key-search");
     let policy = xmlsec_compatibility_verification_policy(invocation);
@@ -3432,10 +3306,6 @@ fn encrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
     let provider = selected_provider(invocation)?;
     validate_options(invocation, ENCRYPT_OPTIONS)?;
     let xml_backend = selected_xml_backend(invocation)?;
-    validate_supported_selectors(
-        invocation,
-        &["node-id", "node-name", "id-attr", "add-id-attr"],
-    )?;
     let has_binary_data = invocation.last_value("binary-data").is_some();
     let has_xml_data = invocation.last_value("xml-data").is_some();
     if has_binary_data == has_xml_data {
@@ -5234,7 +5104,6 @@ fn decrypt_with_private_keys(
 fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), CommandError> {
     validate_options(invocation, DECRYPT_OPTIONS)?;
     let xml_backend = selected_xml_backend(invocation)?;
-    validate_supported_selectors(invocation, &["node-id", "id-attr", "add-id-attr"])?;
     let mut policy = xmlsec_compatibility_decryption_policy();
     policy.resources = xmlsec_compatibility_resources(invocation);
     let xml = read_input(invocation, policy.resources.max_xml_document_bytes)?;
@@ -6799,39 +6668,6 @@ fn write_secret_file(path: &OsStr, bytes: &[u8]) -> Result<(), CommandError> {
         path: PathBuf::from(path),
         source,
     })
-}
-
-fn validate_supported_selectors(
-    invocation: &Invocation,
-    supported: &[&str],
-) -> Result<(), CommandError> {
-    for name in [
-        "node-id",
-        "node-name",
-        "node-xpath",
-        "id-attr",
-        "add-id-attr",
-    ] {
-        if !supported.contains(&name) && invocation.options.contains_key(name) {
-            return Err(CommandError::UnsupportedOption(name.into()));
-        }
-    }
-    Ok(())
-}
-
-fn reject_unimplemented_verification_policy(invocation: &Invocation) -> Result<(), CommandError> {
-    for name in [
-        "enabled-reference-uris",
-        "enabled-retrieval-method-uris",
-        "X509-skip-time-checks",
-        "verification-time",
-        "depth",
-    ] {
-        if invocation.options.contains_key(name) {
-            return Err(CommandError::UnsupportedOption(name.into()));
-        }
-    }
-    Ok(())
 }
 
 fn stdout_error(source: std::io::Error) -> CommandError {
