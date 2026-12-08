@@ -4262,7 +4262,10 @@ impl VerifyingKey for PolicyVerifyingKey<'_, '_> {
         }
         // A signature the standard check refused may still carry a DigestInfo
         // without parameters, which the policy admits; the built-in backends
-        // check that form with the key's SPKI.
+        // check that form with the key's SPKI. A provider that verifies with
+        // its own module (aws-lc-fips) never reaches this key hook and keeps
+        // refusing the form, as libxmlsec1's backends other than OpenSSL do;
+        // NULL-parameter signatures verify there as usual.
         #[cfg(feature = "rustcrypto")]
         {
             let Some(spki) = self.key.verification_spki(algorithm)? else {
