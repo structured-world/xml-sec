@@ -54,6 +54,18 @@ static const char rsaSha256[] =
     "fbbcc8da997fb9f90aed6a1065670c15d4fa4331e6872f0d797bd4a6b74d859428ae70873636336c96ae6a7999b9"
     "df6fb7a19ca674ca5958d59f78ed8247c07711e99747e60a7f28";
 
+#if XS_MASTER_BEHAVIOR
+/* The same, its DigestInfo without the SHA-256 NULL parameters, as some older
+ * implementations wrote it */
+static const char rsaSha256AbsentParams[] =
+    "4833a997ce7e46a3721f9cbcb3b67f7873f2fabe76f62b372a2f0bf403a5b9e18149863755d7fcfb7deae58f6549"
+    "6c1122829be688e990f144c3312c57a0d90b1a3e25436e8a79b87081f6d45a11f6a938309d4403fe152759991c3d"
+    "cb8c1393df9633fe614e01d21e7131258fd5a99a5c2990c0956ff6bed6322a2d2b293241da018b77b801df91256f"
+    "afef6bc2dbb253c9ca4088355a15df2fb8f937d3302aad053bc371fa9538e568296c195f16efe139a5ef0287fffe"
+    "c68adf5ac5bf3c36ab1e651c4fcef8e54b5492bf6d067b8e2209b440802e83a4a112e50f29dc3ddb8b0bfd31e878"
+    "e1aec403380d0a780100719d2bcbcfe5b3cd642bd4d2190495e2";
+#endif
+
 /* RSA-PSS with SHA-256, MGF1-SHA-256 and a 32-byte salt by the same key */
 static const char rsaPssSha256[] =
     "55f1abc75c214e3f3b80a69ae82f6aea50c9b2bed29bde1fa169b9bbe5d085f01f0d5738f8655ddd914a4ce8c506"
@@ -139,13 +151,16 @@ static xmlSecKeyPtr read_key(xmlSecKeyDataId id, const char *xml) {
     return key;
 }
 
-/* Verifies the signature `hex`, tampered in its first byte when asked. */
-static void verify(xmlSecTransformId id, xmlSecKeyPtr key, const char *hex, int tamper) {
+/* Verifies the signature `hex` under the transform context's `flags`,
+ * tampered in its first byte when asked. */
+static void verify_with(xmlSecTransformId id, xmlSecKeyPtr key, const char *hex, int tamper,
+                        unsigned int flags) {
     xmlSecByte value[512];
     xmlSecSize size = unhex(hex, value);
     int ret;
     xmlSecTransformCtxPtr ctx = xmlSecTransformCtxCreate();
     xmlSecTransformPtr transform = xmlSecTransformCtxCreateAndAppend(ctx, id);
+    ctx->flags = flags;
     transform->operation = xmlSecTransformOperationVerify;
     printf("  set key: %d\n", xmlSecTransformSetKey(transform, key));
     /* C leaves the order of argument evaluation unspecified, so a call and
@@ -158,6 +173,11 @@ static void verify(xmlSecTransformId id, xmlSecKeyPtr key, const char *hex, int 
     ret = xmlSecTransformVerify(transform, value, size, ctx);
     printf("  verify%s: %d status=%d\n", tamper ? " tampered" : "", ret, transform->status);
     xmlSecTransformCtxDestroy(ctx);
+}
+
+/* Verifies the signature `hex`, tampered in its first byte when asked. */
+static void verify(xmlSecTransformId id, xmlSecKeyPtr key, const char *hex, int tamper) {
+    verify_with(id, key, hex, tamper, 0);
 }
 
 static void check(xmlSecTransformId id, xmlSecKeyPtr key, xmlSecKeyPtr other, const char *hex) {
@@ -237,6 +257,20 @@ int main(void) {
     check(xmlSecTransformRsaPssSha256Id, rsa, ec, rsaPssSha256);
     check(xmlSecTransformEcdsaSha256Id, ec, rsa, ecdsaSha256);
     check(xmlSecTransformDsaSha256Id, dsa, rsa, dsaSha256);
+#if XS_MASTER_BEHAVIOR
+    /* master accepts a DigestInfo without its NULL parameters when the
+     * transform context's flag asks for it, without a signature context. */
+    XS_MASTER_BEGIN();
+    printf("rsa-sha256 absent digest params\n");
+    verify_with(xmlSecTransformRsaSha256Id, rsa, rsaSha256AbsentParams, 0, 0);
+    verify_with(xmlSecTransformRsaSha256Id, rsa, rsaSha256AbsentParams, 0,
+                XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS);
+    verify_with(xmlSecTransformRsaSha256Id, rsa, rsaSha256AbsentParams, 1,
+                XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS);
+    verify_with(xmlSecTransformRsaSha256Id, rsa, rsaSha256, 0,
+                XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS);
+    XS_MASTER_END();
+#endif
 
     xmlSecKeyDestroy(rsa);
     xmlSecKeyDestroy(ec);
