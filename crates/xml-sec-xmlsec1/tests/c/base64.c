@@ -92,9 +92,14 @@ int main(void) {
         decode(inputs[ii]);
     }
     /* A base64 character after the padding and a byte outside the alphabet
-     * are refused for different reasons. */
+     * are refused for different reasons; the release reports both as a
+     * non-base64 character, master names the data after the padding. */
     xmlSecErrorsSetCallback(record);
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     decode("Zg=A");
+    XS_MASTER_END();
+#endif
     decode("Zm9v!");
     xmlSecErrorsSetCallback(NULL);
     printf("decode too small: %d\n",xmlSecBase64Decode_ex(BAD_CAST "Zm9v", small, sizeof(small), &written));

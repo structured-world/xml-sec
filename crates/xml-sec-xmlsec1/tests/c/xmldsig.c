@@ -96,7 +96,7 @@ static xmlDocPtr signed_template(xmlSecTransformId method) {
     xmlDocPtr doc = xsReadMemory(payload, (int)strlen(payload), "doc.xml", NULL, 0);
     xmlNodePtr signature = xmlSecTmplSignatureCreate(doc, xmlSecTransformExclC14NId, method, NULL);
     /* The payload's Id is an ID only once the caller registers it. */
-    xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+    xsTestAddIDs(doc, ids);
     xmlNodePtr reference = xmlSecTmplSignatureAddReference(signature, xmlSecTransformSha256Id,
                                                            NULL, BAD_CAST "#data", NULL);
     xmlSecTmplReferenceAddTransform(reference, xmlSecTransformEnvelopedId);
@@ -398,7 +398,7 @@ static void manifest(void) {
     object = xmlSecTmplSignatureAddObject(signature, NULL, NULL, NULL);
     list = xmlSecTmplObjectAddManifest(object, BAD_CAST "manifest");
     xmlSecTmplManifestAddReference(list, xmlSecTransformSha256Id, NULL, BAD_CAST "#data", NULL);
-    xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+    xsTestAddIDs(doc, ids);
     printf("manifest\n");
     ctx->signKey = hmac_key();
     printf("  sign: %d\n", xmlSecDSigCtxSign(ctx, signature));
@@ -468,7 +468,7 @@ static xmlDocPtr kem_document(const char *file) {
         return NULL;
     }
     doc = xsReadMemory((const char *)bytes, (int)strlen((const char *)bytes), "vector.xml", NULL, 0);
-    xmlSecAddIDsWithNs(doc, NULL, ids, NULL);
+    xsTestAddIDs(doc, ids);
     return doc;
 }
 
@@ -549,6 +549,10 @@ int main(void) {
     detached_added();
     detached_fragment();
     manifest();
+    /* ML-KEM key transport is master's: the release reads none of these
+     * keys. A runtime test keeps the functions compiled in both builds. */
+    if (XS_MASTER_BEHAVIOR) {
+    XS_MASTER_BEGIN();
     kem_signature_vector("enveloping-sha256-hmac-sha256-kt-ml-kem-512", "ml-kem-512-key.pem",
                          "TestKeyName-ml-kem-512");
     kem_signature_vector("enveloping-sha256-hmac-sha256-kt-ml-kem-768", "ml-kem-768-key.pem",
@@ -557,6 +561,8 @@ int main(void) {
                          "TestKeyName-ml-kem-1024");
     kem_signature_round_trip("enveloping-sha256-hmac-sha256-kt-ml-kem-512", "ml-kem-512-pubkey.pem",
                              "ml-kem-512-key.pem", "TestKeyName-ml-kem-512");
+    XS_MASTER_END();
+    }
 
     doc = sign("hmac sign", xmlSecTransformHmacSha256Id, hmac_key());
     verify("hmac verify", doc, hmac_key(), 0);

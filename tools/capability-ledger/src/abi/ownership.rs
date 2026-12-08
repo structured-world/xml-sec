@@ -123,10 +123,26 @@ pub(super) struct Parameter {
     pub(super) output: bool,
 }
 
+/// The other libxmlsec1 build, as the committed baseline records it: one
+/// rules file serves both builds, so a rule or an unmarked export that only
+/// the other build needs is not stale.
+pub(super) struct OtherBuild<'a> {
+    /// The ledger items the other build declares.
+    pub(super) ledger: Vec<&'a LedgerEntry>,
+    /// The functions whose ownership the other side records.
+    pub(super) functions: BTreeSet<String>,
+    /// The exports without a declaration the other side records.
+    pub(super) undeclared: BTreeSet<String>,
+}
+
+/// Classifies the exports of one build. With `other`, a rule or an unmarked
+/// export neither build uses fails; without it (the first build ever
+/// measured) staleness is not judged.
 pub(super) fn classify(
     rules: &Rules,
     ledger: &[LedgerEntry],
     libraries: &[Library],
+    other: Option<&OtherBuild<'_>>,
 ) -> Result<Vec<Function>, String> {
     if rules.schema_version != 1 {
         return Err(format!(
@@ -144,7 +160,11 @@ pub(super) fn classify(
             rule.id
         ));
     }
-    check_unmarked(&rules.unmarked_exports, libraries)?;
+    check_unmarked(
+        &rules.unmarked_exports,
+        libraries,
+        other.map(|other| &other.undeclared),
+    )?;
     let pointer_types = pointer_typedefs(ledger);
     let exported: BTreeSet<&str> = libraries
         .iter()
@@ -187,12 +207,30 @@ pub(super) fn classify(
             return Err(format!("{} is declared twice", item.name));
         }
     }
-    classifier.finish()?;
+    if let Some(other) = other {
+        let other_types = pointer_typedefs(other.ledger.iter().copied());
+        for item in other.ledger.iter().filter(|item| {
+            matches!(
+                item.kind.as_str(),
+                "export-function" | "backend-api" | "internal-export"
+            ) && other.functions.contains(&item.name)
+        }) {
+            let signature = signature(&item.name, &item.detail, &other_types)?;
+            classifier.mark(&item.name, &signature, &other_types);
+        }
+    }
+    classifier.finish(other.is_some())?;
     Ok(functions.into_values().collect())
 }
 
-/// The listed unmarked exports are exactly the exports without a declaration.
-fn check_unmarked(groups: &[UnmarkedExports], libraries: &[Library]) -> Result<(), String> {
+/// The listed unmarked exports are exactly the exports without a declaration:
+/// every one of this build is listed, and, when the other build is known, a
+/// listed name neither build exports undeclared is stale.
+fn check_unmarked(
+    groups: &[UnmarkedExports],
+    libraries: &[Library],
+    other: Option<&BTreeSet<String>>,
+) -> Result<(), String> {
     let mut ids = BTreeSet::new();
     let mut listed = BTreeSet::new();
     for group in groups {
@@ -227,7 +265,14 @@ fn check_unmarked(groups: &[UnmarkedExports], libraries: &[Library]) -> Result<(
             unlisted.join(", ")
         ));
     }
-    let stale: Vec<&str> = listed.difference(&undeclared).copied().collect();
+    let Some(other) = other else {
+        return Ok(());
+    };
+    let stale: Vec<&str> = listed
+        .difference(&undeclared)
+        .copied()
+        .filter(|name| !other.contains(*name))
+        .collect();
     if !stale.is_empty() {
         return Err(format!(
             "unmarked exports that are declared or not exported: {}",
@@ -306,13 +351,36 @@ impl Classifier<'_> {
         })
     }
 
-    /// Every pointer the exports hand out is covered, and every rule is used.
-    fn finish(self) -> Result<(), String> {
+    /// Marks the rules a function of the other build uses, as
+    /// [`Self::function`] would select them, without classifying it: its own
+    /// run does that.
+    fn mark(&mut self, name: &str, signature: &Signature, pointer_types: &BTreeSet<String>) {
+        if is_pointer(&signature.return_type, pointer_types)
+            && let Some(matcher) = self
+                .returns
+                .iter()
+                .find(|matcher| matcher.matches(name, &signature.return_type))
+        {
+            self.used.insert(matcher.id);
+        }
+        for matcher in self.outputs.iter().chain(&self.adopts) {
+            if matcher.matches(name, &signature.return_type) {
+                self.used.insert(matcher.id);
+            }
+        }
+    }
+
+    /// Every pointer the exports hand out is covered, and, when `judged`,
+    /// every rule is used by one of the builds.
+    fn finish(self, judged: bool) -> Result<(), String> {
         if !self.unclassified.is_empty() {
             return Err(format!(
                 "no ownership rule covers: {}",
                 self.unclassified.join(", ")
             ));
+        }
+        if !judged {
+            return Ok(());
         }
         let stale: Vec<&str> = self
             .returns
@@ -441,9 +509,9 @@ fn parameter(selector: &str, name: &str, signature: &Signature) -> Result<String
 }
 
 /// The typedef names that are pointers (to data or to functions).
-fn pointer_typedefs(ledger: &[LedgerEntry]) -> BTreeSet<String> {
+fn pointer_typedefs<'a>(ledger: impl IntoIterator<Item = &'a LedgerEntry>) -> BTreeSet<String> {
     ledger
-        .iter()
+        .into_iter()
         .filter(|item| item.kind == "typedef")
         .filter(|item| {
             let pointer = Regex::new(&format!(r"\*\s*{}\b", regex::escape(&item.name)))

@@ -1,4 +1,4 @@
-use super::{Build, head, lines, newest_release};
+use super::{Build, LIBXSLT_TAGS, OPENSSL_TAGS, XMLSEC1_TAGS, head, lines, newest_release};
 use crate::repo::{Run, Step};
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::ExitStatus;
@@ -15,8 +15,33 @@ fn the_newest_release_is_the_highest_version_not_the_last_listed() {
     let listing =
         format!("{A}\trefs/tags/v1.1.10\n{B}\trefs/tags/v1.1.9\n{C}\trefs/tags/v1.0.99\n");
     assert_eq!(
-        newest_release(&listing, "v"),
+        newest_release(&listing, LIBXSLT_TAGS),
         Some(("1.1.10".into(), A.into()))
+    );
+}
+
+#[test]
+fn libxmlsec1_releases_join_their_numbers_with_underscores() {
+    // libxmlsec1 tags its releases `xmlsec_1_3_13`; its release candidates
+    // (`xmlsec_1_3_13-rc1`, `xmlsec_1_3_1_rc1`) and the old `xmlsec-1_2_9`
+    // spelling are not releases of the current series, and the version
+    // prints with dots.
+    let listing = format!(
+        "{A}\trefs/tags/xmlsec_1_3_13\n\
+         {B}\trefs/tags/xmlsec_1_3_13^{{}}\n\
+         {C}\trefs/tags/xmlsec_1_3_14-rc1\n\
+         {C}\trefs/tags/xmlsec_1_3_2_rc1\n\
+         {D}\trefs/tags/xmlsec-1_9_9\n\
+         {D}\trefs/tags/xmlsec_1_3_9\n"
+    );
+    assert_eq!(
+        newest_release(&listing, XMLSEC1_TAGS),
+        Some(("1.3.13".into(), B.into()))
+    );
+    // A dotted tag is not one of libxmlsec1's.
+    assert_eq!(
+        newest_release(&format!("{A}\trefs/tags/xmlsec_1.3.14\n"), XMLSEC1_TAGS),
+        None
     );
 }
 
@@ -29,7 +54,7 @@ fn an_annotated_tag_names_the_commit_it_points_at() {
         format!("{B}\trefs/tags/v1.1.45^{{}}\n{A}\trefs/tags/v1.1.45\n"),
     ] {
         assert_eq!(
-            newest_release(&listing, "v"),
+            newest_release(&listing, LIBXSLT_TAGS),
             Some(("1.1.45".into(), B.into())),
             "{listing}"
         );
@@ -50,11 +75,14 @@ fn prereleases_and_other_tags_are_not_releases() {
          {A}\trefs/heads/openssl-9.9.9\n"
     );
     assert_eq!(
-        newest_release(&listing, "openssl-"),
+        newest_release(&listing, OPENSSL_TAGS),
         Some(("4.1.1".into(), B.into()))
     );
-    assert_eq!(newest_release(&format!("{A}\trefs/tags/v1\n"), "v"), None);
-    assert_eq!(newest_release("", "v"), None);
+    assert_eq!(
+        newest_release(&format!("{A}\trefs/tags/v1\n"), LIBXSLT_TAGS),
+        None
+    );
+    assert_eq!(newest_release("", LIBXSLT_TAGS), None);
 }
 
 /// Answers `git ls-remote` with fixed listings.
@@ -104,23 +132,34 @@ fn a_head_listing_must_name_exactly_the_branch_asked() {
 }
 
 #[test]
-fn release_and_main_lines_name_both_oracles() {
-    // The release build names libxslt's newest tag and commit and OpenSSL's
-    // newest version; the main build names both master heads.
+fn release_and_main_lines_name_every_oracle() {
+    // The release build names libxmlsec1's and libxslt's newest tags with
+    // their commits and OpenSSL's newest version; the main build names the
+    // master heads.
     let mut remote = Remote {
         tags: format!(
-            "{A}\trefs/tags/v1.1.45\n{B}\trefs/tags/v1.1.45^{{}}\n{C}\trefs/tags/openssl-4.1.1\n"
+            "{A}\trefs/tags/v1.1.45\n{B}\trefs/tags/v1.1.45^{{}}\n{C}\trefs/tags/openssl-4.1.1\n{A}\trefs/tags/xmlsec_1_3_13\n"
         ),
         heads: format!("{D}\trefs/heads/master\n"),
         asked: Vec::new(),
     };
     assert_eq!(
         lines(&mut remote, Build::Release).unwrap(),
-        format!("libxslt={B}\nlibxslt_label=v1.1.45\nopenssl=4.1.1\n")
+        format!(
+            "xmlsec1={A}\nxmlsec1_label=1.3.13\nlibxslt={B}\nlibxslt_label=v1.1.45\nopenssl=4.1.1\n"
+        )
     );
     assert_eq!(
         lines(&mut remote, Build::Main).unwrap(),
-        format!("libxslt={D}\nlibxslt_label=master\nopenssl={D}\n")
+        format!(
+            "xmlsec1={D}\nxmlsec1_label=master\nlibxslt={D}\nlibxslt_label=master\nopenssl={D}\n"
+        )
+    );
+    assert!(
+        remote
+            .asked
+            .iter()
+            .any(|asked| asked.contains("lsh123/xmlsec"))
     );
     assert!(
         remote

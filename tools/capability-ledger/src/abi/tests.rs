@@ -1,7 +1,8 @@
-use super::LedgerEntry;
 use super::layout::{Body, Member, enum_members, parse_output, probe_source, struct_members};
 use super::ownership::{Rules, classify, signature};
 use super::symbols::{Export, Kind, library};
+use super::{LedgerEntry, Upstream};
+use crate::builds::Build;
 use std::collections::{BTreeMap, BTreeSet};
 
 fn names(members: &[Member]) -> Vec<&str> {
@@ -350,7 +351,114 @@ fn entry(kind: &str, name: &str, detail: &str) -> LedgerEntry {
         name: name.to_owned(),
         source: "include/xmlsec/keys.h".to_owned(),
         detail: detail.to_owned(),
+        only_in: None,
     }
+}
+
+fn versions() -> Upstream {
+    Upstream {
+        project: "libxmlsec1".into(),
+        repository: "https://github.com/lsh123/xmlsec".into(),
+        versions: crate::builds::Versions {
+            release: "1.3.13".into(),
+            master: "1.3.14".into(),
+        },
+    }
+}
+
+/// One build's side with one struct, one define and one symbol.
+fn side_with(layout: u64, define: &str, symbol: &str) -> serde_json::Value {
+    serde_json::json!({
+        "tuple": {
+            "os": "linux", "object_format": "elf", "architecture": "x86_64",
+            "data_model": {"pointer": 8}, "crypto": "openssl",
+            "defines": [{"define": define}],
+        },
+        "libraries": [{"name": "libxmlsec1", "symbols": [{"name": symbol, "kind": "function"}]}],
+        "structs": [{"name": "_xmlSecKey", "size": layout}],
+        "enums": [],
+        "functions": [],
+    })
+}
+
+#[test]
+fn a_baseline_regenerated_from_either_build_is_the_same() {
+    // Generating the master side with the release side committed, and then
+    // checking the release side against that, must give identical bytes:
+    // each run regenerates its build and reads the other back.
+    let release = side_with(40, "-DXMLSEC_A", "xmlSecShared");
+    let master = side_with(48, "-DXMLSEC_A", "xmlSecAdded");
+    let first = super::snapshot(&versions(), Build::Release, &release, None).unwrap();
+    // The master side is not measured yet.
+    assert_eq!(first["upstream"]["master"], serde_json::Value::Null);
+    let second = super::snapshot(
+        &versions(),
+        Build::Master,
+        &master,
+        Some((&super::side_of(&first, Build::Release).unwrap(), "1.3.13")),
+    )
+    .unwrap();
+    let again = super::snapshot(
+        &versions(),
+        Build::Release,
+        &release,
+        Some((&super::side_of(&second, Build::Master).unwrap(), "1.3.14")),
+    )
+    .unwrap();
+    assert_eq!(second, again);
+    // The struct whose layout changed is recorded per build; the define both
+    // have is recorded once; each build's symbol names it.
+    assert_eq!(
+        second["structs"],
+        serde_json::json!([
+            {"name": "_xmlSecKey", "size": 40, "only_in": "release"},
+            {"name": "_xmlSecKey", "size": 48, "only_in": "master"},
+        ])
+    );
+    assert_eq!(
+        second["tuple"]["defines"],
+        serde_json::json!([{"define": "-DXMLSEC_A"}])
+    );
+    assert_eq!(
+        second["libraries"][0]["symbols"],
+        serde_json::json!([
+            {"kind": "function", "name": "xmlSecAdded", "only_in": "master"},
+            {"kind": "function", "name": "xmlSecShared", "only_in": "release"},
+        ])
+    );
+}
+
+#[test]
+fn builds_measured_on_different_platforms_are_refused() {
+    // The platform is the runner's; a baseline mixing two would compare
+    // layouts no consumer sees together.
+    let release = side_with(40, "-DXMLSEC_A", "xmlSecShared");
+    let mut master = side_with(40, "-DXMLSEC_A", "xmlSecShared");
+    master["tuple"]["architecture"] = serde_json::json!("aarch64");
+    let error = super::snapshot(
+        &versions(),
+        Build::Master,
+        &master,
+        Some((&release, "1.3.13")),
+    )
+    .unwrap_err();
+    assert!(error.contains("architecture"), "{error}");
+}
+
+/// A side kept from the committed baseline keeps the version it was measured
+/// at: when the ledger moves to a new release, regenerating master does not
+/// label the old release measurements with the new release's version.
+#[test]
+fn a_kept_side_keeps_the_version_it_was_measured_at() {
+    let release = side_with(40, "-DXMLSEC_A", "xmlSecShared");
+    let master = side_with(48, "-DXMLSEC_A", "xmlSecAdded");
+    let mut moved = versions();
+    moved.versions.release = "1.3.14".into();
+    moved.versions.master = "1.3.15".into();
+    let regenerated =
+        super::snapshot(&moved, Build::Master, &master, Some((&release, "1.3.13"))).unwrap();
+    assert_eq!(regenerated["upstream"]["release"], "1.3.13");
+    assert_eq!(regenerated["upstream"]["master"], "1.3.15");
 }
 
 fn ledger() -> Vec<LedgerEntry> {
@@ -405,6 +513,16 @@ fn rules(json: serde_json::Value) -> Rules {
     serde_json::from_value(json).expect("rules")
 }
 
+/// A known other build that exports and declares nothing, so staleness is
+/// judged against this build alone.
+fn alone() -> super::ownership::OtherBuild<'static> {
+    super::ownership::OtherBuild {
+        ledger: Vec::new(),
+        functions: BTreeSet::new(),
+        undeclared: BTreeSet::new(),
+    }
+}
+
 fn base_rules() -> serde_json::Value {
     serde_json::json!({
         "schema_version": 1,
@@ -442,7 +560,7 @@ fn ownership_requires_every_export_to_be_declared_or_listed() {
     exports.push(export("xmlSecKeyHelper", Kind::Function));
     libraries[0] = library("libxmlsec1", exports, &declared).expect("library");
 
-    let error = classify(&rules(base_rules()), &ledger, &libraries)
+    let error = classify(&rules(base_rules()), &ledger, &libraries, Some(&alone()))
         .err()
         .expect("undeclared");
     assert!(
@@ -454,14 +572,19 @@ fn ownership_requires_every_export_to_be_declared_or_listed() {
     listed["unmarked_exports"] = serde_json::json!([
         {"id": "helpers", "names": ["xmlSecKeyHelper"], "rationale": "private helper"}
     ]);
-    classify(&rules(listed.clone()), &ledger, &libraries).expect("listed");
+    classify(&rules(listed.clone()), &ledger, &libraries, Some(&alone())).expect("listed");
 
     let mut declared_listing = listed.clone();
     declared_listing["unmarked_exports"][0]["names"] =
         serde_json::json!(["xmlSecKeyHelper", "xmlSecKeyDestroy"]);
-    let error = classify(&rules(declared_listing), &ledger, &libraries)
-        .err()
-        .expect("declared listing");
+    let error = classify(
+        &rules(declared_listing),
+        &ledger,
+        &libraries,
+        Some(&alone()),
+    )
+    .err()
+    .expect("declared listing");
     assert!(
         error.contains("unmarked exports that are declared or not exported: xmlSecKeyDestroy"),
         "{error}"
@@ -469,10 +592,66 @@ fn ownership_requires_every_export_to_be_declared_or_listed() {
 
     let mut silent = listed;
     silent["unmarked_exports"][0]["rationale"] = " ".into();
-    let error = classify(&rules(silent), &ledger, &libraries)
+    let error = classify(&rules(silent), &ledger, &libraries, Some(&alone()))
         .err()
         .expect("rationale");
     assert!(error.contains("helpers gives no rationale"), "{error}");
+}
+
+/// One rules file serves both builds: an unmarked export only the other build
+/// exports is not stale, nor is a rule only the other build's functions use;
+/// both are stale once neither build needs them, and nothing is judged
+/// before the other build was ever measured.
+#[test]
+fn staleness_is_judged_over_both_builds() {
+    let ledger = ledger();
+    let libraries = exported(&ledger);
+    let mut rules_value = base_rules();
+    rules_value["unmarked_exports"] = serde_json::json!([
+        {"id": "helpers", "names": ["xmlSecOtherHelper"], "rationale": "a helper of the other build"}
+    ]);
+    rules_value["returns"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"id": "other-only", "names": ["xmlSecOtherOnly"], "returns": {"kind": "static"}, "rationale": "a function of the other build"}));
+    let other_entry = entry(
+        "export-function",
+        "xmlSecOtherOnly",
+        "XMLSEC_EXPORT const xmlChar* xmlSecOtherOnly (void);",
+    );
+    let other = super::ownership::OtherBuild {
+        ledger: vec![&other_entry],
+        functions: BTreeSet::from(["xmlSecOtherOnly".to_owned()]),
+        undeclared: BTreeSet::from(["xmlSecOtherHelper".to_owned()]),
+    };
+    classify(
+        &rules(rules_value.clone()),
+        &ledger,
+        &libraries,
+        Some(&other),
+    )
+    .expect("the other build needs both");
+    // Without the other build's needs both are stale.
+    let error = classify(
+        &rules(rules_value.clone()),
+        &ledger,
+        &libraries,
+        Some(&alone()),
+    )
+    .err()
+    .expect("stale");
+    assert!(error.contains("xmlSecOtherHelper"), "{error}");
+    let without_helper = {
+        let mut value = rules_value.clone();
+        value["unmarked_exports"] = serde_json::json!([]);
+        value
+    };
+    let error = classify(&rules(without_helper), &ledger, &libraries, Some(&alone()))
+        .err()
+        .expect("stale rule");
+    assert!(error.contains("other-only"), "{error}");
+    // Before the other build is measured nothing is stale.
+    classify(&rules(rules_value), &ledger, &libraries, None).expect("not judged");
 }
 
 /// A function exported for the crypto backends from an internal header is
@@ -495,7 +674,8 @@ fn ownership_covers_internal_backend_exports() {
         .map(|name| export(name, Kind::Function))
         .collect();
     let libraries = vec![library("libxmlsec1", exports, &declared).expect("library")];
-    let functions = classify(&rules(base_rules()), &ledger, &libraries).expect("classify");
+    let functions =
+        classify(&rules(base_rules()), &ledger, &libraries, Some(&alone())).expect("classify");
     let json = serde_json::to_value(&functions).expect("serialize");
     assert!(
         json.as_array()
@@ -513,7 +693,13 @@ fn ownership_covers_internal_backend_exports() {
 #[test]
 fn ownership_rules_resolve_per_function() {
     let ledger = ledger();
-    let functions = classify(&rules(base_rules()), &ledger, &exported(&ledger)).expect("classify");
+    let functions = classify(
+        &rules(base_rules()),
+        &ledger,
+        &exported(&ledger),
+        Some(&alone()),
+    )
+    .expect("classify");
     let json = serde_json::to_value(&functions).expect("serialize");
     assert_eq!(
         json,
@@ -534,7 +720,7 @@ fn ownership_requires_a_rule_for_every_output_parameter() {
     let ledger = ledger();
     let mut json = base_rules();
     json["outputs"] = serde_json::json!([]);
-    let error = classify(&rules(json), &ledger, &exported(&ledger))
+    let error = classify(&rules(json), &ledger, &exported(&ledger), Some(&alone()))
         .err()
         .expect("unclassified output");
     assert!(error.contains("xmlSecKeyWrite (output buf)"), "{error}");
@@ -542,9 +728,14 @@ fn ownership_requires_a_rule_for_every_output_parameter() {
 
     let mut input_return = base_rules();
     input_return["returns"][1]["returns"] = serde_json::json!({"kind": "input"});
-    let error = classify(&rules(input_return), &ledger, &exported(&ledger))
-        .err()
-        .expect("input return");
+    let error = classify(
+        &rules(input_return),
+        &ledger,
+        &exported(&ledger),
+        Some(&alone()),
+    )
+    .err()
+    .expect("input return");
     assert!(
         error.contains("return rule getter classifies a returned pointer as input"),
         "{error}"
@@ -557,7 +748,7 @@ fn ownership_requires_a_rule_for_every_returned_pointer() {
     let ledger = ledger();
     let mut json = base_rules();
     json["returns"].as_array_mut().expect("array").remove(1);
-    let error = classify(&rules(json), &ledger, &exported(&ledger))
+    let error = classify(&rules(json), &ledger, &exported(&ledger), Some(&alone()))
         .err()
         .expect("unclassified");
     assert!(error.contains("xmlSecKeyGetName"), "{error}");
@@ -570,14 +761,14 @@ fn ownership_rules_must_be_live_and_resolvable() {
     let ledger = ledger();
     let mut stale = base_rules();
     stale["adopts"][0]["name_regex"] = "NoSuchFunction".into();
-    let error = classify(&rules(stale), &ledger, &exported(&ledger))
+    let error = classify(&rules(stale), &ledger, &exported(&ledger), Some(&alone()))
         .err()
         .expect("stale");
     assert!(error.contains("match nothing: adopt"), "{error}");
 
     let mut release = base_rules();
     release["returns"][0]["returns"]["release"] = "xmlSecKeyFree".into();
-    let error = classify(&rules(release), &ledger, &exported(&ledger))
+    let error = classify(&rules(release), &ledger, &exported(&ledger), Some(&alone()))
         .err()
         .expect("release");
     assert!(
@@ -587,7 +778,7 @@ fn ownership_rules_must_be_live_and_resolvable() {
 
     let mut silent = base_rules();
     silent["returns"][1]["rationale"] = " ".into();
-    let error = classify(&rules(silent), &ledger, &exported(&ledger))
+    let error = classify(&rules(silent), &ledger, &exported(&ledger), Some(&alone()))
         .err()
         .expect("rationale");
     assert!(error.contains("getter gives no rationale"), "{error}");
@@ -609,7 +800,7 @@ fn ownership_covers_only_exported_functions() {
     json["returns"] = serde_json::json!([]);
     json["outputs"] = serde_json::json!([]);
     json["adopts"] = serde_json::json!([]);
-    let functions = classify(&rules(json), &ledger, &libraries).expect("classify");
+    let functions = classify(&rules(json), &ledger, &libraries, Some(&alone())).expect("classify");
     let json = serde_json::to_value(&functions).expect("serialize");
     assert_eq!(
         json,

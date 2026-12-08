@@ -7,6 +7,41 @@ use serde_json::{Map, Value, json};
 use std::ffi::OsStr;
 use std::path::Path;
 
+/// The corpus runs against the OpenSSL build of the newest libxmlsec1
+/// release (1.3.13, the required gate) and of master (1.3.14); an older
+/// version, another backend or an unparsable report is refused.
+#[test]
+fn the_corpus_accepts_the_release_and_master_oracles() {
+    use super::corpus::oracle_version_supported;
+    assert!(oracle_version_supported("xmlsec1 1.3.13 (openssl)"));
+    assert!(oracle_version_supported("xmlsec1 1.3.14 (openssl)"));
+    assert!(oracle_version_supported("xmlsec1 1.4.0 (openssl)"));
+    assert!(!oracle_version_supported("xmlsec1 1.3.12 (openssl)"));
+    assert!(!oracle_version_supported("xmlsec1 1.3.14 (nss)"));
+    assert!(!oracle_version_supported("xmlsec1 1.3 (openssl)"));
+    assert!(!oracle_version_supported("xmlsec 1.3.14 (openssl)"));
+}
+
+/// The `SignedInfo` bytes are read under either label libxmlsec1 dumps them
+/// with: master's `PreSign data` and the 1.3.13 release's `PreSigned data`.
+#[test]
+fn the_signed_info_dump_is_read_under_either_label() {
+    use super::corpus::oracle_octets;
+    for label in ["PreSign", "PreSigned"] {
+        let stdout = format!(
+            "= REFERENCE VERIFICATION CONTEXT\n== PreDigest data - start buffer:\n6162\n== PreDigest data - end buffer\n\
+             == {label} data - start buffer:\n3c53492f3e\n== {label} data - end buffer\n"
+        );
+        let octets = oracle_octets(stdout.as_bytes(), true, &[]).expect("parsed");
+        assert_eq!(octets.references, [b"ab".to_vec()], "{label}");
+        assert_eq!(
+            octets.signed_info.as_deref(),
+            Some(&b"<SI/>"[..]),
+            "{label}"
+        );
+    }
+}
+
 fn git(root: &Path, args: &[&str]) -> String {
     let mut command = std::process::Command::new("git");
     // An inherited repository location would redirect the temporary repository.
@@ -430,6 +465,7 @@ fn explicit_outputs_get_their_missing_parents_before_any_engine_runs() {
         root: directory.path().to_owned(),
         xmlsec: "/nonexistent/xmlsec1".into(),
         openssl: "openssl".into(),
+        refuses_empty_input: std::sync::OnceLock::new(),
     };
     let results = directory.path().join("missing-parent/evidence");
     assert!(super::corpus::run_all(&corpus, &results).is_err());

@@ -168,9 +168,17 @@ int main(void) {
     int ret;
 
     printf("ids init: %d\n", xmlSecKeyDataIdsInit());
+    /* master no longer registers the release's experimental
+     * encapsulation-mechanism klass. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    fflush(stdout);
     xmlSecKeyDataIdListDebugDump(xmlSecKeyDataIdsGet(), stdout);
     xmlSecKeyDataIdListDebugDump(xmlSecKeyDataIdsGetEnabled(), stdout);
     xmlSecKeyDataIdListDebugXmlDump(xmlSecKeyDataIdsGetEnabled(), stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
 
     printf("register: %d disabled: %d\n", xmlSecKeyDataIdsRegister(&binaryKlass),
            xmlSecKeyDataIdsRegisterDisabled(&plainKlass));
@@ -213,15 +221,25 @@ int main(void) {
     printf("duplicate: %d size=%d initialize=%d\n", copy != NULL, (int)xmlSecKeyDataBinaryValueGetSize(copy),
            calls_initialize);
     ret = xmlSecKeyDataBinaryValueSetBuffer(copy, BAD_CAST "abc", 3);
-    printf("set buffer: %d", ret);
-    ret = xmlSecKeyDataBinaryValueSetBuffer(copy, BAD_CAST "abc", 0);
-    printf(" %d size=%d\n", ret, (int)xmlSecKeyDataGetSize(copy));
-    printf("xml read: %d\n", xmlSecKeyDataXmlRead(&binaryKlass, (xmlSecKeyPtr)&dummy, (xmlNodePtr)&dummy, NULL));
+    printf("set buffer: %d\n", ret);
+    /* master: an empty buffer empties the value, the release refuses it and
+     * keeps the value; the method runs only for a valid key, which the
+     * release does not check. A runtime test keeps the variables used in
+     * both builds. */
+    if (XS_MASTER_BEHAVIOR) {
+        XS_MASTER_BEGIN();
+        ret = xmlSecKeyDataBinaryValueSetBuffer(copy, BAD_CAST "abc", 0);
+        printf("set empty buffer: %d size=%d\n", ret, (int)xmlSecKeyDataGetSize(copy));
+        printf("xml read: %d\n", xmlSecKeyDataXmlRead(&binaryKlass, (xmlSecKeyPtr)&dummy, (xmlNodePtr)&dummy, NULL));
+        ret = xmlSecKeyDataBinWrite(&binaryKlass, (xmlSecKeyPtr)&dummy, &written, &writtenSize, NULL);
+        printf("bin write: %d size=%d\n", ret, (int)writtenSize);
+        XS_MASTER_END();
+    }
+    /* Whichever build ran above, the value is "abc" again. */
+    xmlSecKeyDataBinaryValueSetBuffer(copy, BAD_CAST "abc", 3);
     printf("xml read without key: %d\n", xmlSecKeyDataXmlRead(&binaryKlass, NULL, (xmlNodePtr)&dummy, NULL));
     printf("xml write missing: %d\n", xmlSecKeyDataXmlWrite(&binaryKlass, (xmlSecKeyPtr)&dummy, (xmlNodePtr)&dummy, NULL));
     printf("bin read missing: %d\n", xmlSecKeyDataBinRead(&binaryKlass, (xmlSecKeyPtr)&dummy, BAD_CAST "x", 1, NULL));
-    ret = xmlSecKeyDataBinWrite(&binaryKlass, (xmlSecKeyPtr)&dummy, &written, &writtenSize, NULL);
-    printf("bin write: %d size=%d\n", ret, (int)writtenSize);
 
     /* a list owning key data: duplicates through the klass, dumps, frees */
     list = xmlSecPtrListCreate(xmlSecKeyDataListId);
@@ -302,11 +320,16 @@ int main(void) {
         xmlSecBufferDebugHexDump(buf, stdout);
         printf("\n");
         {
-            /* content that fails to decode leaves the buffer empty */
+            /* master: content that fails to decode leaves the buffer empty;
+             * the release keeps what it held. */
             int read;
             xsNodeSetContent(out, BAD_CAST "Zm9v!!");
             read = xmlSecBufferBase64NodeContentRead(buf, out);
-            printf("bad node read: %d size=%d\n", read, (int)xmlSecBufferGetSize(buf));
+#if XS_MASTER_BEHAVIOR
+            printf("master: bad node read: %d size=%d\n", read, (int)xmlSecBufferGetSize(buf));
+#else
+            (void)read;
+#endif
         }
         {
             xmlSecTransformCtxPtr ctx = xmlSecTransformCtxCreate();

@@ -594,37 +594,6 @@ fn the_heaviest_jobs_free_hosted_runner_disk_before_restoring_any_cache() {
     }
 }
 
-#[test]
-fn coverage_checkout_references_resolve_existing_pinned_oracle_revisions() {
-    // Validate the actual setup program, not just YAML syntax: a misspelled
-    // metadata filename otherwise prevents the coverage runner from starting.
-    let workflow = read(".github/workflows/ci.yml");
-    let coverage = section(&workflow, "coverage");
-    let script = literal_block(coverage, "id: coverage-oracles\n        run: |\n", 10);
-    let directory = tempfile::tempdir().unwrap();
-    let output = directory.path().join("output");
-    let status = Command::new("bash")
-        .args(["-e", "-o", "pipefail", "-c", &script])
-        .current_dir(crate::repo::root())
-        .env("GITHUB_OUTPUT", &output)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let pins = std::fs::read_to_string(output).unwrap();
-    // libxslt is the newest release, resolved when the job runs.
-    assert!(coverage.contains("ref: ${{ steps.coverage-releases.outputs.libxslt }}"));
-    let pinned = read(crate::install_xmlsec1::PIN);
-    assert!(
-        pins.lines()
-            .any(|line| line == format!("xmlsec1={}", pinned.trim()))
-    );
-    assert!(
-        coverage
-            .contains("ref: ${{ env.XMLSEC1_REVISION || steps.coverage-oracles.outputs.xmlsec1 }}")
-    );
-    assert!(!coverage.contains("libxmlsec1-1.3.13"));
-}
-
 /// Jobs outside the required aggregate: they report upstream drift and may
 /// fail without blocking a merge.
 const ADVISORY_JOBS: [&str; 1] = ["upstream-master"];
@@ -646,17 +615,18 @@ fn revision_step(body: &str, build: &str) -> Option<String> {
 }
 
 #[test]
-fn libxslt_and_openssl_oracles_are_resolved_releases_or_main_heads() {
-    // No libxslt commit or OpenSSL version is stored: every required job
-    // builds the newest releases a step of its own resolves when it runs, and
-    // the advisory job builds the main heads. A libxslt checkout, an OpenSSL
-    // build and its cache key all take the revision from that one step, so a
+fn every_oracle_is_a_resolved_release_or_main_head() {
+    // No libxmlsec1 or libxslt commit and no OpenSSL version is stored: every
+    // required job builds the newest releases a step of its own resolves when
+    // it runs, and the advisory job builds the main heads. A checkout, a build
+    // and its cache key all take the revision from that one step, so a
     // release landing mid-run cannot make them disagree.
-    assert!(
-        !crate::repo::root()
-            .join("compatibility/libxslt-1.1.45-donor-commit.txt")
-            .exists()
-    );
+    for stored in [
+        "compatibility/libxslt-1.1.45-donor-commit.txt",
+        "compatibility/libxmlsec1-donor-commit.txt",
+    ] {
+        assert!(!crate::repo::root().join(stored).exists(), "{stored}");
+    }
     let install = read("tools/xml-sec-tools/src/install_xmlsec1.rs");
     assert!(!install.contains("OPENSSL_SHA256"));
     for (path, expected_builds) in [
@@ -681,16 +651,32 @@ fn libxslt_and_openssl_oracles_are_resolved_releases_or_main_heads() {
             let libxslt = given("repository: GNOME/libxslt");
             let modern = body.matches("XMLSEC1_MODERN_ORACLE:").count();
             builds += modern;
+            // Every libxmlsec1 build is the job's build, resolved by the
+            // installer: the required jobs build the release, the advisory
+            // one master.
+            let installer = if build == "main" { "master" } else { "release" };
+            for revision in given("XMLSEC1_REVISION: ") {
+                assert_eq!(revision, installer, "{path} {job}");
+            }
             if libxslt.is_empty() && !body.contains("xmlsec-oracle-cache") {
-                // A build without a cache resolves the release itself.
+                // A build without a cache resolves the release itself and
+                // fetches its own source.
                 assert!(given("OPENSSL_REVISION: ").is_empty(), "{path} {job}");
+                assert!(!body.contains("repository: lsh123/xmlsec"), "{path} {job}");
                 continue;
             }
             let step = step.unwrap_or_else(|| panic!("{path} {job} resolves no {build} revisions"));
-            let reference = format!("${{{{ steps.{step}.outputs.libxslt }}}}");
-            for checkout in body.split("repository: GNOME/libxslt\n").skip(1) {
-                let line = checkout.lines().next().unwrap().trim();
-                assert_eq!(line, format!("ref: {reference}"), "{path} {job}");
+            for (repository, output) in [("GNOME/libxslt", "libxslt"), ("lsh123/xmlsec", "xmlsec1")]
+            {
+                let reference = format!("${{{{ steps.{step}.outputs.{output} }}}}");
+                for checkout in body.split(&format!("repository: {repository}\n")).skip(1) {
+                    let line = checkout.lines().next().unwrap().trim();
+                    assert_eq!(line, format!("ref: {reference}"), "{path} {job}");
+                }
+            }
+            let commit = format!("${{{{ steps.{step}.outputs.xmlsec1 }}}}");
+            for key in given("commit: ") {
+                assert_eq!(key, commit, "{path} {job}");
             }
             let openssl = format!("${{{{ steps.{step}.outputs.openssl }}}}");
             let revisions = given("OPENSSL_REVISION: ");
@@ -708,67 +694,31 @@ fn libxslt_and_openssl_oracles_are_resolved_releases_or_main_heads() {
 }
 
 #[test]
-fn every_libxmlsec1_oracle_is_the_pin_unless_a_revision_is_asked() {
-    // Only the advisory job follows upstream master; every other checkout of
-    // the oracle source is the pin or the revision XMLSEC1_REVISION names,
-    // and every build gets the commit its checkout recorded, so master
-    // moving between checkout and build cannot make them disagree.
-    // Six checkouts in CI (the advisory one included), two in fuzzing.
+fn every_libxmlsec1_build_names_its_build_and_no_job_overrides_it() {
+    // The installer resolves the build it is asked for and records it, so the
+    // C and header checks know which build they compare against: every
+    // install in CI names its job's build (the workflow-wide value covers the
+    // fuzzing jobs), and no repository variable or dispatch input replaces
+    // it. Six checkouts in CI, the advisory one included, none in fuzzing.
     for (path, expected) in [
         (".github/workflows/ci.yml", 6),
-        (".github/workflows/fuzz.yml", 2),
+        (".github/workflows/fuzz.yml", 0),
     ] {
         let workflow = read(path);
+        assert!(!workflow.contains("vars.XMLSEC1_REVISION"), "{path}");
+        assert!(!workflow.contains("inputs.xmlsec1_revision"), "{path}");
+        assert!(!workflow.contains("libxmlsec1-donor-commit"), "{path}");
+        let global = workflow.contains("\n  XMLSEC1_REVISION: release\n");
         let mut checkouts = 0;
         for (job, body) in jobs(&workflow) {
-            let advisory = ADVISORY_JOBS.contains(&job.as_str());
-            // The ids of the steps recording the commit of each checkout.
-            let mut recorded = Vec::new();
-            for checkout in body.split("repository: lsh123/xmlsec\n").skip(1) {
-                checkouts += 1;
-                let mut lines = checkout.lines().map(str::trim);
-                let reference = lines.next().unwrap();
-                if advisory {
-                    assert_eq!(reference, "ref: master", "{path} {job}");
-                } else {
-                    assert!(
-                        reference.starts_with("ref: ${{ env.XMLSEC1_REVISION || steps.")
-                            && reference.ends_with(".outputs.xmlsec1 }}"),
-                        "{path} {job}: {reference}"
-                    );
-                }
-                let directory = lines
-                    .find_map(|line| line.strip_prefix("path: "))
-                    .unwrap_or_else(|| panic!("{path} {job}: the checkout names its path"));
-                // The step right after the checkout records its commit.
-                let id = lines
-                    .find_map(|line| line.strip_prefix("id: "))
-                    .unwrap_or_else(|| panic!("{path} {job}: a step records the checkout"));
-                let record = lines.find(|line| line.starts_with("run: ")).unwrap();
-                assert_eq!(
-                    record,
-                    format!(
-                        "run: echo \"commit=$(git -C {directory} rev-parse HEAD)\" >> \"$GITHUB_OUTPUT\""
-                    ),
-                    "{path} {job}"
-                );
-                recorded.push(id.to_owned());
-            }
-            // Every build gets exactly the commit a checkout of its job
-            // recorded, not another step's output.
+            checkouts += body.matches("repository: lsh123/xmlsec\n").count();
             let installs = body.matches("-- install-xmlsec1").count();
-            let given: Vec<&str> = body
+            let given = body
                 .lines()
-                .filter_map(|line| line.trim().strip_prefix("XMLSEC1_REVISION: "))
-                .collect();
-            assert_eq!(installs, given.len(), "{path} {job}");
-            for revision in given {
-                assert!(
-                    recorded
-                        .iter()
-                        .any(|id| revision == format!("${{{{ steps.{id}.outputs.commit }}}}")),
-                    "{path} {job}: {revision} is no recorded checkout commit"
-                );
+                .filter(|line| line.trim().starts_with("XMLSEC1_REVISION: "))
+                .count();
+            if !global {
+                assert_eq!(installs, given, "{path} {job}");
             }
         }
         assert_eq!(checkouts, expected, "{path}");

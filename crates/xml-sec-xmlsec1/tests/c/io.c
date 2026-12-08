@@ -102,19 +102,34 @@ int main(void) {
     printf("io init: %d\n", xmlSecIOInit());
     xmlSecIOCleanupCallbacks();
 
+    /* master reports a URI no set matches, and an open that fails, in its
+     * own words, and closes a resource whose read fails; the release does
+     * not close it. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     execute("no callbacks", "example:thing");
+    XS_MASTER_END();
+#endif
 
     printf("register: %d\n", xmlSecIORegisterCallbacks(match_example, open_resource,
                                                         read_resource, close_resource));
     execute("one set", "example:thing");
     execute("one set, unescaped first", "example:with%20space");
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     execute("one set, no match", "other:thing");
+    XS_MASTER_END();
+#endif
 
     printf("register: %d\n",
            xmlSecIORegisterCallbacks(match_any, open_resource, read_resource, close_resource));
     execute("later set first", "example:thing");
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     execute("open fails", "example:missing");
     execute("read fails", "example:broken");
+    XS_MASTER_END();
+#endif
 
     printf("open and close directly\n");
     transform = xmlSecTransformCreate(xmlSecTransformInputURIId);

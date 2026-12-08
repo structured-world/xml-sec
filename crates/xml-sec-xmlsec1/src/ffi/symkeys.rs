@@ -1,5 +1,6 @@
-//! The built-in provider's symmetric key-data klasses: AES, Camellia,
-//! `ChaCha20` and HMAC keys in their `KeyValue` children, and the
+//! The built-in provider's symmetric key-data klasses: AES, Triple-DES (with
+//! the legacy algorithms), Camellia, `ChaCha20` and HMAC keys in their
+//! `KeyValue` children, and the
 //! `ConcatKDF`, PBKDF2 and HKDF derivation keys, which are read from files
 //! or retrieved, never from a `KeyValue`. Each is a binary value whose bytes the built-in provider
 //! generates; the klasses are the members of the built-in crypto table.
@@ -25,6 +26,8 @@ use super::strings::{
     xmlSecNodeAESKeyValue, xmlSecNodeCamelliaKeyValue, xmlSecNodeChaCha20KeyValue,
     xmlSecNodeHMACKeyValue, xmlSecNs,
 };
+#[cfg(feature = "legacy-algorithms")]
+use super::strings::{xmlSecHrefDESKeyValue, xmlSecNameDESKeyValue, xmlSecNodeDESKeyValue};
 
 /// A symmetric klass: a binary value of the built-in provider.
 const fn klass(
@@ -99,6 +102,14 @@ static CAMELLIA: XmlSecKeyDataKlass = key_value(
     xmlSecHrefCamelliaKeyValue.as_ptr(),
     xmlSecNodeCamelliaKeyValue.as_ptr(),
 );
+/// Triple-DES keys, which only the `tripledes-cbc` and `kw-tripledes`
+/// transforms of the `legacy-algorithms` feature take.
+#[cfg(feature = "legacy-algorithms")]
+static DES: XmlSecKeyDataKlass = key_value(
+    xmlSecNameDESKeyValue.as_ptr(),
+    xmlSecHrefDESKeyValue.as_ptr(),
+    xmlSecNodeDESKeyValue.as_ptr(),
+);
 static CHACHA20: XmlSecKeyDataKlass = key_value(
     xmlSecNameChaCha20KeyValue.as_ptr(),
     xmlSecHrefChaCha20KeyValue.as_ptr(),
@@ -125,6 +136,10 @@ unsafe fn symmetric(data: *mut XmlSecKeyData) -> bool {
 
 /// `klass` is one of the symmetric klasses.
 fn is_symmetric(klass: *const XmlSecKeyDataKlass) -> bool {
+    #[cfg(feature = "legacy-algorithms")]
+    if std::ptr::eq(&raw const DES, klass) {
+        return true;
+    }
     [
         &AES,
         &CAMELLIA,
@@ -268,8 +283,9 @@ unsafe extern "C" fn get_size(data: *mut XmlSecKeyData) -> usize {
 }
 
 macro_rules! getters {
-    ($($name:ident => $klass:ident;)*) => {
+    ($($(#[$meta:meta])* $name:ident => $klass:ident;)*) => {
         $(
+            $(#[$meta])*
             #[doc = concat!("The built-in table's `", stringify!($klass), "` klass.")]
             pub(crate) extern "C" fn $name() -> *const XmlSecKeyDataKlass {
                 &raw const $klass
@@ -280,6 +296,8 @@ macro_rules! getters {
 
 getters! {
     aes => AES;
+    #[cfg(feature = "legacy-algorithms")]
+    des => DES;
     camellia => CAMELLIA;
     chacha20 => CHACHA20;
     concat_kdf => CONCAT_KDF;

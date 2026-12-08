@@ -21,15 +21,27 @@ struct Ledger {
     generated_by: String,
     evidence: BTreeMap<String, Evidence>,
     classifications: BTreeMap<String, Classification>,
+    divergences: BTreeMap<String, Divergence>,
     items: Vec<Item>,
 }
 
+/// The upstream the ledger describes: the version each build declares.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Upstream {
     project: String,
-    version: String,
     repository: String,
+    release: String,
+    master: String,
+}
+
+/// A reviewed difference between the release and master builds.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Divergence {
+    only_in: String,
+    followed: bool,
+    rationale: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,7 +60,11 @@ struct Item {
     #[serde(default)]
     conditions: Vec<String>,
     exit_code: Option<i32>,
+    /// The one build declaring the item; absent when both declare it alike.
+    only_in: Option<String>,
     classification: String,
+    /// The reviewed divergence covering an item of one build.
+    divergence: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -59,8 +75,22 @@ struct Classification {
     evidence: String,
 }
 
-fn ledger() -> Ledger {
+/// The whole ledger: the items of both builds.
+fn full_ledger() -> Ledger {
     serde_json::from_str(LEDGER_JSON).expect("committed capability ledger must be valid JSON")
+}
+
+/// The ledger as the master build declares it, which the library, the
+/// xmlsec1 command and the corpus follow: the items both builds share and
+/// master's own.
+fn ledger() -> Ledger {
+    let mut ledger = full_ledger();
+    ledger.items.retain(|item| {
+        item.only_in
+            .as_deref()
+            .is_none_or(|build| build == "master")
+    });
+    ledger
 }
 
 fn item_id(item: &Item) -> String {
@@ -144,13 +174,14 @@ fn validate_evidence(ledger: &Ledger) -> Result<(), String> {
 fn complete_surface_categories_are_stable() {
     // Exact category counts make an upstream or extractor drift visible in review.
     let ledger = ledger();
-    assert_eq!(ledger.schema_version, 3);
+    assert_eq!(ledger.schema_version, 4);
     assert_eq!(ledger.upstream.project, "libxmlsec1");
     assert_eq!(
         ledger.upstream.repository,
         "https://github.com/lsh123/xmlsec"
     );
-    assert_eq!(ledger.generated_by, "xml-sec-capability-ledger/3");
+    assert!(!ledger.upstream.release.is_empty() && !ledger.upstream.master.is_empty());
+    assert_eq!(ledger.generated_by, "xml-sec-capability-ledger/4");
     assert_eq!(ledger.classifications.len(), 28);
 
     let counts = ledger
@@ -183,15 +214,238 @@ fn complete_surface_categories_are_stable() {
             ("struct-layout", 25),
             ("test-family", 29),
             ("typedef", 66),
+            ("wire-string", 291),
         ])
     );
+}
+
+#[test]
+fn every_item_of_one_build_names_a_reviewed_divergence() {
+    // An item the release and master declare differently names its build and
+    // the divergence that says whether the library offers that build's form;
+    // an item both declare alike names neither. Every divergence is used.
+    let ledger = full_ledger();
+    let mut used = BTreeSet::new();
+    for item in &ledger.items {
+        let id = item_id(item);
+        match (&item.only_in, &item.divergence) {
+            (None, None) => {}
+            (Some(build), Some(name)) => {
+                let divergence = ledger
+                    .divergences
+                    .get(name)
+                    .unwrap_or_else(|| panic!("{id} names unknown divergence {name}"));
+                assert_eq!(&divergence.only_in, build, "{id}");
+                assert!(!divergence.rationale.is_empty(), "{name} has no rationale");
+                used.insert(name.as_str());
+            }
+            other => panic!("{id} has an inconsistent build mark {other:?}"),
+        }
+    }
+    assert_eq!(
+        used,
+        ledger.divergences.keys().map(String::as_str).collect(),
+        "every divergence is used"
+    );
+}
+
+#[test]
+fn a_followed_release_declaration_is_declared_by_the_library_headers() {
+    // The divergences' claims are checked against the headers the library
+    // ships: a release function or variable the library follows is declared
+    // there, and one master removed is not, so a program written for the
+    // release fails at compile time under its own name rather than at run
+    // time.
+    let ledger = full_ledger();
+    let headers: String = compatible_headers()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    let declared = exported_words(&headers);
+    let master_names: BTreeSet<&str> = ledger
+        .items
+        .iter()
+        .filter(|item| item.only_in.as_deref() != Some("release"))
+        .map(|item| item.name.as_str())
+        .collect();
+    let mut checked = 0;
+    for item in ledger.items.iter().filter(|item| {
+        item.only_in.as_deref() == Some("release")
+            && ["export-function", "export-variable"].contains(&item.kind.as_str())
+            && !from_backend_header(item)
+    }) {
+        let divergence = &ledger.divergences[item.divergence.as_deref().expect("a divergence")];
+        let expected = divergence.followed || master_names.contains(item.name.as_str());
+        assert_eq!(
+            declared.contains(item.name.as_str()),
+            expected,
+            "{} ({})",
+            item_id(item),
+            item.divergence.as_deref().unwrap_or_default()
+        );
+        // A name master keeps: the shipped declaration is the release's when
+        // the divergence follows it, and master's when it does not (but for
+        // formatting, parameter names and the deprecation marker master added).
+        if master_names.contains(item.name.as_str()) {
+            let shipped = header_declaration(&headers, &item.name)
+                .unwrap_or_else(|| panic!("{} is declared", item.name));
+            let expected = if divergence.followed {
+                item.detail.as_str()
+            } else {
+                ledger
+                    .items
+                    .iter()
+                    .find(|other| {
+                        other.kind == item.kind
+                            && other.name == item.name
+                            && other.only_in.as_deref() == Some("master")
+                    })
+                    .map_or_else(
+                        || panic!("{} has a master declaration", item.name),
+                        |other| other.detail.as_str(),
+                    )
+            };
+            assert_eq!(
+                normalized_declaration(&shipped),
+                normalized_declaration(expected),
+                "{} ({})",
+                item_id(item),
+                item.divergence.as_deref().unwrap_or_default()
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked > 0, "the release declares functions master changed");
+}
+
+/// The declaration statement of `name` in `headers`: the text up to its
+/// semicolon that declares `name` before a parameter list or an array.
+fn header_declaration(headers: &str, name: &str) -> Option<String> {
+    headers
+        .split(';')
+        .map(|statement| {
+            // A statement leaves out preprocessor lines, with their
+            // backslash continuations, and line comments.
+            let mut directive = false;
+            statement
+                .lines()
+                .filter(|line| {
+                    let trimmed = line.trim_start();
+                    let skipped = directive || trimmed.starts_with('#');
+                    directive = skipped && line.trim_end().ends_with('\\');
+                    !skipped && !trimmed.starts_with("//")
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .map(|statement| {
+            statement
+                .rsplit_once("*/")
+                .map_or(statement.as_str(), |(_, rest)| rest)
+                .to_owned()
+        })
+        .find(|statement| {
+            let compact = normalized_declaration(statement);
+            compact.contains(&format!("{name}(")) || compact.contains(&format!("{name}["))
+        })
+}
+
+/// A declaration with its formatting, its parameter names (which change no
+/// prototype) and master's deprecation marker removed, for comparing what it
+/// declares.
+fn normalized_declaration(text: &str) -> String {
+    let compact = compact_declaration(text);
+    let (Some(open), Some(close)) = (compact.find('('), compact.rfind(')')) else {
+        return compact;
+    };
+    if open > close {
+        return compact;
+    }
+    let parameters: Vec<&str> = compact[open + 1..close]
+        .split(',')
+        .map(parameter_type)
+        .collect();
+    format!(
+        "{}({}){}",
+        &compact[..open],
+        parameters.join(","),
+        &compact[close + 1..]
+    )
+}
+
+/// The type of a compacted `parameter`, its name left out. The trailing
+/// identifier is a name only when a type stands before it: not when it is a
+/// C type keyword itself (`unsigned int`), and not when only qualifiers
+/// precede it (`const xmlSecByte`), so unnamed types keep every word.
+fn parameter_type(parameter: &str) -> &str {
+    const TYPE_WORDS: [&str; 10] = [
+        "void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "_Bool",
+    ];
+    const QUALIFIERS: [&str; 8] = [
+        "const", "volatile", "struct", "enum", "union", "signed", "unsigned", "register",
+    ];
+    let start = parameter
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(0, |index| index + 1);
+    let (kind, identifier) = parameter.split_at(start);
+    let only_qualifiers = !kind.contains('*')
+        && kind
+            .split_whitespace()
+            .all(|word| QUALIFIERS.contains(&word));
+    if TYPE_WORDS.contains(&identifier) || only_qualifiers {
+        parameter
+    } else {
+        kind.trim_end()
+    }
+}
+
+/// Parameter names are left out, the types of unnamed parameters kept whole.
+#[test]
+fn parameter_names_are_left_out_and_unnamed_types_kept() {
+    // Different names of one type compare equal.
+    assert_eq!(
+        normalized_declaration("int f (FILE * fd, const xmlChar * str);"),
+        normalized_declaration("int f (FILE * file, const xmlChar * text);")
+    );
+    // Unnamed types differing in one word do not.
+    assert_ne!(
+        normalized_declaration("int f (unsigned int);"),
+        normalized_declaration("int f (unsigned long);")
+    );
+    assert_ne!(
+        normalized_declaration("int f (const xmlSecByte);"),
+        normalized_declaration("int f (const xmlChar);")
+    );
+    assert_eq!(
+        normalized_declaration("int f (unsigned long count);"),
+        normalized_declaration("int f (unsigned long);")
+    );
+}
+
+/// A declaration with its formatting and master's deprecation marker
+/// removed.
+fn compact_declaration(text: &str) -> String {
+    let text = text
+        .trim()
+        .trim_end_matches(';')
+        .replace("XMLSEC_DEPRECATED", " ");
+    let mut compact = String::new();
+    for word in text.split_whitespace() {
+        let joins =
+            compact.ends_with(['(', '*', ',']) || word.starts_with(['(', ')', ',', '*', '[']);
+        if !compact.is_empty() && !joins {
+            compact.push(' ');
+        }
+        compact.push_str(word);
+    }
+    compact
 }
 
 #[test]
 fn every_entry_is_unique_sorted_and_evidenced() {
     // Deterministic ordering and complete evidence keep regeneration reviewable.
     // Identity is the declaration and its branch, never a donor line number.
-    let ledger = ledger();
+    let ledger = full_ledger();
     let sort_keys: Vec<_> = ledger
         .items
         .iter()
@@ -218,7 +472,12 @@ fn every_entry_is_unique_sorted_and_evidenced() {
         let classification = classification(&ledger, item);
         assert!(!item.name.is_empty(), "{id} has no name");
         assert!(!item.source.is_empty(), "{id} has no source");
-        assert!(!item.detail.is_empty(), "{id} has no extracted detail");
+        // A wire string's detail is its value, which may be empty
+        // (`xmlSecStringEmpty`).
+        assert!(
+            !item.detail.is_empty() || item.kind == "wire-string",
+            "{id} has no extracted detail"
+        );
         assert_eq!(
             item.exit_code.is_some(),
             item.kind == "cli-exit-status",
@@ -261,7 +520,7 @@ fn every_entry_is_unique_sorted_and_evidenced() {
 #[test]
 fn orphaned_or_stale_evidence_is_rejected() {
     // Evidence must remain both reachable from an item and executable by this suite.
-    let mut orphaned = ledger();
+    let mut orphaned = full_ledger();
     orphaned.evidence.insert(
         "orphaned".into(),
         Evidence {
@@ -275,7 +534,7 @@ fn orphaned_or_stale_evidence_is_rejected() {
             .contains("not referenced")
     );
 
-    let mut stale = ledger();
+    let mut stale = full_ledger();
     stale
         .evidence
         .values_mut()
@@ -1150,7 +1409,7 @@ fn registry_inventory_covers_complete_id_families() {
 #[test]
 fn configured_header_contains_installed_version_values() {
     // The ledger represents configured version.h values rather than Autoconf
-    // placeholders, and they are the version the ledger was generated from.
+    // placeholders, and they are the version the master build declares.
     let ledger = ledger();
     let macros: BTreeMap<_, _> = ledger
         .items
@@ -1158,7 +1417,7 @@ fn configured_header_contains_installed_version_values() {
         .filter(|item| item.kind == "macro" && item.source == "include/xmlsec/version.h.in")
         .map(|item| (item.name.as_str(), item.detail.as_str()))
         .collect();
-    let version = ledger.upstream.version.as_str();
+    let version = ledger.upstream.master.as_str();
     let parts: Vec<u32> = version
         .split('.')
         .map(|part| part.parse().expect("numeric version part"))

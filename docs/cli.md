@@ -46,7 +46,7 @@ as `help-sign`, `help-verify`, `help-encrypt`, and `help-keys`.
 Successful operations exit `0`. Invalid arguments, unavailable capabilities,
 policy violations, invalid signatures, decryption failures, and I/O errors all
 exit `1`; the current CLI does not assign category-specific failure statuses.
-Commands absent from the pinned libxmlsec1 surface are not advertised;
+Commands absent from libxmlsec1's surface are not advertised;
 historical `sign-tmpl` spellings are rejected instead of being routed to `sign`
 without template-generation semantics.
 
@@ -528,7 +528,7 @@ implicit network access, and unsupported CLI policy knobs fail rather than
 weakening policy or falling back.
 
 The compatibility CLI accepts `--X509-skip-strict-checks` at the explicit donor
-boundary. In the pinned libxmlsec1 the OpenSSL backend selected by the compatibility
+boundary. In libxmlsec1 the OpenSSL backend selected by the compatibility
 target does not consume this flag; only GnuTLS/NSS adapters apply
 backend-specific relaxations. RustCrypto has no corresponding security-level
 switch and already verifies every certificate signature algorithm implemented
@@ -544,12 +544,12 @@ Python translation layer. Covered runner cases include signature failure
 classification, an AES-GCM decrypt/encrypt/decrypt cycle, and AES key-store
 generation. `cargo run -p xml-sec-tools -- donor-fixtures --cli` refreshes only those
 scripts and selected vectors from the committed state of the `donors/xmlsec`
-checkout and prints the upstream commit it copied; no commit is stored. CI
-compares the snapshot with the pinned oracle commit in the ledger job and with
-upstream master's head in the advisory drift job, so an upstream change shows
-there before the pin moves, and the pin moves with a regenerated, reviewed
-snapshot. The native CLI package tests require
+checkout and prints the upstream commit it copied; no commit is stored. The
+snapshot follows master, as the CLI does: the advisory drift job compares it
+with master's head, so an upstream change shows there and is taken in with a
+regenerated, reviewed snapshot. The native CLI package tests require
 no network checkout or system `xmlsec1`; separate workspace interoperability
-tests still build the pinned C implementation as an external oracle. The generated
+tests build the C implementation (its newest release in the required jobs) as
+an external oracle. The generated
 [compatibility ledger](compatibility-ledger.md)
 records implemented commands and options separately from planned surface.

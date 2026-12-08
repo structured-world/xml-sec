@@ -63,7 +63,9 @@ int main(void) {
 
     xmlSecErrorsSetCallback(record);
 
-    printf("layout: size=%d init=%d keydata=%d store=%d aes=%d sha1=%d appinit=%d pwd=%d\n",
+    /* master put the version fields at the head of the table. */
+#if XS_MASTER_BEHAVIOR
+    printf("master: layout: size=%d init=%d keydata=%d store=%d aes=%d sha1=%d appinit=%d pwd=%d\n",
            (int)sizeof(struct _xmlSecCryptoDLFunctions),
            (int)offsetof(struct _xmlSecCryptoDLFunctions, cryptoInit),
            (int)offsetof(struct _xmlSecCryptoDLFunctions, keyDataAesGetKlass),
@@ -72,13 +74,20 @@ int main(void) {
            (int)offsetof(struct _xmlSecCryptoDLFunctions, transformSha1GetKlass),
            (int)offsetof(struct _xmlSecCryptoDLFunctions, cryptoAppInit),
            (int)offsetof(struct _xmlSecCryptoDLFunctions, cryptoAppDefaultPwdCallback));
+#endif
 
     printf("version exact: %d\n", xmlSecCheckVersionExact());
     printf("version abi: %d\n", xmlSecCheckVersion());
+    /* The reports of a failed check name the library's version, which is
+     * master's. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     printf("older subminor exact: %d\n", xmlSecCheckVersionExt(1, 3, 12, xmlSecCheckVersionExactMatch));
     printf("older subminor abi: %d\n",
            xmlSecCheckVersionExt(1, 3, 12, xmlSecCheckVersionABICompatible));
     printf("newer minor abi: %d\n", xmlSecCheckVersionExt(1, 4, 0, xmlSecCheckVersionABICompatible));
+    XS_MASTER_END();
+#endif
     printf("other major: %d\n", xmlSecCheckVersionExt(2, 0, 0, xmlSecCheckVersionABICompatible));
     printf("strlen: %d %d\n", (int)xmlSecStrlen(BAD_CAST "abc"), (int)xmlSecStrlen(NULL));
 

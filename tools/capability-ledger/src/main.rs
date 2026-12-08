@@ -7,12 +7,47 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod abi;
+mod builds;
+
+use builds::{Build, Versions};
 
 #[derive(Debug, Deserialize)]
 struct RulesFile {
     schema_version: u32,
     evidence: BTreeMap<String, Evidence>,
     rules: Vec<Rule>,
+    /// What the library does about each item one build declares differently.
+    #[serde(default)]
+    divergences: Vec<DivergenceRule>,
+}
+
+/// A reviewed divergence between the builds: which items of one build it
+/// covers and whether the library offers that build's form of them.
+#[derive(Debug, Deserialize)]
+struct DivergenceRule {
+    id: String,
+    only_in: Build,
+    kinds: Vec<String>,
+    #[serde(default)]
+    name_regex: Option<String>,
+    /// The values the rule was reviewed for: a divergence of a string's value
+    /// names both the string and the value, so a new value of a reviewed
+    /// string needs a new review.
+    #[serde(default)]
+    detail_regex: Option<String>,
+    #[serde(default)]
+    source_regex: Option<String>,
+    /// Whether the library offers the form this build declares.
+    followed: bool,
+    rationale: String,
+}
+
+/// A divergence as the ledger records it.
+#[derive(Debug, Serialize)]
+struct Divergence {
+    only_in: Build,
+    followed: bool,
+    rationale: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -54,25 +89,27 @@ struct Ledger {
     generated_by: String,
     evidence: BTreeMap<String, Evidence>,
     classifications: BTreeMap<String, Classification>,
+    divergences: BTreeMap<String, Divergence>,
     items: Vec<LedgerItem>,
 }
 
-/// The upstream a ledger describes: the version its `configure.ac` declares.
-/// The commit is printed by the run, not stored, so an upstream commit that
-/// changes nothing the ledger records leaves it as it is.
+/// The upstream a ledger describes: the version each build's `configure.ac`
+/// declares. Commits are printed by the run, not stored, so an upstream
+/// commit that changes nothing the ledger records leaves it as it is.
 #[derive(Debug, Serialize)]
 struct Upstream {
     project: String,
-    version: String,
     repository: String,
+    #[serde(flatten)]
+    versions: Versions,
 }
 
 impl Upstream {
-    fn libxmlsec1(version: &str) -> Self {
+    fn libxmlsec1(versions: Versions) -> Self {
         Self {
             project: "libxmlsec1".into(),
-            version: version.into(),
             repository: "https://github.com/lsh123/xmlsec".into(),
+            versions,
         }
     }
 }
@@ -89,6 +126,8 @@ struct SurfaceItem {
     detail: String,
     exit_code: Option<i32>,
     conditions: Vec<String>,
+    /// The one build declaring the item; `None` when both declare it alike.
+    only_in: Option<Build>,
 }
 
 #[derive(Debug, Serialize)]
@@ -103,7 +142,13 @@ struct LedgerItem {
     conditions: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     exit_code: Option<i32>,
+    /// The one build declaring the item; absent when both declare it alike.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    only_in: Option<Build>,
     classification: String,
+    /// The divergence rule covering an item of one build.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    divergence: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -194,6 +239,44 @@ struct BehaviorLedgerItem {
 struct DonorAnchor {
     source: String,
     needle: String,
+    /// The one build stating it; absent when both do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    only_in: Option<Build>,
+}
+
+/// One build's donor checkout, read from a detached snapshot of its `HEAD`.
+struct Side {
+    build: Build,
+    version: String,
+    snapshot: tempfile::TempDir,
+}
+
+impl Side {
+    fn read(build: Build, donor: &Path) -> Result<Self, String> {
+        let commit = donor_head(donor)?;
+        let snapshot = snapshot_donor(donor, &commit)?;
+        let version = donor_version(snapshot.path())?;
+        eprintln!(
+            "libxmlsec1 {version} ({}) at upstream {commit}",
+            build.name()
+        );
+        Ok(Self {
+            build,
+            version,
+            snapshot,
+        })
+    }
+
+    fn path(&self) -> &Path {
+        self.snapshot.path()
+    }
+}
+
+/// What a command reads: both builds' donors to generate, or one build's to
+/// check, the other build being taken from the committed artifact.
+enum Donors {
+    Both(Side, Side),
+    One(Side),
 }
 
 fn main() -> Result<(), String> {
@@ -206,77 +289,319 @@ fn main() -> Result<(), String> {
             _ => Err(usage()),
         };
     }
-    if !matches!(
-        command.as_str(),
-        "generate" | "check" | "behavior-generate" | "behavior-check"
-    ) {
-        return Err(usage());
-    }
-    let donor = PathBuf::from(args.next().ok_or_else(usage)?);
-    let rules_path = PathBuf::from(args.next().ok_or_else(usage)?);
-    let output = PathBuf::from(args.next().ok_or_else(usage)?);
-    if args.next().is_some() {
-        return Err(usage());
-    }
+    let check = match command.as_str() {
+        "generate" | "behavior-generate" => false,
+        "check" | "behavior-check" => true,
+        _ => return Err(usage()),
+    };
+    let [first, second, rules_path, output]: [String; 4] =
+        args.collect::<Vec<_>>().try_into().map_err(|_| usage())?;
+    let (rules_path, output) = (PathBuf::from(rules_path), PathBuf::from(output));
+    let donors = if check {
+        Donors::One(Side::read(Build::parse(&first)?, Path::new(&second))?)
+    } else {
+        Donors::Both(
+            Side::read(Build::Release, Path::new(&first))?,
+            Side::read(Build::Master, Path::new(&second))?,
+        )
+    };
+    let bytes = if command.starts_with("behavior-") {
+        behavior_ledger(&donors, &rules_path, &output)?
+    } else {
+        declaration_ledger(&donors, &rules_path, &output)?
+    };
+    write_or_check(check, &output, &bytes)
+}
 
-    let commit = donor_head(&donor)?;
-    let donor_snapshot = snapshot_donor(&donor, &commit)?;
-    let version = donor_version(donor_snapshot.path())?;
-    eprintln!("libxmlsec1 {version} at upstream {commit}");
-    if command.starts_with("behavior-") {
-        return generate_behavior_ledger(
-            command == "behavior-check",
-            donor_snapshot.path(),
-            &version,
-            &rules_path,
-            &output,
-        );
+/// Writes a generated artifact, or with `check` compares it with the
+/// committed one.
+fn write_or_check(check: bool, output: &Path, bytes: &[u8]) -> Result<(), String> {
+    if check {
+        let existing = fs::read(output)
+            .map_err(|error| format!("read generated ledger {}: {error}", output.display()))?;
+        if existing != bytes {
+            return Err(format!(
+                "{} is stale; regenerate it from both builds with the capability-ledger tool",
+                output.display()
+            ));
+        }
+        return Ok(());
     }
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("create {}: {error}", parent.display()))?;
+    }
+    fs::write(output, bytes).map_err(|error| format!("write {}: {error}", output.display()))
+}
+
+fn usage() -> String {
+    "usage: xml-sec-capability-ledger <generate|behavior-generate> <release-donor> <master-donor> <rules.json> <ledger.json>\n       xml-sec-capability-ledger <check|behavior-check> <release|master> <donor> <rules.json> <ledger.json>\n       xml-sec-capability-ledger <abi-generate|abi-check> <ledger.json> <ownership-rules.json> <xmlsec1-prefix> <snapshot.json>".into()
+}
+
+/// The committed artifact at `output`, as JSON.
+fn committed(output: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let bytes = fs::read(output)
+        .map_err(|error| format!("read committed {}: {error}", output.display()))?;
+    match serde_json::from_slice(&bytes)
+        .map_err(|error| format!("parse committed {}: {error}", output.display()))?
+    {
+        serde_json::Value::Object(object) => Ok(object),
+        _ => Err(format!("{} is not a JSON object", output.display())),
+    }
+}
+
+/// The version `build` declares in a committed artifact.
+fn committed_version(
+    artifact: &serde_json::Map<String, serde_json::Value>,
+    build: Build,
+) -> Result<String, String> {
+    builds::field(artifact, "upstream")?
+        .get(build.name())
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("the committed artifact names no {} version", build.name()))
+}
+
+/// The items `build` declares, read back from a committed ledger.
+fn committed_surface(
+    artifact: &serde_json::Map<String, serde_json::Value>,
+    build: Build,
+) -> Result<Vec<SurfaceItem>, String> {
+    let items = builds::field(artifact, "items")?
+        .as_array()
+        .ok_or("the committed ledger's items are not a list")?;
+    builds::side(items, build)?
+        .into_iter()
+        .map(|item| {
+            let text = |name: &str| {
+                item.get(name)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a committed item has no {name}: {item}"))
+            };
+            let conditions = match item.get("conditions") {
+                None => Vec::new(),
+                Some(value) => serde_json::from_value(value.clone())
+                    .map_err(|error| format!("committed conditions: {error}"))?,
+            };
+            let exit_code = match item.get("exit_code") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_i64()
+                        .and_then(|code| i32::try_from(code).ok())
+                        .ok_or_else(|| format!("committed exit code: {value}"))?,
+                ),
+            };
+            Ok(SurfaceItem {
+                kind: text("kind")?,
+                name: text("name")?,
+                source: text("source")?,
+                line: 0,
+                detail: text("detail")?,
+                exit_code,
+                conditions,
+                only_in: None,
+            })
+        })
+        .collect()
+}
+
+/// The declaration ledger of both builds.
+fn declaration_ledger(
+    donors: &Donors,
+    rules_path: &Path,
+    output: &Path,
+) -> Result<Vec<u8>, String> {
     let rules: RulesFile = serde_json::from_slice(
-        &fs::read(&rules_path)
-            .map_err(|error| format!("read {}: {error}", rules_path.display()))?,
+        &fs::read(rules_path).map_err(|error| format!("read {}: {error}", rules_path.display()))?,
     )
     .map_err(|error| format!("parse {}: {error}", rules_path.display()))?;
     if rules.schema_version != 1 {
         return Err(format!("unsupported rules schema {}", rules.schema_version));
     }
-
-    let surface = extract_surface(donor_snapshot.path())?;
-    let ledger = classify(surface, rules, Upstream::libxmlsec1(&version))?;
+    let (versions, release, master) = match donors {
+        Donors::Both(release, master) => (
+            Versions {
+                release: release.version.clone(),
+                master: master.version.clone(),
+            },
+            extract_surface(release.path())?,
+            extract_surface(master.path())?,
+        ),
+        Donors::One(side) => {
+            let artifact = committed(output)?;
+            let other = side.build.other();
+            let theirs = committed_surface(&artifact, other)?;
+            let versions = Versions::from_sides(
+                side.build,
+                side.version.clone(),
+                committed_version(&artifact, other)?,
+            );
+            let own = extract_surface(side.path())?;
+            match side.build {
+                Build::Release => (versions, own, theirs),
+                Build::Master => (versions, theirs, own),
+            }
+        }
+    };
+    let surface = merge_surface(release, master);
+    let ledger = classify(surface, rules, Upstream::libxmlsec1(versions))?;
     let mut bytes = serde_json::to_vec_pretty(&ledger).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
+    Ok(bytes)
+}
 
-    if command == "check" {
-        let existing = fs::read(&output)
-            .map_err(|error| format!("read generated ledger {}: {error}", output.display()))?;
-        if existing != bytes {
+/// Both builds' surfaces as one: an item both declare alike once, an item of
+/// one build marked with it, in identity order.
+fn merge_surface(release: Vec<SurfaceItem>, master: Vec<SurfaceItem>) -> Vec<SurfaceItem> {
+    let key = |entry: &SurfaceItem| {
+        let (kind, name, source, detail, conditions) = identity(entry);
+        (
+            kind.to_owned(),
+            name.to_owned(),
+            source.to_owned(),
+            detail.to_owned(),
+            conditions.to_vec(),
+            entry.exit_code,
+        )
+    };
+    let theirs: BTreeSet<_> = master.iter().map(key).collect();
+    let ours: BTreeSet<_> = release.iter().map(key).collect();
+    let mut merged: Vec<SurfaceItem> = release
+        .into_iter()
+        .map(|mut entry| {
+            if !theirs.contains(&key(&entry)) {
+                entry.only_in = Some(Build::Release);
+            }
+            entry
+        })
+        .collect();
+    merged.extend(
+        master
+            .into_iter()
+            .filter(|entry| !ours.contains(&key(entry)))
+            .map(|mut entry| {
+                entry.only_in = Some(Build::Master);
+                entry
+            }),
+    );
+    merged.sort_by(|left, right| {
+        identity(left)
+            .cmp(&identity(right))
+            .then(left.exit_code.cmp(&right.exit_code))
+            .then(left.only_in.cmp(&right.only_in))
+    });
+    merged
+}
+
+/// Whether each anchor of `rules` is stated exactly once in `donor`: true
+/// for one statement, false for none; more than one is ambiguous.
+fn anchor_presence(
+    donor: &Path,
+    rules: &[BehaviorRule],
+) -> Result<BTreeSet<(String, String)>, String> {
+    let mut present = BTreeSet::new();
+    for anchor in rules.iter().flat_map(|rule| &rule.donor_anchors) {
+        if resolve_donor_anchor(donor, anchor)? {
+            present.insert((anchor.source.clone(), anchor.needle.clone()));
+        }
+    }
+    Ok(present)
+}
+
+/// The anchors `build` states, read back from a committed behavior ledger.
+fn committed_anchors(
+    artifact: &serde_json::Map<String, serde_json::Value>,
+    build: Build,
+) -> Result<BTreeSet<(String, String)>, String> {
+    let behaviors = builds::field(artifact, "behaviors")?
+        .as_array()
+        .ok_or("the committed behaviors are not a list")?;
+    let mut present = BTreeSet::new();
+    for behavior in behaviors {
+        let anchors = behavior
+            .get("donor_anchors")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| format!("a committed behavior has no anchors: {behavior}"))?;
+        for anchor in builds::side(anchors, build)? {
+            let text = |name: &str| {
+                anchor
+                    .get(name)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a committed anchor has no {name}: {anchor}"))
+            };
+            present.insert((text("source")?, text("needle")?));
+        }
+    }
+    Ok(present)
+}
+
+/// The anchors each build states, with the builds' versions: both read from
+/// their checkouts, or one read and the other taken from the committed
+/// ledger at `output`.
+fn anchors_of_builds(
+    donors: &Donors,
+    rules: &[BehaviorRule],
+    output: &Path,
+) -> Result<(Versions, AnchorSet, AnchorSet), String> {
+    Ok(match donors {
+        Donors::Both(release, master) => (
+            Versions {
+                release: release.version.clone(),
+                master: master.version.clone(),
+            },
+            anchor_presence(release.path(), rules)?,
+            anchor_presence(master.path(), rules)?,
+        ),
+        Donors::One(side) => {
+            let artifact = committed(output)?;
+            let other = side.build.other();
+            let theirs = committed_anchors(&artifact, other)?;
+            let versions = Versions::from_sides(
+                side.build,
+                side.version.clone(),
+                committed_version(&artifact, other)?,
+            );
+            let own = anchor_presence(side.path(), rules)?;
+            match side.build {
+                Build::Release => (versions, own, theirs),
+                Build::Master => (versions, theirs, own),
+            }
+        }
+    })
+}
+
+/// The `(source, needle)` anchors one build states.
+type AnchorSet = BTreeSet<(String, String)>;
+
+/// `anchor` with the build that alone states it, if one does.
+fn place_anchor(
+    anchor: DonorAnchorRule,
+    release: &AnchorSet,
+    master: &AnchorSet,
+) -> Result<DonorAnchor, String> {
+    let key = (anchor.source.clone(), anchor.needle.clone());
+    let only_in = match (release.contains(&key), master.contains(&key)) {
+        (true, true) => None,
+        (true, false) => Some(Build::Release),
+        (false, true) => Some(Build::Master),
+        (false, false) => {
             return Err(format!(
-                "{} is stale; regenerate it with the capability-ledger tool",
-                output.display()
+                "donor anchor {:?} in {} is stated by neither build",
+                anchor.needle, anchor.source
             ));
         }
-    } else {
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("create {}: {error}", parent.display()))?;
-        }
-        fs::write(&output, bytes)
-            .map_err(|error| format!("write {}: {error}", output.display()))?;
-    }
-    Ok(())
+    };
+    Ok(DonorAnchor {
+        source: anchor.source,
+        needle: anchor.needle,
+        only_in,
+    })
 }
 
-fn usage() -> String {
-    "usage: xml-sec-capability-ledger <generate|check|behavior-generate|behavior-check> <donor> <rules.json> <ledger.json>\n       xml-sec-capability-ledger <abi-generate|abi-check> <ledger.json> <ownership-rules.json> <xmlsec1-prefix> <snapshot.json>".into()
-}
-
-fn generate_behavior_ledger(
-    check: bool,
-    donor: &Path,
-    version: &str,
-    rules_path: &Path,
-    output: &Path,
-) -> Result<(), String> {
+fn behavior_ledger(donors: &Donors, rules_path: &Path, output: &Path) -> Result<Vec<u8>, String> {
     let rules: BehaviorRulesFile = serde_json::from_slice(
         &fs::read(rules_path).map_err(|error| format!("read {}: {error}", rules_path.display()))?,
     )
@@ -295,6 +620,8 @@ fn generate_behavior_ledger(
         .map(|behavior| behavior.evidence.clone())
         .collect::<BTreeSet<_>>();
     validate_behavior_evidence_references(&rules.evidence, &referenced_evidence)?;
+
+    let (versions, release, master) = anchors_of_builds(donors, &rules.behaviors, output)?;
 
     let mut ids = BTreeSet::new();
     let mut behaviors = Vec::with_capacity(rules.behaviors.len());
@@ -323,8 +650,8 @@ fn generate_behavior_ledger(
         let donor_anchors = rule
             .donor_anchors
             .into_iter()
-            .map(|anchor| resolve_donor_anchor(donor, anchor))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|anchor| place_anchor(anchor, &release, &master))
+            .collect::<Result<Vec<_>, String>>()?;
         behaviors.push(BehaviorLedgerItem {
             id: rule.id,
             category: rule.category,
@@ -337,31 +664,15 @@ fn generate_behavior_ledger(
     }
     behaviors.sort_by(|left, right| left.id.cmp(&right.id));
     let ledger = BehaviorLedger {
-        schema_version: 1,
-        upstream: Upstream::libxmlsec1(version),
+        schema_version: 2,
+        upstream: Upstream::libxmlsec1(versions),
         generated_by: "xml-sec-capability-ledger behavior-generate".into(),
         evidence: rules.evidence,
         behaviors,
     };
     let mut bytes = serde_json::to_vec_pretty(&ledger).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
-    if check {
-        let existing = fs::read(output)
-            .map_err(|error| format!("read generated ledger {}: {error}", output.display()))?;
-        if existing != bytes {
-            return Err(format!(
-                "{} is stale; regenerate it with behavior-generate",
-                output.display()
-            ));
-        }
-    } else {
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("create {}: {error}", parent.display()))?;
-        }
-        fs::write(output, bytes).map_err(|error| format!("write {}: {error}", output.display()))?;
-    }
-    Ok(())
+    Ok(bytes)
 }
 
 fn validate_behavior_categories(behaviors: &[BehaviorRule]) -> Result<(), String> {
@@ -511,26 +822,27 @@ fn attributes_allow_behavior_evidence(attributes: &[syn::Attribute]) -> bool {
     })
 }
 
-fn resolve_donor_anchor(donor: &Path, anchor: DonorAnchorRule) -> Result<DonorAnchor, String> {
+/// Whether `donor` states `anchor`: exactly once is true, a missing source
+/// file or text is false, more than once is ambiguous and fails.
+fn resolve_donor_anchor(donor: &Path, anchor: &DonorAnchorRule) -> Result<bool, String> {
     let source_path = Path::new(&anchor.source);
     if source_path.is_absolute() || anchor.source.contains("..") {
         return Err(format!("unsafe donor source {}", anchor.source));
     }
-    let source = fs::read_to_string(donor.join(source_path))
-        .map_err(|error| format!("read donor source {}: {error}", anchor.source))?;
-    let matches = source.match_indices(&anchor.needle).collect::<Vec<_>>();
-    if matches.len() != 1 {
-        return Err(format!(
-            "donor anchor {:?} in {} matched {} times; expected exactly one",
-            anchor.needle,
-            anchor.source,
-            matches.len()
-        ));
+    let path = donor.join(source_path);
+    let source = match fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("read donor source {}: {error}", anchor.source)),
+    };
+    match source.matches(&anchor.needle).count() {
+        0 => Ok(false),
+        1 => Ok(true),
+        count => Err(format!(
+            "donor anchor {:?} in {} matched {count} times; expected exactly one",
+            anchor.needle, anchor.source
+        )),
     }
-    Ok(DonorAnchor {
-        source: anchor.source,
-        needle: anchor.needle,
-    })
 }
 
 /// The commit checked out in `donor`, the source the ledger is generated from.
@@ -1244,16 +1556,21 @@ fn extract_algorithm_uris(donor: &Path, items: &mut Vec<SurfaceItem>) -> Result<
     let source = "src/strings.c";
     let content = fs::read_to_string(donor.join(source))
         .map_err(|error| format!("read donor {source}: {error}"))?;
-    let macro_regex = Regex::new(r#"(?m)^#define\s+([A-Z][A-Z0-9_]+)\s+\"([^\"]*)\""#)
+    let macro_regex = Regex::new(r#"(?m)^#define\s+([A-Z][A-Z0-9_]+)\s+"((?:[^"\\]|\\.)*)""#)
         .expect("valid string macro regex");
     let macros: BTreeMap<_, _> = macro_regex
         .captures_iter(&content)
-        .map(|capture| (capture[1].to_owned(), capture[2].to_owned()))
-        .collect();
+        .map(|capture| Ok((capture[1].to_owned(), decode_c_literal(&capture[2])?)))
+        .collect::<Result<_, String>>()?;
+    // The initializer ends at the first semicolon outside a string literal.
     let regex = Regex::new(
-        r"(?m)^const xmlChar (xmlSec(?:Href[A-Za-z0-9_]+|XPath2?Ns))\[\]\s*=\s*([^;]+);",
+        r#"(?m)^const xmlChar (xmlSec[A-Za-z0-9_]+)\[\]\s*=\s*((?:"(?:[^"\\]|\\.)*"|[^;"])+);"#,
     )
-    .expect("valid URI declaration regex");
+    .expect("valid string declaration regex");
+    // An algorithm or transform identifier is a URI the classification
+    // judges; every other string is a name or namespace of the wire format,
+    // recorded so that a value one build changed is an item of each build.
+    let uri = Regex::new(r"^xmlSec(?:Href[A-Za-z0-9_]+|XPath2?Ns)$").expect("valid URI name regex");
     // Matches start at line beginnings, so the line is one plus the newlines
     // before it; counting only the gap since the previous match stays linear.
     let mut counted = 0;
@@ -1263,9 +1580,71 @@ fn extract_algorithm_uris(donor: &Path, items: &mut Vec<SurfaceItem>) -> Result<
         line += content[counted..start].matches('\n').count();
         counted = start;
         let value = resolve_c_string_expression(&capture[2], &macros)?;
-        items.push(item("algorithm-uri", &capture[1], source, line, &value));
+        // A wire string may be empty (`xmlSecStringEmpty`); a URI may not.
+        let kind = if uri.is_match(&capture[1]) {
+            if value.is_empty() {
+                return Err(format!("empty URI {}: {}", &capture[1], &capture[2]));
+            }
+            "algorithm-uri"
+        } else {
+            "wire-string"
+        };
+        items.push(item(kind, &capture[1], source, line, &value));
     }
     Ok(())
+}
+
+/// The characters the body of a C string literal stands for (C11 6.4.4.4):
+/// the simple escapes and the octal and hexadecimal ones, so a value is
+/// recorded as exported, whatever its spelling. A wire string is ASCII; an
+/// escape outside it is refused.
+fn decode_c_literal(body: &str) -> Result<String, String> {
+    let mut decoded = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            decoded.push(c);
+            continue;
+        }
+        let escape = chars
+            .next()
+            .ok_or_else(|| format!("a C literal ends in a backslash: {body}"))?;
+        let code: u32 = match escape {
+            'n' => 0x0a,
+            't' => 0x09,
+            'r' => 0x0d,
+            'a' => 0x07,
+            'b' => 0x08,
+            'f' => 0x0c,
+            'v' => 0x0b,
+            '\\' | '"' | '\'' | '?' => u32::from(escape),
+            'x' => {
+                let mut digits = String::new();
+                while let Some(&digit) = chars.peek().filter(|digit| digit.is_ascii_hexdigit()) {
+                    digits.push(digit);
+                    chars.next();
+                }
+                u32::from_str_radix(&digits, 16)
+                    .map_err(|_| format!("a hexadecimal escape without digits: {body}"))?
+            }
+            '0'..='7' => {
+                let mut digits = String::from(escape);
+                while digits.len() < 3
+                    && let Some(&digit) = chars.peek().filter(|digit| ('0'..='7').contains(*digit))
+                {
+                    digits.push(digit);
+                    chars.next();
+                }
+                u32::from_str_radix(&digits, 8).expect("octal digits")
+            }
+            other => return Err(format!("unknown escape \\{other} in a C literal: {body}")),
+        };
+        let decoded_char = char::from_u32(code)
+            .filter(char::is_ascii)
+            .ok_or_else(|| format!("a non-ASCII escape in a C literal: {body}"))?;
+        decoded.push(decoded_char);
+    }
+    Ok(decoded)
 }
 
 fn resolve_c_string_expression(
@@ -1273,7 +1652,7 @@ fn resolve_c_string_expression(
     macros: &BTreeMap<String, String>,
 ) -> Result<String, String> {
     let token =
-        Regex::new(r#"([A-Z][A-Z0-9_]+)|\"([^\"]*)\""#).expect("valid C string token regex");
+        Regex::new(r#"([A-Z][A-Z0-9_]+)|"((?:[^"\\]|\\.)*)""#).expect("valid C string token regex");
     let mut value = String::new();
     let mut cursor = 0;
     for capture in token.captures_iter(expression) {
@@ -1285,7 +1664,7 @@ fn resolve_c_string_expression(
         }
         cursor = whole.end();
         if let Some(literal) = capture.get(2) {
-            value.push_str(literal.as_str());
+            value.push_str(&decode_c_literal(literal.as_str())?);
         } else {
             let name = capture.get(1).expect("macro token").as_str();
             value.push_str(
@@ -1299,9 +1678,6 @@ fn resolve_c_string_expression(
         return Err(format!(
             "unparsed trailing token in C string expression: {expression}"
         ));
-    }
-    if value.is_empty() {
-        return Err(format!("empty C string expression: {expression}"));
     }
     Ok(value)
 }
@@ -1460,59 +1836,175 @@ fn required_test_runner_items(tests: &Path) -> Result<Vec<SurfaceItem>, String> 
         .collect()
 }
 
+/// A rule's item filter: the kinds, and the regular expressions over the
+/// name or detail, over the detail alone and over the source.
+struct Matcher<'a> {
+    kinds: &'a [String],
+    name: Option<Regex>,
+    detail: Option<Regex>,
+    source: Option<Regex>,
+}
+
+impl<'a> Matcher<'a> {
+    fn new(
+        id: &str,
+        kinds: &'a [String],
+        (name, detail): (Option<&String>, Option<&String>),
+        source: Option<&String>,
+    ) -> Result<Self, String> {
+        let compile = |what: &str, value: Option<&String>| {
+            value
+                .map(|value| {
+                    Regex::new(value).map_err(|error| format!("rule {id} {what} regex: {error}"))
+                })
+                .transpose()
+        };
+        Ok(Self {
+            kinds,
+            name: compile("name", name)?,
+            detail: compile("detail", detail)?,
+            source: compile("source", source)?,
+        })
+    }
+
+    fn matches(&self, entry: &SurfaceItem) -> bool {
+        self.kinds.iter().any(|kind| kind == &entry.kind)
+            && self
+                .name
+                .as_ref()
+                .is_none_or(|regex| regex.is_match(&entry.name) || regex.is_match(&entry.detail))
+            && self
+                .detail
+                .as_ref()
+                .is_none_or(|regex| regex.is_match(&entry.detail))
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|regex| regex.is_match(&entry.source))
+    }
+}
+
+/// How an item is reported when no rule covers it.
+fn describe_item(entry: &SurfaceItem) -> String {
+    format!(
+        "{} {} at {}:{} ({})",
+        entry.kind,
+        entry.name,
+        entry.source,
+        entry.line,
+        entry.only_in.map_or("both builds", Build::name)
+    )
+}
+
+/// Records `rule` in the ledger's `divergences` table and returns its id.
+fn record_divergence(
+    rule: &DivergenceRule,
+    divergences: &mut BTreeMap<String, Divergence>,
+) -> String {
+    divergences.insert(
+        rule.id.clone(),
+        Divergence {
+            only_in: rule.only_in,
+            followed: rule.followed,
+            rationale: rule.rationale.clone(),
+        },
+    );
+    rule.id.clone()
+}
+
+/// Fails, naming all of them, on items no classification rule or (for an
+/// item of one build) no divergence covers, and on a classification or
+/// divergence rule that covered nothing.
+fn require_coverage(
+    rules: &RulesFile,
+    (unmatched, uncovered): (&[String], &[String]),
+    (rule_matches, divergence_matches): (&[usize], &[usize]),
+) -> Result<(), String> {
+    if !unmatched.is_empty() {
+        return Err(format!(
+            "{} items matched no classification rule:\n{}",
+            unmatched.len(),
+            unmatched.join("\n")
+        ));
+    }
+    if !uncovered.is_empty() {
+        return Err(format!(
+            "{} items of one build matched no divergence rule:\n{}",
+            uncovered.len(),
+            uncovered.join("\n")
+        ));
+    }
+    if let Some(index) = rule_matches.iter().position(|&count| count == 0) {
+        return Err(format!(
+            "classification rule {} matched no surface item",
+            rules.rules[index].id
+        ));
+    }
+    if let Some(index) = divergence_matches.iter().position(|&count| count == 0) {
+        return Err(format!(
+            "divergence rule {} matched no item of its build",
+            rules.divergences[index].id
+        ));
+    }
+    Ok(())
+}
+
+/// The item filters of the classification rules and of the divergences.
+fn matchers(rules: &RulesFile) -> Result<(Vec<Matcher<'_>>, Vec<Matcher<'_>>), String> {
+    let classifications = rules
+        .rules
+        .iter()
+        .map(|rule| {
+            Matcher::new(
+                &rule.id,
+                &rule.kinds,
+                (rule.name_regex.as_ref(), None),
+                rule.source_regex.as_ref(),
+            )
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    // A divergence id names one decision: two rules under one id would record
+    // one rule's `followed` for the other's items.
+    let mut ids = BTreeSet::new();
+    if let Some(rule) = rules.divergences.iter().find(|rule| !ids.insert(&rule.id)) {
+        return Err(format!("duplicate divergence id {}", rule.id));
+    }
+    let divergences = rules
+        .divergences
+        .iter()
+        .map(|rule| {
+            Matcher::new(
+                &rule.id,
+                &rule.kinds,
+                (rule.name_regex.as_ref(), rule.detail_regex.as_ref()),
+                rule.source_regex.as_ref(),
+            )
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((classifications, divergences))
+}
+
 fn classify(
     surface: Vec<SurfaceItem>,
     rules: RulesFile,
     upstream: Upstream,
 ) -> Result<Ledger, String> {
-    let compiled: Vec<_> = rules
-        .rules
-        .iter()
-        .map(|rule| {
-            Ok((
-                rule,
-                rule.name_regex
-                    .as_ref()
-                    .map(|value| {
-                        Regex::new(value)
-                            .map_err(|error| format!("rule {} name regex: {error}", rule.id))
-                    })
-                    .transpose()?,
-                rule.source_regex
-                    .as_ref()
-                    .map(|value| {
-                        Regex::new(value)
-                            .map_err(|error| format!("rule {} source regex: {error}", rule.id))
-                    })
-                    .transpose()?,
-            ))
-        })
-        .collect::<Result<_, String>>()?;
-
+    let (compiled, compiled_divergences) = matchers(&rules)?;
     let mut items = Vec::with_capacity(surface.len());
     let mut classifications = BTreeMap::new();
+    let mut divergences = BTreeMap::new();
     let mut rule_matches = vec![0_usize; compiled.len()];
+    let mut divergence_matches = vec![0_usize; compiled_divergences.len()];
+    // Every uncovered item is reported at once, so a new upstream build is
+    // reviewed in one pass.
+    let mut unmatched = Vec::new();
+    let mut uncovered = Vec::new();
     for entry in surface {
-        let matching = compiled
-            .iter()
-            .enumerate()
-            .find(|(_, (rule, name, source))| {
-                rule.kinds.iter().any(|kind| kind == &entry.kind)
-                    && name.as_ref().is_none_or(|regex| {
-                        regex.is_match(&entry.name) || regex.is_match(&entry.detail)
-                    })
-                    && source
-                        .as_ref()
-                        .is_none_or(|regex| regex.is_match(&entry.source))
-            })
-            .ok_or_else(|| {
-                format!(
-                    "{} {} at {}:{} matched no classification rule",
-                    entry.kind, entry.name, entry.source, entry.line
-                )
-            })?;
-        let rule_index = matching.0;
-        let rule = matching.1.0;
+        let Some(rule_index) = compiled.iter().position(|matcher| matcher.matches(&entry)) else {
+            unmatched.push(describe_item(&entry));
+            continue;
+        };
+        let rule = &rules.rules[rule_index];
         rule_matches[rule_index] += 1;
         if !rules.evidence.contains_key(&rule.evidence) {
             return Err(format!(
@@ -1528,6 +2020,26 @@ fn classify(
                 evidence: rule.evidence.clone(),
             },
         );
+        // An item of one build needs a reviewed divergence naming that build.
+        let divergence = match entry.only_in {
+            None => None,
+            Some(build) => {
+                let found = rules
+                    .divergences
+                    .iter()
+                    .zip(&compiled_divergences)
+                    .position(|(rule, matcher)| rule.only_in == build && matcher.matches(&entry));
+                let Some(index) = found else {
+                    uncovered.push(describe_item(&entry));
+                    continue;
+                };
+                divergence_matches[index] += 1;
+                Some(record_divergence(
+                    &rules.divergences[index],
+                    &mut divergences,
+                ))
+            }
+        };
         items.push(LedgerItem {
             kind: entry.kind,
             name: entry.name,
@@ -1535,23 +2047,23 @@ fn classify(
             detail: entry.detail,
             conditions: entry.conditions,
             exit_code: entry.exit_code,
+            only_in: entry.only_in,
             classification: rule.id.clone(),
+            divergence,
         });
     }
-    for (index, count) in rule_matches.into_iter().enumerate() {
-        if count == 0 {
-            return Err(format!(
-                "classification rule {} matched no surface item",
-                compiled[index].0.id
-            ));
-        }
-    }
+    require_coverage(
+        &rules,
+        (&unmatched, &uncovered),
+        (&rule_matches, &divergence_matches),
+    )?;
     Ok(Ledger {
-        schema_version: 3,
+        schema_version: 4,
         upstream,
-        generated_by: "xml-sec-capability-ledger/3".into(),
+        generated_by: "xml-sec-capability-ledger/4".into(),
         evidence: rules.evidence,
         classifications,
+        divergences,
         items,
     })
 }
@@ -1858,6 +2370,7 @@ fn item(kind: &str, name: &str, source: &str, line: usize, detail: &str) -> Surf
         detail: detail.into(),
         exit_code: None,
         conditions: Vec::new(),
+        only_in: None,
     }
 }
 

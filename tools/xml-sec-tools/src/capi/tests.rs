@@ -243,7 +243,7 @@ fn the_layout_program_prints_every_baseline_record() {
     // compile rather than being skipped.
     let baseline = r#"{"structs":[{"name":"_S","fields":[{"name":"a"},{"name":"b"}]}],
         "enums":[{"name":"E","values":[{"name":"eOne"}]}]}"#;
-    let program = layout_program(baseline).unwrap();
+    let program = layout_program(baseline, "release").unwrap();
     assert!(program.starts_with("#define XMLSEC_PRIVATE 1\n"));
     // A deprecated member is measured like any other: the program builds
     // with `-Werror`, so the warning on its use is switched off.
@@ -252,9 +252,62 @@ fn the_layout_program_prints_every_baseline_record() {
     assert!(program.contains("offsetof(struct _S, a)"));
     assert!(program.contains("offsetof(struct _S, b)"));
     assert!(program.contains("(int)eOne"));
-    assert!(layout_program("{}").is_err());
-    let real = layout_program(&read("compatibility/libxmlsec1-abi-linux-x86_64.json")).unwrap();
+    assert!(layout_program("{}", "release").is_err());
+    let real = layout_program(
+        &read("compatibility/libxmlsec1-abi-linux-x86_64.json"),
+        "master",
+    )
+    .unwrap();
     assert!(real.contains("offsetof(struct _xmlSecTransformCtx, enabledTransforms)"));
+}
+
+#[test]
+fn against_the_release_the_lines_of_behavior_master_changed_are_left_out() {
+    // A program built against the library prints master's behavior; a
+    // release oracle skips those scenarios, so their tagged lines leave the
+    // comparison. Against master every line is compared.
+    let output = "same\nmaster: grown 3008\nalso same\n";
+    assert_eq!(
+        super::shared_output(output, "release").unwrap(),
+        "same\nalso same\n"
+    );
+    assert_eq!(super::shared_output(output, "master").unwrap(), output);
+    // Only a line starting with the tag is master's.
+    assert_eq!(
+        super::shared_output("not master: x\n", "release").unwrap(),
+        "not master: x\n"
+    );
+    // A block holds every line a scenario prints, reports included.
+    let block = "a\nmaster: {\n  report: changed\n  verify: 0\nmaster: }\nb\n";
+    assert_eq!(super::shared_output(block, "release").unwrap(), "a\nb\n");
+    assert_eq!(super::shared_output(block, "master").unwrap(), block);
+    // An unbalanced block is a broken program, not output to compare.
+    assert!(super::shared_output("master: }\n", "release").is_err());
+    assert!(super::shared_output("master: {\nx\n", "release").is_err());
+}
+
+#[test]
+fn the_layout_program_compares_only_records_the_library_shares_with_the_oracle() {
+    // The library follows master: against the release it prints the records
+    // both builds share and, of a structure master changed, only the fields
+    // both builds record alike (not its size); against master it adds
+    // master's own. A field of the release only is never printed.
+    let baseline = r#"{"structs":[
+        {"name":"_Shared","fields":[{"name":"a"}]},
+        {"name":"_Changed","fields":[{"name":"kept","offset":0,"size":8},{"name":"old","offset":8,"size":8}],"only_in":"release"},
+        {"name":"_Changed","fields":[{"name":"kept","offset":0,"size":8},{"name":"new","offset":8,"size":8}],"only_in":"master"}],
+        "enums":[{"name":"E","values":[{"name":"eAdded"}],"only_in":"master"}]}"#;
+    let release = layout_program(baseline, "release").unwrap();
+    assert!(release.contains("offsetof(struct _Shared, a)"));
+    assert!(release.contains("offsetof(struct _Changed, kept)"));
+    assert!(!release.contains("offsetof(struct _Changed, old)"));
+    assert!(!release.contains("offsetof(struct _Changed, new)"));
+    assert!(!release.contains("sizeof(struct _Changed)"));
+    assert!(!release.contains("eAdded"));
+    let master = layout_program(baseline, "master").unwrap();
+    assert!(master.contains("offsetof(struct _Changed, new)"));
+    assert!(!master.contains("offsetof(struct _Changed, old)"));
+    assert!(master.contains("(int)eAdded"));
 }
 
 #[test]

@@ -201,6 +201,8 @@ static BUILTIN: Global<XmlSecCryptoDLFunctions> = Global::new(XmlSecCryptoDLFunc
     key_data_raw_x509_cert: Some(x509::raw_x509_cert),
     x509_store: Some(x509::x509_store),
     key_data_aes: Some(symkeys::aes),
+    #[cfg(feature = "legacy-algorithms")]
+    key_data_des: Some(symkeys::des),
     key_data_camellia: Some(symkeys::camellia),
     key_data_chacha20: Some(symkeys::chacha20),
     key_data_concat_kdf: Some(symkeys::concat_kdf),
@@ -222,6 +224,10 @@ static BUILTIN: Global<XmlSecCryptoDLFunctions> = Global::new(XmlSecCryptoDLFunc
     #[cfg(feature = "legacy-algorithms")]
     transform_aes192_gcm: Some(ciphers::aes192_gcm),
     transform_aes256_gcm: Some(ciphers::aes256_gcm),
+    #[cfg(feature = "legacy-algorithms")]
+    transform_des3_cbc: Some(ciphers::des3_cbc),
+    #[cfg(feature = "legacy-algorithms")]
+    transform_kw_des3: Some(ciphers::kw_des3),
     transform_camellia128_cbc: Some(ciphers::camellia128_cbc),
     transform_camellia192_cbc: Some(ciphers::camellia192_cbc),
     transform_camellia256_cbc: Some(ciphers::camellia256_cbc),

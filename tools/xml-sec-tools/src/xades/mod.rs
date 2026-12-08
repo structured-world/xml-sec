@@ -54,6 +54,19 @@ pub(crate) struct Corpus {
     /// options need OpenSSL 3.4 or later, which the provisioned oracle has and
     /// a distribution's may not.
     pub(crate) openssl: OsString,
+    /// Whether the oracle refuses an empty digest input unless
+    /// `--allow-empty-input` asks for it, as libxmlsec1 does from 1.3.14
+    /// (master); the 1.3.13 release accepts it and does not know the option.
+    /// Asked of the oracle the first time an oracle command is built, so an
+    /// action that runs no oracle never starts it.
+    pub(crate) refuses_empty_input: std::sync::OnceLock<bool>,
+}
+
+/// The `(major, minor, patch)` of an `xmlsec1 --version` report.
+fn parse_version(report: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = report.split_whitespace().nth(1)?.split('.');
+    let mut next = || parts.next()?.parse::<u32>().ok();
+    Some((next()?, next()?, next()?))
 }
 
 impl Corpus {
@@ -69,7 +82,30 @@ impl Corpus {
             root: crate::repo::root(),
             xmlsec: binary("XMLSEC1_BIN", "xmlsec1"),
             openssl: binary("OPENSSL_BIN", "openssl"),
+            refuses_empty_input: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Whether the oracle refuses an empty digest input by default: its
+    /// version, asked once through the same deadline-bounded runner and from
+    /// the same directory as every oracle command. An oracle that cannot
+    /// report one is taken for the release; its own commands then fail.
+    fn refuses_empty_input(&self) -> bool {
+        *self.refuses_empty_input.get_or_init(|| {
+            // A directory of its own, kept until the probe has read its log,
+            // so no earlier run's file can stand in the way.
+            let Ok(logs) = tempfile::tempdir() else {
+                return false;
+            };
+            self.command(
+                &line(&[&self.xmlsec, &"--version"]),
+                &logs.path().join("xmlsec1-version"),
+            )
+            .ok()
+            .filter(Logged::success)
+            .and_then(|version| parse_version(&String::from_utf8_lossy(&version.stdout)))
+            .is_some_and(|version| version >= (1, 3, 14))
+        })
     }
 
     pub(crate) fn package(&self) -> PathBuf {
@@ -116,11 +152,13 @@ impl Corpus {
             &"Data",
             &"--id-attr:Id",
             &"Outside",
-            // The corpus judges XMLDSig validity, under which the digest of an
-            // empty node set is defined (XMLDSig 1.1 section 4.4.3.2); upstream
-            // refuses empty digest input unless asked, as an xml-sec policy can.
-            &"--allow-empty-input",
         ]);
+        // The corpus judges XMLDSig validity, under which the digest of an
+        // empty node set is defined (XMLDSig 1.1 section 4.4.3.2); master
+        // refuses empty digest input unless asked, as an xml-sec policy can.
+        if self.refuses_empty_input() {
+            args.push("--allow-empty-input".into());
+        }
         if action == "--verify" {
             args.extend(line(&[
                 &"--trusted-der",
@@ -259,6 +297,16 @@ pub(crate) fn compare(expected: &[u8], actual: &[u8]) -> Map<String, Value> {
 /// hex, not XML text. A zero-allocation empty buffer is omitted by the dump,
 /// so absence is `None`, never an implicit empty buffer.
 /// <https://github.com/lsh123/xmlsec/blob/1.3.12/src/xmldsig.c>
+/// The canonical `SignedInfo` bytes of an oracle's `--print-debug` output:
+/// libxmlsec1 master labels the buffer `PreSign data`, its 1.3.13 release
+/// `PreSigned data`.
+pub(crate) fn signed_info_buffer(stdout: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    match debug_buffer(stdout, "PreSign")? {
+        Some(data) => Ok(Some(data)),
+        None => debug_buffer(stdout, "PreSigned"),
+    }
+}
+
 pub(crate) fn debug_buffer(block: &[u8], kind: &str) -> Result<Option<Vec<u8>>, String> {
     let kind = regex::escape(kind);
     let pattern = regex::bytes::Regex::new(&format!(

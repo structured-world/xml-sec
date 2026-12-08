@@ -103,4 +103,27 @@ static inline xmlChar *xsNsGetPrefix(const xmlNs *ns) {
 
 #endif /* XS_ORACLE */
 
+/* The library follows libxmlsec1 master. A scenario whose behavior master
+ * changed since its newest release runs where master's behavior is the
+ * expected one (the library, a master oracle) and is left out against a
+ * release oracle (XS_ORACLE_RELEASE). What it prints is a line starting with
+ * "master: ", or everything between XS_MASTER_BEGIN() and XS_MASTER_END(),
+ * which the comparison with the release leaves out. */
+#ifdef XS_ORACLE_RELEASE
+#define XS_MASTER_BEHAVIOR 0
+#else
+#define XS_MASTER_BEHAVIOR 1
+#endif
+#define XS_MASTER_BEGIN() printf("master: {\n")
+#define XS_MASTER_END() printf("master: }\n")
+
+/* Registers the ID attributes `ids`, in no namespace, in `doc`: master's
+ * xmlSecAddIDsWithNs, or the release's xmlSecAddIDs, which master keeps as a
+ * deprecated function doing the same. */
+#if XS_MASTER_BEHAVIOR
+#define xsTestAddIDs(doc, ids) ((void)xmlSecAddIDsWithNs((doc), NULL, (ids), NULL))
+#else
+#define xsTestAddIDs(doc, ids) xmlSecAddIDs((doc), NULL, (ids))
+#endif
+
 #endif /* XS_TEST_TREE_H */

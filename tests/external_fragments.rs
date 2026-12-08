@@ -585,8 +585,18 @@ fn libxmlsec1_verifies_a_signed_external_fragment() {
             "signed.xml",
         ],
     );
-    assert!(verified, "{stderr}");
+    // libxmlsec1 dereferences a fragment of an external resource since
+    // 1.3.14 (master); its 1.3.13 release refuses the reference.
+    assert_eq!(
+        verified,
+        xmlsec1::has_since(EXTERNAL_FRAGMENTS_SINCE),
+        "{stderr}"
+    );
 }
+
+/// The libxmlsec1 version that dereferences a fragment of an external
+/// resource.
+const EXTERNAL_FRAGMENTS_SINCE: (u16, u16, u16) = (1, 3, 14);
 
 /// This library verifies the signature libxmlsec1 makes over a fragment of
 /// an external resource.
@@ -617,6 +627,10 @@ fn a_libxmlsec1_signed_external_fragment_verifies() {
             "template.xml",
         ],
     );
+    if !xmlsec1::has_since(EXTERNAL_FRAGMENTS_SINCE) {
+        assert!(!signed, "libxmlsec1 before 1.3.14 refuses the reference");
+        return;
+    }
     assert!(signed, "{stderr}");
     let signed =
         std::fs::read_to_string(directory.path().join("signed.xml")).expect("the signed file");

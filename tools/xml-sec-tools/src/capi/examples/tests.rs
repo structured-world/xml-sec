@@ -1,4 +1,4 @@
-use super::{CASES, Check, compare, port};
+use super::{Case, Check, cases, check, compare, line_breaks_between_elements, port};
 
 /// The port renames each libxml2 tree call and each file read to the call
 /// of the library or of `port.h` with the same parameters, and puts
@@ -101,13 +101,97 @@ fn outputs_differing_only_in_a_final_newline_do_not_agree() {
     );
 }
 
-/// Every decryption a case relies on is itself one of the examples built.
-#[test]
-fn every_case_names_built_programs() {
-    let programs: Vec<&str> = CASES.iter().map(|case| case.program).collect();
-    for case in CASES {
-        if let Check::Decrypted { decrypt, .. } = case.check {
-            assert!(programs.contains(&decrypt), "{decrypt} is built");
-        }
+/// The shape of the donor's Makefile: targets, their recipe lines, a quoted
+/// argument, and recipe lines outside the `check-*` targets.
+const MAKEFILE: &str = "all: $(PROGRAMS)\n\
+                        %: %.c\n\
+                        \t$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)\n\
+                        \n\
+                        # Do not redirect output\n\
+                        check-sign: $(PROGRAMS_SIGN)\n\
+                        \t./sign2    sign2-doc.xml     rsakey.pem test-key-name\n\
+                        \t./sign4    sign4-doc.xml \"data\" rsakey.pem rsacert.pem\n\
+                        \n\
+                        check-verify: check-sign $(PROGRAMS_VERIFY)\n\
+                        \t./verify1  sign2-res.xml     rsapub.pem test-key-name\n\
+                        \t./verify4  sign4-res.xml \"data\" ca2cert.pem cacert.pem\n\
+                        check-enc: $(PROGRAMS_ENC)\n\
+                        \t./encrypt1 encrypt1-tmpl.xml deskey.bin\n\
+                        check-dec: check-enc $(PROGRAMS_DEC)\n\
+                        \t./decrypt1 encrypt1-res.xml  deskey.bin\n";
+
+fn case(program: &str, args: &[&str]) -> Case {
+    Case {
+        program: program.to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
     }
+}
+
+/// The cases are the recipe lines of the `check-*` targets, in order, with
+/// quotes taken off; a build recipe is not a case. The key file is the one
+/// the checked-out Makefile names, which differs between builds.
+#[test]
+fn cases_are_the_check_recipes_of_the_makefile() {
+    assert_eq!(
+        cases(MAKEFILE).expect("cases"),
+        [
+            case("sign2", &["sign2-doc.xml", "rsakey.pem", "test-key-name"]),
+            case(
+                "sign4",
+                &["sign4-doc.xml", "data", "rsakey.pem", "rsacert.pem"]
+            ),
+            case("verify1", &["sign2-res.xml", "rsapub.pem", "test-key-name"]),
+            case(
+                "verify4",
+                &["sign4-res.xml", "data", "ca2cert.pem", "cacert.pem"]
+            ),
+            case("encrypt1", &["encrypt1-tmpl.xml", "deskey.bin"]),
+            case("decrypt1", &["encrypt1-res.xml", "deskey.bin"]),
+        ]
+    );
+    assert_eq!(
+        cases("all:\n\tmake\n"),
+        Err("the examples' Makefile has no check recipe".into())
+    );
+}
+
+/// The line breaks master lays out between elements are left out of the
+/// comparison; a line break inside an element's text is not.
+#[test]
+fn only_line_breaks_between_elements_are_left_out() {
+    assert_eq!(
+        line_breaks_between_elements("<a>\n<b>x</b>\n\n</a>\n"),
+        "<a><b>x</b></a>\n"
+    );
+    assert_ne!(
+        line_breaks_between_elements("<KeyName>test-key-name</KeyName>"),
+        line_breaks_between_elements("<KeyName>test-key\n-name</KeyName>")
+    );
+    // Base64 text keeps its own line breaks.
+    assert_eq!(
+        line_breaks_between_elements("<V>\nAAAA\nBBBB\n</V>"),
+        "<V>\nAAAA\nBBBB\n</V>"
+    );
+}
+
+/// An encryption is read back by the case reading its result file against
+/// either build, with nothing to compare as printed; a signature master lays
+/// out differently is read back only against the release, and its output is
+/// also compared but for line breaks; against master it is compared as
+/// printed.
+#[test]
+fn random_and_relaid_outputs_are_read_back_by_their_reader() {
+    let all = cases(MAKEFILE).expect("cases");
+    let read = |reader, printed| Ok(Check::Read { reader, printed });
+    assert_eq!(check(&all[4], &all, "master"), read(&all[5], false));
+    assert_eq!(check(&all[4], &all, "release"), read(&all[5], false));
+    assert_eq!(check(&all[0], &all, "master"), Ok(Check::Oracle));
+    assert_eq!(check(&all[0], &all, "release"), read(&all[2], true));
+    assert_eq!(check(&all[2], &all, "release"), Ok(Check::Oracle));
+    // A case to read back that nothing reads is an error, not a pass.
+    let alone = [case("encrypt9", &["x.xml"])];
+    assert_eq!(
+        check(&alone[0], &alone, "master"),
+        Err("no case reads encrypt9-res.xml, which encrypt9 writes".into())
+    );
 }

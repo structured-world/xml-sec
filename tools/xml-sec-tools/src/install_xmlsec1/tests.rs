@@ -13,9 +13,9 @@ const VERSION: &str = "1.3.14";
 /// The OpenSSL release the modern tests ask for unless they resolve one.
 const OPENSSL_VERSION: &str = "3.5.9";
 
-/// The marker of an oracle of [`COMMIT`] built against `openssl`.
+/// The marker of a release oracle of [`COMMIT`] built against `openssl`.
 fn marker(openssl: &str) -> String {
-    format!("{COMMIT}\n{VERSION}\n{openssl}\n")
+    format!("{COMMIT}\n{VERSION}\n{openssl}\nrelease\n")
 }
 const CONFIGURE: &str = "dnl Process this file\nAC_PREREQ([2.69])\nAC_INIT([xmlsec1],[1.3.14],[http://www.aleksey.com/xmlsec])\n";
 
@@ -42,6 +42,8 @@ struct Toolchain {
     transforms: String,
     /// What `git ls-remote` lists for upstream master.
     master: String,
+    /// What `git ls-remote --tags` lists for libxmlsec1.
+    xmlsec1_tags: String,
     /// What `git ls-remote --tags` lists for OpenSSL.
     openssl_tags: String,
     /// The OpenSSL release archive and its published checksum file, served
@@ -65,6 +67,10 @@ impl Toolchain {
             version: format!("xmlsec1 {VERSION} (openssl)\n"),
             transforms: listed(&COMPATIBILITY),
             master: format!("{COMMIT}\trefs/heads/master\n"),
+            xmlsec1_tags: format!(
+                "{COMMIT}\trefs/tags/xmlsec_1_3_14\n{}\trefs/tags/xmlsec_1_3_13\n",
+                "9".repeat(40)
+            ),
             openssl_tags: String::new(),
             openssl_release: None,
             openssl_version: format!("OpenSSL {OPENSSL_VERSION} 30 Sep 2026\n"),
@@ -144,7 +150,8 @@ impl Run for Toolchain {
             return Err(format!("{}: cannot start", step.label));
         }
         let answer = match step.label.as_str() {
-            "upstream master" | "OpenSSL master" => self.master.clone(),
+            "libxmlsec1 master" | "OpenSSL master" => self.master.clone(),
+            "libxmlsec1 releases" => self.xmlsec1_tags.clone(),
             "OpenSSL releases" => self.openssl_tags.clone(),
             "source repository" => "true\n".to_owned(),
             "source revision" | "fetched revision" | "fetched OpenSSL revision" => {
@@ -186,29 +193,23 @@ impl Prefix {
         self.directory.path().join("xmlsec-prefix")
     }
 
-    fn pin(&self) -> PathBuf {
-        self.directory.path().join("donor-commit.txt")
-    }
-
-    /// An installation of the pinned commit, with the pin naming [`COMMIT`].
+    /// An installation of the newest release, which the toolchain lists at
+    /// [`COMMIT`].
     fn install(&self, modern: bool, source: Option<PathBuf>) -> Install {
-        std::fs::write(self.pin(), format!("{COMMIT}\n")).unwrap();
         Install {
             prefix: self.path(),
             modern,
             openssl: Openssl::Version(OPENSSL_VERSION.into()),
             source,
             library_path: None,
-            revision: Revision::Pinned,
-            pin: self.pin(),
-            record_pin: false,
+            revision: Revision::Release(None),
         }
     }
 
     /// An installation of upstream master's head.
     fn master(&self) -> Install {
         Install {
-            revision: Revision::Master,
+            revision: Revision::Master(None),
             ..self.install(false, None)
         }
     }
@@ -262,17 +263,15 @@ fn the_version_comes_from_ac_init() {
     }
 }
 
-fn asked_master(toolchain: &Toolchain) -> bool {
-    toolchain
-        .labels
-        .iter()
-        .any(|label| label == "upstream master")
+fn asked(toolchain: &Toolchain, label: &str) -> bool {
+    toolchain.labels.iter().any(|asked| asked == label)
 }
 
 #[test]
-fn a_build_of_the_pin_records_its_commit_and_version() {
-    // Without XMLSEC1_REVISION the pinned commit is built, whatever master is;
-    // the marker is written only after validation, and the previous build goes.
+fn a_build_of_the_release_records_its_commit_version_and_build() {
+    // Without XMLSEC1_REVISION the newest release upstream lists now is
+    // built, whatever master is; the marker is written only after
+    // validation, and the previous build goes.
     let prefix = Prefix::new(true);
     let mut toolchain = Toolchain::new(&prefix.path());
     toolchain.master = format!("{}\trefs/heads/master\n", "b".repeat(40));
@@ -280,27 +279,31 @@ fn a_build_of_the_pin_records_its_commit_and_version() {
     assert!(!prefix.path().join("sentinel").exists());
     assert_eq!(prefix.marker(), Some(marker("system")));
     assert_eq!(prefix.debris(), Vec::<String>::new());
-    assert!(!asked_master(&toolchain));
+    assert!(asked(&toolchain, "libxmlsec1 releases"));
+    assert!(!asked(&toolchain, "libxmlsec1 master"));
 }
 
 #[test]
 fn a_build_of_master_builds_its_current_head() {
-    // XMLSEC1_REVISION=master builds the head upstream lists now, not the pin.
+    // XMLSEC1_REVISION=master builds the head upstream lists now, not the
+    // release.
     let prefix = Prefix::new(true);
     let mut toolchain = Toolchain::new(&prefix.path());
     let head = "b".repeat(40);
     toolchain.master = format!("{head}\trefs/heads/master\n");
     toolchain.revision = head.clone();
     execute(&mut toolchain, &prefix.master()).unwrap();
-    assert!(asked_master(&toolchain));
+    assert!(asked(&toolchain, "libxmlsec1 master"));
+    assert!(!asked(&toolchain, "libxmlsec1 releases"));
     assert_eq!(
         prefix.marker(),
-        Some(format!("{head}\n{VERSION}\nsystem\n"))
+        Some(format!("{head}\n{VERSION}\nsystem\nmaster\n"))
     );
 }
 
 #[test]
 fn an_explicit_commit_is_built_as_asked() {
+    // A commit names no build; the marker says so, and nothing is listed.
     let prefix = Prefix::new(true);
     let mut toolchain = Toolchain::new(&prefix.path());
     let commit = "c".repeat(40);
@@ -310,85 +313,132 @@ fn an_explicit_commit_is_built_as_asked() {
         ..prefix.install(false, None)
     };
     execute(&mut toolchain, &install).unwrap();
-    assert!(!asked_master(&toolchain));
+    assert!(!asked(&toolchain, "libxmlsec1 master"));
+    assert!(!asked(&toolchain, "libxmlsec1 releases"));
     assert_eq!(
         prefix.marker(),
-        Some(format!("{commit}\n{VERSION}\nsystem\n"))
+        Some(format!("{commit}\n{VERSION}\nsystem\ncommit\n"))
+    );
+}
+
+/// A release or master build whose commit was resolved before (CI resolves it
+/// once for the checkout, the cache and the installation) is built from that
+/// commit under its build's name, without listing upstream again: a release
+/// published or a master push between the steps cannot split them.
+#[test]
+fn a_resolved_commit_is_built_under_its_build_without_listing_again() {
+    let prefix = Prefix::new(true);
+    let mut toolchain = Toolchain::new(&prefix.path());
+    let resolved = "d".repeat(40);
+    toolchain.revision = resolved.clone();
+    let install = Install {
+        revision: Revision::Master(Some(resolved.clone())),
+        ..prefix.install(false, None)
+    };
+    execute(&mut toolchain, &install).unwrap();
+    assert!(!asked(&toolchain, "libxmlsec1 master"));
+    assert!(!asked(&toolchain, "libxmlsec1 releases"));
+    assert_eq!(
+        prefix.marker(),
+        Some(format!("{resolved}\n{VERSION}\nsystem\nmaster\n"))
     );
 }
 
 #[test]
-fn the_revision_variable_names_the_pin_master_or_one_commit() {
-    assert_eq!(Revision::parse(None), Ok(Revision::Pinned));
-    assert_eq!(Revision::parse(Some("master")), Ok(Revision::Master));
+fn the_revision_variable_names_the_release_master_or_one_commit() {
+    assert_eq!(Revision::parse(None, None), Ok(Revision::Release(None)));
     assert_eq!(
-        Revision::parse(Some(COMMIT)),
+        Revision::parse(Some("release"), None),
+        Ok(Revision::Release(None))
+    );
+    assert_eq!(
+        Revision::parse(Some("master"), None),
+        Ok(Revision::Master(None))
+    );
+    assert_eq!(
+        Revision::parse(Some(COMMIT), None),
         Ok(Revision::Commit(COMMIT.into()))
     );
-    // A branch other than master, a short id or an uppercase id would build
-    // something no pin can name.
-    for value in ["main", "c5ef426d", &COMMIT.to_uppercase(), "", " master"] {
-        let error = Revision::parse(Some(value)).unwrap_err();
+    // XMLSEC1_COMMIT gives a release or master build its resolved commit; it
+    // is a full id, and a revision that is itself a commit takes none.
+    assert_eq!(
+        Revision::parse(Some("release"), Some(COMMIT)),
+        Ok(Revision::Release(Some(COMMIT.into())))
+    );
+    assert_eq!(
+        Revision::parse(None, Some(COMMIT)),
+        Ok(Revision::Release(Some(COMMIT.into())))
+    );
+    assert!(
+        Revision::parse(Some("master"), Some("c5ef426d"))
+            .unwrap_err()
+            .contains("XMLSEC1_COMMIT")
+    );
+    assert!(
+        Revision::parse(Some(COMMIT), Some(COMMIT))
+            .unwrap_err()
+            .contains("XMLSEC1_COMMIT")
+    );
+    // A branch other than master, a short id, an uppercase id or a version
+    // names no build the installer resolves.
+    for value in [
+        "main",
+        "c5ef426d",
+        &COMMIT.to_uppercase(),
+        "",
+        " master",
+        "1.3.13",
+        "Release",
+    ] {
+        let error = Revision::parse(Some(value), None).unwrap_err();
         assert!(error.contains("XMLSEC1_REVISION"), "{value:?}: {error}");
     }
 }
 
 #[test]
-fn a_missing_or_malformed_pin_is_refused_before_building() {
-    for pin in [
-        None,
-        Some(""),
-        Some("c5ef426d\n"),
-        Some(&*format!("{COMMIT}\n{COMMIT}\n")),
+fn a_listing_without_a_release_is_refused_before_building() {
+    // Release candidates and the old tag spelling are not releases: nothing
+    // to build, and the previous installation stays.
+    for tags in [
+        String::new(),
+        format!("{COMMIT}\trefs/tags/xmlsec_1_3_14-rc1\n"),
+        format!("{COMMIT}\trefs/tags/xmlsec-1_2_9\n"),
     ] {
         let prefix = Prefix::new(true);
-        let mut install = prefix.install(false, None);
-        match pin {
-            Some(text) => std::fs::write(prefix.pin(), text).unwrap(),
-            None => std::fs::remove_file(prefix.pin()).unwrap(),
-        }
         let mut toolchain = Toolchain::new(&prefix.path());
-        install.record_pin = true;
-        let error = execute(&mut toolchain, &install).unwrap_err();
-        assert!(error.contains("donor-commit.txt"), "{pin:?}: {error}");
-        assert!(prefix.previous_kept(), "{pin:?}");
-        assert!(!toolchain.labels.iter().any(|label| label == "source init"));
+        toolchain.xmlsec1_tags = tags.clone();
+        let error = execute(&mut toolchain, &prefix.install(false, None)).unwrap_err();
+        assert!(error.contains("no release tag"), "{tags:?}: {error}");
+        assert!(prefix.previous_kept(), "{tags:?}");
+        assert!(!asked(&toolchain, "source init"));
     }
 }
 
 #[test]
-fn pin_records_the_commit_only_after_its_oracle_passes() {
-    // `--pin` moves the oracle: a validated master build becomes the pin, a
-    // build that fails its checks leaves the pin where it was.
-    let head = "b".repeat(40);
-    let prefix = Prefix::new(true);
+fn a_cache_of_the_same_commit_as_another_build_is_rebuilt() {
+    // The marker names the build an installation is: the master head can be
+    // the release commit, and a cache built as master is not reused as the
+    // release, so what the installation reports stays true.
+    let prefix = cached_as(COMMIT, "system", "master");
     let mut toolchain = Toolchain::new(&prefix.path());
-    toolchain.master = format!("{head}\trefs/heads/master\n");
-    toolchain.revision = head.clone();
-    let install = Install {
-        record_pin: true,
-        ..prefix.master()
-    };
-    execute(&mut toolchain, &install).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(prefix.pin()).unwrap(),
-        format!("{head}\n")
-    );
+    execute(&mut toolchain, &prefix.install(false, None)).unwrap();
+    assert!(built(&toolchain));
+    assert_eq!(prefix.marker(), Some(marker("system")));
+}
 
+#[test]
+fn a_marker_of_an_earlier_format_is_no_cache() {
+    // A three-line marker names no build: the installation is rebuilt.
     let prefix = Prefix::new(true);
+    executable(&prefix.path().join("bin/xmlsec1"), "#!/bin/sh\n");
+    std::fs::write(
+        prefix.path().join(MARKER),
+        format!("{COMMIT}\n{VERSION}\nsystem\n"),
+    )
+    .unwrap();
     let mut toolchain = Toolchain::new(&prefix.path());
-    toolchain.master = format!("{head}\trefs/heads/master\n");
-    toolchain.revision = head;
-    toolchain.version = "xmlsec1 1.3.12\n".into();
-    let install = Install {
-        record_pin: true,
-        ..prefix.master()
-    };
-    assert!(execute(&mut toolchain, &install).is_err());
-    assert_eq!(
-        std::fs::read_to_string(prefix.pin()).unwrap(),
-        format!("{COMMIT}\n")
-    );
+    execute(&mut toolchain, &prefix.install(false, None)).unwrap();
+    assert!(built(&toolchain));
 }
 
 #[test]
@@ -445,7 +495,7 @@ fn an_oracle_without_the_xslt_transform_is_refused() {
 
 #[test]
 fn a_fetched_revision_other_than_the_one_asked_is_refused_before_building() {
-    // A fetch that brings another commit than the pinned one is not the
+    // A fetch that brings another commit than the release's is not the
     // source asked for.
     let prefix = Prefix::new(true);
     let mut toolchain = Toolchain::new(&prefix.path());
@@ -471,7 +521,7 @@ fn worktree(prefix: &Prefix) -> PathBuf {
 }
 
 #[test]
-fn a_local_checkout_at_the_pin_is_exported() {
+fn a_local_checkout_at_the_release_is_exported() {
     let prefix = Prefix::new(true);
     let source = worktree(&prefix);
     let mut toolchain = Toolchain::new(&prefix.path());
@@ -479,19 +529,14 @@ fn a_local_checkout_at_the_pin_is_exported() {
     execute(&mut toolchain, &prefix.install(false, Some(source))).unwrap();
     assert!(!prefix.path().join("sentinel").exists());
     assert_eq!(prefix.marker(), Some(marker("system")));
-    assert!(
-        toolchain
-            .labels
-            .iter()
-            .any(|label| label == "source export")
-    );
-    assert!(!asked_master(&toolchain));
+    assert!(asked(&toolchain, "source export"));
+    assert!(!asked(&toolchain, "libxmlsec1 master"));
 }
 
 #[test]
 fn a_local_checkout_elsewhere_is_refused_with_the_commands_that_move_it() {
     // A stale donor checkout would otherwise build an oracle other than the
-    // pinned one without anyone noticing.
+    // release without anyone noticing.
     let prefix = Prefix::new(true);
     let source = worktree(&prefix);
     let mut toolchain = Toolchain::new(&prefix.path());
@@ -554,14 +599,20 @@ fn cached(commit: &str) -> Prefix {
     cached_with(commit, "system")
 }
 
-/// A prefix whose previous installation is a cache of `commit` against
-/// `openssl`.
+/// A prefix whose previous installation is a release cache of `commit`
+/// against `openssl`.
 fn cached_with(commit: &str, openssl: &str) -> Prefix {
+    cached_as(commit, openssl, "release")
+}
+
+/// A prefix whose previous installation is a cache of `commit` against
+/// `openssl`, built as `build`.
+fn cached_as(commit: &str, openssl: &str, build: &str) -> Prefix {
     let prefix = Prefix::new(true);
     executable(&prefix.path().join("bin/xmlsec1"), "#!/bin/sh\n");
     std::fs::write(
         prefix.path().join(MARKER),
-        format!("{commit}\n{VERSION}\n{openssl}\n"),
+        format!("{commit}\n{VERSION}\n{openssl}\n{build}\n"),
     )
     .unwrap();
     prefix
@@ -575,7 +626,7 @@ fn built(toolchain: &Toolchain) -> bool {
 }
 
 #[test]
-fn a_cache_of_the_pinned_commit_is_reused_without_building() {
+fn a_cache_of_the_release_commit_is_reused_without_building() {
     // A cache of the commit asked for that passes every check needs no
     // rebuild.
     let prefix = cached(COMMIT);
@@ -610,7 +661,8 @@ fn a_cache_without_triple_des_is_not_reused() {
 
 #[test]
 fn a_cache_of_another_commit_is_rebuilt() {
-    // The pin moved since the cache was built: the oracle follows it.
+    // A newer release came out since the cache was built: the oracle follows
+    // it.
     let prefix = cached(&"a".repeat(40));
     let mut toolchain = Toolchain::new(&prefix.path());
     execute(&mut toolchain, &prefix.install(false, None)).unwrap();

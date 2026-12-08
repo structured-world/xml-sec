@@ -141,7 +141,15 @@ static void show_key(const char *label, xmlSecKeyPtr key) {
     printf("%s: klass=%s size=%d public=%d\n", label, value->id->name, (int)xmlSecKeyGetSize(key),
            (xmlSecKeyGetType(key) & xmlSecKeyDataTypePublic) != 0);
     xmlSecKeyDataDebugDump(value, stdout);
+    /* master names the XML dump's element after the key value, where the
+     * release appends "Key". */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    fflush(stdout);
     xmlSecKeyDataDebugXmlDump(value, stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
 }
 
 /* Writes the value of `key` into an empty element `name` in `ns` and prints
@@ -174,8 +182,14 @@ static void round_trip(const char *label, xmlSecKeyDataId id, const char *xml, c
 
     printf("%s read: %d\n", label, xmlSecKeyDataXmlRead(id, key, xsDocGetRootElement(doc), ctx));
     show_key(label, key);
+    /* master keeps the first value and skips a second one; the release
+     * refuses it. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     printf("%s second value: %d\n", label,
            xmlSecKeyDataXmlRead(id, key, xsDocGetRootElement(doc), ctx));
+    XS_MASTER_END();
+#endif
     copy = xmlSecKeyDuplicate(key);
     show_key("duplicate", copy);
     xmlSecKeyDestroy(copy);
@@ -294,7 +308,11 @@ int main(void) {
         xsFree(parts[i]);
     }
 
+    /* master gives the DEREncodedKeyValue klass its href. */
+#if XS_MASTER_BEHAVIOR
+    printf("master: ");
     describe("der", xmlSecKeyDataDEREncodedKeyValueId);
+#endif
     der("der rsa", rsaSpkiPrefix, rsaModulus, rsaSpkiSuffix);
     der("der ec", ecSpkiPrefix, ecPoint, "");
     refused("der empty", xmlSecKeyDataDEREncodedKeyValueId,

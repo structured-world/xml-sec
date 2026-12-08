@@ -374,6 +374,10 @@ int main(void) {
     size = read_file(INTERMEDIATE, bytes, sizeof(bytes));
     printf("other certificate: %d\n",
            xmlSecCryptoAppKeyCertLoadMemory(key, bytes, size, xmlSecKeyDataFormatPem));
+    /* master places the line breaks between the written X509Data children
+     * differently from the release. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     write_template("empty X509Data", key,
                    "<KeyInfo xmlns='" DSIG "'><X509Data/></KeyInfo>");
     write_template("certificate node", key,
@@ -381,6 +385,8 @@ int main(void) {
     write_template("names, serial and key identifier", key,
                    "<KeyInfo xmlns='" DSIG "'><X509Data><X509SubjectName/><X509IssuerSerial/>"
                    "<X509SKI/></X509Data></KeyInfo>");
+    XS_MASTER_END();
+#endif
 
     /* The default keys manager finds a key it holds by its certificate. */
     mngr = manager("keys manager holding the key", 0, 0);
@@ -390,13 +396,18 @@ int main(void) {
                   "CN=Test Key rsa-2048,O=XML Security Library (http://www.aleksey.com/xmlsec),"
                   "ST=California,C=US</X509SubjectName></X509Data></KeyInfo>",
                   0, 0);
-    /* An X509IssuerSerial whose X509SerialNumber is missing: the node is not
-     * found, unlike another element in its place. */
+    /* An X509IssuerSerial whose X509SerialNumber is missing: master reports
+     * the node as not found, unlike another element in its place; the
+     * release reports both as an unexpected node. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     read_key_info("issuer serial without its serial number", mngr,
                   "<KeyInfo xmlns='" DSIG "'><X509Data><X509IssuerSerial>"
                   "<X509IssuerName>CN=Test</X509IssuerName></X509IssuerSerial>"
                   "</X509Data></KeyInfo>",
                   0, 0);
+    XS_MASTER_END();
+#endif
     read_key_info("issuer serial with another element in place", mngr,
                   "<KeyInfo xmlns='" DSIG "'><X509Data><X509IssuerSerial>"
                   "<X509IssuerName>CN=Test</X509IssuerName><X509SKI>AA==</X509SKI>"
@@ -445,7 +456,13 @@ int main(void) {
     key = xmlSecCryptoAppKeyLoadMemory(bytes, size, xmlSecKeyDataFormatCertDer, NULL, NULL, NULL);
     printf("  name: %d\n", xmlSecKeySetName(key, BAD_CAST "TestKeyName-ec-prime256v1"));
     printf("  adopt: %d\n", xmlSecCryptoAppDefaultKeysMngrAdoptKey(mngr, key));
+    /* master keeps the first key; the release replaces it with the later
+     * DEREncodedKeyValue, and the signature fails. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     verify_first_key("first key wins", mngr);
+    XS_MASTER_END();
+#endif
     xmlSecKeysMngrDestroy(mngr);
     mngr = manager("keys manager without the signer", 0, 0);
     verify_first_key("only the other key", mngr);
