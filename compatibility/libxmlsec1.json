@@ -219,7 +219,7 @@
     },
     "planned-c-functions": {
       "outcome": "planned",
-      "rationale": "The libxmlsec1-compatible headers declare this function as libxmlsec1 does, but the library does not define it yet, so a program using it fails to link: the big-number API of bn.h, the Windows conversion helpers of xmltree.h and the XSLT transform klass.",
+      "rationale": "The libxmlsec1-compatible headers declare this function as libxmlsec1 does, but the library does not define it yet, so a program using it fails to link: the XSLT transform klass.",
       "evidence": "c-library-surface"
     },
     "planned-c-klasses": {
@@ -26680,7 +26680,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26690,7 +26690,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26700,7 +26700,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26710,7 +26710,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26720,7 +26720,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26730,7 +26730,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26740,7 +26740,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26750,7 +26750,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26760,7 +26760,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26770,7 +26770,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26780,7 +26780,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26790,7 +26790,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26800,7 +26800,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26810,7 +26810,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26820,7 +26820,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26830,7 +26830,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26840,7 +26840,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26850,7 +26850,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26860,7 +26860,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26870,7 +26870,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26880,7 +26880,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26890,7 +26890,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26900,7 +26900,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26910,7 +26910,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33354,7 +33354,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33365,7 +33365,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33376,7 +33376,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33387,7 +33387,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33398,7 +33398,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33409,7 +33409,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33420,7 +33420,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",

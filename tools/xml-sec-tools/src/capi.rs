@@ -134,6 +134,7 @@ impl Target {
                 "tests/c/core.c",
                 "tests/c/nodeset.c",
                 "tests/c/base64.c",
+                "tests/c/bn.c",
                 "tests/c/transforms.c",
                 "tests/c/xpath.c",
                 "tests/c/parser.c",

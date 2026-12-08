@@ -652,14 +652,10 @@ struct SnapshotExport {
     name: String,
 }
 
-/// The snapshot CI checks against the built library on Linux `x86_64`; the
-/// Windows-only declarations are classified as the Windows snapshots show
-/// them too (none of them is exported yet).
-fn library_snapshot() -> LibrarySnapshot {
-    let file: SnapshotFile = serde_json::from_str(include_str!(
-        "../compatibility/xml-sec-xmlsec1-abi-linux-x86_64-gnu.json"
-    ))
-    .expect("the library's ABI snapshot");
+/// The snapshots CI checks against the built library on Linux `x86_64` and
+/// on Windows (MSVC), parsed from `text`.
+fn library_snapshot(text: &str) -> LibrarySnapshot {
+    let file: SnapshotFile = serde_json::from_str(text).expect("the library's ABI snapshot");
     let klasses = file
         .probes
         .iter()
@@ -695,7 +691,13 @@ fn c_library_classifications_follow_its_exports() {
     // Both builds' declarations are checked: a release declaration master
     // removed is not exported and must say so.
     let ledger = full_ledger();
-    let snapshot = library_snapshot();
+    let linux = library_snapshot(include_str!(
+        "../compatibility/xml-sec-xmlsec1-abi-linux-x86_64-gnu.json"
+    ));
+    // The declarations a Windows build alone has are judged by its exports.
+    let windows = library_snapshot(include_str!(
+        "../compatibility/xml-sec-xmlsec1-abi-windows-x86_64-msvc.json"
+    ));
     let (mut implemented, mut missing) = (0, 0);
     for item in ledger
         .items
@@ -703,6 +705,15 @@ fn c_library_classifications_follow_its_exports() {
         .filter(|item| !from_backend_header(item) && item.kind != "internal-export")
     {
         let id = item_id(item);
+        let snapshot = if item
+            .conditions
+            .iter()
+            .any(|condition| condition == "#if defined(XMLSEC_WINDOWS)")
+        {
+            &windows
+        } else {
+            &linux
+        };
         let outcome = classification(&ledger, item).outcome.as_str();
         // The form of one build the library does not follow is offered by
         // nothing, whatever its kind: the headers carry the other build's form.
@@ -736,7 +747,7 @@ fn c_library_classifications_follow_its_exports() {
         }
     }
     assert!(implemented > 0);
-    assert_eq!(missing, 138);
+    assert_eq!(missing, 107);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]

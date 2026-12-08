@@ -24,6 +24,10 @@ structured-base64 = "0.33"
 # Private keys held by key data are wiped when released.
 zeroize = "1"
 
+[target.'cfg(windows)'.dependencies]
+# The code-page conversions of the `xmlSecWin32Convert*` helpers.
+windows-sys = { version = "0.101", features = ["Win32_Globalization"] }
+
 [features]
 # The MD5 and RIPEMD-160 digest, HMAC and signature klasses, which libxmlsec1
 # builds only when configured with --enable-md5 and --enable-ripemd160.

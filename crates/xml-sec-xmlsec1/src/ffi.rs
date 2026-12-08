@@ -12,6 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 pub(crate) mod app;
 pub(crate) mod asymkeys;
 pub(crate) mod base64;
+pub(crate) mod bn;
 pub(crate) mod buffer;
 pub(crate) mod crypto;
 pub(crate) mod errors;
@@ -32,6 +33,8 @@ pub(crate) mod templates;
 pub(crate) mod transforms;
 pub(crate) mod tree;
 pub(crate) mod version;
+#[cfg(windows)]
+pub(crate) mod win32;
 pub(crate) mod x509;
 pub(crate) mod xdhkeys;
 pub(crate) mod xmldsig;
