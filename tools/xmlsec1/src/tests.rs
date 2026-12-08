@@ -39,11 +39,12 @@ fn an_unknown_or_missing_command_fails_after_printing_usage() {
     // libxmlsec1 reports an unknown or missing command on stderr, prints its
     // usage on stdout and exits 1 (apps/xmlsec.c, main).
     let mut usage = Vec::new();
-    run(
+    let help = run(
         [OsString::from("xmlsec1"), OsString::from("help")],
         &mut usage,
         &mut Vec::new(),
     );
+    assert_eq!(help, ExitCode::SUCCESS);
     for args in [&["xmlsec1", "sign-tmpl"][..], &["xmlsec1"][..]] {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();

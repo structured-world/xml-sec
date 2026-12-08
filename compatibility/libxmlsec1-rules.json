@@ -1,9 +1,17 @@
 {
   "schema_version": 1,
   "evidence": {
-    "c-surface-inventory": {
-      "test": "capability_ledger::c_surface_is_explicitly_incompatible",
-      "description": "No C tier gate has passed yet, so no generic C item claims source or binary compatibility, whatever part of it the libxmlsec1-compatible library already implements."
+    "c-library-surface": {
+      "test": "capability_ledger::c_library_classifications_follow_its_exports",
+      "description": "Against the library's ABI snapshot: every declared function the library exports and every klass identity that resolves is classified as implemented without a C tier, and every one it does not export or that resolves to null is planned; no generic C item claims source or binary compatibility."
+    },
+    "c-klass-registry": {
+      "test": "xml-sec-xmlsec1::ffi::ledger::tests::registered_klasses_follow_the_ledger",
+      "description": "With the built-in crypto table initialized, every identifier a registered transform or key-data klass carries is a URI the ledger classifies as offered, and every offered URI the core's parsers do not accept is carried by a registered klass."
+    },
+    "c-key-format-tests": {
+      "test": "xml-sec-xmlsec1::ffi::ledger::tests::key_formats_follow_the_ledger",
+      "description": "The C library's memory key loader loads a key of every format the ledger classifies as implemented and refuses the excluded formats as invalid, as libxmlsec1's does."
     },
     "c-layer-exclusions": {
       "test": "capability_ledger::c_layer_exclusions_are_explicit",
@@ -32,6 +40,10 @@
     "legacy-policy-tests": {
       "test": "capability_ledger::legacy_algorithm_claims_are_policy_gated",
       "description": "Legacy SHA-1 and optional historical mechanisms require explicit compatibility policy permission; optional methods also require the legacy-algorithms build feature."
+    },
+    "modern-policy-tests": {
+      "test": "capability_ledger::modern_profile_only_claims_are_left_out_of_the_default_policies",
+      "description": "Every modern mechanism classified profile-only needs an explicit allowlist entry or encapsulation-set member that the default policies do not have."
     },
     "sha1-verification-tests": {
       "test": "capability_ledger::legacy_algorithm_claims_are_policy_gated",
@@ -64,6 +76,14 @@
   },
   "rules": [
     {
+      "id": "replaced-release-uri",
+      "kinds": ["algorithm-uri"],
+      "name_regex": "^(?:http://www\\.aleksey\\.com/xmlsec/2025/12/xmldsig-more#(?:(?:ml-dsa|ml-kem|slh-dsa)(?:-[0-9a-z-]+)?|eddsa|EncapsulationMechanism)|xmlSecHrefAgreementMethod)$",
+      "outcome": "intentionally-unsupported",
+      "rationale": "The release's experimental identifier, which master replaced or removed; the library follows master, so the core and the C library accept master's identifier and refuse this one.",
+      "evidence": "native-algorithm-tests"
+    },
+    {
       "id": "native-rsa-pss-uri",
       "kinds": ["algorithm-uri"],
       "name_regex": "^xmlSecHrefRsaPssSha(?:224|256|384|512|3_224|3_256|3_384|3_512)$",
@@ -90,9 +110,41 @@
     {
       "id": "native-supported-uri",
       "kinds": ["algorithm-uri"],
-      "name_regex": "^xmlSecHref(?:Aes128Cbc|Aes256Cbc|Aes128Gcm|Aes256Gcm|KWAes128|KWAes256|Base64|C14N|C14NWithComments|C14N11|C14N11WithComments|ExcC14N|ExcC14NWithComments|DEREncodedKeyValue|DSAKeyValue|ECKeyValue|Enveloped|RSAKeyValue|DsaSha256|HmacSha224|HmacSha256|HmacSha384|HmacSha512|RsaSha224|RsaSha256|RsaSha384|RsaSha512|EcdsaSha224|EcdsaSha256|EcdsaSha384|EcdsaSha512|Sha224|Sha256|Sha384|Sha512|RsaOaep|RsaOaepEnc11|Mgf1Sha1|Mgf1Sha256|Mgf1Sha384|Mgf1Sha512|X509Data|RawX509Cert|EncryptedKey)$",
+      "name_regex": "^xmlSecHref(?:Aes128Cbc|Aes256Cbc|Aes128Gcm|Aes256Gcm|KWAes128|KWAes256|Base64|C14N|C14NWithComments|C14N11|C14N11WithComments|ExcC14N|ExcC14NWithComments|DEREncodedKeyValue|DSAKeyValue|ECKeyValue|Enveloped|RSAKeyValue|DsaSha256|HmacSha224|HmacSha256|HmacSha384|HmacSha512|RsaSha224|RsaSha256|RsaSha384|RsaSha512|EcdsaSha224|EcdsaSha256|EcdsaSha384|EcdsaSha512|Sha224|Sha256|Sha384|Sha512|RsaOaep|RsaOaepEnc11|Mgf1Sha1|Mgf1Sha224|Mgf1Sha256|Mgf1Sha384|Mgf1Sha512|X509Data|RawX509Cert|EncryptedKey|Sha3_224|Sha3_256|Sha3_384|Sha3_512|EcdsaSha3_224|EcdsaSha3_256|EcdsaSha3_384|EcdsaSha3_512|EdDSAEd25519|EdDSAEd25519ctx|EdDSAEd25519ph|EdDSAEd448|EdDSAEd448ph|MLDSA44|MLDSA65|MLDSA87|ConcatKdf|Pbkdf2|Hkdf|Ecdh|DhEs|X25519|X448|DerivedKey|DHKeyValue)$",
       "outcome": "behavior-compatible",
-      "rationale": "The native Rust API parses and executes this standard URI, with unit or interoperability coverage in the repository.",
+      "rationale": "The native Rust API parses and executes this standard URI under the default policies, with unit or interoperability coverage in the repository.",
+      "evidence": "native-algorithm-tests"
+    },
+    {
+      "id": "native-key-store-uri",
+      "kinds": ["algorithm-uri"],
+      "name_regex": "^xmlSecHref(?:AESKeyValue|HMACKeyValue|CamelliaKeyValue|ChaCha20KeyValue|XDHKeyValue)$",
+      "outcome": "behavior-compatible",
+      "rationale": "The identifier of a libxmlsec1 key-data klass: the core reads the key value element of the same name from an xmlsec key store (the XDH klass has none, its keys come from key files), and the C library's klass of that kind carries the identifier.",
+      "evidence": "c-klass-registry"
+    },
+    {
+      "id": "unread-key-info-uri",
+      "kinds": ["algorithm-uri"],
+      "name_regex": "^xmlSecHref(?:PGPData|SPKIData)$",
+      "outcome": "behavior-compatible",
+      "rationale": "libxmlsec1 defines the identifier but no key-data klass reads it: a KeyInfo element of this type yields no key in libxmlsec1 or in the core, and no klass of the C library carries it.",
+      "evidence": "native-algorithm-tests"
+    },
+    {
+      "id": "policy-gated-modern-uri",
+      "kinds": ["algorithm-uri"],
+      "name_regex": "^xmlSecHref(?:Camellia128Cbc|Camellia192Cbc|Camellia256Cbc|KWCamellia128|KWCamellia192|KWCamellia256|ChaCha20|ChaCha20Poly1305|MLKEM512|MLKEM768|MLKEM1024)$",
+      "outcome": "compatibility-profile-only",
+      "rationale": "The native Rust API implements this mechanism, but the default policies leave it out: the cipher must be listed in the operation's algorithm allowlist, and ML-KEM key transport in the key establishment policy's encapsulation set, as the libxmlsec1-compatible profile lists them. ML-KEM also requires the experimental-pq build feature.",
+      "evidence": "modern-policy-tests"
+    },
+    {
+      "id": "feature-gated-pq-uri",
+      "kinds": ["algorithm-uri"],
+      "name_regex": "^xmlSecHrefSLHDSA_SHA2_(?:128|192|256)[fs]$",
+      "outcome": "behavior-compatible",
+      "rationale": "The experimental-pq build feature implements this SLH-DSA parameter set, which the default signature policies admit when it is built; without the feature the URI is recognized and the operation reports the capability unavailable.",
       "evidence": "native-algorithm-tests"
     },
     {
@@ -122,7 +174,7 @@
     {
       "id": "feature-gated-legacy-uri",
       "kinds": ["algorithm-uri"],
-      "name_regex": "^xmlSecHref(?:Aes192Cbc|Aes192Gcm|KWAes192|Des3Cbc|KWDes3|RsaPkcs1|Md5|Ripemd160|RsaMd5|RsaRipemd160|HmacMd5|HmacRipemd160|EcdsaRipemd160)$",
+      "name_regex": "^xmlSecHref(?:Aes192Cbc|Aes192Gcm|KWAes192|Des3Cbc|KWDes3|RsaPkcs1|Md5|Ripemd160|RsaMd5|RsaRipemd160|HmacMd5|HmacRipemd160|EcdsaRipemd160|DESKeyValue)$",
       "outcome": "compatibility-profile-only",
       "rationale": "The legacy-algorithms feature implements this mechanism through RustCrypto. Library defaults deny it; an explicit immutable algorithm allowlist is required. Other providers may report the capability unavailable without fallback.",
       "evidence": "legacy-policy-tests"
@@ -136,18 +188,19 @@
       "evidence": "xslt-transform-tests"
     },
     {
-      "id": "remaining-uri-surface",
+      "id": "planned-gost-uri",
       "kinds": ["algorithm-uri"],
+      "name_regex": "^xmlSecHref(?:GOST2001KeyValue|Gost2001GostR3411_94|GostR3410_2012GostR3411_2012_256|GostR3410_2012GostR3411_2012_512|GostR3410_2012_256KeyValue|GostR3410_2012_512KeyValue|GostR3411_2012_256|GostR3411_2012_512|GostR3411_94)$",
       "outcome": "planned",
-      "rationale": "The URI is part of the libxmlsec1 1.3.13 public vocabulary but is not yet implemented by the native Rust API.",
+      "rationale": "No provider implements the GOST R 34.10/34.11 mechanism, so the core refuses the URI and the C library's GOST klasses are null, as libxmlsec1's are with a backend without GOST.",
       "evidence": "planned-surface"
     },
     {
       "id": "backend-provider-transform-surface",
       "kinds": ["backend-api"],
-      "name_regex": "^xmlSec(?:GCrypt|GnuTLS|MSCng|MSCrypto|Nss|OpenSSL)Transform(?:Aes128Cbc|Aes128Gcm|Aes192Cbc|Aes192Gcm|Aes256Cbc|Aes256Gcm|Des3Cbc|DsaSha1|DsaSha256|EcdsaRipemd160|EcdsaSha1|EcdsaSha224|EcdsaSha256|EcdsaSha384|EcdsaSha512|HmacMd5|HmacRipemd160|HmacSha1|HmacSha224|HmacSha256|HmacSha384|HmacSha512|KWAes128|KWAes192|KWAes256|KWDes3|Md5|Ripemd160|RsaMd5|RsaOaep|RsaOaepEnc11|RsaPkcs1|RsaPssSha1|RsaPssSha224|RsaPssSha256|RsaPssSha384|RsaPssSha512|RsaPssSha3_224|RsaPssSha3_256|RsaPssSha3_384|RsaPssSha3_512|RsaRipemd160|RsaSha1|RsaSha224|RsaSha256|RsaSha384|RsaSha512|Sha1|Sha224|Sha256|Sha384|Sha512)GetKlass$",
+      "name_regex": "^xmlSec(?:GCrypt|GnuTLS|MSCng|MSCrypto|Nss|OpenSSL)Transform(?:Aes128Cbc|Aes128Gcm|Aes192Cbc|Aes192Gcm|Aes256Cbc|Aes256Gcm|Des3Cbc|DsaSha1|DsaSha256|EcdsaRipemd160|EcdsaSha1|EcdsaSha224|EcdsaSha256|EcdsaSha384|EcdsaSha512|HmacMd5|HmacRipemd160|HmacSha1|HmacSha224|HmacSha256|HmacSha384|HmacSha512|KWAes128|KWAes192|KWAes256|KWDes3|Md5|Ripemd160|RsaMd5|RsaOaep|RsaOaepEnc11|RsaPkcs1|RsaPssSha1|RsaPssSha224|RsaPssSha256|RsaPssSha384|RsaPssSha512|RsaPssSha3_224|RsaPssSha3_256|RsaPssSha3_384|RsaPssSha3_512|RsaRipemd160|RsaSha1|RsaSha224|RsaSha256|RsaSha384|RsaSha512|Sha1|Sha224|Sha256|Sha384|Sha512|Sha3_224|Sha3_256|Sha3_384|Sha3_512|EcdsaSha3_224|EcdsaSha3_256|EcdsaSha3_384|EcdsaSha3_512|EdDSAEd25519|EdDSAEd25519ctx|EdDSAEd25519ph|EdDSAEd448|EdDSAEd448ph|MLDSA44|MLDSA65|MLDSA87|SLHDSA_SHA2_128f|SLHDSA_SHA2_128s|SLHDSA_SHA2_192f|SLHDSA_SHA2_192s|SLHDSA_SHA2_256f|SLHDSA_SHA2_256s|MLKEM512|MLKEM768|MLKEM1024|Camellia128Cbc|Camellia192Cbc|Camellia256Cbc|KWCamellia128|KWCamellia192|KWCamellia256|ChaCha20|ChaCha20Poly1305|ConcatKdf|Pbkdf2|Hkdf|Ecdh|DhEs|X25519|X448)GetKlass$",
       "outcome": "provider-limited",
-      "rationale": "The native provider contract implements the algorithm of this transform, whose URI the native API claims; this backend-specific symbol is not provided, because no backend header is shipped. From C, the generic klass identity of a digest, signature or HMAC algorithm runs it through the provider; the cipher, key-wrap and key-transport klasses report not implemented until the encryption context is provided.",
+      "rationale": "The native provider contract implements the algorithm of this transform, whose URI the native API claims; this backend-specific symbol is not provided, because no backend header is shipped. From C, the generic klass identity of the algorithm runs it through the provider, except the EdDSA, ML-DSA and SLH-DSA klasses, which the C library does not provide yet.",
       "evidence": "provider-contract"
     },
     {
@@ -182,18 +235,43 @@
       "evidence": "c-layer-exclusions"
     },
     {
-      "id": "binary-c-surface",
-      "kinds": ["header", "export-function", "export-variable", "wire-string", "macro", "build-define", "enum", "struct-layout", "callback", "typedef", "class-id"],
-      "outcome": "binary-abi-incompatible",
-      "rationale": "No C tier is claimed yet: the libxmlsec1-compatible headers declare this item as libxmlsec1 does, a declared function the library does not implement yet fails at link time under its own name, and no generic source or binary ABI tier gate has passed.",
-      "evidence": "c-surface-inventory"
+      "id": "planned-c-functions",
+      "kinds": ["export-function", "class-id"],
+      "name_regex": "^xmlSec(?:Bn[A-Z][A-Za-z]+|Win32Convert[A-Za-z0-9]+|TransformXslt(?:GetKlass|SetDefaultSecurityPrefs|Id))$",
+      "outcome": "planned",
+      "rationale": "The libxmlsec1-compatible headers declare this function as libxmlsec1 does, but the library does not define it yet, so a program using it fails to link: the big-number API of bn.h, the Windows conversion helpers of xmltree.h and the XSLT transform klass.",
+      "evidence": "c-library-surface"
     },
     {
-      "id": "planned-registry-surface",
-      "kinds": ["registry"],
+      "id": "planned-c-klasses",
+      "kinds": ["class-id"],
+      "name_regex": " xmlSec(?:KeyData(?:EdDSA|MLDSA|SLHDSA|Gost2001|GostR3410_2012_(?:256|512))|Transform(?:EdDSAEd(?:25519(?:ctx|ph)?|448(?:ph)?)|Gost2001GostR3411_94|GostR3410_2012GostR3411_2012_(?:256|512)|GostR3411_2012_(?:256|512)|GostR3411_94|MLDSA(?:44|65|87)|SLHDSA_SHA2_(?:128|192|256)[fs]))GetKlass\\(\\)$",
       "outcome": "planned",
-      "rationale": "libxmlsec1 registry entry points are inventoried for the future compatibility layer and are not exposed by the native API.",
-      "evidence": "planned-surface"
+      "rationale": "The built-in provider table has no klass of this kind, so its getter reports libxmlsec1's missing-method error and returns null: no provider implements GOST, and the EdDSA, ML-DSA and SLH-DSA klasses over the core's implementations are not provided yet.",
+      "evidence": "c-library-surface"
+    },
+    {
+      "id": "binary-c-surface",
+      "kinds": ["header", "export-function", "export-variable", "wire-string", "macro", "build-define", "enum", "struct-layout", "callback", "typedef", "class-id", "registry"],
+      "outcome": "binary-abi-incompatible",
+      "rationale": "No C tier is claimed yet: the libxmlsec1-compatible headers declare this item as libxmlsec1 does and the library implements it (a declared function is exported, a klass identity resolves to a klass), but no generic source or binary ABI tier gate has passed.",
+      "evidence": "c-library-surface"
+    },
+    {
+      "id": "c-key-formats",
+      "kinds": ["key-format"],
+      "name_regex": "^xmlSecKeyDataFormat(?:Unknown|Binary|Pem|Der|Pkcs8Pem|Pkcs8Der|Pkcs12|CertPem|CertDer)$",
+      "outcome": "binary-abi-incompatible",
+      "rationale": "The C library's memory key loader treats this format as libxmlsec1's does: PEM, DER, PKCS#8, PKCS#12 and certificate key material loads, Unknown fails its assertion and Binary is refused as an invalid format; no C tier is claimed yet.",
+      "evidence": "c-key-format-tests"
+    },
+    {
+      "id": "excluded-key-formats",
+      "kinds": ["key-format"],
+      "name_regex": "^xmlSecKeyDataFormat(?:Engine|Store)$",
+      "outcome": "intentionally-unsupported",
+      "rationale": "The format names an OpenSSL ENGINE or OSSL_STORE source that reads the key itself; the library loads no C library and reads no resource, so the key loader refuses it as an invalid format and the caller passes the key bytes in another format.",
+      "evidence": "c-key-format-tests"
     },
     {
       "id": "native-cli-commands",
@@ -203,25 +281,25 @@
       "evidence": "native-cli-tests"
     },
     {
-      "id": "planned-cli-verbose",
+      "id": "native-cli-verbose",
       "kinds": ["cli-option"],
       "name_regex": "^--verbose$",
-      "outcome": "planned",
-      "rationale": "The native CLI accepts this donor runner argument, but does not yet implement libxmlsec1's flag-controlled detailed error mode.",
-      "evidence": "planned-surface"
+      "outcome": "behavior-compatible",
+      "rationale": "libxmlsec1's flag adds the detailed reason of a failure to stderr; the native CLI always writes the detailed reason on stderr, so the flag is accepted and the failure is reported in detail with or without it. The text of the reason is the native CLI's, not libxmlsec1's error records.",
+      "evidence": "native-cli-tests"
     },
     {
       "id": "native-cli-behavior-options",
       "kinds": ["cli-option"],
-      "name_regex": "^--(?:add-id-attr|binary-data|enable-asn1-signatures-hack|enable-visa3d-hack|help|id-attr|ignore-manifests|insecure|lax-key-search|node-id|output|print-debug|print-xml-debug|verify-crls|xml-data)$",
+      "name_regex": "^--(?:add-id-attr|binary-data|enable-asn1-signatures-hack|enable-visa3d-hack|help|id-attr|ignore-manifests|insecure|lax-key-search|node-id|node-name|output|print-debug|print-xml-debug|pwd|url-map|verify-crls|xml-data)$",
       "outcome": "behavior-compatible",
-      "rationale": "The native CLI implements this provider-independent option with donor-compatible parsing and command behavior.",
+      "rationale": "The native CLI implements this provider-independent option with donor-compatible parsing and command behavior for the commands that list it.",
       "evidence": "native-cli-tests"
     },
     {
       "id": "native-cli-provider-options",
       "kinds": ["cli-option"],
-      "name_regex": "^--(?:X509-skip-strict-checks|aes-key|crypto|crypto-config|gen-key|hmac-key|pkcs8-der|pkcs8-pem|print-crypto-library-errors|privkey-der|privkey-pem|pubkey-cert-der|pubkey-cert-pem|pubkey-der|pubkey-pem|trusted-der|trusted-pem|untrusted-der|untrusted-pem)$",
+      "name_regex": "^--(?:X509-skip-strict-checks|aes-key|crypto|crypto-config|gen-key|hmac-key|keys-file|pkcs12|pkcs8-der|pkcs8-pem|print-crypto-library-errors|privkey-der|privkey-pem|pubkey-cert-der|pubkey-cert-pem|pubkey-der|pubkey-pem|session-key|trusted-der|trusted-pem|untrusted-der|untrusted-pem)$",
       "outcome": "provider-limited",
       "rationale": "The native CLI implements this option only for the formats, algorithms, or fixed RustCrypto provider behavior advertised by its capability registry.",
       "evidence": "native-cli-tests"
@@ -237,24 +315,34 @@
     {
       "id": "native-cli-exit-status",
       "kinds": ["cli-exit-status"],
-      "name_regex": "^(?:success|failure)$",
+      "name_regex": "^(?:success|failure|unknown-command)$",
       "outcome": "behavior-compatible",
-      "rationale": "Successful operations exit zero and parse, policy, capability, verification, cryptographic, and I/O failures exit non-zero.",
+      "rationale": "Successful operations exit zero; parse, policy, capability, verification, cryptographic and I/O failures exit non-zero; an unknown or missing command exits 1 after the error on stderr and the usage on stdout.",
       "evidence": "native-cli-tests"
     },
     {
-      "id": "planned-cli-surface",
-      "kinds": ["cli-option", "cli-exit-status"],
-      "outcome": "planned",
-      "rationale": "This libxmlsec1 option or special status behavior is inventoried but is not yet reproduced by the native CLI.",
-      "evidence": "planned-surface"
+      "id": "feature-gated-cli-options",
+      "kinds": ["cli-option"],
+      "name_regex": "^--des-key$",
+      "outcome": "compatibility-profile-only",
+      "rationale": "The option exists in builds with the legacy-algorithms feature, where the encrypt and decrypt commands load Triple-DES keys for the compatibility profile's Triple-DES ciphers; without the feature it is not parsed.",
+      "evidence": "native-cli-tests"
     },
     {
-      "id": "planned-key-format-surface",
-      "kinds": ["key-format"],
+      "id": "excluded-cli-options",
+      "kinds": ["cli-option"],
+      "name_regex": "^--(?:(?:privkey|pubkey)-openssl-(?:engine|store)|pkcs12-persist|xxe|concatkdfkey|hkdfkey|pbkdf2key)$",
+      "outcome": "intentionally-unsupported",
+      "rationale": "The command does not parse this option: an OpenSSL ENGINE or OSSL_STORE key source and persisting a PKCS#12 key into the backend's system store need a crypto library the binary does not load; external entities are never loaded, whatever the options; and the release's spellings of the KDF key options are replaced by master's.",
+      "evidence": "native-cli-tests"
+    },
+    {
+      "id": "planned-cli-options",
+      "kinds": ["cli-option"],
+      "name_regex": "^--(?:allow-empty-input|base64-line-size|camellia-key|chacha20-key|concatkdf-key|crl-der|crl-pem|depth|dtd-file|enabled-cipher-reference-uris|enabled-key-data|enabled-key-info-reference-uris|enabled-reference-uris|enabled-retrieval-method-uris|hkdf-key|hmac-min-out-len|keyinfo-flags|max-encrypted-key-level|node-xpath|pbkdf2-key|relationship-legacy|repeat|store-references|store-signatures|transform-binary-chunk-size|transform-max-depth|verification-gmt-time|verification-time|verify-keys|X509-skip-time-checks)$",
       "outcome": "planned",
-      "rationale": "Native Rust key parsing exists, but the libxmlsec1 key-format enum contract is not yet reproduced.",
-      "evidence": "planned-surface"
+      "rationale": "No command implements this libxmlsec1 option yet; the command refuses it, as not applicable when it parses the name, as unsupported otherwise.",
+      "evidence": "native-cli-tests"
     },
     {
       "id": "xmldsig2ed-exhaustive",

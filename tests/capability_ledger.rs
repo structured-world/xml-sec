@@ -110,10 +110,19 @@ fn classification<'a>(ledger: &'a Ledger, item: &Item) -> &'a Classification {
         .unwrap_or_else(|| panic!("{} references unknown classification", item_id(item)))
 }
 
+/// The C library's ledger checks, which run against its klass registry and
+/// key loader; evidence names them `xml-sec-xmlsec1::ffi::ledger::tests::*`.
+const C_LIBRARY_LEDGER_TESTS: &str =
+    include_str!("../crates/xml-sec-xmlsec1/src/ffi/ledger/tests.rs");
+
 fn declared_tests() -> BTreeSet<&'static str> {
+    declared_tests_in(include_str!("capability_ledger.rs"))
+}
+
+fn declared_tests_in(source: &'static str) -> BTreeSet<&'static str> {
     let mut names = BTreeSet::new();
     let mut test_attribute = false;
-    for line in include_str!("capability_ledger.rs").lines() {
+    for line in source.lines() {
         let line = line.trim();
         if line == "#[test]" {
             test_attribute = true;
@@ -152,15 +161,25 @@ fn validate_evidence(ledger: &Ledger) -> Result<(), String> {
         .map(|classification| classification.evidence.as_str())
         .collect();
     let tests = declared_tests();
+    let c_library_tests = declared_tests_in(C_LIBRARY_LEDGER_TESTS);
     for (key, evidence) in &ledger.evidence {
         if !referenced.contains(key.as_str()) {
             return Err(format!("evidence {key} is not referenced by any item"));
         }
-        let name = evidence
+        let (suite, name) = if let Some(name) = evidence.test.strip_prefix("capability_ledger::") {
+            (&tests, name)
+        } else if let Some(name) = evidence
             .test
-            .strip_prefix("capability_ledger::")
-            .ok_or_else(|| format!("evidence test {} has no suite prefix", evidence.test))?;
-        if !tests.contains(name) {
+            .strip_prefix("xml-sec-xmlsec1::ffi::ledger::tests::")
+        {
+            (&c_library_tests, name)
+        } else {
+            return Err(format!(
+                "evidence test {} has no suite prefix",
+                evidence.test
+            ));
+        };
+        if !suite.contains(name) {
             return Err(format!("evidence test {name} does not exist in this suite"));
         }
         if evidence.description.is_empty() {
@@ -182,7 +201,7 @@ fn complete_surface_categories_are_stable() {
     );
     assert!(!ledger.upstream.release.is_empty() && !ledger.upstream.master.is_empty());
     assert_eq!(ledger.generated_by, "xml-sec-capability-ledger/4");
-    assert_eq!(ledger.classifications.len(), 28);
+    assert_eq!(ledger.classifications.len(), 37);
 
     let counts = ledger
         .items
@@ -615,185 +634,250 @@ fn a_declaration_split_across_lines_is_seen() {
     assert!(!declares(header, "xmlSecOther"));
 }
 
-#[test]
-fn c_surface_is_explicitly_incompatible() {
-    // No C tier is claimed, so no generic C item may be reported as source or
-    // binary compatible; only the functions the library does not offer are
-    // excluded outright.
-    let ledger = ledger();
-    let c_kinds = [
-        "header",
-        "export-function",
-        "export-variable",
-        "macro",
-        "build-define",
-        "enum",
-        "struct-layout",
-        "callback",
-        "typedef",
-        "class-id",
-    ];
-    for item in ledger.items.iter().filter(|item| {
-        c_kinds.contains(&item.kind.as_str())
-            && !from_backend_header(item)
-            && item.classification != "not-offered-c-surface"
-    }) {
-        assert_eq!(
-            classification(&ledger, item).outcome,
-            "binary-abi-incompatible",
-            "{}",
-            item_id(item)
-        );
+/// What the library's ABI snapshot of one tuple records: its exports and,
+/// for every klass getter, whether it resolves to a klass.
+struct LibrarySnapshot {
+    exports: BTreeSet<String>,
+    klasses: BTreeMap<String, bool>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotFile {
+    exports: Vec<SnapshotExport>,
+    probes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotExport {
+    name: String,
+}
+
+/// The snapshot CI checks against the built library on Linux `x86_64`; the
+/// Windows-only declarations are classified as the Windows snapshots show
+/// them too (none of them is exported yet).
+fn library_snapshot() -> LibrarySnapshot {
+    let file: SnapshotFile = serde_json::from_str(include_str!(
+        "../compatibility/xml-sec-xmlsec1-abi-linux-x86_64-gnu.json"
+    ))
+    .expect("the library's ABI snapshot");
+    let klasses = file
+        .probes
+        .iter()
+        .filter_map(|probe| {
+            let (getter, result) = probe.split_once(' ')?;
+            getter
+                .ends_with("GetKlass")
+                .then(|| (getter.to_owned(), result != "null"))
+        })
+        .collect();
+    LibrarySnapshot {
+        exports: file.exports.into_iter().map(|export| export.name).collect(),
+        klasses,
     }
+}
+
+/// The klass getter a class identity macro expands to.
+fn klass_getter(detail: &str) -> Option<&str> {
+    detail
+        .strip_suffix("()")?
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()
+        .filter(|getter| getter.ends_with("GetKlass"))
+}
+
+#[test]
+fn c_library_classifications_follow_its_exports() {
+    // The generic C surface is classified from what the library does: a
+    // declared function or variable it exports, and a klass identity that
+    // resolves to a klass, is implemented (without a C tier, so no item
+    // claims source or binary compatibility); one it does not export, or
+    // whose getter returns null, is planned or intentionally unsupported.
+    // Master's surface is the one the library follows.
+    let ledger = ledger();
+    let snapshot = library_snapshot();
+    let (mut implemented, mut missing) = (0, 0);
+    for item in ledger
+        .items
+        .iter()
+        .filter(|item| !from_backend_header(item) && item.kind != "internal-export")
+    {
+        let id = item_id(item);
+        let outcome = classification(&ledger, item).outcome.as_str();
+        let offered = match item.kind.as_str() {
+            "export-function" | "export-variable" | "registry" | "deprecated-api" => {
+                Some(snapshot.exports.contains(&item.name))
+            }
+            "class-id" => klass_getter(&item.detail).map(|getter| {
+                snapshot.exports.contains(getter)
+                    && snapshot.klasses.get(getter).copied().unwrap_or(true)
+            }),
+            "header" | "macro" | "build-define" | "enum" | "struct-layout" | "callback"
+            | "typedef" | "wire-string" => Some(true),
+            _ => None,
+        };
+        let Some(offered) = offered else { continue };
+        if offered {
+            implemented += 1;
+            assert_eq!(outcome, "binary-abi-incompatible", "{id}");
+        } else {
+            missing += 1;
+            assert!(
+                matches!(outcome, "planned" | "intentionally-unsupported"),
+                "{id} is not offered but classified {outcome}"
+            );
+        }
+    }
+    assert!(implemented > 0);
+    assert_eq!(missing, 68);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
 #[test]
 fn native_algorithm_claims_match_the_rust_api() {
-    // Every positive claim must pass through the corresponding production parser or type.
-    let ledger = ledger();
-    let claims: Vec<_> = ledger
+    // The URI classifications follow what the core accepts: every URI the
+    // ledger classifies as offered passes through a production parser or
+    // reader of the core, and every planned or unsupported one is refused by
+    // all of them. Both builds' URIs are checked, since a release identifier
+    // master replaced must stay refused.
+    let ledger = full_ledger();
+    let mut offered = 0;
+    for item in ledger
         .items
         .iter()
-        .filter(|item| {
-            item.kind == "algorithm-uri"
-                && matches!(
-                    classification(&ledger, item).outcome.as_str(),
-                    "behavior-compatible" | "compatibility-profile-only"
-                )
-        })
-        .collect();
-    assert_eq!(claims.len(), 75);
-    for item in claims {
-        if item.classification == "feature-gated-xslt-uri" {
-            // Its parameter is a stylesheet; xslt_transform_contract_executes runs it.
-            continue;
+        .filter(|item| item.kind == "algorithm-uri")
+    {
+        let id = item_id(item);
+        let accepted = core_accepts(item);
+        let positive = matches!(
+            classification(&ledger, item).outcome.as_str(),
+            "behavior-compatible" | "compatibility-profile-only"
+        );
+        match item.classification.as_str() {
+            // The build feature, not the API, decides whether the parsers
+            // know the URI.
+            "feature-gated-legacy-uri" => {
+                assert_eq!(accepted, cfg!(feature = "legacy-algorithms"), "{id}");
+            }
+            // Its parameter is a stylesheet; xslt_transform_contract_executes
+            // runs it with and without the feature.
+            "feature-gated-xslt-uri" => {}
+            // An element of this type yields no key in either library: the
+            // claim is that the core reads it as libxmlsec1 does, as nothing.
+            "unread-key-info-uri" => assert!(!accepted, "{id}"),
+            // The XDH key-data klass has no element: the C library's
+            // registered klass carries the identifier (c-klass-registry).
+            "native-key-store-uri" if item.name == "xmlSecHrefXDHKeyValue" => {
+                assert!(!accepted, "{id}");
+            }
+            _ => assert_eq!(accepted, positive, "{id}"),
         }
-        if item.classification == "feature-gated-legacy-uri" {
-            // The ledger records the build requirement, not unconditional API
-            // availability. Thin/default builds must reject every optional URI.
-            let uri = item.detail.as_str();
-            let available = xml_sec::xmldsig::SignatureAlgorithm::from_uri(uri).is_some()
-                || xml_sec::xmldsig::DigestAlgorithm::from_uri(uri).is_some()
-                || xml_sec::xmlenc::DataEncryptionAlgorithm::from_uri(uri).is_ok()
-                || xml_sec::xmlenc::KeyTransportAlgorithm::from_uri(uri).is_ok()
-                || xml_sec::xmlenc::KeyWrapAlgorithm::from_uri(uri).is_ok();
-            assert_eq!(
-                available,
-                cfg!(feature = "legacy-algorithms"),
-                "{}",
-                item_id(item)
-            );
-            continue;
-        }
-        assert_native_uri_support(item);
+        offered += usize::from(positive && item.only_in.as_deref() != Some("release"));
     }
+    assert_eq!(offered, 126);
 }
 
+/// Whether a parser or reader of the core accepts the URI `item` records:
+/// an algorithm identifier, a transform, a `KeyInfo` element or `RetrievalMethod`
+/// type, or a key value of an xmlsec key store.
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
-fn assert_native_uri_support(item: &Item) {
+fn core_accepts(item: &Item) -> bool {
     use xml_sec::c14n::C14nAlgorithm;
+    use xml_sec::policy::{KeyAgreementAlgorithm, KeyDerivationAlgorithm};
+    use xml_sec::provider::KeyEncapsulationAlgorithm;
     use xml_sec::xmldsig::{DigestAlgorithm, SignatureAlgorithm};
     use xml_sec::xmlenc::{
         DataEncryptionAlgorithm, KeyTransportAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm,
     };
 
     let uri = item.detail.as_str();
-    match item.name.as_str() {
-        "xmlSecHrefAes128Cbc"
-        | "xmlSecHrefAes128Gcm"
-        | "xmlSecHrefAes256Cbc"
-        | "xmlSecHrefAes256Gcm" => {
-            assert_eq!(DataEncryptionAlgorithm::from_uri(uri).unwrap().uri(), uri);
+    let algorithm = SignatureAlgorithm::from_uri(uri).is_some_and(|a| a.uri() == uri)
+        || DigestAlgorithm::from_uri(uri).is_some_and(|a| a.uri() == uri)
+        || C14nAlgorithm::from_uri(uri).is_some()
+        || DataEncryptionAlgorithm::from_uri(uri).is_ok_and(|a| a.uri() == uri)
+        || KeyTransportAlgorithm::from_uri(uri).is_ok_and(|a| a.uri() == uri)
+        || KeyWrapAlgorithm::from_uri(uri).is_ok_and(|a| a.uri() == uri)
+        || KeyAgreementAlgorithm::from_uri(uri).is_some()
+        || KeyDerivationAlgorithm::from_uri(uri).is_some()
+        || KeyEncapsulationAlgorithm::from_uri(uri).is_some()
+        || OaepDigestAlgorithm::from_mgf_uri(uri).is_some();
+    algorithm
+        || match item.name.as_str() {
+            "xmlSecHrefBase64" | "xmlSecHrefEnveloped" | "xmlSecXPath2Ns" | "xmlSecXPathNs" => {
+                transform_uri_parses(uri)
+            }
+            "xmlSecHrefRelationship" => relationship_uri_parses(uri),
+            "xmlSecHrefDEREncodedKeyValue"
+            | "xmlSecHrefDSAKeyValue"
+            | "xmlSecHrefECKeyValue"
+            | "xmlSecHrefRSAKeyValue"
+            | "xmlSecHrefDHKeyValue"
+            | "xmlSecHrefRawX509Cert"
+            | "xmlSecHrefX509Data"
+            | "xmlSecHrefPGPData"
+            | "xmlSecHrefSPKIData" => key_info_uri_reads(item.name.as_str(), uri),
+            "xmlSecHrefEncryptedKey" => encrypted_key_uri_parses(uri),
+            "xmlSecHrefDerivedKey" => derived_key_uri_parses(uri),
+            "xmlSecHrefAESKeyValue"
+            | "xmlSecHrefHMACKeyValue"
+            | "xmlSecHrefCamelliaKeyValue"
+            | "xmlSecHrefChaCha20KeyValue"
+            | "xmlSecHrefDESKeyValue" => key_store_value_reads(uri),
+            _ => false,
         }
-        "xmlSecHrefC14N"
-        | "xmlSecHrefC14N11"
-        | "xmlSecHrefC14N11WithComments"
-        | "xmlSecHrefC14NWithComments"
-        | "xmlSecHrefExcC14N"
-        | "xmlSecHrefExcC14NWithComments" => {
-            assert!(C14nAlgorithm::from_uri(uri).is_some(), "{}", item_id(item));
-        }
-        "xmlSecHrefDsaSha1"
-        | "xmlSecHrefDsaSha256"
-        | "xmlSecHrefEcdsaSha1"
-        | "xmlSecHrefEcdsaSha224"
-        | "xmlSecHrefEcdsaSha256"
-        | "xmlSecHrefEcdsaSha384"
-        | "xmlSecHrefEcdsaSha512"
-        | "xmlSecHrefHmacSha1"
-        | "xmlSecHrefHmacSha224"
-        | "xmlSecHrefHmacSha256"
-        | "xmlSecHrefHmacSha384"
-        | "xmlSecHrefHmacSha512"
-        | "xmlSecHrefRsaSha1"
-        | "xmlSecHrefRsaSha224"
-        | "xmlSecHrefRsaSha256"
-        | "xmlSecHrefRsaSha384"
-        | "xmlSecHrefRsaSha512"
-        | "xmlSecHrefRsaPssSha1"
-        | "xmlSecHrefRsaPssSha224"
-        | "xmlSecHrefRsaPssSha256"
-        | "xmlSecHrefRsaPssSha384"
-        | "xmlSecHrefRsaPssSha512"
-        | "xmlSecHrefRsaPssSha3_224"
-        | "xmlSecHrefRsaPssSha3_256"
-        | "xmlSecHrefRsaPssSha3_384"
-        | "xmlSecHrefRsaPssSha3_512" => {
-            assert_eq!(SignatureAlgorithm::from_uri(uri).unwrap().uri(), uri);
-        }
-        "xmlSecHrefSha1" | "xmlSecHrefSha224" | "xmlSecHrefSha256" | "xmlSecHrefSha384"
-        | "xmlSecHrefSha512" => {
-            assert_eq!(DigestAlgorithm::from_uri(uri).unwrap().uri(), uri);
-        }
-        "xmlSecHrefKWAes128" | "xmlSecHrefKWAes256" => {
-            assert_eq!(KeyWrapAlgorithm::from_uri(uri).unwrap().uri(), uri);
-        }
-        "xmlSecHrefRsaOaep" | "xmlSecHrefRsaOaepEnc11" => {
-            assert_eq!(KeyTransportAlgorithm::from_uri(uri).unwrap().uri(), uri);
-        }
-        "xmlSecHrefMgf1Sha1"
-        | "xmlSecHrefMgf1Sha256"
-        | "xmlSecHrefMgf1Sha384"
-        | "xmlSecHrefMgf1Sha512" => {
-            let implemented = [
-                OaepDigestAlgorithm::Sha1,
-                OaepDigestAlgorithm::Sha256,
-                OaepDigestAlgorithm::Sha384,
-                OaepDigestAlgorithm::Sha512,
-            ];
-            assert!(
-                implemented
-                    .into_iter()
-                    .any(|algorithm| algorithm.mgf_uri() == Some(uri))
-            );
-        }
-        "xmlSecHrefBase64" | "xmlSecHrefEnveloped" | "xmlSecXPath2Ns" | "xmlSecXPathNs" => {
-            assert_transform_uri_parses(uri);
-        }
-        "xmlSecHrefRelationship" => {
-            let xml = format!(
-                "<Transforms xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><Transform Algorithm=\"{uri}\"><RelationshipReference xmlns=\"http://schemas.openxmlformats.org/package/2006/digital-signature\" SourceId=\"rId1\"/></Transform><Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"/></Transforms>"
-            );
-            let document = roxmltree::Document::parse(&xml).unwrap();
-            let transforms = xml_sec::xmldsig::parse_transforms(document.root_element()).unwrap();
-            assert!(
-                matches!(&transforms[0], xml_sec::xmldsig::Transform::Relationship(selectors) if selectors == &[xml_sec::xmldsig::RelationshipSelector::SourceId("rId1".into())])
-            );
-        }
-        "xmlSecHrefDEREncodedKeyValue"
-        | "xmlSecHrefDSAKeyValue"
-        | "xmlSecHrefECKeyValue"
-        | "xmlSecHrefRSAKeyValue"
-        | "xmlSecHrefRawX509Cert"
-        | "xmlSecHrefX509Data" => assert_key_info_uri_parses(item.name.as_str(), uri),
-        "xmlSecHrefEncryptedKey" => assert_encrypted_key_uri_parses(uri),
-        name => panic!("positive ledger claim {name} has no executable Rust evidence"),
-    }
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
-fn assert_transform_uri_parses(uri: &str) {
+fn relationship_uri_parses(uri: &str) -> bool {
+    let xml = format!(
+        "<Transforms xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><Transform Algorithm=\"{uri}\"><RelationshipReference xmlns=\"http://schemas.openxmlformats.org/package/2006/digital-signature\" SourceId=\"rId1\"/></Transform><Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"/></Transforms>"
+    );
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    xml_sec::xmldsig::parse_transforms(document.root_element()).is_ok_and(|transforms| {
+        matches!(&transforms[0], xml_sec::xmldsig::Transform::Relationship(selectors) if selectors == &[xml_sec::xmldsig::RelationshipSelector::SourceId("rId1".into())])
+    })
+}
+
+/// Whether an xmlsec key store holding a key value element named by the
+/// fragment of `uri`, in the xmlsec namespace, loads.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
+fn key_store_value_reads(uri: &str) -> bool {
+    let (namespace, element) = uri.split_once('#').expect("a fragment names the element");
+    // A Triple-DES key is 24 octets; the others take 32.
+    let value = if element == "DESKeyValue" {
+        "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3"
+    } else {
+        "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+    };
+    let xml = format!(
+        "<Keys xmlns=\"{namespace}\"><KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><KeyName>k</KeyName><KeyValue><{element} xmlns=\"{namespace}\">{value}</{element}></KeyValue></KeyInfo></Keys>"
+    );
+    xml_sec::key_manager::KeyInventory::from_xml_bytes(
+        xml.as_bytes(),
+        &xml_sec::policy::VerificationPolicy::default(),
+        xml_sec::XmlBackend::default(),
+    )
+    .is_ok_and(|inventory| inventory.entry_count() == 1)
+}
+
+/// Whether a `DerivedKey` element in the namespace `uri` names parses; the
+/// XML Encryption 1.1 namespace ends with its `#`.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
+fn derived_key_uri_parses(uri: &str) -> bool {
+    let split = uri.rfind('#').expect("a fragment names the element") + 1;
+    let (namespace, element) = uri.split_at(split);
+    let xml = format!(
+        "<{element} xmlns=\"{namespace}\" xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><KeyDerivationMethod Algorithm=\"http://www.w3.org/2009/xmlenc11#pbkdf2\"><PBKDF2-params><Salt><Specified>AAECAwQFBgc=</Specified></Salt><IterationCount>1000</IterationCount><KeyLength>16</KeyLength><PRF Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/></PBKDF2-params></KeyDerivationMethod><MasterKeyName>m</MasterKeyName></{element}>"
+    );
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    xml_sec::xmlenc::DerivedKey::from_element(
+        document.root_element(),
+        &xml_sec::policy::DecryptionPolicy::default(),
+    )
+    .is_ok()
+}
+
+#[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
+fn transform_uri_parses(uri: &str) -> bool {
     let parameter = match uri {
         "http://www.w3.org/TR/1999/REC-xpath-19991116" => {
             "<XPath xmlns=\"http://www.w3.org/2000/09/xmldsig#\">true()</XPath>"
@@ -807,76 +891,82 @@ fn assert_transform_uri_parses(uri: &str) {
         "<Transforms xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><Transform Algorithm=\"{uri}\">{parameter}</Transform></Transforms>"
     );
     let document = roxmltree::Document::parse(&xml).unwrap();
-    assert_eq!(
-        xml_sec::xmldsig::transforms::parse_transforms(document.root_element())
-            .unwrap()
-            .len(),
-        1
-    );
+    xml_sec::xmldsig::transforms::parse_transforms(document.root_element())
+        .is_ok_and(|transforms| transforms.len() == 1)
 }
 
+/// Whether the core reads a `KeyInfo` child of the type `uri` names into a key
+/// source; an element it skips, or a key value it does not know, is no source.
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
-fn assert_key_info_uri_parses(name: &str, uri: &str) {
+fn key_info_uri_reads(name: &str, uri: &str) -> bool {
+    use xml_sec::xmldsig::{KeyInfoSource, KeyValueInfo};
     const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
     const DS11: &str = "http://www.w3.org/2009/xmldsig11#";
-    let child = match name {
-        "xmlSecHrefDEREncodedKeyValue" => {
-            assert_eq!(uri, format!("{DS11}DEREncodedKeyValue"));
-            "<dsig11:DEREncodedKeyValue>AQIDBA==</dsig11:DEREncodedKeyValue>"
-        }
-        "xmlSecHrefDSAKeyValue" => {
-            assert_eq!(uri, format!("{DS}DSAKeyValue"));
-            "<KeyValue><DSAKeyValue><Y>AQ==</Y></DSAKeyValue></KeyValue>"
-        }
-        "xmlSecHrefECKeyValue" => {
-            assert_eq!(uri, format!("{DS11}ECKeyValue"));
-            "<KeyValue><dsig11:ECKeyValue><dsig11:NamedCurve URI=\"urn:oid:1.2.840.10045.3.1.7\"/><dsig11:PublicKey>BJ/yaXNlq4FRObyJCBhb5jAz8GVzinK3bBGLjSDfjbJwNfydtgjnlS4EsDmxSRhWyJWq6GIqy5wvnaiARK04uB4=</dsig11:PublicKey></dsig11:ECKeyValue></KeyValue>"
-        }
-        "xmlSecHrefRSAKeyValue" => {
-            assert_eq!(uri, format!("{DS}RSAKeyValue"));
-            "<KeyValue><RSAKeyValue><Modulus>AQAB</Modulus><Exponent>AQAB</Exponent></RSAKeyValue></KeyValue>"
-        }
+    const XENC: &str = "http://www.w3.org/2001/04/xmlenc#";
+    let (element, child) = match name {
+        "xmlSecHrefDEREncodedKeyValue" => (
+            format!("{DS11}DEREncodedKeyValue"),
+            "<dsig11:DEREncodedKeyValue>AQIDBA==</dsig11:DEREncodedKeyValue>",
+        ),
+        "xmlSecHrefDSAKeyValue" => (
+            format!("{DS}DSAKeyValue"),
+            "<KeyValue><DSAKeyValue><Y>AQ==</Y></DSAKeyValue></KeyValue>",
+        ),
+        "xmlSecHrefECKeyValue" => (
+            format!("{DS11}ECKeyValue"),
+            "<KeyValue><dsig11:ECKeyValue><dsig11:NamedCurve URI=\"urn:oid:1.2.840.10045.3.1.7\"/><dsig11:PublicKey>BJ/yaXNlq4FRObyJCBhb5jAz8GVzinK3bBGLjSDfjbJwNfydtgjnlS4EsDmxSRhWyJWq6GIqy5wvnaiARK04uB4=</dsig11:PublicKey></dsig11:ECKeyValue></KeyValue>",
+        ),
+        "xmlSecHrefRSAKeyValue" => (
+            format!("{DS}RSAKeyValue"),
+            "<KeyValue><RSAKeyValue><Modulus>AQAB</Modulus><Exponent>AQAB</Exponent></RSAKeyValue></KeyValue>",
+        ),
+        "xmlSecHrefDHKeyValue" => (
+            format!("{XENC}DHKeyValue"),
+            "<KeyValue><xenc:DHKeyValue><xenc:P>Iw==</xenc:P><xenc:Q>Cw==</xenc:Q><xenc:Generator>Ag==</xenc:Generator><xenc:Public>BA==</xenc:Public></xenc:DHKeyValue></KeyValue>",
+        ),
         "xmlSecHrefRawX509Cert" => {
             assert_eq!(uri, format!("{DS}rawX509Certificate"));
-            return assert_retrieval_method_type_parses(uri);
+            return retrieval_method_type_parses(uri);
         }
-        "xmlSecHrefX509Data" => {
-            assert_eq!(uri, format!("{DS}X509Data"));
-            "<X509Data/>"
-        }
+        "xmlSecHrefX509Data" => (format!("{DS}X509Data"), "<X509Data/>"),
+        "xmlSecHrefPGPData" => (
+            format!("{DS}PGPData"),
+            "<PGPData><PGPKeyID>AQ==</PGPKeyID></PGPData>",
+        ),
+        "xmlSecHrefSPKIData" => (
+            format!("{DS}SPKIData"),
+            "<SPKIData><SPKISexp>AQ==</SPKISexp></SPKIData>",
+        ),
         _ => unreachable!(),
     };
-    let xml = format!("<KeyInfo xmlns=\"{DS}\" xmlns:dsig11=\"{DS11}\">{child}</KeyInfo>");
-    let document = roxmltree::Document::parse(&xml).unwrap();
-    assert_eq!(
-        xml_sec::xmldsig::parse_key_info(document.root_element())
-            .unwrap()
-            .sources
-            .len(),
-        1
+    assert_eq!(uri, element, "{name} names the element it types");
+    let xml = format!(
+        "<KeyInfo xmlns=\"{DS}\" xmlns:dsig11=\"{DS11}\" xmlns:xenc=\"{XENC}\">{child}</KeyInfo>"
     );
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    xml_sec::xmldsig::parse_key_info(document.root_element()).is_ok_and(|info| {
+        info.sources.len() == 1
+            && !matches!(
+                info.sources[0],
+                KeyInfoSource::KeyValue(KeyValueInfo::Unsupported { .. })
+            )
+    })
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
-fn assert_retrieval_method_type_parses(uri: &str) {
+fn retrieval_method_type_parses(uri: &str) -> bool {
     let xml = format!(
         "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><RetrievalMethod URI=\"#key\" Type=\"{uri}\"/></KeyInfo>"
     );
     let document = roxmltree::Document::parse(&xml).unwrap();
-    xml_sec::xmldsig::parse_key_info(document.root_element()).unwrap();
+    xml_sec::xmldsig::parse_key_info(document.root_element()).is_ok()
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
-fn assert_encrypted_key_uri_parses(uri: &str) {
+fn encrypted_key_uri_parses(uri: &str) -> bool {
     assert_eq!(uri, "http://www.w3.org/2001/04/xmlenc#EncryptedKey");
     let xml = r#"<EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#" xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#aes128-gcm"/><ds:KeyInfo><EncryptedKey><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#kw-aes128"/><CipherData><CipherValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</CipherValue></CipherData></EncryptedKey></ds:KeyInfo><CipherData><CipherValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</CipherValue></CipherData></EncryptedData>"#;
-    assert_eq!(
-        xml_sec::xmlenc::parse_encrypted_data(xml)
-            .unwrap()
-            .encrypted_keys
-            .len(),
-        1
-    );
+    xml_sec::xmlenc::parse_encrypted_data(xml).is_ok_and(|data| data.encrypted_keys.len() == 1)
 }
 
 #[cfg(feature = "xmldsig")]
@@ -952,6 +1042,82 @@ fn xslt_transform_contract_executes() {
     ));
 }
 
+#[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
+#[test]
+fn modern_profile_only_claims_are_left_out_of_the_default_policies() {
+    // The modern mechanisms classified profile-only are the ones the default
+    // policies leave out: the ciphers need an allowlist entry and ML-KEM a
+    // place in the encapsulation set, which is empty by default.
+    let ledger = ledger();
+    let mut gated_items = 0;
+    for item in ledger
+        .items
+        .iter()
+        .filter(|item| item.classification == "policy-gated-modern-uri")
+    {
+        let uri = item.detail.as_str();
+        let gated = xml_sec::xmlenc::DataEncryptionAlgorithm::from_uri(uri)
+            .is_ok_and(xml_sec::xmlenc::DataEncryptionAlgorithm::requires_explicit_permission)
+            || xml_sec::xmlenc::KeyWrapAlgorithm::from_uri(uri)
+                .is_ok_and(xml_sec::xmlenc::KeyWrapAlgorithm::requires_explicit_permission)
+            || xml_sec::provider::KeyEncapsulationAlgorithm::from_uri(uri).is_some_and(|kem| {
+                !xml_sec::policy::KeyEstablishmentPolicy::default()
+                    .encapsulation_algorithms
+                    .contains(&kem)
+            });
+        assert!(
+            gated,
+            "{} is admitted by the default policies",
+            item_id(item)
+        );
+        gated_items += 1;
+    }
+    assert_eq!(gated_items, 11);
+}
+
+/// Every item the ledger classifies profile-only.
+const PROFILE_ONLY_ITEMS: [&str; 36] = [
+    "xmlSecHrefRelationship",
+    "xmlSecHrefDsaSha1",
+    "xmlSecHrefEcdsaSha1",
+    "xmlSecHrefHmacSha1",
+    "xmlSecHrefRsaSha1",
+    "xmlSecHrefRsaPssSha1",
+    "xmlSecHrefAes192Cbc",
+    "xmlSecHrefAes192Gcm",
+    "xmlSecHrefKWAes192",
+    "xmlSecHrefDes3Cbc",
+    "xmlSecHrefKWDes3",
+    "xmlSecHrefRsaPkcs1",
+    "xmlSecHrefMd5",
+    "xmlSecHrefRipemd160",
+    "xmlSecHrefRsaMd5",
+    "xmlSecHrefRsaRipemd160",
+    "xmlSecHrefHmacMd5",
+    "xmlSecHrefHmacRipemd160",
+    "xmlSecHrefEcdsaRipemd160",
+    "xmlSecHrefDESKeyValue",
+    "xmlSecHrefXslt",
+    // Ciphers and key transport the default policies leave out.
+    "xmlSecHrefCamellia128Cbc",
+    "xmlSecHrefCamellia192Cbc",
+    "xmlSecHrefCamellia256Cbc",
+    "xmlSecHrefKWCamellia128",
+    "xmlSecHrefKWCamellia192",
+    "xmlSecHrefKWCamellia256",
+    "xmlSecHrefChaCha20",
+    "xmlSecHrefChaCha20Poly1305",
+    "xmlSecHrefMLKEM512",
+    "xmlSecHrefMLKEM768",
+    "xmlSecHrefMLKEM1024",
+    // The Triple-DES key option of builds with the legacy algorithms.
+    "--des-key",
+    // libxmlsec1 limits the command maps onto the profile's resources.
+    "--max-key-info-children",
+    "--xpath-ops-limit",
+    "--uri-read-bytes-limit",
+];
+
 #[cfg(feature = "xmldsig")]
 #[test]
 fn legacy_algorithm_claims_are_policy_gated() {
@@ -964,35 +1130,7 @@ fn legacy_algorithm_claims_are_policy_gated() {
         .filter(|item| classification(&ledger, item).outcome == "compatibility-profile-only")
         .map(|item| item.name.as_str())
         .collect();
-    assert_eq!(
-        actual,
-        BTreeSet::from([
-            "xmlSecHrefRelationship",
-            "xmlSecHrefDsaSha1",
-            "xmlSecHrefEcdsaSha1",
-            "xmlSecHrefHmacSha1",
-            "xmlSecHrefRsaSha1",
-            "xmlSecHrefRsaPssSha1",
-            "xmlSecHrefAes192Cbc",
-            "xmlSecHrefAes192Gcm",
-            "xmlSecHrefKWAes192",
-            "xmlSecHrefDes3Cbc",
-            "xmlSecHrefKWDes3",
-            "xmlSecHrefRsaPkcs1",
-            "xmlSecHrefMd5",
-            "xmlSecHrefRipemd160",
-            "xmlSecHrefRsaMd5",
-            "xmlSecHrefRsaRipemd160",
-            "xmlSecHrefHmacMd5",
-            "xmlSecHrefHmacRipemd160",
-            "xmlSecHrefEcdsaRipemd160",
-            "xmlSecHrefXslt",
-            // libxmlsec1 limits the command maps onto the profile's resources.
-            "--max-key-info-children",
-            "--xpath-ops-limit",
-            "--uri-read-bytes-limit",
-        ])
-    );
+    assert_eq!(actual, BTreeSet::from(PROFILE_ONLY_ITEMS));
 
     let sha1 = ledger
         .items
@@ -1447,7 +1585,7 @@ fn planned_surface_is_never_reported_as_supported() {
     assert!(planned.iter().any(|item| item.kind == "cli-option"));
     assert!(planned.iter().any(|item| item.kind == "algorithm-uri"));
     assert!(planned.iter().any(|item| item.kind == "test-family"));
-    assert!(planned.iter().any(|item| item.kind == "registry"));
+    assert!(planned.iter().any(|item| item.kind == "export-function"));
 }
 
 #[test]
@@ -1548,7 +1686,7 @@ fn assert_cli_exit_statuses_match(ledger: &Ledger) {
     for (status, outcome, code) in [
         ("success", "behavior-compatible", 0),
         ("failure", "behavior-compatible", 1),
-        ("unknown-command", "planned", 1),
+        ("unknown-command", "behavior-compatible", 1),
     ] {
         let item = ledger
             .items
@@ -1560,30 +1698,32 @@ fn assert_cli_exit_statuses_match(ledger: &Ledger) {
     }
 }
 
-/// The classification the ledger must give the CLI option `option`. The
-/// libxmlsec1 limits the command maps onto the compatibility profile's
-/// resource policy, measured as the core measures them, are profile-only.
+/// The options some command of the xmlsec1 command accepts, by canonical
+/// name: the command option lists are what each command implements.
 #[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
-fn expected_cli_outcome(
-    option: &str,
-    behavior_compatible: &BTreeSet<&str>,
-    provider_limited: &BTreeSet<&str>,
-) -> &'static str {
-    if behavior_compatible.contains(option) {
-        "behavior-compatible"
-    } else if provider_limited.contains(option) {
-        "provider-limited"
-    } else if [
-        "max-key-info-children",
-        "xpath-ops-limit",
-        "uri-read-bytes-limit",
+fn offered_cli_options() -> BTreeSet<&'static str> {
+    [
+        cli_args::GENERIC_OPTIONS,
+        cli_args::SIGN_OPTIONS,
+        cli_args::VERIFY_OPTIONS,
+        cli_args::ENCRYPT_OPTIONS,
+        cli_args::DECRYPT_OPTIONS,
+        cli_args::KEYS_OPTIONS,
     ]
-    .contains(&option)
-    {
-        "compatibility-profile-only"
-    } else {
-        "planned"
-    }
+    .concat()
+    .into_iter()
+    .collect()
+}
+
+/// The canonical name of the donor option `name` (`--` included), when the
+/// command parses it under that name or as an alias.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn parsed_cli_option(name: &str) -> Option<&'static str> {
+    let name = name.strip_prefix("--")?;
+    cli_args::OPTION_SPECS
+        .iter()
+        .find(|spec| spec.canonical == name || spec.aliases.contains(&name))
+        .map(|spec| spec.canonical)
 }
 
 #[test]
@@ -1605,9 +1745,13 @@ fn native_cli_claims_match_process_and_upstream_runner_tests() {
         "insecure",
         "lax-key-search",
         "node-id",
+        "node-name",
         "output",
         "print-debug",
         "print-xml-debug",
+        "pwd",
+        "url-map",
+        "verbose",
         "verify-crls",
         "xml-data",
     ]);
@@ -1618,6 +1762,8 @@ fn native_cli_claims_match_process_and_upstream_runner_tests() {
         "crypto-config",
         "gen-key",
         "hmac-key",
+        "keys-file",
+        "pkcs12",
         "pkcs8-der",
         "pkcs8-pem",
         "print-crypto-library-errors",
@@ -1627,17 +1773,12 @@ fn native_cli_claims_match_process_and_upstream_runner_tests() {
         "pubkey-cert-pem",
         "pubkey-der",
         "pubkey-pem",
+        "session-key",
         "trusted-der",
         "trusted-pem",
         "untrusted-der",
         "untrusted-pem",
     ]);
-    let verbose = ledger
-        .items
-        .iter()
-        .find(|item| item.kind == "cli-option" && item.name == "--verbose")
-        .expect("donor ledger must inventory --verbose");
-    assert_eq!(classification(&ledger, verbose).outcome, "planned");
     let runtime_options: BTreeSet<_> = cli_args::OPTION_SPECS
         .iter()
         .map(|spec| spec.canonical)
@@ -1653,41 +1794,67 @@ fn native_cli_claims_match_process_and_upstream_runner_tests() {
             .iter()
             .any(|item| item.kind == "cli-option" && item.name == format!("--{option}"))
     }));
-    let runtime_supported_options: BTreeSet<_> = runtime_options
-        .iter()
-        .copied()
-        .filter(|option| behavior_compatible.contains(option) || provider_limited.contains(option))
-        .collect();
-    let ledger_supported_options: BTreeSet<_> = ledger
-        .items
-        .iter()
-        .filter(|item| item.kind == "cli-option")
-        .filter(|item| {
-            matches!(
-                classification(&ledger, item).outcome.as_str(),
-                "behavior-compatible" | "provider-limited"
-            )
-        })
-        .map(|item| item.name.trim_start_matches("--"))
-        .collect();
-    assert_eq!(runtime_supported_options, ledger_supported_options);
-
+    // Every option the command parses is a donor option or a listed
+    // extension, and every listed option is parsed.
+    let offered = offered_cli_options();
+    assert!(offered.is_subset(&runtime_options));
     for spec in cli_args::OPTION_SPECS {
-        if native_extension_options.contains(spec.canonical) {
-            continue;
-        }
-        let option = format!("--{}", spec.canonical);
-        let item = ledger
-            .items
-            .iter()
-            .find(|item| item.kind == "cli-option" && item.name == option)
-            .unwrap_or_else(|| panic!("missing CLI option {option}"));
-        let expected =
-            expected_cli_outcome(spec.canonical, &behavior_compatible, &provider_limited);
+        assert!(
+            native_extension_options.contains(spec.canonical)
+                || ledger.items.iter().any(|item| item.kind == "cli-option"
+                    && item.name == format!("--{}", spec.canonical)),
+            "--{} is parsed but not inventoried",
+            spec.canonical
+        );
+    }
+    assert_cli_option_outcomes(&ledger, &offered, &behavior_compatible, &provider_limited);
+}
+
+/// A donor option is classified as offered exactly when a command accepts
+/// it: a planned or unsupported option no command accepts, and an option a
+/// command accepts has a behavior outcome, the one its class states.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn assert_cli_option_outcomes(
+    ledger: &Ledger,
+    offered: &BTreeSet<&str>,
+    behavior_compatible: &BTreeSet<&str>,
+    provider_limited: &BTreeSet<&str>,
+) {
+    let resource_limits = BTreeSet::from([
+        "max-key-info-children",
+        "xpath-ops-limit",
+        "uri-read-bytes-limit",
+    ]);
+    for item in ledger.items.iter().filter(|item| item.kind == "cli-option") {
+        let outcome = classification(ledger, item).outcome.as_str();
+        let canonical = parsed_cli_option(&item.name);
+        let accepted = canonical.is_some_and(|name| offered.contains(name));
+        let expected = match canonical {
+            // The build feature decides whether the option exists; its class
+            // states the feature.
+            None if item.name == "--des-key" => {
+                assert_eq!(outcome, "compatibility-profile-only");
+                continue;
+            }
+            _ if !accepted => {
+                assert!(
+                    matches!(outcome, "planned" | "intentionally-unsupported"),
+                    "{} is accepted by no command but classified {outcome}",
+                    item.name
+                );
+                continue;
+            }
+            Some("des-key") => "compatibility-profile-only",
+            Some(name) if behavior_compatible.contains(name) => "behavior-compatible",
+            Some(name) if provider_limited.contains(name) => "provider-limited",
+            Some(name) if resource_limits.contains(name) => "compatibility-profile-only",
+            Some(name) => panic!("--{name} is accepted but has no expected outcome"),
+            None => unreachable!(),
+        };
         assert_eq!(
-            classification(&ledger, item).outcome,
-            expected,
-            "CLI option {option} has the wrong compatibility classification"
+            outcome, expected,
+            "CLI option {} has the wrong compatibility classification",
+            item.name
         );
     }
 }
