@@ -136,7 +136,7 @@
       "kinds": ["algorithm-uri"],
       "name_regex": "^xmlSecHref(?:Camellia128Cbc|Camellia192Cbc|Camellia256Cbc|KWCamellia128|KWCamellia192|KWCamellia256|ChaCha20|ChaCha20Poly1305|MLKEM512|MLKEM768|MLKEM1024|MLDSA44|MLDSA65|MLDSA87|SLHDSA_SHA2_(?:128|192|256)[fs]|DhEs|X448)$",
       "outcome": "compatibility-profile-only",
-      "rationale": "The native Rust API implements this mechanism, but the default policies refuse it: the cipher and the post-quantum signature must be listed in the operation's algorithm allowlist, the agreement in the key establishment policy's agreement list (the defaults admit only ECDH-ES and X25519), and ML-KEM key transport in its encapsulation set, as the libxmlsec1-compatible profile lists them. SLH-DSA and ML-KEM also require the experimental-pq build feature.",
+      "rationale": "The native Rust API implements this mechanism, but the default policies refuse it. The cipher must be listed in the operation's algorithm allowlist, the agreement in the key establishment policy's agreement list (the defaults admit only ECDH-ES and X25519) and ML-KEM key transport in its encapsulation set, as the libxmlsec1-compatible profile lists them; ML-DSA and SLH-DSA signatures need a signature allowlist the caller writes, since no built-in profile lists them. SLH-DSA and ML-KEM also require the experimental-pq build feature.",
       "evidence": "modern-policy-tests"
     },
     {
@@ -243,11 +243,11 @@
       "evidence": "c-library-surface"
     },
     {
-      "id": "removed-release-declarations",
-      "kinds": ["export-function", "export-variable", "class-id"],
-      "name_regex": "EncapsulationMechanism|^xmlSec(?:Experimental202512|EdDSA|MLDSA|SLHDSA)Ns$|^xmlSecHref(?:EdDSA|MLDSA|MLKEM|SLHDSA)KeyValue$|^xmlSecHrefAgreementMethod$|^xmlSecNsExcC14NWithComments$|^xmlSecName(?:ConcatKdf|Hkdf|Pbkdf2)Key$",
+      "id": "unfollowed-release-surface",
+      "kinds": ["header", "export-function", "export-variable", "wire-string", "macro", "build-define", "enum", "struct-layout", "callback", "typedef", "class-id", "registry", "deprecated-api"],
+      "followed": false,
       "outcome": "intentionally-unsupported",
-      "rationale": "The release declares this experimental item and master removed it; the library follows master, so its headers do not declare it and it does not export it.",
+      "rationale": "The release's form of this item, which master changed or removed; the library follows master, so its headers and exports carry master's form (or nothing, for an item master removed) and not this one.",
       "evidence": "c-library-surface"
     },
     {

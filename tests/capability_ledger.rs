@@ -704,16 +704,23 @@ fn c_library_classifications_follow_its_exports() {
     {
         let id = item_id(item);
         let outcome = classification(&ledger, item).outcome.as_str();
+        // The form of one build the library does not follow is offered by
+        // nothing, whatever its kind: the headers carry the other build's form.
+        let unfollowed = item
+            .divergence
+            .as_ref()
+            .is_some_and(|name| !ledger.divergences[name].followed);
         let offered = match item.kind.as_str() {
             "export-function" | "export-variable" | "registry" | "deprecated-api" => {
-                Some(snapshot.exports.contains(&item.name))
+                Some(!unfollowed && snapshot.exports.contains(&item.name))
             }
             "class-id" => klass_getter(&item.detail).map(|getter| {
-                snapshot.exports.contains(getter)
+                !unfollowed
+                    && snapshot.exports.contains(getter)
                     && snapshot.klasses.get(getter).copied().unwrap_or(true)
             }),
             "header" | "macro" | "build-define" | "enum" | "struct-layout" | "callback"
-            | "typedef" | "wire-string" => Some(true),
+            | "typedef" | "wire-string" => Some(!unfollowed),
             _ => None,
         };
         let Some(offered) = offered else { continue };
@@ -729,7 +736,7 @@ fn c_library_classifications_follow_its_exports() {
         }
     }
     assert!(implemented > 0);
-    assert_eq!(missing, 88);
+    assert_eq!(missing, 138);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]

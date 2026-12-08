@@ -249,18 +249,18 @@
     },
     "policy-gated-modern-uri": {
       "outcome": "compatibility-profile-only",
-      "rationale": "The native Rust API implements this mechanism, but the default policies refuse it: the cipher and the post-quantum signature must be listed in the operation's algorithm allowlist, the agreement in the key establishment policy's agreement list (the defaults admit only ECDH-ES and X25519), and ML-KEM key transport in its encapsulation set, as the libxmlsec1-compatible profile lists them. SLH-DSA and ML-KEM also require the experimental-pq build feature.",
+      "rationale": "The native Rust API implements this mechanism, but the default policies refuse it. The cipher must be listed in the operation's algorithm allowlist, the agreement in the key establishment policy's agreement list (the defaults admit only ECDH-ES and X25519) and ML-KEM key transport in its encapsulation set, as the libxmlsec1-compatible profile lists them; ML-DSA and SLH-DSA signatures need a signature allowlist the caller writes, since no built-in profile lists them. SLH-DSA and ML-KEM also require the experimental-pq build feature.",
       "evidence": "modern-policy-tests"
-    },
-    "removed-release-declarations": {
-      "outcome": "intentionally-unsupported",
-      "rationale": "The release declares this experimental item and master removed it; the library follows master, so its headers do not declare it and it does not export it.",
-      "evidence": "c-library-surface"
     },
     "replaced-release-uri": {
       "outcome": "intentionally-unsupported",
       "rationale": "The release's experimental identifier, which master replaced or removed; the library follows master, so the core and the C library accept master's identifier and refuse this one.",
       "evidence": "native-algorithm-tests"
+    },
+    "unfollowed-release-surface": {
+      "outcome": "intentionally-unsupported",
+      "rationale": "The release's form of this item, which master changed or removed; the library follows master, so its headers and exports carry master's form (or nothing, for an item master removed) and not this one.",
+      "evidence": "c-library-surface"
     },
     "unread-key-info-uri": {
       "outcome": "behavior-compatible",
@@ -14577,7 +14577,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -27939,7 +27939,7 @@
         "#ifndef XMLSEC_NO_XMLENC"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -27952,7 +27952,7 @@
         "#ifndef XMLSEC_NO_XMLENC"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -28686,7 +28686,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -33622,7 +33622,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -33654,7 +33654,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -33736,7 +33736,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -34145,7 +34145,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -34157,7 +34157,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -34492,7 +34492,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -34534,7 +34534,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -34856,7 +34856,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -35078,7 +35078,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -35307,7 +35307,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -35589,7 +35589,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -35751,7 +35751,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -36056,7 +36056,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -36965,7 +36965,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -37709,7 +37709,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -37795,7 +37795,7 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "only_in": "release",
-      "classification": "removed-release-declarations",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -39403,7 +39403,7 @@
         "#ifndef XMLSEC_BN_FROM_STRING_MAX_LEN"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39466,7 +39466,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39499,7 +39499,7 @@
         "# if defined(__GNUC__) || defined(__clang__)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39531,7 +39531,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39564,7 +39564,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39599,7 +39599,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -39616,7 +39616,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40575,7 +40575,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40608,7 +40608,7 @@
         "# if defined(__GNUC__) || defined(__clang__)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40640,7 +40640,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40673,7 +40673,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40708,7 +40708,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40725,7 +40725,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40786,7 +40786,7 @@
         "# if defined(__GNUC__) || defined(__clang__)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40819,7 +40819,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40835,7 +40835,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40886,7 +40886,7 @@
         "# if !defined(XMLSEC_STATIC)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40921,7 +40921,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40940,7 +40940,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40958,7 +40958,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -40975,7 +40975,7 @@
         "# else"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -43367,7 +43367,7 @@
         "#ifndef XMLSEC_VERSION_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -43401,7 +43401,7 @@
         "#ifndef XMLSEC_VERSION_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -43445,7 +43445,7 @@
         "#ifndef XMLSEC_VERSION_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -43533,7 +43533,7 @@
         "#if defined(WIN32) || defined(_WIN32) || defined(__CYGWIN__) || defined(__MINGW32__) || defined(__MINGW64__) || defined(WINDOWS) || defined(_WINDOWS) || defined(_MSC_VER)"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -48004,7 +48004,7 @@
         "#ifndef XMLSEC_NO_MLKEM"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -48912,7 +48912,7 @@
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-changed-macros"
     },
     {
@@ -59172,7 +59172,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-removed-surface"
     },
     {
@@ -59665,7 +59665,7 @@
         "#ifndef XMLSEC_PRIVATE_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59730,7 +59730,7 @@
         "#ifndef XMLSEC_KEYSDATA_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59786,7 +59786,7 @@
         "#ifndef XMLSEC_KEYINFO_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59810,7 +59810,7 @@
         "#ifndef XMLSEC_KEYS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59884,7 +59884,7 @@
         "#ifndef XMLSEC_NODESET_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59936,7 +59936,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -59972,7 +59972,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-struct-layouts"
     },
     {
@@ -61045,7 +61045,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61068,7 +61068,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61077,7 +61077,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61233,7 +61233,7 @@
       "source": "src/strings.c",
       "detail": "concatkdf",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61431,7 +61431,7 @@
       "source": "src/strings.c",
       "detail": "encapsulation-mechanism",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61545,7 +61545,7 @@
       "source": "src/strings.c",
       "detail": "hkdf",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -61757,7 +61757,7 @@
       "source": "src/strings.c",
       "detail": "pbkdf2",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62272,7 +62272,7 @@
       "source": "src/strings.c",
       "detail": "Seed",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62395,7 +62395,7 @@
       "source": "src/strings.c",
       "detail": "EdDSAContextString",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62413,7 +62413,7 @@
       "source": "src/strings.c",
       "detail": "EncapsulationMechanism",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62583,7 +62583,7 @@
       "source": "src/strings.c",
       "detail": "MLDSAContextString",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62776,7 +62776,7 @@
       "source": "src/strings.c",
       "detail": "SLHDSAContextString",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -62957,7 +62957,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/10/xml-exc-c14n#WithComments",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -63019,7 +63019,7 @@
       "source": "src/strings.c",
       "detail": "http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     },
     {
@@ -63102,7 +63102,7 @@
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/04/xmldsig-more/xptr",
       "only_in": "release",
-      "classification": "binary-c-surface",
+      "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
     }
   ]
