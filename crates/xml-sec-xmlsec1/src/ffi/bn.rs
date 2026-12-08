@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 use std::ffi::{CStr, c_char, c_int};
 use std::num::NonZeroU32;
 
-use xml_sec::integer::{self, DigitsError, Radix};
+use xml_sec::integer::{self, DigitsError, FormatError, Radix};
 
 use super::buffer::{
     XmlSecBuffer, xmlSecBufferBase64NodeContentRead, xmlSecBufferCreate, xmlSecBufferDestroy,
@@ -265,8 +265,14 @@ pub(crate) unsafe extern "C" fn xmlSecBnFromString(
                     );
                     return -1;
                 }
+                // Only the allocator can refuse beyond the cases above.
                 Err(error) => {
-                    errors::invalid_data(here, std::ptr::null(), &error.to_string());
+                    errors::internal_with(
+                        here,
+                        std::ptr::null(),
+                        c"xmlSecBnFromString",
+                        &error.to_string(),
+                    );
                     return -1;
                 }
             };
@@ -331,8 +337,17 @@ pub(crate) unsafe extern "C" fn xmlSecBnToString(bn: *mut XmlSecBn, base: usize)
         let limit = policy.resources.max_big_integer_bytes;
         let digits = match integer::to_digits(value, radix(base), limit) {
             Ok(digits) => digits,
+            Err(FormatError::TooLong { actual, maximum }) => {
+                errors::size_more_than(here, std::ptr::null(), "size", actual, maximum);
+                return std::ptr::null_mut();
+            }
             Err(error) => {
-                errors::size_more_than(here, std::ptr::null(), "size", error.actual, error.maximum);
+                errors::internal_with(
+                    here,
+                    std::ptr::null(),
+                    c"xmlSecBnToString",
+                    &error.to_string(),
+                );
                 return std::ptr::null_mut();
             }
         };

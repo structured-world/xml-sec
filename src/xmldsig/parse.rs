@@ -4298,7 +4298,11 @@ pub fn unsigned_decimal(magnitude: &[u8]) -> String {
 /// form `X509SerialNumber` carries (`XMLDSig` 1.1 section 4.5.4.1:
 /// `xsd:integer`).
 fn format_x509_serial_decimal(serial: &[u8]) -> String {
-    crate::integer::digits(serial, crate::integer::Radix::DECIMAL)
+    // The serial's own length is the limit, and the conversion's budget is
+    // derived from it, so only an allocator failure could refuse.
+    crate::integer::to_digits(serial, crate::integer::Radix::DECIMAL, serial.len())
+        .map(|digits| String::from(&*digits))
+        .expect("a value within its own length converts under its derived budget")
 }
 
 fn x509_serial_decimal_bytes(serial: &str) -> Option<[u8; MAX_X509_SERIAL_NUMBER_BYTES]> {
