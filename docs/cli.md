@@ -144,7 +144,10 @@ are recognized but reported as inapplicable for other commands.
   PKCS#1 v1.5 signature whose `DigestInfo` omits the digest algorithm's
   parameters instead of encoding them as ASN.1 NULL, as some older
   implementations wrote it; the rest must be the exact encoding of the digest.
-  `sign` accepts the flag and always writes the NULL parameters.
+  The built-in RustCrypto backends check that form; `--crypto aws-lc-fips`
+  verifies with the FIPS module alone and still refuses it, as libxmlsec1's
+  backends other than OpenSSL do. `sign` accepts the flag and always writes
+  the NULL parameters.
 - `--enable-asn1-signatures-hack` emits and accepts ECDSA `SignatureValue` as
   canonical ASN.1 DER. Without it, ECDSA uses the XMLDSig fixed-width `r || s`
   representation and DER is rejected rather than auto-detected.

@@ -375,6 +375,24 @@ unsafe fn run_operation(
         if run_pre_execute_callbacks(ctx) < 0 {
             return -1;
         }
+        // libxmlsec1 reads the request for absent DigestInfo parameters from
+        // the SignedInfo transform context when it verifies, after its
+        // pre-execute callback: the signature context's flag set it there, or
+        // the caller or the callback did.
+        if ctx.transform_ctx.flags & TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS != 0
+            && let OperationPolicies::Verify(policy) = &mut policies
+            && let Err(violation) = Arc::make_mut(policy)
+                .select_rsa_pkcs1_digest_info(RsaPkcs1DigestInfo::AbsentParametersAccepted)
+        {
+            errors::report(
+                here!("xmlSecDSigCtxProcessSignatureNode"),
+                std::ptr::null(),
+                std::ptr::null(),
+                errors::R_INVALID_CONFIG,
+                &violation.to_string(),
+            );
+            return -1;
+        }
         // The core's run is the rest of the operation the key read began.
         if !leave_unspent(
             &raw mut ctx.transform_ctx,
@@ -504,17 +522,7 @@ fn policies_for(
     Ok(if sign {
         OperationPolicies::Sign(select!(&pinned.signing))
     } else {
-        let mut policy = select!(&pinned.verification);
-        // libxmlsec1 reads the request from the SignedInfo transform
-        // context, which the signature context's flag sets; a caller may set
-        // the transform context's flag itself.
-        if ctx.flags & FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS != 0
-            || ctx.transform_ctx.flags & TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS != 0
-        {
-            Arc::make_mut(&mut policy)
-                .select_rsa_pkcs1_digest_info(RsaPkcs1DigestInfo::AbsentParametersAccepted)?;
-        }
-        OperationPolicies::Verify(policy)
+        OperationPolicies::Verify(select!(&pinned.verification))
     })
 }
 

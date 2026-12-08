@@ -528,12 +528,20 @@ static void kem_signature_round_trip(const char *name, const char *public, const
 }
 
 #if XS_MASTER_BEHAVIOR
+/* A SignedInfo pre-execute callback that asks for absent DigestInfo
+ * parameters on the chain it is given. */
+static int allow_absent_params(xmlSecTransformCtxPtr ctx) {
+    ctx->flags |= XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS;
+    return 0;
+}
+
 /* The donor's RSA PKCS#1 v1.5 vector `name`, whose DigestInfo omits the
  * NULL digest parameters, verified with the RSA key under the signature
- * context's `flags` and the SignedInfo transform context's
- * `transform_flags`. */
+ * context's `flags`, the SignedInfo transform context's `transform_flags`
+ * and its pre-execute `callback` when not NULL. */
 static void absent_digest_params(const char *label, const char *name, unsigned int flags,
-                                 unsigned int transform_flags) {
+                                 unsigned int transform_flags,
+                                 xmlSecTransformCtxPreExecuteCallback callback) {
     char file[256];
     xmlDocPtr doc;
     xmlSecDSigCtxPtr ctx;
@@ -547,6 +555,9 @@ static void absent_digest_params(const char *label, const char *name, unsigned i
     ctx = xmlSecDSigCtxCreate(NULL);
     ctx->flags = flags;
     ctx->transformCtx.flags = transform_flags;
+    if (callback != NULL) {
+        ctx->transformCtx.preExecCallback = callback;
+    }
     ctx->signKey = rsa_key();
     ret = xmlSecDSigCtxVerify(ctx, signature_of(doc));
     printf("  verify: %d status=%s reason=%s\n", ret, xmlSecDSigCtxGetStatusString(ctx->status),
@@ -597,16 +608,19 @@ int main(void) {
      * signature context's flag, or the transform context's, asks for it. */
     XS_MASTER_BEGIN();
     absent_digest_params("absent digest params", "enveloping-sha256-rsa-sha256-absent-digest-params",
-                         0, 0);
+                         0, 0, NULL);
     absent_digest_params("absent digest params allowed",
                          "enveloping-sha256-rsa-sha256-absent-digest-params",
-                         XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, 0);
+                         XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, 0, NULL);
     absent_digest_params("absent digest params allowed by the transform context",
                          "enveloping-sha256-rsa-sha256-absent-digest-params", 0,
-                         XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS);
+                         XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, NULL);
+    absent_digest_params("absent digest params allowed by a pre-execute callback",
+                         "enveloping-sha256-rsa-sha256-absent-digest-params", 0, 0,
+                         allow_absent_params);
     absent_digest_params("absent digest params with a wrong digest",
                          "enveloping-sha256-rsa-sha256-absent-digest-params-bad-digest",
-                         XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, 0);
+                         XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, 0, NULL);
     XS_MASTER_END();
 #endif
 

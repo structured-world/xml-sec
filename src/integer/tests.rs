@@ -60,6 +60,32 @@ fn the_magnitude_limit_counts_leading_zeros() {
 }
 
 #[test]
+fn every_length_converts_in_every_radix() {
+    // Short values, and the lengths where the result's storage grows, convert
+    // in both directions: no budget of the conversion refuses an input within
+    // its limit.
+    for base in 2..=16 {
+        let radix = radix(base);
+        for octets in 0..=300 {
+            let mut value = vec![0xff_u8; octets];
+            if let Some(first) = value.first_mut() {
+                *first = 0x80;
+            }
+            let text = to_digits(&value, radix, octets).expect("a value within its limit writes");
+            let back =
+                from_digits(text.as_bytes(), radix, text.len()).expect("its digits read back");
+            let expected: &[u8] = if octets == 0 { &[0] } else { &value };
+            assert_eq!(&*back, expected, "radix {base}, {octets} octets");
+        }
+    }
+    for digits in 250..=600 {
+        let text = alloc::vec![b'F'; digits];
+        let read = from_digits(&text, Radix::HEXADECIMAL, 2_048);
+        assert!(read.is_ok(), "{digits} hexadecimal digits");
+    }
+}
+
+#[test]
 fn the_budget_admits_the_longest_inputs_in_every_radix() {
     // The work and storage of a conversion are derived from its limit: the
     // longest text and the largest value the hard ceilings admit convert in
