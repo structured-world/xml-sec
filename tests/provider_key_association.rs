@@ -4,7 +4,7 @@ use der::{Decode as _, Encode as _};
 use std::sync::Arc;
 use structured_asn1::{
     Encoding, Limits, Parser,
-    memory::{Memory, MemoryAccount},
+    memory::{Memory, MemoryAccount, Work},
 };
 use structured_pkix::{key::PublicKeyInfo, path::EffectiveKey};
 use xml_sec::provider::{CryptoProvider, KeyAssociation, RustCryptoProvider};
@@ -24,11 +24,13 @@ fn associate(actual: &[u8], expected: &[u8]) -> KeyAssociation {
         PublicKeyInfo::read_element(&reader, &element, "test SPKI").unwrap()
     };
     let query = parser.read(&[], 0).unwrap();
+    let query = query.execution();
     RustCryptoProvider
         .associate_verification_key(
             read(actual),
             EffectiveKey::standing(read(expected)),
-            &query.execution(),
+            &query,
+            &|units| query.charge_work(units),
         )
         .unwrap()
 }
@@ -171,6 +173,38 @@ fn rsa_components_are_compared_across_rsa_and_pss_identifiers() {
     .to_der()
     .unwrap();
     assert_eq!(associate(&first_pss, &pss_null), KeyAssociation::Unproven);
+}
+
+#[test]
+fn identical_ec_points_prove_a_key_only_when_valid_for_the_curve() {
+    // RFC 5480 2.2 / SEC1 2.3.3: a P-256 point has 32-octet coordinates and
+    // lies on the curve. Identical encodings that are not such a point do
+    // not establish a key; an identical valid point still does.
+    let spki = |point: &[u8]| {
+        pkcs8::SubjectPublicKeyInfoRef {
+            algorithm: pkcs8::AlgorithmIdentifierRef {
+                oid: der::asn1::ObjectIdentifier::new_unwrap("1.2.840.10045.2.1"),
+                parameters: Some(
+                    der::asn1::AnyRef::from_der(&[
+                        0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+                    ])
+                    .unwrap(),
+                ),
+            },
+            subject_public_key: der::asn1::BitStringRef::from_bytes(point).unwrap(),
+        }
+        .to_der()
+        .unwrap()
+    };
+    let mut off_curve = vec![0x04];
+    off_curve.extend_from_slice(&[0x01; 64]);
+    for malformed in [spki(&[0x04, 0x01, 0x02]), spki(&off_curve)] {
+        assert_eq!(associate(&malformed, &malformed), KeyAssociation::Unproven);
+    }
+    let valid = pem::parse(include_str!("fixtures/keys/ec/ec-prime256v1-pubkey.pem"))
+        .unwrap()
+        .into_contents();
+    assert_eq!(associate(&valid, &valid), KeyAssociation::Same);
 }
 
 #[cfg(feature = "experimental-pq")]

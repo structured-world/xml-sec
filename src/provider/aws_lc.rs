@@ -140,10 +140,11 @@ impl CryptoProvider for AwsLcFipsProvider {
         actual: structured_pkix::PublicKeyInfo<'_>,
         expected: structured_pkix::path::EffectiveKey<'_>,
         query: &structured_asn1::memory::Execution<'_>,
+        charge: &dyn Fn(u64) -> Result<(), structured_asn1::memory::MemoryError>,
     ) -> Result<super::KeyAssociation, DsigError> {
         // The official safe AWS API does not expose general parsed-point
         // equality. Unsupported aliases stay Unproven, without software fallback.
-        super::key_association::compare(actual, expected, query)
+        super::key_association::compare(actual, expected, query, charge)
     }
     fn name(&self) -> &'static str {
         "aws-lc-fips"

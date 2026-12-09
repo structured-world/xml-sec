@@ -774,8 +774,9 @@ impl CryptoProvider for Pkcs11Provider {
         actual: structured_pkix::PublicKeyInfo<'_>,
         expected: structured_pkix::path::EffectiveKey<'_>,
         query: &structured_asn1::memory::Execution<'_>,
+        charge: &dyn Fn(u64) -> Result<(), structured_asn1::memory::MemoryError>,
     ) -> Result<super::KeyAssociation, DsigError> {
-        super::key_association::compare(actual, expected, query)
+        super::key_association::compare(actual, expected, query, charge)
     }
     fn recover_content_key(
         &self,

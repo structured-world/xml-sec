@@ -1257,9 +1257,12 @@ pub trait CryptoProvider: Send + Sync {
     /// Compare the successful public receipt with original effective PKIX key
     /// state. Unknown semantics are Unproven, never a second provider fallback.
     ///
-    /// `query` is the caller's current query execution: every key read and
-    /// comparison is admitted under it, and parameters `expected` inherits
-    /// from an issuer are read under that certificate's parser session too.
+    /// `query` reads keys for the caller's current query: each read is
+    /// admitted by the source it reads and the query's operation, so
+    /// parameters `expected` inherits from an issuer are read under that
+    /// certificate's parser session. `charge` admits work that reads no
+    /// source, such as comparisons and point arithmetic, under every ceiling
+    /// of the caller's current Work.
     ///
     /// # Errors
     /// Implementations propagate work-admission and comparison execution failures,
@@ -1271,6 +1274,7 @@ pub trait CryptoProvider: Send + Sync {
         _actual: structured_pkix::PublicKeyInfo<'_>,
         _expected: structured_pkix::path::EffectiveKey<'_>,
         _query: &structured_asn1::memory::Execution<'_>,
+        _charge: &dyn Fn(u64) -> Result<(), structured_asn1::memory::MemoryError>,
     ) -> Result<KeyAssociation, crate::xmldsig::DsigError> {
         Ok(KeyAssociation::Unproven)
     }
@@ -1901,8 +1905,9 @@ impl CryptoProvider for RustCryptoProvider {
         actual: structured_pkix::PublicKeyInfo<'_>,
         expected: structured_pkix::path::EffectiveKey<'_>,
         query: &structured_asn1::memory::Execution<'_>,
+        charge: &dyn Fn(u64) -> Result<(), structured_asn1::memory::MemoryError>,
     ) -> Result<KeyAssociation, crate::xmldsig::DsigError> {
-        key_association::compare_rustcrypto(actual, expected, query)
+        key_association::compare_rustcrypto(actual, expected, query, charge)
     }
     #[cfg(feature = "xmldsig")]
     fn encapsulate_key(

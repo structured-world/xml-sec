@@ -164,13 +164,23 @@ where
 }
 
 /// Reads the receipt's public key, exactly one SPKI (RFC 5280 4.1.2.7), under
-/// `query` and hands it to `associate` with the query's execution. The
-/// retained evidence is no document: its own parser session carries only the
-/// hard ceilings, and the query's ceilings and account admit every step.
+/// `query` and hands it to `associate` with the execution for key reads and
+/// a charge for comparison work. The retained evidence is no document: its
+/// own parser session carries only the hard ceilings, and the query's
+/// ceilings and account admit every step.
+///
+/// Key reads follow the reader mechanism: each read is admitted by the source
+/// it reads and the query's operation, replacing any foreign source the query
+/// was scoped to. Work that reads no source, the comparison itself, is
+/// charged to `query` as supplied, under every ceiling it carries.
 pub(crate) fn with_actual_key<Q: Work>(
     spki: &[u8],
     query: &Q,
-    associate: impl FnOnce(PublicKeyInfo<'_>, &Execution<'_>) -> Result<KeyAssociation, DsigError>,
+    associate: impl FnOnce(
+        PublicKeyInfo<'_>,
+        &Execution<'_>,
+        &dyn Fn(u64) -> Result<(), MemoryError>,
+    ) -> Result<KeyAssociation, DsigError>,
 ) -> Result<KeyAssociation, DsigError> {
     use structured_asn1::{Encoding, Limits, Parser};
     const FIELD: &str = "subjectPublicKeyInfo";
@@ -195,8 +205,8 @@ pub(crate) fn with_actual_key<Q: Work>(
     );
     // Every Work type reads through one Execution, so each pays the same: a
     // Memory query has no operation ceiling and the hard ceilings stand in.
-    let query = query.execution_for(&parser);
-    let mut reader = match query.read_scoped_source(&parser, spki, 0, Encoding::Der, 0) {
+    let reads = query.execution_for(&parser);
+    let mut reader = match reads.read_scoped_source(&parser, spki, 0, Encoding::Der, 0) {
         Ok(reader) => reader,
         Err(error) => return encoding(error),
     };
@@ -212,7 +222,9 @@ pub(crate) fn with_actual_key<Q: Work>(
     if !reader.is_empty() {
         return Ok(KeyAssociation::Unproven);
     }
-    associate(actual, &reader.execution())
+    associate(actual, &reader.execution(), &|units| {
+        query.charge_work(units)
+    })
 }
 
 /// A key reader's refusal: a spent query or source allowance stays a typed
@@ -243,8 +255,9 @@ pub(super) fn compare(
     actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
     query: &Execution<'_>,
+    charge: &dyn Fn(u64) -> Result<(), MemoryError>,
 ) -> Result<KeyAssociation, DsigError> {
-    compare_with_points(actual, expected, query, false)
+    compare_with_points(actual, expected, query, charge, false)
 }
 
 #[cfg(feature = "rustcrypto")]
@@ -252,8 +265,9 @@ pub(super) fn compare_rustcrypto(
     actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
     query: &Execution<'_>,
+    charge: &dyn Fn(u64) -> Result<(), MemoryError>,
 ) -> Result<KeyAssociation, DsigError> {
-    compare_with_points(actual, expected, query, true)
+    compare_with_points(actual, expected, query, charge, true)
 }
 
 #[cfg(feature = "rustcrypto")]
@@ -261,6 +275,7 @@ fn compare_with_points(
     actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
     query: &Execution<'_>,
+    charge: &dyn Fn(u64) -> Result<(), MemoryError>,
     rustcrypto_points: bool,
 ) -> Result<KeyAssociation, DsigError> {
     // Byte comparisons are linear in both keys and their parameters; admit
@@ -274,8 +289,8 @@ fn compare_with_points(
         .and_then(|size| size.checked_add(256))
         .and_then(|size| u64::try_from(size).ok())
         .ok_or(MemoryError::WorkExceeded)?;
-    query.charge_work(size)?;
-    associate(actual, expected, query, rustcrypto_points)
+    charge(size)?;
+    associate(actual, expected, query, charge, rustcrypto_points)
 }
 
 #[cfg(feature = "rustcrypto")]
@@ -283,6 +298,7 @@ fn associate(
     actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
     query: &Execution<'_>,
+    charge: &dyn Fn(u64) -> Result<(), MemoryError>,
     rustcrypto_points: bool,
 ) -> Result<KeyAssociation, DsigError> {
     use structured_pkix::oid::{EC_PUBLIC_KEY, ED448, ED25519, RSA_ENCRYPTION, RSASSA_PSS};
@@ -314,7 +330,7 @@ fn associate(
         return compare_dsa_material(actual, expected, query);
     }
     if actual_oid == EC_PUBLIC_KEY {
-        return compare_ec_material(actual, expected, query, rustcrypto_points);
+        return compare_ec_material(actual, expected, query, charge, rustcrypto_points);
     }
     #[cfg(feature = "experimental-pq")]
     if rustcrypto_points
@@ -355,7 +371,7 @@ fn associate(
         {
             return Ok(KeyAssociation::Unproven);
         }
-        return compare_edwards_points(actual_oid == ED25519, bits, expected_bits, query);
+        return compare_edwards_points(actual_oid == ED25519, bits, expected_bits, charge);
     }
     if actual_algorithm.parameters() != parameters {
         // RFC 5280 §6.1.3 preserves effective working parameters. Method
@@ -378,6 +394,7 @@ fn compare_ec_material(
     actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
     query: &Execution<'_>,
+    charge: &dyn Fn(u64) -> Result<(), MemoryError>,
     rustcrypto_points: bool,
 ) -> Result<KeyAssociation, DsigError> {
     use structured_pkix::key::ec::{self, Curve};
@@ -409,43 +426,68 @@ fn compare_ec_material(
         return Ok(KeyAssociation::Unproven);
     }
     let (bits, expected_bits) = (left.as_bytes(), right.as_bytes());
-    if bits == expected_bits {
-        return Ok(KeyAssociation::Same);
-    }
-    if !rustcrypto_points {
+    // SEC1 v2 §2.3.3: both coordinates of a point on a curve have the curve's
+    // field width, which the reader cannot know. An encoding of another width
+    // is no key of this curve, even written identically on both sides.
+    // https://www.secg.org/sec1-v2.pdf
+    let width = if curve == P256 {
+        32
+    } else if curve == P384 {
+        48
+    } else if curve == P521 {
+        66
+    } else {
+        // A curve this build does not know: only identical encodings prove.
+        return Ok(if bits == expected_bits {
+            KeyAssociation::Same
+        } else {
+            KeyAssociation::Unproven
+        });
+    };
+    if left.point().coordinate_len() != width || right.point().coordinate_len() != width {
         return Ok(KeyAssociation::Unproven);
     }
-    // RFC 5480 §2.2 permits compressed/uncompressed points. Only the
-    // selected RustCrypto provider uses its own point decoder here.
+    if !rustcrypto_points {
+        // The native API offers no point decoder, and no software fallback
+        // stands in: only identical encodings prove.
+        return Ok(if bits == expected_bits {
+            KeyAssociation::Same
+        } else {
+            KeyAssociation::Unproven
+        });
+    }
+    // RFC 5480 §2.2 permits compressed/uncompressed points; a point must lie
+    // on the curve to be a key. Only the selected RustCrypto provider uses
+    // its own point decoder here.
     // https://www.rfc-editor.org/rfc/rfc5480#section-2.2
     macro_rules! compare_points {
         ($curve:ty, $bits:expr) => {{
-            // Two fixed-width point decodings/comparison have a fixed
-            // field-arithmetic admission, independent of XML length.
-            query.charge_work($bits * $bits * 16)?;
-            match (
-                <$curve>::from_sec1_bytes(bits),
-                <$curve>::from_sec1_bytes(expected_bits),
-            ) {
-                (Ok(left), Ok(right)) => {
-                    if left == right {
-                        KeyAssociation::Same
-                    } else {
-                        KeyAssociation::Mismatch
-                    }
+            // Each fixed-width point decoding has a fixed field-arithmetic
+            // admission, independent of XML length.
+            charge($bits * $bits * 8)?;
+            let Ok(left) = <$curve>::from_sec1_bytes(bits) else {
+                return Ok(KeyAssociation::Unproven);
+            };
+            if bits == expected_bits {
+                // An identical valid encoding reuses the first decode.
+                KeyAssociation::Same
+            } else {
+                charge($bits * $bits * 8)?;
+                match <$curve>::from_sec1_bytes(expected_bits) {
+                    Ok(right) if left == right => KeyAssociation::Same,
+                    Ok(_) => KeyAssociation::Mismatch,
+                    Err(_) => KeyAssociation::Unproven,
                 }
-                _ => KeyAssociation::Unproven,
             }
         }};
     }
+    // Every other curve returned above.
     Ok(if curve == P256 {
         compare_points!(p256::PublicKey, 256)
     } else if curve == P384 {
         compare_points!(p384::PublicKey, 384)
-    } else if curve == P521 {
-        compare_points!(p521::PublicKey, 521)
     } else {
-        KeyAssociation::Unproven
+        compare_points!(p521::PublicKey, 521)
     })
 }
 
@@ -550,7 +592,7 @@ fn compare_edwards_points(
     ed25519: bool,
     bits: &[u8],
     expected_bits: &[u8],
-    query: &Execution<'_>,
+    charge: &dyn Fn(u64) -> Result<(), MemoryError>,
 ) -> Result<KeyAssociation, DsigError> {
     macro_rules! compare_edwards {
         ($key:ty, $length:expr, $width:expr, $point:ident, $encoded:expr) => {{
@@ -560,7 +602,7 @@ fn compare_edwards_points(
             ) else {
                 return Ok(KeyAssociation::Unproven);
             };
-            query.charge_work($width * $width * 8)?;
+            charge($width * $width * 8)?;
             let Ok(left) = <$key>::from_bytes(left) else {
                 return Ok(KeyAssociation::Unproven);
             };
@@ -574,7 +616,7 @@ fn compare_edwards_points(
                 // Reuse the first decoded point for identical input.
                 KeyAssociation::Same
             } else {
-                query.charge_work($width * $width * 8)?;
+                charge($width * $width * 8)?;
                 let Ok(right) = <$key>::from_bytes(right) else {
                     return Ok(KeyAssociation::Unproven);
                 };
