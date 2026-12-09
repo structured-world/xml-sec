@@ -20,6 +20,35 @@ const fn octets(bytes: &[u8]) -> super::Input<'_, '_, Native> {
     }
 }
 
+/// A resumed allowance keeps each work kind's own count: work an earlier
+/// part did of one kind leaves another kind's allowance whole, so a chain
+/// split into parts fits the policy exactly when it fits in one.
+#[test]
+fn a_resumed_allowance_keeps_each_kind_apart() {
+    let resources = ResourcePolicy {
+        max_xslt_work: 10,
+        ..ResourcePolicy::default()
+    };
+    let earlier = super::Allowance::new(&resources);
+    let mut spent = super::super::XsltUsage::default();
+    // XPath evaluations, the first counter, spent 8 of 10.
+    spent.work[0] = 8;
+    earlier.resume(&spent).expect("within the limit");
+    let budget = earlier.execution_budget(0);
+    assert_eq!(budget.xpath_evaluations, 2);
+    assert_eq!(budget.xpath_operations, 10);
+    assert_eq!(earlier.spent(), spent);
+    spent.work[0] = 11;
+    assert!(matches!(
+        earlier.resume(&spent),
+        Err(TransformError::Policy(PolicyViolation::ResourceLimit {
+            resource: resource_name::XSLT_WORK,
+            maximum: 10,
+            actual: 11,
+        }))
+    ));
+}
+
 /// Work done outside any query: an owned transform is serialized once, when it is built.
 fn unmetered() -> impl FnMut(usize) -> Result<(), TransformError> {
     |_| Ok(())

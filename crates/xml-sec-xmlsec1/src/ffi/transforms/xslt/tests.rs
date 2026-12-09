@@ -181,6 +181,40 @@ fn reading_a_stylesheet_follows_the_operations_limits() {
     );
 }
 
+// Reading a stylesheet leaves the operation open: a signing transform the
+// caller appends after it makes the chain run under the signing policy.
+#[test]
+fn reading_a_stylesheet_leaves_the_chain_side_open() {
+    use super::super::ctx::{
+        xmlSecTransformCtxCreate, xmlSecTransformCtxCreateAndAppend, xmlSecTransformCtxDestroy,
+        xmlSecTransformCtxNodesListRead,
+    };
+    let text = transforms(&[FIXED]);
+    // SAFETY: a document, a context and its chain, created and released here.
+    unsafe {
+        assert_eq!(super::super::xmlSecTransformIdsInit(), 0);
+        let doc = xml_sec_libxml2::ffi::tree::xsReadMemory(
+            text.as_ptr().cast(),
+            c_int::try_from(text.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        let ctx = xmlSecTransformCtxCreate();
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc);
+        assert_eq!(
+            xmlSecTransformCtxNodesListRead(ctx, root, USAGE_DSIG_TRANSFORM),
+            0
+        );
+        let signing = xmlSecTransformCtxCreateAndAppend(ctx, super::super::builtin::base64());
+        (*signing).operation = super::super::OPERATION_SIGN;
+        let side = run_scope(ctx, here!("test")).map(|(_, side)| side);
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::ffi::tree::xsFreeDoc(doc);
+        assert_eq!(side, Some(policy::Side::Sign));
+    }
+}
+
 // The library's block takes the forbidding checks a caller sets: an option
 // the caller had allowed in the block itself is forbidden again, and an
 // allowing check passed in is refused, leaving the block's forbid in place.

@@ -1796,11 +1796,37 @@ pub fn execute_transforms_with_policy<'a>(
 pub struct ChainUsage {
     /// Octets handed to the XML parser, of `max_xml_parse_work_bytes`.
     pub xml_parse_work_bytes: usize,
-    /// XSLT work, of `max_xslt_work`: the largest amount of any of its
-    /// independently bounded kinds.
-    pub xslt_work: usize,
-    /// Serialized XSLT output, of `max_xslt_output_bytes`.
-    pub xslt_output_bytes: usize,
+    /// What the operation's stylesheets spent.
+    pub xslt: XsltUsage,
+}
+
+/// What an operation's stylesheets spent: each kind of XSLT work, which
+/// `max_xslt_work` bounds independently, and the serialized output, of
+/// `max_xslt_output_bytes`. Opaque: an operation resumes it whole, so a
+/// chain split into several calls fits the policy exactly when it fits it
+/// in one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct XsltUsage {
+    /// One count per work kind, serialization last.
+    pub(crate) work: [usize; XSLT_WORK_COUNTERS],
+    pub(crate) output: usize,
+}
+
+/// The work kinds `max_xslt_work` bounds separately, serialization included.
+pub(crate) const XSLT_WORK_COUNTERS: usize = 10;
+
+impl XsltUsage {
+    /// The largest amount of any one work kind, of `max_xslt_work`.
+    #[must_use]
+    pub fn work(&self) -> usize {
+        self.work.iter().copied().max().unwrap_or(0)
+    }
+
+    /// The serialized output, of `max_xslt_output_bytes`.
+    #[must_use]
+    pub fn output_bytes(&self) -> usize {
+        self.output
+    }
 }
 
 /// [`execute_transforms_with_policy`] for one part of an operation that has
@@ -1860,9 +1886,7 @@ pub fn execute_transforms_resuming<'a>(
         .xml_parse_work
         .charge_policy(spent.xml_parse_work_bytes)?;
     #[cfg(feature = "xslt")]
-    budget
-        .xslt
-        .resume(spent.xslt_work, spent.xslt_output_bytes)?;
+    budget.xslt.resume(&spent.xslt)?;
     let output = execute_transforms_with_options_and_budget(
         signature_node,
         initial_data,
@@ -1871,15 +1895,14 @@ pub fn execute_transforms_resuming<'a>(
         &budget,
     )?;
     #[cfg(feature = "xslt")]
-    let (xslt_work, xslt_output_bytes) = budget.xslt.spent();
+    let xslt = budget.xslt.spent();
     #[cfg(not(feature = "xslt"))]
-    let (xslt_work, xslt_output_bytes) = (spent.xslt_work, spent.xslt_output_bytes);
+    let xslt = spent.xslt;
     Ok((
         output,
         ChainUsage {
             xml_parse_work_bytes: budget.xml_parse_work.consumed(),
-            xslt_work,
-            xslt_output_bytes,
+            xslt,
         },
     ))
 }

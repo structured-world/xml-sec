@@ -35,7 +35,7 @@ use super::super::strings::{xmlSecHrefXslt, xmlSecNameXslt};
 use super::super::tree::{XmlNode, nodes};
 use super::super::{contain, policy};
 use super::builtin::klass;
-use super::ctx::{Limit, charge, run_budget, run_scope};
+use super::ctx::{Limit, charge, read_scope, run_budget, run_scope};
 use super::{
     STATUS_FAIL, STATUS_FINISHED, STATUS_NONE, STATUS_WORKING, USAGE_DSIG_TRANSFORM, WithContext,
     XmlSecTransform, XmlSecTransformCtx, XmlSecTransformKlass, context_or,
@@ -140,8 +140,10 @@ unsafe extern "C" fn read_node(
         -1
     );
     let here = here!("xmlSecXsltReadNode");
+    // The chain may still grow (a signing transform appended after this one
+    // makes it sign), so the side is read here, not fixed: the run fixes it.
     // SAFETY: an initialized context, checked above.
-    let Some((pinned, side)) = (unsafe { run_scope(ctx, here) }) else {
+    let Some((pinned, side)) = (unsafe { read_scope(ctx, here) }) else {
         return -1;
     };
     let resources = pinned.of(side).resources();
@@ -217,8 +219,7 @@ unsafe fn process(
     // from what the run's earlier ones (and its parser) spent.
     let spent = ChainUsage {
         xml_parse_work_bytes: run_spent.xml_parse,
-        xslt_work: run_spent.xslt_work,
-        xslt_output_bytes: run_spent.xslt_output,
+        xslt: run_spent.xslt,
     };
     let output = match pinned.of(side) {
         policy::OperationPolicy::Verify(policy) => run(chain, input, policy, spent),
@@ -239,8 +240,7 @@ unsafe fn process(
     output
         .map(|(output, usage)| {
             run_spent.xml_parse = usage.xml_parse_work_bytes;
-            run_spent.xslt_work = usage.xslt_work;
-            run_spent.xslt_output = usage.xslt_output_bytes;
+            run_spent.xslt = usage.xslt;
             output
         })
         .map_err(|error| {

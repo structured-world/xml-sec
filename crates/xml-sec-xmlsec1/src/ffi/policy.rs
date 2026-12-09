@@ -199,10 +199,9 @@ pub(crate) struct Spent {
     pub(crate) xml_parse: usize,
     /// `XPath` expressions evaluated, of `max_xpath_expressions`.
     pub(crate) xpath_expressions: usize,
-    /// XSLT work done, of `max_xslt_work`.
-    pub(crate) xslt_work: usize,
-    /// XSLT output serialized, of `max_xslt_output_bytes`.
-    pub(crate) xslt_output: usize,
+    /// What the operation's stylesheets spent of `max_xslt_work` and
+    /// `max_xslt_output_bytes`.
+    pub(crate) xslt: xml_sec::xmldsig::XsltUsage,
     /// The key derivation work reserved of the key establishment limits.
     pub(crate) key_establishment: xml_sec::key_establishment::KeyEstablishmentUsage,
     /// The limit that refused work of the operation: its budget is spent,

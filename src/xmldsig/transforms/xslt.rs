@@ -34,6 +34,9 @@ const WORK_KINDS: [BudgetKind; 9] = [
     BudgetKind::Messages,
 ];
 
+// `XsltUsage` keeps one count per work kind and one for serialization.
+const _: () = assert!(super::XSLT_WORK_COUNTERS == WORK_KINDS.len() + 1);
+
 fn admitted(usage: &ExecutionUsage, kind: BudgetKind) -> usize {
     match kind {
         BudgetKind::XPathEvaluations => usage.xpath_evaluations,
@@ -1104,11 +1107,9 @@ impl Allowance {
         }
     }
 
-    /// Starts this allowance from `work` and `output` an earlier part of the
-    /// operation spent. `work` is the largest amount of any independently
-    /// bounded work kind, charged to every kind, so no kind's total can pass
-    /// `max_xslt_work` across the parts.
-    pub(crate) fn resume(&self, work: usize, output: usize) -> Result<(), TransformError> {
+    /// Starts this allowance from what an earlier part of the operation
+    /// spent, kind by kind, so each kind keeps its own total across parts.
+    pub(crate) fn resume(&self, spent: &super::XsltUsage) -> Result<(), TransformError> {
         let refuse = |resource, maximum, actual| -> TransformError {
             PolicyViolation::ResourceLimit {
                 resource,
@@ -1117,33 +1118,36 @@ impl Allowance {
             }
             .into()
         };
+        let work = spent.work();
         if work > self.max_work {
             return Err(refuse(resource_name::XSLT_WORK, self.max_work, work));
         }
-        if output > self.max_output {
+        if spent.output > self.max_output {
             return Err(refuse(
                 resource_name::XSLT_OUTPUT_BYTES,
                 self.max_output,
-                output,
+                spent.output,
             ));
         }
-        for used in &self.work_used {
-            used.set(work);
+        let (kinds, serialization) = spent.work.split_at(WORK_KINDS.len());
+        for (used, amount) in self.work_used.iter().zip(kinds) {
+            used.set(*amount);
         }
-        self.serialization_used.set(work);
-        self.output_used.set(output);
+        self.serialization_used.set(serialization[0]);
+        self.output_used.set(spent.output);
         Ok(())
     }
 
-    /// What this allowance has spent: the largest amount of any work kind
-    /// (serialization included) and the serialized output.
-    pub(crate) fn spent(&self) -> (usize, usize) {
-        let work = self
-            .work_used
-            .iter()
-            .map(Cell::get)
-            .fold(self.serialization_used.get(), usize::max);
-        (work, self.output_used.get())
+    /// What this allowance has spent, kind by kind.
+    pub(crate) fn spent(&self) -> super::XsltUsage {
+        let mut usage = super::XsltUsage::default();
+        let (kinds, serialization) = usage.work.split_at_mut(WORK_KINDS.len());
+        for (amount, used) in kinds.iter_mut().zip(&self.work_used) {
+            *amount = used.get();
+        }
+        serialization[0] = self.serialization_used.get();
+        usage.output = self.output_used.get();
+        usage
     }
 
     fn workspace_error(&self, actual: usize) -> TransformError {
