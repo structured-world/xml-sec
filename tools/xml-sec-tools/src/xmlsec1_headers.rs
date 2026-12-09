@@ -2,7 +2,8 @@
 //! `xml-sec-xmlsec1` are the oracle libxmlsec1's installed headers with a few
 //! edits, so C sources see the declarations, layouts and macros they were
 //! written against: libxml2's headers are replaced by the library's own tree
-//! header (`xs_tree.h`), the functions that read a file or an external
+//! header (`xs_tree.h`), libxslt's by its security preferences header
+//! (`xs_xslt.h`), the functions that read a file or an external
 //! entity themselves or take a libxml2 parser context ([`NOT_OFFERED`]) are
 //! left out, and the Windows `TSTR` helpers declare the UTF-16 strings the
 //! library takes ([`ABI_EDITS`]). The string
@@ -100,6 +101,9 @@ pub(crate) const NOT_OFFERED: [(&str, &str); 8] = [
 
 /// The include that replaces libxml2's headers.
 const TREE_INCLUDE: &str = "#include <xs_tree.h>";
+/// The include that replaces libxslt's headers: the security preferences
+/// shaped like libxslt's that the XSLT transform's interface takes.
+const XSLT_INCLUDE: &str = "#include <xs_xslt.h>";
 
 /// Lines of libxmlsec1's headers that read a field of a tree type, which
 /// `xs_tree.h` declares incomplete, with the line that reads it through the
@@ -143,6 +147,7 @@ pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
     let text = std::str::from_utf8(header).map_err(|_| "a header is not UTF-8")?;
     let mut lines = Vec::new();
     let mut included = false;
+    let mut xslt_included = false;
     let mut skipping = false;
     for line in text.split_inclusive('\n') {
         if skipping {
@@ -153,6 +158,13 @@ pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
             if !included {
                 lines.push(format!("{TREE_INCLUDE}\n"));
                 included = true;
+            }
+            continue;
+        }
+        if line.trim_start().starts_with("#include <libxslt/") {
+            if !xslt_included {
+                lines.push(format!("{XSLT_INCLUDE}\n"));
+                xslt_included = true;
             }
             continue;
         }

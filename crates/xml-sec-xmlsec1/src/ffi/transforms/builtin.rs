@@ -57,7 +57,7 @@ use super::{
     xmlSecTransformDefaultPopBin, xmlSecTransformDefaultPopXml, xmlSecTransformDefaultPushBin,
     xmlSecTransformDefaultPushXml, xmlSecTransformPopXml,
 };
-use super::{relationship, xpath};
+use super::{relationship, xpath, xslt};
 
 /// A klass with sizes, name, href and usage, and no methods.
 pub(crate) const fn klass(
@@ -91,7 +91,7 @@ pub(crate) const fn klass(
 }
 
 /// libxmlsec1's own transform klasses in its registration order.
-pub(crate) fn defaults() -> [*const XmlSecTransformKlass; 13] {
+pub(crate) fn defaults() -> [*const XmlSecTransformKlass; 14] {
     [
         base64(),
         &raw const ENVELOPED,
@@ -106,6 +106,7 @@ pub(crate) fn defaults() -> [*const XmlSecTransformKlass; 13] {
         xpath::xpointer(),
         xpath::xpointer_legacy(),
         relationship::relationship(),
+        xslt::xslt(),
     ]
 }
 

@@ -198,6 +198,7 @@ fn registry_holds_the_defaults_in_order() {
                 "xpointer",
                 "xpointer-legacy",
                 "relationship",
+                "xslt",
             ]
         );
         let href = c"http://www.w3.org/2000/09/xmldsig#base64".as_ptr().cast();

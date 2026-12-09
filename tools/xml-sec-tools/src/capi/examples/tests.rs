@@ -27,6 +27,34 @@ fn tree_calls_and_file_reads_are_renamed() {
     );
 }
 
+/// libxslt's headers become the library's XSLT header, its security
+/// preference calls ours, and its cleanup, which the library has no state
+/// for, is left out.
+#[test]
+fn libxslt_calls_take_the_librarys_and_its_cleanup_is_dropped() {
+    let source = "#include <libxml/tree.h>\n\
+                  #include <libxslt/xslt.h>\n\
+                  #include <libxslt/security.h>\n\
+                  p = xsltNewSecurityPrefs();\n\
+                  xsltSetSecurityPrefs(p, XSLT_SECPREF_READ_FILE, xsltSecurityForbid);\n\
+                  xsltSetDefaultSecurityPrefs(p);\n\
+                  xsltFreeSecurityPrefs(p);\n\
+                  \x20   xsltCleanupGlobals();\n";
+    assert_eq!(
+        port(source).expect("ported"),
+        "#include <port.h>\n\
+         #include <xs_xslt.h>\n\
+         p = xsNewSecurityPrefs();\n\
+         xsSetSecurityPrefs(p, XSLT_SECPREF_READ_FILE, xsSecurityForbid);\n\
+         xsSetDefaultSecurityPrefs(p);\n\
+         xsFreeSecurityPrefs(p);\n"
+    );
+    assert!(
+        port("#include <libxml/tree.h>\nif (x) xsltCleanupGlobals();\n").is_err(),
+        "a cleanup that is not its own statement line is not dropped silently"
+    );
+}
+
 /// Only whole identifiers are renamed: a longer name that contains one is
 /// another function.
 #[test]

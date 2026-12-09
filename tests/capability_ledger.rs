@@ -201,7 +201,7 @@ fn complete_surface_categories_are_stable() {
     );
     assert!(!ledger.upstream.release.is_empty() && !ledger.upstream.master.is_empty());
     assert_eq!(ledger.generated_by, "xml-sec-capability-ledger/4");
-    assert_eq!(ledger.classifications.len(), 38);
+    assert_eq!(ledger.classifications.len(), 37);
 
     let counts = ledger
         .items
@@ -747,7 +747,7 @@ fn c_library_classifications_follow_its_exports() {
         }
     }
     assert!(implemented > 0);
-    assert_eq!(missing, 107);
+    assert_eq!(missing, 104);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
@@ -1682,7 +1682,10 @@ fn planned_surface_is_never_reported_as_supported() {
     assert!(planned.iter().any(|item| item.kind == "cli-option"));
     assert!(planned.iter().any(|item| item.kind == "algorithm-uri"));
     assert!(planned.iter().any(|item| item.kind == "test-family"));
-    assert!(planned.iter().any(|item| item.kind == "export-function"));
+    // Every function the headers declare is defined; the klasses no
+    // provider implements yet stay planned.
+    assert!(planned.iter().any(|item| item.kind == "class-id"));
+    assert!(!planned.iter().any(|item| item.kind == "export-function"));
 }
 
 #[test]

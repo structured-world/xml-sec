@@ -1,0 +1,157 @@
+//! The C boundary: the crate's only `unsafe` code. `SAFETY.md` records the
+//! invariants every `unsafe` block relies on.
+//!
+//! Our functions shaped like libxslt's security preference functions,
+//! exported under the `xs` prefix (`include/xs_xslt.h`). A block C code holds
+//! is a [`SecurityPrefs`] the library allocated; `xsltSecurityPrefsPtr` is
+//! incomplete in the header, so C code never reads its fields.
+
+use std::ffi::{c_char, c_int, c_void};
+use std::sync::atomic::{AtomicPtr, Ordering};
+
+use crate::security::{CheckFunction, SecurityCheck, SecurityOption, SecurityPrefs};
+
+#[cfg(test)]
+mod tests;
+
+/// The application-wide default block (`xsltSetDefaultSecurityPrefs`): the
+/// pointer the caller set, not a copy, as in libxslt.
+static DEFAULT: AtomicPtr<SecurityPrefs> = AtomicPtr::new(std::ptr::null_mut());
+
+/// The check a C function pointer stands for: our allow and forbid functions
+/// are the two fixed checks, any other function the caller's own.
+fn check_of(function: CheckFunction) -> SecurityCheck {
+    if std::ptr::fn_addr_eq(function, xsSecurityAllow as CheckFunction) {
+        SecurityCheck::Allow
+    } else if std::ptr::fn_addr_eq(function, xsSecurityForbid as CheckFunction) {
+        SecurityCheck::Forbid
+    } else {
+        SecurityCheck::Custom(function)
+    }
+}
+
+/// The C function pointer of `check`, the inverse of [`check_of`].
+fn function_of(check: SecurityCheck) -> CheckFunction {
+    match check {
+        SecurityCheck::Allow => xsSecurityAllow,
+        SecurityCheck::Forbid => xsSecurityForbid,
+        SecurityCheck::Custom(function) => function,
+    }
+}
+
+/// A copy of the block `sec` points to, or `None` for null.
+///
+/// # Safety
+/// `sec` is null or a live block [`xsNewSecurityPrefs`] returned.
+#[must_use]
+pub unsafe fn read(sec: *const SecurityPrefs) -> Option<SecurityPrefs> {
+    // SAFETY: null or a live block, by the caller's contract.
+    unsafe { sec.as_ref() }.copied()
+}
+
+/// `xsNewSecurityPrefs` (libxslt's `xsltNewSecurityPrefs`): a new block that
+/// restricts nothing, released with [`xsFreeSecurityPrefs`].
+#[unsafe(no_mangle)]
+#[must_use]
+pub extern "C" fn xsNewSecurityPrefs() -> *mut SecurityPrefs {
+    Box::into_raw(Box::default())
+}
+
+/// `xsFreeSecurityPrefs` (`xsltFreeSecurityPrefs`): releases `sec`; null is
+/// ignored.
+///
+/// # Safety
+/// `sec` is null or a live block [`xsNewSecurityPrefs`] returned, released
+/// once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xsFreeSecurityPrefs(sec: *mut SecurityPrefs) {
+    if !sec.is_null() {
+        // SAFETY: a block `xsNewSecurityPrefs` boxed, by the caller's contract.
+        drop(unsafe { Box::from_raw(sec) });
+    }
+}
+
+/// `xsSetSecurityPrefs` (`xsltSetSecurityPrefs`): sets the check of `option`
+/// in `sec`; a null `func` leaves the option unrestricted. Returns 0, or -1
+/// for a null block or a value that names no option.
+///
+/// # Safety
+/// `sec` is null or a live block [`xsNewSecurityPrefs`] returned; `func` is
+/// null or a function of [`CheckFunction`]'s type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xsSetSecurityPrefs(
+    sec: *mut SecurityPrefs,
+    option: c_int,
+    func: Option<CheckFunction>,
+) -> c_int {
+    // SAFETY: null or a live block, by the caller's contract.
+    let (Some(prefs), Ok(option)) = (unsafe { sec.as_mut() }, SecurityOption::try_from(option))
+    else {
+        return -1;
+    };
+    prefs.set(option, func.map(check_of));
+    0
+}
+
+/// `xsGetSecurityPrefs` (`xsltGetSecurityPrefs`): the check function of
+/// `option` in `sec`, or null when it is unrestricted, `sec` is null or
+/// `option` names no option.
+///
+/// # Safety
+/// `sec` is null or a live block [`xsNewSecurityPrefs`] returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xsGetSecurityPrefs(
+    sec: *const SecurityPrefs,
+    option: c_int,
+) -> Option<CheckFunction> {
+    let option = SecurityOption::try_from(option).ok()?;
+    // SAFETY: by the caller's contract.
+    unsafe { read(sec) }?.get(option).map(function_of)
+}
+
+/// `xsSetDefaultSecurityPrefs` (`xsltSetDefaultSecurityPrefs`): makes `sec`
+/// the application-wide default block. The pointer is kept, not copied, so
+/// the caller keeps it alive while it is the default.
+///
+/// # Safety
+/// `sec` is null or a block that stays live while it is the default.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xsSetDefaultSecurityPrefs(sec: *mut SecurityPrefs) {
+    DEFAULT.store(sec, Ordering::Release);
+}
+
+/// `xsGetDefaultSecurityPrefs` (`xsltGetDefaultSecurityPrefs`): the
+/// application-wide default block, or null when none was set.
+#[unsafe(no_mangle)]
+#[must_use]
+pub extern "C" fn xsGetDefaultSecurityPrefs() -> *mut SecurityPrefs {
+    DEFAULT.load(Ordering::Acquire)
+}
+
+/// `xsSecurityAllow` (`xsltSecurityAllow`): the check that allows every
+/// access. Returns 1.
+///
+/// # Safety
+/// Callable with any arguments; it reads none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xsSecurityAllow(
+    _sec: *mut c_void,
+    _ctxt: *mut c_void,
+    _value: *const c_char,
+) -> c_int {
+    1
+}
+
+/// `xsSecurityForbid` (`xsltSecurityForbid`): the check that forbids every
+/// access. Returns 0.
+///
+/// # Safety
+/// Callable with any arguments; it reads none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xsSecurityForbid(
+    _sec: *mut c_void,
+    _ctxt: *mut c_void,
+    _value: *const c_char,
+) -> c_int {
+    0
+}

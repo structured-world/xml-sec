@@ -42,6 +42,7 @@ pub(crate) mod relationship;
 pub(crate) mod signatures;
 pub(crate) mod transport;
 pub(crate) mod xpath;
+pub(crate) mod xslt;
 
 #[cfg(test)]
 mod tests;
@@ -651,6 +652,10 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsInit() -> c_int {
                 return -1;
             }
         }
+        if xslt::initialize() < 0 {
+            errors::internal(here, std::ptr::null(), c"xmlSecTransformXsltInitialize");
+            return -1;
+        }
         0
     })
 }
@@ -661,9 +666,10 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdsInit() -> c_int {
 /// No transform is read from XML concurrently.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn xmlSecTransformIdsShutdown() {
-    // SAFETY: the registry has a fixed address.
-    contain((), || unsafe {
-        xmlSecPtrListFinalize(xmlSecTransformIdsGet());
+    contain((), || {
+        xslt::shutdown();
+        // SAFETY: the registry has a fixed address.
+        unsafe { xmlSecPtrListFinalize(xmlSecTransformIdsGet()) };
     });
 }
 

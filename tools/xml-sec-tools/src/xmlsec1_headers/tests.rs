@@ -33,6 +33,27 @@ fn the_headers_take_the_tree_header_and_leave_out_file_readers() {
     );
 }
 
+/// libxslt's includes become one include of the security preferences
+/// header, kept inside the guard that selects them.
+#[test]
+fn the_headers_take_the_xslt_header_for_libxslts() {
+    let header = concat!(
+        "#ifndef XMLSEC_NO_XSLT\n",
+        "#include <libxslt/security.h>\n",
+        "#include <libxslt/xslt.h>\n",
+        "#endif /* XMLSEC_NO_XSLT */\n",
+    );
+    let adapted = String::from_utf8(adapted(header.as_bytes()).expect("UTF-8")).expect("UTF-8");
+    assert_eq!(
+        adapted,
+        concat!(
+            "#ifndef XMLSEC_NO_XSLT\n",
+            "#include <xs_xslt.h>\n",
+            "#endif /* XMLSEC_NO_XSLT */\n",
+        )
+    );
+}
+
 /// A macro reading a field of an incomplete tree type would not compile:
 /// it reads the field through the accessor instead.
 #[test]

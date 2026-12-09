@@ -4557,6 +4557,14 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecTransformXsltGetKlass",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecTransformXsltSetDefaultSecurityPrefs",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecTypeEncContent",
       "kind": "data",
       "size": 41
@@ -4682,6 +4690,14 @@
       "kind": "function"
     },
     {
+      "name": "xsFreeSecurityPrefs",
+      "kind": "function"
+    },
+    {
+      "name": "xsGetDefaultSecurityPrefs",
+      "kind": "function"
+    },
+    {
       "name": "xsGetID",
       "kind": "function"
     },
@@ -4691,6 +4707,10 @@
     },
     {
       "name": "xsGetProp",
+      "kind": "function"
+    },
+    {
+      "name": "xsGetSecurityPrefs",
       "kind": "function"
     },
     {
@@ -4727,6 +4747,10 @@
     },
     {
       "name": "xsNewNs",
+      "kind": "function"
+    },
+    {
+      "name": "xsNewSecurityPrefs",
       "kind": "function"
     },
     {
@@ -4878,6 +4902,18 @@
       "kind": "function"
     },
     {
+      "name": "xsSecurityAllow",
+      "kind": "function"
+    },
+    {
+      "name": "xsSecurityForbid",
+      "kind": "function"
+    },
+    {
+      "name": "xsSetDefaultSecurityPrefs",
+      "kind": "function"
+    },
+    {
       "name": "xsSetGenericErrorFunc",
       "kind": "function"
     },
@@ -4891,6 +4927,10 @@
     },
     {
       "name": "xsSetProp",
+      "kind": "function"
+    },
+    {
+      "name": "xsSetSecurityPrefs",
       "kind": "function"
     },
     {
@@ -5764,6 +5804,7 @@
     "xmlSecTransformXPointerGetKlass same=1 klassSize=80 objSize=108 name=xpointer",
     "xmlSecTransformXPointerLegacyGetKlass same=1 klassSize=80 objSize=108 name=xpointer-legacy",
     "xmlSecTransformXmlParserGetKlass same=1 klassSize=80 objSize=92 name=xml-parser",
+    "xmlSecTransformXsltGetKlass same=1 klassSize=80 objSize=92 name=xslt",
     "xmlSecX509StoreGetKlass same=1 klassSize=28 objSize=16 name=x509-store",
     "xmlSecAttrAlgorithm size=10 value=416c676f726974686d",
     "xmlSecAttrConcatKDFAlgorithmID size=12 value=416c676f726974686d4944",

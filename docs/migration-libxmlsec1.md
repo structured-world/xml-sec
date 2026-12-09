@@ -22,6 +22,20 @@ rather than `LPCTSTR` and `LPTSTR`, so a program built without `UNICODE` passes
 wide strings to them or fails to compile, instead of handing narrow ones to a
 UTF-16 reader.
 
+The XSLT transform (`xmlSecTransformXsltId`) runs the core's XSLT 1.0 engine,
+which reads and writes no file, URL or directory: a stylesheet that asks for
+one fails. libxslt's security preferences, which programs set to forbid that
+access, are our own functions shaped like libxslt's (`xs_xslt.h`, linking no
+libxslt): rename `xsltNewSecurityPrefs`, `xsltSetSecurityPrefs`,
+`xsltSecurityForbid`, `xsltSetDefaultSecurityPrefs` and
+`xsltFreeSecurityPrefs` to `xsNewSecurityPrefs` and so on, keep the
+`xsltSecurityPrefsPtr` type and `XSLT_SECPREF_*` names, and leave out
+`xsltCleanupGlobals`, which has nothing to clean. While the library is
+initialized its own block, forbidding every option, is the default, as with
+libxmlsec1 master; `xmlSecTransformXsltSetDefaultSecurityPrefs` takes a
+forbidding check and reports any other (allow, or a check function of the
+program) as not offered, since nothing would honor it.
+
 The library runs every operation under its libxmlsec1-compatible policy. A C
 deployment narrows it with `xsPolicyRestrict` (`xmlsec/xs_policy.h`), passing
 the bytes of an [`xml-sec-config` document](policy-configuration.md) and the

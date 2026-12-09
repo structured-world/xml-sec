@@ -28,7 +28,7 @@
 #include <xmlsec/keys.h>
 
 #ifndef XMLSEC_NO_XSLT
-#include <libxslt/security.h>
+#include <xs_xslt.h>
 #endif /* XMLSEC_NO_XSLT */
 
 #ifdef __cplusplus

@@ -5,10 +5,11 @@
 //! donor commits beside the examples are not all regenerated with its code
 //! (they stay inputs of the verification and decryption runs). The port is
 //! the tier's edits only: libxml2 tree
-//! calls renamed to the tree functions, tree node fields read through their
-//! accessors, each file read by the program and passed as bytes
-//! (`tests/examples/port.h`), and libxml2's library setup, which the tree has
-//! no state for, left out. An encryption's output is random, so the oracle's
+//! calls renamed to the tree functions, libxslt's security preference calls
+//! to ours, tree node fields read through their accessors, each file read by
+//! the program and passed as bytes (`tests/examples/port.h`), and the library
+//! setup of libxml2 and libxslt, which the library has no state for, left
+//! out. An encryption's output is random, so the oracle's
 //! decryption example recovers from it what it recovers from the donor's
 //! result.
 
@@ -41,7 +42,12 @@ const KEPT: &str = "target/capi-xmlsec1";
 /// Each libxml2 tree call to the tree function it is shaped like, and each
 /// call that reads a file to the helper of `port.h` that reads it in the
 /// program and calls the memory entry point.
-const RENAMES: [(&str, &str); 12] = [
+const RENAMES: [(&str, &str); 17] = [
+    ("xsltNewSecurityPrefs", "xsNewSecurityPrefs"),
+    ("xsltSetSecurityPrefs", "xsSetSecurityPrefs"),
+    ("xsltSecurityForbid", "xsSecurityForbid"),
+    ("xsltSetDefaultSecurityPrefs", "xsSetDefaultSecurityPrefs"),
+    ("xsltFreeSecurityPrefs", "xsFreeSecurityPrefs"),
     ("xmlDocGetRootElement", "xsDocGetRootElement"),
     ("xmlFreeDoc", "xsFreeDoc"),
     ("xmlFreeNode", "xsFreeNode"),
@@ -71,13 +77,17 @@ const FIELDS: [(&str, &str); 8] = [
     ("name", "xsNodeName"),
 ];
 
-/// libxml2's library initialization, cleanup and version check, each a
-/// statement of its own line in the examples.
-const DROPPED: [&str; 3] = [
+/// libxml2's library initialization, cleanup and version check, and
+/// libxslt's cleanup, each a statement of its own line in the examples.
+const DROPPED: [&str; 4] = [
     "xmlInitParser();",
     "xmlCleanupParser();",
     "LIBXML_TEST_VERSION",
+    "xsltCleanupGlobals();",
 ];
+
+/// The include that replaces libxslt's headers.
+const XSLT_INCLUDE: &str = "#include <xs_xslt.h>";
 
 fn is_identifier(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
@@ -150,12 +160,20 @@ pub(crate) fn port(source: &str) -> Result<String, String> {
     let nodes = node_variables(source);
     let mut lines = Vec::new();
     let mut included = false;
+    let mut xslt_included = false;
     for line in source.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("#include <libxml/") {
             if !included {
                 lines.push("#include <port.h>".to_owned());
                 included = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with("#include <libxslt/") {
+            if !xslt_included {
+                lines.push(XSLT_INCLUDE.to_owned());
+                xslt_included = true;
             }
             continue;
         }
@@ -168,7 +186,12 @@ pub(crate) fn port(source: &str) -> Result<String, String> {
         return Err("the program includes no libxml2 header".into());
     }
     let ported = lines.join("\n") + "\n";
-    let setup = ["xmlInitParser", "xmlCleanupParser", "LIBXML_TEST_VERSION"];
+    let setup = [
+        "xmlInitParser",
+        "xmlCleanupParser",
+        "LIBXML_TEST_VERSION",
+        "xsltCleanupGlobals",
+    ];
     if let Some(left) = identifiers(&ported).find(|word| setup.contains(word)) {
         return Err(format!("{left} is not a statement of its own line"));
     }
