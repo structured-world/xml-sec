@@ -1186,7 +1186,12 @@ PKCS11 RSA uses its actual cached public token attributes, without private expor
 
 Custom providers may implement `verify_with_key_receipt` and
 `associate_verification_key`. Their defaults preserve verification but return
-unproven association. A custom leaf exposes only its own successful public material
+unproven association. The session reads the receipt's SPKI and hands the provider
+the parsed key with the current query's `Execution`. Every key read and comparison
+is admitted under that query; parameters the expected key inherits from an issuer
+(RFC 5280 6.1.4 (e)), such as an EC curve, are read where the issuer wrote them,
+under that certificate's parser session as well. A spent query or source allowance
+is a `SharedExecution` error, never `Unproven`; a key no reader can read is `Unproven`. A custom leaf exposes only its own successful public material
 through `VerifyingKey::association_spki`; this does not enable native verification
 of an otherwise opaque handle. An ambiguous composite that reports multiple
 successes yields no arbitrary winning-key proof. Producer Work pays retained

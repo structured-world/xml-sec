@@ -18,11 +18,18 @@ fn associate(actual: &[u8], expected: &[u8]) -> KeyAssociation {
         Limits::default(),
         Memory::new(Arc::new(MemoryAccount::new(1 << 20, 1 << 28))),
     );
-    let mut reader = parser.read(expected, 0).unwrap();
-    let element = reader.next_element().unwrap().unwrap();
-    let expected = PublicKeyInfo::read_element(&reader, &element, "expected SPKI").unwrap();
+    let read = |bytes| {
+        let mut reader = parser.read(bytes, 0).unwrap();
+        let element = reader.next_element().unwrap().unwrap();
+        PublicKeyInfo::read_element(&reader, &element, "test SPKI").unwrap()
+    };
+    let query = parser.read(&[], 0).unwrap();
     RustCryptoProvider
-        .associate_verification_key(actual, EffectiveKey::standing(expected), &|_| Ok(()))
+        .associate_verification_key(
+            read(actual),
+            EffectiveKey::standing(read(expected)),
+            &query.execution(),
+        )
         .unwrap()
 }
 

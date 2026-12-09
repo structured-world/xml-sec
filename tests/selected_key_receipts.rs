@@ -55,45 +55,43 @@ fn assert_malformed_eddsa_spki_unproven(public: &[u8]) {
     }
     .to_der()
     .unwrap();
-    for malformed in [&invalid_point, &invalid_parameters] {
-        with_expected(public, |expected| {
-            let work = account();
-            assert_eq!(
-                xml_sec::provider::RustCryptoProvider
-                    .associate_verification_key(malformed, expected, &|units| work
-                        .charge_work(units))
-                    .unwrap(),
-                KeyAssociation::Unproven
-            );
-        });
-    }
-    with_expected(&invalid_point, |expected| {
-        let work = account();
-        assert_eq!(
-            xml_sec::provider::RustCryptoProvider
-                .associate_verification_key(&invalid_point, expected, &|units| work
-                    .charge_work(units))
-                .unwrap(),
-            KeyAssociation::Unproven,
-            "identical invalid encodings are not validated keys"
-        );
-    });
-    with_expected(public, |expected| {
-        let small = Memory::new(Arc::new(MemoryAccount::new(0, 4096)));
-        assert!(
-            matches!(
+    let associate = |actual: &[u8], expected: &[u8], query: Memory| {
+        with_expected(actual, |actual| {
+            with_expected(expected, |expected| {
+                let parser = Parser::new(Encoding::Der, Limits::default(), query);
+                let reader = parser.read(&[], 0).unwrap();
                 xml_sec::provider::RustCryptoProvider.associate_verification_key(
-                    public,
+                    actual.key(),
                     expected,
-                    &|units| small.charge_work(units)
-                ),
-                Err(DsigError::SharedExecution(
-                    structured_asn1::memory::MemoryError::WorkExceeded
-                ))
-            ),
-            "point validation must be admitted before arithmetic"
+                    &reader.execution(),
+                )
+            })
+        })
+    };
+    for malformed in [&invalid_point, &invalid_parameters] {
+        assert_eq!(
+            associate(malformed, public, account()).unwrap(),
+            KeyAssociation::Unproven
         );
-    });
+    }
+    assert_eq!(
+        associate(&invalid_point, &invalid_point, account()).unwrap(),
+        KeyAssociation::Unproven,
+        "identical invalid encodings are not validated keys"
+    );
+    assert!(
+        matches!(
+            associate(
+                public,
+                public,
+                Memory::new(Arc::new(MemoryAccount::new(0, 4096)))
+            ),
+            Err(DsigError::SharedExecution(
+                structured_asn1::memory::MemoryError::WorkExceeded
+            ))
+        ),
+        "point validation must be admitted before arithmetic"
+    );
 }
 
 #[test]

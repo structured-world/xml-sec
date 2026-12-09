@@ -27,6 +27,8 @@ mod key_association;
 #[cfg(feature = "xmldsig")]
 mod key_encapsulation;
 #[cfg(feature = "xmldsig")]
+pub(crate) use key_association::with_actual_key;
+#[cfg(feature = "xmldsig")]
 pub use key_association::{KeyAssociation, KeyVerificationEvent, SignatureVerificationInput};
 #[cfg(all(feature = "xmlenc", feature = "legacy-algorithms"))]
 mod rsa_pkcs1v15;
@@ -1255,15 +1257,20 @@ pub trait CryptoProvider: Send + Sync {
     /// Compare the successful public receipt with original effective PKIX key
     /// state. Unknown semantics are Unproven, never a second provider fallback.
     ///
+    /// `query` is the caller's current query execution: every key read and
+    /// comparison is admitted under it, and parameters `expected` inherits
+    /// from an issuer are read under that certificate's parser session too.
+    ///
     /// # Errors
-    /// Implementations propagate work-admission and comparison execution failures.
+    /// Implementations propagate work-admission and comparison execution failures,
+    /// including a key reader's resource refusal under `query` or a source session.
     /// Unsupported comparison semantics return `KeyAssociation::Unproven` instead.
     #[cfg(feature = "xmldsig")]
     fn associate_verification_key(
         &self,
-        _actual: &[u8],
+        _actual: structured_pkix::PublicKeyInfo<'_>,
         _expected: structured_pkix::path::EffectiveKey<'_>,
-        _charge: &dyn Fn(u64) -> Result<(), structured_asn1::memory::MemoryError>,
+        _query: &structured_asn1::memory::Execution<'_>,
     ) -> Result<KeyAssociation, crate::xmldsig::DsigError> {
         Ok(KeyAssociation::Unproven)
     }
@@ -1891,11 +1898,11 @@ impl CryptoProvider for RustCryptoProvider {
     #[cfg(feature = "rustcrypto")]
     fn associate_verification_key(
         &self,
-        actual: &[u8],
+        actual: structured_pkix::PublicKeyInfo<'_>,
         expected: structured_pkix::path::EffectiveKey<'_>,
-        charge: &dyn Fn(u64) -> Result<(), structured_asn1::memory::MemoryError>,
+        query: &structured_asn1::memory::Execution<'_>,
     ) -> Result<KeyAssociation, crate::xmldsig::DsigError> {
-        key_association::compare_rustcrypto(actual, expected, charge)
+        key_association::compare_rustcrypto(actual, expected, query)
     }
     #[cfg(feature = "xmldsig")]
     fn encapsulate_key(
