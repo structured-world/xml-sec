@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/structured-world/xml-sec/compare/v0.8.0...v0.9.0) - 2026-12-09
+
+### Added
+
+- *(xmldsig)* [**breaking**] compare selected keys under the current query execution ([#553](https://github.com/structured-world/xml-sec/pull/553))
+- *(xmlsec1)* define the XSLT transform klass ([#551](https://github.com/structured-world/xml-sec/pull/551))
+- *(integer)* [**breaking**] move big-number arithmetic into the core and define the bn.h and Win32 APIs ([#549](https://github.com/structured-world/xml-sec/pull/549))
+
 ## [0.8.0](https://github.com/structured-world/xml-sec/compare/v0.7.0...v0.8.0) - 2026-12-08
 
 ### Added
