@@ -124,9 +124,11 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         }
         let outcome = match receipt.public {
             Some(public) => {
-                receipt
-                    .provider
-                    .associate_verification_key(public, expected, &|cost| work.charge_work(cost))?
+                crate::provider::with_actual_key(public, work, |actual, query, charge| {
+                    receipt
+                        .provider
+                        .associate_verification_key(actual, expected, query, charge)
+                })?
             }
             None => KeyAssociation::Unproven,
         };

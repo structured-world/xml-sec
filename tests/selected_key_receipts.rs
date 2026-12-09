@@ -55,45 +55,45 @@ fn assert_malformed_eddsa_spki_unproven(public: &[u8]) {
     }
     .to_der()
     .unwrap();
-    for malformed in [&invalid_point, &invalid_parameters] {
-        with_expected(public, |expected| {
-            let work = account();
-            assert_eq!(
-                xml_sec::provider::RustCryptoProvider
-                    .associate_verification_key(malformed, expected, &|units| work
-                        .charge_work(units))
-                    .unwrap(),
-                KeyAssociation::Unproven
-            );
-        });
-    }
-    with_expected(&invalid_point, |expected| {
-        let work = account();
-        assert_eq!(
-            xml_sec::provider::RustCryptoProvider
-                .associate_verification_key(&invalid_point, expected, &|units| work
-                    .charge_work(units))
-                .unwrap(),
-            KeyAssociation::Unproven,
-            "identical invalid encodings are not validated keys"
-        );
-    });
-    with_expected(public, |expected| {
-        let small = Memory::new(Arc::new(MemoryAccount::new(0, 4096)));
-        assert!(
-            matches!(
+    let associate = |actual: &[u8], expected: &[u8], query: Memory| {
+        with_expected(actual, |actual| {
+            with_expected(expected, |expected| {
+                let parser = Parser::new(Encoding::Der, Limits::default(), query);
+                let reader = parser.read(&[], 0).unwrap();
+                let query = reader.execution();
                 xml_sec::provider::RustCryptoProvider.associate_verification_key(
-                    public,
+                    actual.key(),
                     expected,
-                    &|units| small.charge_work(units)
-                ),
-                Err(DsigError::SharedExecution(
-                    structured_asn1::memory::MemoryError::WorkExceeded
-                ))
-            ),
-            "point validation must be admitted before arithmetic"
+                    &query,
+                    &|units| query.charge_work(units),
+                )
+            })
+        })
+    };
+    for malformed in [&invalid_point, &invalid_parameters] {
+        assert_eq!(
+            associate(malformed, public, account()).unwrap(),
+            KeyAssociation::Unproven
         );
-    });
+    }
+    assert_eq!(
+        associate(&invalid_point, &invalid_point, account()).unwrap(),
+        KeyAssociation::Unproven,
+        "identical invalid encodings are not validated keys"
+    );
+    assert!(
+        matches!(
+            associate(
+                public,
+                public,
+                Memory::new(Arc::new(MemoryAccount::new(0, 4096)))
+            ),
+            Err(DsigError::SharedExecution(
+                structured_asn1::memory::MemoryError::WorkExceeded
+            ))
+        ),
+        "point validation must be admitted before arithmetic"
+    );
 }
 
 #[test]
@@ -1222,6 +1222,65 @@ fn current_query_is_independent_of_completed_producer_work() {
         0,
         "original receipt storage is released with session"
     );
+}
+
+#[test]
+fn comparison_work_pays_every_ceiling_of_the_supplied_query() {
+    // A query Execution scoped to its own source carries that source's
+    // ceiling as well as its root operation's. The comparison is admitted
+    // under all of them: a source allowance that covers the gates but not
+    // the comparison refuses rather than reporting a key.
+    let memory = account();
+    let key = public_key(include_str!("fixtures/keys/rsa/rsa-2048-pubkey.pem"));
+    let document = signed();
+    let context = VerifyContext::new().key(&key);
+    with_expected(&key.public_key_bytes, |expected| {
+        with_verified_request(
+            &document,
+            &context,
+            &VerificationRequest::default(),
+            &memory,
+            |session| {
+                let identity = session.evidence().signatures()[0].identity();
+                let root = Parser::new(Encoding::Der, Limits::default(), memory.clone());
+                let root_reader = root.read(&[], 0).unwrap();
+                let root_work = root_reader.execution();
+                // Comparing two 294-octet SPKIs admits (294 + 294) * 8 + 256
+                // units; the gates before it cost far fewer than 4096.
+                for (source_work, refuses) in [(4096, true), (1 << 20, false)] {
+                    let source = Parser::new(
+                        Encoding::Der,
+                        Limits {
+                            max_work: source_work,
+                            ..Default::default()
+                        },
+                        memory.clone(),
+                    );
+                    let work = root_work.execution_for(&source);
+                    let called = Cell::new(false);
+                    let outcome =
+                        session.with_key_association_in(identity, expected, &work, |found| {
+                            called.set(true);
+                            Ok::<_, ()>(found)
+                        });
+                    if refuses {
+                        assert!(
+                            matches!(
+                                outcome,
+                                Err(CatalogueError::Processing(DsigError::SharedExecution(_)))
+                            ),
+                            "{outcome:?}"
+                        );
+                        assert!(!called.get());
+                    } else {
+                        assert_eq!(outcome.unwrap(), KeyAssociation::Same);
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    });
 }
 
 #[test]

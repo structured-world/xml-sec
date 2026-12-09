@@ -1,7 +1,8 @@
 //! Selected-provider evidence, separate from key authorization and trust.
 
 use crate::xmldsig::{DsigError, SignatureAlgorithm, SignatureContext, VerifyingKey};
-use structured_asn1::memory::MemoryError;
+use structured_asn1::memory::{Execution, MemoryError, Work};
+use structured_pkix::PublicKeyInfo;
 #[cfg(feature = "rustcrypto")]
 use structured_pkix::path::EffectiveKey;
 
@@ -162,34 +163,125 @@ where
     Ok(verified)
 }
 
+/// Reads the receipt's public key, exactly one SPKI (RFC 5280 4.1.2.7), under
+/// `query` and hands it to `associate` with the execution for key reads and
+/// a charge for comparison work. The retained evidence is no document: its
+/// own parser session carries only the hard ceilings, and the query's
+/// ceilings and account admit every step.
+///
+/// Key reads follow the reader mechanism: each read is admitted by the source
+/// it reads and the query's operation, replacing any foreign source the query
+/// was scoped to. Work that reads no source, the comparison itself, is
+/// charged to `query` as supplied, under every ceiling it carries.
+pub(crate) fn with_actual_key<Q: Work>(
+    spki: &[u8],
+    query: &Q,
+    associate: impl FnOnce(
+        PublicKeyInfo<'_>,
+        &Execution<'_>,
+        &dyn Fn(u64) -> Result<(), MemoryError>,
+    ) -> Result<KeyAssociation, DsigError>,
+) -> Result<KeyAssociation, DsigError> {
+    use structured_asn1::{Encoding, Limits, Parser};
+    const FIELD: &str = "subjectPublicKeyInfo";
+    let encoding = |error: structured_asn1::Error| {
+        refused(&structured_pkix::Error::new(
+            structured_pkix::ErrorCode::Encoding(error.code()),
+            FIELD,
+            error.offset(),
+        ))
+    };
+    // A parser owns an account handle; reading through `query` charges the
+    // query's account instead, so this one is never billed.
+    let parser = Parser::new(
+        Encoding::Der,
+        Limits {
+            max_depth: crate::hard_limits::ASN1_DEPTH_CEILING,
+            max_elements: crate::hard_limits::X509_WORK_CEILING as u64,
+            max_element_length: u64::MAX,
+            max_work: crate::hard_limits::X509_WORK_CEILING as u64,
+        },
+        query.memory().clone(),
+    );
+    // Every Work type reads through one Execution, so each pays the same: a
+    // Memory query has no operation ceiling and the hard ceilings stand in.
+    let reads = query.execution_for(&parser);
+    let mut reader = match reads.read_scoped_source(&parser, spki, 0, Encoding::Der, 0) {
+        Ok(reader) => reader,
+        Err(error) => return encoding(error),
+    };
+    let element = match reader.next_element() {
+        Ok(Some(element)) => element,
+        Ok(None) => return Ok(KeyAssociation::Unproven),
+        Err(error) => return encoding(error),
+    };
+    let actual = match PublicKeyInfo::read_element(&reader, &element, FIELD) {
+        Ok(actual) => actual,
+        Err(error) => return refused(&error),
+    };
+    if !reader.is_empty() {
+        return Ok(KeyAssociation::Unproven);
+    }
+    associate(actual, &reader.execution(), &|units| {
+        query.charge_work(units)
+    })
+}
+
+/// A key reader's refusal: a spent query or source allowance stays a typed
+/// resource error, while a key the reader cannot read proves nothing.
+fn refused(error: &structured_pkix::Error) -> Result<KeyAssociation, DsigError> {
+    use structured_asn1::{ErrorCode, Limit};
+    if !error.is_resource() {
+        return Ok(KeyAssociation::Unproven);
+    }
+    // The other limits (work, elements, nesting) are ceilings on admitted work.
+    Err(match error.code() {
+        structured_pkix::ErrorCode::Encoding(ErrorCode::LimitExceeded(Limit::Memory)) => {
+            MemoryError::LimitExceeded
+        }
+        structured_pkix::ErrorCode::Encoding(ErrorCode::AllocatorExhausted) => {
+            MemoryError::OutOfMemory
+        }
+        structured_pkix::ErrorCode::Encoding(ErrorCode::CapacityOverflow) => {
+            MemoryError::CapacityOverflow
+        }
+        _ => MemoryError::WorkExceeded,
+    }
+    .into())
+}
+
 #[cfg(any(feature = "aws-lc-fips", feature = "pkcs11"))]
 pub(super) fn compare(
-    actual: &[u8],
+    actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
+    query: &Execution<'_>,
     charge: &dyn Fn(u64) -> Result<(), MemoryError>,
 ) -> Result<KeyAssociation, DsigError> {
-    compare_with_points(actual, expected, charge, false)
+    compare_with_points(actual, expected, query, charge, false)
 }
 
 #[cfg(feature = "rustcrypto")]
 pub(super) fn compare_rustcrypto(
-    actual: &[u8],
+    actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
+    query: &Execution<'_>,
     charge: &dyn Fn(u64) -> Result<(), MemoryError>,
 ) -> Result<KeyAssociation, DsigError> {
-    compare_with_points(actual, expected, charge, true)
+    compare_with_points(actual, expected, query, charge, true)
 }
 
 #[cfg(feature = "rustcrypto")]
 fn compare_with_points(
-    actual: &[u8],
+    actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
+    query: &Execution<'_>,
     charge: &dyn Fn(u64) -> Result<(), MemoryError>,
     rustcrypto_points: bool,
 ) -> Result<KeyAssociation, DsigError> {
-    // Borrowed decoding and comparisons are linear in the supplied source;
-    // admit their complete byte scans before reading either key.
+    // Byte comparisons are linear in both keys and their parameters; admit
+    // their complete scans before comparing. Key reads charge as they read.
     let size = actual
+        .as_bytes()
         .len()
         .checked_add(expected.key().as_bytes().len())
         .and_then(|size| size.checked_add(expected.parameters().map_or(0, <[u8]>::len)))
@@ -198,28 +290,14 @@ fn compare_with_points(
         .and_then(|size| u64::try_from(size).ok())
         .ok_or(MemoryError::WorkExceeded)?;
     charge(size)?;
-    // The shared PKIX reader owns the actual SPKI syntax, as it does the expected key's.
-    // The operation was charged for this whole scan above through `charge`;
-    // the reader's own account only bounds the borrowed decode.
-    let session = crate::xmldsig::pkix::CertificateSession::standalone();
-    session
-        .with_public_key_info(actual, |actual, execution| {
-            Ok(associate(
-                actual,
-                expected,
-                execution,
-                charge,
-                rustcrypto_points,
-            ))
-        })
-        .unwrap_or(Ok(KeyAssociation::Unproven))
+    associate(actual, expected, query, charge, rustcrypto_points)
 }
 
 #[cfg(feature = "rustcrypto")]
 fn associate(
-    actual: structured_pkix::PublicKeyInfo<'_>,
+    actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
-    execution: &structured_asn1::memory::Execution<'_>,
+    query: &Execution<'_>,
     charge: &dyn Fn(u64) -> Result<(), MemoryError>,
     rustcrypto_points: bool,
 ) -> Result<KeyAssociation, DsigError> {
@@ -243,15 +321,16 @@ fn associate(
     };
     let is_rsa = |oid| oid == RSA_ENCRYPTION || oid == RSASSA_PSS;
     if is_rsa(actual_oid) && is_rsa(expected_oid) {
-        return Ok(compare_rsa_material(
-            actual, expected, parameters, execution,
-        ));
+        return compare_rsa_material(actual, expected, parameters, query);
     }
     if actual_oid != expected_oid {
         return Ok(KeyAssociation::Unproven);
     }
     if actual_oid.as_bytes() == crate::xmldsig::pkix::ID_DSA {
-        return Ok(compare_dsa_material(actual, expected, execution));
+        return compare_dsa_material(actual, expected, query);
+    }
+    if actual_oid == EC_PUBLIC_KEY {
+        return compare_ec_material(actual, expected, query, charge, rustcrypto_points);
     }
     #[cfg(feature = "experimental-pq")]
     if rustcrypto_points
@@ -302,61 +381,124 @@ fn associate(
     }
     // Exact original algorithm, effective parameters and public octets prove
     // association without re-encoding, fingerprints or another signature check.
-    if bits == expected_bits {
-        return Ok(KeyAssociation::Same);
+    Ok(if bits == expected_bits {
+        KeyAssociation::Same
+    } else {
+        KeyAssociation::Unproven
+    })
+}
+
+#[cfg(feature = "rustcrypto")]
+#[inline]
+fn compare_ec_material(
+    actual: PublicKeyInfo<'_>,
+    expected: EffectiveKey<'_>,
+    query: &Execution<'_>,
+    charge: &dyn Fn(u64) -> Result<(), MemoryError>,
+    rustcrypto_points: bool,
+) -> Result<KeyAssociation, DsigError> {
+    use structured_pkix::key::ec::{self, Curve};
+    // RFC 5480 §2.1.1.1 namedCurve identifiers, as OID content octets.
+    const P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    const P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
+    const P521: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x23];
+    // The curve in force is the key's own namedCurve or, written absent or
+    // NULL, the one inherited along the path (RFC 5280 §6.1.4 (e)). The
+    // reader takes an inherited curve where its issuer wrote it, under that
+    // certificate's parser session as well as the query.
+    // https://www.rfc-editor.org/rfc/rfc5280#section-6.1.4
+    let left = match ec::read(EffectiveKey::standing(actual), query) {
+        Ok(key) => key,
+        Err(error) => return refused(&error),
+    };
+    let right = match ec::read(expected, query) {
+        Ok(key) => key,
+        Err(error) => return refused(&error),
+    };
+    // RFC 5480 §2.1.1 admits only namedCurve in PKIX; another choice, or
+    // another named curve, leaves the comparison unproven.
+    // https://www.rfc-editor.org/rfc/rfc5480#section-2.1.1
+    let (Curve::Named(curve), Curve::Named(expected_curve)) = (left.curve(), right.curve()) else {
+        return Ok(KeyAssociation::Unproven);
+    };
+    let curve = curve.as_bytes();
+    if curve != expected_curve.as_bytes() {
+        return Ok(KeyAssociation::Unproven);
     }
-    if rustcrypto_points && actual_oid == EC_PUBLIC_KEY {
-        // RFC 5480 §2.1.1.1 namedCurve parameters, as whole DER OBJECT IDENTIFIERs.
-        const P256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
-        const P384: &[u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
-        const P521: &[u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23];
-        let Some(curve) = parameters else {
-            return Ok(KeyAssociation::Unproven);
-        };
-        // RFC 5480 §2.2 permits compressed/uncompressed points. Only the
-        // selected RustCrypto provider uses its own point decoder here.
-        // https://www.rfc-editor.org/rfc/rfc5480#section-2.2
-        macro_rules! compare_points {
-            ($curve:ty, $bits:expr) => {{
-                // Two fixed-width point decodings/comparison have a fixed
-                // field-arithmetic admission, independent of XML length.
-                charge($bits * $bits * 16)?;
-                match (
-                    <$curve>::from_sec1_bytes(bits),
-                    <$curve>::from_sec1_bytes(expected_bits),
-                ) {
-                    (Ok(left), Ok(right)) => {
-                        if left == right {
-                            KeyAssociation::Same
-                        } else {
-                            KeyAssociation::Mismatch
-                        }
-                    }
-                    _ => KeyAssociation::Unproven,
-                }
-            }};
-        }
-        return Ok(if curve == P256 {
-            compare_points!(p256::PublicKey, 256)
-        } else if curve == P384 {
-            compare_points!(p384::PublicKey, 384)
-        } else if curve == P521 {
-            compare_points!(p521::PublicKey, 521)
+    let (bits, expected_bits) = (left.as_bytes(), right.as_bytes());
+    // SEC1 v2 §2.3.3: both coordinates of a point on a curve have the curve's
+    // field width, which the reader cannot know. An encoding of another width
+    // is no key of this curve, even written identically on both sides.
+    // https://www.secg.org/sec1-v2.pdf
+    let width = if curve == P256 {
+        32
+    } else if curve == P384 {
+        48
+    } else if curve == P521 {
+        66
+    } else {
+        // A curve this build does not know: only identical encodings prove.
+        return Ok(if bits == expected_bits {
+            KeyAssociation::Same
+        } else {
+            KeyAssociation::Unproven
+        });
+    };
+    if left.point().coordinate_len() != width || right.point().coordinate_len() != width {
+        return Ok(KeyAssociation::Unproven);
+    }
+    if !rustcrypto_points {
+        // The native API offers no point decoder, and no software fallback
+        // stands in: only identical encodings prove.
+        return Ok(if bits == expected_bits {
+            KeyAssociation::Same
         } else {
             KeyAssociation::Unproven
         });
     }
-    Ok(KeyAssociation::Unproven)
+    // RFC 5480 §2.2 permits compressed/uncompressed points; a point must lie
+    // on the curve to be a key. Only the selected RustCrypto provider uses
+    // its own point decoder here.
+    // https://www.rfc-editor.org/rfc/rfc5480#section-2.2
+    macro_rules! compare_points {
+        ($curve:ty, $bits:expr) => {{
+            // Each fixed-width point decoding has a fixed field-arithmetic
+            // admission, independent of XML length.
+            charge($bits * $bits * 8)?;
+            let Ok(left) = <$curve>::from_sec1_bytes(bits) else {
+                return Ok(KeyAssociation::Unproven);
+            };
+            if bits == expected_bits {
+                // An identical valid encoding reuses the first decode.
+                KeyAssociation::Same
+            } else {
+                charge($bits * $bits * 8)?;
+                match <$curve>::from_sec1_bytes(expected_bits) {
+                    Ok(right) if left == right => KeyAssociation::Same,
+                    Ok(_) => KeyAssociation::Mismatch,
+                    Err(_) => KeyAssociation::Unproven,
+                }
+            }
+        }};
+    }
+    // Every other curve returned above.
+    Ok(if curve == P256 {
+        compare_points!(p256::PublicKey, 256)
+    } else if curve == P384 {
+        compare_points!(p384::PublicKey, 384)
+    } else {
+        compare_points!(p521::PublicKey, 521)
+    })
 }
 
 #[cfg(feature = "rustcrypto")]
 #[inline]
 fn compare_rsa_material(
-    actual: structured_pkix::PublicKeyInfo<'_>,
+    actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
     parameters: Option<&[u8]>,
-    execution: &structured_asn1::memory::Execution<'_>,
-) -> KeyAssociation {
+    query: &Execution<'_>,
+) -> Result<KeyAssociation, DsigError> {
     use structured_pkix::oid::{RSA_ENCRYPTION, RSASSA_PSS};
     const NULL: &[u8] = &[0x05, 0x00];
     // RFC 3279 §2.3.1: RSA key identity consists of n and e. Omitted
@@ -373,13 +515,15 @@ fn compare_rsa_material(
         || (actual_oid == RSASSA_PSS && actual_parameters.is_some_and(|value| !sequence(value)))
         || (expected_oid == RSASSA_PSS && parameters.is_some_and(|value| !sequence(value)))
     {
-        return KeyAssociation::Unproven;
+        return Ok(KeyAssociation::Unproven);
     }
-    let (Ok(left), Ok(right)) = (
-        structured_pkix::key::rsa::read(actual, execution),
-        structured_pkix::key::rsa::read(expected.key(), execution),
-    ) else {
-        return KeyAssociation::Unproven;
+    let left = match structured_pkix::key::rsa::read(actual, query) {
+        Ok(key) => key,
+        Err(error) => return refused(&error),
+    };
+    let right = match structured_pkix::key::rsa::read(expected.key(), query) {
+        Ok(key) => key,
+        Err(error) => return refused(&error),
     };
     let components = if left.modulus().as_bytes() == right.modulus().as_bytes()
         && left.exponent().as_bytes() == right.exponent().as_bytes()
@@ -393,46 +537,53 @@ fn compare_rsa_material(
     // equal components do not prove equal effective algorithm restrictions.
     // This Same/Mismatch/Unproven classification is product reporting.
     // https://www.rfc-editor.org/rfc/rfc4055#section-3.3
-    if components == KeyAssociation::Same
-        && (actual_oid != expected_oid
-            || (actual_oid == RSASSA_PSS && actual_parameters != parameters))
-    {
-        KeyAssociation::Unproven
-    } else {
-        components
-    }
+    Ok(
+        if components == KeyAssociation::Same
+            && (actual_oid != expected_oid
+                || (actual_oid == RSASSA_PSS && actual_parameters != parameters))
+        {
+            KeyAssociation::Unproven
+        } else {
+            components
+        },
+    )
 }
 
 #[cfg(feature = "rustcrypto")]
 #[inline]
 fn compare_dsa_material(
-    actual: structured_pkix::PublicKeyInfo<'_>,
+    actual: PublicKeyInfo<'_>,
     expected: EffectiveKey<'_>,
-    execution: &structured_asn1::memory::Execution<'_>,
-) -> KeyAssociation {
+    query: &Execution<'_>,
+) -> Result<KeyAssociation, DsigError> {
     use structured_pkix::key::dsa;
     // RFC 3279 §2.3.2: y alone is not a DSA key; the effective p/q/g
-    // may come from the checked path rather than the subject's SPKI.
+    // may come from the checked path rather than the subject's SPKI, and
+    // are then read under that certificate's parser session.
     // https://www.rfc-editor.org/rfc/rfc3279#section-2.3.2
-    let (Ok(actual), Ok(expected)) = (
-        dsa::read(EffectiveKey::standing(actual), execution),
-        dsa::read(expected, execution),
-    ) else {
-        return KeyAssociation::Unproven;
+    let actual = match dsa::read(EffectiveKey::standing(actual), query) {
+        Ok(key) => key,
+        Err(error) => return refused(&error),
+    };
+    let expected = match dsa::read(expected, query) {
+        Ok(key) => key,
+        Err(error) => return refused(&error),
     };
     let (Some(actual_params), Some(expected_params)) = (actual.parameters(), expected.parameters())
     else {
-        return KeyAssociation::Unproven;
+        return Ok(KeyAssociation::Unproven);
     };
-    if actual.y().as_bytes() == expected.y().as_bytes()
-        && actual_params.p().as_bytes() == expected_params.p().as_bytes()
-        && actual_params.q().as_bytes() == expected_params.q().as_bytes()
-        && actual_params.g().as_bytes() == expected_params.g().as_bytes()
-    {
-        KeyAssociation::Same
-    } else {
-        KeyAssociation::Mismatch
-    }
+    Ok(
+        if actual.y().as_bytes() == expected.y().as_bytes()
+            && actual_params.p().as_bytes() == expected_params.p().as_bytes()
+            && actual_params.q().as_bytes() == expected_params.q().as_bytes()
+            && actual_params.g().as_bytes() == expected_params.g().as_bytes()
+        {
+            KeyAssociation::Same
+        } else {
+            KeyAssociation::Mismatch
+        },
+    )
 }
 
 #[cfg(feature = "rustcrypto")]
