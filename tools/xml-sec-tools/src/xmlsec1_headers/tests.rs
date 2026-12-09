@@ -72,6 +72,28 @@ fn the_default_flags_are_documented_as_a_runtime_setting() {
     );
 }
 
+/// The Windows `TSTR` helpers are declared with the UTF-16 strings the
+/// library takes and returns, whatever the consumer's `UNICODE` define, so a
+/// narrow string passed by a consumer without it is a type error rather than
+/// a read past its end; the other conversions keep their declarations.
+#[test]
+fn the_tstr_helpers_declare_the_utf16_strings_the_library_takes() {
+    let header = concat!(
+        "XMLSEC_EXPORT xmlChar*           xmlSecWin32ConvertUnicodeToUtf8  (LPCWSTR str);\n",
+        "XMLSEC_EXPORT xmlChar*           xmlSecWin32ConvertTstrToUtf8     (LPCTSTR str);\n",
+        "XMLSEC_EXPORT LPTSTR             xmlSecWin32ConvertUtf8ToTstr     (const xmlChar*  str);\n",
+    );
+    let adapted = String::from_utf8(adapted(header.as_bytes()).expect("UTF-8")).expect("UTF-8");
+    assert_eq!(
+        adapted,
+        concat!(
+            "XMLSEC_EXPORT xmlChar*           xmlSecWin32ConvertUnicodeToUtf8  (LPCWSTR str);\n",
+            "XMLSEC_EXPORT xmlChar*           xmlSecWin32ConvertTstrToUtf8     (LPCWSTR str);\n",
+            "XMLSEC_EXPORT LPWSTR             xmlSecWin32ConvertUtf8ToTstr     (const xmlChar*  str);\n",
+        )
+    );
+}
+
 /// A directory holding every header with its own name as content.
 fn installed(dir: &std::path::Path) {
     for header in HEADERS {

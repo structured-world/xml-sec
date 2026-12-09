@@ -1459,7 +1459,7 @@ fn request_selections_reach_the_compiled_snapshots() {
         "XmlSecCompatible",
         "[profiles.team.verification.request_selections]\n\
          same_document_id_semantics=['XmlSecVisa3d']\n\
-         ecdsa_signature_value_encodings=[]\nmanifest_processing=[]",
+         ecdsa_signature_value_encodings=[]\nrsa_pkcs1_digest_infos=[]\nmanifest_processing=[]",
     );
     // Every set is narrowed to exactly what the layer lists.
     assert_eq!(
@@ -1467,6 +1467,7 @@ fn request_selections_reach_the_compiled_snapshots() {
         RequestSelections {
             same_document_id_semantics: BTreeSet::from([SameDocumentIdSemantics::XmlSecVisa3d]),
             ecdsa_signature_value_encodings: BTreeSet::new(),
+            rsa_pkcs1_digest_infos: BTreeSet::new(),
             manifest_processing: BTreeSet::new(),
         }
     );

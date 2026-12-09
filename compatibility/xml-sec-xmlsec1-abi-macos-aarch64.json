@@ -136,6 +136,102 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecBnAdd",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnBlobSetNodeValue",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnCompare",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnCompareReverse",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnCreate",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnDestroy",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnDiv",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnFinalize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnFromDecString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnFromHexString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnFromString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnGetData",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnGetNodeValue",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnGetSize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnInitialize",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnMul",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnPrependZeroIfMsbSet",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnReverse",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnSetData",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnSetNodeValue",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnToDecString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnToHexString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnToString",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecBnZero",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecBufferAppend",
       "kind": "function"
     },

@@ -159,6 +159,10 @@ jobs:
       # so every operating system repeats the store's concurrency contract.
       - name: Qualify policy reload concurrency
         run: cargo nextest run -p xml-sec-config --test store --stress-count 100
+      # The code-page conversions exist only in the Windows build.
+      - name: Qualify the Windows string conversions
+        if: runner.os == 'Windows'
+        run: cargo nextest run -p xml-sec-xmlsec1 --lib -E 'test(/^ffi::win32::/)'
       # Each platform's own C and C++ compilers and loader; the programs link
       # the libraries under test and nothing else.
       - name: Qualify the C ABI round trips

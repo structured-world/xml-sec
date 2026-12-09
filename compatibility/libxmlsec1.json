@@ -219,7 +219,7 @@
     },
     "planned-c-functions": {
       "outcome": "planned",
-      "rationale": "The libxmlsec1-compatible headers declare this function as libxmlsec1 does, but the library does not define it yet, so a program using it fails to link: the big-number API of bn.h, the Windows conversion helpers of xmltree.h and the XSLT transform klass.",
+      "rationale": "The libxmlsec1-compatible headers declare this function as libxmlsec1 does, but the library does not define it yet, so a program using it fails to link: the XSLT transform klass.",
       "evidence": "c-library-surface"
     },
     "planned-c-klasses": {
@@ -25742,6 +25742,15 @@
     },
     {
       "kind": "cli-option",
+      "name": "--rsa-pkcs1-allow-absent-digest-params",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam rsaPkcs1AllowAbsentDigestParamsParam = { xmlSecAppCmdLineTopicDSigCommon, \"--rsa-pkcs1-allow-absent-digest-params\", NULL, \"--rsa-pkcs1-allow-absent-digest-params\" \"\\n\\taccept RSA PKCS#1 v1.5 signatures where the DigestInfo digest algorithm\" \"\\n\\tparameters are absent instead of ASN.1 NULL, as created by some older\" \"\\n\\timplementations (currently only supported by the OpenSSL backend).\", xmlSecAppCmdLineParamTypeFlag, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "only_in": "master",
+      "classification": "native-cli-behavior-options",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "cli-option",
       "name": "--session-key",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam sessionKeyParam = { xmlSecAppCmdLineTopicDSigSign | xmlSecAppCmdLineTopicEncEncrypt, \"--session-key\", NULL, \"--session-key <keyKlass>-<keySize>\" \"\\n\\tgenerate new session <keyKlass> key of <keySize> bits size\" \"\\n\\t(for example, \\\"--session des-192\\\" generates a new 192 bits\" \"\\n\\tDES key for DES3 encryption)\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagNone, NULL };",
@@ -26680,7 +26689,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26690,7 +26699,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26700,7 +26709,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26710,7 +26719,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26720,7 +26729,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26730,7 +26739,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26740,7 +26749,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26750,7 +26759,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26760,7 +26769,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26770,7 +26779,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26780,7 +26789,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26790,7 +26799,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26800,7 +26809,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26810,7 +26819,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26820,7 +26829,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26830,7 +26839,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26840,7 +26849,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26850,7 +26859,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26860,7 +26869,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26870,7 +26879,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26880,7 +26889,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26890,7 +26899,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26900,7 +26909,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -26910,7 +26919,7 @@
       "conditions": [
         "#ifndef XMLSEC_BN_H"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33354,7 +33363,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33365,7 +33374,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33376,7 +33385,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33387,7 +33396,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33398,7 +33407,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33409,7 +33418,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33420,7 +33429,7 @@
         "#ifndef XMLSEC_XMLTREE_H",
         "#if defined(XMLSEC_WINDOWS)"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -39829,6 +39838,19 @@
     },
     {
       "kind": "macro",
+      "name": "XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS",
+      "source": "include/xmlsec/xmldsig.h",
+      "detail": "#define XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS 0x00000100",
+      "conditions": [
+        "#ifndef XMLSEC_XMLDSIG_H",
+        "#ifndef XMLSEC_NO_XMLDSIG"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "macro",
       "name": "XMLSEC_DSIG_FLAGS_STORE_MANIFEST_REFERENCES",
       "source": "include/xmlsec/xmldsig.h",
       "detail": "#define XMLSEC_DSIG_FLAGS_STORE_MANIFEST_REFERENCES 0x00000004",
@@ -43254,6 +43276,18 @@
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
       "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "#define XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS 0x00000010",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
     },
     {
       "kind": "macro",

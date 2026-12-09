@@ -75,6 +75,7 @@ pub mod error;
 #[cfg(feature = "xmldsig")]
 pub use api::{SharedSecurity, XmlSecurity};
 mod hard_limits;
+pub mod integer;
 // These XML parser kernels are checksum-pinned in scripts/import-xml-backends.sh.
 // Embedding the maintained sources also preserves the patch for package users.
 // Upstream navigation/construction APIs not used by this adapter stay private.

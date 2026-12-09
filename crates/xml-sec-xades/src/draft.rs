@@ -144,9 +144,19 @@ impl Draft {
         if value.is_negative() {
             return Err(ValueError::Negative);
         }
-        work.charge_work(value.as_bytes().len() as u64)
-            .map_err(DraftError::from)?;
-        let decimal = xml_sec::xmldsig::unsigned_decimal(value.as_bytes());
+        // The value's own length is the limit, so only the caller's account
+        // can refuse the conversion it charges.
+        let magnitude = value.as_bytes();
+        let decimal = structured_asn1::unsigned::to_digits(
+            magnitude,
+            structured_asn1::unsigned::Radix::DECIMAL,
+            magnitude.len(),
+            work,
+        )
+        .map_err(|error| match error {
+            structured_asn1::unsigned::FormatError::Resource(reason) => DraftError::from(reason),
+            _ => DraftError::from(structured_asn1::memory::MemoryError::LimitExceeded),
+        })?;
         self.value_text(&decimal, Datatype::String, work)
     }
 

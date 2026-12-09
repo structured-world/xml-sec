@@ -22,8 +22,10 @@ const XMLENC_CORPORA: [&str; 8] = [
     "xmlenc/keys/dhx",
 ];
 
-const CURATED: [&str; 23] = [
+const CURATED: [&str; 25] = [
     "xmldsig/aleksey-xmldsig-01/enveloping-rsa-x509chain.xml",
+    "xmldsig/aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-absent-digest-params.xml",
+    "xmldsig/aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-absent-digest-params-bad-digest.xml",
     "xmldsig/aleksey-xmldsig-01/enveloped-x509-digest-sha256.xml",
     "xmldsig/aleksey-xmldsig-01/enveloping-sha256-dsa2048-sha256.tmpl",
     "xmldsig/aleksey-xmldsig-01/enveloping-sha256-dsa2048-sha256.xml",

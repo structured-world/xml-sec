@@ -15,6 +15,13 @@ those headers hand out the backend's own objects, and the library consumes no
 C library. C code reaches the same algorithms and key loading through the
 generic `xmlSecCrypto*`, `xmlSecCryptoApp*` and klass identity entry points.
 
+On Windows the library is libxmlsec1's default `UNICODE` build:
+`xmlSecWin32ConvertTstrToUtf8` and `xmlSecWin32ConvertUtf8ToTstr` take and
+return UTF-16 strings, and the headers declare them as `LPCWSTR` and `LPWSTR`
+rather than `LPCTSTR` and `LPTSTR`, so a program built without `UNICODE` passes
+wide strings to them or fails to compile, instead of handing narrow ones to a
+UTF-16 reader.
+
 The library runs every operation under its libxmlsec1-compatible policy. A C
 deployment narrows it with `xsPolicyRestrict` (`xmlsec/xs_policy.h`), passing
 the bytes of an [`xml-sec-config` document](policy-configuration.md) and the

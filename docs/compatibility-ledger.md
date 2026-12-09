@@ -92,7 +92,8 @@ it does not: an item classified planned or intentionally unsupported must not
 be offered, and an offered item must have a behavior outcome. Offered means a
 core parser or reader accepts the URI, or a klass the C library registers
 carries it; the library's ABI snapshot exports the function, or the klass
-getter returns a klass; a command of the `xmlsec1` binary accepts the option
+getter returns a klass (a declaration only Windows builds have is judged by
+the Windows snapshot); a command of the `xmlsec1` binary accepts the option
 (its command option lists are what it implements); the C key loader loads the
 key format. The C library's half of the checks runs in its own crate
 (`xml-sec-xmlsec1`, `ffi::ledger`), against its initialized klass registry and

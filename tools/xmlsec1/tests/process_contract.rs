@@ -110,6 +110,37 @@ fn opc_relationship_cli_uses_the_2012_contract() {
 }
 
 #[test]
+fn absent_digest_info_parameters_verify_only_with_the_option() {
+    // libxmlsec1 master's vectors: an RSA PKCS#1 v1.5 signature whose
+    // DigestInfo omits the NULL parameters fails by default and verifies with
+    // --rsa-pkcs1-allow-absent-digest-params, which still refuses a wrong
+    // digest and still accepts the standard encoding.
+    let root = project_root();
+    let vector = |name: &str| {
+        root.join(format!(
+            "tests/fixtures/xmldsig/aleksey-xmldsig-01/{name}.xml"
+        ))
+    };
+    let verify = |name: &str, allow: bool| {
+        let mut command = Command::new(binary());
+        command.args(["verify", "--pubkey-pem"]);
+        command.arg(root.join("tests/fixtures/keys/rsa/rsa-2048-pubkey.pem"));
+        if allow {
+            command.arg("--rsa-pkcs1-allow-absent-digest-params");
+        }
+        command.arg(vector(name)).output().unwrap().status.success()
+    };
+    let absent = "enveloping-sha256-rsa-sha256-absent-digest-params";
+    assert!(!verify(absent, false));
+    assert!(verify(absent, true));
+    assert!(!verify(
+        "enveloping-sha256-rsa-sha256-absent-digest-params-bad-digest",
+        true
+    ));
+    assert!(verify("enveloping-sha256-rsa-sha256", true));
+}
+
+#[test]
 fn url_maps_do_not_authorize_external_key_retrieval() {
     // Reference payload authorization must not grant key-source authorization.
     // Same-document X509Data retrieval remains a supported metadata path.

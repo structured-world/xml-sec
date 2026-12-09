@@ -472,14 +472,9 @@ fn profile_policies(
             rsa_keys.minimum_modulus_bits = LIBXMLSEC1_MODULUS_FLOOR_BITS;
         }
     }
-    // libxmlsec1 refuses a relationship transform with more than
-    // `XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS` (100) `SourceId` selectors, which
-    // bounds its linear selector lookups. The canonical profiles bound that
-    // selection by its node-filter work budget instead, so only the
-    // compatibility profiles take the count.
     if compatibility {
-        verification.resources.max_relationship_source_ids = LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS;
-        signing.resources.max_relationship_source_ids = LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS;
+        libxmlsec1_resource_limits(&mut verification.resources);
+        libxmlsec1_resource_limits(&mut signing.resources);
         #[cfg(feature = "xmlenc")]
         for resources in [
             encryption.as_mut().map(|policy| &mut policy.resources),
@@ -488,7 +483,7 @@ fn profile_policies(
         .into_iter()
         .flatten()
         {
-            resources.max_relationship_source_ids = LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS;
+            libxmlsec1_resource_limits(resources);
         }
     }
     // libxmlsec1 reads an `InclusiveNamespaces` without `PrefixList` as
@@ -526,9 +521,31 @@ fn profile_policies(
     }
 }
 
+/// The counts libxmlsec1 bounds that the canonical profiles bound by work
+/// budgets or hard ceilings instead. libxmlsec1 refuses a relationship
+/// transform with more than `XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS` `SourceId`
+/// selectors, which bounds its linear selector lookups, and writes and reads
+/// integers as digits only up to `XMLSEC_BN_TO_STRING_MAX_SIZE` octets and
+/// `XMLSEC_BN_FROM_STRING_MAX_LEN` bytes, which bound its quadratic
+/// conversions.
+fn libxmlsec1_resource_limits(resources: &mut super::ResourcePolicy) {
+    resources.max_relationship_source_ids = LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS;
+    resources.max_big_integer_bytes = LIBXMLSEC1_BIG_INTEGER_BYTES;
+    resources.max_big_integer_text_bytes = LIBXMLSEC1_BIG_INTEGER_TEXT_BYTES;
+}
+
 /// The `SourceId` selectors libxmlsec1 accepts in one relationship transform
 /// (`XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS`, `include/xmlsec/private.h`).
 const LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS: usize = 100;
+
+/// The largest integer libxmlsec1 writes as digits, in octets
+/// (`XMLSEC_BN_TO_STRING_MAX_SIZE`, `include/xmlsec/private.h`).
+const LIBXMLSEC1_BIG_INTEGER_BYTES: usize = 256;
+
+/// The longest digit string libxmlsec1 reads as an integer
+/// (`XMLSEC_BN_FROM_STRING_MAX_LEN`, `include/xmlsec/private.h`): the radix 2
+/// writing of its largest written integer.
+const LIBXMLSEC1_BIG_INTEGER_TEXT_BYTES: usize = LIBXMLSEC1_BIG_INTEGER_BYTES * 8;
 
 /// The smallest RSA modulus the compatibility profiles take: what libxmlsec1
 /// accepts through OpenSSL, which refuses RSA keys below

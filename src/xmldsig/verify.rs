@@ -4250,8 +4250,40 @@ impl VerifyingKey for PolicyVerifyingKey<'_, '_> {
         data: &[u8],
         signature: &[u8],
     ) -> Result<bool, DsigError> {
-        self.key
-            .verify_with_policy(&self.scope, algorithm, context, data, signature)
+        let verified =
+            self.key
+                .verify_with_policy(&self.scope, algorithm, context, data, signature)?;
+        if verified
+            || self.scope.policy().rsa_pkcs1_digest_info
+                != crate::policy::RsaPkcs1DigestInfo::AbsentParametersAccepted
+            || !context.as_bytes().is_empty()
+        {
+            return Ok(verified);
+        }
+        // A signature the standard check refused may still carry a DigestInfo
+        // without parameters, which the policy admits; the built-in backends
+        // check that form with the key's SPKI. A provider that verifies with
+        // its own module (aws-lc-fips) never reaches this key hook and keeps
+        // refusing the form, as libxmlsec1's backends other than OpenSSL do;
+        // NULL-parameter signatures verify there as usual.
+        #[cfg(feature = "rustcrypto")]
+        {
+            let Some(spki) = self.key.verification_spki(algorithm)? else {
+                return Ok(false);
+            };
+            super::signature::verify_rsa_pkcs1_absent_digest_parameters(
+                algorithm,
+                spki,
+                data,
+                signature,
+                self.scope.certificates(),
+            )
+            .map_err(DsigError::Crypto)
+        }
+        #[cfg(not(feature = "rustcrypto"))]
+        {
+            Ok(false)
+        }
     }
     fn validate_policy(&self, scope: &VerificationScope<'_>) -> Result<(), DsigError> {
         self.key.validate_policy(scope)

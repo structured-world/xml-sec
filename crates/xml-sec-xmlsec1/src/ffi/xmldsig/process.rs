@@ -16,7 +16,7 @@ use xml_sec::document::external::ExternalNode;
 use xml_sec::key_establishment::EstablishedEncapsulation;
 use xml_sec::policy::{
     EcdsaSignatureValueEncoding, EmptyDigestInput, ManifestProcessing, PolicyViolation,
-    SameDocumentIdSemantics, SigningPolicy, VerificationPolicy,
+    RsaPkcs1DigestInfo, SameDocumentIdSemantics, SigningPolicy, VerificationPolicy,
 };
 use xml_sec::xmldsig::{
     DsigStatus, FailureReason, HmacSigningKey, HmacVerificationKey, KeptInputs, ReferenceResult,
@@ -60,10 +60,12 @@ use super::super::xmltree::{
 };
 use super::{
     FAILURE_KEY_NOT_FOUND, FAILURE_REFERENCE, FAILURE_SIGNATURE, FAILURE_UNKNOWN,
-    FLAGS_ALLOW_EMPTY_INPUT_DSIG, FLAGS_IGNORE_MANIFESTS, FLAGS_STORE_MANIFEST_REFERENCES,
+    FLAGS_ALLOW_EMPTY_INPUT_DSIG, FLAGS_IGNORE_MANIFESTS,
+    FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, FLAGS_STORE_MANIFEST_REFERENCES,
     FLAGS_STORE_SIGNATURE, FLAGS_STORE_SIGNEDINFO_REFERENCES, FLAGS_USE_ASN1_SIGNATURE_VALUES,
     FLAGS_USE_VISA3D_HACK, ORIGIN_MANIFEST, ORIGIN_SIGNED_INFO, STATUS_INVALID, STATUS_SUCCEEDED,
-    STATUS_UNKNOWN, TRANSFORMCTX_ASN1_SIGNATURE_VALUES, XmlSecDSigCtx, XmlSecDSigReferenceCtx,
+    STATUS_UNKNOWN, TRANSFORMCTX_ASN1_SIGNATURE_VALUES,
+    TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, XmlSecDSigCtx, XmlSecDSigReferenceCtx,
     xmlSecDSigReferenceCtxCreate, xmlSecDSigReferenceCtxDestroy,
 };
 
@@ -324,6 +326,9 @@ unsafe fn process_signature_node(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) ->
         if ctx.flags & FLAGS_ALLOW_EMPTY_INPUT_DSIG != 0 {
             ctx.transform_ctx.flags |= super::super::transforms::ctx::FLAGS_ALLOW_EMPTY_INPUT;
         }
+        if ctx.flags & FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS != 0 {
+            ctx.transform_ctx.flags |= TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS;
+        }
         ctx.id = attribute(node, "Id");
 
         let Some((signed_info, sign_value, key_info)) =
@@ -368,6 +373,24 @@ unsafe fn run_operation(
     // SAFETY: the context's read reference contexts and a live node.
     unsafe {
         if run_pre_execute_callbacks(ctx) < 0 {
+            return -1;
+        }
+        // libxmlsec1 reads the request for absent DigestInfo parameters from
+        // the SignedInfo transform context when it verifies, after its
+        // pre-execute callback: the signature context's flag set it there, or
+        // the caller or the callback did.
+        if ctx.transform_ctx.flags & TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS != 0
+            && let OperationPolicies::Verify(policy) = &mut policies
+            && let Err(violation) = Arc::make_mut(policy)
+                .select_rsa_pkcs1_digest_info(RsaPkcs1DigestInfo::AbsentParametersAccepted)
+        {
+            errors::report(
+                here!("xmlSecDSigCtxProcessSignatureNode"),
+                std::ptr::null(),
+                std::ptr::null(),
+                errors::R_INVALID_CONFIG,
+                &violation.to_string(),
+            );
             return -1;
         }
         // The core's run is the rest of the operation the key read began.

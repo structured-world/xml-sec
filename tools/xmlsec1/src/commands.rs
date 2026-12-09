@@ -1488,6 +1488,7 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
             ..TransformPolicy::default()
         },
         ecdsa_signature_value_encoding: ecdsa_signature_value_encoding(invocation),
+        rsa_pkcs1_digest_info: rsa_pkcs1_digest_info(invocation),
         resources: xmlsec_compatibility_resources(invocation),
         ..VerificationPolicy::default()
     };
@@ -1550,6 +1551,14 @@ fn ecdsa_signature_value_encoding(invocation: &Invocation) -> EcdsaSignatureValu
         EcdsaSignatureValueEncoding::XmlSecAsn1Der
     } else {
         EcdsaSignatureValueEncoding::XmlDsig
+    }
+}
+
+fn rsa_pkcs1_digest_info(invocation: &Invocation) -> xml_sec::policy::RsaPkcs1DigestInfo {
+    if invocation.flag("rsa-pkcs1-allow-absent-digest-params") {
+        xml_sec::policy::RsaPkcs1DigestInfo::AbsentParametersAccepted
+    } else {
+        xml_sec::policy::RsaPkcs1DigestInfo::NullParameters
     }
 }
 

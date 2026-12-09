@@ -256,6 +256,13 @@ pub(crate) const OPTION_SPECS: &[OptionSpec] = &[
     option_spec!("url-map", [], VALUE, true, MULTIPLE),
     option_spec!("enable-visa3d-hack", [], FLAG, false, SINGLE),
     option_spec!("enable-asn1-signatures-hack", [], FLAG, false, SINGLE),
+    option_spec!(
+        "rsa-pkcs1-allow-absent-digest-params",
+        [],
+        FLAG,
+        false,
+        SINGLE
+    ),
     option_spec!("help", ["h"], FLAG, false, SINGLE),
 ];
 
@@ -299,6 +306,9 @@ pub(crate) const SIGN_OPTIONS: &[&str] = &[
     "url-map",
     "enable-visa3d-hack",
     "enable-asn1-signatures-hack",
+    // A verification setting libxmlsec1 accepts for signing too, where it
+    // changes nothing: signing always writes NULL DigestInfo parameters.
+    "rsa-pkcs1-allow-absent-digest-params",
     "max-key-info-children",
 ];
 pub(crate) const VERIFY_OPTIONS: &[&str] = &[
@@ -332,6 +342,7 @@ pub(crate) const VERIFY_OPTIONS: &[&str] = &[
     "url-map",
     "enable-visa3d-hack",
     "enable-asn1-signatures-hack",
+    "rsa-pkcs1-allow-absent-digest-params",
     "max-key-info-children",
 ];
 pub(crate) const ENCRYPT_OPTIONS: &[&str] = &[

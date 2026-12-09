@@ -439,6 +439,8 @@ fn resources(a: &ResourcePolicy, b: &ResourcePolicy) -> ResourcePolicy {
         max_key_info_children,
         max_base64_transform_input_bytes,
         max_base64_transform_output_bytes,
+        max_big_integer_bytes,
+        max_big_integer_text_bytes,
         max_xpath_expressions,
         max_xpath_expression_bytes,
         max_xpath_expression_complexity,
@@ -594,6 +596,9 @@ fn verification(
             a.ecdsa_signature_value_encoding,
             b.ecdsa_signature_value_encoding,
         )?,
+        // Absent DigestInfo parameters are accepted only when both layers
+        // accept them: the narrower encoding set wins.
+        rsa_pkcs1_digest_info: a.rsa_pkcs1_digest_info.min(b.rsa_pkcs1_digest_info),
         key_trust: key_trust(&a.key_trust, &b.key_trust)?,
         key_sources: key_sources(a.key_sources, b.key_sources),
         uris: uris(a.uris, b.uris),

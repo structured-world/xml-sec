@@ -1,10 +1,11 @@
 //! `xmlsec1-headers [--check]`: the generic `xmlsec/*.h` headers of
-//! `xml-sec-xmlsec1` are the oracle libxmlsec1's installed headers with two
+//! `xml-sec-xmlsec1` are the oracle libxmlsec1's installed headers with a few
 //! edits, so C sources see the declarations, layouts and macros they were
 //! written against: libxml2's headers are replaced by the library's own tree
-//! header (`xs_tree.h`), and the functions that read a file or an external
+//! header (`xs_tree.h`), the functions that read a file or an external
 //! entity themselves or take a libxml2 parser context ([`NOT_OFFERED`]) are
-//! left out. The string
+//! left out, and the Windows `TSTR` helpers declare the UTF-16 strings the
+//! library takes ([`ABI_EDITS`]). The string
 //! constants those headers declare (`strings.h`) carry the bytes the oracle
 //! library exports under the same names, read from its shared library; its
 //! `version.h` numbers become the crate's version module and the `Version:`
@@ -116,10 +117,28 @@ pub(crate) const DOC_EDITS: [(&str, &str); 1] = [(
     " * changed at runtime by setting the flags field of the",
 )];
 
+/// Declarations of libxmlsec1's headers whose types follow the consumer's
+/// `UNICODE` define, with the declaration of the type the library implements.
+/// libxmlsec1 fixes the width of its `TSTR` when it is built, by default with
+/// `UNICODE` on Windows; this library is always that build, so its headers
+/// declare UTF-16 strings and a consumer without `UNICODE` cannot pass narrow
+/// ones unnoticed.
+pub(crate) const ABI_EDITS: [(&str, &str); 2] = [
+    (
+        "XMLSEC_EXPORT xmlChar*           xmlSecWin32ConvertTstrToUtf8     (LPCTSTR str);",
+        "XMLSEC_EXPORT xmlChar*           xmlSecWin32ConvertTstrToUtf8     (LPCWSTR str);",
+    ),
+    (
+        "XMLSEC_EXPORT LPTSTR             xmlSecWin32ConvertUtf8ToTstr     (const xmlChar*  str);",
+        "XMLSEC_EXPORT LPWSTR             xmlSecWin32ConvertUtf8ToTstr     (const xmlChar*  str);",
+    ),
+];
+
 /// `header` with libxml2's includes replaced by one include of the tree
 /// header, every declaration of a [`NOT_OFFERED`] function replaced by a
-/// comment saying so, every [`FIELD_READS`] line read through the accessor
-/// and every [`DOC_EDITS`] line restated.
+/// comment saying so, every [`FIELD_READS`] line read through the accessor,
+/// every [`DOC_EDITS`] line restated and every [`ABI_EDITS`] declaration
+/// given the library's types.
 pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
     let text = std::str::from_utf8(header).map_err(|_| "a header is not UTF-8")?;
     let mut lines = Vec::new();
@@ -152,6 +171,7 @@ pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
         if let Some((_, replacement)) = FIELD_READS
             .iter()
             .chain(&DOC_EDITS)
+            .chain(&ABI_EDITS)
             .find(|(original, _)| *original == body)
         {
             lines.push(format!("{replacement}{}", &line[body.len()..]));

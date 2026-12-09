@@ -4128,28 +4128,7 @@ pub(crate) fn certificate_metadata(
     let issuer_dn = shared_name_text(cert.tbs().issuer(), session)?;
     let serial_number = cert.tbs().serial().as_bytes().to_vec();
     let serial_number_hex = format_x509_serial_value_hex(&serial_number);
-    // The decimal conversion is quadratic in the serial's length, and a parsed
-    // certificate's serial is not yet bounded: its work is charged first.
-    let serial_work = (serial_number.len() as u64)
-        .checked_mul(serial_number.len() as u64)
-        .ok_or_else(|| {
-            session.parse_failure(structured_pkix::Error::resource(
-                structured_asn1::memory::MemoryError::WorkExceeded,
-                "certificate.serial_number",
-                0,
-            ))
-        })?;
-    session
-        .memory()
-        .charge_work(serial_work)
-        .map_err(|reason| {
-            session.parse_failure(structured_pkix::Error::resource(
-                reason,
-                "certificate.serial_number",
-                0,
-            ))
-        })?;
-    let serial_number_decimal = format_x509_serial_decimal(&serial_number);
+    let serial_number_decimal = certificate_serial_decimal(&serial_number, session)?;
 
     let subject_key_identifier = cert
         .tbs()
@@ -4283,47 +4262,55 @@ fn format_x509_serial_value_hex(serial: &[u8]) -> String {
 /// an `xsd:integer` such as `X509SerialNumber` carries (`XMLDSig` 1.1 section
 /// 4.5.4.1). Leading zero octets do not change the value.
 ///
+/// # Errors
+///
+/// [`crate::integer::FormatError::Resource`] when the allocator cannot hold
+/// the digits.
+///
 /// # Examples
 ///
 /// ```
-/// assert_eq!(xml_sec::xmldsig::unsigned_decimal(&[0x01, 0x00]), "256");
-/// assert_eq!(xml_sec::xmldsig::unsigned_decimal(&[]), "0");
+/// assert_eq!(xml_sec::xmldsig::unsigned_decimal(&[0x01, 0x00]).unwrap(), "256");
+/// assert_eq!(xml_sec::xmldsig::unsigned_decimal(&[]).unwrap(), "0");
 /// ```
-#[must_use]
-pub fn unsigned_decimal(magnitude: &[u8]) -> String {
+pub fn unsigned_decimal(magnitude: &[u8]) -> Result<String, crate::integer::FormatError> {
     format_x509_serial_decimal(magnitude)
 }
 
 /// The decimal text of the unsigned big-endian serial value `serial`, the
 /// form `X509SerialNumber` carries (`XMLDSig` 1.1 section 4.5.4.1:
-/// `xsd:integer`).
-fn format_x509_serial_decimal(serial: &[u8]) -> String {
-    // The last decimal digit of `value`.
-    fn last_digit(value: u32) -> u8 {
-        u8::try_from(value % 10).expect("a remainder of division by 10 fits a byte")
-    }
-    // Little-endian decimal digits, multiplied by 256 per input octet.
-    let mut digits = vec![0_u8];
-    for byte in serial {
-        let mut carry = u32::from(*byte);
-        for digit in &mut digits {
-            let value = u32::from(*digit) * 256 + carry;
-            *digit = last_digit(value);
-            carry = value / 10;
-        }
-        while carry > 0 {
-            digits.push(last_digit(carry));
-            carry /= 10;
-        }
-    }
-    while digits.len() > 1 && digits.last() == Some(&0) {
-        digits.pop();
-    }
-    digits
-        .iter()
-        .rev()
-        .map(|digit| char::from(b'0' + digit))
-        .collect()
+/// `xsd:integer`). The serial's own length is the limit, so only the
+/// allocator can refuse.
+fn format_x509_serial_decimal(serial: &[u8]) -> Result<String, crate::integer::FormatError> {
+    crate::integer::to_digits(serial, crate::integer::Radix::DECIMAL, serial.len())
+        .map(|digits| String::from(&*digits))
+}
+
+/// The decimal text of a parsed certificate's `serial`. The conversion is
+/// quadratic in the serial's length, and a parsed serial is not yet bounded:
+/// its work is charged to `session` first.
+fn certificate_serial_decimal(
+    serial: &[u8],
+    session: &super::pkix::CertificateSession,
+) -> Result<String, ParseError> {
+    use structured_asn1::memory::MemoryError;
+    let refuse = |reason: MemoryError| {
+        session.parse_failure(structured_pkix::Error::resource(
+            reason,
+            "certificate.serial_number",
+            0,
+        ))
+    };
+    let work = (serial.len() as u64)
+        .checked_mul(serial.len() as u64)
+        .ok_or_else(|| refuse(MemoryError::WorkExceeded))?;
+    session.memory().charge_work(work).map_err(refuse)?;
+    format_x509_serial_decimal(serial).map_err(|error| {
+        refuse(match error {
+            crate::integer::FormatError::Resource(reason) => reason,
+            _ => MemoryError::LimitExceeded,
+        })
+    })
 }
 
 fn x509_serial_decimal_bytes(serial: &str) -> Option<[u8; MAX_X509_SERIAL_NUMBER_BYTES]> {

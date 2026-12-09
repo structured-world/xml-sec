@@ -12,7 +12,7 @@ use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::sync::Arc;
 
 use xml_sec::key_manager::{KeyInventory, KeyUsages};
-use xml_sec::policy::{PolicyViolation, SigningPolicy, VerificationPolicy};
+use xml_sec::policy::{PolicyViolation, RsaPkcs1DigestInfo, SigningPolicy, VerificationPolicy};
 use xml_sec::xmldsig::sign::sign_signature_value;
 use xml_sec::xmldsig::verify::verify_signature_value;
 use xml_sec::xmldsig::{SignatureAlgorithm, SignatureContext, SigningKey, VerificationKey};
@@ -28,6 +28,7 @@ use super::super::keys::{
 };
 use super::super::keysdata::{XmlSecKeyDataKlass, check_id};
 use super::super::strings;
+use super::super::xmldsig::TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS;
 use super::super::{contain, policy};
 use super::builtin::klass;
 use super::ctx::run_policy;
@@ -86,20 +87,29 @@ enum RunPolicy {
 
 impl RunPolicy {
     /// The snapshot of `pinned` for `operation`, once it is in force and
-    /// admits `algorithm`: a refused run takes no input at all.
+    /// admits `algorithm`: a refused run takes no input at all. The transform
+    /// context's `flags` select what a request may: a verifying run takes
+    /// `XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS`, as
+    /// libxmlsec1's signature klasses read it from the context they run in.
     fn admit(
         pinned: policy::Pinned,
         operation: c_int,
         algorithm: SignatureAlgorithm,
+        flags: c_uint,
     ) -> Result<Self, PolicyViolation> {
         if operation == OPERATION_SIGN {
             pinned.signing.validate()?;
             pinned.signing.check_signature_algorithm(algorithm)?;
             Ok(Self::Signing(pinned.signing))
         } else {
-            pinned.verification.validate()?;
-            pinned.verification.check_signature_algorithm(algorithm)?;
-            Ok(Self::Verification(pinned.verification))
+            let mut verification = pinned.verification;
+            if flags & TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS != 0 {
+                Arc::make_mut(&mut verification)
+                    .select_rsa_pkcs1_digest_info(RsaPkcs1DigestInfo::AbsentParametersAccepted)?;
+            }
+            verification.validate()?;
+            verification.check_signature_algorithm(algorithm)?;
+            Ok(Self::Verification(verification))
         }
     }
 
@@ -605,7 +615,9 @@ unsafe extern "C" fn execute(
             let Some(pinned) = (unsafe { run_policy(ctx, here) }) else {
                 return -1;
             };
-            match RunPolicy::admit(pinned, object.operation, algorithm) {
+            // SAFETY: a non-null context, as above.
+            let flags = unsafe { (*ctx).flags };
+            match RunPolicy::admit(pinned, object.operation, algorithm, flags) {
                 Ok(run) => signature.policy = Some(run),
                 Err(violation) => {
                     errors::report(
