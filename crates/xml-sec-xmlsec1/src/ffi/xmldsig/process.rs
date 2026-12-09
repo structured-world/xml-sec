@@ -44,7 +44,7 @@ use super::super::transforms::caller::KlassTransforms;
 use super::super::transforms::ctx::{
     ReadResources, ResourceScope, XmlSecTransformCtx, charge_key_info, external_spent,
     leave_unspent, operation_side, read_resource, resource_keys, run_budget, run_pre_executes,
-    run_spent, xmlSecTransformCtxCreateAndAppend, xmlSecTransformCtxExecute,
+    run_spent, serve_side, xmlSecTransformCtxCreateAndAppend, xmlSecTransformCtxExecute,
     xmlSecTransformCtxNodeRead, xmlSecTransformCtxNodesListRead, xmlSecTransformCtxSetUri,
 };
 use super::super::transforms::signatures::signing_key;
@@ -1130,6 +1130,12 @@ unsafe fn read_reference(
     reference.type_ = attribute(node, "Type");
     // SAFETY: live nodes and the reference's own transform context.
     unsafe {
+        // The operation is known before any transform is read: a stylesheet
+        // the Reference holds is read under its side's limits, not under
+        // verification's, which a chain naming no operation yet would serve.
+        if let Some(side) = operation_side(operation) {
+            serve_side(transforms, side);
+        }
         if xmlSecTransformCtxSetUri(transforms, reference.uri, node) < 0 {
             let uri = super::super::tree::c_text(reference.uri).unwrap_or("NULL");
             errors::internal_with(
