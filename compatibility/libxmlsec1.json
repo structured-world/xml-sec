@@ -217,11 +217,6 @@
       "rationale": "Every signature vector is executable and classified by the native public-pipeline suite; full family parity remains planned until its explicitly reported HMAC-MD5 and MD5-signed certificate dependencies are implemented. Its XSLT vectors execute when the optional xslt feature is built.",
       "evidence": "phaos-xmldsig-tests"
     },
-    "planned-c-functions": {
-      "outcome": "planned",
-      "rationale": "The libxmlsec1-compatible headers declare this function as libxmlsec1 does, but the library does not define it yet, so a program using it fails to link: the XSLT transform klass.",
-      "evidence": "c-library-surface"
-    },
     "planned-c-klasses": {
       "outcome": "planned",
       "rationale": "The built-in provider table has no klass of this kind, so its getter reports libxmlsec1's missing-method error and returns null: no provider implements GOST, and the EdDSA, ML-DSA and SLH-DSA klasses over the core's implementations are not provided yet.",
@@ -24843,7 +24838,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H",
         "#ifndef XMLSEC_NO_XSLT"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -33341,7 +33336,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H",
         "#ifndef XMLSEC_NO_XSLT"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",
@@ -33352,7 +33347,7 @@
         "#ifndef XMLSEC_TRANSFORMS_H",
         "#ifndef XMLSEC_NO_XSLT"
       ],
-      "classification": "planned-c-functions"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "export-function",

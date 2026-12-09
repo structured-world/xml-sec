@@ -30,6 +30,8 @@ const HEADER: &str = "crates/xml-sec-capi/include/xml_sec.h";
 const FIPS_ONLY: &str = "xs_provider_new_aws_lc_fips";
 /// The tree functions' header.
 const TREE_HEADER: &str = "crates/xml-sec-libxml2/include/xs_tree.h";
+/// The header of the XSLT security preferences shaped like libxslt's.
+const XSLT_HEADER: &str = "crates/xml-sec-libxslt/include/xs_xslt.h";
 
 /// How the library and the programs are built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,10 +88,16 @@ impl Target {
     pub(crate) const fn headers(self) -> &'static [&'static str] {
         match self {
             Self::Clean => &[HEADER],
-            Self::Libxml2 | Self::Xmlsec1 => &[
+            Self::Libxml2 => &[
                 HEADER,
                 "crates/xml-sec-libxml2/include/xml_sec_libxml2.h",
                 TREE_HEADER,
+            ],
+            Self::Xmlsec1 => &[
+                HEADER,
+                "crates/xml-sec-libxml2/include/xml_sec_libxml2.h",
+                TREE_HEADER,
+                XSLT_HEADER,
             ],
         }
     }
@@ -98,10 +106,11 @@ impl Target {
     fn includes(self) -> Vec<String> {
         if self == Self::Xmlsec1 {
             // Programs include `<xmlsec/...>` from the crate's tree, the tree
-            // header it includes, and the programs' shared `tree.h`.
+            // and XSLT headers it includes, and the programs' shared `tree.h`.
             return [
                 root().join(XMLSEC1_CRATE).join("include"),
                 root().join(TREE_HEADER).with_file_name(""),
+                root().join(XSLT_HEADER).with_file_name(""),
                 root().join(XMLSEC1_CRATE).join("tests/c"),
             ]
             .iter()
@@ -137,6 +146,7 @@ impl Target {
                 "tests/c/bn.c",
                 "tests/c/transforms.c",
                 "tests/c/xpath.c",
+                "tests/c/xslt.c",
                 "tests/c/parser.c",
                 "tests/c/keysdata.c",
                 "tests/c/errors.c",

@@ -29,7 +29,9 @@ const SOURCE_PATHS: [&str; 13] = [
 ];
 const CLI_FEATURES: &str = "benchmark-internals,xslt";
 const LATENCY_FEATURES: &str = "benchmark-internals";
-const BERGSHAMRA_FEATURES: &str = "rustcrypto";
+/// The competitor's command-line binary needs its `cli` feature: cargo skips
+/// a binary whose required features are off without an error.
+const BERGSHAMRA_FEATURES: &str = "rustcrypto,cli";
 const PROFILE_FEATURES: &str = "allocation-profile";
 const NATIVE_FLAGS: [&str; 2] = ["-std=c11", "-O2"];
 
@@ -412,6 +414,14 @@ fn build_engines(
         ],
         &[],
     )?;
+    let bergshamra = bergshamra_binary(target);
+    if !bergshamra.is_file() {
+        return Err(format!(
+            "{} was not built: the competitor's binary needs the features `{BERGSHAMRA_FEATURES}` to cover its required features",
+            bergshamra.display()
+        )
+        .into());
+    }
     // Library level: in-process harnesses from a project outside the product
     // workspace. Timing and allocation counting are separate builds.
     let competitors = "benchmarks/competitors/Cargo.toml";
@@ -456,6 +466,11 @@ fn build_engines(
     })
 }
 
+/// The competitor's command-line binary under the build directory `target`.
+fn bergshamra_binary(target: &Path) -> PathBuf {
+    target.join("competitors/bergshamra/release/bergshamra")
+}
+
 /// The environment the comparison subcommands read their binaries from.
 fn measurement_env(target: &Path, prefix: &Path, built: &Built) -> Vec<(String, String)> {
     let path = |path: PathBuf| path.display().to_string();
@@ -468,10 +483,7 @@ fn measurement_env(target: &Path, prefix: &Path, built: &Built) -> Vec<(String, 
             "BENCH_EXPORT_BIN".to_owned(),
             path(target.join("release/examples/benchmark_latency")),
         ),
-        (
-            "BERGSHAMRA_BIN".to_owned(),
-            path(target.join("competitors/bergshamra/release/bergshamra")),
-        ),
+        ("BERGSHAMRA_BIN".to_owned(), path(bergshamra_binary(target))),
         ("XMLSEC1_BIN".to_owned(), path(prefix.join("bin/xmlsec1"))),
         (
             "LIBRARY_XMLSEC_BIN".to_owned(),

@@ -13,8 +13,11 @@ description = "libxmlsec1 source and extension compatibility over the xml-sec co
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-xml-sec = { path = "../..", default-features = false, features = ["std", "xmldsig", "xmlenc", "c14n", "owned-tree", "rustcrypto", "experimental-pq"] }
+xml-sec = { path = "../..", default-features = false, features = ["std", "xmldsig", "xmlenc", "c14n", "owned-tree", "rustcrypto", "experimental-pq", "xslt"] }
 xml-sec-libxml2 = { path = "../xml-sec-libxml2" }
+# The XSLT security preferences, shaped like libxslt's, that the XSLT
+# transform's interface takes.
+xml-sec-libxslt = { path = "../xml-sec-libxslt" }
 # The restricting layer a C deployment applies with `xsPolicyRestrict`.
 xml-sec-config = { path = "../xml-sec-config", features = ["experimental-pq"] }
 # C `fputs` for debug dumps to a caller's `FILE*`.
@@ -52,6 +55,7 @@ subdirectory = "xmlsec1-rs"
 asset = [
     { from = "include/xmlsec/*.h", to = "xmlsec1-rs/xmlsec" },
     { from = "../xml-sec-libxml2/include/xs_tree.h", to = "xmlsec1-rs" },
+    { from = "../xml-sec-libxslt/include/xs_xslt.h", to = "xmlsec1-rs" },
 ]
 
 [package.metadata.capi.pkg_config]
@@ -61,7 +65,7 @@ description = "libxmlsec1-compatible C interface over the xml-sec core"
 version = "1.3.14"
 # The defines libxmlsec1's xmlsec1.pc emits for the features this build has;
 # the C checks of the repository compile with the same list.
-cflags = "-DXMLSEC_CRYPTO_DYNAMIC_LOADING=1 -DXMLSEC_FUNCTION=__func__ -DXMLSEC_NO_XSLT=1 -DXMLSEC_NO_FTP=1 -DXMLSEC_NO_HTTP=1 -DXMLSEC_NO_GOST=1 -DXMLSEC_NO_GOST2012=1 -DXMLSEC_NO_MLDSA=1 -DXMLSEC_NO_SLHDSA=1 -DXMLSEC_NO_DES=1"
+cflags = "-DXMLSEC_CRYPTO_DYNAMIC_LOADING=1 -DXMLSEC_FUNCTION=__func__ -DXMLSEC_NO_FTP=1 -DXMLSEC_NO_HTTP=1 -DXMLSEC_NO_GOST=1 -DXMLSEC_NO_GOST2012=1 -DXMLSEC_NO_MLDSA=1 -DXMLSEC_NO_SLHDSA=1 -DXMLSEC_NO_DES=1"
 
 [package.metadata.capi.cmake]
 name = "xmlsec1-rs"

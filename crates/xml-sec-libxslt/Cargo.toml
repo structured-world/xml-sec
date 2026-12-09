@@ -1,0 +1,16 @@
+[package]
+name = "xml-sec-libxslt"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+description = "Interfaces shaped like libxslt's over the xml-sec XSLT engine, without libxslt"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+thiserror = "2"
+
+[lints]
+workspace = true

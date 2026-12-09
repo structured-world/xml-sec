@@ -1,6 +1,7 @@
-/* The document tree the test programs use: our tree functions, or, when the
- * program is built against the libxmlsec1 oracle (XS_ORACLE), the libxml2
- * functions and fields each of them is shaped like. The programs are the
+/* The document tree the test programs use: our tree functions and XSLT
+ * security preferences, or, when the program is built against the
+ * libxmlsec1 oracle (XS_ORACLE), the libxml2 and libxslt functions and
+ * fields each of them is shaped like. The programs are the
  * same source either way, so the comparison covers the tree functions too. */
 #ifndef XS_TEST_TREE_H
 #define XS_TEST_TREE_H
@@ -16,6 +17,16 @@
 
 #include <libxml/xmlerror.h>
 #include <libxml/valid.h>
+
+#include <libxslt/security.h>
+#define xsNewSecurityPrefs xsltNewSecurityPrefs
+#define xsFreeSecurityPrefs xsltFreeSecurityPrefs
+#define xsSetSecurityPrefs xsltSetSecurityPrefs
+#define xsGetSecurityPrefs xsltGetSecurityPrefs
+#define xsSetDefaultSecurityPrefs xsltSetDefaultSecurityPrefs
+#define xsGetDefaultSecurityPrefs xsltGetDefaultSecurityPrefs
+#define xsSecurityAllow xsltSecurityAllow
+#define xsSecurityForbid xsltSecurityForbid
 
 #define xsSetGenericErrorFunc xmlSetGenericErrorFunc
 #define xsFree(mem) xmlFree(mem)
@@ -100,6 +111,7 @@ static inline xmlChar *xsNsGetPrefix(const xmlNs *ns) {
 #else /* XS_ORACLE */
 
 #include <xs_tree.h>
+#include <xs_xslt.h>
 
 #endif /* XS_ORACLE */
 

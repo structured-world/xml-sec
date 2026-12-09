@@ -5,7 +5,7 @@ libraries, headers, a pkg-config file, a CMake package and license notices:
 
 | Package | Library | Headers | pkg-config / CMake |
 | --- | --- | --- | --- |
-| `xmlsec1-rs` | libxmlsec1-compatible C interface (`crates/xml-sec-xmlsec1`) | `xmlsec/*.h`, `xs_tree.h` in `$includedir/xmlsec1-rs` | `xmlsec1-rs`, target `XmlSec1Rs::xmlsec1-rs` |
+| `xmlsec1-rs` | libxmlsec1-compatible C interface (`crates/xml-sec-xmlsec1`) | `xmlsec/*.h`, `xs_tree.h`, `xs_xslt.h` in `$includedir/xmlsec1-rs` | `xmlsec1-rs`, target `XmlSec1Rs::xmlsec1-rs` |
 | `xml-sec` | clean C API (`crates/xml-sec-capi`) | `xml_sec.h` in `$includedir/xml-sec` | `xml-sec`, target `XmlSec::xml-sec` |
 | `xml-sec-fips` | clean C API with the AWS-LC FIPS provider | `xml_sec.h` in `$includedir/xml-sec-fips` | `xml-sec-fips`, target `XmlSecFips::xml-sec-fips` |
 

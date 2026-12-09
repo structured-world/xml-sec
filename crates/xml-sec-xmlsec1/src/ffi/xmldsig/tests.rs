@@ -915,6 +915,55 @@ fn a_reference_processed_on_its_own_takes_the_default_digest_method() {
 }
 
 #[test]
+fn a_signing_references_stylesheet_is_read_under_the_signing_policy() {
+    // The Reference's transforms are read after its operation is known: a
+    // stylesheet past verification's XSLT workspace but within signing's is
+    // read for a signing Reference, not refused under verification's limit.
+    own_process();
+    let xml = concat!(
+        "<Reference xmlns=\"http://www.w3.org/2000/09/xmldsig#\" URI=\"\"><Transforms>",
+        "<Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+        "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">",
+        "<xsl:template match=\"/\"><a>1234567</a></xsl:template></xsl:stylesheet>",
+        "</Transform></Transforms>",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>"
+    );
+    // SAFETY: the library, a document and contexts set up and torn down
+    // here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        crate::ffi::policy::republish(
+            |verification| verification.resources.max_xslt_workspace_bytes = 64,
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        let doc = xsReadMemory(
+            xml.as_ptr().cast(),
+            i32::try_from(xml.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).operation = OPERATION_SIGN;
+        let reference = xmlSecDSigReferenceCtxCreate(ctx, ORIGIN_SIGNED_INFO);
+        let processed = xmlSecDSigReferenceCtxProcessNode(reference, xsDocGetRootElement(doc));
+        xmlSecDSigReferenceCtxDestroy(reference);
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+        assert_eq!(processed, 0);
+    }
+}
+
+#[test]
 fn a_fragment_of_an_external_reference_reads_the_resource_without_it() {
     // The library profile dereferences a fragment of an external resource,
     // as libxmlsec1 does: the callbacks are asked for the resource, never

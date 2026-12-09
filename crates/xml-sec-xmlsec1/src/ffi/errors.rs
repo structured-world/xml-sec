@@ -38,6 +38,8 @@ pub(crate) const R_STRDUP_FAILED: c_int = 3;
 pub(crate) const R_CRYPTO_FAILED: c_int = 4;
 /// `XMLSEC_ERRORS_R_XML_FAILED`.
 pub(crate) const R_XML_FAILED: c_int = 5;
+/// `XMLSEC_ERRORS_R_XSLT_FAILED`.
+pub(crate) const R_XSLT_FAILED: c_int = 6;
 /// `XMLSEC_ERRORS_R_IO_FAILED`.
 pub(crate) const R_IO_FAILED: c_int = 7;
 /// `XMLSEC_ERRORS_R_NOT_IMPLEMENTED`.
@@ -653,6 +655,19 @@ pub(crate) unsafe fn xml_failed_at(here: Here, node: *const XmlNode, failed: &CS
     // SAFETY: by the caller's contract.
     let name = std::ffi::CString::new(unsafe { node_name(node) }).unwrap_or_default();
     xml_failed(here, name.as_ptr(), failed);
+}
+
+/// libxmlsec1's `xmlSecXsltError`: the XSLT call `failed` failed. The core
+/// engine runs where libxmlsec1 calls libxslt, so its error is the message
+/// in place of libxml2's last error.
+pub(crate) fn xslt_failed(here: Here, object: *const c_char, failed: &CStr, error: &str) {
+    report(
+        here,
+        object,
+        failed.as_ptr(),
+        R_XSLT_FAILED,
+        &format!("xslt error: 0: {error}"),
+    );
 }
 
 /// libxmlsec1's `xmlSecXmlError2`: as [`xml_failed`], after `detail`.

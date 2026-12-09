@@ -105,6 +105,9 @@ pub(crate) struct RunBudget {
     pub(crate) xml_parse: usize,
     /// `XPath` expressions evaluated, of `max_xpath_expressions`.
     pub(crate) xpath_expressions: usize,
+    /// What the run's stylesheets spent of `max_xslt_work`, kind by kind,
+    /// and of `max_xslt_output_bytes`.
+    pub(crate) xslt: xml_sec::xmldsig::XsltUsage,
     /// The key derivation work the operation reserved of its key
     /// establishment limits, so every derivation of one operation spends one
     /// allowance, as the core's derivations of one operation do.
@@ -180,6 +183,28 @@ pub(crate) unsafe fn run_scope(
         let side = chain_side(ctx);
         let run = run_budget(ctx);
         Some((pinned, *run.side.get_or_insert(side)))
+    }
+}
+
+/// The policy revision the run of `ctx` runs under and the side its chain
+/// serves as built so far, leaving the side unfixed: a transform read while
+/// the caller still builds the chain takes its limits from it, and
+/// [`run_scope`] fixes the side when the chain runs.
+///
+/// # Safety
+/// `ctx` is an initialized context whose chain is live.
+pub(crate) unsafe fn read_scope(
+    ctx: *mut XmlSecTransformCtx,
+    here: errors::Here,
+) -> Option<(policy::Pinned, policy::Side)> {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let pinned = run_policy(ctx, here)?;
+        let side = match run_budget(ctx).side {
+            Some(side) => side,
+            None => chain_side(ctx),
+        };
+        Some((pinned, side))
     }
 }
 
@@ -292,6 +317,7 @@ pub(crate) unsafe fn run_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spent {
             external_resources: run.external_resources,
             xml_parse: run.xml_parse,
             xpath_expressions: run.xpath_expressions,
+            xslt: run.xslt,
             key_establishment: run.key_establishment,
             refused_by: run.refused_by,
             serves: run.serves,
@@ -364,6 +390,20 @@ pub(crate) unsafe fn charge_key_info(
                 max: resources.max_xpath_expressions,
             },
         ),
+        (
+            spent.xslt.work(),
+            Limit {
+                name: "max_xslt_work",
+                max: resources.max_xslt_work,
+            },
+        ),
+        (
+            spent.xslt.output_bytes(),
+            Limit {
+                name: "max_xslt_output_bytes",
+                max: resources.max_xslt_output_bytes,
+            },
+        ),
     ] {
         if value > limit.max {
             errors::limit_exceeded(here, std::ptr::null(), limit.name, limit.max);
@@ -420,6 +460,19 @@ pub(crate) unsafe fn leave_unspent(
             "max_xpath_expressions",
             spent.xpath_expressions,
         ),
+        // A core operation takes one `max_xslt_work` for each work kind, so
+        // it receives what the most-spent kind left: no kind can pass the
+        // limit, at the cost of a stricter allowance for the others.
+        (
+            &mut resources.max_xslt_work,
+            "max_xslt_work",
+            spent.xslt.work(),
+        ),
+        (
+            &mut resources.max_xslt_output_bytes,
+            "max_xslt_output_bytes",
+            spent.xslt.output_bytes(),
+        ),
     ] {
         let Some(left) = limit.checked_sub(value) else {
             errors::limit_exceeded(here, std::ptr::null(), name, *limit);
@@ -442,6 +495,7 @@ pub(crate) unsafe fn take_spent(ctx: *mut XmlSecTransformCtx, spent: policy::Spe
     run.external_resources = spent.external_resources;
     run.xml_parse = spent.xml_parse;
     run.xpath_expressions = spent.xpath_expressions;
+    run.xslt = spent.xslt;
     run.key_establishment = spent.key_establishment;
     // A refusal is never taken back by what a part hands over.
     run.refused_by = run.refused_by.or(spent.refused_by);

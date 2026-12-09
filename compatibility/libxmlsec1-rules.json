@@ -227,14 +227,6 @@
       "evidence": "c-layer-exclusions"
     },
     {
-      "id": "planned-c-functions",
-      "kinds": ["export-function", "class-id"],
-      "name_regex": "^xmlSecTransformXslt(?:GetKlass|SetDefaultSecurityPrefs|Id)$",
-      "outcome": "planned",
-      "rationale": "The libxmlsec1-compatible headers declare this function as libxmlsec1 does, but the library does not define it yet, so a program using it fails to link: the XSLT transform klass.",
-      "evidence": "c-library-surface"
-    },
-    {
       "id": "planned-c-klasses",
       "kinds": ["class-id"],
       "name_regex": " xmlSec(?:KeyData(?:EdDSA|MLDSA|SLHDSA|Gost2001|GostR3410_2012_(?:256|512))|Transform(?:EdDSAEd(?:25519(?:ctx|ph)?|448(?:ph)?)|Gost2001GostR3411_94|GostR3410_2012GostR3411_2012_(?:256|512)|GostR3411_2012_(?:256|512)|GostR3411_94|MLDSA(?:44|65|87)|SLHDSA_SHA2_(?:128|192|256)[fs]))GetKlass\\(\\)$",
