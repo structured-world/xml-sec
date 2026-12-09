@@ -50,11 +50,20 @@ pub unsafe fn read(sec: *const SecurityPrefs) -> Option<SecurityPrefs> {
 }
 
 /// `xsNewSecurityPrefs` (libxslt's `xsltNewSecurityPrefs`): a new block that
-/// restricts nothing, released with [`xsFreeSecurityPrefs`].
+/// restricts nothing, released with [`xsFreeSecurityPrefs`], or null when
+/// memory is exhausted, as libxslt returns null.
 #[unsafe(no_mangle)]
 #[must_use]
 pub extern "C" fn xsNewSecurityPrefs() -> *mut SecurityPrefs {
-    Box::into_raw(Box::default())
+    // `try_reserve_exact` reports exhaustion instead of aborting as
+    // `Box::new` would. A one-element boxed slice has the layout of the
+    // block, so `Box::from_raw` on the element pointer releases it.
+    let mut block = Vec::new();
+    if block.try_reserve_exact(1).is_err() {
+        return std::ptr::null_mut();
+    }
+    block.push(SecurityPrefs::default());
+    Box::into_raw(block.into_boxed_slice()).cast::<SecurityPrefs>()
 }
 
 /// `xsFreeSecurityPrefs` (`xsltFreeSecurityPrefs`): releases `sec`; null is

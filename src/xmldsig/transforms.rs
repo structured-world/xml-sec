@@ -1779,6 +1779,45 @@ pub fn execute_transforms_with_policy<'a>(
     transforms: &[Transform],
     policy: &impl TransformChainPolicy,
 ) -> Result<Vec<u8>, TransformError> {
+    execute_transforms_resuming(
+        signature_node,
+        initial_data,
+        transforms,
+        policy,
+        ChainUsage::default(),
+    )
+    .map(|(output, _)| output)
+}
+
+/// What one operation's standalone chain has spent of the allowances its
+/// policy sets for the whole operation, for a caller that runs the chain in
+/// several calls (one per transform object, as a C transform chain does).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChainUsage {
+    /// Octets handed to the XML parser, of `max_xml_parse_work_bytes`.
+    pub xml_parse_work_bytes: usize,
+    /// XSLT work, of `max_xslt_work`: the largest amount of any of its
+    /// independently bounded kinds.
+    pub xslt_work: usize,
+    /// Serialized XSLT output, of `max_xslt_output_bytes`.
+    pub xslt_output_bytes: usize,
+}
+
+/// [`execute_transforms_with_policy`] for one part of an operation that has
+/// already spent `spent`: the part receives only what remains of each
+/// allowance, and the operation's total after it comes back with the output.
+///
+/// # Errors
+///
+/// As [`execute_transforms_with_policy`]; a `spent` past a limit is refused
+/// as that limit's [`PolicyViolation::ResourceLimit`](crate::policy::PolicyViolation::ResourceLimit).
+pub fn execute_transforms_resuming<'a>(
+    signature_node: Node<'a, 'a>,
+    initial_data: TransformData<'a>,
+    transforms: &[Transform],
+    policy: &impl TransformChainPolicy,
+    spent: ChainUsage,
+) -> Result<(Vec<u8>, ChainUsage), TransformError> {
     policy.validate_snapshot()?;
     let resources = policy.resources_policy();
     if transforms.len() > resources.max_transforms_per_reference {
@@ -1817,13 +1856,32 @@ pub fn execute_transforms_with_policy<'a>(
         .xslt_stylesheet_semantics(permissions.xslt_stylesheet_semantics)
         .allow_internal_dtd(policy.xml_policy().allow_internal_dtd);
     let budget = TransformExecutionBudget::from_resources(resources);
-    execute_transforms_with_options_and_budget(
+    budget
+        .xml_parse_work
+        .charge_policy(spent.xml_parse_work_bytes)?;
+    #[cfg(feature = "xslt")]
+    budget
+        .xslt
+        .resume(spent.xslt_work, spent.xslt_output_bytes)?;
+    let output = execute_transforms_with_options_and_budget(
         signature_node,
         initial_data,
         transforms,
         options,
         &budget,
-    )
+    )?;
+    #[cfg(feature = "xslt")]
+    let (xslt_work, xslt_output_bytes) = budget.xslt.spent();
+    #[cfg(not(feature = "xslt"))]
+    let (xslt_work, xslt_output_bytes) = (spent.xslt_work, spent.xslt_output_bytes);
+    Ok((
+        output,
+        ChainUsage {
+            xml_parse_work_bytes: budget.xml_parse_work.consumed(),
+            xslt_work,
+            xslt_output_bytes,
+        },
+    ))
 }
 
 pub(crate) fn execute_transforms_with_options_and_budget<'a>(

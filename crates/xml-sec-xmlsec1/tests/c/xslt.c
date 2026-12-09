@@ -95,13 +95,17 @@ int main(void) {
     xsltSecurityPrefsPtr app = forbidding();
     xsltSecurityPrefsPtr extra = xsNewSecurityPrefs();
     xmlDocPtr doc;
+    int unset, unknown, set, null_block;
 
-    printf("new block: %d %d\n", xsGetSecurityPrefs(extra, XSLT_SECPREF_READ_FILE) == NULL,
-           xsSetSecurityPrefs(extra, (xsltSecurityOption)0, xsSecurityAllow));
-    printf("set: %d got forbid: %d null block: %d\n",
-           xsSetSecurityPrefs(extra, XSLT_SECPREF_READ_NETWORK, xsSecurityForbid),
-           xsGetSecurityPrefs(extra, XSLT_SECPREF_READ_NETWORK) == xsSecurityForbid,
-           xsSetSecurityPrefs(NULL, XSLT_SECPREF_READ_FILE, xsSecurityForbid));
+    /* Each call is its own statement: C leaves the order of a call's
+     * arguments unspecified, and a read must follow the write it checks. */
+    unset = xsGetSecurityPrefs(extra, XSLT_SECPREF_READ_FILE) == NULL;
+    unknown = xsSetSecurityPrefs(extra, (xsltSecurityOption)0, xsSecurityAllow);
+    printf("new block: %d %d\n", unset, unknown);
+    set = xsSetSecurityPrefs(extra, XSLT_SECPREF_READ_NETWORK, xsSecurityForbid);
+    null_block = xsSetSecurityPrefs(NULL, XSLT_SECPREF_READ_FILE, xsSecurityForbid);
+    printf("set: %d got forbid: %d null block: %d\n", set,
+           xsGetSecurityPrefs(extra, XSLT_SECPREF_READ_NETWORK) == xsSecurityForbid, null_block);
     xsSetDefaultSecurityPrefs(app);
     printf("default before init: %d\n", xsGetDefaultSecurityPrefs() == app);
 

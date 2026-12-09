@@ -105,6 +105,10 @@ pub(crate) struct RunBudget {
     pub(crate) xml_parse: usize,
     /// `XPath` expressions evaluated, of `max_xpath_expressions`.
     pub(crate) xpath_expressions: usize,
+    /// XSLT work the run's stylesheets did, of `max_xslt_work`.
+    pub(crate) xslt_work: usize,
+    /// Output the run's stylesheets serialized, of `max_xslt_output_bytes`.
+    pub(crate) xslt_output: usize,
     /// The key derivation work the operation reserved of its key
     /// establishment limits, so every derivation of one operation spends one
     /// allowance, as the core's derivations of one operation do.
@@ -292,6 +296,8 @@ pub(crate) unsafe fn run_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spent {
             external_resources: run.external_resources,
             xml_parse: run.xml_parse,
             xpath_expressions: run.xpath_expressions,
+            xslt_work: run.xslt_work,
+            xslt_output: run.xslt_output,
             key_establishment: run.key_establishment,
             refused_by: run.refused_by,
             serves: run.serves,
@@ -364,6 +370,20 @@ pub(crate) unsafe fn charge_key_info(
                 max: resources.max_xpath_expressions,
             },
         ),
+        (
+            spent.xslt_work,
+            Limit {
+                name: "max_xslt_work",
+                max: resources.max_xslt_work,
+            },
+        ),
+        (
+            spent.xslt_output,
+            Limit {
+                name: "max_xslt_output_bytes",
+                max: resources.max_xslt_output_bytes,
+            },
+        ),
     ] {
         if value > limit.max {
             errors::limit_exceeded(here, std::ptr::null(), limit.name, limit.max);
@@ -420,6 +440,16 @@ pub(crate) unsafe fn leave_unspent(
             "max_xpath_expressions",
             spent.xpath_expressions,
         ),
+        (
+            &mut resources.max_xslt_work,
+            "max_xslt_work",
+            spent.xslt_work,
+        ),
+        (
+            &mut resources.max_xslt_output_bytes,
+            "max_xslt_output_bytes",
+            spent.xslt_output,
+        ),
     ] {
         let Some(left) = limit.checked_sub(value) else {
             errors::limit_exceeded(here, std::ptr::null(), name, *limit);
@@ -442,6 +472,8 @@ pub(crate) unsafe fn take_spent(ctx: *mut XmlSecTransformCtx, spent: policy::Spe
     run.external_resources = spent.external_resources;
     run.xml_parse = spent.xml_parse;
     run.xpath_expressions = spent.xpath_expressions;
+    run.xslt_work = spent.xslt_work;
+    run.xslt_output = spent.xslt_output;
     run.key_establishment = spent.key_establishment;
     // A refusal is never taken back by what a part hands over.
     run.refused_by = run.refused_by.or(spent.refused_by);

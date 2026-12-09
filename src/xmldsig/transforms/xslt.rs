@@ -1104,6 +1104,48 @@ impl Allowance {
         }
     }
 
+    /// Starts this allowance from `work` and `output` an earlier part of the
+    /// operation spent. `work` is the largest amount of any independently
+    /// bounded work kind, charged to every kind, so no kind's total can pass
+    /// `max_xslt_work` across the parts.
+    pub(crate) fn resume(&self, work: usize, output: usize) -> Result<(), TransformError> {
+        let refuse = |resource, maximum, actual| -> TransformError {
+            PolicyViolation::ResourceLimit {
+                resource,
+                maximum,
+                actual,
+            }
+            .into()
+        };
+        if work > self.max_work {
+            return Err(refuse(resource_name::XSLT_WORK, self.max_work, work));
+        }
+        if output > self.max_output {
+            return Err(refuse(
+                resource_name::XSLT_OUTPUT_BYTES,
+                self.max_output,
+                output,
+            ));
+        }
+        for used in &self.work_used {
+            used.set(work);
+        }
+        self.serialization_used.set(work);
+        self.output_used.set(output);
+        Ok(())
+    }
+
+    /// What this allowance has spent: the largest amount of any work kind
+    /// (serialization included) and the serialized output.
+    pub(crate) fn spent(&self) -> (usize, usize) {
+        let work = self
+            .work_used
+            .iter()
+            .map(Cell::get)
+            .fold(self.serialization_used.get(), usize::max);
+        (work, self.output_used.get())
+    }
+
     fn workspace_error(&self, actual: usize) -> TransformError {
         PolicyViolation::ResourceLimit {
             resource: resource_name::XSLT_WORKSPACE_BYTES,

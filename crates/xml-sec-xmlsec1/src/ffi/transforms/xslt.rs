@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use xml_sec::xmldsig::TransformError;
 use xml_sec::xmldsig::transforms::{
-    Transform, TransformChainPolicy, XsltStylesheet, execute_transforms_with_policy,
+    ChainUsage, Transform, TransformChainPolicy, XsltStylesheet, execute_transforms_resuming,
 };
 use xml_sec::xmldsig::types::TransformData;
 use xml_sec_libxslt::ffi as prefs;
@@ -35,7 +35,7 @@ use super::super::strings::{xmlSecHrefXslt, xmlSecNameXslt};
 use super::super::tree::{XmlNode, nodes};
 use super::super::{contain, policy};
 use super::builtin::klass;
-use super::ctx::run_scope;
+use super::ctx::{Limit, charge, run_budget, run_scope};
 use super::{
     STATUS_FAIL, STATUS_FINISHED, STATUS_NONE, STATUS_WORKING, USAGE_DSIG_TRANSFORM, WithContext,
     XmlSecTransform, XmlSecTransformCtx, XmlSecTransformKlass, context_or,
@@ -140,6 +140,19 @@ unsafe extern "C" fn read_node(
         -1
     );
     let here = here!("xmlSecXsltReadNode");
+    // SAFETY: an initialized context, checked above.
+    let Some((pinned, side)) = (unsafe { run_scope(ctx, here) }) else {
+        return -1;
+    };
+    let resources = pinned.of(side).resources();
+    // The kept markup is the stylesheet's workspace (the core charges its
+    // serialization there too). Each child is written out whole before the
+    // total is checked: it is a node of a document the policy already
+    // admitted, so the overshoot is bounded by that document.
+    let workspace = Limit {
+        name: "max_xslt_workspace_bytes",
+        max: resources.max_xslt_workspace_bytes,
+    };
     let mut markup = String::new();
     let mut current = nodes::first_child(node);
     while !current.is_null() {
@@ -147,8 +160,26 @@ unsafe extern "C" fn read_node(
             errors::xml_failed(here, name(), c"xmlNodeDump");
             return -1;
         };
+        if markup
+            .len()
+            .checked_add(text.len())
+            .is_none_or(|total| total > workspace.max)
+        {
+            errors::limit_exceeded(here, name(), workspace.name, workspace.max);
+            return -1;
+        }
         markup.push_str(&text);
         current = nodes::next(current);
+    }
+    // The markup is parsed once here, so the run pays its parse work first.
+    let parse = Limit {
+        name: "max_xml_parse_work_bytes",
+        max: resources.max_xml_parse_work_bytes,
+    };
+    // SAFETY: an initialized context.
+    let run = unsafe { run_budget(ctx) };
+    if charge(&mut run.xml_parse, markup.len(), parse, here, name()).is_none() {
+        return -1;
     }
     match XsltStylesheet::new(markup) {
         Ok(stylesheet) => {
@@ -180,10 +211,19 @@ unsafe fn process(
     let here = here!("xmlSecXsltProcess");
     // SAFETY: by the caller's contract.
     let (pinned, side) = unsafe { run_scope(ctx, here) }?;
+    // SAFETY: by the caller's contract.
+    let run_spent = unsafe { run_budget(ctx) };
+    // Every stylesheet of the operation spends one allowance: this one starts
+    // from what the run's earlier ones (and its parser) spent.
+    let spent = ChainUsage {
+        xml_parse_work_bytes: run_spent.xml_parse,
+        xslt_work: run_spent.xslt_work,
+        xslt_output_bytes: run_spent.xslt_output,
+    };
     let output = match pinned.of(side) {
-        policy::OperationPolicy::Verify(policy) => run(chain, input, policy),
-        policy::OperationPolicy::Sign(policy) => run(chain, input, policy),
-        policy::OperationPolicy::Decrypt(policy) => run(chain, input, policy),
+        policy::OperationPolicy::Verify(policy) => run(chain, input, policy, spent),
+        policy::OperationPolicy::Sign(policy) => run(chain, input, policy, spent),
+        policy::OperationPolicy::Decrypt(policy) => run(chain, input, policy, spent),
         // XSLT is an XML Signature transform (libxmlsec1 marks it
         // xmlSecTransformUsageDSigTransform) and an encryption transforms no
         // document, so its policy permits none. A chain only learns that it
@@ -197,6 +237,12 @@ unsafe fn process(
         }
     };
     output
+        .map(|(output, usage)| {
+            run_spent.xml_parse = usage.xml_parse_work_bytes;
+            run_spent.xslt_work = usage.xslt_work;
+            run_spent.xslt_output = usage.xslt_output_bytes;
+            output
+        })
         .map_err(|error| {
             // The core runs the stylesheet where libxmlsec1 calls libxslt;
             // its error, a policy refusal included, is the cause.
@@ -211,22 +257,25 @@ unsafe fn process(
         .ok()
 }
 
-/// The core's XSLT transform of `input` under `policy`. The stylesheet is
+/// The core's XSLT transform of `input` under `policy`, for an operation that
+/// has spent `spent`, with the operation's total after it. The stylesheet is
 /// the transform's parameter, so the document the chain runs in is an empty
 /// stand-in: the input octets are the source document.
 fn run(
     chain: &[Transform; 1],
     input: &[u8],
     policy: &(impl xml_sec::document::XmlDocumentPolicy + TransformChainPolicy),
-) -> Result<Vec<u8>, TransformError> {
+    spent: ChainUsage,
+) -> Result<(Vec<u8>, ChainUsage), TransformError> {
     let context = xml_sec::XmlDocument::parse("<Transform/>")
         .map_err(|error| TransformError::Xslt(error.to_string()))?;
     context.with_view(|view| {
-        execute_transforms_with_policy(
+        execute_transforms_resuming(
             view.document().root(),
             TransformData::BorrowedBinary(input),
             chain,
             policy,
+            spent,
         )
     })
 }
@@ -260,14 +309,27 @@ unsafe extern "C" fn execute(
         if object.status == STATUS_NONE {
             object.status = STATUS_WORKING;
         }
+        let failed = |object: &mut XmlSecTransform| {
+            xmlSecBufferEmpty(output);
+            object.status = STATUS_FAIL;
+            -1
+        };
         match object.status {
-            STATUS_WORKING if last == 0 => 0,
-            STATUS_WORKING => {
-                let failed = |object: &mut XmlSecTransform| {
-                    xmlSecBufferEmpty(output);
-                    object.status = STATUS_FAIL;
-                    -1
+            STATUS_WORKING if last == 0 => {
+                // The collected input is the source document: refused when a
+                // push takes it past the operation's document size, as the
+                // XML parser klass refuses it, not after all of it arrived.
+                let Some((pinned, side)) = run_scope(ctx, here) else {
+                    return failed(object);
                 };
+                let limit = pinned.of(side).resources().max_xml_document_bytes;
+                if in_size > limit {
+                    errors::limit_exceeded(here, name(), "max_xml_document_bytes", limit);
+                    return failed(object);
+                }
+                0
+            }
+            STATUS_WORKING => {
                 if in_size == 0 {
                     errors::invalid_data(
                         here!("xmlSecXsltProcess"),
@@ -339,6 +401,14 @@ pub(crate) fn initialize() -> c_int {
         return 0;
     }
     let block = prefs::xsNewSecurityPrefs();
+    if block.is_null() {
+        errors::malloc_failed(
+            here!("xmlSecTransformXsltInitialize"),
+            std::ptr::null(),
+            size_of::<SecurityPrefs>(),
+        );
+        return -1;
+    }
     // SAFETY: `block` is the live block just created, owned here.
     unsafe {
         *block = SecurityPrefs::forbid_all();
@@ -409,6 +479,16 @@ pub(crate) unsafe extern "C" fn xmlSecTransformXsltSetDefaultSecurityPrefs(
         let Some(requested) = (unsafe { prefs::read(sec) }) else {
             return;
         };
+        // libxmlsec1 copies every check set into its block; the forbidding
+        // ones are taken, so the block forbids an option the caller had
+        // allowed in it directly, and an unset option keeps the block's.
+        let block = LIBRARY_PREFS.load(Ordering::Acquire);
+        for option in SecurityOption::ALL {
+            if requested.get(option) == Some(SecurityCheck::Forbid) {
+                // SAFETY: the library's own live block, checked above.
+                unsafe { (*block).set(option, Some(SecurityCheck::Forbid)) };
+            }
+        }
         let refused = widening(&requested);
         if !refused.is_empty() {
             let names: Vec<&str> = refused.iter().map(|option| option.name()).collect();
