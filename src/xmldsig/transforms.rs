@@ -769,7 +769,19 @@ struct TransformExecutionContext<'a, S: Scratch = Native> {
     // Original XML context survives loss/remapping of the Signature in a
     // later parsed transform result; absence in those two trees is not equal.
     source_has_signature: bool,
+    /// How a Relationship step writes the historical output: raw only for
+    /// the step the chain does not canonicalize next (`still_running`).
+    historical_form: relationship::HistoricalForm,
 }
+
+impl<S: Scratch> Clone for TransformExecutionContext<'_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+// Every field is a shared reference or a copyable value, whatever `S` is.
+impl<S: Scratch> Copy for TransformExecutionContext<'_, S> {}
 
 /// An `XPath` 1.0 expression and the namespace bindings in scope where it was declared.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1031,6 +1043,7 @@ fn apply_transform_with_options_and_state<'s, 'd>(
         state,
         xml_parse,
         source_has_signature: true,
+        historical_form: relationship::HistoricalForm::Canonical,
     };
     apply_transform_with_context(signature_node, transform, input.into(), None, &context)
         .map(ExecutionData::into_native)
@@ -1048,8 +1061,8 @@ fn apply_relationship_transform<'d, S: TransformScratch, D: DomStorage>(
     let historical = context.options.opc_relationship_edition
         == crate::policy::OpcRelationshipEdition::XmlSecHistorical;
     // The historical output is canonical output (`still_running`), which its
-    // writer charges to the canonicalization limit byte by byte; marked so,
-    // keeping it for the caller charges nothing more.
+    // writer charges to the canonicalization limit byte by byte, in either
+    // form; marked so, keeping it for the caller charges nothing more.
     let canonical = ExecutionData::<'d, S, D>::Canonical;
     // libxmlsec1's historical output serializes the whole document as it
     // was written, so a node set reaches it unconverted and only as a whole
@@ -1063,6 +1076,7 @@ fn apply_relationship_transform<'d, S: TransformScratch, D: DomStorage>(
         return relationship::normalize_historical_in(
             nodes.document(),
             selectors,
+            context.historical_form,
             budget,
             context.scratch,
         )
@@ -1131,6 +1145,7 @@ fn apply_relationship_transform<'d, S: TransformScratch, D: DomStorage>(
         return relationship::normalize_historical_in(
             &document,
             selectors,
+            context.historical_form,
             budget,
             context.scratch,
         )
@@ -1980,6 +1995,7 @@ pub(crate) fn execute_reference_transforms_with_budget<'a>(
         state: &budget.state,
         xml_parse,
         source_has_signature: enveloped_signature.is_some(),
+        historical_form: relationship::HistoricalForm::Canonical,
     };
     execute_transform_chain::<false, _, _, _, _, _, _>(
         source_node,
@@ -2053,6 +2069,7 @@ where
         state: &budget.state,
         xml_parse: budget.xml_parse_work(),
         source_has_signature: signature.is_some(),
+        historical_form: relationship::HistoricalForm::Canonical,
     };
     execute_transform_chain::<true, _, _, _, _, _, _>(
         source,
@@ -2839,6 +2856,7 @@ pub(crate) fn digest_reference_transforms_with_budget<'a>(
         state: &budget.state,
         xml_parse,
         source_has_signature: enveloped_signature.is_some(),
+        historical_form: relationship::HistoricalForm::Canonical,
     };
     execute_transform_chain::<true, _, _, _, _, _, _>(
         source_node,
@@ -3204,6 +3222,7 @@ pub(crate) fn execute_transforms_with_dependency_nodes<'a>(
         state: &budget.state,
         xml_parse: budget.xml_parse_work(),
         source_has_signature: true,
+        historical_form: relationship::HistoricalForm::Canonical,
     };
     let output = execute_transform_chain::<true, _, _, _, _, _, _>(
         signature_node,
@@ -3747,7 +3766,7 @@ where
     if let Some(output) = known_dependent(transform, &data, &mut dependency_tracking, &finalize)? {
         return Ok(chain_output(output, &mut dependency_tracking));
     }
-    let remaining = still_running(transform, remaining, context)?;
+    let (remaining, step_context) = still_running(transform, remaining, context);
     // The step consumes its input, so a decoded or canonicalized predecessor is
     // never pinned in this frame while the rest of the chain runs.
     let next = apply_chain_step(
@@ -3760,7 +3779,7 @@ where
         transform,
         dependency_tracking.as_mut(),
         caller_tree,
-        context,
+        &step_context,
     )?;
     run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
         source_signature,
@@ -3773,30 +3792,38 @@ where
     )
 }
 
-/// The transforms after `transform` that still run. libxmlsec1's historical
-/// Relationship output is the canonical form of libxml2's reading of what it
-/// serializes, which keeps attribute prefixes the output never declares: the
-/// transform writes that form itself, charged as canonical output, and the
-/// canonicalization every chain has right after a Relationship transform
-/// (`relationship::validate_chain`) would give the same octets after a parse
-/// that refuses those prefixes, so it does not run.
-fn still_running<'t, I: Instruction, S: TransformScratch>(
+/// The transforms after `transform` that still run, and `context` with the
+/// form its historical Relationship output takes. That output, followed by
+/// canonicalization, is the canonical form of libxml2's reading of what
+/// libxmlsec1 serializes, which keeps attribute prefixes the output never
+/// declares: the transform writes that form itself, charged as canonical
+/// output, and the canonicalization (inclusive C14N 1.0, which
+/// `relationship::validate_edition` requires there) would give the same
+/// octets after a parse that refuses those prefixes, so it does not run.
+/// Without a canonicalization next, the output is libxmlsec1's raw octets.
+fn still_running<'t, 'c, I: Instruction, S: TransformScratch>(
     transform: &I,
     remaining: &'t [I],
-    context: &TransformExecutionContext<'_, S>,
-) -> Result<&'t [I], TransformError> {
-    if context.options.opc_relationship_edition
+    context: &TransformExecutionContext<'c, S>,
+) -> (&'t [I], TransformExecutionContext<'c, S>) {
+    let (remaining, historical_form) = if context.options.opc_relationship_edition
         != crate::policy::OpcRelationshipEdition::XmlSecHistorical
         || !matches!(transform.view(), InstructionView::Relationship(_))
     {
-        return Ok(remaining);
-    }
-    match remaining.split_first() {
-        Some((next, rest)) if matches!(next.view(), InstructionView::C14n(..)) => Ok(rest),
-        _ => Err(TransformError::Relationship(
-            "a relationship transform is immediately followed by canonicalization",
-        )),
-    }
+        (remaining, relationship::HistoricalForm::Canonical)
+    } else {
+        match remaining.split_first() {
+            Some((next, rest)) if matches!(next.view(), InstructionView::C14n(..)) => {
+                (rest, relationship::HistoricalForm::Canonical)
+            }
+            _ => (remaining, relationship::HistoricalForm::Raw),
+        }
+    };
+    let context = TransformExecutionContext {
+        historical_form,
+        ..*context
+    };
+    (remaining, context)
 }
 
 fn map_transform_xml_parse_error(
@@ -5222,6 +5249,7 @@ mod tests {
             state: &budget.state,
             xml_parse: budget.xml_parse_work(),
             source_has_signature: false,
+            historical_form: relationship::HistoricalForm::Canonical,
         };
         let result = apply_transform_with_context(
             document.root_element(),
@@ -5295,6 +5323,7 @@ mod tests {
             state: &budget.state,
             xml_parse: budget.xml_parse_work(),
             source_has_signature: true,
+            historical_form: relationship::HistoricalForm::Canonical,
         };
         let algorithm = C14nAlgorithm::new(C14nMode::Exclusive1_0, false);
         let result: Result<TransformChainOutput<()>, TerminalError> =

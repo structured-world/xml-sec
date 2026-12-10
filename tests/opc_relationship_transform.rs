@@ -741,6 +741,38 @@ fn libxmlsec1_historical_vectors_verify_under_the_selected_edition() {
 }
 
 #[test]
+fn a_historical_chain_without_canonicalization_gives_libxmlsec1_s_raw_octets() {
+    // libxmlsec1 requires nothing after its historical output and passes it
+    // on raw where nothing canonicalizes it: attributes as written, the
+    // default TargetMode last. The ISO editions keep requiring C14N.
+    let input = format!(
+        "<Relationships xmlns=\"{REL}\"><Relationship Type=\"urn:t\" Target=\"a\" Id=\"x\"/></Relationships>"
+    );
+    let run = |policy: &VerificationPolicy| {
+        let document = Document::parse("<Signature/>").unwrap();
+        xml_sec::xmldsig::execute_transforms_with_policy(
+            document.root_element(),
+            TransformData::Binary(input.clone().into_bytes()),
+            &[Transform::Relationship(vec![
+                RelationshipSelector::SourceId("x".into()),
+            ])],
+            policy,
+        )
+    };
+    let mut historical = compatible_verification();
+    historical
+        .select_opc_relationship_edition(OpcRelationshipEdition::XmlSecHistorical)
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(run(&historical).expect("a raw historical output")).unwrap(),
+        format!(
+            "<Relationships xmlns=\"{REL}\"><Relationship Type=\"urn:t\" Target=\"a\" Id=\"x\" TargetMode=\"Internal\"></Relationship></Relationships>"
+        )
+    );
+    assert!(run(&VerificationPolicy::default()).is_err());
+}
+
+#[test]
 fn a_tab_in_a_relationship_iri_is_refused_in_every_profile() {
     // libxmlsec1's vector signs a part whose Type and Target hold a TAB (and
     // a CR), which no IRI contains (RFC 3987 section 2.2); the transform
