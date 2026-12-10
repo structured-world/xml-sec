@@ -826,6 +826,73 @@ fn the_legacy_relationship_flag_takes_only_the_whole_document() {
 }
 
 #[test]
+fn the_signature_context_max_depth_bounds_its_relationship_transforms() {
+    // libxmlsec1 copies the transform context's maxDepth into every
+    // reference's, where its Relationship transform reads it: the text the
+    // selected Relationship holds is a list at depth 2, which the 2012
+    // edition walks to remove, so a depth of 1 refuses the part, 2 and 0 (no
+    // limit) sign.
+    own_process();
+    let template = concat!(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+        "<Relationship Id=\"rId1\" Type=\"urn:t:a\" Target=\"a.xml\">text</Relationship>",
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"\"><Transforms>",
+        "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>",
+        "<Transform Algorithm=\"http://schemas.openxmlformats.org/package/2006/RelationshipTransform\">",
+        "<m:RelationshipReference ",
+        "xmlns:m=\"http://schemas.openxmlformats.org/package/2006/digital-signature\" ",
+        "SourceId=\"rId1\"/></Transform>",
+        "<Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"/>",
+        "</Transforms>",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/>",
+        "</Signature></Relationships>"
+    );
+    // SAFETY: the library, documents, keys and contexts set up and torn down
+    // here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        let sign = |max_depth: c_uint| {
+            let doc = xsReadMemory(
+                template.as_ptr().cast(),
+                i32::try_from(template.len()).expect("a short document"),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null());
+            let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+            (*ctx).sign_key = hmac_key(ctx);
+            (*ctx).transform_ctx.max_depth = max_depth;
+            let signature = xmlSecFindNode(
+                xsDocGetRootElement(doc),
+                c"Signature".as_ptr().cast(),
+                c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+            );
+            let result = reported(|| xmlSecDSigCtxSign(ctx, signature));
+            xmlSecDSigCtxDestroy(ctx);
+            xsFreeDoc(doc);
+            result
+        };
+        let (status, reasons) = sign(0);
+        assert_eq!(status, 0, "{reasons:?}");
+        let (status, reasons) = sign(2);
+        assert_eq!(status, 0, "{reasons:?}");
+        let (status, reasons) = sign(1);
+        assert_eq!(status, -1, "{reasons:?}");
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
 fn a_retried_operation_runs_under_the_revision_it_begins_with() {
     // A call refused before anything was read leaves the context reusable;
     // the corrected call that follows begins a new operation under the

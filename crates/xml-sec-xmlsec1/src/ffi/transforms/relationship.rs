@@ -6,7 +6,7 @@
 //! input node set followed by its canonicalization, as the core produces it
 //! for a reference.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_char, c_int, c_uint};
 
 use xml_sec::c14n::{C14nAlgorithm, C14nMode};
 use xml_sec::policy::OpcRelationshipEdition;
@@ -203,13 +203,8 @@ unsafe fn render(
     // SAFETY: `ctx` is null or initialized, by the caller's contract.
     let historical = unsafe { ctx.as_ref() }
         .is_some_and(|ctx| ctx.flags & TRANSFORMCTX_RELATIONSHIP_LEGACY != 0);
-    // The context's `maxDepth` narrows the policy's relationship depth; 0
-    // disables libxmlsec1's own check and adds no limit.
     // SAFETY: as above.
-    let max_depth = unsafe { ctx.as_ref() }
-        .map_or(0, |ctx| ctx.max_depth)
-        .try_into()
-        .unwrap_or(usize::MAX);
+    let max_depth = unsafe { ctx.as_ref() }.map_or(0, |ctx| ctx.max_depth);
     // The policy of the run with the historical edition selected when the
     // context asks for it; the transform's policy error is the cause.
     macro_rules! with_edition {
@@ -233,8 +228,9 @@ unsafe fn render(
                     return -1;
                 }
             }
-            if max_depth != 0 && max_depth < policy.resources.max_relationship_depth {
-                policy.to_mut().resources.max_relationship_depth = max_depth;
+            if let Some(depth) = narrowed_depth(max_depth, policy.resources.max_relationship_depth)
+            {
+                policy.to_mut().resources.max_relationship_depth = depth;
             }
             policy
         }};
@@ -274,6 +270,15 @@ unsafe fn render(
             -1
         }
     }
+}
+
+/// The relationship depth a transform context's `maxDepth` sets where it
+/// narrows the policy's `current` one; `None` otherwise. libxmlsec1 copies
+/// that value into every reference's context, where its Relationship
+/// transform reads it, and 0 disables its check, adding no limit.
+pub(crate) fn narrowed_depth(max_depth: c_uint, current: usize) -> Option<usize> {
+    let depth = usize::try_from(max_depth).ok()?;
+    (depth != 0 && depth < current).then_some(depth)
 }
 
 /// Whether `nodes` stands for its whole document, comments included or not,

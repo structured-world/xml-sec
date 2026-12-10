@@ -2005,16 +2005,31 @@ unsafe fn cipher_reference_of(node: *mut XmlNode) -> *mut XmlNode {
     }
 }
 
+/// The flags and `max_depth` of `ctx`'s transform context, which its
+/// `CipherReference` transforms read.
+fn transform_context(ctx: &XmlSecEncCtx) -> (std::ffi::c_uint, std::ffi::c_uint) {
+    (ctx.transform_ctx.flags, ctx.transform_ctx.max_depth)
+}
+
 /// Selects the historical Relationship output in `policy` when `flags`, the
 /// encryption context's transform flags, carry
 /// `XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY`, which libxmlsec1's
-/// `CipherReference` transforms read from that context. `false` after a
-/// report at `here`, when the policy does not list the selection.
+/// `CipherReference` transforms read from that context, and narrows its
+/// relationship depth to that context's `max_depth`. `false` after a report
+/// at `here`, when the policy does not list the selection.
 fn select_relationship_edition(
     policy: &mut std::sync::Arc<xml_sec::policy::DecryptionPolicy>,
-    flags: std::ffi::c_uint,
+    (flags, max_depth): (std::ffi::c_uint, std::ffi::c_uint),
     here: errors::Here,
 ) -> bool {
+    if let Some(depth) = super::super::transforms::relationship::narrowed_depth(
+        max_depth,
+        policy.resources.max_relationship_depth,
+    ) {
+        std::sync::Arc::make_mut(policy)
+            .resources
+            .max_relationship_depth = depth;
+    }
     if flags & super::super::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY == 0 {
         return true;
     }
@@ -2048,7 +2063,7 @@ unsafe fn list_decryption(
 ) -> Option<Vec<super::super::resources::Listed>> {
     let here = here!("xsEncCtxListResources");
     let mut policy = std::sync::Arc::clone(&pinned.decryption);
-    if !select_relationship_edition(&mut policy, ctx.transform_ctx.flags, here) {
+    if !select_relationship_edition(&mut policy, transform_context(ctx), here) {
         return None;
     }
     let (Some((slot, tree_node)), true) = (
@@ -2158,7 +2173,7 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     };
     // The core's run is the rest of the operation the key read began.
     let mut policy = std::sync::Arc::clone(&pinned.decryption);
-    if !select_relationship_edition(&mut policy, ctx.transform_ctx.flags, here) {
+    if !select_relationship_edition(&mut policy, transform_context(ctx), here) {
         return std::ptr::null_mut();
     }
     // SAFETY: the context's own transform context.

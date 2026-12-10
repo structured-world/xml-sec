@@ -1125,7 +1125,12 @@ fn key_value_kind(value: &KeyValueInfo) -> Option<crate::policy::KeySourceKind> 
             Some(KeySourceKind::EcKeyValue)
         }
         KeyValueInfo::Dh { .. } => Some(KeySourceKind::DhKeyValue),
-        KeyValueInfo::Unsupported { .. } => None,
+        // A recognized key type the parser cannot use keeps its kind, so a
+        // disabled one is still refused; an unknown child has none.
+        KeyValueInfo::Unsupported {
+            namespace,
+            local_name,
+        } => KeySourceKind::key_value(namespace.as_deref(), local_name),
     }
 }
 

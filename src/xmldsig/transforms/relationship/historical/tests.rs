@@ -385,6 +385,37 @@ fn a_long_start_tag_is_charged_before_it_is_read_to_its_end() {
 }
 
 #[test]
+fn an_attribute_value_is_charged_before_it_is_escaped() {
+    // Escaping scans every byte of an attribute value, so the walk's work
+    // allowance pays for it before the scan: a value longer than the
+    // allowance is refused with the work limit, not scanned to the output
+    // limit; a larger allowance admits it.
+    let xml = format!(
+        "<Relationships xmlns=\"{REL}\" extra=\"{}\"/>",
+        "A".repeat(1 << 16)
+    );
+    let document = Document::parse(&xml).expect("well-formed part");
+    let run = |work: usize| {
+        let resources = crate::policy::ResourcePolicy {
+            max_node_set_filter_work: work,
+            ..crate::policy::ResourcePolicy::default()
+        };
+        normalize_in(
+            &document,
+            &ids(&["a"]),
+            &TransformExecutionBudget::from_resources(&resources),
+            &Native,
+        )
+    };
+    assert!(run(1 << 20).is_ok());
+    let refused = run(1 << 15);
+    assert!(
+        format!("{refused:?}").to_lowercase().contains("filter"),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn the_walk_stops_at_the_policy_s_relationship_depth() {
     // A selected Relationship's child sits in a list at depth 2: a depth
     // limit of 1 refuses the part with the typed limit, 2 admits it, as

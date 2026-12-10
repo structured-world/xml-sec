@@ -667,6 +667,8 @@ fn open_element<'a, B: crate::c14n::scratch::Bytes, S: Scratch, D: Storage>(
             .then_with(|| left_name.cmp(right_name)))
     })?;
     for attribute in attributes.iter() {
+        // Escaping scans the whole value, so its work is charged first.
+        budget.node_filter.charge(attribute.value.len())?;
         write_attribute(output, attribute.prefix, attribute.name, attribute.value)?;
     }
     output.write_all(b">")?;

@@ -331,15 +331,34 @@ fn signed_with_key_info(children: &str, objects: &str) -> String {
     )
 }
 
+/// The refusal of a verification with a disabled key source, `reason`.
+fn refused_for(
+    result: &Result<xml_sec::xmldsig::VerifyResult, xml_sec::xmldsig::DsigError>,
+    reason: &str,
+) -> bool {
+    matches!(
+        result,
+        Err(xml_sec::xmldsig::DsigError::Policy(
+            xml_sec::policy::PolicyViolation::KeyTrust { reason: actual }
+        )) if *actual == reason
+    )
+}
+
 #[test]
 fn a_retrieved_x509_data_is_skipped_with_x509_data() {
-    // A permitted RetrievalMethod names a malformed X509Data in the
-    // document: with X509Data skipped it is not read, and the
-    // DEREncodedKeyValue verifies; with X509Data refused instead, the
-    // operation does not verify through it.
+    // A permitted RetrievalMethod names an X509Data in the document: with
+    // X509Data skipped it is not read, and the DEREncodedKeyValue verifies;
+    // with X509Data refused instead, the operation refuses the source.
+    let certificate: String = std::fs::read_to_string("tests/fixtures/keys/rsa/rsa-2048-cert.pem")
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
     let signed = signed_with_key_info(
         "<{p}RetrievalMethod URI=\"#bad\" Type=\"http://www.w3.org/2000/09/xmldsig#X509Data\"/>",
-        "<{p}Object><{p}X509Data Id=\"bad\"><{p}X509Certificate>!</{p}X509Certificate></{p}X509Data></{p}Object>",
+        &format!(
+            "<{{p}}Object><{{p}}X509Data Id=\"bad\"><{{p}}X509Certificate>{certificate}</{{p}}X509Certificate></{{p}}X509Data></{{p}}Object>"
+        ),
     );
     let resolver = DefaultKeyResolver::default();
     let verify = |skip: bool| {
@@ -359,16 +378,20 @@ fn a_retrieved_x509_data_is_skipped_with_x509_data() {
             .is_ok_and(|result| result.status == DsigStatus::Valid),
         "{skipped:?}"
     );
-    assert!(verify(false).map_or(true, |result| result.status != DsigStatus::Valid));
+    let refused = verify(false);
+    assert!(
+        refused_for(&refused, "X509Data key sources are disabled"),
+        "{refused:?}"
+    );
 }
 
 #[test]
 fn a_key_value_of_a_disabled_type_is_skipped() {
-    // KeyValue is permitted but not its RSA kind: the malformed RSAKeyValue
-    // is passed over unread and the DEREncodedKeyValue verifies; refusing
-    // instead of skipping refuses the disabled key type.
+    // KeyValue is permitted but not its RSA kind: the RSAKeyValue is passed
+    // over unread and the DEREncodedKeyValue verifies; refusing instead of
+    // skipping refuses the disabled key type.
     let signed = signed_with_key_info(
-        "<{p}KeyValue><{p}RSAKeyValue><{p}Modulus>!</{p}Modulus><{p}Exponent>AQAB</{p}Exponent></{p}RSAKeyValue></{p}KeyValue>",
+        "<{p}KeyValue><{p}RSAKeyValue><{p}Modulus>wQ==</{p}Modulus><{p}Exponent>AQAB</{p}Exponent></{p}RSAKeyValue></{p}KeyValue>",
         "",
     );
     let resolver = DefaultKeyResolver::default();
@@ -389,5 +412,33 @@ fn a_key_value_of_a_disabled_type_is_skipped() {
             .is_ok_and(|result| result.status == DsigStatus::Valid),
         "{skipped:?}"
     );
-    assert!(verify(false).map_or(true, |result| result.status != DsigStatus::Valid));
+    let refused = verify(false);
+    assert!(
+        refused_for(&refused, "this KeyValue key type is disabled"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn an_unsupported_key_value_of_a_disabled_type_is_refused() {
+    // An ECKeyValue with explicit parameters is read as unsupported, but it
+    // is still an EC key value: with that kind disabled and no skipping,
+    // the source is refused rather than passed over for the
+    // DEREncodedKeyValue.
+    let signed = signed_with_key_info(
+        "<{p}KeyValue><dsig11:ECKeyValue xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\"><dsig11:ECParameters/></dsig11:ECKeyValue></{p}KeyValue>",
+        "",
+    );
+    let resolver = DefaultKeyResolver::default();
+    let mut policy = VerificationPolicy::default();
+    policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
+    policy.key_sources.remove(KeySourceKind::EcKeyValue);
+    let refused = VerifyContext::new()
+        .policy(policy)
+        .key_resolver(&resolver)
+        .verify(&signed);
+    assert!(
+        refused_for(&refused, "this KeyValue key type is disabled"),
+        "{refused:?}"
+    );
 }

@@ -521,6 +521,12 @@ fn policies_for(
                     xml_sec::policy::OpcRelationshipEdition::XmlSecHistorical,
                 )?;
             }
+            if let Some(depth) = super::super::transforms::relationship::narrowed_depth(
+                ctx.transform_ctx.max_depth,
+                policy.resources.max_relationship_depth,
+            ) {
+                Arc::make_mut(&mut policy).resources.max_relationship_depth = depth;
+            }
             if ctx.flags & FLAGS_ALLOW_EMPTY_INPUT_DSIG == 0
                 && policy.transforms.empty_digest_input != EmptyDigestInput::Refuse
             {
