@@ -159,6 +159,8 @@ pub(crate) mod resource_name {
     pub const OPC_WORKSPACE_BYTES: &str = "OPC workspace bytes";
     pub const OPC_PARAMETER_BYTES: &str = "OPC parameter bytes";
     pub const RELATIONSHIP_SOURCE_IDS: &str = "relationship SourceId selectors";
+    /// Element depth walked by a relationship transform.
+    pub const RELATIONSHIP_DEPTH: &str = "relationship transform depth";
     pub const XSLT_WORK: &str = "XSLT work";
     pub const XSLT_WORKSPACE_BYTES: &str = "XSLT workspace bytes";
     pub const XSLT_OUTPUT_BYTES: &str = "XSLT output bytes";
@@ -716,6 +718,11 @@ pub struct ResourcePolicy {
     /// Maximum `SourceId` selectors (`RelationshipReference` elements) of one
     /// relationship transform.
     pub max_relationship_source_ids: usize,
+    /// Maximum element depth a relationship transform walks below the part's
+    /// root (the root's children are at depth 1). It bounds the transform's
+    /// recursion on its own, as libxmlsec1's transform-context `maxDepth`
+    /// does; the document's depth limit still applies.
+    pub max_relationship_depth: usize,
     /// Maximum XSLT work of each kind per operation: stylesheet serialization,
     /// `XPath` evaluations and steps,
     /// extension calls, pattern tests, template applications, sort comparisons,
@@ -787,6 +794,7 @@ impl Default for ResourcePolicy {
             max_opc_workspace_bytes: crate::hard_limits::OPC_WORKSPACE_BYTE_CEILING,
             max_opc_parameter_bytes: crate::hard_limits::OPC_PARAMETER_BYTE_CEILING,
             max_relationship_source_ids: crate::hard_limits::RELATIONSHIP_SOURCE_ID_CEILING,
+            max_relationship_depth: crate::hard_limits::XML_DOCUMENT_DEPTH_CEILING,
             max_xslt_work: crate::hard_limits::XSLT_WORK_CEILING,
             max_xslt_workspace_bytes: crate::hard_limits::XSLT_WORKSPACE_BYTE_CEILING,
             max_xslt_output_bytes: crate::hard_limits::XSLT_OUTPUT_BYTE_CEILING,
@@ -1059,6 +1067,11 @@ impl ResourcePolicy {
             resource_name::RELATIONSHIP_SOURCE_IDS,
             self.max_relationship_source_ids,
             crate::hard_limits::RELATIONSHIP_SOURCE_ID_CEILING,
+        )?;
+        Self::within(
+            resource_name::RELATIONSHIP_DEPTH,
+            self.max_relationship_depth,
+            crate::hard_limits::XML_DOCUMENT_DEPTH_CEILING,
         )?;
         for (resource, selected, ceiling) in [
             (
@@ -2924,8 +2937,7 @@ mod tests {
                 => max_xml_namespace_bindings;
             SIGNATURE_REFERENCES: limit::SIGNATURE_REFERENCE_CEILING => max_references;
             VERIFICATION_SIGNATURES: limit::VERIFICATION_SIGNATURE_CEILING => max_signatures;
-            REFERENCE_TRANSFORMS: limit::REFERENCE_TRANSFORM_CEILING
-                => max_transforms_per_reference;
+            REFERENCE_TRANSFORMS: limit::REFERENCE_TRANSFORM_CEILING => max_transforms_per_reference;
             XML_BASE_COMPONENTS: limit::XML_BASE_COMPONENT_CEILING => max_xml_base_components;
             XML_BASE_RESOLUTION_BYTES: limit::XML_BASE_RESOLUTION_BYTE_CEILING
                 => max_xml_base_resolution_bytes;
@@ -2981,6 +2993,7 @@ mod tests {
             OPC_WORKSPACE_BYTES: limit::OPC_WORKSPACE_BYTE_CEILING => max_opc_workspace_bytes;
             RELATIONSHIP_SOURCE_IDS: limit::RELATIONSHIP_SOURCE_ID_CEILING
                 => max_relationship_source_ids;
+            RELATIONSHIP_DEPTH: limit::XML_DOCUMENT_DEPTH_CEILING => max_relationship_depth;
             NODE_SET_ENTRIES: limit::NODE_SET_ENTRY_CEILING => max_node_set_entries;
             NODE_SET_OWNED_STRING_BYTES: limit::NODE_SET_OWNED_STRING_BYTE_CEILING
                 => max_node_set_owned_string_bytes;
@@ -3060,6 +3073,7 @@ mod tests {
             max_opc_workspace_bytes: 0,
             max_opc_parameter_bytes: 0,
             max_relationship_source_ids: 0,
+            max_relationship_depth: 0,
             max_xslt_work: 0,
             max_xslt_workspace_bytes: 0,
             max_xslt_output_bytes: 0,

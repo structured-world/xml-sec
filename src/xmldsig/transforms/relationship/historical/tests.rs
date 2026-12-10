@@ -383,3 +383,32 @@ fn a_long_start_tag_is_charged_before_it_is_read_to_its_end() {
     assert!(matches!(found, Some(super::Declaration::Default)));
     assert_eq!(read.get(), "<r xmlns='urn:a'".len());
 }
+
+#[test]
+fn the_walk_stops_at_the_policy_s_relationship_depth() {
+    // A selected Relationship's child sits in a list at depth 2: a depth
+    // limit of 1 refuses the part with the typed limit, 2 admits it, as
+    // libxmlsec1's context maxDepth does.
+    let xml = format!(
+        "<Relationships xmlns=\"{REL}\"><Relationship Id=\"a\" Type=\"urn:t\" Target=\"a\"><x/></Relationship></Relationships>"
+    );
+    let document = Document::parse(&xml).expect("well-formed part");
+    let run = |depth: usize| {
+        let resources = crate::policy::ResourcePolicy {
+            max_relationship_depth: depth,
+            ..crate::policy::ResourcePolicy::default()
+        };
+        normalize_in(
+            &document,
+            &ids(&["a"]),
+            &TransformExecutionBudget::from_resources(&resources),
+            &Native,
+        )
+    };
+    assert!(run(2).is_ok());
+    let refused = run(1);
+    assert!(
+        format!("{refused:?}").contains("relationship transform depth"),
+        "{refused:?}"
+    );
+}

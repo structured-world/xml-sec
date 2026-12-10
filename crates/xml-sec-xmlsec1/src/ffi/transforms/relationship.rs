@@ -201,6 +201,13 @@ unsafe fn render(
     // SAFETY: `ctx` is null or initialized, by the caller's contract.
     let historical = unsafe { ctx.as_ref() }
         .is_some_and(|ctx| ctx.flags & TRANSFORMCTX_RELATIONSHIP_LEGACY != 0);
+    // The context's `maxDepth` narrows the policy's relationship depth; 0
+    // disables libxmlsec1's own check and adds no limit.
+    // SAFETY: as above.
+    let max_depth = unsafe { ctx.as_ref() }
+        .map_or(0, |ctx| ctx.max_depth)
+        .try_into()
+        .unwrap_or(usize::MAX);
     // The policy of the run with the historical edition selected when the
     // context asks for it; the transform's policy error is the cause.
     macro_rules! with_edition {
@@ -223,6 +230,9 @@ unsafe fn render(
                     );
                     return -1;
                 }
+            }
+            if max_depth != 0 && max_depth < policy.resources.max_relationship_depth {
+                policy.to_mut().resources.max_relationship_depth = max_depth;
             }
             policy
         }};

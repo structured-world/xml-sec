@@ -209,6 +209,9 @@ pub(in crate::xmldsig::transforms) fn normalize_in<'a, S: Scratch, D: Storage>(
                 )?;
                 let owner = Some(node.tag_name().name());
                 let children = Frame::new(node.first_child(), owner, default, scratch);
+                if node.first_child().is_some() {
+                    budget.opc_workspace.enter(frames.len())?;
+                }
                 budget.opc_workspace.push(&mut frames, children)?;
             }
             Step::Close(owner) => {

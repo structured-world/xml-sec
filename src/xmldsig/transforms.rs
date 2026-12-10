@@ -533,7 +533,8 @@ impl TransformExecutionBudget {
             xml_parse_work: XmlParseWorkBudget::from_resources(resources),
             xml_parse_settings: DocumentParseSettings::for_transform_output(resources),
             state: TransformChainState::default(),
-            opc_workspace: relationship::WorkspaceBudget::new(resources.max_opc_workspace_bytes),
+            opc_workspace: relationship::WorkspaceBudget::new(resources.max_opc_workspace_bytes)
+                .with_depth(resources.max_relationship_depth),
             digest_memory: super::digest::digest_memory(),
             #[cfg(feature = "xslt")]
             xslt: Rc::new(xslt::Allowance::new(resources)),

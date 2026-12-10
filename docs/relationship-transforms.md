@@ -146,7 +146,11 @@ Traversal is iterative and charged to operation limits.
 `max_relationship_source_ids` bounds the `SourceId` selectors of one transform. The
 compatibility profiles set it to libxmlsec1's 100 (`XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS`),
 which refuses a transform with more; the other profiles bound selection by its
-node-filter work instead. Shared XML, node-filter work, and canonical output limits
+node-filter work instead. `max_relationship_depth` bounds how deep the transform
+walks below the part's root (a non-empty child list of the root's children is at
+depth 2); the compatibility profiles set it to libxmlsec1's default transform
+context `maxDepth` of 16, and the C library narrows it to a context's non-zero
+`maxDepth`. Shared XML, node-filter work, and canonical output limits
 also apply. Node-set input respects
 its visibility mask, a subset included, where libxmlsec1 refuses every set it
 does not recognize as the whole document ([migration guide](migration-libxmlsec1.md));

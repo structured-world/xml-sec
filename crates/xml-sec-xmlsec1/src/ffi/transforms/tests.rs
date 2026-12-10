@@ -1182,6 +1182,70 @@ fn a_pulled_tag_removing_adapter_renders_the_historical_output_as_text() {
     }
 }
 
+/// The context's `maxDepth` bounds the Relationship walk, as libxmlsec1's
+/// does: the selected Relationship's child list is at depth 2, so a depth of
+/// 1 refuses the part and the default of 16 reads it.
+#[test]
+fn the_context_max_depth_bounds_the_relationship_walk() {
+    let xml =
+        b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
+        <Relationship Id='rId3' Type='urn:t:c' Target='c.xml'><x/></Relationship></Relationships>";
+    let selectors =
+        b"<Transform xmlns:m='http://schemas.openxmlformats.org/package/2006/digital-signature'>\
+        <m:RelationshipReference SourceId='rId3'/></Transform>";
+    crate::ffi::tests::own_process();
+    // SAFETY: the registry, documents, transforms and context are used while
+    // live, by this test alone (one process per test).
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let pull = |max_depth: std::ffi::c_uint| {
+            let template =
+                crate::ffi::parser::xmlSecParseMemory(selectors.as_ptr(), selectors.len(), 0);
+            let ctx = xmlSecTransformCtxCreate();
+            (*ctx).flags |= crate::ffi::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY;
+            (*ctx).max_depth = max_depth;
+            let decoder = xmlSecTransformCtxCreateAndAppend(ctx, base64());
+            let parser = xmlSecTransformCtxCreateAndAppend(ctx, super::parser::xml_parser());
+            let relationship =
+                xmlSecTransformCtxCreateAndAppend(ctx, super::relationship::relationship());
+            let read = (*super::relationship::relationship())
+                .read_node
+                .expect("the klass reads its node");
+            assert_eq!(read(relationship, nodes::first_child(template), ctx), 0);
+            let adapter = xmlSecTransformCtxCreateAndAppend(ctx, super::parser::xml_parser());
+            let c14n = xmlSecTransformCtxCreateAndAppend(ctx, super::builtin::incl_c14n());
+            assert!(!parser.is_null() && !adapter.is_null() && !c14n.is_null());
+            let encoded = structured_base64::STANDARD
+                .encode(xml)
+                .expect("test encoding");
+            assert_eq!(
+                crate::ffi::buffer::xmlSecBufferSetData(
+                    &raw mut (*decoder).in_buf,
+                    encoded.as_ptr(),
+                    encoded.len()
+                ),
+                0
+            );
+            let mut chunk = [0u8; 4096];
+            let mut size = 0;
+            let status = super::xmlSecTransformPopBin(
+                c14n,
+                chunk.as_mut_ptr(),
+                chunk.len(),
+                &raw mut size,
+                ctx,
+            );
+            crate::ffi::nodeset::xmlSecNodeSetDestroy((*relationship).in_nodes);
+            (*relationship).in_nodes = std::ptr::null_mut();
+            xmlSecTransformCtxDestroy(ctx);
+            xml_sec_libxml2::document::free(template);
+            status
+        };
+        assert_eq!(pull(16), 0);
+        assert_eq!(pull(1), -1);
+    }
+}
+
 /// The reasons reported while a test runs.
 static REASONS: std::sync::Mutex<Vec<std::ffi::c_int>> = std::sync::Mutex::new(Vec::new());
 
