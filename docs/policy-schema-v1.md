@@ -45,7 +45,7 @@ a disabled operation. Encryption tables require an encryption-enabled build.
 | `ecdsa_signature_value_encoding` | verify, sign | `XmlDsig`, `XmlSecAsn1Der` |
 | `rsa_pkcs1_digest_info` | verify | `NullParameters` (RFC 8017 section 9.2, the default) or `AbsentParametersAccepted`: an RSASSA-PKCS1-v1_5 `DigestInfo` that omits the digest algorithm's parameters is also accepted, the rest being the exact DER encoding of the digest; only the built-in backends check that form. Both layers must accept it |
 | `manifest_processing` | verify, sign | `Ignore`, `Process` |
-| `request_selections` | verify, sign | Table of arrays a request may select in place of the policy's value: `same_document_id_semantics` (`Specification`, `XmlSecBarename`, `XmlSecVisa3d`), `ecdsa_signature_value_encodings` (`XmlDsig`, `XmlSecAsn1Der`), `rsa_pkcs1_digest_infos` (`NullParameters`, `AbsentParametersAccepted`; verification only), `manifest_processing` (`Ignore`, `Process`). Layers intersect; fewer values is restrictive |
+| `request_selections` | verify, sign, decrypt | Table of arrays a request may select in place of the policy's value: `same_document_id_semantics` (`Specification`, `XmlSecBarename`, `XmlSecVisa3d`), `ecdsa_signature_value_encodings` (`XmlDsig`, `XmlSecAsn1Der`), `rsa_pkcs1_digest_infos` (`NullParameters`, `AbsentParametersAccepted`; verification only), `manifest_processing` (`Ignore`, `Process`), `opc_relationship_editions` (`Ecma2012`, `Ecma2021`, `XmlSecHistorical`; the only field of the `decryption` table). Layers intersect; fewer values is restrictive |
 | `detached_digest_attestation` | verify | `Forbidden`, `Accepted` |
 | `timestamp_token_encoding` | verify | `Declared`, `Ber` |
 | `xades_syntax` | verify | `En319132` (ETSI EN 319 132-1 only), `WithTs101903V122` (also ETSI TS 101 903 V1.2.2 qualifying properties and their `SignedProperties` reference type), `WithHistoricalVocabularies` (also TS 101 903 V1.1.1 and the TS 103 171 profile of V1.3.2, which an operation names explicitly). `XadesConformant` reads EN 319 132-1 and V1.2.2; the other profiles use EN 319 132-1. A syntax is read only where every layer reads it |
@@ -74,7 +74,9 @@ minima, feature/provider availability and cross-field consistency.
 
 `uris` accepts `references`, `retrieval_methods`, `key_info_references`, each
 an array containing any distinct subset of `"empty"`, `"same-document"`,
-`"external"`. An empty array denies every URI class. External permission does
+`"external"`, `"local"`, `"remote"`. `"local"` admits external URIs naming a
+local file (a `file:` URI or one without a scheme), `"remote"` those with any
+other scheme, and `"external"` both. An empty array denies every URI class. External permission does
 not create a resolver, resource map or network access. In the `encryption`
 table, `references` bounds a resource an encryption reads by URI and the other
 two bound the key references of its key.
@@ -86,7 +88,7 @@ two bound the key references of its key.
 | `xpath_here_semantics` | `Specification`, `XmlSecLegacy` |
 | `same_document_id_semantics` | `Specification`, `XmlSecBarename`, `XmlSecVisa3d` |
 | `external_resource_fragments` | `Refuse`, `Dereference` |
-| `opc_relationship_edition` | `Ecma2012`, `Ecma2021` |
+| `opc_relationship_edition` | `Ecma2012`, `Ecma2021`, `XmlSecHistorical` |
 | `relationship_target_mode_semantics` | `Specification`, `Libxmlsec1` |
 | `xslt_stylesheet_semantics` | `Specification`, `Libxmlsec1` |
 | `empty_digest_input` | `Accept`, `Refuse` |
@@ -114,8 +116,13 @@ libxmlsec1 dereferences such fragments, and every other profile refuses them.
 ## Key Trust And Sources
 
 `key_sources` accepts booleans `preset_key`, `key_name`, `key_value`,
-`der_encoded_key_value`, `x509_data`, `key_info_reference`. A source permission
-does not itself establish trust or supply a key.
+`der_encoded_key_value`, `x509_data`, `key_info_reference`, `retrieval_method`
+(the key material a `RetrievalMethod` names, checked again as the source it
+retrieves). A source permission
+does not itself establish trust or supply a key. `skip_disabled` (default
+`false`) reads a document's source that is not permitted as absent, as
+libxmlsec1 reads only the key data it enables, instead of refusing the
+operation; layers skip only when every layer skips.
 
 | `key_trust` field | Value |
 | --- | --- |

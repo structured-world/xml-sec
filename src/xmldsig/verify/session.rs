@@ -433,7 +433,7 @@ impl<'scope, 'inputs, W: Work, Q: Work> SelectedSignature<'_, '_, 'scope, 'input
         node: Node<'_, '_>,
         uri: &str,
     ) -> Result<ReferenceResolution<'_>, DsigError> {
-        crate::c14n::xml_base::resolve_uri_from_node_in(
+        let resolved = crate::c14n::xml_base::resolve_uri_from_node_in(
             node,
             uri,
             None,
@@ -442,6 +442,22 @@ impl<'scope, 'inputs, W: Work, Q: Work> SelectedSignature<'_, '_, 'scope, 'input
         )
         .map_err(super::super::uri::map_xml_base_execution_error)
         .map_err(|error| DsigError::Reference(ReferenceProcessingError::UriDereference(error)))?;
+        // The location is the resolved URI's: a relative URI under a remote
+        // xml:base is remote.
+        if !self
+            .session
+            .context
+            .policy
+            .uris
+            .references
+            .allows(resolved.as_str())
+        {
+            return Err(crate::policy::PolicyViolation::Uri {
+                operation: "extension reference resolution",
+                reason: "resolved reference URI location is not permitted",
+            }
+            .into());
+        }
         Ok(ReferenceResolution::Detached)
     }
 
@@ -452,7 +468,14 @@ impl<'scope, 'inputs, W: Work, Q: Work> SelectedSignature<'_, '_, 'scope, 'input
     ) -> Result<ReferenceResolution<'_>, DsigError> {
         self.work
             .charge_work(u64::try_from(uri.len()).map_err(|_| MemoryError::WorkExceeded)?)?;
-        if !self.session.context.policy.uris.references.allows(uri) {
+        if !self
+            .session
+            .context
+            .policy
+            .uris
+            .references
+            .allows_written(uri)
+        {
             return Err(crate::policy::PolicyViolation::Uri {
                 operation: "extension reference resolution",
                 reason: "reference URI class is not permitted",
@@ -1165,7 +1188,8 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
         let node = view
             .resolve_node(owner)
             .map_err(|error| processing(error.into()))?;
-        if !self.session.context.policy.uris.references.allows(uri) {
+        let policy = &self.session.context.policy;
+        if !policy.uris.references.allows_written(uri) {
             return Err(processing(
                 crate::policy::PolicyViolation::Uri {
                     operation: "transform replay",
@@ -1174,7 +1198,7 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
                 .into(),
             ));
         }
-        let allowed = self.session.context.policy.transforms.admission();
+        let allowed = policy.transforms.admission();
         let container = transforms
             .map(|(identity, namespace)| view.resolve_node(identity).map(|node| (node, namespace)))
             .transpose()
@@ -1270,7 +1294,14 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
         let uri = descriptor.uri.ok_or_else(|| {
             processing(DsigError::Reference(ReferenceProcessingError::MissingUri))
         })?;
-        if !self.session.context.policy.uris.references.allows(uri) {
+        if !self
+            .session
+            .context
+            .policy
+            .uris
+            .references
+            .allows_written(uri)
+        {
             return Err(processing(
                 crate::policy::PolicyViolation::Uri {
                     operation: "reference replay",

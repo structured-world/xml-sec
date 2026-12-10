@@ -241,10 +241,15 @@ fn dsa(a: DsaKeyPolicy, b: DsaKeyPolicy) -> DsaKeyPolicy {
     }
 }
 fn uri_set(a: UriTypeSet, b: UriTypeSet) -> UriTypeSet {
+    use crate::xmldsig::ExternalUriLocation::{Local, Remote};
     UriTypeSet::new(
-        a.allows("") && b.allows(""),
-        a.allows("#id") && b.allows("#id"),
-        a.allows("external") && b.allows("external"),
+        a.allows_empty() && b.allows_empty(),
+        a.allows_same_document() && b.allows_same_document(),
+        false,
+    )
+    .with_external_locations(
+        a.allows_location(Local) && b.allows_location(Local),
+        a.allows_location(Remote) && b.allows_location(Remote),
     )
 }
 fn uris(a: UriPolicy, b: UriPolicy) -> UriPolicy {
@@ -781,6 +786,7 @@ fn decryption(
         resources: resources(&a.resources, &b.resources),
         uris: uris(a.uris, b.uris),
         transforms: transforms(&a.transforms, &b.transforms)?,
+        request_selections: a.request_selections.intersection(&b.request_selections),
     })
 }
 

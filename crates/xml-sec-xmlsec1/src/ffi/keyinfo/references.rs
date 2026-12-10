@@ -494,6 +494,8 @@ unsafe fn retrieve(
                 errors::internal(here, object, c"xmlSecKeyDataRetrievalMethodReadXmlResult");
                 return -1;
             }
+        } else if super::source_skipped(data_id, &pinned) {
+            return 0;
         } else if source_refused(data_id, &pinned, here) {
             return -1;
         } else {

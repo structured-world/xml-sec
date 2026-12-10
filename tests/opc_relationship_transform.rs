@@ -704,6 +704,43 @@ fn compatible_verification() -> VerificationPolicy {
 }
 
 #[test]
+fn libxmlsec1_historical_vectors_verify_under_the_selected_edition() {
+    // libxmlsec1 master signed these with --relationship-legacy: each
+    // verifies under the historical edition the compatible profile lets a
+    // request select. Under the 2012 edition the parts whose two outputs
+    // differ fail; the TargetMode part reads the same there, as the profile
+    // reads a Relationships-namespace TargetMode as libxmlsec1 does.
+    let historical = || {
+        let mut policy = compatible_verification();
+        policy
+            .select_opc_relationship_edition(OpcRelationshipEdition::XmlSecHistorical)
+            .unwrap();
+        policy
+    };
+    for (name, differs) in [
+        ("whitespace", true),
+        ("cdata", true),
+        ("ns", true),
+        ("targetmode", false),
+    ] {
+        let vector = format!("{name}-legacy");
+        let part = format!("{name}-input.xml");
+        assert_eq!(
+            verify_upstream_relationship(&vector, &part, historical()),
+            Ok(DsigStatus::Valid),
+            "{name}"
+        );
+        let mut ecma = historical();
+        ecma.transforms.opc_relationship_edition = OpcRelationshipEdition::Ecma2012;
+        assert_eq!(
+            verify_upstream_relationship(&vector, &part, ecma) == Ok(DsigStatus::Valid),
+            !differs,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_tab_in_a_relationship_iri_is_refused_in_every_profile() {
     // libxmlsec1's vector signs a part whose Type and Target hold a TAB (and
     // a CR), which no IRI contains (RFC 3987 section 2.2); the transform
@@ -1277,6 +1314,7 @@ fn typed_edition_policy_reaches_signing_and_verification_without_fallback() {
         policy.transforms.opc_relationship_edition = match edition {
             OpcRelationshipEdition::Ecma2012 => OpcRelationshipEdition::Ecma2021,
             OpcRelationshipEdition::Ecma2021 => OpcRelationshipEdition::Ecma2012,
+            OpcRelationshipEdition::XmlSecHistorical => unreachable!("only the ECMA editions"),
         };
         let mismatch = VerifyContext::new()
             .policy(policy)

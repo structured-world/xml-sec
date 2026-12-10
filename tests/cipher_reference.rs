@@ -390,6 +390,56 @@ fn external_cipher_reference_decrypts_authenticated_content() {
 }
 
 #[test]
+fn a_cipher_reference_under_a_remote_base_is_remote() {
+    // `cipher.bin` under a remote xml:base names a remote resource: a policy
+    // admitting only local references refuses it, though the bytes are
+    // supplied; without the base the same reference is local and decrypts.
+    let key = [0x31; 16];
+    let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+        .direct_key(key)
+        .encrypt_binary(b"external ciphertext")
+        .unwrap();
+    let parsed = xml_sec::xmlenc::parse_encrypted_data(&encrypted.encrypted_data_xml).unwrap();
+    let encoded = parsed.cipher_data.inline_value().unwrap();
+    let ciphertext = STANDARD.decode(encoded.as_bytes()).unwrap();
+    let local = encrypted.encrypted_data_xml.replace(
+        &format!("<xenc:CipherValue>{encoded}</xenc:CipherValue>"),
+        "<xenc:CipherReference URI=\"cipher.bin\"/>",
+    );
+    let remote = local.replacen(
+        "<xenc:EncryptedData ",
+        "<xenc:EncryptedData xml:base=\"https://example.org/\" ",
+        1,
+    );
+    assert_ne!(
+        local, remote,
+        "the base is set on the EncryptedData element"
+    );
+    let resources = BTreeMap::from([
+        ("cipher.bin".into(), ciphertext.clone()),
+        ("https://example.org/cipher.bin".into(), ciphertext),
+    ]);
+    let resolver = SymmetricKeyDecryptor::new(key);
+    let mut policy = DecryptionPolicy::default();
+    policy.uris.references = UriTypeSet::SAME_DOCUMENT.with_external_locations(true, false);
+    let decrypt = |xml: &str| {
+        DecryptContext::new(&resolver)
+            .policy(policy.clone())
+            .external_resources(&resources)
+            .decrypt(xml)
+    };
+    let refused = decrypt(&remote);
+    assert!(
+        format!("{refused:?}").contains("resolved reference URI location is not permitted"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        decrypt(&local).unwrap().output,
+        DecryptedContent::Bytes(b"external ciphertext".to_vec())
+    );
+}
+
+#[test]
 fn an_externally_referenced_wrapped_key_is_in_the_audit() {
     // The wrapped key's CipherReference is resolved by the same operation as
     // the content's; leaving it out would hide the only external input of a

@@ -3032,7 +3032,8 @@ impl<'a> SignContext<'a> {
             self.external_resources,
             self.policy.resources.max_external_resource_bytes,
             self.policy.resources.max_external_resource_total_bytes,
-        );
+        )
+        .with_reference_locations(self.policy.uris.references);
         let binding = (document.identity(), document.generation());
         let mut operation =
             OperationExecutionContext::new(self.policy.clone(), &mut *budgets, Some(binding));

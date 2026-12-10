@@ -16,38 +16,48 @@ pub enum KeySourceKind {
     X509Data = 16,
     /// Bounded indirection through `KeyInfoReference`.
     KeyInfoReference = 32,
+    /// Key material a `RetrievalMethod` names. Bit 64 is the skip flag.
+    RetrievalMethod = 128,
 }
 
 impl KeySourceKind {
     /// Every implemented source permission, in stable declaration order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::PresetKey,
         Self::KeyName,
         Self::KeyValue,
         Self::DerEncodedKeyValue,
         Self::X509Data,
         Self::KeyInfoReference,
+        Self::RetrievalMethod,
     ];
 }
 
-/// Permitted sources for XML verification keys; path/key authorization is separate.
+/// Permitted sources for XML verification keys, and whether a document's
+/// source that is not permitted refuses the operation (the default) or is
+/// skipped as if absent, as libxmlsec1 reads only the key data it enables;
+/// path/key authorization is separate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct KeySourcePolicy {
     bits: u8,
 }
 
+/// The bit of [`KeySourcePolicy`] that skips a source it does not permit.
+const SKIP_DISABLED: u8 = 64;
+
 impl KeySourcePolicy {
     /// Deny every key source.
     pub const NONE: Self = Self { bits: 0 };
-    /// Permit all six existing sources, matching the default policy.
+    /// Permit every source, matching the default policy.
     pub const ALL: Self = Self {
         bits: KeySourceKind::PresetKey as u8
             | KeySourceKind::KeyName as u8
             | KeySourceKind::KeyValue as u8
             | KeySourceKind::DerEncodedKeyValue as u8
             | KeySourceKind::X509Data as u8
-            | KeySourceKind::KeyInfoReference as u8,
+            | KeySourceKind::KeyInfoReference as u8
+            | KeySourceKind::RetrievalMethod as u8,
     };
 
     /// Whether this snapshot permits the selected source.
@@ -75,7 +85,25 @@ impl KeySourcePolicy {
         }
     }
 
-    /// Retain only sources permitted by both snapshots.
+    /// Whether a document's source this snapshot does not permit is skipped
+    /// rather than refusing the operation.
+    #[must_use]
+    pub const fn skips_disabled(self) -> bool {
+        self.bits & SKIP_DISABLED != 0
+    }
+
+    /// Skip a document's source this snapshot does not permit (`true`), or
+    /// refuse the operation on it (`false`, the default).
+    pub const fn set_skip_disabled(&mut self, skip: bool) {
+        if skip {
+            self.bits |= SKIP_DISABLED;
+        } else {
+            self.bits &= !SKIP_DISABLED;
+        }
+    }
+
+    /// Retain only sources permitted by both snapshots; a source neither
+    /// permits is skipped only when both skip it, refusing being stricter.
     #[must_use]
     pub const fn intersection(self, other: Self) -> Self {
         Self {

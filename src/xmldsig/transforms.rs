@@ -1044,6 +1044,29 @@ fn apply_relationship_transform<'d, S: TransformScratch, D: DomStorage>(
 ) -> Result<ExecutionData<'d, S, D>, TransformError> {
     let budget = context.budget;
     let xml_parse = context.xml_parse;
+    let historical = context.options.opc_relationship_edition
+        == crate::policy::OpcRelationshipEdition::XmlSecHistorical;
+    // The historical output is canonical output (`still_running`), which its
+    // writer charges to the canonicalization limit byte by byte; marked so,
+    // keeping it for the caller charges nothing more.
+    let canonical = ExecutionData::<'d, S, D>::Canonical;
+    // libxmlsec1's historical output serializes the whole document as it
+    // was written, so a node set reaches it unconverted and only as a whole
+    // document, the one shape libxmlsec1 accepts.
+    if historical && let Some(nodes) = input.nodes() {
+        if !nodes.is_whole_document() {
+            return Err(TransformError::Relationship(
+                "the historical relationship output takes the whole document",
+            ));
+        }
+        return relationship::normalize_historical_in(
+            nodes.document(),
+            selectors,
+            budget,
+            context.scratch,
+        )
+        .map(canonical);
+    }
     let collected;
     let bytes = if let Some(bytes) = input.binary() {
         bytes
@@ -1103,6 +1126,15 @@ fn apply_relationship_transform<'d, S: TransformScratch, D: DomStorage>(
         .scratch
         .parse_xml(xml.as_ref(), settings, xml_parse)?;
     context.state.document_reparsed();
+    if historical {
+        return relationship::normalize_historical_in(
+            &document,
+            selectors,
+            budget,
+            context.scratch,
+        )
+        .map(canonical);
+    }
     relationship::normalize_in(
         &document,
         selectors,
@@ -3714,6 +3746,7 @@ where
     if let Some(output) = known_dependent(transform, &data, &mut dependency_tracking, &finalize)? {
         return Ok(chain_output(output, &mut dependency_tracking));
     }
+    let remaining = still_running(transform, remaining, context)?;
     // The step consumes its input, so a decoded or canonicalized predecessor is
     // never pinned in this frame while the rest of the chain runs.
     let next = apply_chain_step(
@@ -3737,6 +3770,32 @@ where
         context,
         finalize,
     )
+}
+
+/// The transforms after `transform` that still run. libxmlsec1's historical
+/// Relationship output is the canonical form of libxml2's reading of what it
+/// serializes, which keeps attribute prefixes the output never declares: the
+/// transform writes that form itself, charged as canonical output, and the
+/// canonicalization every chain has right after a Relationship transform
+/// (`relationship::validate_chain`) would give the same octets after a parse
+/// that refuses those prefixes, so it does not run.
+fn still_running<'t, I: Instruction, S: TransformScratch>(
+    transform: &I,
+    remaining: &'t [I],
+    context: &TransformExecutionContext<'_, S>,
+) -> Result<&'t [I], TransformError> {
+    if context.options.opc_relationship_edition
+        != crate::policy::OpcRelationshipEdition::XmlSecHistorical
+        || !matches!(transform.view(), InstructionView::Relationship(_))
+    {
+        return Ok(remaining);
+    }
+    match remaining.split_first() {
+        Some((next, rest)) if matches!(next.view(), InstructionView::C14n(..)) => Ok(rest),
+        _ => Err(TransformError::Relationship(
+            "a relationship transform is immediately followed by canonicalization",
+        )),
+    }
 }
 
 fn map_transform_xml_parse_error(

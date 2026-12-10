@@ -506,7 +506,7 @@ impl<'a> CipherReferenceContext<'a> {
             transforms,
             self.policy.transforms.opc_relationship_edition,
         )?;
-        if !self.policy.uris.references.allows(uri) {
+        if !self.policy.uris.references.allows_written(uri) {
             return Err(crate::policy::PolicyViolation::Algorithm {
                 operation: "cipher reference URI",
                 algorithm: uri.to_owned(),
@@ -544,6 +544,18 @@ impl<'a> CipherReferenceContext<'a> {
                 .map_err(|error| {
                     XmlEncError::InvalidStructure(format!("cipher reference XML Base: {error}"))
                 })?;
+            // The URI as resolved is held to the reference classes: a relative
+            // URI under a remote xml:base names a remote resource. Key
+            // retrievals sharing these resources keep their own URI policy.
+            if !self.policy.uris.references.allows(&absolute) {
+                return Err(crate::xmldsig::TransformError::Policy(
+                    crate::policy::PolicyViolation::Uri {
+                        operation: "cipher reference",
+                        reason: "resolved reference URI location is not permitted",
+                    },
+                )
+                .into());
+            }
             // A listing reads no ciphertext; one the caller has not supplied
             // is recorded and stands empty, unless dereferencing would refuse
             // it whatever the bytes.

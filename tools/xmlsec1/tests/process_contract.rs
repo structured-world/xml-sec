@@ -110,6 +110,110 @@ fn opc_relationship_cli_uses_the_2012_contract() {
 }
 
 #[test]
+fn relationship_legacy_verifies_libxmlsec1_historical_vectors() {
+    // libxmlsec1 master signed these with --relationship-legacy: each verifies
+    // with the option; without it the parts whose two outputs differ
+    // (whitespace, CDATA, a foreign first namespace) fail. The TargetMode
+    // part reads the same in both once canonicalized.
+    let root = project_root();
+    let fixture = root.join("tools/xmlsec1/tests/fixtures/upstream/aleksey-xmldsig-01");
+    let verify = |name: &str, historical: bool| {
+        let part = format!("relationship/{name}-input.xml");
+        let mut command = Command::new(binary());
+        command
+            .current_dir(&fixture)
+            .args(["verify", "--pubkey-pem"])
+            .arg(root.join("tests/fixtures/keys/rsa/rsa-2048-pubkey.pem"));
+        if historical {
+            command.arg("--relationship-legacy");
+        }
+        command
+            .arg(format!("--url-map:{part}"))
+            .arg(&part)
+            .arg(format!(
+                "enveloping-sha256-rsa-sha256-relationship-{name}-legacy.xml"
+            ))
+            .output()
+            .unwrap()
+    };
+    for (name, strict_verifies) in [
+        ("whitespace", false),
+        ("cdata", false),
+        ("ns", false),
+        ("targetmode", true),
+    ] {
+        let historical = verify(name, true);
+        assert!(
+            historical.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&historical.stderr)
+        );
+        assert_eq!(
+            verify(name, false).status.success(),
+            strict_verifies,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn relationship_legacy_signs_what_it_verifies() {
+    // Signing with the option digests the historical output, which verifies
+    // with the option and not without it.
+    let temp = tempfile::tempdir().unwrap();
+    let root = project_root();
+    let fixture = root.join("tools/xmlsec1/tests/fixtures/upstream/aleksey-xmldsig-01");
+    let template =
+        fs::read_to_string(fixture.join("enveloping-sha256-rsa-sha256-relationship.tmpl"))
+            .unwrap()
+            .replace(
+                "relationship/xml-base-input.xml",
+                "relationship/whitespace-input.xml",
+            );
+    fs::write(temp.path().join("template.xml"), template).unwrap();
+    let part = fixture.join("relationship/whitespace-input.xml");
+    let signed = Command::new(binary())
+        .current_dir(temp.path())
+        .args([
+            "sign",
+            "--relationship-legacy",
+            "--lax-key-search",
+            "--privkey-pem",
+        ])
+        .arg(root.join("tests/fixtures/keys/rsa/rsa-2048-key.pem"))
+        .arg("--url-map:relationship/whitespace-input.xml")
+        .arg(&part)
+        .args(["--output", "signed.xml", "template.xml"])
+        .output()
+        .unwrap();
+    assert!(
+        signed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&signed.stderr)
+    );
+    let verify = |historical: bool| {
+        let mut command = Command::new(binary());
+        command
+            .current_dir(temp.path())
+            .args(["verify", "--pubkey-pem"])
+            .arg(root.join("tests/fixtures/keys/rsa/rsa-2048-pubkey.pem"));
+        if historical {
+            command.arg("--relationship-legacy");
+        }
+        command
+            .arg("--url-map:relationship/whitespace-input.xml")
+            .arg(&part)
+            .arg("signed.xml")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(verify(true));
+    assert!(!verify(false));
+}
+
+#[test]
 fn absent_digest_info_parameters_verify_only_with_the_option() {
     // libxmlsec1 master's vectors: an RSA PKCS#1 v1.5 signature whose
     // DigestInfo omits the NULL parameters fails by default and verifies with
@@ -4007,6 +4111,25 @@ fn named_verification_certificate_obeys_signature_key_name_unless_lax() {
             matching.status.success(),
             "{}",
             String::from_utf8_lossy(&matching.stderr)
+        );
+
+        // A certificate the command was given is not key data: restricting
+        // the document's key sources leaves it usable, as a raw key is.
+        let restricted = Command::new(binary())
+            .args([
+                "verify",
+                "--enabled-key-data",
+                "rsa",
+                &format!("--{option}:TestKeyName-rsa-2048"),
+            ])
+            .arg(path)
+            .arg(&signed)
+            .output()
+            .unwrap();
+        assert!(
+            restricted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&restricted.stderr)
         );
 
         let strict = Command::new(binary())

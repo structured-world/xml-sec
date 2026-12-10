@@ -982,6 +982,33 @@ fn a_key_source_the_policy_denies_is_refused() {
     }
 }
 
+#[test]
+fn a_key_source_the_policy_skips_is_read_as_absent() {
+    // A policy that skips what it does not permit passes over a denied
+    // source: the read succeeds without it, as libxmlsec1 passes over key
+    // data it does not enable, instead of failing as a refusing policy does.
+    own_process();
+    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><RetrievalMethod/><KeyName>alice</KeyName></KeyInfo>";
+    // SAFETY: a context created and destroyed here.
+    unsafe {
+        assert_eq!(xmlSecKeyDataIdsInit(), 0);
+        let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+        policy::republish(
+            |verification| {
+                verification
+                    .key_sources
+                    .remove(KeySourceKind::RetrievalMethod);
+                verification.key_sources.set_skip_disabled(true);
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        let (read, reasons) = read_reported(xml, ctx);
+        assert_eq!(read, 0, "{reasons:?}");
+        xmlSecKeyInfoCtxDestroy(ctx);
+    }
+}
+
 /// What the external resource the reference reads holds.
 const REFERENCED: &str =
     "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><KeyName>alice</KeyName></KeyInfo>";

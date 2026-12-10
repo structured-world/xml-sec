@@ -1356,13 +1356,21 @@ impl KeyNameSemantics {
 /// This is not an OPC package-conformance profile: signature placement and
 /// package-wide part identity constraints require a package validator.
 #[cfg(feature = "xmldsig")]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OpcRelationshipEdition {
     /// ECMA-376 Part 2 (2012), including libxmlsec1's case-sensitive selection.
     Ecma2012,
     /// ECMA-376 Part 2 (2021) section 10.6, ASCII-insensitive selection.
     #[default]
     Ecma2021,
+    /// libxmlsec1's historical output, which signatures made by older xmlsec
+    /// versions digest (its `XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY`):
+    /// no markup compatibility processing; every node of the part written,
+    /// text, comment and processing instruction nodes as empty elements of
+    /// their libxml2 names; foreign elements, attributes and `Relationship`
+    /// content kept; one unprefixed `xmlns` per element for the first
+    /// namespace it declares. Selection compares exactly, as in 2012.
+    XmlSecHistorical,
 }
 
 /// `XMLDSig` transform and canonicalization decisions shared by signing and verification.
@@ -1957,6 +1965,8 @@ pub struct RequestSelections {
     pub rsa_pkcs1_digest_infos: BTreeSet<RsaPkcs1DigestInfo>,
     /// Manifest processing a request may select.
     pub manifest_processing: BTreeSet<ManifestProcessing>,
+    /// OPC relationship editions a request may select.
+    pub opc_relationship_editions: BTreeSet<OpcRelationshipEdition>,
 }
 
 #[cfg(feature = "xmldsig")]
@@ -1974,6 +1984,7 @@ impl RequestSelections {
                 ManifestProcessing::Ignore,
                 ManifestProcessing::Process,
             ]),
+            opc_relationship_editions: BTreeSet::from([OpcRelationshipEdition::XmlSecHistorical]),
         }
     }
 
@@ -1999,6 +2010,11 @@ impl RequestSelections {
             manifest_processing: self
                 .manifest_processing
                 .intersection(&other.manifest_processing)
+                .copied()
+                .collect(),
+            opc_relationship_editions: self
+                .opc_relationship_editions
+                .intersection(&other.opc_relationship_editions)
                 .copied()
                 .collect(),
         }
@@ -2074,6 +2090,24 @@ macro_rules! select_methods {
                     self.manifest_processing,
                     processing,
                     "manifest_processing",
+                )?;
+                Ok(())
+            }
+
+            /// Selects `edition` for this request's OPC relationship transforms.
+            ///
+            /// # Errors
+            /// [`PolicyViolation::RequestSelection`] when the policy does not
+            /// list it.
+            pub fn select_opc_relationship_edition(
+                &mut self,
+                edition: OpcRelationshipEdition,
+            ) -> Result<(), PolicyViolation> {
+                self.transforms.opc_relationship_edition = RequestSelections::admit(
+                    &self.request_selections.opc_relationship_editions,
+                    self.transforms.opc_relationship_edition,
+                    edition,
+                    "opc_relationship_edition",
                 )?;
                 Ok(())
             }
@@ -2615,10 +2649,61 @@ pub struct DecryptionPolicy {
     pub xml: XmlInputPolicy,
     /// Resource ceilings.
     pub resources: ResourcePolicy,
+    /// Values a decryption request may select in place of the policy's.
+    pub request_selections: DecryptionRequestSelections,
+}
+
+/// The [`RequestSelections`] that apply to decryption: a caller's
+/// compatibility option takes effect only when the policy lists its value.
+#[cfg(feature = "xmlenc")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DecryptionRequestSelections {
+    /// OPC relationship editions a `CipherReference` request may select.
+    pub opc_relationship_editions: BTreeSet<OpcRelationshipEdition>,
+}
+
+#[cfg(feature = "xmlenc")]
+impl DecryptionRequestSelections {
+    /// Every value libxmlsec1's context flags select.
+    #[must_use]
+    pub fn libxmlsec1() -> Self {
+        Self {
+            opc_relationship_editions: BTreeSet::from([OpcRelationshipEdition::XmlSecHistorical]),
+        }
+    }
+
+    /// The selections both `self` and `other` admit.
+    #[must_use]
+    pub fn intersection(&self, other: &Self) -> Self {
+        Self {
+            opc_relationship_editions: self
+                .opc_relationship_editions
+                .intersection(&other.opc_relationship_editions)
+                .copied()
+                .collect(),
+        }
+    }
 }
 
 #[cfg(feature = "xmlenc")]
 impl DecryptionPolicy {
+    /// Selects `edition` for this request's OPC relationship transforms.
+    ///
+    /// # Errors
+    /// [`PolicyViolation::RequestSelection`] when the policy does not list it.
+    pub fn select_opc_relationship_edition(
+        &mut self,
+        edition: OpcRelationshipEdition,
+    ) -> Result<(), PolicyViolation> {
+        self.transforms.opc_relationship_edition = RequestSelections::admit(
+            &self.request_selections.opc_relationship_editions,
+            self.transforms.opc_relationship_edition,
+            edition,
+            "opc_relationship_edition",
+        )?;
+        Ok(())
+    }
+
     /// Validate the complete snapshot before inbound decryption work begins.
     ///
     /// # Errors

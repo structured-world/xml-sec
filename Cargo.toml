@@ -349,7 +349,7 @@ p521 = { version = "0.14", default-features = false, features = ["alloc", "ecdsa
 primeorder = { version = "0.14", default-features = false, optional = true }
 dsa = { version = "0.7", features = ["hazmat"], optional = true }
 pkcs8 = { version = "0.11", features = ["pem"], optional = true }
-pkcs1 = { version = "0.8.0-rc.5", default-features = false, features = ["alloc", "pem"], optional = true }
+pkcs1 = { version = "0.8", default-features = false, features = ["alloc", "pem"], optional = true }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "digest", "fast", "hazmat", "pkcs8", "zeroize"], optional = true }
 # Expose the same curve primitive already used by dalek for RFC 8032 Ed25519ctx.
 curve25519-dalek = { version = "5", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"], optional = true }

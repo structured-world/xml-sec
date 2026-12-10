@@ -2,7 +2,7 @@ use crate::{Change, Direction, Error, Profile};
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 #[cfg(feature = "xmlenc")]
-use xml_sec::policy::{DecryptionPolicy, EncryptionPolicy};
+use xml_sec::policy::{DecryptionPolicy, DecryptionRequestSelections, EncryptionPolicy};
 #[cfg(feature = "xmlenc")]
 use xml_sec::xmlenc::{
     DataEncryptionAlgorithm, KeyTransportAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm,
@@ -24,7 +24,8 @@ use xml_sec::{
     },
     provider::{KeyEncapsulationAlgorithm, X509SignatureAlgorithm},
     xmldsig::{
-        DigestAlgorithm, RsaPssParameters, SignatureAlgorithm, UriTypeSet, XPathHereSemantics,
+        DigestAlgorithm, ExternalUriLocation, RsaPssParameters, SignatureAlgorithm, UriTypeSet,
+        XPathHereSemantics,
     },
 };
 
@@ -223,7 +224,7 @@ fn uris(p: &mut UriPolicy, v: &Value) -> Result<(), Error> {
         let list = strings(value, key)?;
         let mut empty = false;
         let mut same = false;
-        let mut external = false;
+        let (mut local, mut remote) = (false, false);
         let mut seen = BTreeSet::new();
         for name in list {
             if !seen.insert(name) {
@@ -232,11 +233,13 @@ fn uris(p: &mut UriPolicy, v: &Value) -> Result<(), Error> {
             match name {
                 "empty" => empty = true,
                 "same-document" => same = true,
-                "external" => external = true,
+                "external" => (local, remote) = (true, true),
+                "local" => local = true,
+                "remote" => remote = true,
                 _ => return Err(invalid(key)),
             }
         }
-        let set = UriTypeSet::new(empty, same, external);
+        let set = UriTypeSet::new(empty, same, false).with_external_locations(local, remote);
         match key.as_str() {
             "references" => p.references = set,
             "retrieval_methods" => p.retrieval_methods = set,
@@ -290,12 +293,7 @@ fn transforms(p: &mut TransformPolicy, v: &Value, of: TransformTable) -> Result<
                 );
             }
             "opc_relationship_edition" => {
-                p.opc_relationship_edition = choice!(
-                    value,
-                    key,
-                    OpcRelationshipEdition::Ecma2012,
-                    OpcRelationshipEdition::Ecma2021
-                );
+                p.opc_relationship_edition = opc_relationship_edition(value, key)?;
             }
             "relationship_target_mode_semantics" => {
                 p.relationship_target_mode_semantics = choice!(
@@ -471,11 +469,16 @@ pub(super) fn key_source_named(name: &str) -> Option<KeySourceKind> {
         "der_encoded_key_value" => KeySourceKind::DerEncodedKeyValue,
         "x509_data" => KeySourceKind::X509Data,
         "key_info_reference" => KeySourceKind::KeyInfoReference,
+        "retrieval_method" => KeySourceKind::RetrievalMethod,
         _ => return None,
     })
 }
 fn key_sources(p: &mut KeySourcePolicy, v: &Value) -> Result<(), Error> {
     for (key, value) in table(v, "key_sources")? {
+        if key == "skip_disabled" {
+            p.set_skip_disabled(boolean(value, key)?);
+            continue;
+        }
         let source = key_source_named(key).ok_or_else(|| invalid(key))?;
         p.set(source, boolean(value, key)?);
     }
@@ -598,9 +601,40 @@ fn rsa_pkcs1_digest_info(value: &Value, key: &str) -> Result<RsaPkcs1DigestInfo,
     ))
 }
 
+fn opc_relationship_edition(v: &Value, key: &str) -> Result<OpcRelationshipEdition, Error> {
+    Ok(choice!(
+        v,
+        key,
+        OpcRelationshipEdition::Ecma2012,
+        OpcRelationshipEdition::Ecma2021,
+        OpcRelationshipEdition::XmlSecHistorical
+    ))
+}
+
+#[cfg(feature = "xmlenc")]
+fn decryption_request_selections(
+    p: &mut DecryptionRequestSelections,
+    v: &Value,
+) -> Result<(), Error> {
+    for (key, value) in table(v, "request_selections")? {
+        match key.as_str() {
+            "opc_relationship_editions" => {
+                p.opc_relationship_editions =
+                    selected(value, key, |v| opc_relationship_edition(v, key))?;
+            }
+            _ => return Err(invalid(key)),
+        }
+    }
+    Ok(())
+}
+
 fn request_selections(p: &mut RequestSelections, v: &Value) -> Result<(), Error> {
     for (key, value) in table(v, "request_selections")? {
         match key.as_str() {
+            "opc_relationship_editions" => {
+                p.opc_relationship_editions =
+                    selected(value, key, |v| opc_relationship_edition(v, key))?;
+            }
             "same_document_id_semantics" => {
                 p.same_document_id_semantics = selected(value, key, |v| {
                     Ok(choice!(
@@ -791,6 +825,9 @@ fn decryption(p: &mut DecryptionPolicy, t: &Table, syntax_only: bool) -> Result<
     for (key, value) in fields(t, syntax_only) {
         match key.as_str() {
             "transforms" => transforms(&mut p.transforms, value, TransformTable::Processing)?,
+            "request_selections" => {
+                decryption_request_selections(&mut p.request_selections, value)?;
+            }
             _ => encryption_fields!(p, key, value),
         }
     }
@@ -937,11 +974,15 @@ fn resource_snapshot(p: &ResourcePolicy) -> Value {
 }
 fn uri_snapshot(p: UriPolicy) -> Value {
     let one = |s: UriTypeSet| {
+        let local = s.allows_location(ExternalUriLocation::Local);
+        let remote = s.allows_location(ExternalUriLocation::Remote);
         Value::Array(
             [
-                (s.allows(""), "empty"),
-                (s.allows("#id"), "same-document"),
-                (s.allows("external"), "external"),
+                (s.allows_empty(), "empty"),
+                (s.allows_same_document(), "same-document"),
+                (local && remote, "external"),
+                (local && !remote, "local"),
+                (remote && !local, "remote"),
             ]
             .into_iter()
             .filter(|(allow, _)| *allow)
@@ -961,6 +1002,7 @@ fn request_selections_snapshot(p: &RequestSelections) -> Value {
         ecdsa_signature_value_encodings,
         rsa_pkcs1_digest_infos,
         manifest_processing,
+        opc_relationship_editions,
     } = p;
     let list = |values: Vec<Value>| Value::Array(values);
     Value::Table(Table::from_iter([
@@ -990,7 +1032,32 @@ fn request_selections_snapshot(p: &RequestSelections) -> Value {
             "manifest_processing".into(),
             list(manifest_processing.iter().map(|v| named(*v)).collect()),
         ),
+        (
+            "opc_relationship_editions".into(),
+            list(
+                opc_relationship_editions
+                    .iter()
+                    .map(|v| named(*v))
+                    .collect(),
+            ),
+        ),
     ]))
+}
+
+#[cfg(feature = "xmlenc")]
+fn decryption_request_selections_snapshot(p: &DecryptionRequestSelections) -> Value {
+    let DecryptionRequestSelections {
+        opc_relationship_editions,
+    } = p;
+    Value::Table(Table::from_iter([(
+        "opc_relationship_editions".into(),
+        Value::Array(
+            opc_relationship_editions
+                .iter()
+                .map(|v| named(*v))
+                .collect(),
+        ),
+    )]))
 }
 fn transform_snapshot(p: &TransformPolicy, of: TransformTable) -> Value {
     let mut t = Table::from_iter([
@@ -1226,9 +1293,11 @@ fn source_snapshot(p: KeySourcePolicy) -> Value {
                     KeySourceKind::DerEncodedKeyValue => "der_encoded_key_value",
                     KeySourceKind::X509Data => "x509_data",
                     KeySourceKind::KeyInfoReference => "key_info_reference",
+                    KeySourceKind::RetrievalMethod => "retrieval_method",
                 };
                 (name.into(), Value::Boolean(p.contains(source)))
             })
+            .chain([("skip_disabled".into(), Value::Boolean(p.skips_disabled()))])
             .collect(),
     )
 }
@@ -1436,11 +1505,16 @@ fn decryption_snapshot(p: &DecryptionPolicy) -> Result<Value, Error> {
         resources: _,
         uris: _,
         transforms: _,
+        request_selections: _,
     } = p;
     let mut t = encryption_snapshot!(p);
     t.insert(
         "transforms".into(),
         transform_snapshot(&p.transforms, TransformTable::Processing),
+    );
+    t.insert(
+        "request_selections".into(),
+        decryption_request_selections_snapshot(&p.request_selections),
     );
     Ok(Value::Table(t))
 }
@@ -1581,6 +1655,47 @@ fn default_admits(field: &str, value: &Value) -> bool {
     }
 }
 
+/// The direction of a URI set change from `old` to `new`: `external` is
+/// `local` and `remote` together, so a set narrows when every location it
+/// names was named before.
+fn uri_set_direction(old: &[Value], new: &[Value]) -> Direction {
+    fn locations(names: &[Value]) -> BTreeSet<&str> {
+        let mut out = BTreeSet::new();
+        for name in names.iter().filter_map(Value::as_str) {
+            match name {
+                "external" => out.extend(["local", "remote"]),
+                other => {
+                    out.insert(other);
+                }
+            }
+        }
+        out
+    }
+    if locations(new).is_subset(&locations(old)) {
+        Direction::Restrictive
+    } else {
+        Direction::Relaxing
+    }
+}
+
+/// The direction of a list change of `field`, whose last segment is `last`.
+fn list_direction(field: &str, last: &str, old: &[Value], new: &[Value]) -> Direction {
+    if field.contains(".uris.") {
+        return uri_set_direction(old, new);
+    }
+    // A denial list narrows as it grows; every other list as it shrinks.
+    let narrows = if last.starts_with("denied_") {
+        old.iter().all(|v| new.contains(v))
+    } else {
+        new.iter().all(|v| old.contains(v))
+    };
+    if narrows {
+        Direction::Restrictive
+    } else {
+        Direction::Relaxing
+    }
+}
+
 fn direction(field: &str, old: Option<&Value>, new: Option<&Value>) -> Direction {
     use Direction::{Neutral, Relaxing, Restrictive};
     if field == "base" {
@@ -1644,19 +1759,7 @@ fn direction(field: &str, old: Option<&Value>, new: Option<&Value>) -> Direction
         }
     }
     if let (Some(Value::Array(a)), Some(Value::Array(b))) = (old, new) {
-        // A denial list narrows as it grows; every other list as it shrinks.
-        if last.starts_with("denied_") {
-            return if a.iter().all(|v| b.contains(v)) {
-                Restrictive
-            } else {
-                Relaxing
-            };
-        }
-        return if b.iter().all(|v| a.contains(v)) {
-            Restrictive
-        } else {
-            Relaxing
-        };
+        return list_direction(field, last, a, b);
     }
     if let (Some(Value::Boolean(a)), Some(Value::Boolean(b))) = (old, new) {
         let requires = last == "verify_x509_chains" || last == "check_crls";
@@ -1733,6 +1836,46 @@ mod key_source_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_uri_locations_parse_snapshot_and_order() {
+        // `local` and `remote` admit one external location each and
+        // `external` both; the snapshot names what the set holds, and a
+        // single location narrows `external` rather than relaxing it.
+        let list = |names: &[&str]| Value::Array(names.iter().map(|name| text(*name)).collect());
+        let mut policy = UriPolicy::default();
+        let table = Value::Table(Table::from_iter([(
+            "references".into(),
+            list(&["same-document", "local"]),
+        )]));
+        uris(&mut policy, &table).unwrap();
+        assert!(policy.references.allows("parts/a.xml") && policy.references.allows("#id"));
+        assert!(!policy.references.allows("https://example.org/a.xml"));
+        let snapshot = uri_snapshot(policy);
+        assert_eq!(
+            snapshot.get("references"),
+            Some(&list(&["same-document", "local"]))
+        );
+        let field = "verification.uris.references";
+        let external = list(&["same-document", "external"]);
+        let local = list(&["same-document", "local"]);
+        assert_eq!(
+            direction(field, Some(&external), Some(&local)),
+            Direction::Restrictive
+        );
+        assert_eq!(
+            direction(field, Some(&local), Some(&external)),
+            Direction::Relaxing
+        );
+        assert_eq!(
+            direction(
+                field,
+                Some(&local),
+                Some(&list(&["same-document", "remote"]))
+            ),
+            Direction::Relaxing
+        );
+    }
 
     #[test]
     fn reported_key_establishment_defaults_match_core_permission_checks() {

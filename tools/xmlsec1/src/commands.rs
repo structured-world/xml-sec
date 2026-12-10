@@ -820,6 +820,7 @@ fn sign_with_policy(
     policy: SigningPolicy,
 ) -> Result<(), CommandError> {
     validate_options(invocation, SIGN_OPTIONS)?;
+    let reference_uris = reference_uris::ReferenceUris::from_invocation(invocation)?;
     let xml_backend = selected_xml_backend(invocation)?;
     let password = invocation.password_bytes();
     // This binary is an explicit libxmlsec1 compatibility boundary. Its sign
@@ -880,8 +881,19 @@ fn sign_with_policy(
             )?
         })
     };
-    let external_resources =
+    let mut external_resources =
         load_mapped_reference_resources(invocation, &policy.resources, &mut external_budget)?;
+    // A listed `local` class reads the local Reference data no --url-map
+    // names, as libxmlsec1 opens it.
+    if reference_uris.is_some_and(reference_uris::ReferenceUris::reads_local) {
+        let listing = signing_listing(&policy, xml_backend, &id_attributes, start_node_id);
+        reference_uris::add_signing_local_resources(
+            (listing, invocation),
+            &document,
+            (&policy.resources, uri_read_most(invocation)),
+            (&mut external_resources, &mut external_budget),
+        )?;
+    }
     let mut context = match (&selected, &encapsulated) {
         (Some(selected), None) => SignContext::new(selected.key.as_ref()),
         (None, Some(key)) => SignContext::new_encapsulation(key.as_ref()),
@@ -911,6 +923,25 @@ fn sign_with_policy(
     })
 }
 
+/// A keyless signing context that selects the template as signing does, to
+/// list the external data signing needs.
+fn signing_listing<'a>(
+    policy: &SigningPolicy,
+    xml_backend: xml_sec::XmlBackend,
+    id_attributes: &'a [IdAttributeRegistration],
+    start_node_id: Option<&'a str>,
+) -> SignContext<'a> {
+    let listing = SignContext::without_key()
+        .policy(policy.clone())
+        .xml_backend(xml_backend)
+        .signature_template_selection(SignatureTemplateSelection::FirstDescendant)
+        .id_attributes(id_attributes);
+    match start_node_id {
+        Some(id) => listing.start_node_id(id),
+        None => listing,
+    }
+}
+
 fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy {
     // The native CLI is an explicit compatibility boundary. These complete
     // allowlists opt its sign command into every implemented libxmlsec1 method,
@@ -931,7 +962,7 @@ fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy
         },
         transforms: TransformPolicy {
             xpath_here_semantics: XMLSEC_COMPATIBILITY_HERE_SEMANTICS,
-            opc_relationship_edition: xml_sec::policy::OpcRelationshipEdition::Ecma2012,
+            opc_relationship_edition: opc_relationship_edition(invocation),
             relationship_target_mode_semantics:
                 xml_sec::policy::RelationshipTargetModeSemantics::Libxmlsec1,
             same_document_id_semantics: same_document_id_semantics(invocation),
@@ -955,7 +986,11 @@ fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy
     policy.xml.absent_prefix_list = reading.absent_prefix_list;
     policy.xml.empty_x509_values = reading.empty_x509_values;
     (policy.rsa_keys, policy.dsa_keys) = xmlsec_compatibility_key_sizes();
-    if invocation.values("url-map").next().is_some() {
+    // --enabled-reference-uris names the classes; without it a URL map
+    // admits the external references it supplies.
+    if let Ok(Some(uris)) = reference_uris::ReferenceUris::from_invocation(invocation) {
+        policy.uris.references = uris.classes();
+    } else if invocation.values("url-map").next().is_some() {
         policy.uris.references = UriTypeSet::ALL;
     }
     policy
@@ -1480,7 +1515,7 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
         },
         transforms: TransformPolicy {
             xpath_here_semantics: XMLSEC_COMPATIBILITY_HERE_SEMANTICS,
-            opc_relationship_edition: xml_sec::policy::OpcRelationshipEdition::Ecma2012,
+            opc_relationship_edition: opc_relationship_edition(invocation),
             relationship_target_mode_semantics:
                 xml_sec::policy::RelationshipTargetModeSemantics::Libxmlsec1,
             same_document_id_semantics: same_document_id_semantics(invocation),
@@ -1505,6 +1540,13 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
         SignatureAlgorithm::EcdsaSha1,
     ]);
     policy.key_trust.parameterized_rsa_pss = xml_sec::policy::RsaPssPermission::AllSupported;
+    // The command reports a malformed option before it verifies.
+    if let Ok(Some(uris)) = reference_uris::ReferenceUris::from_invocation(invocation) {
+        policy.uris.references = uris.classes();
+    }
+    if let Ok(Some(sources)) = reference_uris::key_sources(invocation) {
+        policy.key_sources = sources;
+    }
     // A compatibility boundary opts into provider-supported certificate/CRL
     // methods independently of XML methods. This includes every valid PSS
     // salt length without constructing an artificial finite parameter list.
@@ -1543,6 +1585,16 @@ fn same_document_id_semantics(invocation: &Invocation) -> SameDocumentIdSemantic
         SameDocumentIdSemantics::XmlSecVisa3d
     } else {
         SameDocumentIdSemantics::XmlSecBarename
+    }
+}
+
+/// `--relationship-legacy` selects libxmlsec1's historical Relationship
+/// output, as it sets `XMLSEC_DSIG_FLAGS_RELATIONSHIP_LEGACY`.
+fn opc_relationship_edition(invocation: &Invocation) -> xml_sec::policy::OpcRelationshipEdition {
+    if invocation.flag("relationship-legacy") {
+        xml_sec::policy::OpcRelationshipEdition::XmlSecHistorical
+    } else {
+        xml_sec::policy::OpcRelationshipEdition::Ecma2012
     }
 }
 
@@ -1742,6 +1794,17 @@ enum VerificationKeySource {
     Certificates(DefaultKeyResolver),
 }
 
+impl VerificationKeySource {
+    /// `context` taking its key from this source.
+    fn attach<'c>(&'c self, context: VerifyContext<'c>) -> VerifyContext<'c> {
+        match self {
+            Self::Decapsulation(key) => context.decapsulation_key(key.as_ref()),
+            Self::Candidates(resolver) => context.key_resolver(resolver),
+            Self::Certificates(resolver) => context.key_resolver(resolver),
+        }
+    }
+}
+
 /// Key material already selected or loaded for one verification.
 struct VerificationKeyInputs<'a> {
     selected_keys: Vec<(&'a crate::OptionValue, bool)>,
@@ -1814,6 +1877,8 @@ fn verification_key_source(
 
 fn verify(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), CommandError> {
     validate_options(invocation, VERIFY_OPTIONS)?;
+    let reference_uris = reference_uris::ReferenceUris::from_invocation(invocation)?;
+    reference_uris::key_sources(invocation)?;
     let xml_backend = selected_xml_backend(invocation)?;
     let key_options = verify_key_options(invocation)?;
     let lax_key_search = invocation.flag("lax-key-search");
@@ -1897,16 +1962,11 @@ fn verify(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Command
         xml_backend,
         utc_table,
     )
-    .external_resources(&external_resources)
     .provider(selected_provider(invocation)?);
-    let context = match &key_source {
-        VerificationKeySource::Decapsulation(key) => context.decapsulation_key(key.as_ref()),
-        VerificationKeySource::Candidates(resolver) => context.key_resolver(resolver),
-        VerificationKeySource::Certificates(resolver) => context.key_resolver(resolver),
-    };
-    let result = context
-        .verify_parsed(&document)
-        .map_err(|error| CommandError::Signature(error.to_string()))?;
+    let context = key_source.attach(context);
+    let limits = (&external_resources, certificate_budget.remaining());
+    let result =
+        verify_with_reference_resources((invocation, reference_uris), context, &document, limits)?;
     write_verification_diagnostics(invocation, &result, stdout)?;
     if aggregate_verification_status(&result) != DsigStatus::Valid {
         return Err(CommandError::InvalidSignature);
@@ -1918,6 +1978,49 @@ pub(super) struct ExternalMaterialBudget {
     total_bytes: usize,
     maximum_bytes: usize,
     kdf_work: usize,
+}
+
+/// Verifies `document` under `context` with the mapped resources and,
+/// when `uris` lists `local`, the local Reference files read lazily, all
+/// within what the command's material budget has left (`remaining`).
+fn verify_with_reference_resources(
+    (invocation, uris): (&Invocation, Option<reference_uris::ReferenceUris>),
+    context: VerifyContext<'_>,
+    document: &xml_sec::XmlDocument,
+    (mapped, remaining): (&BTreeMap<String, Vec<u8>>, usize),
+) -> Result<xml_sec::xmldsig::VerifyResult, CommandError> {
+    let local = reference_uris::local_reference_keys((uris, invocation), &context, document)?;
+    let limits = (mapped, remaining, uri_read_most(invocation));
+    reference_uris::with_verification_resources(local, limits, |resources| {
+        resources.attach(context).verify_parsed(document)
+    })
+    .map_err(|error| CommandError::Signature(error.to_string()))
+}
+
+/// The URI a `--url-map` entry maps, recorded in `seen`; `None` when the
+/// policy's `Reference` URI classes refuse it. The operation refuses such a
+/// reference itself; like libxmlsec1, which refuses the URI before opening
+/// it, the command then does not read the file.
+fn mapped_uri<'o>(
+    option: &'o crate::args::OptionValue,
+    seen: &mut std::collections::BTreeSet<&'o str>,
+    classes: Option<reference_uris::ReferenceUris>,
+) -> Result<Option<&'o str>, CommandError> {
+    let uri = option
+        .parameter
+        .as_deref()
+        .filter(|uri| !uri.is_empty())
+        .ok_or_else(|| {
+            CommandError::Usage("--url-map requires a non-empty :URL parameter".into())
+        })?;
+    if !seen.insert(uri) {
+        return Err(CommandError::Usage(format!(
+            "duplicate --url-map for {uri}"
+        )));
+    }
+    Ok(classes
+        .is_none_or(|classes| classes.classes().allows(uri))
+        .then_some(uri))
 }
 
 fn load_mapped_reference_resources(
@@ -1933,19 +2036,14 @@ fn load_mapped_reference_resources(
     // repeated one is a duplicate whatever its file's size.
     let mut seen = std::collections::BTreeSet::new();
     let uri_most = uri_read_most(invocation);
+    // Validated before the command ran.
+    let classes = reference_uris::ReferenceUris::from_invocation(invocation)
+        .ok()
+        .flatten();
     'mappings: for option in invocation.values("url-map") {
-        let uri = option
-            .parameter
-            .as_deref()
-            .filter(|uri| !uri.is_empty())
-            .ok_or_else(|| {
-                CommandError::Usage("--url-map requires a non-empty :URL parameter".into())
-            })?;
-        if !seen.insert(uri) {
-            return Err(CommandError::Usage(format!(
-                "duplicate --url-map for {uri}"
-            )));
-        }
+        let Some(uri) = mapped_uri(option, &mut seen, classes)? else {
+            continue 'mappings;
+        };
         let path = Path::new(option.value.as_deref().unwrap_or_default());
         let mut file = File::open(path).map_err(|source| CommandError::Io {
             path: path.to_owned(),
@@ -2433,6 +2531,12 @@ impl CandidateVerificationResolver {
             .flatten();
         let has_document_crls = document_crls.clone().next().is_some();
         let mut certificate_policy = policy.clone();
+        // The candidate's X509Data is the caller's certificate, not key data
+        // read from the document: the document's key-source restriction does
+        // not apply to it, as it does not to a raw key the caller gave.
+        certificate_policy
+            .key_sources
+            .insert(xml_sec::policy::KeySourceKind::X509Data);
         if !self.has_trusted_certificates {
             // A caller-pinned certificate without a separate trust anchor is
             // a direct key source. Chain-dependent CRL checks therefore do
@@ -6685,6 +6789,8 @@ fn stdout_error(source: std::io::Error) -> CommandError {
         source,
     }
 }
+
+mod reference_uris;
 
 #[cfg(test)]
 mod tests;

@@ -124,9 +124,12 @@ unsafe fn candidates_exhausted(ctx: *mut XmlSecKeyInfoCtx) -> bool {
 
 /// The key source of the document the klass `id` reads, as the verification
 /// policy's `key_sources` names it: a key the document names, carries or
-/// references. `None` for a klass whose result another klass reads (a
-/// retrieval method), which is checked as that klass.
+/// references. What a retrieval method finds is checked again as the klass
+/// that reads it.
 pub(crate) fn key_source(id: *const XmlSecKeyDataKlass) -> Option<KeySourceKind> {
+    if std::ptr::eq(id, super::keysdata::xmlSecKeyDataRetrievalMethodGetKlass()) {
+        return Some(KeySourceKind::RetrievalMethod);
+    }
     if std::ptr::eq(id, xmlSecKeyDataNameGetKlass()) {
         return Some(KeySourceKind::KeyName);
     }
@@ -207,6 +210,14 @@ pub(crate) unsafe fn charge_candidate(
     );
     tally.set(current);
     charged
+}
+
+/// Whether `pinned` passes over the document key source the klass `id`
+/// reads as absent: a source it does not permit under a policy that skips
+/// such sources, as libxmlsec1 reads only the key data it enables.
+pub(crate) fn source_skipped(id: *const XmlSecKeyDataKlass, pinned: &policy::Pinned) -> bool {
+    let sources = pinned.verification.key_sources;
+    sources.skips_disabled() && key_source(id).is_some_and(|source| !sources.contains(source))
 }
 
 /// Whether `pinned` refuses the document key source the klass `id` reads,

@@ -84,6 +84,148 @@ impl VerifyContext<'_> {
         );
         document.with_view(|view| list_key_resources(view, self, &mut operation))
     }
+
+    /// The keys under which this verification could look up external data
+    /// for the signature it selects in `document`: each external `Reference`
+    /// URI of that signature's `SignedInfo` and, when the policy processes
+    /// Manifests, of every `Manifest` its ID-based same-document references
+    /// reach (followed through nested Manifests), resolved as
+    /// [`super::super::uri::UriReferenceResolver::external_resource_key`]
+    /// resolves it. The `SignedInfo` references are resolved first, so a
+    /// Manifest never displaces one of them. The list may name a resource
+    /// verification never reads (a Manifest that fails authentication). Nothing is
+    /// fetched, and the data is still read only after the signature value
+    /// verified, so a caller lists these keys in a
+    /// [`super::super::uri::LazyExternalResources`] set whose source reads on
+    /// demand. Other signatures' `SignedInfo` and application data are not
+    /// read, and a URI whose key cannot be resolved is left out: verification
+    /// reports that Reference's failure itself.
+    ///
+    /// # Errors
+    /// An invalid policy, a document outside it, or a missing or ambiguous
+    /// signature.
+    pub fn reference_resource_keys(
+        &self,
+        document: &XmlDocument,
+    ) -> Result<Vec<alloc::string::String>, DsigError> {
+        document.validate_operation_policy(self.policy.xml, &self.policy.resources)?;
+        self.policy.validate()?;
+        document.with_view(|view| {
+            let resolver = verification_resolver(view, self);
+            let signature = selected_signature(view, self, &resolver)?;
+            Ok(reachable_reference_keys(signature, &resolver, &self.policy))
+        })
+    }
+}
+
+/// The external reference keys of [`VerifyContext::reference_resource_keys`].
+///
+/// The selected signature's `SignedInfo` references are resolved first, as
+/// verification resolves them before any Manifest, so a Manifest never
+/// spends the allowance they need. Manifests are followed only when the
+/// policy processes them, and only through ID-based same-document targets,
+/// the references that can authenticate one: the regions start at those
+/// targets and grow by each such target a Manifest reference names.
+///
+/// Every node is visited at most once: a region inside a scanned one is
+/// skipped (its ancestors are checked, at most the document's depth), and a
+/// walk does not descend into a region already scanned. Every key shares one
+/// XML Base budget under the policy's cumulative limits, so the key material
+/// kept is bounded, and each key is kept once.
+fn reachable_reference_keys<'a>(
+    signature: crate::xml::dom::Node<'a, 'a>,
+    resolver: &crate::xmldsig::uri::UriReferenceResolver<'a>,
+    policy: &crate::policy::VerificationPolicy,
+) -> Vec<alloc::string::String> {
+    let resources = &policy.resources;
+    let budget = crate::c14n::xml_base::XmlBaseResolutionBudget::with_limits(
+        resources.max_xml_base_components,
+        resources.max_xml_base_resolution_bytes,
+    );
+    let mut regions = Vec::new();
+    let mut keys = alloc::collections::BTreeSet::new();
+    let signed_info = signature
+        .children()
+        .find(|child| child.has_tag_name((super::XMLDSIG_NS, "SignedInfo")));
+    for reference in signed_info
+        .into_iter()
+        .flat_map(crate::xml::dom::Node::children)
+    {
+        if reference.has_tag_name((super::XMLDSIG_NS, "Reference")) {
+            visit_reference(reference, resolver, &budget, (&mut keys, &mut regions));
+        }
+    }
+    if policy.manifest_processing != crate::policy::ManifestProcessing::Process {
+        return keys.into_iter().collect();
+    }
+    let mut scanned = alloc::collections::BTreeSet::new();
+    let mut stack = Vec::new();
+    while let Some(region) = regions.pop() {
+        let mut enclosing = Some(region);
+        while let Some(node) = enclosing {
+            if scanned.contains(&node.id()) {
+                break;
+            }
+            enclosing = node.parent();
+        }
+        if enclosing.is_some() {
+            continue;
+        }
+        scanned.insert(region.id());
+        stack.push(region);
+        while let Some(node) = stack.pop() {
+            for child in node.children() {
+                if !scanned.contains(&child.id()) {
+                    stack.push(child);
+                }
+            }
+            let manifest_reference = node.has_tag_name((super::XMLDSIG_NS, "Reference"))
+                && node
+                    .parent_element()
+                    .is_some_and(|parent| parent.has_tag_name((super::XMLDSIG_NS, "Manifest")));
+            if manifest_reference {
+                visit_reference(node, resolver, &budget, (&mut keys, &mut regions));
+            }
+        }
+    }
+    keys.into_iter().collect()
+}
+
+/// Records what the `Reference` element `reference` names: an external
+/// resource's key, resolved under `budget` (left out when it cannot be),
+/// or, for an ID-based same-document URI, its target as a region where an
+/// authenticated Manifest may be. A whole-document URI (`""`,
+/// `#xpointer(/)`) authenticates no Manifest and names no region.
+fn visit_reference<'a>(
+    reference: crate::xml::dom::Node<'a, 'a>,
+    resolver: &crate::xmldsig::uri::UriReferenceResolver<'a>,
+    budget: &crate::c14n::xml_base::XmlBaseResolutionBudget,
+    (keys, regions): (
+        &mut alloc::collections::BTreeSet<alloc::string::String>,
+        &mut Vec<crate::xml::dom::Node<'a, 'a>>,
+    ),
+) {
+    let Some(uri) = reference.attribute("URI") else {
+        return;
+    };
+    if crate::xmldsig::uri::dereferences_in_document(uri) {
+        if uri.is_empty() || uri.starts_with("#xpointer(/)") {
+            return;
+        }
+        if let Some(target) = resolver
+            .node_for_same_document_reference(uri)
+            .ok()
+            .flatten()
+        {
+            regions.push(target);
+        }
+        return;
+    }
+    if let Ok(key) =
+        crate::xmldsig::uri::UriReferenceResolver::external_resource_key_in(reference, uri, budget)
+    {
+        keys.insert(key);
+    }
 }
 
 /// Reads the selected signature's `KeyInfo` as verification does, up to the
