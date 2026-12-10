@@ -73,13 +73,49 @@ fn manifests_the_signature_reaches_are_listed_and_others_are_not() {
     let document = XmlDocument::parse(&xml).unwrap();
     let mut policy = VerificationPolicy::default();
     policy.uris.references = UriTypeSet::ALL;
-    let mut keys = VerifyContext::new()
-        .policy(policy)
-        .first_document_signature()
-        .reference_resource_keys(&document)
-        .unwrap();
-    keys.sort();
-    assert_eq!(keys, ["parts/inner.xml", "parts/outer.xml"]);
+    let keys = |process: bool| {
+        VerifyContext::new()
+            .policy(policy.clone())
+            .process_manifests(process)
+            .first_document_signature()
+            .reference_resource_keys(&document)
+            .unwrap()
+    };
+    assert_eq!(keys(true), ["parts/inner.xml", "parts/outer.xml"]);
+    // Manifests left unprocessed are not followed.
+    assert_eq!(keys(false), Vec::<String>::new());
+}
+
+#[test]
+fn an_ignored_manifest_never_displaces_a_signed_info_reference() {
+    // A long reference in a Manifest after SignedInfo would spend the whole
+    // XML Base allowance; SignedInfo's own reference is resolved first, and
+    // the ignored Manifest is not followed at all.
+    let long = format!("{}.xml", "m".repeat(100));
+    let xml = signature("only", "a").replace(
+        "</SignedInfo>",
+        &format!(
+            concat!(
+                r#"</SignedInfo><Object Id="obj"><Manifest><Reference URI="{long}">"#,
+                r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+                r#"<DigestValue>AAAA</DigestValue></Reference></Manifest></Object>"#
+            ),
+            long = long
+        ),
+    );
+    let document = XmlDocument::parse(&xml).unwrap();
+    let mut policy = VerificationPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    policy.resources.max_xml_base_resolution_bytes = 32;
+    for process in [false, true] {
+        let keys = VerifyContext::new()
+            .policy(policy.clone())
+            .process_manifests(process)
+            .first_document_signature()
+            .reference_resource_keys(&document)
+            .unwrap();
+        assert_eq!(keys, ["a"], "manifests processed: {process}");
+    }
 }
 
 #[test]
@@ -117,6 +153,7 @@ fn reference_classes_admit_local_and_remote_apart() {
     assert!(!refused(outcome("parts/a.xml", false, true)));
 }
 
+#[cfg(feature = "xmldsig-sign")]
 #[test]
 fn a_relative_reference_under_a_remote_base_is_remote() {
     // Admission checks the location of the URI as resolved: `payload.xml`
@@ -189,6 +226,32 @@ fn a_relative_reference_under_a_remote_base_is_remote() {
     assert!(sign(remote_root, remote_only).is_ok());
     let local = sign("<root/>", local_only).unwrap();
     assert_eq!(verify(&local).unwrap().status, DsigStatus::Valid);
+    // The listing of what signing needs refuses the location signing
+    // refuses: unbased `payload.xml` is local, which remote-only refuses,
+    // whether or not its bytes are supplied.
+    let template = local.replace("<DigestValue>", "<DigestValue>x");
+    let document = XmlDocument::parse(&template).unwrap();
+    let listing = |classes: UriTypeSet, supplied: bool| {
+        let mut policy = SigningPolicy::default();
+        policy.uris.references = classes;
+        let context = SignContext::without_key().policy(policy);
+        let context = if supplied {
+            context.external_resources(&resources)
+        } else {
+            context
+        };
+        format!("{:?}", context.needed_resources(&document))
+    };
+    for supplied in [false, true] {
+        assert!(
+            listing(remote_only, supplied).contains(refusal),
+            "{supplied}"
+        );
+        assert!(
+            !listing(local_only, supplied).contains(refusal),
+            "{supplied}"
+        );
+    }
 }
 
 #[test]
@@ -212,10 +275,7 @@ fn reference_key_discovery_shares_one_xml_base_budget() {
     }
     let xml = format!(
         "<root xml:base=\"{base}\">{}</root>",
-        signature("only", "#local").replace(
-            "</SignedInfo>",
-            &format!("</SignedInfo><Object><Manifest>{references}</Manifest></Object>")
-        )
+        signature("only", "#local").replace("</SignedInfo>", &format!("{references}</SignedInfo>"))
     );
     let document = XmlDocument::parse(&xml).unwrap();
     let mut policy = VerificationPolicy::default();

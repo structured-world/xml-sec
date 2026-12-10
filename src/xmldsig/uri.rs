@@ -1248,6 +1248,9 @@ impl<'a> UriReferenceResolver<'a> {
         if let Some(fragment) = fragment {
             self.resource_selection(&resolved, fragment, &Native)?;
         }
+        // Refused as dereferencing refuses it, whether or not bytes are
+        // offered: the location is the resolved URI's.
+        self.admit_reference_location(resource)?;
         let offered = self
             .external_resources
             .is_some_and(|resources| resources.lists(resource));

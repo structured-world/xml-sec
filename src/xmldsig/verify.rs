@@ -5656,8 +5656,11 @@ fn inspect_signature_key_info_with_budgets<P: KeyInfoReferencePolicy>(
                     provider,
                     budgets.execution.xml_base_resolution(),
                     policy.resources(),
+                    // The recipient's hints are read as the signature's are:
+                    // a source the policy skips is passed over unread.
                     super::parse::SourceContext {
                         xml: *policy.xml(),
+                        skipping: policy.key_source_skipping(),
                         ..super::parse::SourceContext::default()
                     },
                     policy.certificate_signature_algorithms(),

@@ -245,3 +245,50 @@ fn a_skipped_x509_data_s_digest_selector_is_not_checked() {
     assert_eq!(verify(true).unwrap().status, DsigStatus::Valid);
     assert!(verify(false).map_or(true, |result| result.status != DsigStatus::Valid));
 }
+
+#[test]
+fn a_recipient_key_info_s_skipped_source_is_not_read() {
+    // The ML-KEM mechanism's recipient KeyInfo holds an empty KeyValue ahead
+    // of its KeyName: with KeyValue skipped, metadata inspection passes over
+    // it; with KeyValue permitted, the malformed KeyValue is refused.
+    use xml_sec::xmldsig::parse::find_signature_node;
+    use xml_sec::xmldsig::uri::UriReferenceResolver;
+    let fixture = std::fs::read_to_string(
+        "tests/fixtures/xmldsig/aleksey-xmldsig-01/enveloping-sha256-hmac-sha256-kt-ml-kem-512.xml",
+    )
+    .unwrap()
+    .replacen(
+        "<KeyName>TestKeyName-ml-kem-512",
+        "<KeyValue/><KeyName>TestKeyName-ml-kem-512",
+        1,
+    );
+    let document = xml_sec::Document::parse(&fixture).unwrap();
+    let signature = find_signature_node(&document).unwrap();
+    let key_info = signature
+        .children()
+        .find(|node| node.has_tag_name(("http://www.w3.org/2000/09/xmldsig#", "KeyInfo")))
+        .unwrap();
+    let inspect = |skip: bool| {
+        let mut policy = VerificationPolicy::default();
+        policy
+            .key_establishment
+            .encapsulation_algorithms
+            .insert(xml_sec::provider::KeyEncapsulationAlgorithm::MlKem512);
+        policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
+        if skip {
+            policy.key_sources.remove(KeySourceKind::KeyValue);
+            policy.key_sources.set_skip_disabled(true);
+        }
+        xml_sec::xmldsig::inspect_verification_key_info(
+            key_info,
+            UriReferenceResolver::new(&document),
+            &policy,
+            xml_sec::provider::default_provider(),
+            xml_sec::XmlBackend::default(),
+        )
+    };
+    if let Err(error) = inspect(true) {
+        panic!("a skipped recipient source stopped the inspection: {error}");
+    }
+    assert!(inspect(false).is_err());
+}
