@@ -76,6 +76,7 @@ fn an_import_copies_every_asset_and_reports_its_commit() {
         stored,
         [
             "aleksey-xmldsig-01",
+            "keys",
             "phaos-xmldsig-three",
             "testDSig.sh",
             "testEnc.sh",

@@ -1,0 +1,296 @@
+//! `--enabled-reference-uris` and `--enabled-key-data`: the URI classes a
+//! signature's `Reference`s may use and the `KeyInfo` sources verification
+//! reads, as libxmlsec1's command names them, and the local files a listed
+//! `local` class lets the command read for a `Reference` no `--url-map`
+//! names. libxmlsec1 opens such a file as its URI names it, a relative path
+//! from the working directory, and so does the command; without the class
+//! it reads only what `--url-map` maps.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::Read as _;
+
+use xml_sec::XmlDocument;
+use xml_sec::policy::{KeySourceKind, KeySourcePolicy, ResourcePolicy};
+use xml_sec::xmldsig::uri::{LazyExternalResources, UriReferenceResolver};
+use xml_sec::xmldsig::{ExternalUriLocation, UriTypeSet, VerifyContext};
+
+use super::CommandError;
+use crate::args::Invocation;
+
+const XMLDSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
+
+/// The `Reference` URI classes `--enabled-reference-uris` lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReferenceUris {
+    classes: UriTypeSet,
+    /// `local` or `any`: an unmapped local `Reference` is read from disk.
+    local: bool,
+}
+
+impl ReferenceUris {
+    /// The option's classes, `None` when it is absent. libxmlsec1 reads a
+    /// comma-separated list of `empty`, `same-doc`, `local`, `remote` and
+    /// `any`; `local` and `remote` are both external here, as the policy
+    /// knows one external class, and only `local` reads a file.
+    pub(super) fn from_invocation(invocation: &Invocation) -> Result<Option<Self>, CommandError> {
+        let Some(option) = invocation.values("enabled-reference-uris").last() else {
+            return Ok(None);
+        };
+        // Each class as libxmlsec1's bits: empty, same document, external, and
+        // whether a local file is read.
+        let mut listed = [false; 4];
+        for name in list_text(option.value.as_deref(), "--enabled-reference-uris")?.split(',') {
+            let set: &[usize] = match name {
+                "empty" => &[0],
+                "same-doc" => &[1],
+                "local" => &[2, 3],
+                "remote" => &[2],
+                "any" => &[0, 1, 2, 3],
+                other => {
+                    return Err(CommandError::Usage(format!(
+                        "invalid uri type: \"{other}\""
+                    )));
+                }
+            };
+            for &class in set {
+                listed[class] = true;
+            }
+        }
+        let [empty, same_document, external, local] = listed;
+        Ok(Some(Self {
+            classes: UriTypeSet::new(empty, same_document, external),
+            local,
+        }))
+    }
+
+    /// The URI classes the policy admits for `Reference`s.
+    pub(super) const fn classes(self) -> UriTypeSet {
+        self.classes
+    }
+
+    /// Whether a `Reference` to a local file no `--url-map` names is read.
+    pub(super) const fn reads_local(self) -> bool {
+        self.local
+    }
+}
+
+/// The key sources `--enabled-key-data` lists, `None` when it is absent.
+/// libxmlsec1 enables the listed key data and no other; the names are those
+/// `--list-key-data` prints, plus the `KeyInfo` children libxmlsec1 registers
+/// as key data. A key type name (`rsa`, `ec`, ...) enables no source of its
+/// own: its values arrive through `key-value` or `x509`. A key the command
+/// was given is not key data and stays usable.
+pub(super) fn key_sources(
+    invocation: &Invocation,
+) -> Result<Option<KeySourcePolicy>, CommandError> {
+    let mut listed = invocation.values("enabled-key-data").peekable();
+    if listed.peek().is_none() {
+        return Ok(None);
+    }
+    let mut sources = KeySourcePolicy::NONE;
+    sources.insert(KeySourceKind::PresetKey);
+    // libxmlsec1 reads only the key data it enables and passes over the rest.
+    sources.set_skip_disabled(true);
+    for option in listed {
+        for name in list_text(option.value.as_deref(), "--enabled-key-data")?.split(',') {
+            match name {
+                "key-name" => sources.insert(KeySourceKind::KeyName),
+                "key-value" => sources.insert(KeySourceKind::KeyValue),
+                "der-encoded-key-value" => sources.insert(KeySourceKind::DerEncodedKeyValue),
+                "x509" | "raw-x509-cert" => sources.insert(KeySourceKind::X509Data),
+                "key-info-reference" => sources.insert(KeySourceKind::KeyInfoReference),
+                "retrieval-method" => {}
+                name if crate::capabilities::KEY_DATA.contains(&name) => {}
+                other => {
+                    return Err(CommandError::Usage(format!(
+                        "unknown key data: \"{other}\""
+                    )));
+                }
+            }
+        }
+    }
+    Ok(Some(sources))
+}
+
+/// Runs `verify` with the external resources a verification of `document`
+/// reads: the `mapped` ones, and when `uris` lists `local` the local
+/// `Reference` files no `--url-map` names too, read as libxmlsec1 opens them
+/// and only once the signature value verified (the set is lazy).
+pub(super) fn with_verification_resources<R>(
+    (uris, resources, mapped): (
+        Option<ReferenceUris>,
+        &ResourcePolicy,
+        &BTreeMap<String, Vec<u8>>,
+    ),
+    document: &XmlDocument,
+    verify: impl FnOnce(VerificationResources<'_>) -> R,
+) -> Result<R, CommandError> {
+    let local_keys = match uris {
+        Some(uris) if uris.reads_local() => local_reference_keys(document, resources, mapped)?,
+        _ => Vec::new(),
+    };
+    if local_keys.is_empty() {
+        return Ok(verify(VerificationResources::Mapped(mapped)));
+    }
+    let fetch = |key: &str, most: usize| mapped.get(key).cloned().or_else(|| read_local(key, most));
+    let lazy = LazyExternalResources::new(mapped.keys().chain(&local_keys).cloned(), &fetch);
+    Ok(verify(VerificationResources::Lazy(&lazy)))
+}
+
+/// The external resources a verification reads, attached to its context.
+pub(super) enum VerificationResources<'a> {
+    /// The `--url-map` resources alone.
+    Mapped(&'a BTreeMap<String, Vec<u8>>),
+    /// Those and local files, fetched once the signature value verified.
+    Lazy(&'a LazyExternalResources<'a>),
+}
+
+impl<'a> VerificationResources<'a> {
+    /// `context` reading these resources.
+    pub(super) fn attach<'c>(self, context: VerifyContext<'c>) -> VerifyContext<'c>
+    where
+        'a: 'c,
+    {
+        match self {
+            Self::Mapped(mapped) => context.external_resources(mapped),
+            Self::Lazy(lazy) => context.lazy_external_resources(lazy),
+        }
+    }
+}
+
+/// Adds to `mapped` the local `Reference` data signing `document` needs that
+/// no `--url-map` names, as the core lists it under `listing`, each charged
+/// to `budget` within the policy's per-resource limit.
+pub(super) fn add_signing_local_resources(
+    listing: xml_sec::xmldsig::SignContext<'_>,
+    document: &XmlDocument,
+    resources: &ResourcePolicy,
+    (mapped, budget): (
+        &mut BTreeMap<String, Vec<u8>>,
+        &mut super::ExternalMaterialBudget,
+    ),
+) -> Result<(), CommandError> {
+    let needed = listing
+        .external_resources(mapped)
+        .needed_resources(document)
+        .map_err(|error| CommandError::Signature(error.to_string()))?;
+    for resource in needed {
+        if resource.kind != xml_sec::xmldsig::ExternalResourceKind::Reference {
+            continue;
+        }
+        let most = resources
+            .max_external_resource_bytes
+            .min(budget.remaining());
+        if let Some(bytes) = read_local(&resource.key, most) {
+            if bytes.len() > most {
+                return Err(CommandError::ExternalMaterialTooLarge { maximum: most });
+            }
+            budget.charge(bytes.len())?;
+            mapped.insert(resource.key, bytes);
+        }
+    }
+    Ok(())
+}
+
+/// The text of a list option's value, refused when it is not UTF-8.
+fn list_text<'v>(value: Option<&'v OsStr>, option: &str) -> Result<&'v str, CommandError> {
+    value
+        .unwrap_or_default()
+        .to_str()
+        .ok_or_else(|| CommandError::Usage(format!("{option} requires a UTF-8 list")))
+}
+
+/// The keys of the external `Reference`s of `document` that name a local
+/// file, resolved as verification looks them up, less those `mapped` holds.
+/// A key with no scheme is a relative reference; `file:` names a path.
+pub(super) fn local_reference_keys(
+    document: &XmlDocument,
+    resources: &ResourcePolicy,
+    mapped: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<String>, CommandError> {
+    document.with_view(|view| {
+        let mut keys = Vec::new();
+        for node in view.document().descendants() {
+            if !node.has_tag_name((XMLDSIG_NS, "Reference")) {
+                continue;
+            }
+            let Some(uri) = node.attribute("URI") else {
+                continue;
+            };
+            if uri.is_empty() || uri.starts_with('#') {
+                continue;
+            }
+            let key = UriReferenceResolver::external_resource_key(node, uri, resources)
+                .map_err(|error| CommandError::Signature(error.to_string()))?;
+            if local_path(&key).is_some() && !mapped.contains_key(&key) && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
+    })
+}
+
+/// The file a local resource key names, as libxmlsec1's file callback opens
+/// it: a reference without a scheme as it is, a `file:` URI by its path
+/// (RFC 8089 section 2: `file:///path`, `file://localhost/path`,
+/// `file:/path`) percent-decoded once (RFC 3986 section 2.1); `None` for
+/// another scheme, a `file:` URI naming another host, or a malformed escape.
+fn local_path(key: &str) -> Option<String> {
+    if ExternalUriLocation::of(key) != ExternalUriLocation::Local {
+        return None;
+    }
+    let Some(rest) = key
+        .get(..5)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("file:"))
+        .map(|_| &key[5..])
+    else {
+        return Some(key.to_owned()).filter(|path| !path.is_empty());
+    };
+    let path = match rest.strip_prefix("//") {
+        Some(authority) => {
+            let (host, path) = authority.split_at(authority.find('/')?);
+            (host.is_empty() || host.eq_ignore_ascii_case("localhost")).then_some(path)?
+        }
+        None => rest,
+    };
+    percent_decode(path).filter(|path| !path.is_empty())
+}
+
+/// The octets of the local resource `key`, a relative path read from the
+/// working directory as libxmlsec1 opens it, at most `most` of them and one
+/// more, which the operation refuses; `None` when `key` names no readable
+/// local file.
+pub(super) fn read_local(key: &str, most: usize) -> Option<Vec<u8>> {
+    let path = local_path(key)?;
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(u64::try_from(most).ok()?.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+/// `path` with its percent-encoded octets decoded (RFC 3986 section 2.1), or
+/// `None` when an escape is malformed or the result is not UTF-8.
+fn percent_decode(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hex = path.get(at + 1..at + 3)?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            at += 3;
+        } else {
+            decoded.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+#[cfg(test)]
+mod tests;

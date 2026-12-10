@@ -70,6 +70,23 @@ fn unmodified_dsig_runner_observes_failure_status() {
 }
 
 #[test]
+fn unmodified_dsig_runner_verifies_and_signs_the_historical_relationship_output() {
+    // Each upstream recipe verifies its vector, signs its template and
+    // verifies the result with --relationship-legacy, --enabled-reference-uris
+    // any (which reads the part beside the document) and --enabled-key-data
+    // x509; trust comes from the donor CA, the signing key from its PKCS#12.
+    for name in [
+        "enveloping-sha256-rsa-sha256-relationship-whitespace-legacy",
+        "enveloping-sha256-rsa-sha256-relationship-cdata-legacy",
+        "enveloping-sha256-rsa-sha256-relationship-ns-legacy",
+        "enveloping-sha256-rsa-sha256-relationship-targetmode-legacy",
+    ] {
+        let log = run_upstream("testDSig.sh", name);
+        assert!(!log.contains("not applicable"), "{name}: {log}");
+    }
+}
+
+#[test]
 fn unmodified_enc_runner_round_trips_aes_gcm() {
     let _ = run_upstream(
         "testEnc.sh",

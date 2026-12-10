@@ -115,7 +115,10 @@ libxmlsec1 dereferences such fragments, and every other profile refuses them.
 
 `key_sources` accepts booleans `preset_key`, `key_name`, `key_value`,
 `der_encoded_key_value`, `x509_data`, `key_info_reference`. A source permission
-does not itself establish trust or supply a key.
+does not itself establish trust or supply a key. `skip_disabled` (default
+`false`) reads a document's source that is not permitted as absent, as
+libxmlsec1 reads only the key data it enables, instead of refusing the
+operation; layers skip only when every layer skips.
 
 | `key_trust` field | Value |
 | --- | --- |

@@ -1839,6 +1839,8 @@ fn native_cli_claims_match_process_and_upstream_runner_tests() {
         "binary-data",
         "enable-asn1-signatures-hack",
         "enable-visa3d-hack",
+        "enabled-key-data",
+        "enabled-reference-uris",
         "help",
         "id-attr",
         "ignore-manifests",

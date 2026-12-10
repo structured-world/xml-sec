@@ -287,6 +287,7 @@ pub(crate) const GENERIC_OPTIONS: &[&str] = &[
 pub(crate) const SIGN_OPTIONS: &[&str] = &[
     "pubkey-pem",
     "pubkey-der",
+    "enabled-reference-uris",
     "xml-backend",
     "print-debug",
     "print-xml-debug",
@@ -314,6 +315,8 @@ pub(crate) const SIGN_OPTIONS: &[&str] = &[
     "max-key-info-children",
 ];
 pub(crate) const VERIFY_OPTIONS: &[&str] = &[
+    "enabled-reference-uris",
+    "enabled-key-data",
     "privkey-pem",
     "privkey-der",
     "pkcs8-pem",

@@ -820,6 +820,7 @@ fn sign_with_policy(
     policy: SigningPolicy,
 ) -> Result<(), CommandError> {
     validate_options(invocation, SIGN_OPTIONS)?;
+    let reference_uris = reference_uris::ReferenceUris::from_invocation(invocation)?;
     let xml_backend = selected_xml_backend(invocation)?;
     let password = invocation.password_bytes();
     // This binary is an explicit libxmlsec1 compatibility boundary. Its sign
@@ -880,8 +881,19 @@ fn sign_with_policy(
             )?
         })
     };
-    let external_resources =
+    let mut external_resources =
         load_mapped_reference_resources(invocation, &policy.resources, &mut external_budget)?;
+    // A listed `local` class reads the local Reference data no --url-map
+    // names, as libxmlsec1 opens it.
+    if reference_uris.is_some_and(reference_uris::ReferenceUris::reads_local) {
+        let listing = signing_listing(&policy, xml_backend, &id_attributes, start_node_id);
+        reference_uris::add_signing_local_resources(
+            listing,
+            &document,
+            &policy.resources,
+            (&mut external_resources, &mut external_budget),
+        )?;
+    }
     let mut context = match (&selected, &encapsulated) {
         (Some(selected), None) => SignContext::new(selected.key.as_ref()),
         (None, Some(key)) => SignContext::new_encapsulation(key.as_ref()),
@@ -909,6 +921,25 @@ fn sign_with_policy(
     write_result_then_stdout_diagnostics(invocation, signed.output.as_bytes(), stdout, |stdout| {
         write_signing_diagnostics(invocation, signature.algorithm, stdout)
     })
+}
+
+/// A keyless signing context that selects the template as signing does, to
+/// list the external data signing needs.
+fn signing_listing<'a>(
+    policy: &SigningPolicy,
+    xml_backend: xml_sec::XmlBackend,
+    id_attributes: &'a [IdAttributeRegistration],
+    start_node_id: Option<&'a str>,
+) -> SignContext<'a> {
+    let listing = SignContext::without_key()
+        .policy(policy.clone())
+        .xml_backend(xml_backend)
+        .signature_template_selection(SignatureTemplateSelection::FirstDescendant)
+        .id_attributes(id_attributes);
+    match start_node_id {
+        Some(id) => listing.start_node_id(id),
+        None => listing,
+    }
 }
 
 fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy {
@@ -955,7 +986,11 @@ fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy
     policy.xml.absent_prefix_list = reading.absent_prefix_list;
     policy.xml.empty_x509_values = reading.empty_x509_values;
     (policy.rsa_keys, policy.dsa_keys) = xmlsec_compatibility_key_sizes();
-    if invocation.values("url-map").next().is_some() {
+    // --enabled-reference-uris names the classes; without it a URL map
+    // admits the external references it supplies.
+    if let Ok(Some(uris)) = reference_uris::ReferenceUris::from_invocation(invocation) {
+        policy.uris.references = uris.classes();
+    } else if invocation.values("url-map").next().is_some() {
         policy.uris.references = UriTypeSet::ALL;
     }
     policy
@@ -1505,6 +1540,13 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
         SignatureAlgorithm::EcdsaSha1,
     ]);
     policy.key_trust.parameterized_rsa_pss = xml_sec::policy::RsaPssPermission::AllSupported;
+    // The command reports a malformed option before it verifies.
+    if let Ok(Some(uris)) = reference_uris::ReferenceUris::from_invocation(invocation) {
+        policy.uris.references = uris.classes();
+    }
+    if let Ok(Some(sources)) = reference_uris::key_sources(invocation) {
+        policy.key_sources = sources;
+    }
     // A compatibility boundary opts into provider-supported certificate/CRL
     // methods independently of XML methods. This includes every valid PSS
     // salt length without constructing an artificial finite parameter list.
@@ -1752,6 +1794,17 @@ enum VerificationKeySource {
     Certificates(DefaultKeyResolver),
 }
 
+impl VerificationKeySource {
+    /// `context` taking its key from this source.
+    fn attach<'c>(&'c self, context: VerifyContext<'c>) -> VerifyContext<'c> {
+        match self {
+            Self::Decapsulation(key) => context.decapsulation_key(key.as_ref()),
+            Self::Candidates(resolver) => context.key_resolver(resolver),
+            Self::Certificates(resolver) => context.key_resolver(resolver),
+        }
+    }
+}
+
 /// Key material already selected or loaded for one verification.
 struct VerificationKeyInputs<'a> {
     selected_keys: Vec<(&'a crate::OptionValue, bool)>,
@@ -1824,6 +1877,8 @@ fn verification_key_source(
 
 fn verify(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), CommandError> {
     validate_options(invocation, VERIFY_OPTIONS)?;
+    let reference_uris = reference_uris::ReferenceUris::from_invocation(invocation)?;
+    reference_uris::key_sources(invocation)?;
     let xml_backend = selected_xml_backend(invocation)?;
     let key_options = verify_key_options(invocation)?;
     let lax_key_search = invocation.flag("lax-key-search");
@@ -1900,6 +1955,7 @@ fn verify(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Command
         &policy,
         &mut certificate_budget,
     )?;
+    let resources = policy.resources.clone();
     let context = verification_context(
         policy,
         start_node_id,
@@ -1907,16 +1963,14 @@ fn verify(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Command
         xml_backend,
         utc_table,
     )
-    .external_resources(&external_resources)
     .provider(selected_provider(invocation)?);
-    let context = match &key_source {
-        VerificationKeySource::Decapsulation(key) => context.decapsulation_key(key.as_ref()),
-        VerificationKeySource::Candidates(resolver) => context.key_resolver(resolver),
-        VerificationKeySource::Certificates(resolver) => context.key_resolver(resolver),
-    };
-    let result = context
-        .verify_parsed(&document)
-        .map_err(|error| CommandError::Signature(error.to_string()))?;
+    let context = key_source.attach(context);
+    let result = reference_uris::with_verification_resources(
+        (reference_uris, &resources, &external_resources),
+        &document,
+        |resources| resources.attach(context).verify_parsed(&document),
+    )?
+    .map_err(|error| CommandError::Signature(error.to_string()))?;
     write_verification_diagnostics(invocation, &result, stdout)?;
     if aggregate_verification_status(&result) != DsigStatus::Valid {
         return Err(CommandError::InvalidSignature);
@@ -6695,6 +6749,8 @@ fn stdout_error(source: std::io::Error) -> CommandError {
         source,
     }
 }
+
+mod reference_uris;
 
 #[cfg(test)]
 mod tests;

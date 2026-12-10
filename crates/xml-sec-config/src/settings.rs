@@ -471,6 +471,10 @@ pub(super) fn key_source_named(name: &str) -> Option<KeySourceKind> {
 }
 fn key_sources(p: &mut KeySourcePolicy, v: &Value) -> Result<(), Error> {
     for (key, value) in table(v, "key_sources")? {
+        if key == "skip_disabled" {
+            p.set_skip_disabled(boolean(value, key)?);
+            continue;
+        }
         let source = key_source_named(key).ok_or_else(|| invalid(key))?;
         p.set(source, boolean(value, key)?);
     }
@@ -1284,6 +1288,7 @@ fn source_snapshot(p: KeySourcePolicy) -> Value {
                 };
                 (name.into(), Value::Boolean(p.contains(source)))
             })
+            .chain([("skip_disabled".into(), Value::Boolean(p.skips_disabled()))])
             .collect(),
     )
 }

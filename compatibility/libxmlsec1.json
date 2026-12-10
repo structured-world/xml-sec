@@ -25333,7 +25333,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledKeyDataParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-key-data\", NULL, \"--enabled-key-data <list>\" \"\\n\\tcomma-separated list of key-data types to enable.\" \"\\n\\tExample:\" \"\\n\\t  rsa,key-value,x509  -> populates <RSAKeyValue> and keeps <X509Data>\" \"\\n\\t                         when <KeyValue/> and <X509Data/> placeholders\" \"\\n\\t                         are present in the template.\" \"\\n\\tUse \\\"--list-key-data\\\" to view full list of registered key data klasses.\" \"\\n\\tBy default, all registered key data are enabled.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagParamNameValue | xmlSecAppCmdLineParamFlagMultipleValues, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-options",
+      "classification": "native-cli-behavior-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25342,7 +25342,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledKeyDataParam = { xmlSecAppCmdLineTopicKeysMngr, \"--enabled-key-data\", NULL, \"--enabled-key-data <list>\" \"\\n\\tcomma-separated list of key-data types to enable.\" \"\\n\\tExample:\" \"\\n\\t  rsa,key-value,x509  -> populates <RSAKeyValue> and keeps <X509Data>\" \"\\n\\t                         when <KeyValue/> and <X509Data/> placeholders\" \"\\n\\t                         are present in the template.\" \"\\n\\tUse \\\"--list-key-data\\\" to view the full list of registered key data klasses.\" \"\\n\\tBy default, all registered key data are enabled.\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-options",
+      "classification": "native-cli-behavior-options",
       "divergence": "master-surface"
     },
     {
@@ -25369,7 +25369,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledRefUrisParam = { xmlSecAppCmdLineTopicDSigCommon, \"--enabled-reference-uris\", NULL, \"--enabled-reference-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig:Reference> element\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "release",
-      "classification": "planned-cli-options",
+      "classification": "native-cli-behavior-options",
       "divergence": "release-cli-options"
     },
     {
@@ -25378,7 +25378,7 @@
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam enabledRefUrisParam = { xmlSecAppCmdLineTopicDSigCommon, \"--enabled-reference-uris\", NULL, \"--enabled-reference-uris <list>\" \"\\n\\tcomma separated list of the following values:\" \"\\n\\t\\\"empty\\\", \\\"same-doc\\\", \\\"local\\\", \\\"remote\\\", \\\"any\\\" to restrict possible URI\" \"\\n\\tattribute values for the <dsig:Reference> element\", xmlSecAppCmdLineParamTypeStringList, xmlSecAppCmdLineParamFlagNone, NULL };",
       "only_in": "master",
-      "classification": "planned-cli-options",
+      "classification": "native-cli-behavior-options",
       "divergence": "master-surface"
     },
     {

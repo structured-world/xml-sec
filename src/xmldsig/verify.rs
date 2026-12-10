@@ -4499,6 +4499,9 @@ trait KeyInfoReferencePolicy {
     fn key_info_reference_uris(&self) -> UriTypeSet;
     fn retrieval_method_uris(&self) -> UriTypeSet;
     fn key_info_reference_source_enabled(&self) -> bool;
+    /// Whether a `KeyInfoReference` the policy does not enable is skipped
+    /// as absent rather than refusing the operation.
+    fn key_info_reference_source_skipped(&self) -> bool;
     fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_>;
 }
 
@@ -4535,6 +4538,10 @@ impl KeyInfoReferencePolicy for crate::policy::SigningPolicy {
 
     fn key_info_reference_source_enabled(&self) -> bool {
         true
+    }
+
+    fn key_info_reference_source_skipped(&self) -> bool {
+        false
     }
 
     fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_> {
@@ -4576,6 +4583,10 @@ impl KeyInfoReferencePolicy for crate::policy::VerificationPolicy {
     fn key_info_reference_source_enabled(&self) -> bool {
         self.key_sources
             .contains(crate::policy::KeySourceKind::KeyInfoReference)
+    }
+
+    fn key_info_reference_source_skipped(&self) -> bool {
+        !self.key_info_reference_source_enabled() && self.key_sources.skips_disabled()
     }
 
     fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_> {
@@ -4883,6 +4894,9 @@ fn materialize_key_info_visit<P: KeyInfoReferencePolicy>(
             materialized_origins.extend(origin);
             continue;
         };
+        if context.policy.key_info_reference_source_skipped() {
+            continue;
+        }
         if !context.policy.key_info_reference_source_enabled() {
             return Err(crate::policy::PolicyViolation::KeyTrust {
                 reason: "KeyInfoReference key sources are disabled",
@@ -5371,6 +5385,9 @@ fn visit_encapsulation<P: KeyInfoReferencePolicy>(
             && let Some((policy, _)) = external
             && !policy.key_info_reference_source_enabled()
         {
+            if policy.key_info_reference_source_skipped() {
+                continue;
+            }
             return Err(crate::policy::PolicyViolation::KeyTrust {
                 reason: "KeyInfoReference key sources are disabled",
             }

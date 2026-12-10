@@ -30,12 +30,18 @@ impl KeySourceKind {
     ];
 }
 
-/// Permitted sources for XML verification keys; path/key authorization is separate.
+/// Permitted sources for XML verification keys, and whether a document's
+/// source that is not permitted refuses the operation (the default) or is
+/// skipped as if absent, as libxmlsec1 reads only the key data it enables;
+/// path/key authorization is separate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct KeySourcePolicy {
     bits: u8,
 }
+
+/// The bit of [`KeySourcePolicy`] that skips a source it does not permit.
+const SKIP_DISABLED: u8 = 64;
 
 impl KeySourcePolicy {
     /// Deny every key source.
@@ -75,7 +81,25 @@ impl KeySourcePolicy {
         }
     }
 
-    /// Retain only sources permitted by both snapshots.
+    /// Whether a document's source this snapshot does not permit is skipped
+    /// rather than refusing the operation.
+    #[must_use]
+    pub const fn skips_disabled(self) -> bool {
+        self.bits & SKIP_DISABLED != 0
+    }
+
+    /// Skip a document's source this snapshot does not permit (`true`), or
+    /// refuse the operation on it (`false`, the default).
+    pub const fn set_skip_disabled(&mut self, skip: bool) {
+        if skip {
+            self.bits |= SKIP_DISABLED;
+        } else {
+            self.bits &= !SKIP_DISABLED;
+        }
+    }
+
+    /// Retain only sources permitted by both snapshots; a source neither
+    /// permits is skipped only when both skip it, refusing being stricter.
     #[must_use]
     pub const fn intersection(self, other: Self) -> Self {
         Self {

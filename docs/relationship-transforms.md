@@ -118,8 +118,9 @@ xmlsec1 verify --pubkey-pem public.pem --url-map:part.rels part.rels signed.xml
 ```
 
 The mapping matches the resolved reference URI exactly. Duplicate mappings and
-missing URL parameters are rejected. Unmapped references never open files or
-fetch URLs; per-file and aggregate operation limits bound mapped bytes.
+missing URL parameters are rejected. Unmapped references open no file unless
+`--enabled-reference-uris` lists `local` or `any`, and never fetch URLs;
+per-file and aggregate operation limits bound the bytes read.
 
 MCE processing follows the selected edition, with only the Relationships
 application namespace understood. Ignorable and ProcessContent bindings retain
