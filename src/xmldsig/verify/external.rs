@@ -85,18 +85,25 @@ impl VerifyContext<'_> {
         document.with_view(|view| list_key_resources(view, self, &mut operation))
     }
 
-    /// The keys under which this verification would look up the external
-    /// data of the signature it selects in `document`: each external
-    /// `Reference` URI of that `Signature` element (its `SignedInfo` and the
-    /// `Manifest`s it holds) resolved as [`super::super::uri::UriReferenceResolver::external_resource_key`]
-    /// resolves it. Nothing is fetched, and the data is still read only after
-    /// the signature value verified, so a caller lists these keys in a
+    /// The keys under which this verification could look up external data
+    /// for the signature it selects in `document`: each external `Reference`
+    /// URI of that signature's `SignedInfo` and of every `Manifest` its
+    /// references can reach (inside the `Signature` element, or in a
+    /// same-document target of one of its references, followed through
+    /// nested Manifests), resolved as
+    /// [`super::super::uri::UriReferenceResolver::external_resource_key`]
+    /// resolves it. The list may name a resource verification never reads
+    /// (a Manifest left unprocessed), never omits one it can read. Nothing is
+    /// fetched, and the data is still read only after the signature value
+    /// verified, so a caller lists these keys in a
     /// [`super::super::uri::LazyExternalResources`] set whose source reads on
-    /// demand. Other signatures and application data are not visited.
+    /// demand. Other signatures' `SignedInfo` and application data are not
+    /// read, and a URI whose key cannot be resolved is left out: verification
+    /// reports that Reference's failure itself.
     ///
     /// # Errors
-    /// An invalid policy, a document outside it, a missing or ambiguous
-    /// signature, or a URI exceeding the policy's XML Base limits.
+    /// An invalid policy, a document outside it, or a missing or ambiguous
+    /// signature.
     pub fn reference_resource_keys(
         &self,
         document: &XmlDocument,
@@ -106,36 +113,83 @@ impl VerifyContext<'_> {
         document.with_view(|view| {
             let resolver = verification_resolver(view, self);
             let signature = selected_signature(view, self, &resolver)?;
-            let mut keys = Vec::new();
-            // Membership by ordered set: a signature with many distinct
-            // references costs n log n comparisons, and `keys` keeps their
-            // document order.
-            let mut seen = alloc::collections::BTreeSet::new();
-            for node in signature.descendants() {
-                if !node.has_tag_name((super::XMLDSIG_NS, "Reference")) {
-                    continue;
-                }
-                let Some(uri) = node.attribute("URI") else {
-                    continue;
-                };
-                if uri.is_empty() || uri.starts_with('#') {
-                    continue;
-                }
-                let key = crate::xmldsig::uri::UriReferenceResolver::external_resource_key(
-                    node,
-                    uri,
-                    &self.policy.resources,
-                )
-                .map_err(|error| {
-                    DsigError::Reference(super::ReferenceProcessingError::Transform(error))
-                })?;
-                if seen.insert(key.clone()) {
-                    keys.push(key);
-                }
-            }
-            Ok(keys)
+            Ok(reachable_reference_keys(
+                signature,
+                &resolver,
+                &self.policy.resources,
+            ))
         })
     }
+}
+
+/// The external reference keys of [`VerifyContext::reference_resource_keys`]:
+/// the regions it scans start at `signature` and grow by each same-document
+/// target a scanned reference names, every region scanned once.
+fn reachable_reference_keys<'a>(
+    signature: crate::xml::dom::Node<'a, 'a>,
+    resolver: &crate::xmldsig::uri::UriReferenceResolver<'a>,
+    resources: &crate::policy::ResourcePolicy,
+) -> Vec<alloc::string::String> {
+    let mut regions = alloc::vec![signature];
+    let mut scanned = alloc::collections::BTreeSet::from([signature.id()]);
+    let mut keys = Vec::new();
+    // Membership by ordered set: many distinct references cost n log n
+    // comparisons, and `keys` keeps their document order.
+    let mut seen = alloc::collections::BTreeSet::new();
+    while let Some(region) = regions.pop() {
+        for node in region.descendants() {
+            if !is_scanned_reference(node, signature) {
+                continue;
+            }
+            let Some(uri) = node.attribute("URI") else {
+                continue;
+            };
+            if crate::xmldsig::uri::dereferences_in_document(uri) {
+                // `#xpointer(/)` selects the document node, which resolves to
+                // no element: its region is the document element.
+                let target = resolver
+                    .node_for_same_document_reference(uri)
+                    .ok()
+                    .flatten()
+                    .or_else(|| {
+                        uri.starts_with("#xpointer(/)")
+                            .then(|| region.document().root_element())
+                    });
+                if let Some(target) = target
+                    && scanned.insert(target.id())
+                {
+                    regions.push(target);
+                }
+                continue;
+            }
+            if let Ok(key) = crate::xmldsig::uri::UriReferenceResolver::external_resource_key(
+                node, uri, resources,
+            ) && seen.insert(key.clone())
+            {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
+/// Whether `node` is a `Reference` verification of `signature` can process:
+/// a child of that signature's own `SignedInfo`, or of any `Manifest`.
+fn is_scanned_reference(
+    node: crate::xml::dom::Node<'_, '_>,
+    signature: crate::xml::dom::Node<'_, '_>,
+) -> bool {
+    if !node.has_tag_name((super::XMLDSIG_NS, "Reference")) {
+        return false;
+    }
+    let Some(parent) = node.parent_element() else {
+        return false;
+    };
+    if parent.has_tag_name((super::XMLDSIG_NS, "Manifest")) {
+        return true;
+    }
+    parent.has_tag_name((super::XMLDSIG_NS, "SignedInfo"))
+        && parent.parent_element().map(crate::xml::dom::Node::id) == Some(signature.id())
 }
 
 /// Reads the selected signature's `KeyInfo` as verification does, up to the

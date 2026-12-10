@@ -240,9 +240,10 @@ default, has no filesystem or network fallback.
 
 `--enabled-reference-uris <list>` restricts the `Reference` URI classes, a
 comma-separated list of `empty`, `same-doc`, `local`, `remote` and `any`, as
-libxmlsec1 reads it. `local` admits a `file:` URI or one without a scheme,
-`remote` any other scheme; a `--url-map` entry outside the listed classes is
-left out, so its reference fails. Listing `local` (or `any`) also lets the
+libxmlsec1 reads it, mapped onto the policy's URI classes: `local` admits a
+`file:` URI or one without a scheme, `remote` any other scheme, and the
+operation refuses a reference outside them; a `--url-map` entry outside them is
+not read. Listing `local` (or `any`) also lets the
 command read a local `Reference` no `--url-map` names, as libxmlsec1 opens it:
 a relative path from the working directory, a `file:` URI by its path, held to
 `--uri-read-bytes-limit` and the shared material budget like a mapped file.

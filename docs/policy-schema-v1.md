@@ -74,7 +74,9 @@ minima, feature/provider availability and cross-field consistency.
 
 `uris` accepts `references`, `retrieval_methods`, `key_info_references`, each
 an array containing any distinct subset of `"empty"`, `"same-document"`,
-`"external"`. An empty array denies every URI class. External permission does
+`"external"`, `"local"`, `"remote"`. `"local"` admits external URIs naming a
+local file (a `file:` URI or one without a scheme), `"remote"` those with any
+other scheme, and `"external"` both. An empty array denies every URI class. External permission does
 not create a resolver, resource map or network access. In the `encryption`
 table, `references` bounds a resource an encryption reads by URI and the other
 two bound the key references of its key.
@@ -114,7 +116,9 @@ libxmlsec1 dereferences such fragments, and every other profile refuses them.
 ## Key Trust And Sources
 
 `key_sources` accepts booleans `preset_key`, `key_name`, `key_value`,
-`der_encoded_key_value`, `x509_data`, `key_info_reference`. A source permission
+`der_encoded_key_value`, `x509_data`, `key_info_reference`, `retrieval_method`
+(the key material a `RetrievalMethod` names, checked again as the source it
+retrieves). A source permission
 does not itself establish trust or supply a key. `skip_disabled` (default
 `false`) reads a document's source that is not permitted as absent, as
 libxmlsec1 reads only the key data it enables, instead of refusing the

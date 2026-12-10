@@ -1107,7 +1107,7 @@ pub(crate) fn key_info_source_permitted(
         KeyInfoSource::KeyName(_) => allowed.contains(KeySourceKind::KeyName),
         KeyInfoSource::KeyValue(_) => allowed.contains(KeySourceKind::KeyValue),
         KeyInfoSource::KeyInfoReference { .. } => allowed.contains(KeySourceKind::KeyInfoReference),
-        KeyInfoSource::RetrievalMethod { .. } => true,
+        KeyInfoSource::RetrievalMethod { .. } => allowed.contains(KeySourceKind::RetrievalMethod),
     }
 }
 
@@ -1141,6 +1141,11 @@ pub(crate) fn validate_key_info_source_permissions(
                 if !allowed.contains(KeySourceKind::KeyInfoReference) =>
             {
                 Some("KeyInfoReference key sources are disabled")
+            }
+            KeyInfoSource::RetrievalMethod { .. }
+                if !allowed.contains(KeySourceKind::RetrievalMethod) =>
+            {
+                Some("RetrievalMethod key sources are disabled")
             }
             KeyInfoSource::X509Data(_)
             | KeyInfoSource::DerEncodedKeyValue(_)

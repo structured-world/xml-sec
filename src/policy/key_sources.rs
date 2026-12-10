@@ -16,17 +16,20 @@ pub enum KeySourceKind {
     X509Data = 16,
     /// Bounded indirection through `KeyInfoReference`.
     KeyInfoReference = 32,
+    /// Key material a `RetrievalMethod` names. Bit 64 is the skip flag.
+    RetrievalMethod = 128,
 }
 
 impl KeySourceKind {
     /// Every implemented source permission, in stable declaration order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::PresetKey,
         Self::KeyName,
         Self::KeyValue,
         Self::DerEncodedKeyValue,
         Self::X509Data,
         Self::KeyInfoReference,
+        Self::RetrievalMethod,
     ];
 }
 
@@ -46,14 +49,15 @@ const SKIP_DISABLED: u8 = 64;
 impl KeySourcePolicy {
     /// Deny every key source.
     pub const NONE: Self = Self { bits: 0 };
-    /// Permit all six existing sources, matching the default policy.
+    /// Permit every source, matching the default policy.
     pub const ALL: Self = Self {
         bits: KeySourceKind::PresetKey as u8
             | KeySourceKind::KeyName as u8
             | KeySourceKind::KeyValue as u8
             | KeySourceKind::DerEncodedKeyValue as u8
             | KeySourceKind::X509Data as u8
-            | KeySourceKind::KeyInfoReference as u8,
+            | KeySourceKind::KeyInfoReference as u8
+            | KeySourceKind::RetrievalMethod as u8,
     };
 
     /// Whether this snapshot permits the selected source.

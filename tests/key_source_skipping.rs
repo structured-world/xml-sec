@@ -14,6 +14,17 @@ use xml_sec::xmldsig::{
 /// ahead of the `X509Data` that names the signing key; `KeyInfo` is not
 /// signed.
 fn signed_with_broken_key_value() -> String {
+    signed_with_first_key_info_child(|prefix| {
+        format!(
+            "<{prefix}KeyValue><{prefix}RSAKeyValue><{prefix}Modulus>!not base64!</{prefix}Modulus><{prefix}Exponent>AQAB</{prefix}Exponent></{prefix}RSAKeyValue></{prefix}KeyValue>"
+        )
+    })
+}
+
+/// A signed document whose `KeyInfo` starts with the child `child` writes
+/// under the `KeyInfo` element's prefix, ahead of the `X509Data` that names
+/// the signing key; `KeyInfo` is not signed.
+fn signed_with_first_key_info_child(child: impl Fn(&str) -> String) -> String {
     let key = RsaSigningKey::from_pkcs8_pem(
         &std::fs::read_to_string("tests/fixtures/keys/rsa/rsa-2048-key.pem").unwrap(),
     )
@@ -35,7 +46,7 @@ fn signed_with_broken_key_value() -> String {
         .sign_with_builder("<root/>", &builder)
         .unwrap()
         .output;
-    // The KeyValue goes first inside KeyInfo, in the namespace and with the
+    // The child goes first inside KeyInfo, in the namespace and with the
     // prefix the writer gave KeyInfo.
     let name = signed.find("KeyInfo").expect("a KeyInfo");
     let open = signed[..name].rfind('<').unwrap();
@@ -43,10 +54,35 @@ fn signed_with_broken_key_value() -> String {
     let prefix = &signed[open + 1..name];
     let open_end = name + signed[name..].find('>').unwrap() + 1;
     format!(
-        "{}<{prefix}KeyValue><{prefix}RSAKeyValue><{prefix}Modulus>!not base64!</{prefix}Modulus><{prefix}Exponent>AQAB</{prefix}Exponent></{prefix}RSAKeyValue></{prefix}KeyValue>{}",
+        "{}{}{}",
         &signed[..open_end],
+        child(prefix),
         &signed[open_end..]
     )
+}
+
+#[test]
+fn a_skipped_retrieval_method_is_not_read() {
+    // A RetrievalMethod without a URI ahead of the X509Data: with the source
+    // disabled and skipped it is absent, so the X509Data verifies; with it
+    // disabled and refused, the operation is refused before it is followed.
+    let signed = signed_with_first_key_info_child(|prefix| format!("<{prefix}RetrievalMethod/>"));
+    let resolver = DefaultKeyResolver::default();
+    let verify = |skip: bool| {
+        let mut policy = VerificationPolicy::default();
+        policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
+        policy.key_sources.remove(KeySourceKind::RetrievalMethod);
+        policy.key_sources.set_skip_disabled(skip);
+        VerifyContext::new()
+            .policy(policy)
+            .key_resolver(&resolver)
+            .verify(&signed)
+    };
+    assert_eq!(verify(true).unwrap().status, DsigStatus::Valid);
+    assert!(
+        verify(false).map_or(true, |result| result.status != DsigStatus::Valid),
+        "a refusing policy does not pass over the disabled source"
+    );
 }
 
 #[test]

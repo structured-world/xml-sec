@@ -1987,10 +1987,10 @@ pub(super) struct ExternalMaterialBudget {
     kdf_work: usize,
 }
 
-/// The URI a `--url-map` entry maps, recorded in `seen`; `None` when it is
-/// in a class `--enabled-reference-uris` does not list. libxmlsec1 refuses
-/// such a URI before opening it, so the mapping is left out and a reference
-/// to it fails while no other does.
+/// The URI a `--url-map` entry maps, recorded in `seen`; `None` when the
+/// policy's `Reference` URI classes refuse it. The operation refuses such a
+/// reference itself; like libxmlsec1, which refuses the URI before opening
+/// it, the command then does not read the file.
 fn mapped_uri<'o>(
     option: &'o crate::args::OptionValue,
     seen: &mut std::collections::BTreeSet<&'o str>,
@@ -2009,7 +2009,7 @@ fn mapped_uri<'o>(
         )));
     }
     Ok(classes
-        .is_none_or(|classes| classes.admits(uri))
+        .is_none_or(|classes| classes.classes().allows(uri))
         .then_some(uri))
 }
 

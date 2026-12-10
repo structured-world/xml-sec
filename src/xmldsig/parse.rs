@@ -2050,6 +2050,7 @@ fn skipped_child(
         (Some(XMLDSIG_NS), "KeyName") => KeySourceKind::KeyName,
         (Some(XMLDSIG_NS), "KeyValue") => KeySourceKind::KeyValue,
         (Some(XMLDSIG_NS), "X509Data") => KeySourceKind::X509Data,
+        (Some(XMLDSIG_NS), "RetrievalMethod") => KeySourceKind::RetrievalMethod,
         (Some(XMLDSIG11_NS), "DEREncodedKeyValue") => KeySourceKind::DerEncodedKeyValue,
         (Some(XMLDSIG11_NS), "KeyInfoReference") => KeySourceKind::KeyInfoReference,
         _ => return false,

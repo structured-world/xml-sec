@@ -2,7 +2,7 @@ use super::{KeySourceKind, KeySourcePolicy, Table, Value, key_sources, source_sn
 
 #[test]
 fn all_key_source_subsets_preserve_the_toml_contract() {
-    // Every Boolean combination, the six sources and whether a disabled one
+    // Every Boolean combination, the seven sources and whether a disabled one
     // is skipped, keeps its exact names and values in both directions; the
     // compact Rust representation must not change the schema.
     let fields = [
@@ -12,9 +12,11 @@ fn all_key_source_subsets_preserve_the_toml_contract() {
         ("der_encoded_key_value", KeySourceKind::DerEncodedKeyValue),
         ("x509_data", KeySourceKind::X509Data),
         ("key_info_reference", KeySourceKind::KeyInfoReference),
+        ("retrieval_method", KeySourceKind::RetrievalMethod),
     ];
-    for subset in 0_u8..128 {
-        let skip = subset & 64 != 0;
+    // Bits 0..7 are the sources in that order, bit 7 the skip flag.
+    for subset in 0_u16..256 {
+        let skip = subset & 128 != 0;
         let expected = Value::Table(
             fields
                 .iter()

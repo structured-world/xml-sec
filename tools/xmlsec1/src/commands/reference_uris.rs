@@ -23,33 +23,28 @@ use crate::args::Invocation;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReferenceUris {
     classes: UriTypeSet,
-    /// `local` or `any`: a local `Reference` is admitted, and an unmapped
-    /// one is read from disk.
-    local: bool,
-    /// `remote` or `any`: a `Reference` with another scheme is admitted.
-    remote: bool,
 }
 
 impl ReferenceUris {
     /// The option's classes, `None` when it is absent. libxmlsec1 reads a
     /// comma-separated list of `empty`, `same-doc`, `local`, `remote` and
-    /// `any`. The policy knows one external class, so both open it; the
-    /// command admits a mapped or local resource only under its own class
-    /// ([`Self::admits`]), and only `local` reads a file.
+    /// `any`; each maps onto the policy's URI classes and external
+    /// locations, which the operation enforces. Only `local` lets the command
+    /// read a file.
     pub(super) fn from_invocation(invocation: &Invocation) -> Result<Option<Self>, CommandError> {
         let Some(option) = invocation.values("enabled-reference-uris").last() else {
             return Ok(None);
         };
-        // Each class as libxmlsec1's bits: empty, same document, external,
-        // local and remote.
-        let mut listed = [false; 5];
+        // Each class as libxmlsec1's bits: empty, same document, local and
+        // remote.
+        let mut listed = [false; 4];
         for name in list_text(option.value.as_deref(), "--enabled-reference-uris")?.split(',') {
             let set: &[usize] = match name {
                 "empty" => &[0],
                 "same-doc" => &[1],
-                "local" => &[2, 3],
-                "remote" => &[2, 4],
-                "any" => &[0, 1, 2, 3, 4],
+                "local" => &[2],
+                "remote" => &[3],
+                "any" => &[0, 1, 2, 3],
                 other => {
                     return Err(CommandError::Usage(format!(
                         "invalid uri type: \"{other}\""
@@ -60,22 +55,11 @@ impl ReferenceUris {
                 listed[class] = true;
             }
         }
-        let [empty, same_document, external, local, remote] = listed;
+        let [empty, same_document, local, remote] = listed;
         Ok(Some(Self {
-            classes: UriTypeSet::new(empty, same_document, external),
-            local,
-            remote,
+            classes: UriTypeSet::new(empty, same_document, false)
+                .with_external_locations(local, remote),
         }))
-    }
-
-    /// Whether the external resource `key` is in a listed class, as
-    /// libxmlsec1 classifies it: a `file:` URI or one without a scheme is
-    /// local, any other scheme remote.
-    pub(super) fn admits(self, key: &str) -> bool {
-        match ExternalUriLocation::of(key) {
-            ExternalUriLocation::Local => self.local,
-            ExternalUriLocation::Remote => self.remote,
-        }
     }
 
     /// The URI classes the policy admits for `Reference`s.
@@ -83,9 +67,10 @@ impl ReferenceUris {
         self.classes
     }
 
-    /// Whether a `Reference` to a local file no `--url-map` names is read.
+    /// Whether a `Reference` to a local file no `--url-map` names is read:
+    /// the policy admits local external URIs.
     pub(super) const fn reads_local(self) -> bool {
-        self.local
+        self.classes.allows_location(ExternalUriLocation::Local)
     }
 }
 
@@ -115,7 +100,7 @@ pub(super) fn key_sources(
                 "der-encoded-key-value" => sources.insert(KeySourceKind::DerEncodedKeyValue),
                 "x509" | "raw-x509-cert" => sources.insert(KeySourceKind::X509Data),
                 "key-info-reference" => sources.insert(KeySourceKind::KeyInfoReference),
-                "retrieval-method" => {}
+                "retrieval-method" => sources.insert(KeySourceKind::RetrievalMethod),
                 name if crate::capabilities::KEY_DATA.contains(&name) => {}
                 other => {
                     return Err(CommandError::Usage(format!(

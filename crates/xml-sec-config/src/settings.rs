@@ -24,7 +24,8 @@ use xml_sec::{
     },
     provider::{KeyEncapsulationAlgorithm, X509SignatureAlgorithm},
     xmldsig::{
-        DigestAlgorithm, RsaPssParameters, SignatureAlgorithm, UriTypeSet, XPathHereSemantics,
+        DigestAlgorithm, ExternalUriLocation, RsaPssParameters, SignatureAlgorithm, UriTypeSet,
+        XPathHereSemantics,
     },
 };
 
@@ -223,7 +224,7 @@ fn uris(p: &mut UriPolicy, v: &Value) -> Result<(), Error> {
         let list = strings(value, key)?;
         let mut empty = false;
         let mut same = false;
-        let mut external = false;
+        let (mut local, mut remote) = (false, false);
         let mut seen = BTreeSet::new();
         for name in list {
             if !seen.insert(name) {
@@ -232,11 +233,13 @@ fn uris(p: &mut UriPolicy, v: &Value) -> Result<(), Error> {
             match name {
                 "empty" => empty = true,
                 "same-document" => same = true,
-                "external" => external = true,
+                "external" => (local, remote) = (true, true),
+                "local" => local = true,
+                "remote" => remote = true,
                 _ => return Err(invalid(key)),
             }
         }
-        let set = UriTypeSet::new(empty, same, external);
+        let set = UriTypeSet::new(empty, same, false).with_external_locations(local, remote);
         match key.as_str() {
             "references" => p.references = set,
             "retrieval_methods" => p.retrieval_methods = set,
@@ -466,6 +469,7 @@ pub(super) fn key_source_named(name: &str) -> Option<KeySourceKind> {
         "der_encoded_key_value" => KeySourceKind::DerEncodedKeyValue,
         "x509_data" => KeySourceKind::X509Data,
         "key_info_reference" => KeySourceKind::KeyInfoReference,
+        "retrieval_method" => KeySourceKind::RetrievalMethod,
         _ => return None,
     })
 }
@@ -970,11 +974,15 @@ fn resource_snapshot(p: &ResourcePolicy) -> Value {
 }
 fn uri_snapshot(p: UriPolicy) -> Value {
     let one = |s: UriTypeSet| {
+        let local = s.allows_location(ExternalUriLocation::Local);
+        let remote = s.allows_location(ExternalUriLocation::Remote);
         Value::Array(
             [
-                (s.allows(""), "empty"),
-                (s.allows("#id"), "same-document"),
-                (s.allows("external"), "external"),
+                (s.allows_empty(), "empty"),
+                (s.allows_same_document(), "same-document"),
+                (local && remote, "external"),
+                (local && !remote, "local"),
+                (remote && !local, "remote"),
             ]
             .into_iter()
             .filter(|(allow, _)| *allow)
@@ -1285,6 +1293,7 @@ fn source_snapshot(p: KeySourcePolicy) -> Value {
                     KeySourceKind::DerEncodedKeyValue => "der_encoded_key_value",
                     KeySourceKind::X509Data => "x509_data",
                     KeySourceKind::KeyInfoReference => "key_info_reference",
+                    KeySourceKind::RetrievalMethod => "retrieval_method",
                 };
                 (name.into(), Value::Boolean(p.contains(source)))
             })
@@ -1646,6 +1655,47 @@ fn default_admits(field: &str, value: &Value) -> bool {
     }
 }
 
+/// The direction of a URI set change from `old` to `new`: `external` is
+/// `local` and `remote` together, so a set narrows when every location it
+/// names was named before.
+fn uri_set_direction(old: &[Value], new: &[Value]) -> Direction {
+    fn locations(names: &[Value]) -> BTreeSet<&str> {
+        let mut out = BTreeSet::new();
+        for name in names.iter().filter_map(Value::as_str) {
+            match name {
+                "external" => out.extend(["local", "remote"]),
+                other => {
+                    out.insert(other);
+                }
+            }
+        }
+        out
+    }
+    if locations(new).is_subset(&locations(old)) {
+        Direction::Restrictive
+    } else {
+        Direction::Relaxing
+    }
+}
+
+/// The direction of a list change of `field`, whose last segment is `last`.
+fn list_direction(field: &str, last: &str, old: &[Value], new: &[Value]) -> Direction {
+    if field.contains(".uris.") {
+        return uri_set_direction(old, new);
+    }
+    // A denial list narrows as it grows; every other list as it shrinks.
+    let narrows = if last.starts_with("denied_") {
+        old.iter().all(|v| new.contains(v))
+    } else {
+        new.iter().all(|v| old.contains(v))
+    };
+    if narrows {
+        Direction::Restrictive
+    } else {
+        Direction::Relaxing
+    }
+}
+
 fn direction(field: &str, old: Option<&Value>, new: Option<&Value>) -> Direction {
     use Direction::{Neutral, Relaxing, Restrictive};
     if field == "base" {
@@ -1709,19 +1759,7 @@ fn direction(field: &str, old: Option<&Value>, new: Option<&Value>) -> Direction
         }
     }
     if let (Some(Value::Array(a)), Some(Value::Array(b))) = (old, new) {
-        // A denial list narrows as it grows; every other list as it shrinks.
-        if last.starts_with("denied_") {
-            return if a.iter().all(|v| b.contains(v)) {
-                Restrictive
-            } else {
-                Relaxing
-            };
-        }
-        return if b.iter().all(|v| a.contains(v)) {
-            Restrictive
-        } else {
-            Relaxing
-        };
+        return list_direction(field, last, a, b);
     }
     if let (Some(Value::Boolean(a)), Some(Value::Boolean(b))) = (old, new) {
         let requires = last == "verify_x509_chains" || last == "check_crls";
@@ -1798,6 +1836,46 @@ mod key_source_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_uri_locations_parse_snapshot_and_order() {
+        // `local` and `remote` admit one external location each and
+        // `external` both; the snapshot names what the set holds, and a
+        // single location narrows `external` rather than relaxing it.
+        let list = |names: &[&str]| Value::Array(names.iter().map(|name| text(*name)).collect());
+        let mut policy = UriPolicy::default();
+        let table = Value::Table(Table::from_iter([(
+            "references".into(),
+            list(&["same-document", "local"]),
+        )]));
+        uris(&mut policy, &table).unwrap();
+        assert!(policy.references.allows("parts/a.xml") && policy.references.allows("#id"));
+        assert!(!policy.references.allows("https://example.org/a.xml"));
+        let snapshot = uri_snapshot(policy);
+        assert_eq!(
+            snapshot.get("references"),
+            Some(&list(&["same-document", "local"]))
+        );
+        let field = "verification.uris.references";
+        let external = list(&["same-document", "external"]);
+        let local = list(&["same-document", "local"]);
+        assert_eq!(
+            direction(field, Some(&external), Some(&local)),
+            Direction::Restrictive
+        );
+        assert_eq!(
+            direction(field, Some(&local), Some(&external)),
+            Direction::Relaxing
+        );
+        assert_eq!(
+            direction(
+                field,
+                Some(&local),
+                Some(&list(&["same-document", "remote"]))
+            ),
+            Direction::Relaxing
+        );
+    }
 
     #[test]
     fn reported_key_establishment_defaults_match_core_permission_checks() {

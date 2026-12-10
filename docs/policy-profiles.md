@@ -85,9 +85,9 @@ This replaces the public Boolean fields in Rust: replace a field read with
 `contains(kind)`, an assignment with `set(kind, permitted)`, and explicit
 enable/disable assignments with `insert(kind)`/`remove(kind)`. Restrictive
 composition uses `intersection` and cannot grant a source absent from either
-input. The six TOML keys and their Boolean values are unchanged: `preset_key`,
-`key_name`, `key_value`, `der_encoded_key_value`, `x509_data`, and
-`key_info_reference`. Profile defaults and enforcement order are unchanged.
+input. The TOML keys take Boolean values: `preset_key`, `key_name`,
+`key_value`, `der_encoded_key_value`, `x509_data`, `key_info_reference` and
+`retrieval_method`. Every profile permits all seven by default.
 
 ## Compiling Profiles
 

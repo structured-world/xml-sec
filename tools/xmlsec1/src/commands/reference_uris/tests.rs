@@ -17,9 +17,9 @@ fn invocation(arguments: &[&str]) -> Invocation {
 
 #[test]
 fn reference_uri_classes_follow_libxmlsec1_names() {
-    // `local` and `remote` are the one external class; only `local` and
-    // `any` read an unmapped local file; an unknown name is refused, and an
-    // absent option changes nothing.
+    // `local` and `remote` are the policy's two external locations; only
+    // `local` and `any` read an unmapped local file; an unknown name is
+    // refused, and an absent option changes nothing.
     let parse = |list: &str| {
         ReferenceUris::from_invocation(&invocation(&[
             "verify",
@@ -32,10 +32,16 @@ fn reference_uri_classes_follow_libxmlsec1_names() {
     assert_eq!(same.classes(), UriTypeSet::new(false, true, false));
     assert!(!same.reads_local());
     let remote = parse("empty,remote").unwrap().unwrap();
-    assert_eq!(remote.classes(), UriTypeSet::new(true, false, true));
+    assert_eq!(
+        remote.classes(),
+        UriTypeSet::new(true, false, false).with_external_locations(false, true)
+    );
     assert!(!remote.reads_local());
     let local = parse("local").unwrap().unwrap();
-    assert_eq!(local.classes(), UriTypeSet::new(false, false, true));
+    assert_eq!(
+        local.classes(),
+        UriTypeSet::new(false, false, false).with_external_locations(true, false)
+    );
     assert!(local.reads_local());
     let any = parse("any").unwrap().unwrap();
     assert_eq!(any.classes(), UriTypeSet::ALL);
@@ -172,13 +178,13 @@ fn local_and_remote_classes_admit_their_own_resources() {
         .unwrap()
         .unwrap()
     };
-    let remote = parse("remote");
-    assert!(!remote.admits("part.bin"));
-    assert!(!remote.admits("file:///tmp/part.bin"));
-    assert!(remote.admits("https://example.org/part.bin"));
-    let local = parse("local");
-    assert!(local.admits("part.bin"));
-    assert!(!local.admits("https://example.org/part.bin"));
-    let any = parse("any");
-    assert!(any.admits("part.bin") && any.admits("https://example.org/part.bin"));
+    let remote = parse("remote").classes();
+    assert!(!remote.allows("part.bin"));
+    assert!(!remote.allows("file:///tmp/part.bin"));
+    assert!(remote.allows("https://example.org/part.bin"));
+    let local = parse("local").classes();
+    assert!(local.allows("part.bin"));
+    assert!(!local.allows("https://example.org/part.bin"));
+    let any = parse("any").classes();
+    assert!(any.allows("part.bin") && any.allows("https://example.org/part.bin"));
 }
