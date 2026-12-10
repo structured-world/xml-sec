@@ -1850,6 +1850,7 @@ fn native_cli_claims_match_process_and_upstream_runner_tests() {
         "print-debug",
         "print-xml-debug",
         "pwd",
+        "relationship-legacy",
         "rsa-pkcs1-allow-absent-digest-params",
         "url-map",
         "verbose",

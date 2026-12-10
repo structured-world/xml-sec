@@ -2005,6 +2005,36 @@ unsafe fn cipher_reference_of(node: *mut XmlNode) -> *mut XmlNode {
     }
 }
 
+/// Selects the historical Relationship output in `policy` when `flags`, the
+/// encryption context's transform flags, carry
+/// `XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY`, which libxmlsec1's
+/// `CipherReference` transforms read from that context. `false` after a
+/// report at `here`, when the policy does not list the selection.
+fn select_relationship_edition(
+    policy: &mut std::sync::Arc<xml_sec::policy::DecryptionPolicy>,
+    flags: std::ffi::c_uint,
+    here: errors::Here,
+) -> bool {
+    if flags & super::super::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY == 0 {
+        return true;
+    }
+    match std::sync::Arc::make_mut(policy)
+        .select_opc_relationship_edition(xml_sec::policy::OpcRelationshipEdition::XmlSecHistorical)
+    {
+        Ok(()) => true,
+        Err(violation) => {
+            errors::report(
+                here,
+                std::ptr::null(),
+                std::ptr::null(),
+                errors::R_TRANSFORM_DISABLED,
+                &violation.to_string(),
+            );
+            false
+        }
+    }
+}
+
 /// The core's listing of the `EncryptedData` element `node`, whose
 /// `CipherReference` `chain` read.
 ///
@@ -2017,7 +2047,10 @@ unsafe fn list_decryption(
     chain: *mut super::super::transforms::ctx::XmlSecTransformCtx,
 ) -> Option<Vec<super::super::resources::Listed>> {
     let here = here!("xsEncCtxListResources");
-    let policy = std::sync::Arc::clone(&pinned.decryption);
+    let mut policy = std::sync::Arc::clone(&pinned.decryption);
+    if !select_relationship_edition(&mut policy, ctx.transform_ctx.flags, here) {
+        return None;
+    }
     let (Some((slot, tree_node)), true) = (
         nodes::tree_node(node),
         // SAFETY: a live node.
@@ -2125,6 +2158,9 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     };
     // The core's run is the rest of the operation the key read began.
     let mut policy = std::sync::Arc::clone(&pinned.decryption);
+    if !select_relationship_edition(&mut policy, ctx.transform_ctx.flags, here) {
+        return std::ptr::null_mut();
+    }
     // SAFETY: the context's own transform context.
     if !unsafe {
         leave_unspent(

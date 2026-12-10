@@ -3,6 +3,9 @@
 use alloc::string::String;
 use core::{cell::Cell, mem::size_of};
 
+mod historical;
+pub(super) use historical::normalize_in as normalize_historical_in;
+
 #[cfg(test)]
 use super::Transform;
 use super::parameters::{Instruction, Selector, View};
@@ -188,6 +191,9 @@ pub(crate) fn validate_edition<I: Instruction>(
                 }
                 OpcRelationshipEdition::Ecma2021 => {
                     "OPC Ecma2021 requires C14N 1.0 after relationship normalization"
+                }
+                OpcRelationshipEdition::XmlSecHistorical => {
+                    "the historical OPC output requires C14N 1.0 after relationship normalization"
                 }
             }));
         }
@@ -713,7 +719,9 @@ fn select_records<S: Scratch, D: crate::xml::dom::storage::Storage>(
             // ECMA-376 Part 2 (2021) §10.6 step 2 changes selector
             // comparison only; sorting still compares case-sensitive Ids.
             let matches = match edition {
-                OpcRelationshipEdition::Ecma2012 => actual == expected,
+                OpcRelationshipEdition::Ecma2012 | OpcRelationshipEdition::XmlSecHistorical => {
+                    actual == expected
+                }
                 OpcRelationshipEdition::Ecma2021 => actual.eq_ignore_ascii_case(expected),
             };
             if matches {
@@ -1020,7 +1028,10 @@ fn validate_mc_attributes<S: Scratch, D: crate::xml::dom::storage::Storage>(
                     // Prefix aliases are compared by their expanded namespace.
                     // https://ecma-international.org/publications-and-standards/standards/ecma-376/
                     let declared = match edition {
-                        OpcRelationshipEdition::Ecma2012 => declares_ignorable(node, uri, budget)?,
+                        OpcRelationshipEdition::Ecma2012
+                        | OpcRelationshipEdition::XmlSecHistorical => {
+                            declares_ignorable(node, uri, budget)?
+                        }
                         OpcRelationshipEdition::Ecma2021 => ignorable(node, Some(uri), budget)?,
                     };
                     if (local != "*" && !ncname(local)) || !declared {

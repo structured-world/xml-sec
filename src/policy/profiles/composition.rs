@@ -781,6 +781,7 @@ fn decryption(
         resources: resources(&a.resources, &b.resources),
         uris: uris(a.uris, b.uris),
         transforms: transforms(&a.transforms, &b.transforms)?,
+        request_selections: a.request_selections.intersection(&b.request_selections),
     })
 }
 

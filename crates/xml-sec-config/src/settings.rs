@@ -2,7 +2,7 @@ use crate::{Change, Direction, Error, Profile};
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 #[cfg(feature = "xmlenc")]
-use xml_sec::policy::{DecryptionPolicy, EncryptionPolicy};
+use xml_sec::policy::{DecryptionPolicy, DecryptionRequestSelections, EncryptionPolicy};
 #[cfg(feature = "xmlenc")]
 use xml_sec::xmlenc::{
     DataEncryptionAlgorithm, KeyTransportAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm,
@@ -290,12 +290,7 @@ fn transforms(p: &mut TransformPolicy, v: &Value, of: TransformTable) -> Result<
                 );
             }
             "opc_relationship_edition" => {
-                p.opc_relationship_edition = choice!(
-                    value,
-                    key,
-                    OpcRelationshipEdition::Ecma2012,
-                    OpcRelationshipEdition::Ecma2021
-                );
+                p.opc_relationship_edition = opc_relationship_edition(value, key)?;
             }
             "relationship_target_mode_semantics" => {
                 p.relationship_target_mode_semantics = choice!(
@@ -598,9 +593,40 @@ fn rsa_pkcs1_digest_info(value: &Value, key: &str) -> Result<RsaPkcs1DigestInfo,
     ))
 }
 
+fn opc_relationship_edition(v: &Value, key: &str) -> Result<OpcRelationshipEdition, Error> {
+    Ok(choice!(
+        v,
+        key,
+        OpcRelationshipEdition::Ecma2012,
+        OpcRelationshipEdition::Ecma2021,
+        OpcRelationshipEdition::XmlSecHistorical
+    ))
+}
+
+#[cfg(feature = "xmlenc")]
+fn decryption_request_selections(
+    p: &mut DecryptionRequestSelections,
+    v: &Value,
+) -> Result<(), Error> {
+    for (key, value) in table(v, "request_selections")? {
+        match key.as_str() {
+            "opc_relationship_editions" => {
+                p.opc_relationship_editions =
+                    selected(value, key, |v| opc_relationship_edition(v, key))?;
+            }
+            _ => return Err(invalid(key)),
+        }
+    }
+    Ok(())
+}
+
 fn request_selections(p: &mut RequestSelections, v: &Value) -> Result<(), Error> {
     for (key, value) in table(v, "request_selections")? {
         match key.as_str() {
+            "opc_relationship_editions" => {
+                p.opc_relationship_editions =
+                    selected(value, key, |v| opc_relationship_edition(v, key))?;
+            }
             "same_document_id_semantics" => {
                 p.same_document_id_semantics = selected(value, key, |v| {
                     Ok(choice!(
@@ -791,6 +817,9 @@ fn decryption(p: &mut DecryptionPolicy, t: &Table, syntax_only: bool) -> Result<
     for (key, value) in fields(t, syntax_only) {
         match key.as_str() {
             "transforms" => transforms(&mut p.transforms, value, TransformTable::Processing)?,
+            "request_selections" => {
+                decryption_request_selections(&mut p.request_selections, value)?;
+            }
             _ => encryption_fields!(p, key, value),
         }
     }
@@ -961,6 +990,7 @@ fn request_selections_snapshot(p: &RequestSelections) -> Value {
         ecdsa_signature_value_encodings,
         rsa_pkcs1_digest_infos,
         manifest_processing,
+        opc_relationship_editions,
     } = p;
     let list = |values: Vec<Value>| Value::Array(values);
     Value::Table(Table::from_iter([
@@ -990,7 +1020,32 @@ fn request_selections_snapshot(p: &RequestSelections) -> Value {
             "manifest_processing".into(),
             list(manifest_processing.iter().map(|v| named(*v)).collect()),
         ),
+        (
+            "opc_relationship_editions".into(),
+            list(
+                opc_relationship_editions
+                    .iter()
+                    .map(|v| named(*v))
+                    .collect(),
+            ),
+        ),
     ]))
+}
+
+#[cfg(feature = "xmlenc")]
+fn decryption_request_selections_snapshot(p: &DecryptionRequestSelections) -> Value {
+    let DecryptionRequestSelections {
+        opc_relationship_editions,
+    } = p;
+    Value::Table(Table::from_iter([(
+        "opc_relationship_editions".into(),
+        Value::Array(
+            opc_relationship_editions
+                .iter()
+                .map(|v| named(*v))
+                .collect(),
+        ),
+    )]))
 }
 fn transform_snapshot(p: &TransformPolicy, of: TransformTable) -> Value {
     let mut t = Table::from_iter([
@@ -1436,11 +1491,16 @@ fn decryption_snapshot(p: &DecryptionPolicy) -> Result<Value, Error> {
         resources: _,
         uris: _,
         transforms: _,
+        request_selections: _,
     } = p;
     let mut t = encryption_snapshot!(p);
     t.insert(
         "transforms".into(),
         transform_snapshot(&p.transforms, TransformTable::Processing),
+    );
+    t.insert(
+        "request_selections".into(),
+        decryption_request_selections_snapshot(&p.request_selections),
     );
     Ok(Value::Table(t))
 }

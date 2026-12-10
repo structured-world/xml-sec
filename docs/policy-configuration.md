@@ -54,7 +54,7 @@ Each operation exposes its applicable typed policy fields, with the same names:
 | verification | `key_trust`, `key_sources`, `rsa_pkcs1_digest_info` |
 | signing | `rsa_keys`, `dsa_keys` |
 | encryption/decryption | `data_algorithms`, `key_transport_algorithms`, `key_wrap_algorithms`, `oaep_digests`, `rsa_keys`, `key_establishment`, `xml`, `resources`, `validity` |
-| decryption | `uris`, `transforms` |
+| decryption | `uris`, `transforms`, `request_selections` (`opc_relationship_editions` only) |
 
 Nested fields use their public typed-policy names, including all `ResourcePolicy`
 ceilings. Enum values use their documented Rust variant names. Algorithm sets

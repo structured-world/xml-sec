@@ -732,6 +732,21 @@ pub(crate) fn remove_xml_tags_c14n() -> *const XmlSecTransformKlass {
     &raw const REMOVE_XML_TAGS_C14N
 }
 
+/// Whether `id` is a canonicalization klass: one of the C14N 1.0, 1.1 and
+/// exclusive klasses, with or without comments.
+pub(crate) fn is_canonicalization(id: *const XmlSecTransformKlass) -> bool {
+    [
+        &raw const INCL_C14N,
+        &raw const INCL_C14N_WITH_COMMENTS,
+        &raw const INCL_C14N11,
+        &raw const INCL_C14N11_WITH_COMMENTS,
+        &raw const EXCL_C14N,
+        &raw const EXCL_C14N_WITH_COMMENTS,
+    ]
+    .into_iter()
+    .any(|klass| std::ptr::eq(id, klass))
+}
+
 macro_rules! klass_getter {
     ($($name:ident => $klass:expr;)*) => {
         $(
@@ -1144,6 +1159,7 @@ unsafe extern "C" fn c14n_push_xml(
             nodes,
             ctx,
             (render, c"xmlSecTransformC14NExecute"),
+            std::ptr::null_mut(),
             here!("xmlSecTransformC14NPushXml"),
         )
     }
@@ -1155,11 +1171,14 @@ unsafe extern "C" fn c14n_push_xml(
 /// a later push is refused. A failure marks the
 /// transform failed and discards its partial output, so a later push fails
 /// rather than succeeding without output. Failures are reported from the
-/// entry point at `here`.
+/// entry point at `here`. A non-null `through` is a later transform of the
+/// chain whose work the octets already are: they go past it, to the
+/// transform after it or its own output buffer, and it and the transforms
+/// before it finish with this one.
 ///
 /// # Safety
-/// `transform` is a valid transform of its chain; `ctx` is null or its
-/// context.
+/// `transform` is a valid transform of its chain; `through` is null or a
+/// transform after it in that chain; `ctx` is null or its context.
 pub(crate) unsafe fn push_rendered(
     transform: *mut XmlSecTransform,
     nodes: *mut XmlSecNodeSet,
@@ -1168,6 +1187,7 @@ pub(crate) unsafe fn push_rendered(
         impl FnOnce(*mut XmlSecNodeSet, *mut OutputBuffer) -> c_int,
         &CStr,
     ),
+    through: *mut XmlSecTransform,
     here: errors::Here,
 ) -> c_int {
     if nodes.is_null() {
@@ -1197,21 +1217,27 @@ pub(crate) unsafe fn push_rendered(
                 return -1;
             }
         }
-        let out = if object.next.is_null() {
-            let out = xmlSecBufferCreateOutputBuffer(&raw mut object.out_buf);
+        // The transform whose successor, or own buffer, takes the octets.
+        let last = if through.is_null() {
+            transform
+        } else {
+            through
+        };
+        let out = if (*last).next.is_null() {
+            let out = xmlSecBufferCreateOutputBuffer(&raw mut (*last).out_buf);
             if out.is_null() {
                 errors::internal(here, name, c"xmlSecBufferCreateOutputBuffer");
             }
             out
         } else {
-            let out = xmlSecTransformCreateOutputBuffer(object.next, ctx);
+            let out = xmlSecTransformCreateOutputBuffer((*last).next, ctx);
             if out.is_null() {
                 errors::internal(here, name, c"xmlSecTransformCreateOutputBuffer");
             }
             out
         };
         if out.is_null() {
-            object.status = STATUS_FAIL;
+            (*transform).status = STATUS_FAIL;
             return -1;
         }
         // The close passes partial output on, which an aborted operation
@@ -1219,17 +1245,24 @@ pub(crate) unsafe fn push_rendered(
         if render(nodes, out) < 0 {
             errors::internal(here, name, rendered);
             xmlOutputBufferClose(out);
-            xmlSecBufferEmpty(&raw mut object.out_buf);
-            object.status = STATUS_FAIL;
+            xmlSecBufferEmpty(&raw mut (*last).out_buf);
+            (*transform).status = STATUS_FAIL;
             return -1;
         }
         if xmlOutputBufferClose(out) < 0 {
             errors::xml_failed(here, name, c"xmlOutputBufferClose");
-            xmlSecBufferEmpty(&raw mut object.out_buf);
-            object.status = STATUS_FAIL;
+            xmlSecBufferEmpty(&raw mut (*last).out_buf);
+            (*transform).status = STATUS_FAIL;
             return -1;
         }
-        object.status = STATUS_FINISHED;
+        let mut finished = transform;
+        loop {
+            (*finished).status = STATUS_FINISHED;
+            if std::ptr::eq(finished, last) {
+                break;
+            }
+            finished = (*finished).next;
+        }
         0
     }
 }

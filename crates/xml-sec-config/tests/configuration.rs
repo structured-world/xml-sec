@@ -1459,7 +1459,8 @@ fn request_selections_reach_the_compiled_snapshots() {
         "XmlSecCompatible",
         "[profiles.team.verification.request_selections]\n\
          same_document_id_semantics=['XmlSecVisa3d']\n\
-         ecdsa_signature_value_encodings=[]\nrsa_pkcs1_digest_infos=[]\nmanifest_processing=[]",
+         ecdsa_signature_value_encodings=[]\nrsa_pkcs1_digest_infos=[]\nmanifest_processing=[]\n\
+         opc_relationship_editions=[]",
     );
     // Every set is narrowed to exactly what the layer lists.
     assert_eq!(
@@ -1469,6 +1470,7 @@ fn request_selections_reach_the_compiled_snapshots() {
             ecdsa_signature_value_encodings: BTreeSet::new(),
             rsa_pkcs1_digest_infos: BTreeSet::new(),
             manifest_processing: BTreeSet::new(),
+            opc_relationship_editions: BTreeSet::new(),
         }
     );
     assert!(matches!(
@@ -1478,6 +1480,61 @@ fn request_selections_reach_the_compiled_snapshots() {
         ),
         Err(xml_sec_config::Error::Schema(message)) if message.contains("manifest_processing")
     ));
+}
+
+#[cfg(feature = "xmlenc")]
+#[test]
+fn decryption_request_selections_reach_the_compiled_snapshot() {
+    // A CipherReference request selects its relationship edition only where
+    // the decryption policy lists it: the libxmlsec1 profile does, a layer
+    // narrows it, and decryption admits no signature selection.
+    use std::collections::BTreeSet;
+    use xml_sec::policy::{DecryptionRequestSelections, OpcRelationshipEdition};
+    let config = |base: &str, extra: &str| {
+        Configuration::from_str(
+            &format!("schema_version = 1\n[profiles.team]\nbase = '{base}'\n{extra}"),
+            LoadLimits::default(),
+        )
+    };
+    let selections = |base: &str, extra: &str| {
+        effective(&config(base, extra).expect("strict config"), "team")
+            .compiled()
+            .decryption()
+            .unwrap()
+            .request_selections
+            .clone()
+    };
+    assert_eq!(
+        selections("XmlSecCompatible", ""),
+        DecryptionRequestSelections::libxmlsec1()
+    );
+    assert_eq!(
+        selections("Modern", ""),
+        DecryptionRequestSelections::default()
+    );
+    assert_eq!(
+        selections(
+            "XmlSecCompatible",
+            "[profiles.team.decryption.request_selections]\nopc_relationship_editions=[]"
+        )
+        .opc_relationship_editions,
+        BTreeSet::<OpcRelationshipEdition>::new()
+    );
+    for extra in [
+        "opc_relationship_editions=['Ecma1999']",
+        "manifest_processing=['Ignore']",
+    ] {
+        assert!(
+            matches!(
+                config(
+                    "XmlSecCompatible",
+                    &format!("[profiles.team.decryption.request_selections]\n{extra}")
+                ),
+                Err(xml_sec_config::Error::Schema(_))
+            ),
+            "{extra}"
+        );
+    }
 }
 
 #[cfg(feature = "xmldsig-sign")]

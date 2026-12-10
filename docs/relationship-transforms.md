@@ -34,6 +34,53 @@ Both editions order Ids case-sensitively, reject duplicate identifiers, remove
 namespace prefixes and unused namespace declarations, and insert an absent
 `TargetMode="Internal"`. The CLI selects the 2012 compatibility contract.
 
+## Historical libxmlsec1 Output
+
+`OpcRelationshipEdition::XmlSecHistorical` writes the output older xmlsec
+versions digest, which libxmlsec1 master keeps behind
+`XMLSEC_DSIG_FLAGS_RELATIONSHIP_LEGACY` (`--relationship-legacy`), so their
+signatures verify. It is not an ECMA-376 edition: it serializes the part's
+tree instead of normalizing it.
+
+- No markup compatibility processing and no vocabulary check: every element
+  and attribute of the part is written, a foreign one by its local name.
+- Each text node becomes `<text></text>`, each comment `<comment></comment>`,
+  each processing instruction an empty element named by its target; a CDATA
+  section is not written, and splits the text around it in two.
+- In each list of siblings the other nodes come first, in document order,
+  then the selected `Relationship` elements sorted by `Id` (one without an
+  `Id` is never selected), with their content.
+- An element declares the first namespace it declares as its default; a
+  Relationships-namespace `TargetMode` is written unprefixed, and an absent
+  one as `TargetMode="Internal"`.
+- `Id`, `Type` and the selectors match by local name in any namespace,
+  exactly.
+
+The output is written as the inclusive C14N 1.0 of the document libxml2 reads
+from it: an attribute keeps a prefix the output never declares, by its
+qualified name in no namespace. A comment or instruction outside the root
+element would be a second root, which libxmlsec1's parser refuses, and the
+transform refuses that part. A node-set input must stand for the whole
+document, as libxmlsec1 master requires. A tab or line break in a
+relationship `Type` or `Target` stays refused, as in the ECMA editions.
+
+A request selects the edition only where the policy lists it in
+`request_selections.opc_relationship_editions`; the `XmlSecCompatible`
+profile lists it for verification, signing and decryption, the others do not:
+
+```rust
+use xml_sec::policy::{OpcRelationshipEdition, VerificationPolicy};
+
+let mut policy = VerificationPolicy::default();
+policy.request_selections.opc_relationship_editions =
+    [OpcRelationshipEdition::XmlSecHistorical].into();
+policy
+    .select_opc_relationship_edition(OpcRelationshipEdition::XmlSecHistorical)
+    .expect("the policy lists the edition");
+```
+
+The C library selects it from either flag, the CLI from `--relationship-legacy`.
+
 `TransformPolicy::relationship_target_mode_semantics` decides how a
 `TargetMode` bound to the Relationships namespace (`rel:TargetMode`) is read.
 `Specification`, the default, refuses it: the Part 2 schema declares the

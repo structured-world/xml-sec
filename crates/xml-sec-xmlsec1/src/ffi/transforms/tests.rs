@@ -878,6 +878,93 @@ fn relationship_transform_keeps_the_incoming_selection() {
     }
 }
 
+/// The messages reported while the historical Relationship test runs.
+static MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+unsafe extern "C" fn record_message(
+    _file: *const std::ffi::c_char,
+    _line: std::ffi::c_int,
+    func: *const std::ffi::c_char,
+    _object: *const std::ffi::c_char,
+    _subject: *const std::ffi::c_char,
+    _reason: std::ffi::c_int,
+    message: *const std::ffi::c_char,
+) {
+    let text = |text: *const std::ffi::c_char| {
+        if text.is_null() {
+            String::new()
+        } else {
+            // SAFETY: the error machinery passes NUL-terminated strings.
+            unsafe { CStr::from_ptr(text) }
+                .to_string_lossy()
+                .into_owned()
+        }
+    };
+    MESSAGES
+        .lock()
+        .expect("one test thread")
+        .push(format!("{}: {}", text(func), text(message)));
+}
+
+/// `XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY` selects libxmlsec1's
+/// historical output of the whole document, in a chain whose explicit
+/// canonicalization follows as libxmlsec1 master's `parser.c` example has it.
+#[test]
+fn the_context_flag_selects_the_historical_relationship_output() {
+    let xml = b"<Relationships xmlns:f='urn:f' xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
+        <!-- c --><f:x f:a='1'/><Relationship Id='rId3' Type='urn:t:c' Target='c.xml'/></Relationships>";
+    let transforms = b"<t:Transforms xmlns:t='http://www.w3.org/2000/09/xmldsig#'>\
+        <t:Transform Algorithm='http://schemas.openxmlformats.org/package/2006/RelationshipTransform'>\
+        <r:RelationshipReference xmlns:r='http://schemas.openxmlformats.org/package/2006/digital-signature' SourceId='rId3'/>\
+        </t:Transform><t:Transform Algorithm='http://www.w3.org/TR/2001/REC-xml-c14n-20010315'/></t:Transforms>";
+    crate::ffi::tests::own_process();
+    // SAFETY: the registry, documents, node set and context are used while
+    // live, by this test alone (one process per test).
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        crate::ffi::errors::xmlSecErrorsSetCallback(Some(record_message));
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        let template =
+            crate::ffi::parser::xmlSecParseMemory(transforms.as_ptr(), transforms.len(), 0);
+        assert!(!doc.is_null() && !template.is_null());
+        let ctx = xmlSecTransformCtxCreate();
+        (*ctx).flags |= crate::ffi::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY;
+        assert_eq!(
+            super::ctx::xmlSecTransformCtxNodesListRead(
+                ctx,
+                nodes::first_child(template),
+                super::USAGE_DSIG_TRANSFORM
+            ),
+            0,
+            "{:?}",
+            MESSAGES.lock().expect("one test thread")
+        );
+        let whole = crate::ffi::nodeset::xmlSecNodeSetCreate(
+            doc,
+            std::ptr::null_mut(),
+            crate::ffi::nodeset::TREE,
+        );
+        let status = super::ctx::xmlSecTransformCtxXmlExecute(ctx, whole);
+        crate::ffi::errors::xmlSecErrorsSetCallback(None);
+        let messages = std::mem::take(&mut *MESSAGES.lock().expect("one test thread"));
+        assert_eq!(status, 0, "{messages:?}");
+        let result = (*ctx).result;
+        let output = String::from_utf8(
+            std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result))
+                .to_vec(),
+        )
+        .expect("UTF-8");
+        assert_eq!(
+            output,
+            "<Relationships xmlns=\"urn:f\"><comment></comment><x f:a=\"1\"></x><Relationship Id=\"rId3\" Target=\"c.xml\" TargetMode=\"Internal\" Type=\"urn:t:c\"></Relationship></Relationships>"
+        );
+        xmlSecTransformCtxDestroy(ctx);
+        crate::ffi::nodeset::xmlSecNodeSetDestroy(whole);
+        xml_sec_libxml2::document::free(template);
+        xml_sec_libxml2::document::free(doc);
+    }
+}
+
 /// The reasons reported while a test runs.
 static REASONS: std::sync::Mutex<Vec<std::ffi::c_int>> = std::sync::Mutex::new(Vec::new());
 

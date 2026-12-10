@@ -931,7 +931,7 @@ fn xmlsec_compatibility_signing_policy(invocation: &Invocation) -> SigningPolicy
         },
         transforms: TransformPolicy {
             xpath_here_semantics: XMLSEC_COMPATIBILITY_HERE_SEMANTICS,
-            opc_relationship_edition: xml_sec::policy::OpcRelationshipEdition::Ecma2012,
+            opc_relationship_edition: opc_relationship_edition(invocation),
             relationship_target_mode_semantics:
                 xml_sec::policy::RelationshipTargetModeSemantics::Libxmlsec1,
             same_document_id_semantics: same_document_id_semantics(invocation),
@@ -1480,7 +1480,7 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
         },
         transforms: TransformPolicy {
             xpath_here_semantics: XMLSEC_COMPATIBILITY_HERE_SEMANTICS,
-            opc_relationship_edition: xml_sec::policy::OpcRelationshipEdition::Ecma2012,
+            opc_relationship_edition: opc_relationship_edition(invocation),
             relationship_target_mode_semantics:
                 xml_sec::policy::RelationshipTargetModeSemantics::Libxmlsec1,
             same_document_id_semantics: same_document_id_semantics(invocation),
@@ -1543,6 +1543,16 @@ fn same_document_id_semantics(invocation: &Invocation) -> SameDocumentIdSemantic
         SameDocumentIdSemantics::XmlSecVisa3d
     } else {
         SameDocumentIdSemantics::XmlSecBarename
+    }
+}
+
+/// `--relationship-legacy` selects libxmlsec1's historical Relationship
+/// output, as it sets `XMLSEC_DSIG_FLAGS_RELATIONSHIP_LEGACY`.
+fn opc_relationship_edition(invocation: &Invocation) -> xml_sec::policy::OpcRelationshipEdition {
+    if invocation.flag("relationship-legacy") {
+        xml_sec::policy::OpcRelationshipEdition::XmlSecHistorical
+    } else {
+        xml_sec::policy::OpcRelationshipEdition::Ecma2012
     }
 }
 

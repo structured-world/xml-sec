@@ -738,30 +738,38 @@ pub(crate) fn reported<T>(run: impl FnOnce() -> T) -> (T, Vec<std::ffi::c_int>) 
 }
 
 #[test]
-fn the_legacy_relationship_flag_refuses_a_relationship_reference() {
-    // The core runs the Relationship transform as ISO/IEC 29500-2 specifies
-    // it, not libxmlsec1's historical variant: a context asking for that
-    // variant over a Reference that has the transform is refused rather than
-    // signed in the other one. Without the flag the same template signs.
+fn the_legacy_relationship_flag_takes_only_the_whole_document() {
+    // XMLSEC_DSIG_FLAGS_RELATIONSHIP_LEGACY selects libxmlsec1's historical
+    // output, written from the whole document; as libxmlsec1 master does, a
+    // Reference whose enveloped signature transform removed a part is
+    // refused, where the 2012 edition signs it.
     own_process();
-    let template = concat!(
-        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
-        "<Relationship Id=\"rId1\" Type=\"urn:t:a\" Target=\"a.xml\"/>",
-        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
-        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
-        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
-        "<Reference URI=\"\"><Transforms>",
-        "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>",
-        "<Transform Algorithm=\"http://schemas.openxmlformats.org/package/2006/RelationshipTransform\">",
-        "<m:RelationshipReference ",
-        "xmlns:m=\"http://schemas.openxmlformats.org/package/2006/digital-signature\" ",
-        "SourceId=\"rId1\"/></Transform>",
-        "<Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"/>",
-        "</Transforms>",
-        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
-        "<DigestValue/></Reference></SignedInfo><SignatureValue/>",
-        "</Signature></Relationships>"
-    );
+    let template = |enveloped: bool| {
+        format!(
+            concat!(
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+                "<Relationship Id=\"rId1\" Type=\"urn:t:a\" Target=\"a.xml\"/>",
+                "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+                "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+                "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+                "<Reference URI=\"\"><Transforms>{}",
+                "<Transform Algorithm=\"http://schemas.openxmlformats.org/package/2006/RelationshipTransform\">",
+                "<m:RelationshipReference ",
+                "xmlns:m=\"http://schemas.openxmlformats.org/package/2006/digital-signature\" ",
+                "SourceId=\"rId1\"/></Transform>",
+                "<Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"/>",
+                "</Transforms>",
+                "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+                "<DigestValue/></Reference></SignedInfo><SignatureValue/>",
+                "</Signature></Relationships>"
+            ),
+            if enveloped {
+                "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>"
+            } else {
+                ""
+            }
+        )
+    };
     // SAFETY: the library, documents, keys and contexts set up and torn down
     // here, on this thread alone.
     unsafe {
@@ -769,7 +777,9 @@ fn the_legacy_relationship_flag_refuses_a_relationship_reference() {
         assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
         assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
         assert_eq!(xmlSecCryptoInit(), 0);
-        for (flags, signed) in [(0, true), (FLAGS_RELATIONSHIP_LEGACY, false)] {
+        // The digest each signing wrote, or its status and reasons.
+        let sign = |enveloped: bool, flags: c_uint| {
+            let template = template(enveloped);
             let doc = xsReadMemory(
                 template.as_ptr().cast(),
                 i32::try_from(template.len()).expect("a short document"),
@@ -787,18 +797,28 @@ fn the_legacy_relationship_flag_refuses_a_relationship_reference() {
                 c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
             );
             let (status, reasons) = reported(|| xmlSecDSigCtxSign(ctx, signature));
-            if signed {
-                assert_eq!(status, 0, "{reasons:?}");
-            } else {
-                assert_eq!(status, -1, "{reasons:?}");
-                assert!(
-                    reasons.contains(&crate::ffi::errors::R_NOT_IMPLEMENTED),
-                    "{reasons:?}"
-                );
-            }
+            let signed = xml_sec_libxml2::document::dump(doc).expect("a live document");
             xmlSecDSigCtxDestroy(ctx);
             xsFreeDoc(doc);
-        }
+            if status == 0 {
+                let digest = signed
+                    .split_once("<DigestValue>")
+                    .and_then(|(_, rest)| rest.split_once("</DigestValue>"))
+                    .map(|(digest, _)| digest.to_owned())
+                    .expect("a written digest");
+                Ok(digest)
+            } else {
+                Err((status, reasons))
+            }
+        };
+        sign(true, 0).expect("the 2012 edition signs");
+        let (status, reasons) = sign(true, FLAGS_RELATIONSHIP_LEGACY).unwrap_err();
+        assert_eq!(status, -1, "{reasons:?}");
+        assert_eq!(
+            reasons.first(),
+            Some(&crate::ffi::errors::R_XMLSEC_FAILED),
+            "{reasons:?}"
+        );
         assert_eq!(xmlSecCryptoShutdown(), 0);
         assert_eq!(xmlSecCryptoAppShutdown(), 0);
         assert_eq!(xmlSecShutdown(), 0);

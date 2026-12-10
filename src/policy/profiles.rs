@@ -1048,6 +1048,12 @@ fn decryption_profile(
         } else {
             DecryptionPolicy::default().transforms
         },
+        // libxmlsec1's transform context flags select these for one operation.
+        request_selections: if compatibility {
+            crate::policy::DecryptionRequestSelections::libxmlsec1()
+        } else {
+            crate::policy::DecryptionRequestSelections::default()
+        },
         ..DecryptionPolicy::default()
     }
 }

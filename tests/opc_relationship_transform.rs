@@ -1277,6 +1277,7 @@ fn typed_edition_policy_reaches_signing_and_verification_without_fallback() {
         policy.transforms.opc_relationship_edition = match edition {
             OpcRelationshipEdition::Ecma2012 => OpcRelationshipEdition::Ecma2021,
             OpcRelationshipEdition::Ecma2021 => OpcRelationshipEdition::Ecma2012,
+            OpcRelationshipEdition::XmlSecHistorical => unreachable!("only the ECMA editions"),
         };
         let mismatch = VerifyContext::new()
             .policy(policy)
