@@ -567,6 +567,16 @@ unsafe extern "C" fn moving_here(
     0
 }
 
+/// A pre-execute callback that lowers its chain's `maxDepth`, which the
+/// operation's policy read before the callback ran.
+unsafe extern "C" fn lowering_max_depth(
+    ctx: *mut crate::ffi::transforms::XmlSecTransformCtx,
+) -> std::ffi::c_int {
+    // SAFETY: the operation's live chain.
+    unsafe { (*ctx).max_depth = 1 };
+    0
+}
+
 /// The signature context a [`moving_signed_info_here`] callback reaches
 /// through state of its own.
 static SIGNING: std::sync::atomic::AtomicPtr<XmlSecDSigCtx> =
@@ -644,9 +654,10 @@ fn a_reference_callback_changing_the_signed_info_chain_fails_the_operation() {
 #[test]
 fn a_chain_changed_by_a_pre_execute_callback_fails_the_operation() {
     // The core runs a Reference's transforms from the document, so a
-    // callback inserting a transform into the C chain, or pointing one at
-    // another `here` node, would be lost: the operation fails instead of
-    // signing data the chain no longer describes.
+    // callback inserting a transform into the C chain, pointing one at
+    // another `here` node, or lowering the chain's maxDepth after the
+    // operation's policy read it, would be lost: the operation fails instead
+    // of signing data the chain no longer describes.
     own_process();
     let template = concat!(
         "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
@@ -669,6 +680,7 @@ fn a_chain_changed_by_a_pre_execute_callback_fails_the_operation() {
             (None, true),
             (Some(appending as _), false),
             (Some(moving_here as _), false),
+            (Some(lowering_max_depth as _), false),
         ] {
             let doc = xsReadMemory(
                 template.as_ptr().cast(),
