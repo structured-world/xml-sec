@@ -13,13 +13,11 @@ use std::io::Read as _;
 
 use xml_sec::XmlDocument;
 use xml_sec::policy::{KeySourceKind, KeySourcePolicy, ResourcePolicy};
-use xml_sec::xmldsig::uri::{LazyExternalResources, UriReferenceResolver};
+use xml_sec::xmldsig::uri::LazyExternalResources;
 use xml_sec::xmldsig::{ExternalUriLocation, UriTypeSet, VerifyContext};
 
 use super::CommandError;
 use crate::args::Invocation;
-
-const XMLDSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
 
 /// The `Reference` URI classes `--enabled-reference-uris` lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,29 +112,60 @@ pub(super) fn key_sources(
     Ok(Some(sources))
 }
 
-/// Runs `verify` with the external resources a verification of `document`
-/// reads: the `mapped` ones, and when `uris` lists `local` the local
-/// `Reference` files no `--url-map` names too, read as libxmlsec1 opens them
-/// and only once the signature value verified (the set is lazy).
-pub(super) fn with_verification_resources<R>(
-    (uris, resources, mapped): (
-        Option<ReferenceUris>,
-        &ResourcePolicy,
-        &BTreeMap<String, Vec<u8>>,
-    ),
+/// The keys of the local `Reference` files the verification `context`
+/// would read from `document` that no `--url-map` names, as the core lists
+/// the selected signature's references; none unless `uris` lists `local`.
+pub(super) fn local_reference_keys(
+    uris: Option<ReferenceUris>,
+    context: &VerifyContext<'_>,
     document: &XmlDocument,
-    verify: impl FnOnce(VerificationResources<'_>) -> R,
-) -> Result<R, CommandError> {
-    let local_keys = match uris {
-        Some(uris) if uris.reads_local() => local_reference_keys(document, resources, mapped)?,
-        _ => Vec::new(),
-    };
-    if local_keys.is_empty() {
-        return Ok(verify(VerificationResources::Mapped(mapped)));
+    (mapped, _): (&BTreeMap<String, Vec<u8>>, usize),
+) -> Result<Vec<String>, CommandError> {
+    if !uris.is_some_and(ReferenceUris::reads_local) {
+        return Ok(Vec::new());
     }
-    let fetch = |key: &str, most: usize| mapped.get(key).cloned().or_else(|| read_local(key, most));
-    let lazy = LazyExternalResources::new(mapped.keys().chain(&local_keys).cloned(), &fetch);
-    Ok(verify(VerificationResources::Lazy(&lazy)))
+    let mut keys = context
+        .reference_resource_keys(document)
+        .map_err(|error| CommandError::Signature(error.to_string()))?;
+    keys.retain(|key| local_path(key).is_some() && !mapped.contains_key(key));
+    Ok(keys)
+}
+
+/// Runs `verify` with the external resources a verification reads: the
+/// `mapped` ones, and the `local_keys` files too, read as libxmlsec1 opens
+/// them and only once the signature value verified (the set is lazy). Local
+/// files share the command's external material budget with the keys,
+/// certificates and mapped files already read: `remaining` is what it has
+/// left, and a file past it is unavailable, so the Reference fails.
+pub(super) fn with_verification_resources<R>(
+    local_keys: Vec<String>,
+    (mapped, remaining): (&BTreeMap<String, Vec<u8>>, usize),
+    verify: impl FnOnce(VerificationResources<'_>) -> R,
+) -> R {
+    if local_keys.is_empty() {
+        return verify(VerificationResources::Mapped(mapped));
+    }
+    let left = std::cell::Cell::new(remaining);
+    let fetch = |key: &str, most: usize| fetch_with_budget(mapped, &left, key, most);
+    let lazy = LazyExternalResources::new(mapped.keys().cloned().chain(local_keys), &fetch);
+    verify(VerificationResources::Lazy(&lazy))
+}
+
+/// The octets of resource `key` for a lazy verification: a mapped one from
+/// `mapped` (already charged), a local one from disk charged to `left`, the
+/// shared budget's remainder; `None` for a local file past it.
+fn fetch_with_budget(
+    mapped: &BTreeMap<String, Vec<u8>>,
+    left: &std::cell::Cell<usize>,
+    key: &str,
+    most: usize,
+) -> Option<Vec<u8>> {
+    if let Some(bytes) = mapped.get(key) {
+        return Some(bytes.clone());
+    }
+    let bytes = read_local(key, most.min(left.get()))?;
+    left.set(left.get().checked_sub(bytes.len())?);
+    Some(bytes)
 }
 
 /// The external resources a verification reads, attached to its context.
@@ -200,36 +229,6 @@ fn list_text<'v>(value: Option<&'v OsStr>, option: &str) -> Result<&'v str, Comm
         .unwrap_or_default()
         .to_str()
         .ok_or_else(|| CommandError::Usage(format!("{option} requires a UTF-8 list")))
-}
-
-/// The keys of the external `Reference`s of `document` that name a local
-/// file, resolved as verification looks them up, less those `mapped` holds.
-/// A key with no scheme is a relative reference; `file:` names a path.
-pub(super) fn local_reference_keys(
-    document: &XmlDocument,
-    resources: &ResourcePolicy,
-    mapped: &BTreeMap<String, Vec<u8>>,
-) -> Result<Vec<String>, CommandError> {
-    document.with_view(|view| {
-        let mut keys = Vec::new();
-        for node in view.document().descendants() {
-            if !node.has_tag_name((XMLDSIG_NS, "Reference")) {
-                continue;
-            }
-            let Some(uri) = node.attribute("URI") else {
-                continue;
-            };
-            if uri.is_empty() || uri.starts_with('#') {
-                continue;
-            }
-            let key = UriReferenceResolver::external_resource_key(node, uri, resources)
-                .map_err(|error| CommandError::Signature(error.to_string()))?;
-            if local_path(&key).is_some() && !mapped.contains_key(&key) && !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-        Ok(keys)
-    })
 }
 
 /// The file a local resource key names, as libxmlsec1's file callback opens

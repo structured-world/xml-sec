@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use super::{ReferenceUris, key_sources, local_path, read_local};
+use super::{ReferenceUris, fetch_with_budget, key_sources, local_path, read_local};
 use crate::args::Invocation;
 use xml_sec::policy::KeySourceKind;
 use xml_sec::xmldsig::UriTypeSet;
@@ -113,4 +113,30 @@ fn a_local_file_is_read_up_to_one_past_the_limit() {
     assert_eq!(read_local(&key, 4).map(|bytes| bytes.len()), Some(5));
     assert_eq!(read_local(&key.replace("a%20b", "missing"), 64), None);
     assert_eq!(read_local("https://example.org/a", 64), None);
+}
+
+#[test]
+fn local_files_share_the_external_material_budget() {
+    // Each local file is charged to what the keys, certificates and mapped
+    // files left of the shared budget; one past it is unavailable, however
+    // much the operation itself could still take. Mapped bytes were charged
+    // when the map was read.
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("part.xml");
+    std::fs::write(&file, b"0123456789").unwrap();
+    let key = format!("file://{}", file.to_str().unwrap());
+    let mapped = std::collections::BTreeMap::from([("urn:m".to_owned(), b"mapped".to_vec())]);
+    let left = std::cell::Cell::new(15);
+    assert_eq!(
+        fetch_with_budget(&mapped, &left, &key, 1 << 20).map(|b| b.len()),
+        Some(10)
+    );
+    assert_eq!(left.get(), 5);
+    assert_eq!(fetch_with_budget(&mapped, &left, &key, 1 << 20), None);
+    assert_eq!(left.get(), 5);
+    assert_eq!(
+        fetch_with_budget(&mapped, &left, "urn:m", 1 << 20).as_deref(),
+        Some(&b"mapped"[..])
+    );
+    assert_eq!(left.get(), 5);
 }

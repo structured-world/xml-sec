@@ -1955,7 +1955,6 @@ fn verify(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Command
         &policy,
         &mut certificate_budget,
     )?;
-    let resources = policy.resources.clone();
     let context = verification_context(
         policy,
         start_node_id,
@@ -1965,11 +1964,11 @@ fn verify(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Command
     )
     .provider(selected_provider(invocation)?);
     let context = key_source.attach(context);
-    let result = reference_uris::with_verification_resources(
-        (reference_uris, &resources, &external_resources),
-        &document,
-        |resources| resources.attach(context).verify_parsed(&document),
-    )?
+    let mapped = (&external_resources, certificate_budget.remaining());
+    let local = reference_uris::local_reference_keys(reference_uris, &context, &document, mapped)?;
+    let result = reference_uris::with_verification_resources(local, mapped, |resources| {
+        resources.attach(context).verify_parsed(&document)
+    })
     .map_err(|error| CommandError::Signature(error.to_string()))?;
     write_verification_diagnostics(invocation, &result, stdout)?;
     if aggregate_verification_status(&result) != DsigStatus::Valid {

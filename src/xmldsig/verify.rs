@@ -3641,6 +3641,7 @@ fn prepare_verification_signature<'a, C: VerificationCapture>(
                         document_base: None,
                         origins: key_info_origins.as_mut(),
                         xml: ctx.policy.xml,
+                        skipping: ctx.policy.key_source_skipping(),
                     },
                     ctx.policy
                         .key_trust
@@ -4502,6 +4503,9 @@ trait KeyInfoReferencePolicy {
     /// Whether a `KeyInfoReference` the policy does not enable is skipped
     /// as absent rather than refusing the operation.
     fn key_info_reference_source_skipped(&self) -> bool;
+    /// The key-source policy whose disabled children a `KeyInfo` read
+    /// passes over unread, `None` when every child is read.
+    fn key_source_skipping(&self) -> Option<crate::policy::KeySourcePolicy>;
     fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_>;
 }
 
@@ -4542,6 +4546,10 @@ impl KeyInfoReferencePolicy for crate::policy::SigningPolicy {
 
     fn key_info_reference_source_skipped(&self) -> bool {
         false
+    }
+
+    fn key_source_skipping(&self) -> Option<crate::policy::KeySourcePolicy> {
+        None
     }
 
     fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_> {
@@ -4587,6 +4595,12 @@ impl KeyInfoReferencePolicy for crate::policy::VerificationPolicy {
 
     fn key_info_reference_source_skipped(&self) -> bool {
         !self.key_info_reference_source_enabled() && self.key_sources.skips_disabled()
+    }
+
+    fn key_source_skipping(&self) -> Option<crate::policy::KeySourcePolicy> {
+        self.key_sources
+            .skips_disabled()
+            .then_some(self.key_sources)
     }
 
     fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_> {
@@ -4756,6 +4770,7 @@ fn materialize_external_key_info<P: KeyInfoReferencePolicy>(
                 document_base: Some(resource_uri),
                 origins: None,
                 xml: *context.policy.xml(),
+                skipping: context.policy.key_source_skipping(),
             },
         )?;
         let mut nested_outcome = materialize_key_info_visit(
@@ -4828,6 +4843,7 @@ fn parse_same_document_key_info<P: KeyInfoReferencePolicy>(
             document_base: None,
             origins: origins.as_mut(),
             xml: *context.policy.xml(),
+            skipping: context.policy.key_source_skipping(),
         },
     )?;
     Ok((referenced, origins))

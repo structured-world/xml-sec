@@ -1929,6 +1929,7 @@ impl<'a> KeyInfoParsingSession<'a> {
                 document_base,
                 origins: None,
                 xml: self.xml,
+                skipping: None,
             },
             None,
             &mut self.usage,
@@ -2027,6 +2028,33 @@ pub(crate) struct SourceContext<'a> {
     pub(crate) origins: Option<&'a mut Vec<SourceOrigin>>,
     /// How `KeyName` text and `X509Data` lookup names are read.
     pub(crate) xml: crate::policy::XmlInputPolicy,
+    /// A key-source policy that skips what it does not permit: such a
+    /// child is not read at all, as libxmlsec1 reads only the key data it
+    /// enables. `None` reads every child.
+    pub(crate) skipping: Option<crate::policy::KeySourcePolicy>,
+}
+
+/// Whether `skipping` passes over the `KeyInfo` child named `name` in
+/// `namespace` without reading it.
+fn skipped_child(
+    skipping: Option<crate::policy::KeySourcePolicy>,
+    namespace: Option<&str>,
+    name: &str,
+) -> bool {
+    use crate::policy::KeySourceKind;
+
+    let Some(allowed) = skipping else {
+        return false;
+    };
+    let kind = match (namespace, name) {
+        (Some(XMLDSIG_NS), "KeyName") => KeySourceKind::KeyName,
+        (Some(XMLDSIG_NS), "KeyValue") => KeySourceKind::KeyValue,
+        (Some(XMLDSIG_NS), "X509Data") => KeySourceKind::X509Data,
+        (Some(XMLDSIG11_NS), "DEREncodedKeyValue") => KeySourceKind::DerEncodedKeyValue,
+        (Some(XMLDSIG11_NS), "KeyInfoReference") => KeySourceKind::KeyInfoReference,
+        _ => return false,
+    };
+    !allowed.contains(kind)
 }
 
 pub(crate) fn parse_key_info_in_session(
@@ -2064,6 +2092,7 @@ fn parse_key_info_contents_in_session(
         document_base,
         mut origins,
         xml,
+        skipping,
     } = context;
     let key_names = xml.key_names;
     let mut sources = Vec::new();
@@ -2072,7 +2101,11 @@ fn parse_key_info_contents_in_session(
     // This does not consume the resolver's inspected-candidate work budget.
     for (index, child) in element_children(key_info_node).enumerate() {
         resources.validate_key_info_children(index + 1)?;
-        let source = match (child.tag_name().namespace(), child.tag_name().name()) {
+        let (namespace, name) = (child.tag_name().namespace(), child.tag_name().name());
+        if skipped_child(skipping, namespace, name) {
+            continue;
+        }
+        let source = match (namespace, name) {
             (Some(XMLDSIG_NS), "KeyName") => {
                 ensure_no_element_children(child, "KeyName")?;
                 let key_name = key_names.owned_name(collect_text_content_bounded(

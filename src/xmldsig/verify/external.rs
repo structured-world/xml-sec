@@ -84,6 +84,54 @@ impl VerifyContext<'_> {
         );
         document.with_view(|view| list_key_resources(view, self, &mut operation))
     }
+
+    /// The keys under which this verification would look up the external
+    /// data of the signature it selects in `document`: each external
+    /// `Reference` URI of that `Signature` element (its `SignedInfo` and the
+    /// `Manifest`s it holds) resolved as [`super::super::uri::UriReferenceResolver::external_resource_key`]
+    /// resolves it. Nothing is fetched, and the data is still read only after
+    /// the signature value verified, so a caller lists these keys in a
+    /// [`super::super::uri::LazyExternalResources`] set whose source reads on
+    /// demand. Other signatures and application data are not visited.
+    ///
+    /// # Errors
+    /// An invalid policy, a document outside it, a missing or ambiguous
+    /// signature, or a URI exceeding the policy's XML Base limits.
+    pub fn reference_resource_keys(
+        &self,
+        document: &XmlDocument,
+    ) -> Result<Vec<alloc::string::String>, DsigError> {
+        document.validate_operation_policy(self.policy.xml, &self.policy.resources)?;
+        self.policy.validate()?;
+        document.with_view(|view| {
+            let resolver = verification_resolver(view, self);
+            let signature = selected_signature(view, self, &resolver)?;
+            let mut keys = Vec::new();
+            for node in signature.descendants() {
+                if !node.has_tag_name((super::XMLDSIG_NS, "Reference")) {
+                    continue;
+                }
+                let Some(uri) = node.attribute("URI") else {
+                    continue;
+                };
+                if uri.is_empty() || uri.starts_with('#') {
+                    continue;
+                }
+                let key = crate::xmldsig::uri::UriReferenceResolver::external_resource_key(
+                    node,
+                    uri,
+                    &self.policy.resources,
+                )
+                .map_err(|error| {
+                    DsigError::Reference(super::ReferenceProcessingError::Transform(error))
+                })?;
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            Ok(keys)
+        })
+    }
 }
 
 /// Reads the selected signature's `KeyInfo` as verification does, up to the

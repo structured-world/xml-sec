@@ -1038,6 +1038,11 @@ fn a_pulled_chain_reads_the_historical_relationship_output() {
         );
         assert_eq!((*c14n).status, super::STATUS_FINISHED);
         assert_eq!((*adapter).status, super::STATUS_FINISHED);
+        // A transform never destroys its input nodes (libxmlsec1's
+        // xmlSecTransformDestroy): the node set the parser handed the
+        // Relationship transform, with its document, is the caller's.
+        crate::ffi::nodeset::xmlSecNodeSetDestroy((*relationship).in_nodes);
+        (*relationship).in_nodes = std::ptr::null_mut();
         xmlSecTransformCtxDestroy(ctx);
         xml_sec_libxml2::document::free(template);
     }
