@@ -107,6 +107,10 @@ impl VerifyContext<'_> {
             let resolver = verification_resolver(view, self);
             let signature = selected_signature(view, self, &resolver)?;
             let mut keys = Vec::new();
+            // Membership by ordered set: a signature with many distinct
+            // references costs n log n comparisons, and `keys` keeps their
+            // document order.
+            let mut seen = alloc::collections::BTreeSet::new();
             for node in signature.descendants() {
                 if !node.has_tag_name((super::XMLDSIG_NS, "Reference")) {
                     continue;
@@ -125,7 +129,7 @@ impl VerifyContext<'_> {
                 .map_err(|error| {
                     DsigError::Reference(super::ReferenceProcessingError::Transform(error))
                 })?;
-                if !keys.contains(&key) {
+                if seen.insert(key.clone()) {
                     keys.push(key);
                 }
             }

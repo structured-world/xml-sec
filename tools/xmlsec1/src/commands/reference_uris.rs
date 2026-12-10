@@ -23,29 +23,33 @@ use crate::args::Invocation;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReferenceUris {
     classes: UriTypeSet,
-    /// `local` or `any`: an unmapped local `Reference` is read from disk.
+    /// `local` or `any`: a local `Reference` is admitted, and an unmapped
+    /// one is read from disk.
     local: bool,
+    /// `remote` or `any`: a `Reference` with another scheme is admitted.
+    remote: bool,
 }
 
 impl ReferenceUris {
     /// The option's classes, `None` when it is absent. libxmlsec1 reads a
     /// comma-separated list of `empty`, `same-doc`, `local`, `remote` and
-    /// `any`; `local` and `remote` are both external here, as the policy
-    /// knows one external class, and only `local` reads a file.
+    /// `any`. The policy knows one external class, so both open it; the
+    /// command admits a mapped or local resource only under its own class
+    /// ([`Self::admits`]), and only `local` reads a file.
     pub(super) fn from_invocation(invocation: &Invocation) -> Result<Option<Self>, CommandError> {
         let Some(option) = invocation.values("enabled-reference-uris").last() else {
             return Ok(None);
         };
-        // Each class as libxmlsec1's bits: empty, same document, external, and
-        // whether a local file is read.
-        let mut listed = [false; 4];
+        // Each class as libxmlsec1's bits: empty, same document, external,
+        // local and remote.
+        let mut listed = [false; 5];
         for name in list_text(option.value.as_deref(), "--enabled-reference-uris")?.split(',') {
             let set: &[usize] = match name {
                 "empty" => &[0],
                 "same-doc" => &[1],
                 "local" => &[2, 3],
-                "remote" => &[2],
-                "any" => &[0, 1, 2, 3],
+                "remote" => &[2, 4],
+                "any" => &[0, 1, 2, 3, 4],
                 other => {
                     return Err(CommandError::Usage(format!(
                         "invalid uri type: \"{other}\""
@@ -56,11 +60,22 @@ impl ReferenceUris {
                 listed[class] = true;
             }
         }
-        let [empty, same_document, external, local] = listed;
+        let [empty, same_document, external, local, remote] = listed;
         Ok(Some(Self {
             classes: UriTypeSet::new(empty, same_document, external),
             local,
+            remote,
         }))
+    }
+
+    /// Whether the external resource `key` is in a listed class, as
+    /// libxmlsec1 classifies it: a `file:` URI or one without a scheme is
+    /// local, any other scheme remote.
+    pub(super) fn admits(self, key: &str) -> bool {
+        match ExternalUriLocation::of(key) {
+            ExternalUriLocation::Local => self.local,
+            ExternalUriLocation::Remote => self.remote,
+        }
     }
 
     /// The URI classes the policy admits for `Reference`s.
@@ -78,8 +93,9 @@ impl ReferenceUris {
 /// libxmlsec1 enables the listed key data and no other; the names are those
 /// `--list-key-data` prints, plus the `KeyInfo` children libxmlsec1 registers
 /// as key data. A key type name (`rsa`, `ec`, ...) enables no source of its
-/// own: its values arrive through `key-value` or `x509`. A key the command
-/// was given is not key data and stays usable.
+/// own and does not narrow the key type: its values arrive through
+/// `key-value` or `x509`, which admit any type the policy accepts. A key the
+/// command was given is not key data and stays usable.
 pub(super) fn key_sources(
     invocation: &Invocation,
 ) -> Result<Option<KeySourcePolicy>, CommandError> {
@@ -119,7 +135,7 @@ pub(super) fn local_reference_keys(
     uris: Option<ReferenceUris>,
     context: &VerifyContext<'_>,
     document: &XmlDocument,
-    (mapped, _): (&BTreeMap<String, Vec<u8>>, usize),
+    (mapped, ..): LocalReadLimits<'_>,
 ) -> Result<Vec<String>, CommandError> {
     if !uris.is_some_and(ReferenceUris::reads_local) {
         return Ok(Vec::new());
@@ -131,40 +147,56 @@ pub(super) fn local_reference_keys(
     Ok(keys)
 }
 
+/// The mapped resources, what the command's external material budget has
+/// left, and the most octets `--uri-read-bytes-limit` lets one URI give
+/// (`None` without a limit).
+pub(super) type LocalReadLimits<'a> = (&'a BTreeMap<String, Vec<u8>>, usize, Option<usize>);
+
 /// Runs `verify` with the external resources a verification reads: the
 /// `mapped` ones, and the `local_keys` files too, read as libxmlsec1 opens
 /// them and only once the signature value verified (the set is lazy). Local
 /// files share the command's external material budget with the keys,
-/// certificates and mapped files already read: `remaining` is what it has
-/// left, and a file past it is unavailable, so the Reference fails.
+/// certificates and mapped files already read, and each is held to the URI
+/// read limit as a mapped one is; a file past either is unavailable, so the
+/// Reference fails.
 pub(super) fn with_verification_resources<R>(
     local_keys: Vec<String>,
-    (mapped, remaining): (&BTreeMap<String, Vec<u8>>, usize),
+    (mapped, remaining, uri_most): LocalReadLimits<'_>,
     verify: impl FnOnce(VerificationResources<'_>) -> R,
 ) -> R {
     if local_keys.is_empty() {
         return verify(VerificationResources::Mapped(mapped));
     }
     let left = std::cell::Cell::new(remaining);
-    let fetch = |key: &str, most: usize| fetch_with_budget(mapped, &left, key, most);
+    let fetch = |key: &str, most: usize| fetch_with_budget((mapped, &left, uri_most), key, most);
     let lazy = LazyExternalResources::new(mapped.keys().cloned().chain(local_keys), &fetch);
     verify(VerificationResources::Lazy(&lazy))
 }
 
 /// The octets of resource `key` for a lazy verification: a mapped one from
-/// `mapped` (already charged), a local one from disk charged to `left`, the
-/// shared budget's remainder; `None` for a local file past it.
+/// `mapped` (already charged and held to the URI limit), a local one from
+/// disk charged to `left`, the shared budget's remainder; `None` for a local
+/// file past it or past `uri_most`. Each bound is checked on its own, so a
+/// file one octet past a smaller bound is never passed on under the larger
+/// limit `most` of the operation.
 fn fetch_with_budget(
-    mapped: &BTreeMap<String, Vec<u8>>,
-    left: &std::cell::Cell<usize>,
+    (mapped, left, uri_most): (
+        &BTreeMap<String, Vec<u8>>,
+        &std::cell::Cell<usize>,
+        Option<usize>,
+    ),
     key: &str,
     most: usize,
 ) -> Option<Vec<u8>> {
     if let Some(bytes) = mapped.get(key) {
         return Some(bytes.clone());
     }
-    let bytes = read_local(key, most.min(left.get()))?;
-    left.set(left.get().checked_sub(bytes.len())?);
+    let bound = uri_most.map_or(left.get(), |uri| uri.min(left.get()));
+    let bytes = read_local(key, most.min(bound))?;
+    if bytes.len() > bound {
+        return None;
+    }
+    left.set(left.get() - bytes.len());
     Some(bytes)
 }
 
@@ -191,11 +223,13 @@ impl<'a> VerificationResources<'a> {
 
 /// Adds to `mapped` the local `Reference` data signing `document` needs that
 /// no `--url-map` names, as the core lists it under `listing`, each charged
-/// to `budget` within the policy's per-resource limit.
+/// to `budget` within the policy's per-resource limit. A file past
+/// `uri_most`, the URI read limit, is left out as a mapped one is, so its
+/// Reference fails.
 pub(super) fn add_signing_local_resources(
     listing: xml_sec::xmldsig::SignContext<'_>,
     document: &XmlDocument,
-    resources: &ResourcePolicy,
+    (resources, uri_most): (&ResourcePolicy, Option<usize>),
     (mapped, budget): (
         &mut BTreeMap<String, Vec<u8>>,
         &mut super::ExternalMaterialBudget,
@@ -212,7 +246,10 @@ pub(super) fn add_signing_local_resources(
         let most = resources
             .max_external_resource_bytes
             .min(budget.remaining());
-        if let Some(bytes) = read_local(&resource.key, most) {
+        if let Some(bytes) = read_local(&resource.key, uri_most.map_or(most, |uri| uri.min(most))) {
+            if uri_most.is_some_and(|uri| bytes.len() > uri) {
+                continue;
+            }
             if bytes.len() > most {
                 return Err(CommandError::ExternalMaterialTooLarge { maximum: most });
             }

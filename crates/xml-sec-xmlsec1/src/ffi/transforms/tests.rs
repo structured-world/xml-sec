@@ -1012,6 +1012,15 @@ fn a_pulled_chain_reads_the_historical_relationship_output() {
         let mut output = Vec::new();
         let mut chunk = [0u8; 64];
         crate::ffi::errors::xmlSecErrorsSetCallback(Some(record_message));
+        // An empty request takes nothing and finishes nothing: the output
+        // stays buffered in the Relationship transform.
+        let mut size = 0;
+        assert_eq!(
+            super::xmlSecTransformPopBin(c14n, chunk.as_mut_ptr(), 0, &raw mut size, ctx),
+            0
+        );
+        assert_eq!(size, 0);
+        assert_eq!((*c14n).status, super::STATUS_WORKING);
         loop {
             let mut size = 0;
             assert_eq!(
@@ -1043,6 +1052,64 @@ fn a_pulled_chain_reads_the_historical_relationship_output() {
         // Relationship transform, with its document, is the caller's.
         crate::ffi::nodeset::xmlSecNodeSetDestroy((*relationship).in_nodes);
         (*relationship).in_nodes = std::ptr::null_mut();
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::document::free(template);
+    }
+}
+
+/// The tag-removing adapter after the historical output keeps its own
+/// rendering: the output holds no character data, so its text is empty,
+/// not the canonical markup a canonicalization takes past the parser.
+#[test]
+fn a_pulled_tag_removing_adapter_renders_the_historical_output_as_text() {
+    let xml =
+        b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
+        <Relationship Id='rId3' Type='urn:t:c' Target='c.xml'/></Relationships>";
+    let selectors =
+        b"<Transform xmlns:m='http://schemas.openxmlformats.org/package/2006/digital-signature'>\
+        <m:RelationshipReference SourceId='rId3'/></Transform>";
+    crate::ffi::tests::own_process();
+    // SAFETY: the registry, documents, transforms and context are used while
+    // live, by this test alone (one process per test).
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let template =
+            crate::ffi::parser::xmlSecParseMemory(selectors.as_ptr(), selectors.len(), 0);
+        let ctx = xmlSecTransformCtxCreate();
+        (*ctx).flags |= crate::ffi::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY;
+        let decoder = xmlSecTransformCtxCreateAndAppend(ctx, base64());
+        let parser = xmlSecTransformCtxCreateAndAppend(ctx, super::parser::xml_parser());
+        let relationship =
+            xmlSecTransformCtxCreateAndAppend(ctx, super::relationship::relationship());
+        let read = (*super::relationship::relationship())
+            .read_node
+            .expect("the klass reads its node");
+        assert_eq!(read(relationship, nodes::first_child(template), ctx), 0);
+        let adapter = xmlSecTransformCtxCreateAndAppend(ctx, super::parser::xml_parser());
+        let text = xmlSecTransformCtxCreateAndAppend(ctx, super::builtin::remove_xml_tags_c14n());
+        assert!(!parser.is_null() && !adapter.is_null() && !text.is_null());
+        let encoded = structured_base64::STANDARD
+            .encode(xml)
+            .expect("test encoding");
+        assert_eq!(
+            crate::ffi::buffer::xmlSecBufferSetData(
+                &raw mut (*decoder).in_buf,
+                encoded.as_ptr(),
+                encoded.len()
+            ),
+            0
+        );
+        let mut chunk = [0u8; 64];
+        let mut size = 0;
+        assert_eq!(
+            super::xmlSecTransformPopBin(text, chunk.as_mut_ptr(), chunk.len(), &raw mut size, ctx),
+            0
+        );
+        assert_eq!(&chunk[..size], b"");
+        crate::ffi::nodeset::xmlSecNodeSetDestroy((*relationship).in_nodes);
+        (*relationship).in_nodes = std::ptr::null_mut();
+        crate::ffi::nodeset::xmlSecNodeSetDestroy((*text).in_nodes);
+        (*text).in_nodes = std::ptr::null_mut();
         xmlSecTransformCtxDestroy(ctx);
         xml_sec_libxml2::document::free(template);
     }

@@ -5397,13 +5397,18 @@ fn visit_encapsulation<P: KeyInfoReferencePolicy>(
         if uri.len() > super::parse::MAX_KEY_NAME_TEXT_LEN {
             continue;
         }
+        // A skipped source is absent for the discovery probe too, which runs
+        // without materialization for an explicit key; refusing applies only
+        // where the source is read.
+        if let Some((policy, _)) = external
+            && policy.key_info_reference_source_skipped()
+        {
+            continue;
+        }
         if state.materialization.is_some()
             && let Some((policy, _)) = external
             && !policy.key_info_reference_source_enabled()
         {
-            if policy.key_info_reference_source_skipped() {
-                continue;
-            }
             return Err(crate::policy::PolicyViolation::KeyTrust {
                 reason: "KeyInfoReference key sources are disabled",
             }

@@ -431,67 +431,114 @@ fn first_declaration<'s, S: Scratch, D: Storage>(
     source: &'s str,
     budget: &CurrentBudget<'_, S>,
 ) -> Result<Option<Declaration<'s>>, TransformError> {
-    let (found, read) = scan_start_tag(source_text(element, source)?)?;
-    budget.node_filter.charge(read)?;
+    scan_start_tag(source_text(element, source)?, &|read| {
+        budget.node_filter.charge(read)
+    })
+}
+
+/// How many start-tag bytes are scanned between charges: the work done
+/// before an exhausted allowance stops the scan stays within this bound.
+const START_TAG_SCAN_STEP: usize = 256;
+
+/// The first namespace declaration of the start tag `text` begins with,
+/// charging each byte read to `charge` as the scan goes, never the rest of
+/// the element. libxml2 keeps no definition for `xmlns:xml`, which is bound
+/// without one (Namespaces in XML 1.0 section 3), so it is not a first
+/// declaration.
+fn scan_start_tag<'t>(
+    text: &'t str,
+    charge: &dyn Fn(usize) -> Result<(), TransformError>,
+) -> Result<Option<Declaration<'t>>, TransformError> {
+    let mut cursor = StartTagCursor {
+        bytes: text.as_bytes(),
+        at: 1,
+        charged: 0,
+        charge,
+    };
+    let found = scan_attributes(text, &mut cursor)?;
+    (cursor.charge)(cursor.at - cursor.charged)?;
     Ok(found)
 }
 
-/// The first namespace declaration of the start tag `text` begins with, and
-/// how many bytes of it were read. libxml2 keeps no definition for
-/// `xmlns:xml`, which is bound without one (Namespaces in XML 1.0 section 3),
-/// so it is not a first declaration.
-fn scan_start_tag(text: &str) -> Result<(Option<Declaration<'_>>, usize), TransformError> {
-    let bytes = text.as_bytes();
+/// A position in a start tag whose bytes are charged in bounded steps.
+struct StartTagCursor<'t, 'c> {
+    bytes: &'t [u8],
+    at: usize,
+    charged: usize,
+    charge: &'c dyn Fn(usize) -> Result<(), TransformError>,
+}
+
+impl StartTagCursor<'_, '_> {
+    /// The byte at the position, if any.
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+
+    /// Moves past one byte, charging the step it completes.
+    fn bump(&mut self) -> Result<(), TransformError> {
+        self.at += 1;
+        if self.at - self.charged >= START_TAG_SCAN_STEP {
+            (self.charge)(self.at - self.charged)?;
+            self.charged = self.at;
+        }
+        Ok(())
+    }
+
+    /// Moves past every byte `keep` holds for.
+    fn skip(&mut self, keep: impl Fn(u8) -> bool) -> Result<(), TransformError> {
+        while self.peek().is_some_and(&keep) {
+            self.bump()?;
+        }
+        Ok(())
+    }
+}
+
+/// The scan of [`scan_start_tag`], leaving `cursor` just past what it read.
+fn scan_attributes<'t>(
+    text: &'t str,
+    cursor: &mut StartTagCursor<'_, '_>,
+) -> Result<Option<Declaration<'t>>, TransformError> {
     let malformed = || invalid("unreadable start tag");
     let space = |byte: u8| matches!(byte, b' ' | b'\t' | b'\r' | b'\n');
     // XML 1.0 section 3.1: '<' Name (S Attribute)* S? ('>' | '/>'), each
     // Attribute Name Eq AttValue with the value in matching quotes.
-    let mut at = 1;
-    while at < bytes.len() && !space(bytes[at]) && !matches!(bytes[at], b'>' | b'/') {
-        at += 1;
-    }
+    cursor.skip(|byte| !space(byte) && !matches!(byte, b'>' | b'/'))?;
     loop {
-        while at < bytes.len() && space(bytes[at]) {
-            at += 1;
-        }
-        match bytes.get(at) {
-            Some(b'>' | b'/') => return Ok((None, at + 1)),
+        cursor.skip(space)?;
+        match cursor.peek() {
+            Some(b'>' | b'/') => {
+                cursor.bump()?;
+                return Ok(None);
+            }
             Some(_) => {}
             None => return Err(malformed()),
         }
-        let start = at;
-        while at < bytes.len() && bytes[at] != b'=' && !space(bytes[at]) {
-            at += 1;
-        }
-        let name = &text[start..at];
-        while at < bytes.len() && space(bytes[at]) {
-            at += 1;
-        }
-        if bytes.get(at) != Some(&b'=') {
+        let start = cursor.at;
+        cursor.skip(|byte| byte != b'=' && !space(byte))?;
+        let name = &text[start..cursor.at];
+        cursor.skip(space)?;
+        if cursor.peek() != Some(b'=') {
             return Err(malformed());
         }
-        at += 1;
-        while at < bytes.len() && space(bytes[at]) {
-            at += 1;
-        }
-        let quote = *bytes.get(at).ok_or_else(malformed)?;
+        cursor.bump()?;
+        cursor.skip(space)?;
+        let quote = cursor.peek().ok_or_else(malformed)?;
         if !matches!(quote, b'"' | b'\'') {
             return Err(malformed());
         }
-        let value = at + 1;
-        at = value
-            + text[value..]
-                .bytes()
-                .position(|byte| byte == quote)
-                .ok_or_else(malformed)?
-            + 1;
+        cursor.bump()?;
+        cursor.skip(|byte| byte != quote)?;
+        if cursor.peek().is_none() {
+            return Err(malformed());
+        }
+        cursor.bump()?;
         if name == "xmlns" {
-            return Ok((Some(Declaration::Default), at));
+            return Ok(Some(Declaration::Default));
         }
         if let Some(prefix) = name.strip_prefix("xmlns:")
             && prefix != "xml"
         {
-            return Ok((Some(Declaration::Prefixed(prefix)), at));
+            return Ok(Some(Declaration::Prefixed(prefix)));
         }
     }
 }

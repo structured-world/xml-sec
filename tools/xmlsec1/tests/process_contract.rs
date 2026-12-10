@@ -4113,6 +4113,25 @@ fn named_verification_certificate_obeys_signature_key_name_unless_lax() {
             String::from_utf8_lossy(&matching.stderr)
         );
 
+        // A certificate the command was given is not key data: restricting
+        // the document's key sources leaves it usable, as a raw key is.
+        let restricted = Command::new(binary())
+            .args([
+                "verify",
+                "--enabled-key-data",
+                "rsa",
+                &format!("--{option}:TestKeyName-rsa-2048"),
+            ])
+            .arg(path)
+            .arg(&signed)
+            .output()
+            .unwrap();
+        assert!(
+            restricted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&restricted.stderr)
+        );
+
         let strict = Command::new(binary())
             .args(["verify", &format!("--{option}:wrong")])
             .arg(path)

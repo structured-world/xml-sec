@@ -72,3 +72,49 @@ fn a_skipped_source_is_not_read_so_its_malformation_does_not_matter() {
         "a refusing policy does not verify through the disabled source"
     );
 }
+
+#[test]
+fn a_skipped_key_info_reference_hides_no_mechanism_from_an_explicit_key() {
+    // The signature's KeyInfo holds only a KeyInfoReference to a KeyInfo
+    // carrying an ML-KEM EncryptedKey. With an explicit key and the source
+    // skipped, the reference is absent for the mechanism probe too, so the
+    // operation goes on with the key; read, it names a mechanism the
+    // explicit key does not supply, which is refused.
+    let fixture = std::fs::read_to_string(
+        "tests/fixtures/xmldsig/aleksey-xmldsig-01/enveloping-sha256-hmac-sha256-kt-ml-kem-512.xml",
+    )
+    .unwrap();
+    let open = fixture.find("<enc:EncryptedKey").unwrap();
+    let close = fixture.find("</enc:EncryptedKey>").unwrap() + "</enc:EncryptedKey>".len();
+    let encrypted_key = &fixture[open..close];
+    let document = format!(
+        "{}<dsig11:KeyInfoReference xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\" URI=\"#ki\"/>{}<Object><KeyInfo Id=\"ki\">{encrypted_key}</KeyInfo></Object></Signature>\n",
+        &fixture[..open],
+        fixture[close..]
+            .trim_end()
+            .strip_suffix("</Signature>")
+            .unwrap(),
+    );
+    let key = xml_sec::xmldsig::HmacVerificationKey::new(vec![0x31; 32]).unwrap();
+    let verify = |skip: bool| {
+        let mut policy = VerificationPolicy::default();
+        policy.key_sources.remove(KeySourceKind::KeyInfoReference);
+        policy.key_sources.set_skip_disabled(skip);
+        VerifyContext::new()
+            .policy(policy)
+            .key(&key)
+            .verify(&document)
+    };
+    let skipped = verify(true);
+    assert!(skipped.is_ok(), "{skipped:?}");
+    let mut policy = VerificationPolicy::default();
+    policy.key_sources.insert(KeySourceKind::KeyInfoReference);
+    assert!(
+        VerifyContext::new()
+            .policy(policy)
+            .key(&key)
+            .verify(&document)
+            .is_err(),
+        "a read reference names the mechanism"
+    );
+}

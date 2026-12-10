@@ -890,7 +890,7 @@ fn sign_with_policy(
         reference_uris::add_signing_local_resources(
             listing,
             &document,
-            &policy.resources,
+            (&policy.resources, uri_read_most(invocation)),
             (&mut external_resources, &mut external_budget),
         )?;
     }
@@ -1964,7 +1964,11 @@ fn verify(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Command
     )
     .provider(selected_provider(invocation)?);
     let context = key_source.attach(context);
-    let mapped = (&external_resources, certificate_budget.remaining());
+    let mapped = (
+        &external_resources,
+        certificate_budget.remaining(),
+        uri_read_most(invocation),
+    );
     let local = reference_uris::local_reference_keys(reference_uris, &context, &document, mapped)?;
     let result = reference_uris::with_verification_resources(local, mapped, |resources| {
         resources.attach(context).verify_parsed(&document)
@@ -1983,6 +1987,32 @@ pub(super) struct ExternalMaterialBudget {
     kdf_work: usize,
 }
 
+/// The URI a `--url-map` entry maps, recorded in `seen`; `None` when it is
+/// in a class `--enabled-reference-uris` does not list. libxmlsec1 refuses
+/// such a URI before opening it, so the mapping is left out and a reference
+/// to it fails while no other does.
+fn mapped_uri<'o>(
+    option: &'o crate::args::OptionValue,
+    seen: &mut std::collections::BTreeSet<&'o str>,
+    classes: Option<reference_uris::ReferenceUris>,
+) -> Result<Option<&'o str>, CommandError> {
+    let uri = option
+        .parameter
+        .as_deref()
+        .filter(|uri| !uri.is_empty())
+        .ok_or_else(|| {
+            CommandError::Usage("--url-map requires a non-empty :URL parameter".into())
+        })?;
+    if !seen.insert(uri) {
+        return Err(CommandError::Usage(format!(
+            "duplicate --url-map for {uri}"
+        )));
+    }
+    Ok(classes
+        .is_none_or(|classes| classes.admits(uri))
+        .then_some(uri))
+}
+
 fn load_mapped_reference_resources(
     invocation: &Invocation,
     resources: &ResourcePolicy,
@@ -1996,19 +2026,14 @@ fn load_mapped_reference_resources(
     // repeated one is a duplicate whatever its file's size.
     let mut seen = std::collections::BTreeSet::new();
     let uri_most = uri_read_most(invocation);
+    // Validated before the command ran.
+    let classes = reference_uris::ReferenceUris::from_invocation(invocation)
+        .ok()
+        .flatten();
     'mappings: for option in invocation.values("url-map") {
-        let uri = option
-            .parameter
-            .as_deref()
-            .filter(|uri| !uri.is_empty())
-            .ok_or_else(|| {
-                CommandError::Usage("--url-map requires a non-empty :URL parameter".into())
-            })?;
-        if !seen.insert(uri) {
-            return Err(CommandError::Usage(format!(
-                "duplicate --url-map for {uri}"
-            )));
-        }
+        let Some(uri) = mapped_uri(option, &mut seen, classes)? else {
+            continue 'mappings;
+        };
         let path = Path::new(option.value.as_deref().unwrap_or_default());
         let mut file = File::open(path).map_err(|source| CommandError::Io {
             path: path.to_owned(),
@@ -2496,6 +2521,12 @@ impl CandidateVerificationResolver {
             .flatten();
         let has_document_crls = document_crls.clone().next().is_some();
         let mut certificate_policy = policy.clone();
+        // The candidate's X509Data is the caller's certificate, not key data
+        // read from the document: the document's key-source restriction does
+        // not apply to it, as it does not to a raw key the caller gave.
+        certificate_policy
+            .key_sources
+            .insert(xml_sec::policy::KeySourceKind::X509Data);
         if !self.has_trusted_certificates {
             // A caller-pinned certificate without a separate trust anchor is
             // a direct key source. Chain-dependent CRL checks therefore do

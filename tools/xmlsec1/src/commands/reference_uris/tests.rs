@@ -127,16 +127,58 @@ fn local_files_share_the_external_material_budget() {
     let key = format!("file://{}", file.to_str().unwrap());
     let mapped = std::collections::BTreeMap::from([("urn:m".to_owned(), b"mapped".to_vec())]);
     let left = std::cell::Cell::new(15);
+    let fetch = |key: &str| fetch_with_budget((&mapped, &left, None), key, 1 << 20);
+    assert_eq!(fetch(&key).map(|b| b.len()), Some(10));
+    assert_eq!(left.get(), 5);
+    assert_eq!(fetch(&key), None);
+    assert_eq!(left.get(), 5);
+    assert_eq!(fetch("urn:m").as_deref(), Some(&b"mapped"[..]));
+    assert_eq!(left.get(), 5);
+}
+
+#[test]
+fn a_local_file_is_held_to_the_uri_read_limit() {
+    // --uri-read-bytes-limit 5 lets one URI give four octets: a ten-octet
+    // local file is unavailable, as a mapped one is left out, even though
+    // the budget and the operation's limit would take it.
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("part.xml");
+    std::fs::write(&file, b"0123456789").unwrap();
+    let key = format!("file://{}", file.to_str().unwrap());
+    let mapped = std::collections::BTreeMap::new();
+    let left = std::cell::Cell::new(1 << 20);
     assert_eq!(
-        fetch_with_budget(&mapped, &left, &key, 1 << 20).map(|b| b.len()),
+        fetch_with_budget((&mapped, &left, Some(4)), &key, 1 << 20),
+        None
+    );
+    assert_eq!(left.get(), 1 << 20);
+    assert_eq!(
+        fetch_with_budget((&mapped, &left, Some(10)), &key, 1 << 20).map(|b| b.len()),
         Some(10)
     );
-    assert_eq!(left.get(), 5);
-    assert_eq!(fetch_with_budget(&mapped, &left, &key, 1 << 20), None);
-    assert_eq!(left.get(), 5);
-    assert_eq!(
-        fetch_with_budget(&mapped, &left, "urn:m", 1 << 20).as_deref(),
-        Some(&b"mapped"[..])
-    );
-    assert_eq!(left.get(), 5);
+}
+
+#[test]
+fn local_and_remote_classes_admit_their_own_resources() {
+    // libxmlsec1 keeps the two apart: `remote` does not admit a local path
+    // (mapped or not), `local` does not admit an https URI.
+    let parse = |list: &str| {
+        ReferenceUris::from_invocation(&invocation(&[
+            "verify",
+            "--enabled-reference-uris",
+            list,
+            "in.xml",
+        ]))
+        .unwrap()
+        .unwrap()
+    };
+    let remote = parse("remote");
+    assert!(!remote.admits("part.bin"));
+    assert!(!remote.admits("file:///tmp/part.bin"));
+    assert!(remote.admits("https://example.org/part.bin"));
+    let local = parse("local");
+    assert!(local.admits("part.bin"));
+    assert!(!local.admits("https://example.org/part.bin"));
+    let any = parse("any");
+    assert!(any.admits("part.bin") && any.admits("https://example.org/part.bin"));
 }

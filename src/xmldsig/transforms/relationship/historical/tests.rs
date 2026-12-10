@@ -347,3 +347,29 @@ fn the_current_execution_bounds_the_output_at_its_exact_cost() {
     ));
     assert_eq!(memory.used(), 0);
 }
+
+#[test]
+fn a_long_start_tag_is_charged_before_it_is_read_to_its_end() {
+    // A start tag with a megabyte attribute under an allowance of two units
+    // stops within one scan step, not after reading the whole attribute.
+    let text = format!("<r a=\"{}\"/>", "A".repeat(1 << 20));
+    let read = core::cell::Cell::new(0usize);
+    let charge = |bytes: usize| {
+        read.set(read.get() + bytes);
+        if read.get() > 2 {
+            return Err(super::invalid("allowance exhausted"));
+        }
+        Ok(())
+    };
+    assert!(super::scan_start_tag(&text, &charge).is_err());
+    assert!(read.get() <= 4096, "charged {} bytes", read.get());
+    // A tag within the allowance is charged exactly the bytes it read.
+    let read = core::cell::Cell::new(0usize);
+    let found = super::scan_start_tag("<r xmlns='urn:a'><c/></r>", &|bytes| {
+        read.set(read.get() + bytes);
+        Ok(())
+    })
+    .expect("a well-formed start tag");
+    assert!(matches!(found, Some(super::Declaration::Default)));
+    assert_eq!(read.get(), "<r xmlns='urn:a'".len());
+}

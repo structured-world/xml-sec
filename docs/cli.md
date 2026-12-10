@@ -240,15 +240,21 @@ default, has no filesystem or network fallback.
 
 `--enabled-reference-uris <list>` restricts the `Reference` URI classes, a
 comma-separated list of `empty`, `same-doc`, `local`, `remote` and `any`, as
-libxmlsec1 reads it. Listing `local` (or `any`) also lets the command read a
-local `Reference` no `--url-map` names, as libxmlsec1 opens it: a relative
-path from the working directory, a `file:` URI by its path. Verification reads
-it only after the signature value verified; no remote URI is ever fetched.
-`--enabled-key-data <list>` restricts verification to the listed key data
-(`key-name`, `key-value`, `der-encoded-key-value`, `x509`,
-`key-info-reference` and the names `--list-key-data` prints); a `KeyInfo`
-child of another kind is passed over, as libxmlsec1 passes it over, while a
-key given on the command line stays usable. Mapped file capacity is checked before
+libxmlsec1 reads it. `local` admits a `file:` URI or one without a scheme,
+`remote` any other scheme; a `--url-map` entry outside the listed classes is
+left out, so its reference fails. Listing `local` (or `any`) also lets the
+command read a local `Reference` no `--url-map` names, as libxmlsec1 opens it:
+a relative path from the working directory, a `file:` URI by its path, held to
+`--uri-read-bytes-limit` and the shared material budget like a mapped file.
+Verification reads it only after the signature value verified; no remote URI is
+ever fetched.
+`--enabled-key-data <list>` restricts verification to the listed `KeyInfo`
+sources (`key-name`, `key-value`, `der-encoded-key-value`, `x509`,
+`key-info-reference`); a child of another kind is passed over unread, as
+libxmlsec1 passes it over, while a key or certificate given on the command line
+stays usable. Key type names (`rsa`, `ec`, ... as `--list-key-data` prints them)
+are accepted but enable no source and do not restrict the key type: `key-value`
+admits a key value of any type the policy accepts. Mapped file capacity is checked before
 allocation against individual and aggregate compiled resource limits, including
 transient reallocation if a file grows during reading. Verification also charges
 mapped bytes against the budget shared with configured certificate/key material.

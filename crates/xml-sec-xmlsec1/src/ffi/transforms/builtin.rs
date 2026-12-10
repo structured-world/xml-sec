@@ -1292,7 +1292,13 @@ unsafe extern "C" fn c14n_pop_bin(
     };
     // SAFETY: a C14N-family transform, its chain and context.
     unsafe {
-        let source = relationship::historical_source(transform, ctx);
+        // Only a canonicalization gives the historical output's octets back;
+        // the tag-removing adapter keeps its own rendering.
+        let source = if is_canonicalization(id) {
+            relationship::historical_source(transform, ctx)
+        } else {
+            std::ptr::null_mut()
+        };
         if !source.is_null() {
             return pop_through(transform, source, target, ctx);
         }
@@ -1328,7 +1334,9 @@ unsafe fn pop_through(
             (*transform).status = STATUS_FAIL;
             return -1;
         }
-        let status = if target.size.read() == 0 {
+        // Finished when the source is: an empty chunk of a smaller request
+        // leaves its output buffered.
+        let status = if (*source).status == STATUS_FINISHED && target.size.read() == 0 {
             STATUS_FINISHED
         } else {
             STATUS_WORKING
