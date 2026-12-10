@@ -77,10 +77,10 @@ impl ReferenceUris {
 /// The key sources `--enabled-key-data` lists, `None` when it is absent.
 /// libxmlsec1 enables the listed key data and no other; the names are those
 /// `--list-key-data` prints, plus the `KeyInfo` children libxmlsec1 registers
-/// as key data. A key type name (`rsa`, `ec`, ...) enables no source of its
-/// own and does not narrow the key type: its values arrive through
-/// `key-value` or `x509`, which admit any type the policy accepts. A key the
-/// command was given is not key data and stays usable.
+/// as key data. A key type name (`rsa`, `dsa`, `ec`, `dh`) admits a
+/// `KeyValue` child of its type, so `key-value,rsa` reads an `RSAKeyValue`
+/// and passes over an `ECKeyValue`; other key type names enable no source.
+/// A key the command was given is not key data and stays usable.
 pub(super) fn key_sources(
     invocation: &Invocation,
 ) -> Result<Option<KeySourcePolicy>, CommandError> {
@@ -101,6 +101,13 @@ pub(super) fn key_sources(
                 "x509" | "raw-x509-cert" => sources.insert(KeySourceKind::X509Data),
                 "key-info-reference" => sources.insert(KeySourceKind::KeyInfoReference),
                 "retrieval-method" => sources.insert(KeySourceKind::RetrievalMethod),
+                // A key type reads its KeyValue child: with `key-value` it
+                // admits that kind of value, as libxmlsec1 reads a KeyValue
+                // child only through an enabled key data of its type.
+                "rsa" => sources.insert(KeySourceKind::RsaKeyValue),
+                "dsa" => sources.insert(KeySourceKind::DsaKeyValue),
+                "ec" => sources.insert(KeySourceKind::EcKeyValue),
+                "dh" => sources.insert(KeySourceKind::DhKeyValue),
                 name if crate::capabilities::KEY_DATA.contains(&name) => {}
                 other => {
                     return Err(CommandError::Usage(format!(

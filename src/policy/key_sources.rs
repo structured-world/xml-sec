@@ -2,13 +2,14 @@
 
 /// A verification key source, not a claim that its key is trusted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
+#[repr(u16)]
 pub enum KeySourceKind {
     /// Caller-supplied, pre-resolved verification key.
     PresetKey = 1,
     /// Key selected by document `KeyName`.
     KeyName = 2,
-    /// Public key embedded in `KeyValue`.
+    /// Public key embedded in `KeyValue`; its child is read only when that
+    /// child's kind (`RsaKeyValue`, ...) is permitted too.
     KeyValue = 4,
     /// Public key embedded in `DEREncodedKeyValue`.
     DerEncodedKeyValue = 8,
@@ -18,11 +19,19 @@ pub enum KeySourceKind {
     KeyInfoReference = 32,
     /// Key material a `RetrievalMethod` names. Bit 64 is the skip flag.
     RetrievalMethod = 128,
+    /// An `RSAKeyValue` inside `KeyValue`.
+    RsaKeyValue = 256,
+    /// A `DSAKeyValue` inside `KeyValue`.
+    DsaKeyValue = 512,
+    /// A `dsig11:ECKeyValue` inside `KeyValue`.
+    EcKeyValue = 1024,
+    /// An `xenc:DHKeyValue` inside `KeyValue`.
+    DhKeyValue = 2048,
 }
 
 impl KeySourceKind {
     /// Every implemented source permission, in stable declaration order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::PresetKey,
         Self::KeyName,
         Self::KeyValue,
@@ -30,7 +39,36 @@ impl KeySourceKind {
         Self::X509Data,
         Self::KeyInfoReference,
         Self::RetrievalMethod,
+        Self::RsaKeyValue,
+        Self::DsaKeyValue,
+        Self::EcKeyValue,
+        Self::DhKeyValue,
     ];
+
+    /// The key value kind of a `KeyValue` child element named `local_name`
+    /// in `namespace`; `None` for a child no kind names.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::policy::KeySourceKind;
+    ///
+    /// assert_eq!(
+    ///     KeySourceKind::key_value(Some("http://www.w3.org/2000/09/xmldsig#"), "RSAKeyValue"),
+    ///     Some(KeySourceKind::RsaKeyValue)
+    /// );
+    /// assert_eq!(KeySourceKind::key_value(None, "RSAKeyValue"), None);
+    /// ```
+    #[must_use]
+    pub fn key_value(namespace: Option<&str>, local_name: &str) -> Option<Self> {
+        match (namespace, local_name) {
+            (Some("http://www.w3.org/2000/09/xmldsig#"), "RSAKeyValue") => Some(Self::RsaKeyValue),
+            (Some("http://www.w3.org/2000/09/xmldsig#"), "DSAKeyValue") => Some(Self::DsaKeyValue),
+            (Some("http://www.w3.org/2009/xmldsig11#"), "ECKeyValue") => Some(Self::EcKeyValue),
+            (Some("http://www.w3.org/2001/04/xmlenc#"), "DHKeyValue") => Some(Self::DhKeyValue),
+            _ => None,
+        }
+    }
 }
 
 /// Permitted sources for XML verification keys, and whether a document's
@@ -40,40 +78,44 @@ impl KeySourceKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct KeySourcePolicy {
-    bits: u8,
+    bits: u16,
 }
 
 /// The bit of [`KeySourcePolicy`] that skips a source it does not permit.
-const SKIP_DISABLED: u8 = 64;
+const SKIP_DISABLED: u16 = 64;
 
 impl KeySourcePolicy {
     /// Deny every key source.
     pub const NONE: Self = Self { bits: 0 };
     /// Permit every source, matching the default policy.
     pub const ALL: Self = Self {
-        bits: KeySourceKind::PresetKey as u8
-            | KeySourceKind::KeyName as u8
-            | KeySourceKind::KeyValue as u8
-            | KeySourceKind::DerEncodedKeyValue as u8
-            | KeySourceKind::X509Data as u8
-            | KeySourceKind::KeyInfoReference as u8
-            | KeySourceKind::RetrievalMethod as u8,
+        bits: KeySourceKind::PresetKey as u16
+            | KeySourceKind::KeyName as u16
+            | KeySourceKind::KeyValue as u16
+            | KeySourceKind::DerEncodedKeyValue as u16
+            | KeySourceKind::X509Data as u16
+            | KeySourceKind::KeyInfoReference as u16
+            | KeySourceKind::RetrievalMethod as u16
+            | KeySourceKind::RsaKeyValue as u16
+            | KeySourceKind::DsaKeyValue as u16
+            | KeySourceKind::EcKeyValue as u16
+            | KeySourceKind::DhKeyValue as u16,
     };
 
     /// Whether this snapshot permits the selected source.
     #[must_use]
     pub const fn contains(self, source: KeySourceKind) -> bool {
-        self.bits & source as u8 != 0
+        self.bits & source as u16 != 0
     }
 
     /// Permit one source without changing other permissions.
     pub const fn insert(&mut self, source: KeySourceKind) {
-        self.bits |= source as u8;
+        self.bits |= source as u16;
     }
 
     /// Deny one source without changing other permissions.
     pub const fn remove(&mut self, source: KeySourceKind) {
-        self.bits &= !(source as u8);
+        self.bits &= !(source as u16);
     }
 
     /// Apply an explicitly supplied permission for one source.

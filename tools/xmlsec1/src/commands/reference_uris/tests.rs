@@ -56,7 +56,7 @@ fn reference_uri_classes_follow_libxmlsec1_names() {
 #[test]
 fn key_data_names_select_key_sources() {
     // The listed key data and no other; a given key stays usable, a key type
-    // name enables nothing of its own, an unknown name is refused.
+    // name admits only its KeyValue child kind, an unknown name is refused.
     let sources = key_sources(&invocation(&[
         "verify",
         "--enabled-key-data",
@@ -69,6 +69,20 @@ fn key_data_names_select_key_sources() {
     assert!(sources.contains(KeySourceKind::PresetKey));
     assert!(!sources.contains(KeySourceKind::KeyValue));
     assert!(!sources.contains(KeySourceKind::KeyName));
+    // `key-value,rsa` reads an RSAKeyValue and passes over an ECKeyValue, as
+    // libxmlsec1 reads a KeyValue child only through its enabled key data.
+    let sources = key_sources(&invocation(&[
+        "verify",
+        "--enabled-key-data",
+        "key-value,rsa",
+        "in.xml",
+    ]))
+    .unwrap()
+    .unwrap();
+    assert!(sources.contains(KeySourceKind::KeyValue));
+    assert!(sources.contains(KeySourceKind::RsaKeyValue));
+    assert!(!sources.contains(KeySourceKind::EcKeyValue));
+    assert!(!sources.contains(KeySourceKind::DsaKeyValue));
     assert!(
         key_sources(&invocation(&[
             "verify",

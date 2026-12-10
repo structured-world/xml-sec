@@ -470,6 +470,10 @@ pub(super) fn key_source_named(name: &str) -> Option<KeySourceKind> {
         "x509_data" => KeySourceKind::X509Data,
         "key_info_reference" => KeySourceKind::KeyInfoReference,
         "retrieval_method" => KeySourceKind::RetrievalMethod,
+        "rsa_key_value" => KeySourceKind::RsaKeyValue,
+        "dsa_key_value" => KeySourceKind::DsaKeyValue,
+        "ec_key_value" => KeySourceKind::EcKeyValue,
+        "dh_key_value" => KeySourceKind::DhKeyValue,
         _ => return None,
     })
 }
@@ -1294,6 +1298,10 @@ fn source_snapshot(p: KeySourcePolicy) -> Value {
                     KeySourceKind::X509Data => "x509_data",
                     KeySourceKind::KeyInfoReference => "key_info_reference",
                     KeySourceKind::RetrievalMethod => "retrieval_method",
+                    KeySourceKind::RsaKeyValue => "rsa_key_value",
+                    KeySourceKind::DsaKeyValue => "dsa_key_value",
+                    KeySourceKind::EcKeyValue => "ec_key_value",
+                    KeySourceKind::DhKeyValue => "dh_key_value",
                 };
                 (name.into(), Value::Boolean(p.contains(source)))
             })

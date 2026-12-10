@@ -1105,9 +1105,27 @@ pub(crate) fn key_info_source_permitted(
         KeyInfoSource::X509Data(_) => allowed.contains(KeySourceKind::X509Data),
         KeyInfoSource::DerEncodedKeyValue(_) => allowed.contains(KeySourceKind::DerEncodedKeyValue),
         KeyInfoSource::KeyName(_) => allowed.contains(KeySourceKind::KeyName),
-        KeyInfoSource::KeyValue(_) => allowed.contains(KeySourceKind::KeyValue),
+        KeyInfoSource::KeyValue(value) => {
+            allowed.contains(KeySourceKind::KeyValue)
+                && key_value_kind(value).is_none_or(|kind| allowed.contains(kind))
+        }
         KeyInfoSource::KeyInfoReference { .. } => allowed.contains(KeySourceKind::KeyInfoReference),
         KeyInfoSource::RetrievalMethod { .. } => allowed.contains(KeySourceKind::RetrievalMethod),
+    }
+}
+
+/// The key value kind of a parsed `KeyValue` child, as the key source policy
+/// names it; `None` for a child it names no kind for.
+fn key_value_kind(value: &KeyValueInfo) -> Option<crate::policy::KeySourceKind> {
+    use crate::policy::KeySourceKind;
+    match value {
+        KeyValueInfo::Rsa { .. } => Some(KeySourceKind::RsaKeyValue),
+        KeyValueInfo::Dsa { .. } => Some(KeySourceKind::DsaKeyValue),
+        KeyValueInfo::Ec { .. } | KeyValueInfo::InvalidEcKeyValue => {
+            Some(KeySourceKind::EcKeyValue)
+        }
+        KeyValueInfo::Dh { .. } => Some(KeySourceKind::DhKeyValue),
+        KeyValueInfo::Unsupported { .. } => None,
     }
 }
 
@@ -1136,6 +1154,11 @@ pub(crate) fn validate_key_info_source_permissions(
             }
             KeyInfoSource::KeyValue(_) if !allowed.contains(KeySourceKind::KeyValue) => {
                 Some("KeyValue key sources are disabled")
+            }
+            KeyInfoSource::KeyValue(value)
+                if key_value_kind(value).is_some_and(|kind| !allowed.contains(kind)) =>
+            {
+                Some("this KeyValue key type is disabled")
             }
             KeyInfoSource::KeyInfoReference { .. }
                 if !allowed.contains(KeySourceKind::KeyInfoReference) =>

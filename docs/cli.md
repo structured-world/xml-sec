@@ -251,11 +251,12 @@ Verification reads it only after the signature value verified; no remote URI is
 ever fetched.
 `--enabled-key-data <list>` restricts verification to the listed `KeyInfo`
 sources (`key-name`, `key-value`, `der-encoded-key-value`, `x509`,
-`key-info-reference`); a child of another kind is passed over unread, as
-libxmlsec1 passes it over, while a key or certificate given on the command line
-stays usable. Key type names (`rsa`, `ec`, ... as `--list-key-data` prints them)
-are accepted but enable no source and do not restrict the key type: `key-value`
-admits a key value of any type the policy accepts. Mapped file capacity is checked before
+`key-info-reference`, `retrieval-method`); a child of another kind is passed
+over unread, as libxmlsec1 passes it over, while a key or certificate given on
+the command line stays usable. A key type name (`rsa`, `dsa`, `ec`, `dh`)
+admits a `KeyValue` child of its type, so `key-value,rsa` reads an
+`RSAKeyValue` and passes over an `ECKeyValue`; other key type names are
+accepted and enable no source. Mapped file capacity is checked before
 allocation against individual and aggregate compiled resource limits, including
 transient reallocation if a file grows during reading. Verification also charges
 mapped bytes against the budget shared with configured certificate/key material.

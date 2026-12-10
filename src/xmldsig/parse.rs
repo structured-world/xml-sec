@@ -2034,21 +2034,26 @@ pub(crate) struct SourceContext<'a> {
     pub(crate) skipping: Option<crate::policy::KeySourcePolicy>,
 }
 
-/// Whether `skipping` passes over the `KeyInfo` child named `name` in
-/// `namespace` without reading it.
-fn skipped_child(
-    skipping: Option<crate::policy::KeySourcePolicy>,
-    namespace: Option<&str>,
-    name: &str,
-) -> bool {
+/// Whether `skipping` passes over the `KeyInfo` child `child` without reading
+/// it: a source the policy does not permit, or a `KeyValue` whose child is of
+/// a key value kind it does not permit.
+fn skipped_child(skipping: Option<crate::policy::KeySourcePolicy>, child: Node) -> bool {
     use crate::policy::KeySourceKind;
 
     let Some(allowed) = skipping else {
         return false;
     };
-    let kind = match (namespace, name) {
+    let kind = match (child.tag_name().namespace(), child.tag_name().name()) {
         (Some(XMLDSIG_NS), "KeyName") => KeySourceKind::KeyName,
-        (Some(XMLDSIG_NS), "KeyValue") => KeySourceKind::KeyValue,
+        (Some(XMLDSIG_NS), "KeyValue") => {
+            if element_children(child).next().is_some_and(|value| {
+                KeySourceKind::key_value(value.tag_name().namespace(), value.tag_name().name())
+                    .is_some_and(|kind| !allowed.contains(kind))
+            }) {
+                return true;
+            }
+            KeySourceKind::KeyValue
+        }
         (Some(XMLDSIG_NS), "X509Data") => KeySourceKind::X509Data,
         (Some(XMLDSIG_NS), "RetrievalMethod") => KeySourceKind::RetrievalMethod,
         (Some(XMLDSIG11_NS), "DEREncodedKeyValue") => KeySourceKind::DerEncodedKeyValue,
@@ -2103,7 +2108,7 @@ fn parse_key_info_contents_in_session(
     for (index, child) in element_children(key_info_node).enumerate() {
         resources.validate_key_info_children(index + 1)?;
         let (namespace, name) = (child.tag_name().namespace(), child.tag_name().name());
-        if skipped_child(skipping, namespace, name) {
+        if skipped_child(skipping, child) {
             continue;
         }
         let source = match (namespace, name) {

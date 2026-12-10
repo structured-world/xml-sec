@@ -118,7 +118,9 @@ libxmlsec1 dereferences such fragments, and every other profile refuses them.
 `key_sources` accepts booleans `preset_key`, `key_name`, `key_value`,
 `der_encoded_key_value`, `x509_data`, `key_info_reference`, `retrieval_method`
 (the key material a `RetrievalMethod` names, checked again as the source it
-retrieves). A source permission
+retrieves), and the `KeyValue` child kinds `rsa_key_value`, `dsa_key_value`,
+`ec_key_value`, `dh_key_value`: a `KeyValue` is read only when it and its
+child's kind are both permitted. A source permission
 does not itself establish trust or supply a key. `skip_disabled` (default
 `false`) reads a document's source that is not permitted as absent, as
 libxmlsec1 reads only the key data it enables, instead of refusing the

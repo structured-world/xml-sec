@@ -361,3 +361,33 @@ fn a_retrieved_x509_data_is_skipped_with_x509_data() {
     );
     assert!(verify(false).map_or(true, |result| result.status != DsigStatus::Valid));
 }
+
+#[test]
+fn a_key_value_of_a_disabled_type_is_skipped() {
+    // KeyValue is permitted but not its RSA kind: the malformed RSAKeyValue
+    // is passed over unread and the DEREncodedKeyValue verifies; refusing
+    // instead of skipping refuses the disabled key type.
+    let signed = signed_with_key_info(
+        "<{p}KeyValue><{p}RSAKeyValue><{p}Modulus>!</{p}Modulus><{p}Exponent>AQAB</{p}Exponent></{p}RSAKeyValue></{p}KeyValue>",
+        "",
+    );
+    let resolver = DefaultKeyResolver::default();
+    let verify = |skip: bool| {
+        let mut policy = VerificationPolicy::default();
+        policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
+        policy.key_sources.remove(KeySourceKind::RsaKeyValue);
+        policy.key_sources.set_skip_disabled(skip);
+        VerifyContext::new()
+            .policy(policy)
+            .key_resolver(&resolver)
+            .verify(&signed)
+    };
+    let skipped = verify(true);
+    assert!(
+        skipped
+            .as_ref()
+            .is_ok_and(|result| result.status == DsigStatus::Valid),
+        "{skipped:?}"
+    );
+    assert!(verify(false).map_or(true, |result| result.status != DsigStatus::Valid));
+}

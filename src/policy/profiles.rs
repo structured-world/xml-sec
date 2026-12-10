@@ -677,7 +677,15 @@ fn verification_profile(
         // XMLDSig 1.1 §4.5.2 lets KeyValue carry the verification key; a key
         // read there is trusted only as the key resolver decides.
         if conformant {
-            verification.key_sources.insert(KeySourceKind::KeyValue);
+            for kind in [
+                KeySourceKind::KeyValue,
+                KeySourceKind::RsaKeyValue,
+                KeySourceKind::DsaKeyValue,
+                KeySourceKind::EcKeyValue,
+                KeySourceKind::DhKeyValue,
+            ] {
+                verification.key_sources.insert(kind);
+            }
         }
     }
     if constraints == SignatureConstraints::Saml {
