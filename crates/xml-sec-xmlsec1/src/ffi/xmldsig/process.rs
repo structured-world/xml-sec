@@ -521,6 +521,8 @@ fn policies_for(
                     xml_sec::policy::OpcRelationshipEdition::XmlSecHistorical,
                 )?;
             }
+            // Read before the pre-execute callbacks run; one that changes a
+            // chain's maxDepth refuses the operation (`ChainShape`).
             if let Some(depth) = super::super::transforms::relationship::narrowed_depth(
                 ctx.transform_ctx.max_depth,
                 policy.resources.max_relationship_depth,
