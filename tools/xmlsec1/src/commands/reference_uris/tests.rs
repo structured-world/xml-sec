@@ -188,3 +188,46 @@ fn local_and_remote_classes_admit_their_own_resources() {
     let any = parse("any").classes();
     assert!(any.allows("part.bin") && any.allows("https://example.org/part.bin"));
 }
+
+#[test]
+fn a_mapped_uri_is_never_read_from_disk() {
+    // `part.bin` is named by --url-map; even when its mapped file is left out
+    // for its size, the Reference is not satisfied from ./part.bin instead.
+    // An unmapped local Reference is still listed.
+    let reference = |uri: &str| {
+        format!(
+            concat!(
+                r#"<Reference URI="{uri}"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+                r#"<DigestValue>AAAA</DigestValue></Reference>"#
+            ),
+            uri = uri
+        )
+    };
+    let xml = format!(
+        concat!(
+            r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+            r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+            r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>"#,
+            "{}{}</SignedInfo><SignatureValue>AAAA</SignatureValue></Signature>"
+        ),
+        reference("part.bin"),
+        reference("other.bin")
+    );
+    let document = xml_sec::XmlDocument::parse(&xml).unwrap();
+    let request = invocation(&[
+        "verify",
+        "--enabled-reference-uris",
+        "local",
+        "--url-map:part.bin",
+        "large.bin",
+        "--uri-read-bytes-limit",
+        "5",
+        "in.xml",
+    ]);
+    let uris = ReferenceUris::from_invocation(&request).unwrap();
+    let mut policy = xml_sec::policy::VerificationPolicy::default();
+    policy.uris.references = uris.unwrap().classes();
+    let context = xml_sec::xmldsig::VerifyContext::new().policy(policy);
+    let keys = super::local_reference_keys((uris, &request), &context, &document).unwrap();
+    assert_eq!(keys, ["other.bin"]);
+}

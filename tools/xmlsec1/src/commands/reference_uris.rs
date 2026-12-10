@@ -116,11 +116,12 @@ pub(super) fn key_sources(
 /// The keys of the local `Reference` files the verification `context`
 /// would read from `document` that no `--url-map` names, as the core lists
 /// the selected signature's references; none unless `uris` lists `local`.
+/// A URI `--url-map` names is never read from disk, whether its file was
+/// loaded or left out under a limit.
 pub(super) fn local_reference_keys(
-    uris: Option<ReferenceUris>,
+    (uris, invocation): (Option<ReferenceUris>, &Invocation),
     context: &VerifyContext<'_>,
     document: &XmlDocument,
-    (mapped, ..): LocalReadLimits<'_>,
 ) -> Result<Vec<String>, CommandError> {
     if !uris.is_some_and(ReferenceUris::reads_local) {
         return Ok(Vec::new());
@@ -128,8 +129,17 @@ pub(super) fn local_reference_keys(
     let mut keys = context
         .reference_resource_keys(document)
         .map_err(|error| CommandError::Signature(error.to_string()))?;
-    keys.retain(|key| local_path(key).is_some() && !mapped.contains_key(key));
+    let named = mapped_uris(invocation);
+    keys.retain(|key| local_path(key).is_some() && !named.contains(key.as_str()));
     Ok(keys)
+}
+
+/// Every URI a `--url-map` option names.
+pub(super) fn mapped_uris(invocation: &Invocation) -> std::collections::BTreeSet<&str> {
+    invocation
+        .values("url-map")
+        .filter_map(|option| option.parameter.as_deref())
+        .collect()
 }
 
 /// The mapped resources, what the command's external material budget has
@@ -210,9 +220,10 @@ impl<'a> VerificationResources<'a> {
 /// no `--url-map` names, as the core lists it under `listing`, each charged
 /// to `budget` within the policy's per-resource limit. A file past
 /// `uri_most`, the URI read limit, is left out as a mapped one is, so its
-/// Reference fails.
+/// Reference fails; a URI `--url-map` names in `invocation` is never read
+/// from disk, even when its mapped file was left out.
 pub(super) fn add_signing_local_resources(
-    listing: xml_sec::xmldsig::SignContext<'_>,
+    (listing, invocation): (xml_sec::xmldsig::SignContext<'_>, &Invocation),
     document: &XmlDocument,
     (resources, uri_most): (&ResourcePolicy, Option<usize>),
     (mapped, budget): (
@@ -224,8 +235,11 @@ pub(super) fn add_signing_local_resources(
         .external_resources(mapped)
         .needed_resources(document)
         .map_err(|error| CommandError::Signature(error.to_string()))?;
+    let named = mapped_uris(invocation);
     for resource in needed {
-        if resource.kind != xml_sec::xmldsig::ExternalResourceKind::Reference {
+        if resource.kind != xml_sec::xmldsig::ExternalResourceKind::Reference
+            || named.contains(resource.key.as_str())
+        {
             continue;
         }
         let most = resources

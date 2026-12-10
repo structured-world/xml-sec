@@ -557,6 +557,22 @@ impl UriTypeSet {
         }
     }
 
+    /// Whether this set admits `uri` as written, before XML Base resolves it.
+    /// A URI with a scheme names its location itself and is checked as
+    /// [`Self::allows`] checks it; a relative one takes its location from
+    /// its base (under a remote `xml:base` it is remote), so it passes when
+    /// any external location is admitted and its resolved form is checked
+    /// when it is read.
+    #[must_use]
+    pub fn allows_written(self, uri: &str) -> bool {
+        match classify_uri(uri) {
+            UriClass::External if !has_scheme(uri.as_bytes()) => {
+                self.bits & (URI_LOCAL | URI_REMOTE) != 0
+            }
+            UriClass::External | UriClass::Empty | UriClass::SameDocument => self.allows(uri),
+        }
+    }
+
     /// Whether this set admits external URIs at `location`.
     #[must_use]
     pub const fn allows_location(self, location: ExternalUriLocation) -> bool {
@@ -2973,6 +2989,7 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
         let resolver = UriReferenceResolver::with_document_view(view, ctx.id_attributes)
             .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
             .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
+            .with_reference_locations(ctx.policy.uris.references)
             .with_external_resource_limits(
                 ctx.policy.resources.max_external_resource_bytes,
                 ctx.policy.resources.max_external_resource_total_bytes,
@@ -3100,6 +3117,7 @@ fn verification_resolver<'v, 'a: 'v>(
     let resolver = UriReferenceResolver::with_document_view(view, ctx.id_attributes)
         .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
         .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
+        .with_reference_locations(ctx.policy.uris.references)
         .with_external_resource_limits(
             ctx.policy.resources.max_external_resource_bytes,
             ctx.policy.resources.max_external_resource_total_bytes,
@@ -3689,11 +3707,13 @@ fn prepare_verification_signature<'a, C: VerificationCapture>(
         signature_children
             .key_info
             .map(|node| {
-                super::parse::validate_x509_digest_policy(
-                    node,
-                    ctx.policy.xml.empty_x509_values,
-                    &|algorithm| ctx.policy.check_digest_algorithm(algorithm),
-                )?;
+                if !skips_x509_data(ctx.policy.key_source_skipping()) {
+                    super::parse::validate_x509_digest_policy(
+                        node,
+                        ctx.policy.xml.empty_x509_values,
+                        &|algorithm| ctx.policy.check_digest_algorithm(algorithm),
+                    )?;
+                }
                 super::parse::parse_key_info_in_session(
                     node,
                     ctx.provider,
@@ -4692,6 +4712,12 @@ impl KeyInfoReferencePolicy for crate::policy::VerificationPolicy {
     }
 }
 
+/// Whether a `KeyInfo` read under `skipping` passes over `X509Data`, so its
+/// selector digests are neither read nor checked.
+fn skips_x509_data(skipping: Option<crate::policy::KeySourcePolicy>) -> bool {
+    skipping.is_some_and(|sources| !sources.contains(crate::policy::KeySourceKind::X509Data))
+}
+
 struct KeyInfoReferenceMaterializationContext<'a, 'budget, P> {
     policy: &'a P,
     provider: &'a dyn crate::provider::CryptoProvider,
@@ -4738,10 +4764,14 @@ fn parse_referenced_key_info<P: KeyInfoReferencePolicy>(
             .key_establishment()
             .check_encapsulation(mechanism.algorithm)?;
     }
-    super::parse::validate_x509_digest_policy(node, source.xml.empty_x509_values, &|algorithm| {
-        context.policy.check_digest_algorithm(algorithm)
-    })
-    .map_err(map_key_info_parse_error)?;
+    if !skips_x509_data(source.skipping) {
+        super::parse::validate_x509_digest_policy(
+            node,
+            source.xml.empty_x509_values,
+            &|algorithm| context.policy.check_digest_algorithm(algorithm),
+        )
+        .map_err(map_key_info_parse_error)?;
+    }
     super::parse::parse_key_info_in_session(
         node,
         context.provider,
@@ -5576,8 +5606,11 @@ fn inspect_signature_key_info_with_budgets<P: KeyInfoReferencePolicy>(
         provider,
         budgets.execution.xml_base_resolution(),
         policy.resources(),
+        // The policy's skipped sources are passed over unread here too, as
+        // verification's own read passes over them.
         super::parse::SourceContext {
             xml: *policy.xml(),
+            skipping: policy.key_source_skipping(),
             ..super::parse::SourceContext::default()
         },
         policy.certificate_signature_algorithms(),
@@ -7026,7 +7059,7 @@ fn enforce_reference_policies(
             .ok_or(SignatureVerificationPipelineError::Reference(
                 ReferenceProcessingError::MissingUri,
             ))?;
-        if !allowed_uri_types.allows(uri) {
+        if !allowed_uri_types.allows_written(uri) {
             return Err(crate::policy::PolicyViolation::Uri {
                 operation: "verification",
                 reason: "reference URI class is not permitted",

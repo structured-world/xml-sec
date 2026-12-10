@@ -124,20 +124,45 @@ impl VerifyContext<'_> {
 
 /// The external reference keys of [`VerifyContext::reference_resource_keys`]:
 /// the regions it scans start at `signature` and grow by each same-document
-/// target a scanned reference names, every region scanned once.
+/// target a scanned reference names.
+///
+/// Every node is visited at most once: a region inside a scanned one is
+/// skipped (its ancestors are checked, at most the document's depth), and a
+/// walk does not descend into a region already scanned. Every key shares one
+/// XML Base budget under the policy's cumulative limits, so the key material
+/// kept is bounded, and each key is kept once.
 fn reachable_reference_keys<'a>(
     signature: crate::xml::dom::Node<'a, 'a>,
     resolver: &crate::xmldsig::uri::UriReferenceResolver<'a>,
     resources: &crate::policy::ResourcePolicy,
 ) -> Vec<alloc::string::String> {
+    let budget = crate::c14n::xml_base::XmlBaseResolutionBudget::with_limits(
+        resources.max_xml_base_components,
+        resources.max_xml_base_resolution_bytes,
+    );
     let mut regions = alloc::vec![signature];
-    let mut scanned = alloc::collections::BTreeSet::from([signature.id()]);
-    let mut keys = Vec::new();
-    // Membership by ordered set: many distinct references cost n log n
-    // comparisons, and `keys` keeps their document order.
-    let mut seen = alloc::collections::BTreeSet::new();
+    let mut scanned = alloc::collections::BTreeSet::new();
+    let mut keys = alloc::collections::BTreeSet::new();
+    let mut stack = Vec::new();
     while let Some(region) = regions.pop() {
-        for node in region.descendants() {
+        let mut enclosing = Some(region);
+        while let Some(node) = enclosing {
+            if scanned.contains(&node.id()) {
+                break;
+            }
+            enclosing = node.parent();
+        }
+        if enclosing.is_some() {
+            continue;
+        }
+        scanned.insert(region.id());
+        stack.push(region);
+        while let Some(node) = stack.pop() {
+            for child in node.children() {
+                if !scanned.contains(&child.id()) {
+                    stack.push(child);
+                }
+            }
             if !is_scanned_reference(node, signature) {
                 continue;
             }
@@ -147,30 +172,27 @@ fn reachable_reference_keys<'a>(
             if crate::xmldsig::uri::dereferences_in_document(uri) {
                 // `#xpointer(/)` selects the document node, which resolves to
                 // no element: its region is the document element.
-                let target = resolver
+                if let Some(target) = resolver
                     .node_for_same_document_reference(uri)
                     .ok()
                     .flatten()
                     .or_else(|| {
                         uri.starts_with("#xpointer(/)")
                             .then(|| region.document().root_element())
-                    });
-                if let Some(target) = target
-                    && scanned.insert(target.id())
+                    })
                 {
                     regions.push(target);
                 }
                 continue;
             }
-            if let Ok(key) = crate::xmldsig::uri::UriReferenceResolver::external_resource_key(
-                node, uri, resources,
-            ) && seen.insert(key.clone())
-            {
-                keys.push(key);
+            if let Ok(key) = crate::xmldsig::uri::UriReferenceResolver::external_resource_key_in(
+                node, uri, &budget,
+            ) {
+                keys.insert(key);
             }
         }
     }
-    keys
+    keys.into_iter().collect()
 }
 
 /// Whether `node` is a `Reference` verification of `signature` can process:

@@ -212,6 +212,14 @@ pub(crate) unsafe fn charge_candidate(
     charged
 }
 
+/// Whether `pinned` passes over the document key source the klass `id`
+/// reads as absent: a source it does not permit under a policy that skips
+/// such sources, as libxmlsec1 reads only the key data it enables.
+pub(crate) fn source_skipped(id: *const XmlSecKeyDataKlass, pinned: &policy::Pinned) -> bool {
+    let sources = pinned.verification.key_sources;
+    sources.skips_disabled() && key_source(id).is_some_and(|source| !sources.contains(source))
+}
+
 /// Whether `pinned` refuses the document key source the klass `id` reads,
 /// reported at `here` when it does.
 pub(crate) fn source_refused(

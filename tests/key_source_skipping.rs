@@ -154,3 +154,94 @@ fn a_skipped_key_info_reference_hides_no_mechanism_from_an_explicit_key() {
         "a read reference names the mechanism"
     );
 }
+
+#[test]
+fn key_info_metadata_inspection_skips_as_verification_does() {
+    // The metadata read a command makes before verifying passes over the
+    // skipped KeyValue too, so the malformed source does not stop it; with
+    // the source permitted it is read and refused as malformed.
+    use xml_sec::xmldsig::parse::find_signature_node;
+    use xml_sec::xmldsig::uri::UriReferenceResolver;
+    let signed = signed_with_broken_key_value();
+    let document = xml_sec::Document::parse(&signed).unwrap();
+    let signature = find_signature_node(&document).unwrap();
+    let key_info = signature
+        .children()
+        .find(|node| node.has_tag_name(("http://www.w3.org/2000/09/xmldsig#", "KeyInfo")))
+        .unwrap();
+    let inspect = |skip: bool| {
+        let mut policy = VerificationPolicy::default();
+        if skip {
+            policy.key_sources.remove(KeySourceKind::KeyValue);
+            policy.key_sources.set_skip_disabled(true);
+        }
+        xml_sec::xmldsig::inspect_verification_key_info(
+            key_info,
+            UriReferenceResolver::new(&document),
+            &policy,
+            xml_sec::provider::default_provider(),
+            xml_sec::XmlBackend::default(),
+        )
+    };
+    if let Err(error) = inspect(true) {
+        panic!("a skipped source stopped the inspection: {error}");
+    }
+    assert!(inspect(false).is_err());
+}
+
+#[test]
+fn a_skipped_x509_data_s_digest_selector_is_not_checked() {
+    // An X509Digest without its Algorithm inside a disabled, skipped
+    // X509Data ahead of the KeyValue that carries the signing key: the
+    // selector is neither read nor checked, so the KeyValue verifies.
+    let key = RsaSigningKey::from_pkcs8_pem(
+        &std::fs::read_to_string("tests/fixtures/keys/rsa/rsa-2048-key.pem").unwrap(),
+    )
+    .unwrap();
+    let builder = SignatureBuilder::new(
+        C14nAlgorithm::new(C14nMode::Inclusive1_0, false),
+        SignatureAlgorithm::RsaSha256,
+    )
+    .add_reference(
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("")
+            .transform(Transform::Enveloped),
+    );
+    let signed = SignContext::new(&key)
+        .sign_with_builder("<root/>", &builder)
+        .unwrap()
+        .output;
+    // The signing key's SubjectPublicKeyInfo, as DEREncodedKeyValue carries it.
+    let spki: String = std::fs::read_to_string("tests/fixtures/keys/rsa/rsa-2048-pubkey.pem")
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    // A KeyInfo right after SignatureValue, under the prefix the signer used.
+    let value_end = signed.find("SignatureValue>").and_then(|_| {
+        signed
+            .rfind("SignatureValue>")
+            .map(|at| at + "SignatureValue>".len())
+    });
+    let value_end = value_end.expect("a SignatureValue end tag");
+    let close = signed[..value_end].rfind("</").unwrap();
+    let prefix = &signed[close + 2..value_end - "SignatureValue>".len()];
+    let broken = format!(
+        "{}<{prefix}KeyInfo><{prefix}X509Data><dsig11:X509Digest xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\">AA==</dsig11:X509Digest></{prefix}X509Data><dsig11:DEREncodedKeyValue xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\">{spki}</dsig11:DEREncodedKeyValue></{prefix}KeyInfo>{}",
+        &signed[..value_end],
+        &signed[value_end..]
+    );
+    let resolver = DefaultKeyResolver::default();
+    let verify = |skip: bool| {
+        let mut policy = VerificationPolicy::default();
+        policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
+        policy.key_sources.remove(KeySourceKind::X509Data);
+        policy.key_sources.set_skip_disabled(skip);
+        VerifyContext::new()
+            .policy(policy)
+            .key_resolver(&resolver)
+            .verify(&broken)
+    };
+    assert_eq!(verify(true).unwrap().status, DsigStatus::Valid);
+    assert!(verify(false).map_or(true, |result| result.status != DsigStatus::Valid));
+}

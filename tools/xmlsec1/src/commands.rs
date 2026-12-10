@@ -888,7 +888,7 @@ fn sign_with_policy(
     if reference_uris.is_some_and(reference_uris::ReferenceUris::reads_local) {
         let listing = signing_listing(&policy, xml_backend, &id_attributes, start_node_id);
         reference_uris::add_signing_local_resources(
-            listing,
+            (listing, invocation),
             &document,
             (&policy.resources, uri_read_most(invocation)),
             (&mut external_resources, &mut external_budget),
@@ -1964,16 +1964,9 @@ fn verify(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Command
     )
     .provider(selected_provider(invocation)?);
     let context = key_source.attach(context);
-    let mapped = (
-        &external_resources,
-        certificate_budget.remaining(),
-        uri_read_most(invocation),
-    );
-    let local = reference_uris::local_reference_keys(reference_uris, &context, &document, mapped)?;
-    let result = reference_uris::with_verification_resources(local, mapped, |resources| {
-        resources.attach(context).verify_parsed(&document)
-    })
-    .map_err(|error| CommandError::Signature(error.to_string()))?;
+    let limits = (&external_resources, certificate_budget.remaining());
+    let result =
+        verify_with_reference_resources((invocation, reference_uris), context, &document, limits)?;
     write_verification_diagnostics(invocation, &result, stdout)?;
     if aggregate_verification_status(&result) != DsigStatus::Valid {
         return Err(CommandError::InvalidSignature);
@@ -1985,6 +1978,23 @@ pub(super) struct ExternalMaterialBudget {
     total_bytes: usize,
     maximum_bytes: usize,
     kdf_work: usize,
+}
+
+/// Verifies `document` under `context` with the mapped resources and,
+/// when `uris` lists `local`, the local Reference files read lazily, all
+/// within what the command's material budget has left (`remaining`).
+fn verify_with_reference_resources(
+    (invocation, uris): (&Invocation, Option<reference_uris::ReferenceUris>),
+    context: VerifyContext<'_>,
+    document: &xml_sec::XmlDocument,
+    (mapped, remaining): (&BTreeMap<String, Vec<u8>>, usize),
+) -> Result<xml_sec::xmldsig::VerifyResult, CommandError> {
+    let local = reference_uris::local_reference_keys((uris, invocation), &context, document)?;
+    let limits = (mapped, remaining, uri_read_most(invocation));
+    reference_uris::with_verification_resources(local, limits, |resources| {
+        resources.attach(context).verify_parsed(document)
+    })
+    .map_err(|error| CommandError::Signature(error.to_string()))
 }
 
 /// The URI a `--url-map` entry maps, recorded in `seen`; `None` when the
