@@ -24,10 +24,8 @@
 //! qualified name in no namespace, while a comment or instruction outside the
 //! root makes a second root element, which is not well-formed and is
 //! refused. The output is written as that canonical form directly (inclusive
-//! C14N 1.0, which then leaves it as it is), so it never goes through a
-//! parser that refuses an undeclared prefix. libxmlsec1 requires nothing
-//! after the transform; a chain a caller built without a canonicalization
-//! next gets the octets libxmlsec1 writes ([`Form::Raw`]).
+//! C14N 1.0, which the chain requires next and which then leaves it as it
+//! is), so it never goes through a parser that refuses an undeclared prefix.
 //!
 //! libxml2 keeps a CDATA section and the text around it as separate nodes
 //! and lists an element's declarations in the order they are written; the
@@ -122,18 +120,6 @@ impl Written<'_> {
     }
 }
 
-/// How the historical output is written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::xmldsig::transforms) enum Form {
-    /// The inclusive C14N 1.0 form of libxml2's reading of the output, for a
-    /// chain that canonicalizes it next and so gives these octets.
-    Canonical,
-    /// The octets libxmlsec1 writes, for a chain that does not canonicalize
-    /// them next: every node in document order, a start tag's attributes as
-    /// written, its first declaration on each element that has one.
-    Raw,
-}
-
 /// What a step of the walk asks for after it releases the current frame.
 enum Step<'a, D: Storage> {
     /// Write the element and then its children.
@@ -143,12 +129,10 @@ enum Step<'a, D: Storage> {
     Continue,
 }
 
-/// The historical output of the part `document` for `selectors`, written in
-/// `form`.
+/// The historical output of the part `document` for `selectors`.
 pub(in crate::xmldsig::transforms) fn normalize_in<'a, S: Scratch, D: Storage>(
     document: &'a Document<'a, D>,
     selectors: &[impl Selector],
-    form: Form,
     budget: &TransformExecutionBudget,
     scratch: &S,
 ) -> Result<S::Bytes, TransformError> {
@@ -192,7 +176,7 @@ pub(in crate::xmldsig::transforms) fn normalize_in<'a, S: Scratch, D: Storage>(
                     Step::Element(node)
                 }
             } else {
-                write_leaf(node, top_level, (source, form), budget, &mut output)?;
+                write_leaf(node, top_level, source, budget, &mut output)?;
                 Step::Continue
             }
         } else if !frame.sorted {
@@ -215,20 +199,14 @@ pub(in crate::xmldsig::transforms) fn normalize_in<'a, S: Scratch, D: Storage>(
         };
         match step {
             Step::Element(node) => {
-                let default = match form {
-                    Form::Canonical => open_element(
-                        node,
-                        default,
-                        source,
-                        &mut attributes,
-                        (budget, scratch),
-                        &mut output,
-                    )?,
-                    Form::Raw => {
-                        open_raw_element(node, source, budget, &mut output)?;
-                        default
-                    }
-                };
+                let default = open_element(
+                    node,
+                    default,
+                    source,
+                    &mut attributes,
+                    (budget, scratch),
+                    &mut output,
+                )?;
                 let owner = Some(node.tag_name().name());
                 let children = Frame::new(node.first_child(), owner, default, scratch);
                 if node.first_child().is_some() {
@@ -249,8 +227,8 @@ pub(in crate::xmldsig::transforms) fn normalize_in<'a, S: Scratch, D: Storage>(
     }
     // Only the root element writes anything at the top level: without it the
     // output is an empty document, which the canonicalization's parser
-    // refuses (XML 1.0 section 2.1). Raw octets go on as they are.
-    if form == Form::Canonical && output.bytes.is_empty() {
+    // refuses (XML 1.0 section 2.1).
+    if output.bytes.is_empty() {
         return Err(invalid(
             "the historical relationship output left out the document element",
         ));
@@ -348,12 +326,11 @@ fn selected<S: Scratch, D: Storage>(
 /// none for text outside the root, which libxml2 does not keep. A comment or
 /// instruction outside the root would be a second root element, which
 /// libxml2 refuses to read as a document (XML 1.0 section 2.1), so the
-/// canonicalization after it fails in libxmlsec1 and the canonical output is
-/// refused; the raw output writes it.
+/// canonicalization after it fails in libxmlsec1 and the output is refused.
 fn write_leaf<B: crate::c14n::scratch::Bytes, S: Scratch, D: Storage>(
     node: Node<'_, '_, D>,
     top_level: bool,
-    (source, form): (&str, Form),
+    source: &str,
     budget: &CurrentBudget<'_, S>,
     output: &mut Output<'_, B>,
 ) -> Result<(), TransformError> {
@@ -366,7 +343,7 @@ fn write_leaf<B: crate::c14n::scratch::Bytes, S: Scratch, D: Storage>(
         }
         return Ok(());
     }
-    if form == Form::Canonical && top_level && (node.is_comment() || node.pi().is_some()) {
+    if top_level && (node.is_comment() || node.pi().is_some()) {
         return Err(invalid(
             "the historical relationship output of a comment or instruction outside the root element is not a document",
         ));
@@ -580,6 +557,7 @@ fn open_element<'a, B: crate::c14n::scratch::Bytes, S: Scratch, D: Storage>(
     (budget, scratch): (&CurrentBudget<'_, S>, &S),
     output: &mut Output<'_, B>,
 ) -> Result<&'a str, TransformError> {
+    let relationship = is_relationship(element);
     output.write_all(b"<")?;
     output.write_all(element.tag_name().name().as_bytes())?;
     // libxmlsec1 writes one unprefixed declaration carrying the element's
@@ -602,65 +580,9 @@ fn open_element<'a, B: crate::c14n::scratch::Bytes, S: Scratch, D: Storage>(
             ));
         }
         if default != inherited {
-            let xmlns = Written {
-                prefix: None,
-                name: "xmlns",
-                value: default,
-            };
-            write_attribute(output, xmlns, Form::Canonical)?;
+            write_attribute(output, None, "xmlns", default)?;
         }
     }
-    while attributes.pop().is_some() {}
-    let default_target_mode = written_attributes(element, budget, |written| {
-        budget.opc_workspace.push(attributes, written)
-    })?;
-    if default_target_mode {
-        budget
-            .opc_workspace
-            .push(attributes, INTERNAL_TARGET_MODE)?;
-    }
-    let longest = attributes
-        .iter()
-        .map(|attribute| attribute.prefix.map_or(0, str::len) + attribute.name.len())
-        .max()
-        .unwrap_or(0);
-    // Comparison visits are charged conservatively before sorting.
-    let work = attributes
-        .len()
-        .checked_mul(4 * (attributes.len().max(1).ilog2() as usize + 1) * (longest + 1))
-        .ok_or_else(|| invalid("sort work overflow"))?;
-    budget.node_filter.charge(work)?;
-    attributes.sort(|left, right| {
-        let ((left_xml, left_name), (right_xml, right_name)) = (left.key(), right.key());
-        scratch.charge(longest + 1)?;
-        Ok(left_xml
-            .cmp(&right_xml)
-            .then_with(|| left_name.cmp(right_name)))
-    })?;
-    for attribute in attributes.iter() {
-        write_attribute(output, *attribute, Form::Canonical)?;
-    }
-    output.write_all(b">")?;
-    Ok(default)
-}
-
-/// The `TargetMode` libxmlsec1 adds to a `Relationship` that has none.
-const INTERNAL_TARGET_MODE: Written<'static> = Written {
-    prefix: None,
-    name: "TargetMode",
-    value: "Internal",
-};
-
-/// Passes each attribute of `element` libxmlsec1 writes, in document order,
-/// to `write`; returns whether [`INTERNAL_TARGET_MODE`] follows them. A
-/// Relationships-namespace `TargetMode` is that attribute: the first one is
-/// written unprefixed unless an unprefixed one is present.
-fn written_attributes<'a, S: Scratch, D: Storage>(
-    element: Node<'a, 'a, D>,
-    budget: &CurrentBudget<'_, S>,
-    mut write: impl FnMut(Written<'a>) -> Result<(), TransformError>,
-) -> Result<bool, TransformError> {
-    let relationship = is_relationship(element);
     let mut target_mode = false;
     let mut unprefixed_target_mode = false;
     for attribute in element.attributes() {
@@ -691,10 +613,13 @@ fn written_attributes<'a, S: Scratch, D: Storage>(
             }
         }
     }
+    while attributes.pop().is_some() {}
     let mut rel_target_mode_written = false;
     for attribute in element.attributes() {
         budget.node_filter.charge(1)?;
         let written = if attribute.namespace() == Some(REL) && attribute.name() == "TargetMode" {
+            // The Relationships-namespace TargetMode is that attribute: the
+            // first is written unprefixed unless an unprefixed one is present.
             if unprefixed_target_mode || rel_target_mode_written {
                 continue;
             }
@@ -711,55 +636,51 @@ fn written_attributes<'a, S: Scratch, D: Storage>(
                 value: attribute.value(),
             }
         };
-        write(written)?;
+        budget.opc_workspace.push(attributes, written)?;
     }
-    Ok(relationship && !target_mode)
-}
-
-/// Writes the start tag of `element` as libxmlsec1's historical output
-/// writes it: its local name, one unprefixed `xmlns` carrying its first
-/// declaration's namespace, then its attributes as written.
-fn open_raw_element<B: crate::c14n::scratch::Bytes, S: Scratch, D: Storage>(
-    element: Node<'_, '_, D>,
-    source: &str,
-    budget: &CurrentBudget<'_, S>,
-    output: &mut Output<'_, B>,
-) -> Result<(), TransformError> {
-    output.write_all(b"<")?;
-    output.write_all(element.tag_name().name().as_bytes())?;
-    if let Some(declaration) = first_declaration(element, source, budget)? {
-        let namespace = element
-            .lookup_namespace_uri(declaration.prefix())
-            .unwrap_or_default();
-        let xmlns = Written {
-            prefix: None,
-            name: "xmlns",
-            value: namespace,
-        };
-        write_attribute(output, xmlns, Form::Raw)?;
+    if relationship && !target_mode {
+        budget.opc_workspace.push(
+            attributes,
+            Written {
+                prefix: None,
+                name: "TargetMode",
+                value: "Internal",
+            },
+        )?;
     }
-    let default_target_mode = written_attributes(element, budget, |written| {
-        write_attribute(output, written, Form::Raw)
+    let longest = attributes
+        .iter()
+        .map(|attribute| attribute.prefix.map_or(0, str::len) + attribute.name.len())
+        .max()
+        .unwrap_or(0);
+    // Comparison visits are charged conservatively before sorting.
+    let work = attributes
+        .len()
+        .checked_mul(4 * (attributes.len().max(1).ilog2() as usize + 1) * (longest + 1))
+        .ok_or_else(|| invalid("sort work overflow"))?;
+    budget.node_filter.charge(work)?;
+    attributes.sort(|left, right| {
+        let ((left_xml, left_name), (right_xml, right_name)) = (left.key(), right.key());
+        scratch.charge(longest + 1)?;
+        Ok(left_xml
+            .cmp(&right_xml)
+            .then_with(|| left_name.cmp(right_name)))
     })?;
-    if default_target_mode {
-        write_attribute(output, INTERNAL_TARGET_MODE, Form::Raw)?;
+    for attribute in attributes.iter() {
+        write_attribute(output, attribute.prefix, attribute.name, attribute.value)?;
     }
-    output.write_all(b">")
+    output.write_all(b">")?;
+    Ok(default)
 }
 
-/// Writes ` prefix:name="value"` with the value escaped as `form` escapes
-/// it: canonical XML escapes `&`, `<`, `"` and the whitespace characters
-/// (C14N 1.0 section 2.2, "Attribute Nodes"), libxmlsec1's raw output also
-/// `>`, with decimal references.
+/// Writes ` prefix:name="value"` with the value escaped as canonical XML
+/// escapes an attribute value (C14N 1.0 section 2.2, "Attribute Nodes").
 /// <https://www.w3.org/TR/2001/REC-xml-c14n-20010315#ProcessingModel>
 fn write_attribute<B: crate::c14n::scratch::Bytes>(
     output: &mut Output<'_, B>,
-    Written {
-        prefix,
-        name,
-        value,
-    }: Written<'_>,
-    form: Form,
+    prefix: Option<&str>,
+    name: &str,
+    value: &str,
 ) -> Result<(), TransformError> {
     output.write_all(b" ")?;
     if let Some(prefix) = prefix {
@@ -770,17 +691,13 @@ fn write_attribute<B: crate::c14n::scratch::Bytes>(
     output.write_all(b"=\"")?;
     let mut plain = 0;
     for (at, byte) in value.bytes().enumerate() {
-        let escaped: &[u8] = match (byte, form) {
-            (b'&', _) => b"&amp;",
-            (b'<', _) => b"&lt;",
-            (b'"', _) => b"&quot;",
-            (b'>', Form::Raw) => b"&gt;",
-            (b'\t', Form::Canonical) => b"&#x9;",
-            (b'\n', Form::Canonical) => b"&#xA;",
-            (b'\r', Form::Canonical) => b"&#xD;",
-            (b'\t', Form::Raw) => b"&#9;",
-            (b'\n', Form::Raw) => b"&#10;",
-            (b'\r', Form::Raw) => b"&#13;",
+        let escaped: &[u8] = match byte {
+            b'&' => b"&amp;",
+            b'<' => b"&lt;",
+            b'"' => b"&quot;",
+            b'\t' => b"&#x9;",
+            b'\n' => b"&#xA;",
+            b'\r' => b"&#xD;",
             _ => continue,
         };
         output.write_all(&value.as_bytes()[plain..at])?;

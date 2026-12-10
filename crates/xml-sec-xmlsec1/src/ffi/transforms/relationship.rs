@@ -173,9 +173,8 @@ unsafe extern "C" fn read_node(
 }
 
 /// Writes the transform's output for the document of `selected` to the
-/// output buffer `out`, under the policy of the run of `ctx`; `fused` tells
-/// whether the inclusive C14N 1.0 right after it takes that output as its
-/// own (see [`canonicalization_after`]).
+/// output buffer `out`, under the policy of the run of `ctx`; `next` is the
+/// canonicalization the chain runs right after the transform, if any.
 ///
 /// # Safety
 /// `selected` is a live node set; `out`'s callbacks are callable; `ctx` is
@@ -185,7 +184,7 @@ unsafe fn render(
     selected: *mut XmlSecNodeSet,
     out: *mut OutputBuffer,
     ctx: *mut XmlSecTransformCtx,
-    fused: bool,
+    next: Option<C14nAlgorithm>,
 ) -> c_int {
     let here = here!("xmlSecTransformRelationshipExecute");
     // Without a context no operation is known, and the work is a verifier's.
@@ -246,48 +245,21 @@ unsafe fn render(
             let historical = policy.transforms.opc_relationship_edition
                 == OpcRelationshipEdition::XmlSecHistorical;
             // SAFETY: by the caller's contract.
-            unsafe {
-                render_under(
-                    selectors,
-                    selected,
-                    out,
-                    &*policy,
-                    (historical, fused),
-                    here,
-                )
-            }
+            unsafe { render_under(selectors, (selected, next), out, &*policy, historical, here) }
         }
         policy::OperationPolicy::Sign(policy) => {
             let policy = with_edition!(policy);
             let historical = policy.transforms.opc_relationship_edition
                 == OpcRelationshipEdition::XmlSecHistorical;
             // SAFETY: by the caller's contract.
-            unsafe {
-                render_under(
-                    selectors,
-                    selected,
-                    out,
-                    &*policy,
-                    (historical, fused),
-                    here,
-                )
-            }
+            unsafe { render_under(selectors, (selected, next), out, &*policy, historical, here) }
         }
         policy::OperationPolicy::Decrypt(policy) => {
             let policy = with_edition!(policy);
             let historical = policy.transforms.opc_relationship_edition
                 == OpcRelationshipEdition::XmlSecHistorical;
             // SAFETY: by the caller's contract.
-            unsafe {
-                render_under(
-                    selectors,
-                    selected,
-                    out,
-                    &*policy,
-                    (historical, fused),
-                    here,
-                )
-            }
+            unsafe { render_under(selectors, (selected, next), out, &*policy, historical, here) }
         }
         // Relationship is an XML Signature transform (libxmlsec1 marks it
         // xmlSecTransformUsageDSigTransform) and an encryption transforms no
@@ -326,10 +298,10 @@ unsafe fn is_full_document(nodes: *mut XmlSecNodeSet) -> bool {
 /// As for [`render`].
 unsafe fn render_under(
     selectors: &Selectors,
-    selected: *mut XmlSecNodeSet,
+    (selected, next): (*mut XmlSecNodeSet, Option<C14nAlgorithm>),
     out: *mut OutputBuffer,
     policy: &(impl xml_sec::document::XmlDocumentPolicy + TransformChainPolicy),
-    (historical, fused): (bool, bool),
+    historical: bool,
     here: errors::Here,
 ) -> c_int {
     // libxmlsec1 writes the historical output from the whole document it
@@ -367,18 +339,19 @@ unsafe fn render_under(
         }
     };
     // ISO/IEC 29500-2 section 13.2.4.24 follows the transform with
-    // canonicalization; the core requires it in the same chain. libxmlsec1
-    // requires nothing after its historical output and writes it raw where
-    // the chain does not canonicalize it next, which the core's historical
-    // edition writes for a chain of the transform alone.
+    // canonicalization, and section 13.2.4.4 admits only inclusive C14N 1.0
+    // there: the core receives the canonicalization the C chain runs next,
+    // or none, and refuses a chain that breaks either rule, as it refuses
+    // one read from XML. libxmlsec1 writes its output on without that check.
+    let canonicalized = next.is_some();
     let transforms = [
         Transform::Relationship(selectors.clone()),
-        Transform::C14n(C14nAlgorithm::new(C14nMode::Inclusive1_0, false)),
+        Transform::C14n(next.unwrap_or(C14nAlgorithm::new(C14nMode::Inclusive1_0, false))),
     ];
-    let transforms = if historical && !fused {
-        &transforms[..1]
-    } else {
+    let transforms = if canonicalized {
         &transforms[..]
+    } else {
+        &transforms[..1]
     };
     // The historical output reads the document as written (its comments,
     // CDATA sections and first declarations), which canonicalization would
@@ -443,16 +416,16 @@ unsafe extern "C" fn push_xml(
         return -1;
     };
     // SAFETY: a Relationship transform of its chain.
-    let after = unsafe { canonicalization_after(transform) };
+    let next = unsafe { next_canonicalization(transform) };
     let render = |nodes, out| {
         // SAFETY: the node set, the output buffer and the context are live
         // for the call.
-        unsafe { render(list, nodes, out, ctx, !after.is_null()) }
+        unsafe { render(list, nodes, out, ctx, next) }
     };
     // SAFETY: a Relationship transform, its chain and context.
     unsafe {
         let through = if historical(ctx) {
-            after
+            canonicalization_after(transform)
         } else {
             std::ptr::null_mut()
         };
@@ -533,17 +506,44 @@ pub(crate) unsafe fn historical_source(
 /// # Safety
 /// `transform` is a valid transform of its chain.
 unsafe fn canonicalization_after(transform: *mut XmlSecTransform) -> *mut XmlSecTransform {
+    // SAFETY: by the caller's contract.
+    let next = unsafe { after_adapters(transform) };
+    // SAFETY: a live transform of the chain.
+    if !next.is_null() && super::builtin::fuses_historical_relationship(unsafe { (*next).id }) {
+        next
+    } else {
+        std::ptr::null_mut()
+    }
+}
+
+/// The canonicalization the chain runs right after `transform`, past the
+/// parser adapters it put before it; `None` when the next transform is not
+/// one.
+///
+/// # Safety
+/// `transform` is a valid transform of its chain.
+unsafe fn next_canonicalization(transform: *mut XmlSecTransform) -> Option<C14nAlgorithm> {
+    // SAFETY: by the caller's contract.
+    let next = unsafe { after_adapters(transform) };
+    // SAFETY: a live transform of the chain.
+    (!next.is_null())
+        .then(|| super::builtin::canonicalization_of(unsafe { (*next).id }))
+        .flatten()
+}
+
+/// The transform right after `transform`, past the parser adapters the chain
+/// put before it, or null.
+///
+/// # Safety
+/// `transform` is a valid transform of its chain.
+unsafe fn after_adapters(transform: *mut XmlSecTransform) -> *mut XmlSecTransform {
     // SAFETY: the chain's links are live, by the caller's contract.
     unsafe {
         let mut next = (*transform).next;
         while !next.is_null() && std::ptr::eq((*next).id, super::parser::xml_parser()) {
             next = (*next).next;
         }
-        if !next.is_null() && super::builtin::fuses_historical_relationship((*next).id) {
-            next
-        } else {
-            std::ptr::null_mut()
-        }
+        next
     }
 }
 
@@ -561,11 +561,11 @@ unsafe extern "C" fn pop_bin(
         return -1;
     };
     // SAFETY: a Relationship transform of its chain.
-    let fused = unsafe { !canonicalization_after(transform).is_null() };
+    let next = unsafe { next_canonicalization(transform) };
     let render = |nodes, out| {
         // SAFETY: the node set, the output buffer and the context are live
         // for the call.
-        unsafe { render(list, nodes, out, ctx, fused) }
+        unsafe { render(list, nodes, out, ctx, next) }
     };
     let target = PopTarget {
         data,

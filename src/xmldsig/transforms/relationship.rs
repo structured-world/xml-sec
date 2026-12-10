@@ -4,7 +4,7 @@ use alloc::string::String;
 use core::{cell::Cell, mem::size_of};
 
 mod historical;
-pub(super) use historical::{Form as HistoricalForm, normalize_in as normalize_historical_in};
+pub(super) use historical::normalize_in as normalize_historical_in;
 
 #[cfg(test)]
 use super::Transform;
@@ -173,12 +173,6 @@ fn invalid(message: &'static str) -> TransformError {
 /// not restrictions on this reusable XMLDSig/XMLEnc transform mechanism.
 /// <https://ecma-international.org/publications-and-standards/standards/ecma-376/>
 pub(crate) fn validate_chain<I: Instruction>(chain: &[I]) -> Result<(), TransformError> {
-    validate_shape(chain, true)
-}
-
-/// One relationship transform with selectors, immediately followed by
-/// canonicalization when `canonicalized`.
-fn validate_shape<I: Instruction>(chain: &[I], canonicalized: bool) -> Result<(), TransformError> {
     let mut seen = false;
     for (index, transform) in chain.iter().enumerate() {
         if let View::Relationship(selectors) = transform.view() {
@@ -187,11 +181,10 @@ fn validate_shape<I: Instruction>(chain: &[I], canonicalized: bool) -> Result<()
             // The normalized XML must immediately be followed by C14N.
             if seen
                 || selectors.is_empty()
-                || (canonicalized
-                    && !matches!(
-                        chain.get(index + 1).map(Instruction::view),
-                        Some(View::C14n(..))
-                    ))
+                || !matches!(
+                    chain.get(index + 1).map(Instruction::view),
+                    Some(View::C14n(..))
+                )
             {
                 return Err(invalid(
                     "each chain permits one relationship transform with selectors, immediately followed by canonicalization",
@@ -207,11 +200,7 @@ pub(crate) fn validate_edition<I: Instruction>(
     chain: &[I],
     edition: OpcRelationshipEdition,
 ) -> Result<(), TransformError> {
-    // A chain read from XML is validated as it is parsed, so only one a
-    // caller built reaches here without a canonicalization after the
-    // transform. libxmlsec1 requires nothing after its historical output and
-    // writes it raw where nothing canonicalizes it.
-    validate_shape(chain, edition != OpcRelationshipEdition::XmlSecHistorical)?;
+    validate_chain(chain)?;
     // 2021 §§10.5.5, 10.5.8.2 and 2012 §13.2.4.4 restrict OPC
     // canonicalization to inclusive C14N 1.0 with/without comments. In 2012,
     // consumers "shall fail the validation" for other methods (M6.34).

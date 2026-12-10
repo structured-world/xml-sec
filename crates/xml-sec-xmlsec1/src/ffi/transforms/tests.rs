@@ -829,7 +829,8 @@ fn bare_fragment_cannot_break_out_of_the_id_literal() {
 
 /// The relationship klass transforms the node set it receives, as the core
 /// canonicalizes its node-set input first: a relationship a preceding
-/// filter removed stays removed although a selector names it.
+/// filter removed stays removed although a selector names it. The chain
+/// canonicalizes the output next, as ISO/IEC 29500-2 requires.
 #[test]
 fn relationship_transform_keeps_the_incoming_selection() {
     let xml =
@@ -858,6 +859,7 @@ fn relationship_transform_keeps_the_incoming_selection() {
             .read_node
             .expect("the klass reads its node");
         assert_eq!(read(transform, nodes::first_child(template), ctx), 0);
+        assert!(!xmlSecTransformCtxCreateAndAppend(ctx, super::builtin::incl_c14n()).is_null());
         assert_eq!(super::ctx::xmlSecTransformCtxXmlExecute(ctx, selection), 0);
         let result = (*ctx).result;
         let output = String::from_utf8(
@@ -965,11 +967,9 @@ fn the_context_flag_selects_the_historical_relationship_output() {
     }
 }
 
-/// An exclusive canonicalization after the historical output is not replaced
-/// by it: only inclusive C14N 1.0 is what that output already is, so the
-/// requested method runs over the parser's reading of the output, which
-/// refuses this part's undeclared attribute prefix, instead of returning the
-/// inclusive octets as if it had run.
+/// An exclusive canonicalization after the Relationship transform is refused,
+/// not replaced by the historical output's inclusive octets: ISO/IEC 29500-2
+/// section 13.2.4.4 admits only inclusive C14N 1.0 there, in every edition.
 #[test]
 fn a_pulled_exclusive_canonicalization_is_not_replaced_by_the_historical_output() {
     let xml = b"<Relationships xmlns:f='urn:f' xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
@@ -1022,7 +1022,7 @@ fn a_pulled_exclusive_canonicalization_is_not_replaced_by_the_historical_output(
                 ctx
             ),
             -1,
-            "the exclusive method ran on its own input: {:?}",
+            "an exclusive method after the transform gave {:?}",
             String::from_utf8_lossy(&chunk[..size])
         );
         crate::ffi::nodeset::xmlSecNodeSetDestroy((*relationship).in_nodes);
@@ -1124,11 +1124,12 @@ fn a_pulled_chain_reads_the_historical_relationship_output() {
     }
 }
 
-/// The tag-removing adapter after the historical output keeps its own
-/// rendering: the output holds no character data, so its text is empty,
-/// not the canonical markup a canonicalization takes past the parser.
+/// A Relationship transform no canonicalization follows is refused, here
+/// with a Base64 decode (its tag-removing adapter) next: ISO/IEC 29500-2
+/// section 13.2.4.24 follows the transform with canonicalization. libxmlsec1
+/// writes its output on without that check.
 #[test]
-fn a_pulled_tag_removing_adapter_renders_the_historical_output_as_text() {
+fn a_relationship_transform_no_canonicalization_follows_is_refused() {
     let xml =
         b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
         <Relationship Id='rId3' Type='urn:t:c' Target='c.xml'/></Relationships>";
@@ -1170,9 +1171,10 @@ fn a_pulled_tag_removing_adapter_renders_the_historical_output_as_text() {
         let mut size = 0;
         assert_eq!(
             super::xmlSecTransformPopBin(text, chunk.as_mut_ptr(), chunk.len(), &raw mut size, ctx),
-            0
+            -1,
+            "{:?}",
+            String::from_utf8_lossy(&chunk[..size])
         );
-        assert_eq!(&chunk[..size], b"");
         crate::ffi::nodeset::xmlSecNodeSetDestroy((*relationship).in_nodes);
         (*relationship).in_nodes = std::ptr::null_mut();
         crate::ffi::nodeset::xmlSecNodeSetDestroy((*text).in_nodes);
@@ -1243,71 +1245,6 @@ fn the_context_max_depth_bounds_the_relationship_walk() {
         };
         assert_eq!(pull(16), 0);
         assert_eq!(pull(1), -1);
-    }
-}
-
-/// A historical Relationship transform no canonicalization follows gives the
-/// octets libxmlsec1 writes, not their canonical form: attributes as written,
-/// the default `TargetMode` last.
-#[test]
-fn a_historical_output_no_canonicalization_follows_is_raw() {
-    let xml =
-        b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
-        <Relationship Type='urn:t:c' Target='c.xml' Id='rId3'/></Relationships>";
-    let selectors =
-        b"<Transform xmlns:m='http://schemas.openxmlformats.org/package/2006/digital-signature'>\
-        <m:RelationshipReference SourceId='rId3'/></Transform>";
-    crate::ffi::tests::own_process();
-    // SAFETY: the registry, documents, transforms and context are used while
-    // live, by this test alone (one process per test).
-    unsafe {
-        assert_eq!(xmlSecTransformIdsInit(), 0);
-        let template =
-            crate::ffi::parser::xmlSecParseMemory(selectors.as_ptr(), selectors.len(), 0);
-        let ctx = xmlSecTransformCtxCreate();
-        (*ctx).flags |= crate::ffi::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY;
-        let decoder = xmlSecTransformCtxCreateAndAppend(ctx, base64());
-        let parser = xmlSecTransformCtxCreateAndAppend(ctx, super::parser::xml_parser());
-        let relationship =
-            xmlSecTransformCtxCreateAndAppend(ctx, super::relationship::relationship());
-        assert!(!parser.is_null());
-        let read = (*super::relationship::relationship())
-            .read_node
-            .expect("the klass reads its node");
-        assert_eq!(read(relationship, nodes::first_child(template), ctx), 0);
-        let encoded = structured_base64::STANDARD
-            .encode(xml)
-            .expect("test encoding");
-        assert_eq!(
-            crate::ffi::buffer::xmlSecBufferSetData(
-                &raw mut (*decoder).in_buf,
-                encoded.as_ptr(),
-                encoded.len()
-            ),
-            0
-        );
-        let mut chunk = [0u8; 4096];
-        let mut size = 0;
-        assert_eq!(
-            super::xmlSecTransformPopBin(
-                relationship,
-                chunk.as_mut_ptr(),
-                chunk.len(),
-                &raw mut size,
-                ctx,
-            ),
-            0
-        );
-        assert_eq!(
-            std::str::from_utf8(&chunk[..size]).expect("UTF-8 output"),
-            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
-             <Relationship Type=\"urn:t:c\" Target=\"c.xml\" Id=\"rId3\" TargetMode=\"Internal\">\
-             </Relationship></Relationships>"
-        );
-        crate::ffi::nodeset::xmlSecNodeSetDestroy((*relationship).in_nodes);
-        (*relationship).in_nodes = std::ptr::null_mut();
-        xmlSecTransformCtxDestroy(ctx);
-        xml_sec_libxml2::document::free(template);
     }
 }
 

@@ -1,5 +1,5 @@
 use super::super::{REL, RelationshipSelector};
-use super::{Form, normalize_in};
+use super::normalize_in;
 use crate::c14n::scratch::Native;
 use crate::xml::dom::Document;
 use crate::xmldsig::transforms::{TransformError, TransformExecutionBudget};
@@ -8,19 +8,10 @@ const TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
 
 fn output(xml: &str, selectors: &[RelationshipSelector]) -> Result<String, TransformError> {
-    output_in(xml, selectors, Form::Canonical)
-}
-
-fn output_in(
-    xml: &str,
-    selectors: &[RelationshipSelector],
-    form: Form,
-) -> Result<String, TransformError> {
     let document = Document::parse(xml).expect("well-formed part");
     let bytes = normalize_in(
         &document,
         selectors,
-        form,
         &TransformExecutionBudget::default(),
         &Native,
     )?;
@@ -306,7 +297,6 @@ fn a_part_read_from_an_entity_is_refused_rather_than_guessed() {
     let result = normalize_in(
         &document,
         &ids(&["a"]),
-        Form::Canonical,
         &TransformExecutionBudget::default(),
         &Native,
     );
@@ -347,7 +337,6 @@ fn the_current_execution_bounds_the_output_at_its_exact_cost() {
         let result = normalize_in(
             &document,
             &selectors,
-            Form::Canonical,
             &TransformExecutionBudget::default(),
             &crate::c14n::scratch::Accounted(&work),
         )
@@ -412,7 +401,6 @@ fn the_walk_stops_at_the_policy_s_relationship_depth() {
         normalize_in(
             &document,
             &ids(&["a"]),
-            Form::Canonical,
             &TransformExecutionBudget::from_resources(&resources),
             &Native,
         )
@@ -422,29 +410,5 @@ fn the_walk_stops_at_the_policy_s_relationship_depth() {
     assert!(
         format!("{refused:?}").contains("relationship transform depth"),
         "{refused:?}"
-    );
-}
-
-#[test]
-fn the_raw_output_is_written_as_libxmlsec1_serializes_it() {
-    // Without a canonicalization next, the output is the octets libxmlsec1
-    // writes: a comment outside the root as its element, each element's
-    // first declaration even where it repeats the one in scope, attributes
-    // as written with the default TargetMode last, and values escaped with
-    // decimal references and `&gt;` (upstream relationship.c).
-    let xml = format!(
-        "<!--top--><Relationships xmlns=\"{REL}\"><f:e xmlns:f=\"urn:f\" z=\"1\" a=\"x&#9;&gt;y\"><g xmlns=\"urn:f\"/></f:e><Relationship Type=\"urn:t\" Target=\"a\" Id=\"a\"/></Relationships>"
-    );
-    assert_eq!(
-        output_in(&xml, &ids(&["a"]), Form::Raw).expect("a raw output"),
-        format!(
-            "<comment></comment><Relationships xmlns=\"{REL}\"><e xmlns=\"urn:f\" z=\"1\" a=\"x&#9;&gt;y\"><g xmlns=\"urn:f\"></g></e><Relationship Type=\"urn:t\" Target=\"a\" Id=\"a\" TargetMode=\"Internal\"></Relationship></Relationships>"
-        )
-    );
-    // A root no selector names leaves empty raw octets, not a refusal.
-    let root = format!("<Relationship xmlns=\"{REL}\" Id=\"a\" Type=\"urn:t\" Target=\"a\"/>");
-    assert_eq!(
-        output_in(&root, &ids(&["b"]), Form::Raw).expect("empty raw octets"),
-        ""
     );
 }

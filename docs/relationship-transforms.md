@@ -64,15 +64,6 @@ transform refuses that part. A node-set input must stand for the whole
 document, as libxmlsec1 master requires. A tab or line break in a
 relationship `Type` or `Target` stays refused, as in the ECMA editions.
 
-libxmlsec1 requires nothing after the transform. A chain read from XML still
-needs inclusive C14N 1.0 next; a chain a caller builds (through
-`execute_transforms_with_policy` or the C library) may omit it under this
-edition and then gets the octets libxmlsec1 writes: every node in document
-order (a comment outside the root included), attributes as written with the
-default `TargetMode` last, each element's first declaration even where it
-repeats the default in scope, and values escaped with decimal references and
-`&gt;`.
-
 A request selects the edition only where the policy lists it in
 `request_selections.opc_relationship_editions`; the `XmlSecCompatible`
 profile lists it for verification, signing and decryption, the others do not:

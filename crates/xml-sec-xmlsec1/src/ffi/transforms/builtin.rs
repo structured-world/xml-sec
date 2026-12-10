@@ -732,6 +732,12 @@ pub(crate) fn remove_xml_tags_c14n() -> *const XmlSecTransformKlass {
     &raw const REMOVE_XML_TAGS_C14N
 }
 
+/// The core algorithm of the C14N klass `id`; `None` for any other klass,
+/// the tag-removing adapter included.
+pub(crate) fn canonicalization_of(id: *const XmlSecTransformKlass) -> Option<C14nAlgorithm> {
+    algorithm_of(id).map(|(mode, comments)| C14nAlgorithm::new(mode, comments))
+}
+
 /// Whether `id` is the canonicalization the historical Relationship output
 /// already is: inclusive C14N 1.0, with or without comments (the output has
 /// no comment). ISO/IEC 29500-2 section 13.2.4.4 admits no other method
