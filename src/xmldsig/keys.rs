@@ -2111,6 +2111,10 @@ impl DefaultKeyResolver {
                 continue;
             }
             // Under a policy that skips them, what it does not permit is absent.
+            // Verification's document read already passes over such children
+            // before parsing them (`SourceContext::skipping`), so a malformed
+            // one never reaches here; this covers a KeyInfo handed to the
+            // resolver directly.
             if document_sources && !key_info_source_permitted(source, policy.key_sources) {
                 continue;
             }

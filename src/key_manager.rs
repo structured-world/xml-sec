@@ -740,6 +740,11 @@ impl InventoryVerificationResolver<'_> {
             })
             .into_iter()
             .flat_map(|info| &info.sources)
+            // A document source the policy does not permit is absent, its
+            // revocation evidence included.
+            .filter(|source| {
+                crate::xmldsig::keys::key_info_source_permitted(source, policy.key_sources)
+            })
             .filter_map(|source| match source {
                 KeyInfoSource::X509Data(data) => Some(data.crls.as_slice()),
                 _ => None,
