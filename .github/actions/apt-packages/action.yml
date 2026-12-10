@@ -42,11 +42,40 @@ runs:
           fi
           sudo timeout --kill-after=30 $(($1 < remaining ? $1 : remaining)) apt-get "${options[@]}" "${@:2}"
         }
+        # Some hosted runners come up with no Ubuntu archive among their apt
+        # sources, only third-party ones, so no attempt could find a distro
+        # package. When the index holds no ubuntu.com site, the standard
+        # archive for this release and architecture is added as a source.
+        archive_source() {
+          local sites codename uri keyring
+          sites=$(apt-get indextargets --format '$(SITE)')
+          if [[ "$sites" == *ubuntu.com* ]]; then
+            return 0
+          fi
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          case "$(dpkg --print-architecture)" in
+            amd64 | i386) uri=http://archive.ubuntu.com/ubuntu ;;
+            *) uri=http://ports.ubuntu.com/ubuntu-ports ;;
+          esac
+          # The keyring the release ships, under either extension.
+          keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          if [ ! -f "$keyring" ]; then
+            keyring=/usr/share/keyrings/ubuntu-archive-keyring.pgp
+          fi
+          echo "::warning::no Ubuntu archive among the apt sources; adding $uri"
+          printf 'Types: deb\nURIs: %s\nSuites: %s %s-updates %s-security\nComponents: main universe\nSigned-By: %s\n' \
+            "$uri" "$codename" "$codename" "$codename" "$keyring" |
+            sudo tee /etc/apt/sources.list.d/ubuntu-archive.sources > /dev/null
+          bounded 120 update
+        }
         attempt=1
-        until { [ "${APT_INDEX_REFRESHED:-}" = 1 ] || bounded 120 update; } &&
+        until { [ "${APT_INDEX_REFRESHED:-}" = 1 ] || { bounded 120 update && archive_source; }; } &&
           bounded 300 "${install[@]}" "${packages[@]}"; do
           if [ "$attempt" -ge 3 ]; then
             echo "::error::apt-get failed $attempt times"
+            # The sources apt read, for the next diagnosis.
+            ls -l /etc/apt/sources.list.d/ || true
+            cat /etc/apt/sources.list.d/*.sources /etc/apt/sources.list "$MIRRORS" 2> /dev/null || true
             exit 1
           fi
           attempt=$((attempt + 1))
