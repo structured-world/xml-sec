@@ -292,3 +292,72 @@ fn a_recipient_key_info_s_skipped_source_is_not_read() {
     }
     assert!(inspect(false).is_err());
 }
+
+/// A document signed with the RSA test key under no `KeyInfo`, given a
+/// `KeyInfo` holding `children` (under the signer's prefix, as `{p}`)
+/// followed by the signing key's `DEREncodedKeyValue`, and `objects` after it.
+fn signed_with_key_info(children: &str, objects: &str) -> String {
+    let key = RsaSigningKey::from_pkcs8_pem(
+        &std::fs::read_to_string("tests/fixtures/keys/rsa/rsa-2048-key.pem").unwrap(),
+    )
+    .unwrap();
+    let builder = SignatureBuilder::new(
+        C14nAlgorithm::new(C14nMode::Inclusive1_0, false),
+        SignatureAlgorithm::RsaSha256,
+    )
+    .add_reference(
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("")
+            .transform(Transform::Enveloped),
+    );
+    let signed = SignContext::new(&key)
+        .sign_with_builder("<root/>", &builder)
+        .unwrap()
+        .output;
+    let spki: String = std::fs::read_to_string("tests/fixtures/keys/rsa/rsa-2048-pubkey.pem")
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let value_end = signed.rfind("SignatureValue>").unwrap() + "SignatureValue>".len();
+    let close = signed[..value_end].rfind("</").unwrap();
+    let prefix = &signed[close + 2..value_end - "SignatureValue>".len()];
+    format!(
+        "{}<{prefix}KeyInfo>{}<dsig11:DEREncodedKeyValue xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\">{spki}</dsig11:DEREncodedKeyValue></{prefix}KeyInfo>{}{}",
+        &signed[..value_end],
+        children.replace("{p}", prefix),
+        objects.replace("{p}", prefix),
+        &signed[value_end..]
+    )
+}
+
+#[test]
+fn a_retrieved_x509_data_is_skipped_with_x509_data() {
+    // A permitted RetrievalMethod names a malformed X509Data in the
+    // document: with X509Data skipped it is not read, and the
+    // DEREncodedKeyValue verifies; with X509Data refused instead, the
+    // operation does not verify through it.
+    let signed = signed_with_key_info(
+        "<{p}RetrievalMethod URI=\"#bad\" Type=\"http://www.w3.org/2000/09/xmldsig#X509Data\"/>",
+        "<{p}Object><{p}X509Data Id=\"bad\"><{p}X509Certificate>!</{p}X509Certificate></{p}X509Data></{p}Object>",
+    );
+    let resolver = DefaultKeyResolver::default();
+    let verify = |skip: bool| {
+        let mut policy = VerificationPolicy::default();
+        policy.key_trust.mode = VerificationTrustMode::CryptographicOnly;
+        policy.key_sources.remove(KeySourceKind::X509Data);
+        policy.key_sources.set_skip_disabled(skip);
+        VerifyContext::new()
+            .policy(policy)
+            .key_resolver(&resolver)
+            .verify(&signed)
+    };
+    let skipped = verify(true);
+    assert!(
+        skipped
+            .as_ref()
+            .is_ok_and(|result| result.status == DsigStatus::Valid),
+        "{skipped:?}"
+    );
+    assert!(verify(false).map_or(true, |result| result.status != DsigStatus::Valid));
+}

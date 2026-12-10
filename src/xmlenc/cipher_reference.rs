@@ -544,10 +544,13 @@ impl<'a> CipherReferenceContext<'a> {
                 .map_err(|error| {
                     XmlEncError::InvalidStructure(format!("cipher reference XML Base: {error}"))
                 })?;
-            // The URI as resolved is held to the reference classes: a relative
-            // URI under a remote xml:base names a remote resource. Key
+            // The URI as resolved is held to the reference classes by its
+            // location: a relative URI under a remote xml:base names a remote
+            // resource, and `.` without a base resolves to "", still a local
+            // URI rather than the empty same-document reference. Key
             // retrievals sharing these resources keep their own URI policy.
-            if !self.policy.uris.references.allows(&absolute) {
+            let location = crate::xmldsig::ExternalUriLocation::of(&absolute);
+            if !self.policy.uris.references.allows_location(location) {
                 return Err(crate::xmldsig::TransformError::Policy(
                     crate::policy::PolicyViolation::Uri {
                         operation: "cipher reference",
@@ -555,6 +558,14 @@ impl<'a> CipherReferenceContext<'a> {
                     },
                 )
                 .into());
+            }
+            // An external CipherReference names a resource, never this
+            // document: a resolution that leaves only "" or a fragment would
+            // otherwise select same-document input.
+            if absolute.is_empty() || absolute.starts_with('#') {
+                return Err(XmlEncError::InvalidStructure(
+                    "an external cipher reference resolves to no external resource".into(),
+                ));
             }
             // A listing reads no ciphertext; one the caller has not supplied
             // is recorded and stands empty, unless dereferencing would refuse

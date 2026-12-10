@@ -437,6 +437,24 @@ fn a_cipher_reference_under_a_remote_base_is_remote() {
         decrypt(&local).unwrap().output,
         DecryptedContent::Bytes(b"external ciphertext".to_vec())
     );
+    // `.` without a base resolves to "": a local URI, refused by a
+    // remote-only policy, and never the document itself under a local one.
+    let dot = local.replace("URI=\"cipher.bin\"", "URI=\".\"");
+    let mut remote_only = DecryptionPolicy::default();
+    remote_only.uris.references = UriTypeSet::SAME_DOCUMENT.with_external_locations(false, true);
+    let refused = DecryptContext::new(&resolver)
+        .policy(remote_only)
+        .external_resources(&resources)
+        .decrypt(&dot);
+    assert!(
+        format!("{refused:?}").contains("resolved reference URI location is not permitted"),
+        "{refused:?}"
+    );
+    let refused = decrypt(&dot);
+    assert!(
+        format!("{refused:?}").contains("resolves to no external resource"),
+        "{refused:?}"
+    );
 }
 
 #[test]

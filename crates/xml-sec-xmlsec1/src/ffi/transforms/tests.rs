@@ -965,6 +965,73 @@ fn the_context_flag_selects_the_historical_relationship_output() {
     }
 }
 
+/// An exclusive canonicalization after the historical output is not replaced
+/// by it: only inclusive C14N 1.0 is what that output already is, so the
+/// requested method runs over the parser's reading of the output, which
+/// refuses this part's undeclared attribute prefix, instead of returning the
+/// inclusive octets as if it had run.
+#[test]
+fn a_pulled_exclusive_canonicalization_is_not_replaced_by_the_historical_output() {
+    let xml = b"<Relationships xmlns:f='urn:f' xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
+        <f:x f:a='1'/><Relationship Id='rId3' Type='urn:t:c' Target='c.xml'/></Relationships>";
+    let selectors =
+        b"<Transform xmlns:m='http://schemas.openxmlformats.org/package/2006/digital-signature'>\
+        <m:RelationshipReference SourceId='rId3'/></Transform>";
+    crate::ffi::tests::own_process();
+    // SAFETY: the registry, documents, transforms and context are used while
+    // live, by this test alone (one process per test).
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let template =
+            crate::ffi::parser::xmlSecParseMemory(selectors.as_ptr(), selectors.len(), 0);
+        let ctx = xmlSecTransformCtxCreate();
+        (*ctx).flags |= crate::ffi::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY;
+        let decoder = xmlSecTransformCtxCreateAndAppend(ctx, base64());
+        let parser = xmlSecTransformCtxCreateAndAppend(ctx, super::parser::xml_parser());
+        let relationship =
+            xmlSecTransformCtxCreateAndAppend(ctx, super::relationship::relationship());
+        let read = (*super::relationship::relationship())
+            .read_node
+            .expect("the klass reads its node");
+        assert_eq!(read(relationship, nodes::first_child(template), ctx), 0);
+        let adapter = xmlSecTransformCtxCreateAndAppend(ctx, super::parser::xml_parser());
+        let exclusive = xmlSecTransformCtxCreateAndAppend(
+            ctx,
+            super::builtin::xmlSecTransformExclC14NGetKlass(),
+        );
+        assert!(!parser.is_null() && !adapter.is_null() && !exclusive.is_null());
+        let encoded = structured_base64::STANDARD
+            .encode(xml)
+            .expect("test encoding");
+        assert_eq!(
+            crate::ffi::buffer::xmlSecBufferSetData(
+                &raw mut (*decoder).in_buf,
+                encoded.as_ptr(),
+                encoded.len()
+            ),
+            0
+        );
+        let mut chunk = [0u8; 4096];
+        let mut size = 0;
+        assert_eq!(
+            super::xmlSecTransformPopBin(
+                exclusive,
+                chunk.as_mut_ptr(),
+                chunk.len(),
+                &raw mut size,
+                ctx
+            ),
+            -1,
+            "the exclusive method ran on its own input: {:?}",
+            String::from_utf8_lossy(&chunk[..size])
+        );
+        crate::ffi::nodeset::xmlSecNodeSetDestroy((*relationship).in_nodes);
+        (*relationship).in_nodes = std::ptr::null_mut();
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::document::free(template);
+    }
+}
+
 /// A pulled chain reaches the historical output as a pushed one does: the
 /// explicit canonicalization takes it from the Relationship transform, past
 /// the parser that would refuse its undeclared attribute prefix, in chunks.

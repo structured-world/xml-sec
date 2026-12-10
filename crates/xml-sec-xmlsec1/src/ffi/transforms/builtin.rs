@@ -732,19 +732,12 @@ pub(crate) fn remove_xml_tags_c14n() -> *const XmlSecTransformKlass {
     &raw const REMOVE_XML_TAGS_C14N
 }
 
-/// Whether `id` is a canonicalization klass: one of the C14N 1.0, 1.1 and
-/// exclusive klasses, with or without comments.
-pub(crate) fn is_canonicalization(id: *const XmlSecTransformKlass) -> bool {
-    [
-        &raw const INCL_C14N,
-        &raw const INCL_C14N_WITH_COMMENTS,
-        &raw const INCL_C14N11,
-        &raw const INCL_C14N11_WITH_COMMENTS,
-        &raw const EXCL_C14N,
-        &raw const EXCL_C14N_WITH_COMMENTS,
-    ]
-    .into_iter()
-    .any(|klass| std::ptr::eq(id, klass))
+/// Whether `id` is the canonicalization the historical Relationship output
+/// already is: inclusive C14N 1.0, with or without comments (the output has
+/// no comment). ISO/IEC 29500-2 section 13.2.4.4 admits no other method
+/// after the transform; another klass runs as requested over the output.
+pub(crate) fn fuses_historical_relationship(id: *const XmlSecTransformKlass) -> bool {
+    matches!(algorithm_of(id), Some((C14nMode::Inclusive1_0, _)))
 }
 
 macro_rules! klass_getter {
@@ -1294,7 +1287,7 @@ unsafe extern "C" fn c14n_pop_bin(
     unsafe {
         // Only a canonicalization gives the historical output's octets back;
         // the tag-removing adapter keeps its own rendering.
-        let source = if is_canonicalization(id) {
+        let source = if fuses_historical_relationship(id) {
             relationship::historical_source(transform, ctx)
         } else {
             std::ptr::null_mut()

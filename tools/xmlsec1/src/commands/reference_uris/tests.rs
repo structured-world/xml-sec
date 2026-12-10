@@ -104,6 +104,10 @@ fn local_keys_name_files_as_libxmlsec1_opens_them() {
     assert_eq!(path("file:/tmp/a.xml").as_deref(), Some("/tmp/a.xml"));
     assert_eq!(path("file://host/tmp/a.xml"), None);
     assert_eq!(path("file:///tmp/a%2"), None);
+    // An escape is `%` and two hexadecimal digits (RFC 3986 section 2.1):
+    // `%+A` is malformed, though a sign-accepting parse would read it.
+    assert_eq!(path("file:///tmp/a%+Ab"), None);
+    assert_eq!(path("file:///tmp/a%0Ab").as_deref(), Some("/tmp/a\nb"));
     assert_eq!(path("https://example.org/a.xml"), None);
     assert_eq!(path("urn:payload"), None);
 }
@@ -117,6 +121,10 @@ fn a_local_file_is_read_up_to_one_past_the_limit() {
     assert_eq!(read_local(&key, 64).as_deref(), Some(&b"0123456789"[..]));
     // One octet past the limit, which the operation refuses.
     assert_eq!(read_local(&key, 4).map(|bytes| bytes.len()), Some(5));
+    // The buffer holds no more capacity than those octets, so charging the
+    // octets read charges what was allocated.
+    assert!(read_local(&key, 4).is_some_and(|bytes| bytes.capacity() <= 5));
+    assert!(read_local(&key, 64).is_some_and(|bytes| bytes.capacity() <= 11));
     assert_eq!(read_local(&key.replace("a%20b", "missing"), 64), None);
     assert_eq!(read_local("https://example.org/a", 64), None);
 }
@@ -230,4 +238,47 @@ fn a_mapped_uri_is_never_read_from_disk() {
     let context = xml_sec::xmldsig::VerifyContext::new().policy(policy);
     let keys = super::local_reference_keys((uris, &request), &context, &document).unwrap();
     assert_eq!(keys, ["other.bin"]);
+}
+
+#[test]
+fn a_local_file_two_references_name_is_read_and_charged_once() {
+    // The signing listing names the file once per Reference; it is read and
+    // charged once, as an explicit --url-map would be.
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("part.bin");
+    std::fs::write(&file, b"0123456789").unwrap();
+    let key = format!("file://{}", file.to_str().unwrap());
+    let reference = format!(
+        concat!(
+            r#"<Reference URI="{key}"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+            r#"<DigestValue/></Reference>"#
+        ),
+        key = key
+    );
+    let template = format!(
+        concat!(
+            r#"<root><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+            r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+            r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+            "{r}{r}</SignedInfo><SignatureValue/></Signature></root>"
+        ),
+        r = reference
+    );
+    let document = xml_sec::XmlDocument::parse(template).unwrap();
+    let mut policy = xml_sec::policy::SigningPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    let resources = policy.resources.clone();
+    let listing = xml_sec::xmldsig::SignContext::without_key().policy(policy);
+    let request = invocation(&["sign", "in.xml"]);
+    let mut mapped = std::collections::BTreeMap::new();
+    let mut budget = super::super::ExternalMaterialBudget::new(1 << 20);
+    super::add_signing_local_resources(
+        (listing, &request),
+        &document,
+        (&resources, None),
+        (&mut mapped, &mut budget),
+    )
+    .unwrap();
+    assert_eq!(mapped.len(), 1);
+    assert_eq!(budget.remaining(), (1 << 20) - 10);
 }

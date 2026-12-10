@@ -177,6 +177,16 @@ fn id_and_type_match_by_local_name_in_any_namespace() {
     );
     assert!(by_type.contains("Target=\"z\""), "{by_type}");
     assert!(!by_type.contains("Target=\"q\""), "{by_type}");
+    // The qualified r:Type selects its record too.
+    let by_qualified_type = written(&xml, &[RelationshipSelector::SourceType("urn:t".into())]);
+    assert!(
+        by_qualified_type.contains("Target=\"q\""),
+        "{by_qualified_type}"
+    );
+    assert!(
+        !by_qualified_type.contains("Target=\"z\""),
+        "{by_qualified_type}"
+    );
 }
 
 #[test]

@@ -442,15 +442,18 @@ impl<'scope, 'inputs, W: Work, Q: Work> SelectedSignature<'_, '_, 'scope, 'input
         )
         .map_err(super::super::uri::map_xml_base_execution_error)
         .map_err(|error| DsigError::Reference(ReferenceProcessingError::UriDereference(error)))?;
-        // The location is the resolved URI's: a relative URI under a remote
-        // xml:base is remote.
+        // The written URI is external, so its resolution is judged by its
+        // location only: a relative URI under a remote xml:base is remote,
+        // and `.` without a base resolves to "", a local URI rather than the
+        // empty same-document reference.
+        let location = crate::xmldsig::ExternalUriLocation::of(resolved.as_str());
         if !self
             .session
             .context
             .policy
             .uris
             .references
-            .allows(resolved.as_str())
+            .allows_location(location)
         {
             return Err(crate::policy::PolicyViolation::Uri {
                 operation: "extension reference resolution",

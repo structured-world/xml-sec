@@ -4712,6 +4712,27 @@ impl KeyInfoReferencePolicy for crate::policy::VerificationPolicy {
     }
 }
 
+/// Whether a `RetrievalMethod` of `resource_type` is followed under `policy`:
+/// refused or skipped as a source before anything it names is read, and
+/// skipped too when it retrieves `X509Data` a skipping policy passes over,
+/// as it passes over a direct `X509Data`.
+fn retrieval_followed<P: KeyInfoReferencePolicy>(
+    policy: &P,
+    resource_type: Option<&str>,
+) -> Result<bool, crate::policy::PolicyViolation> {
+    if !policy.retrieval_method_source()? {
+        return Ok(false);
+    }
+    let retrieves_x509 = matches!(
+        resource_type,
+        Some(
+            "http://www.w3.org/2000/09/xmldsig#rawX509Certificate"
+                | "http://www.w3.org/2000/09/xmldsig#X509Data"
+        )
+    );
+    Ok(!(retrieves_x509 && skips_x509_data(policy.key_source_skipping())))
+}
+
 /// Whether a `KeyInfo` read under `skipping` passes over `X509Data`, so its
 /// selector digests are neither read nor checked.
 fn skips_x509_data(skipping: Option<crate::policy::KeySourcePolicy>) -> bool {
@@ -6178,8 +6199,7 @@ fn materialize_retrieval_methods_with_budgets<P: KeyInfoReferencePolicy>(
             materialized_origins.extend(origin);
             continue;
         };
-        // Refused or skipped before anything it names is read.
-        if !policy.retrieval_method_source()? {
+        if !retrieval_followed(policy, resource_type.as_deref())? {
             continue;
         }
 

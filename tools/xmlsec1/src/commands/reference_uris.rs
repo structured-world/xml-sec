@@ -237,8 +237,11 @@ pub(super) fn add_signing_local_resources(
         .map_err(|error| CommandError::Signature(error.to_string()))?;
     let named = mapped_uris(invocation);
     for resource in needed {
+        // The listing names a resource once per Reference; one read and one
+        // charge serve every Reference to it.
         if resource.kind != xml_sec::xmldsig::ExternalResourceKind::Reference
             || named.contains(resource.key.as_str())
+            || mapped.contains_key(&resource.key)
         {
             continue;
         }
@@ -296,15 +299,39 @@ fn local_path(key: &str) -> Option<String> {
 /// The octets of the local resource `key`, a relative path read from the
 /// working directory as libxmlsec1 opens it, at most `most` of them and one
 /// more, which the operation refuses; `None` when `key` names no readable
-/// local file.
+/// local file. The buffer never holds more capacity than those `most + 1`
+/// octets: it starts at the file's size and grows within that bound, so a
+/// caller charging the octets read charges what is allocated.
 pub(super) fn read_local(key: &str, most: usize) -> Option<Vec<u8>> {
+    const CHUNK: usize = 8192;
     let path = local_path(key)?;
+    let mut file = File::open(path).ok()?;
+    let bound = most.checked_add(1)?;
+    // Metadata sizes the buffer once; a file that grows while read still
+    // stops at the bound.
+    let size = file
+        .metadata()
+        .ok()
+        .and_then(|metadata| usize::try_from(metadata.len()).ok())
+        .unwrap_or(0);
     let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(u64::try_from(most).ok()?.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .ok()?;
+    bytes.try_reserve_exact(size.min(bound)).ok()?;
+    let mut chunk = [0_u8; CHUNK];
+    while bytes.len() < bound {
+        let room = bound - bytes.len();
+        let count = file.read(&mut chunk[..room.min(CHUNK)]).ok()?;
+        if count == 0 {
+            break;
+        }
+        if bytes.capacity() - bytes.len() < count {
+            let grown = bytes
+                .capacity()
+                .checked_mul(2)
+                .map_or(bound, |doubled| doubled.max(bytes.len() + count).min(bound));
+            bytes.try_reserve_exact(grown - bytes.len()).ok()?;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
     Some(bytes)
 }
 
@@ -316,7 +343,11 @@ fn percent_decode(path: &str) -> Option<String> {
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at] == b'%' {
-            let hex = path.get(at + 1..at + 3)?;
+            // Two hexadecimal digits, nothing else: a radix parse alone also
+            // takes a sign (`%+A`).
+            let hex = path
+                .get(at + 1..at + 3)
+                .filter(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
             decoded.push(u8::from_str_radix(hex, 16).ok()?);
             at += 3;
         } else {

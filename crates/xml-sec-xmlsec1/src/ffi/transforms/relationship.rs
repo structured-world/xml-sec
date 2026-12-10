@@ -489,7 +489,7 @@ unsafe fn canonicalization_after(transform: *mut XmlSecTransform) -> *mut XmlSec
         while !next.is_null() && std::ptr::eq((*next).id, super::parser::xml_parser()) {
             next = (*next).next;
         }
-        if !next.is_null() && super::builtin::is_canonicalization((*next).id) {
+        if !next.is_null() && super::builtin::fuses_historical_relationship((*next).id) {
             next
         } else {
             std::ptr::null_mut()

@@ -600,11 +600,14 @@ fn open_element<'a, B: crate::c14n::scratch::Bytes, S: Scratch, D: Storage>(
         if relationship
             && matches!(attribute.name(), "Type" | "Target")
             && matches!(attribute.namespace(), None | Some(REL))
-            && attribute.value().contains(['\t', '\n', '\r'])
         {
-            return Err(invalid(
-                "relationship Type and Target must not hold tabs or line breaks",
-            ));
+            // The value is charged before it is scanned.
+            budget.node_filter.charge(attribute.value().len())?;
+            if attribute.value().contains(['\t', '\n', '\r']) {
+                return Err(invalid(
+                    "relationship Type and Target must not hold tabs or line breaks",
+                ));
+            }
         }
     }
     while attributes.pop().is_some() {}

@@ -191,6 +191,22 @@ fn reachable_reference_keys<'a>(
     keys.into_iter().collect()
 }
 
+/// Whether every `Transform` of the `Reference` element `reference` is a
+/// canonicalization (none at all counts), the only chains that can
+/// authenticate a Manifest.
+fn canonicalizes_only(reference: crate::xml::dom::Node<'_, '_>) -> bool {
+    reference
+        .children()
+        .filter(|child| child.has_tag_name((super::XMLDSIG_NS, "Transforms")))
+        .flat_map(crate::xml::dom::Node::children)
+        .filter(|child| child.has_tag_name((super::XMLDSIG_NS, "Transform")))
+        .all(|transform| {
+            transform
+                .attribute("Algorithm")
+                .is_some_and(|uri| crate::c14n::C14nAlgorithm::from_uri(uri).is_some())
+        })
+}
+
 /// Records what the `Reference` element `reference` names: an external
 /// resource's key, resolved under `budget` (left out when it cannot be),
 /// or, for an ID-based same-document URI, its target as a region where an
@@ -209,7 +225,11 @@ fn visit_reference<'a>(
         return;
     };
     if crate::xmldsig::uri::dereferences_in_document(uri) {
-        if uri.is_empty() || uri.starts_with("#xpointer(/)") {
+        // Only an ID-based reference whose transforms are all
+        // canonicalizations can authenticate a Manifest (a filtering
+        // transform may remove what it covers), so only such a target is a
+        // region worth listing.
+        if uri.is_empty() || uri.starts_with("#xpointer(/)") || !canonicalizes_only(reference) {
             return;
         }
         if let Some(target) = resolver
