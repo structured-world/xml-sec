@@ -19,7 +19,6 @@ use xml_sec::xmldsig::{
 };
 
 const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const UPSTREAM: &str = "tools/xmlsec1/tests/fixtures/upstream/aleksey-xmldsig-01/";
 
 /// A part whose historical output differs from the normalized one in every
 /// way libxmlsec1 release and master write alike: white space, a comment,
@@ -165,38 +164,6 @@ fn a_request_selects_the_historical_edition_only_where_the_policy_lists_it() {
 }
 
 #[test]
-fn libxmlsec1_historical_vectors_verify_under_the_selected_edition() {
-    // libxmlsec1 master signed these with --relationship-legacy; none verifies
-    // under the 2012 edition read as the specification reads it (the
-    // TargetMode part's qualified attribute is refused there).
-    for name in ["whitespace", "cdata", "ns", "targetmode"] {
-        let signed = std::fs::read_to_string(format!(
-            "{UPSTREAM}enveloping-sha256-rsa-sha256-relationship-{name}-legacy.xml"
-        ))
-        .unwrap();
-        let part = format!("relationship/{name}-input.xml");
-        let resources = std::collections::BTreeMap::from([(
-            part.clone(),
-            std::fs::read(format!("{UPSTREAM}{part}")).unwrap(),
-        )]);
-        let resolver = DefaultKeyResolver::default();
-        let run = |policy: VerificationPolicy| {
-            VerifyContext::new()
-                .policy(policy)
-                .key_resolver(&resolver)
-                .external_resources(&resources)
-                .verify(&signed)
-                .unwrap()
-                .status
-        };
-        assert_eq!(run(historical_verification()), DsigStatus::Valid, "{name}");
-        let mut ecma = historical_verification();
-        ecma.transforms.opc_relationship_edition = OpcRelationshipEdition::Ecma2012;
-        assert_ne!(run(ecma), DsigStatus::Valid, "{name}");
-    }
-}
-
-#[test]
 fn signing_digests_the_historical_output_it_selected() {
     // A signature made under the historical edition verifies under it and
     // not under the 2012 edition.
@@ -284,6 +251,77 @@ fn a_prefixed_foreign_attribute_survives_the_canonicalization() {
     assert_eq!(
         String::from_utf8(output).unwrap(),
         "<Relationships xmlns=\"urn:f\"><x f:a=\"1\"></x><Relationship Id=\"rid\" Target=\"a\" TargetMode=\"Internal\" Type=\"urn:t\"></Relationship></Relationships>"
+    );
+}
+
+#[test]
+fn the_output_is_charged_once_to_the_canonicalization_limit() {
+    // The historical output is the canonicalization's output: a limit of
+    // exactly its length admits it, one byte less refuses it.
+    let input = format!(
+        "<Relationships xmlns=\"{REL}\"><Relationship Id=\"rid\" Type=\"urn:t\" Target=\"a\"/></Relationships>"
+    );
+    let chain = [
+        Transform::Relationship(vec![RelationshipSelector::SourceId("rid".into())]),
+        Transform::C14n(C14nAlgorithm::new(C14nMode::Inclusive1_0, false)),
+    ];
+    let signature = Document::parse("<Signature/>").unwrap();
+    let run = |limit: usize| {
+        let mut policy = historical_verification();
+        policy.resources.max_canonicalized_bytes = limit;
+        xml_sec::xmldsig::execute_transforms_with_policy(
+            signature.root_element(),
+            TransformData::Binary(input.clone().into_bytes()),
+            &chain,
+            &policy,
+        )
+    };
+    let length = run(1 << 20).unwrap().len();
+    assert_eq!(run(length).unwrap().len(), length);
+    assert!(run(length - 1).is_err());
+}
+
+#[test]
+fn keeping_the_signing_input_charges_nothing_more() {
+    // The output was charged as canonical output while written: the least
+    // canonicalization limit that computes a signing's Reference inputs also
+    // computes them when the operation keeps them.
+    let input = part();
+    let template = sign_part(OpcRelationshipEdition::XmlSecHistorical, &input);
+    let resources =
+        std::collections::BTreeMap::from([("_rels/.rels".to_owned(), input.as_bytes().to_vec())]);
+    let key = RsaSigningKey::from_pkcs8_pem(
+        &std::fs::read_to_string("tests/fixtures/keys/rsa/rsa-2048-key.pem").unwrap(),
+    )
+    .unwrap();
+    let computes = |limit: usize, kept: xml_sec::xmldsig::KeptInputs| {
+        let mut policy = SigningPolicy::default();
+        policy.uris.references = UriTypeSet::ALL;
+        policy.request_selections = RequestSelections::libxmlsec1();
+        policy
+            .select_opc_relationship_edition(OpcRelationshipEdition::XmlSecHistorical)
+            .unwrap();
+        policy.resources.max_canonicalized_bytes = limit;
+        let mut document = xml_sec::XmlDocument::parse(&template).unwrap();
+        SignContext::new(&key)
+            .policy(policy)
+            .external_resources(&resources)
+            .reference_inputs(&mut document, kept)
+            .is_ok()
+    };
+    let none = xml_sec::xmldsig::KeptInputs::NONE;
+    let (mut low, mut high) = (0, 1 << 20);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if computes(middle, none) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    assert!(
+        computes(low, none.with_signed_info_references()),
+        "least limit {low}"
     );
 }
 

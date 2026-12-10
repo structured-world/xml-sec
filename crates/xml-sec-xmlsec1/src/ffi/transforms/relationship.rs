@@ -446,6 +446,33 @@ unsafe fn historical(ctx: *mut XmlSecTransformCtx) -> bool {
     edition == OpcRelationshipEdition::XmlSecHistorical
 }
 
+/// The Relationship transform before the canonicalization `transform`, past
+/// the parser adapters the chain put between them, when its run writes the
+/// historical output; null otherwise. That output already is the
+/// canonicalization's, so a pull takes it from there (see
+/// [`canonicalization_after`] for the push).
+///
+/// # Safety
+/// `transform` is a valid transform of its chain; `ctx` is null or its
+/// initialized context.
+pub(crate) unsafe fn historical_source(
+    transform: *mut XmlSecTransform,
+    ctx: *mut XmlSecTransformCtx,
+) -> *mut XmlSecTransform {
+    // SAFETY: the chain's links are live, by the caller's contract.
+    unsafe {
+        let mut prev = (*transform).prev;
+        while !prev.is_null() && std::ptr::eq((*prev).id, super::parser::xml_parser()) {
+            prev = (*prev).prev;
+        }
+        if !prev.is_null() && std::ptr::eq((*prev).id, relationship()) && historical(ctx) {
+            prev
+        } else {
+            std::ptr::null_mut()
+        }
+    }
+}
+
 /// The canonicalization right after `transform`, past the parser adapters
 /// the chain put before it, or null. The historical output is already the
 /// canonical form of libxml2's reading of what libxmlsec1 serializes, which

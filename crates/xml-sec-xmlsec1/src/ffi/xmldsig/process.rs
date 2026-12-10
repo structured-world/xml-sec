@@ -511,7 +511,12 @@ fn policies_for(
                     EcdsaSignatureValueEncoding::XmlSecAsn1Der,
                 )?;
             }
-            if ctx.flags & super::FLAGS_RELATIONSHIP_LEGACY != 0 {
+            // Either flag: libxmlsec1 copies the transform context's flags
+            // into every reference's, where its Relationship transform reads
+            // them, and the core runs that transform from this policy.
+            if ctx.flags & super::FLAGS_RELATIONSHIP_LEGACY != 0
+                || ctx.transform_ctx.flags & super::TRANSFORMCTX_RELATIONSHIP_LEGACY != 0
+            {
                 Arc::make_mut(&mut policy).select_opc_relationship_edition(
                     xml_sec::policy::OpcRelationshipEdition::XmlSecHistorical,
                 )?;

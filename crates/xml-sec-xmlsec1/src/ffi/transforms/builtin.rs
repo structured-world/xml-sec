@@ -55,7 +55,7 @@ use super::{
     USAGE_C14N_METHOD, USAGE_DSIG_TRANSFORM, WithContext, XmlSecTransform, XmlSecTransformCtx,
     XmlSecTransformKlass, context, context_or, valid, xmlSecTransformDefaultGetDataType,
     xmlSecTransformDefaultPopBin, xmlSecTransformDefaultPopXml, xmlSecTransformDefaultPushBin,
-    xmlSecTransformDefaultPushXml, xmlSecTransformPopXml,
+    xmlSecTransformDefaultPushXml, xmlSecTransformPopBin, xmlSecTransformPopXml,
 };
 use super::{relationship, xpath, xslt};
 
@@ -1292,6 +1292,10 @@ unsafe extern "C" fn c14n_pop_bin(
     };
     // SAFETY: a C14N-family transform, its chain and context.
     unsafe {
+        let source = relationship::historical_source(transform, ctx);
+        if !source.is_null() {
+            return pop_through(transform, source, target, ctx);
+        }
         pop_rendered(
             transform,
             target,
@@ -1299,6 +1303,45 @@ unsafe extern "C" fn c14n_pop_bin(
             (render, c"xmlSecTransformC14NExecute"),
             here!("xmlSecTransformC14NPopBin"),
         )
+    }
+}
+
+/// The pull side of a canonicalization whose input, from the earlier
+/// transform `source`, already is its output: each chunk comes from
+/// `source`, and this transform and the parser adapters before it finish
+/// with it, as the push side passes them (`push_rendered`'s `through`).
+///
+/// # Safety
+/// `transform` is a valid transform of its chain and `source` an earlier one;
+/// `target` and `ctx` are as for a pop.
+unsafe fn pop_through(
+    transform: *mut XmlSecTransform,
+    source: *mut XmlSecTransform,
+    target: PopTarget,
+    ctx: *mut XmlSecTransformCtx,
+) -> c_int {
+    let here = here!("xmlSecTransformC14NPopBin");
+    // SAFETY: by the caller's contract.
+    unsafe {
+        if xmlSecTransformPopBin(source, target.data, target.max_size, target.size, ctx) < 0 {
+            errors::internal(here, name_of(transform), c"xmlSecTransformPopBin");
+            (*transform).status = STATUS_FAIL;
+            return -1;
+        }
+        let status = if target.size.read() == 0 {
+            STATUS_FINISHED
+        } else {
+            STATUS_WORKING
+        };
+        let mut passed = (*source).next;
+        loop {
+            (*passed).status = status;
+            if std::ptr::eq(passed, transform) {
+                break;
+            }
+            passed = (*passed).next;
+        }
+        0
     }
 }
 

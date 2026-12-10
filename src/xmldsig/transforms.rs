@@ -1046,12 +1046,10 @@ fn apply_relationship_transform<'d, S: TransformScratch, D: DomStorage>(
     let xml_parse = context.xml_parse;
     let historical = context.options.opc_relationship_edition
         == crate::policy::OpcRelationshipEdition::XmlSecHistorical;
-    // The historical output is canonical output (`still_running`), charged
-    // as the canonicalization it stands for.
-    let canonical = |bytes: S::Bytes| -> Result<ExecutionData<'d, S, D>, TransformError> {
-        budget.c14n.charge(bytes.len())?;
-        Ok(ExecutionData::Accounted(bytes))
-    };
+    // The historical output is canonical output (`still_running`), which its
+    // writer charges to the canonicalization limit byte by byte; marked so,
+    // keeping it for the caller charges nothing more.
+    let canonical = ExecutionData::<'d, S, D>::Canonical;
     // libxmlsec1's historical output serializes the whole document as it
     // was written, so a node set reaches it unconverted and only as a whole
     // document, the one shape libxmlsec1 accepts.
@@ -1067,7 +1065,7 @@ fn apply_relationship_transform<'d, S: TransformScratch, D: DomStorage>(
             budget,
             context.scratch,
         )
-        .and_then(canonical);
+        .map(canonical);
     }
     let collected;
     let bytes = if let Some(bytes) = input.binary() {
@@ -1135,7 +1133,7 @@ fn apply_relationship_transform<'d, S: TransformScratch, D: DomStorage>(
             budget,
             context.scratch,
         )
-        .and_then(canonical);
+        .map(canonical);
     }
     relationship::normalize_in(
         &document,

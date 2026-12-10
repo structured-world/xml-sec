@@ -200,6 +200,56 @@ fn a_top_level_comment_is_refused_and_values_keep_their_characters() {
 }
 
 #[test]
+fn a_relative_namespace_in_the_output_is_refused() {
+    // The output is canonical XML, which must fail on a relative namespace
+    // URI (C14N 1.0 section 2.1), as the canonicalization libxmlsec1 runs
+    // after it fails; an empty default and an absolute one stay accepted.
+    for xml in [
+        format!("<Relationships xmlns:f=\"relative\" xmlns=\"{REL}\"/>"),
+        format!("<Relationships xmlns=\"{REL}\"><x xmlns=\"relative\"/></Relationships>"),
+    ] {
+        assert!(
+            matches!(
+                output(&xml, &ids(&["a"])),
+                Err(TransformError::Relationship(message)) if message.contains("relative namespace")
+            ),
+            "{xml}"
+        );
+    }
+    let reset = format!("<Relationships xmlns=\"{REL}\"><x xmlns=\"\"/></Relationships>");
+    assert_eq!(
+        written(&reset, &ids(&["a"])),
+        format!("<Relationships xmlns=\"{REL}\"><x xmlns=\"\"></x></Relationships>")
+    );
+}
+
+#[test]
+fn an_explicit_xml_namespace_declaration_is_not_the_first_declaration() {
+    // libxml2 keeps no namespace definition for `xmlns:xml`, so the first
+    // declaration libxmlsec1 reads is the one after it.
+    let xml = format!(
+        "<Relationships xmlns:xml=\"http://www.w3.org/XML/1998/namespace\" xmlns=\"{REL}\"><Relationship Id=\"a\" Type=\"urn:t\" Target=\"a\"/></Relationships>"
+    );
+    assert!(
+        written(&xml, &ids(&["a"])).starts_with(&format!("<Relationships xmlns=\"{REL}\">")),
+        "{}",
+        written(&xml, &ids(&["a"]))
+    );
+}
+
+#[test]
+fn a_part_whose_root_is_left_out_is_refused() {
+    // A root Relationship no selector names leaves no document element, an
+    // empty document the canonicalization's parser refuses.
+    let xml = format!("<Relationship xmlns=\"{REL}\" Id=\"a\" Type=\"urn:t\" Target=\"a\"/>");
+    assert!(matches!(
+        output(&xml, &ids(&["b"])),
+        Err(TransformError::Relationship(message)) if message.contains("document element")
+    ));
+    assert!(written(&xml, &ids(&["a"])).starts_with("<Relationship "));
+}
+
+#[test]
 fn a_tab_or_line_break_in_a_relationship_type_or_target_is_refused() {
     // The values stay RFC 3987 IRIs in every edition.
     for attribute in [

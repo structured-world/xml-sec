@@ -222,6 +222,14 @@ pub(in crate::xmldsig::transforms) fn normalize_in<'a, S: Scratch, D: Storage>(
             Step::Continue => {}
         }
     }
+    // Only the root element writes anything at the top level: without it the
+    // output is an empty document, which the canonicalization's parser
+    // refuses (XML 1.0 section 2.1).
+    if output.bytes.is_empty() {
+        return Err(invalid(
+            "the historical relationship output left out the document element",
+        ));
+    }
     Ok(output.bytes)
 }
 
@@ -357,13 +365,20 @@ fn written<'s, S: Scratch, D: Storage>(
     source: &'s str,
     budget: &CurrentBudget<'_, S>,
 ) -> Result<&'s str, TransformError> {
-    let text = node
-        .has_actionable_range()
-        .then(|| source.get(node.range()))
-        .flatten()
-        .ok_or_else(|| invalid("the historical relationship output needs the part as written"))?;
+    let text = source_text(node, source)?;
     budget.node_filter.charge(text.len())?;
     Ok(text)
+}
+
+/// [`written`] without the charge, for a caller that charges what it reads.
+fn source_text<'s, D: Storage>(
+    node: Node<'_, '_, D>,
+    source: &'s str,
+) -> Result<&'s str, TransformError> {
+    node.has_actionable_range()
+        .then(|| source.get(node.range()))
+        .flatten()
+        .ok_or_else(|| invalid("the historical relationship output needs the part as written"))
 }
 
 /// How many text nodes libxml2 makes of the text node `node`: one for each
@@ -409,13 +424,23 @@ impl<'s> Declaration<'s> {
 }
 
 /// The first namespace declaration written on the start tag of `element`,
-/// as libxml2 lists the declarations it reads.
+/// as libxml2 lists the declarations it reads; only the bytes of the start
+/// tag read are charged, not the element's whole source range.
 fn first_declaration<'s, S: Scratch, D: Storage>(
     element: Node<'_, '_, D>,
     source: &'s str,
     budget: &CurrentBudget<'_, S>,
 ) -> Result<Option<Declaration<'s>>, TransformError> {
-    let text = written(element, source, budget)?;
+    let (found, read) = scan_start_tag(source_text(element, source)?)?;
+    budget.node_filter.charge(read)?;
+    Ok(found)
+}
+
+/// The first namespace declaration of the start tag `text` begins with, and
+/// how many bytes of it were read. libxml2 keeps no definition for
+/// `xmlns:xml`, which is bound without one (Namespaces in XML 1.0 section 3),
+/// so it is not a first declaration.
+fn scan_start_tag(text: &str) -> Result<(Option<Declaration<'_>>, usize), TransformError> {
     let bytes = text.as_bytes();
     let malformed = || invalid("unreadable start tag");
     let space = |byte: u8| matches!(byte, b' ' | b'\t' | b'\r' | b'\n');
@@ -430,7 +455,7 @@ fn first_declaration<'s, S: Scratch, D: Storage>(
             at += 1;
         }
         match bytes.get(at) {
-            Some(b'>' | b'/') => return Ok(None),
+            Some(b'>' | b'/') => return Ok((None, at + 1)),
             Some(_) => {}
             None => return Err(malformed()),
         }
@@ -461,10 +486,12 @@ fn first_declaration<'s, S: Scratch, D: Storage>(
                 .ok_or_else(malformed)?
             + 1;
         if name == "xmlns" {
-            return Ok(Some(Declaration::Default));
+            return Ok((Some(Declaration::Default), at));
         }
-        if let Some(prefix) = name.strip_prefix("xmlns:") {
-            return Ok(Some(Declaration::Prefixed(prefix)));
+        if let Some(prefix) = name.strip_prefix("xmlns:")
+            && prefix != "xml"
+        {
+            return Ok((Some(Declaration::Prefixed(prefix)), at));
         }
     }
 }
@@ -493,6 +520,15 @@ fn open_element<'a, B: crate::c14n::scratch::Bytes, S: Scratch, D: Storage>(
         default = element
             .lookup_namespace_uri(declaration.prefix())
             .unwrap_or_default();
+        // The output is canonical XML, which must fail on a relative
+        // namespace URI (C14N 1.0 section 2.1).
+        // https://www.w3.org/TR/2001/REC-xml-c14n-20010315#DataModel
+        budget.node_filter.charge(default.len())?;
+        if !default.is_empty() && !crate::c14n::xml_base::has_scheme(default) {
+            return Err(invalid(
+                "the historical relationship output declares a relative namespace",
+            ));
+        }
         if default != inherited {
             write_attribute(output, None, "xmlns", default)?;
         }

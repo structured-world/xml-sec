@@ -777,9 +777,10 @@ fn the_legacy_relationship_flag_takes_only_the_whole_document() {
         assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
         assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
         assert_eq!(xmlSecCryptoInit(), 0);
-        // The digest each signing wrote, or its status and reasons.
-        let sign = |enveloped: bool, flags: c_uint| {
-            let template = template(enveloped);
+        // The status and reasons of a signing with the signature and the
+        // transform-context flags given.
+        let sign = |flags: c_uint, transform_flags: c_uint| {
+            let template = template(true);
             let doc = xsReadMemory(
                 template.as_ptr().cast(),
                 i32::try_from(template.len()).expect("a short document"),
@@ -791,34 +792,33 @@ fn the_legacy_relationship_flag_takes_only_the_whole_document() {
             let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
             (*ctx).sign_key = hmac_key(ctx);
             (*ctx).flags |= flags;
+            (*ctx).transform_ctx.flags |= transform_flags;
             let signature = xmlSecFindNode(
                 xsDocGetRootElement(doc),
                 c"Signature".as_ptr().cast(),
                 c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
             );
-            let (status, reasons) = reported(|| xmlSecDSigCtxSign(ctx, signature));
-            let signed = xml_sec_libxml2::document::dump(doc).expect("a live document");
+            let result = reported(|| xmlSecDSigCtxSign(ctx, signature));
             xmlSecDSigCtxDestroy(ctx);
             xsFreeDoc(doc);
-            if status == 0 {
-                let digest = signed
-                    .split_once("<DigestValue>")
-                    .and_then(|(_, rest)| rest.split_once("</DigestValue>"))
-                    .map(|(digest, _)| digest.to_owned())
-                    .expect("a written digest");
-                Ok(digest)
-            } else {
-                Err((status, reasons))
-            }
+            result
         };
-        sign(true, 0).expect("the 2012 edition signs");
-        let (status, reasons) = sign(true, FLAGS_RELATIONSHIP_LEGACY).unwrap_err();
-        assert_eq!(status, -1, "{reasons:?}");
-        assert_eq!(
-            reasons.first(),
-            Some(&crate::ffi::errors::R_XMLSEC_FAILED),
-            "{reasons:?}"
-        );
+        let (status, reasons) = sign(0, 0);
+        assert_eq!(status, 0, "the 2012 edition signs: {reasons:?}");
+        // Either flag selects the historical output: libxmlsec1 copies the
+        // transform context's flags into every reference's.
+        for (flags, transform_flags) in [
+            (FLAGS_RELATIONSHIP_LEGACY, 0),
+            (0, TRANSFORMCTX_RELATIONSHIP_LEGACY),
+        ] {
+            let (status, reasons) = sign(flags, transform_flags);
+            assert_eq!(status, -1, "{reasons:?}");
+            assert_eq!(
+                reasons.first(),
+                Some(&crate::ffi::errors::R_XMLSEC_FAILED),
+                "{reasons:?}"
+            );
+        }
         assert_eq!(xmlSecCryptoShutdown(), 0);
         assert_eq!(xmlSecCryptoAppShutdown(), 0);
         assert_eq!(xmlSecShutdown(), 0);
