@@ -3797,6 +3797,36 @@ fn revoking_test_crl(root: &rcgen::Issuer<'_, rcgen::KeyPair>) -> rcgen::Certifi
     .expect("signed CRL")
 }
 
+/// A policy that skips `X509Data` reads the document's `X509Data` in `info`
+/// as absent, its revoking CRL included: the named inventory chain resolves.
+fn assert_skipped_x509_data_carries_no_crl(
+    resolver: &impl KeyResolver,
+    info: &KeyInfo,
+    policy: &crate::policy::VerificationPolicy,
+) {
+    let mut skipping = policy.clone();
+    skipping
+        .key_sources
+        .remove(crate::policy::KeySourceKind::X509Data);
+    skipping.key_sources.set_skip_disabled(true);
+    let mut candidate_budget = InspectedKeyCandidateBudget::new_with_utc_facts(
+        &skipping,
+        crate::xmldsig::pkix::test_utc_facts(),
+    );
+    assert!(
+        resolver
+            .resolve_for_verification_with_budget(
+                Some(info),
+                SignatureAlgorithm::EcdsaSha256,
+                &skipping,
+                crate::provider::default_provider(),
+                &mut candidate_budget,
+            )
+            .expect("a skipped X509Data carries no revocation evidence")
+            .is_some()
+    );
+}
+
 #[test]
 fn named_certificate_resolution_preserves_document_crl() {
     // Named inventory selection must preserve document revocation evidence;
@@ -3871,6 +3901,7 @@ fn named_certificate_resolution_preserves_document_crl() {
             .contains("certificate at chain position 0 is revoked"),
         "{error}"
     );
+    assert_skipped_x509_data_carries_no_crl(&resolver, &info, &policy);
     let mut bounded = policy.clone();
     // The owned fallback coexists with the root and enabled document CRL.
     // Deny one byte below that peak; disabling CRLs releases both charges.

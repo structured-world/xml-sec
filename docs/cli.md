@@ -235,15 +235,37 @@ closed; the CLI never reads external key metadata implicitly.
 
 For signing and verification references, `--url-map:<URL> <FILE>` explicitly
 supplies a detached resource. Repeat the option for distinct resolved URIs;
-duplicate URLs or missing URL parameters are errors. The map is exact and has
-no filesystem or network fallback. Mapped file capacity is checked before
+duplicate URLs or missing URL parameters are errors. The map is exact and, by
+default, has no filesystem or network fallback.
+
+`--enabled-reference-uris <list>` restricts the `Reference` URI classes, a
+comma-separated list of `empty`, `same-doc`, `local`, `remote` and `any`, as
+libxmlsec1 reads it, mapped onto the policy's URI classes: `local` admits a
+`file:` URI or one without a scheme, `remote` any other scheme, and the
+operation refuses a reference outside them; a `--url-map` entry outside them is
+not read. Listing `local` (or `any`) also lets the
+command read a local `Reference` no `--url-map` names, as libxmlsec1 opens it:
+a relative path from the working directory, a `file:` URI by its path, held to
+`--uri-read-bytes-limit` and the shared material budget like a mapped file.
+Verification reads it only after the signature value verified; no remote URI is
+ever fetched.
+`--enabled-key-data <list>` restricts verification to the listed `KeyInfo`
+sources (`key-name`, `key-value`, `der-encoded-key-value`, `x509`,
+`key-info-reference`, `retrieval-method`); a child of another kind is passed
+over unread, as libxmlsec1 passes it over, while a key or certificate given on
+the command line stays usable. A key type name (`rsa`, `dsa`, `ec`, `dh`)
+admits a `KeyValue` child of its type, so `key-value,rsa` reads an
+`RSAKeyValue` and passes over an `ECKeyValue`; other key type names are
+accepted and enable no source. Mapped file capacity is checked before
 allocation against individual and aggregate compiled resource limits, including
 transient reallocation if a file grows during reading. Verification also charges
 mapped bytes against the budget shared with configured certificate/key material.
 This option supplies reference data, not external KeyInfo metadata; verification
 permits only same-document RetrievalMethod and KeyInfoReference URIs. Both commands
 use the 2012 OPC Relationship Transform normalization contract; package-level
-conformance is separate from XMLDSig signature verification.
+conformance is separate from XMLDSig signature verification. `--relationship-legacy`
+selects libxmlsec1's historical Relationship output instead, the form signatures
+made by older xmlsec versions digest ([Relationship transforms](relationship-transforms.md)).
 
 For RSA, DSA, P-256, P-384, and P-521 signing, `--pwd` decrypts
 password-protected PKCS#8 PEM or DER supplied through the matching private-key

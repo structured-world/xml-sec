@@ -511,6 +511,24 @@ fn policies_for(
                     EcdsaSignatureValueEncoding::XmlSecAsn1Der,
                 )?;
             }
+            // Either flag: libxmlsec1 copies the transform context's flags
+            // into every reference's, where its Relationship transform reads
+            // them, and the core runs that transform from this policy.
+            if ctx.flags & super::FLAGS_RELATIONSHIP_LEGACY != 0
+                || ctx.transform_ctx.flags & super::TRANSFORMCTX_RELATIONSHIP_LEGACY != 0
+            {
+                Arc::make_mut(&mut policy).select_opc_relationship_edition(
+                    xml_sec::policy::OpcRelationshipEdition::XmlSecHistorical,
+                )?;
+            }
+            // Read before the pre-execute callbacks run; one that changes a
+            // chain's maxDepth refuses the operation (`ChainShape`).
+            if let Some(depth) = super::super::transforms::relationship::narrowed_depth(
+                ctx.transform_ctx.max_depth,
+                policy.resources.max_relationship_depth,
+            ) {
+                Arc::make_mut(&mut policy).resources.max_relationship_depth = depth;
+            }
             if ctx.flags & FLAGS_ALLOW_EMPTY_INPUT_DSIG == 0
                 && policy.transforms.empty_digest_input != EmptyDigestInput::Refuse
             {
@@ -1062,27 +1080,6 @@ unsafe fn add_reference(
                 c"xmlSecDSigReferenceCtxProcessNode",
             );
             return std::ptr::null_mut();
-        }
-        // The core runs the Relationship transform as ISO/IEC 29500-2
-        // section 13.2.4.24 specifies it; libxmlsec1's historical variant
-        // the flag asks for is not implemented, so a Reference it would
-        // change is refused rather than processed the other way.
-        if ctx.flags & super::FLAGS_RELATIONSHIP_LEGACY != 0 {
-            let mut transform = (*reference).transform_ctx.first;
-            while let Some(current) = transform.as_ref() {
-                if std::ptr::eq(
-                    current.id,
-                    super::super::transforms::relationship::relationship(),
-                ) {
-                    errors::not_implemented(
-                        here,
-                        "the historical Relationship transform of \
-                         XMLSEC_DSIG_FLAGS_RELATIONSHIP_LEGACY",
-                    );
-                    return std::ptr::null_mut();
-                }
-                transform = current.next;
-            }
         }
         reference
     }

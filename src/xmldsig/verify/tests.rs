@@ -5541,11 +5541,7 @@ fn enforce_reference_policies_rejects_missing_uri_before_uri_type_checks() {
         digest_method: DigestAlgorithm::Sha256,
         digest_value: vec![0; 32],
     }];
-    let uri_types = UriTypeSet {
-        allow_empty: false,
-        allow_same_document: true,
-        allow_external: false,
-    };
+    let uri_types = UriTypeSet::new(false, true, false);
 
     let err = enforce_reference_policies(
         &references,

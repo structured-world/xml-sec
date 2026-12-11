@@ -2214,6 +2214,61 @@ fn timestamp_method_must_be_the_original_well_formed_method() {
 }
 
 #[test]
+fn a_property_resolving_to_an_empty_uri_keeps_its_local_location() {
+    // A signed property `URI="."` without a base resolves to "", which is a
+    // local external URI, not the empty same-document reference: a policy
+    // admitting only remote external references refuses it rather than
+    // reporting a detached reference under the empty-URI permission.
+    let secret = vec![0x61; 32];
+    let signer = HmacSigningKey::new(secret.clone()).unwrap();
+    let key = HmacVerificationKey::new(secret).unwrap();
+    let template = manifest_template("#target", "http://www.w3.org/2001/04/xmlenc#sha256", "")
+        .replace("URI=\"#manifest\"", "URI=\"#container\"")
+        .replace(
+            "<ds:Object>",
+            r#"<ds:Object Id="container"><nested><property Id="dot" URI="."/>"#,
+        )
+        .replace("</ds:Object>", "</nested></ds:Object>");
+    let xml = SignContext::new(&signer)
+        .sign_template(&template)
+        .unwrap()
+        .output;
+    let document = XmlDocument::parse(xml).unwrap();
+    let mut policy = xml_sec::policy::VerificationPolicy::default();
+    policy.uris.references =
+        xml_sec::xmldsig::UriTypeSet::SAME_DOCUMENT.with_external_locations(false, true);
+    let context = VerifyContext::new()
+        .policy(policy)
+        .key(&key)
+        .process_manifests(true);
+    with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &account(),
+        |session| {
+            let selected =
+                session.select_signature(session.evidence().signatures()[0].identity())?;
+            let property = session.view().node_for_id("dot", &[]).unwrap();
+            let resolved = selected.resolve_reference(
+                property,
+                LexicalSource::Attribute {
+                    namespace: None,
+                    local_name: "URI",
+                },
+            );
+            assert!(
+                format!("{resolved:?}")
+                    .contains("resolved reference URI location is not permitted"),
+                "{resolved:?}"
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
 fn real_signed_nested_manifest_resolves_original_properties_and_visitor_refusal() {
     // A signed container authenticates a nested Manifest and its original
     // association properties; payload validity still does not authenticate an

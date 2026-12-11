@@ -124,9 +124,12 @@ unsafe fn candidates_exhausted(ctx: *mut XmlSecKeyInfoCtx) -> bool {
 
 /// The key source of the document the klass `id` reads, as the verification
 /// policy's `key_sources` names it: a key the document names, carries or
-/// references. `None` for a klass whose result another klass reads (a
-/// retrieval method), which is checked as that klass.
+/// references. What a retrieval method finds is checked again as the klass
+/// that reads it.
 pub(crate) fn key_source(id: *const XmlSecKeyDataKlass) -> Option<KeySourceKind> {
+    if std::ptr::eq(id, super::keysdata::xmlSecKeyDataRetrievalMethodGetKlass()) {
+        return Some(KeySourceKind::RetrievalMethod);
+    }
     if std::ptr::eq(id, xmlSecKeyDataNameGetKlass()) {
         return Some(KeySourceKind::KeyName);
     }
@@ -209,6 +212,50 @@ pub(crate) unsafe fn charge_candidate(
     charged
 }
 
+/// The key value kind the value klass `id` reads, by the element it reads
+/// (`RSAKeyValue`, ...), as the core names it; `None` for another klass.
+fn key_value_kind(id: *const XmlSecKeyDataKlass) -> Option<KeySourceKind> {
+    // SAFETY: a klass the caller validated; its node name and namespace are
+    // null or NUL-terminated static strings.
+    let klass = unsafe { id.as_ref() }?;
+    if klass.usage & USAGE_KEY_VALUE_NODE_READ == 0 || klass.data_node_name.is_null() {
+        return None;
+    }
+    // SAFETY: as above.
+    let (name, namespace) = unsafe {
+        (
+            std::ffi::CStr::from_ptr(klass.data_node_name.cast())
+                .to_str()
+                .ok()?,
+            (!klass.data_node_ns.is_null())
+                .then(|| {
+                    std::ffi::CStr::from_ptr(klass.data_node_ns.cast())
+                        .to_str()
+                        .ok()
+                })
+                .flatten(),
+        )
+    };
+    KeySourceKind::key_value(namespace, name)
+}
+
+/// The first source among those the klass `id` reads (its own, and for a
+/// value klass its key value kind) that `pinned` does not permit.
+fn denied_source(id: *const XmlSecKeyDataKlass, pinned: &policy::Pinned) -> Option<KeySourceKind> {
+    let sources = pinned.verification.key_sources;
+    [key_source(id), key_value_kind(id)]
+        .into_iter()
+        .flatten()
+        .find(|source| !sources.contains(*source))
+}
+
+/// Whether `pinned` passes over the document key source the klass `id`
+/// reads as absent: a source it does not permit under a policy that skips
+/// such sources, as libxmlsec1 reads only the key data it enables.
+pub(crate) fn source_skipped(id: *const XmlSecKeyDataKlass, pinned: &policy::Pinned) -> bool {
+    pinned.verification.key_sources.skips_disabled() && denied_source(id, pinned).is_some()
+}
+
 /// Whether `pinned` refuses the document key source the klass `id` reads,
 /// reported at `here` when it does.
 pub(crate) fn source_refused(
@@ -216,12 +263,9 @@ pub(crate) fn source_refused(
     pinned: &policy::Pinned,
     here: errors::Here,
 ) -> bool {
-    let Some(source) = key_source(id) else {
+    let Some(source) = denied_source(id, pinned) else {
         return false;
     };
-    if pinned.verification.key_sources.contains(source) {
-        return false;
-    }
     errors::report(
         here,
         // SAFETY: a klass the caller validated.

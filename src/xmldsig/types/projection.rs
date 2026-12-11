@@ -482,6 +482,16 @@ impl<'a, K: Keys, D: DomStorage> Projection<'a, K, D> {
     pub(crate) fn empty_like(&self) -> Self {
         Self::empty(self.document, self.keys.empty_like())
     }
+    /// Whether this set is the whole document with nothing excluded, comments
+    /// aside: the one shape libxmlsec1 takes as a whole document.
+    pub(crate) fn is_whole_document(&self) -> bool {
+        matches!(
+            &self.members,
+            Members::Subtree { nodes, excluded, .. }
+                if *nodes == subtree_ids(self.document.root()) && excluded.is_empty()
+        )
+    }
+
     pub(crate) fn entire_document_like(
         &self,
         budget: &NodeSetMaterializationBudget,

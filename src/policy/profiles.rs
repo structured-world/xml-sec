@@ -527,9 +527,11 @@ fn profile_policies(
 /// selectors, which bounds its linear selector lookups, and writes and reads
 /// integers as digits only up to `XMLSEC_BN_TO_STRING_MAX_SIZE` octets and
 /// `XMLSEC_BN_FROM_STRING_MAX_LEN` bytes, which bound its quadratic
-/// conversions.
+/// conversions. Its relationship transform walks a part no deeper than the
+/// transform context's default `maxDepth`.
 fn libxmlsec1_resource_limits(resources: &mut super::ResourcePolicy) {
     resources.max_relationship_source_ids = LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS;
+    resources.max_relationship_depth = LIBXMLSEC1_RELATIONSHIP_DEPTH;
     resources.max_big_integer_bytes = LIBXMLSEC1_BIG_INTEGER_BYTES;
     resources.max_big_integer_text_bytes = LIBXMLSEC1_BIG_INTEGER_TEXT_BYTES;
 }
@@ -537,6 +539,10 @@ fn libxmlsec1_resource_limits(resources: &mut super::ResourcePolicy) {
 /// The `SourceId` selectors libxmlsec1 accepts in one relationship transform
 /// (`XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS`, `include/xmlsec/private.h`).
 const LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS: usize = 100;
+
+/// The depth libxmlsec1's relationship transform walks by default
+/// (`XMLSEC_TRANSFORM_CTX_DEFAULT_MAX_DEPTH`, `include/xmlsec/private.h`).
+const LIBXMLSEC1_RELATIONSHIP_DEPTH: usize = 16;
 
 /// The largest integer libxmlsec1 writes as digits, in octets
 /// (`XMLSEC_BN_TO_STRING_MAX_SIZE`, `include/xmlsec/private.h`).
@@ -677,7 +683,15 @@ fn verification_profile(
         // XMLDSig 1.1 §4.5.2 lets KeyValue carry the verification key; a key
         // read there is trusted only as the key resolver decides.
         if conformant {
-            verification.key_sources.insert(KeySourceKind::KeyValue);
+            for kind in [
+                KeySourceKind::KeyValue,
+                KeySourceKind::RsaKeyValue,
+                KeySourceKind::DsaKeyValue,
+                KeySourceKind::EcKeyValue,
+                KeySourceKind::DhKeyValue,
+            ] {
+                verification.key_sources.insert(kind);
+            }
         }
     }
     if constraints == SignatureConstraints::Saml {
@@ -1047,6 +1061,12 @@ fn decryption_profile(
             profile_transforms(true, Breadth::Strict)
         } else {
             DecryptionPolicy::default().transforms
+        },
+        // libxmlsec1's transform context flags select these for one operation.
+        request_selections: if compatibility {
+            crate::policy::DecryptionRequestSelections::libxmlsec1()
+        } else {
+            crate::policy::DecryptionRequestSelections::default()
         },
         ..DecryptionPolicy::default()
     }

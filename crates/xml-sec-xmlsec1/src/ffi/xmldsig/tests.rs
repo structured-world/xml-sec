@@ -567,6 +567,16 @@ unsafe extern "C" fn moving_here(
     0
 }
 
+/// A pre-execute callback that lowers its chain's `maxDepth`, which the
+/// operation's policy read before the callback ran.
+unsafe extern "C" fn lowering_max_depth(
+    ctx: *mut crate::ffi::transforms::XmlSecTransformCtx,
+) -> std::ffi::c_int {
+    // SAFETY: the operation's live chain.
+    unsafe { (*ctx).max_depth = 1 };
+    0
+}
+
 /// The signature context a [`moving_signed_info_here`] callback reaches
 /// through state of its own.
 static SIGNING: std::sync::atomic::AtomicPtr<XmlSecDSigCtx> =
@@ -644,9 +654,10 @@ fn a_reference_callback_changing_the_signed_info_chain_fails_the_operation() {
 #[test]
 fn a_chain_changed_by_a_pre_execute_callback_fails_the_operation() {
     // The core runs a Reference's transforms from the document, so a
-    // callback inserting a transform into the C chain, or pointing one at
-    // another `here` node, would be lost: the operation fails instead of
-    // signing data the chain no longer describes.
+    // callback inserting a transform into the C chain, pointing one at
+    // another `here` node, or lowering the chain's maxDepth after the
+    // operation's policy read it, would be lost: the operation fails instead
+    // of signing data the chain no longer describes.
     own_process();
     let template = concat!(
         "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
@@ -669,6 +680,7 @@ fn a_chain_changed_by_a_pre_execute_callback_fails_the_operation() {
             (None, true),
             (Some(appending as _), false),
             (Some(moving_here as _), false),
+            (Some(lowering_max_depth as _), false),
         ] {
             let doc = xsReadMemory(
                 template.as_ptr().cast(),
@@ -738,15 +750,104 @@ pub(crate) fn reported<T>(run: impl FnOnce() -> T) -> (T, Vec<std::ffi::c_int>) 
 }
 
 #[test]
-fn the_legacy_relationship_flag_refuses_a_relationship_reference() {
-    // The core runs the Relationship transform as ISO/IEC 29500-2 specifies
-    // it, not libxmlsec1's historical variant: a context asking for that
-    // variant over a Reference that has the transform is refused rather than
-    // signed in the other one. Without the flag the same template signs.
+fn the_legacy_relationship_flag_takes_only_the_whole_document() {
+    // XMLSEC_DSIG_FLAGS_RELATIONSHIP_LEGACY selects libxmlsec1's historical
+    // output, written from the whole document; as libxmlsec1 master does, a
+    // Reference whose enveloped signature transform removed a part is
+    // refused, where the 2012 edition signs it.
+    own_process();
+    let template = |enveloped: bool| {
+        format!(
+            concat!(
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+                "<Relationship Id=\"rId1\" Type=\"urn:t:a\" Target=\"a.xml\"/>",
+                "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+                "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+                "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+                "<Reference URI=\"\"><Transforms>{}",
+                "<Transform Algorithm=\"http://schemas.openxmlformats.org/package/2006/RelationshipTransform\">",
+                "<m:RelationshipReference ",
+                "xmlns:m=\"http://schemas.openxmlformats.org/package/2006/digital-signature\" ",
+                "SourceId=\"rId1\"/></Transform>",
+                "<Transform Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\"/>",
+                "</Transforms>",
+                "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+                "<DigestValue/></Reference></SignedInfo><SignatureValue/>",
+                "</Signature></Relationships>"
+            ),
+            if enveloped {
+                "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>"
+            } else {
+                ""
+            }
+        )
+    };
+    // SAFETY: the library, documents, keys and contexts set up and torn down
+    // here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        // The status and reasons of a signing with the signature and the
+        // transform-context flags given.
+        let sign = |flags: c_uint, transform_flags: c_uint| {
+            let template = template(true);
+            let doc = xsReadMemory(
+                template.as_ptr().cast(),
+                i32::try_from(template.len()).expect("a short document"),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null());
+            let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+            (*ctx).sign_key = hmac_key(ctx);
+            (*ctx).flags |= flags;
+            (*ctx).transform_ctx.flags |= transform_flags;
+            let signature = xmlSecFindNode(
+                xsDocGetRootElement(doc),
+                c"Signature".as_ptr().cast(),
+                c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+            );
+            let result = reported(|| xmlSecDSigCtxSign(ctx, signature));
+            xmlSecDSigCtxDestroy(ctx);
+            xsFreeDoc(doc);
+            result
+        };
+        let (status, reasons) = sign(0, 0);
+        assert_eq!(status, 0, "the 2012 edition signs: {reasons:?}");
+        // Either flag selects the historical output: libxmlsec1 copies the
+        // transform context's flags into every reference's.
+        for (flags, transform_flags) in [
+            (FLAGS_RELATIONSHIP_LEGACY, 0),
+            (0, TRANSFORMCTX_RELATIONSHIP_LEGACY),
+        ] {
+            let (status, reasons) = sign(flags, transform_flags);
+            assert_eq!(status, -1, "{reasons:?}");
+            assert_eq!(
+                reasons.first(),
+                Some(&crate::ffi::errors::R_XMLSEC_FAILED),
+                "{reasons:?}"
+            );
+        }
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
+fn the_signature_context_max_depth_bounds_its_relationship_transforms() {
+    // libxmlsec1 copies the transform context's maxDepth into every
+    // reference's, where its Relationship transform reads it: the text the
+    // selected Relationship holds is a list at depth 2, which the 2012
+    // edition walks to remove, so a depth of 1 refuses the part, 2 and 0 (no
+    // limit) sign.
     own_process();
     let template = concat!(
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
-        "<Relationship Id=\"rId1\" Type=\"urn:t:a\" Target=\"a.xml\"/>",
+        "<Relationship Id=\"rId1\" Type=\"urn:t:a\" Target=\"a.xml\">text</Relationship>",
         "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
         "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
         "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
@@ -769,7 +870,7 @@ fn the_legacy_relationship_flag_refuses_a_relationship_reference() {
         assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
         assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
         assert_eq!(xmlSecCryptoInit(), 0);
-        for (flags, signed) in [(0, true), (FLAGS_RELATIONSHIP_LEGACY, false)] {
+        let sign = |max_depth: c_uint| {
             let doc = xsReadMemory(
                 template.as_ptr().cast(),
                 i32::try_from(template.len()).expect("a short document"),
@@ -780,25 +881,23 @@ fn the_legacy_relationship_flag_refuses_a_relationship_reference() {
             assert!(!doc.is_null());
             let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
             (*ctx).sign_key = hmac_key(ctx);
-            (*ctx).flags |= flags;
+            (*ctx).transform_ctx.max_depth = max_depth;
             let signature = xmlSecFindNode(
                 xsDocGetRootElement(doc),
                 c"Signature".as_ptr().cast(),
                 c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
             );
-            let (status, reasons) = reported(|| xmlSecDSigCtxSign(ctx, signature));
-            if signed {
-                assert_eq!(status, 0, "{reasons:?}");
-            } else {
-                assert_eq!(status, -1, "{reasons:?}");
-                assert!(
-                    reasons.contains(&crate::ffi::errors::R_NOT_IMPLEMENTED),
-                    "{reasons:?}"
-                );
-            }
+            let result = reported(|| xmlSecDSigCtxSign(ctx, signature));
             xmlSecDSigCtxDestroy(ctx);
             xsFreeDoc(doc);
-        }
+            result
+        };
+        let (status, reasons) = sign(0);
+        assert_eq!(status, 0, "{reasons:?}");
+        let (status, reasons) = sign(2);
+        assert_eq!(status, 0, "{reasons:?}");
+        let (status, reasons) = sign(1);
+        assert_eq!(status, -1, "{reasons:?}");
         assert_eq!(xmlSecCryptoShutdown(), 0);
         assert_eq!(xmlSecCryptoAppShutdown(), 0);
         assert_eq!(xmlSecShutdown(), 0);
