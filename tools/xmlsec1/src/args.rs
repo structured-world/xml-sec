@@ -256,6 +256,7 @@ pub(crate) const OPTION_SPECS: &[OptionSpec] = &[
     option_spec!("url-map", [], VALUE, true, MULTIPLE),
     option_spec!("enable-visa3d-hack", [], FLAG, false, SINGLE),
     option_spec!("enable-asn1-signatures-hack", [], FLAG, false, SINGLE),
+    option_spec!("relationship-legacy", [], FLAG, false, SINGLE),
     option_spec!(
         "rsa-pkcs1-allow-absent-digest-params",
         [],
@@ -286,6 +287,7 @@ pub(crate) const GENERIC_OPTIONS: &[&str] = &[
 pub(crate) const SIGN_OPTIONS: &[&str] = &[
     "pubkey-pem",
     "pubkey-der",
+    "enabled-reference-uris",
     "xml-backend",
     "print-debug",
     "print-xml-debug",
@@ -306,12 +308,15 @@ pub(crate) const SIGN_OPTIONS: &[&str] = &[
     "url-map",
     "enable-visa3d-hack",
     "enable-asn1-signatures-hack",
+    "relationship-legacy",
     // A verification setting libxmlsec1 accepts for signing too, where it
     // changes nothing: signing always writes NULL DigestInfo parameters.
     "rsa-pkcs1-allow-absent-digest-params",
     "max-key-info-children",
 ];
 pub(crate) const VERIFY_OPTIONS: &[&str] = &[
+    "enabled-reference-uris",
+    "enabled-key-data",
     "privkey-pem",
     "privkey-der",
     "pkcs8-pem",
@@ -342,6 +347,7 @@ pub(crate) const VERIFY_OPTIONS: &[&str] = &[
     "url-map",
     "enable-visa3d-hack",
     "enable-asn1-signatures-hack",
+    "relationship-legacy",
     "rsa-pkcs1-allow-absent-digest-params",
     "max-key-info-children",
 ];

@@ -654,6 +654,61 @@ mod decryption {
         );
     }
 
+    /// A recipient's relative `KeyInfoReference` under a remote `xml:base`
+    /// names a remote resource: a policy admitting only local key references
+    /// refuses it on its resolved location, in the listing and in decryption,
+    /// even though the caller supplies its bytes.
+    #[test]
+    fn a_key_reference_under_a_remote_base_is_held_to_its_resolved_location() {
+        let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+            .recipient_aes_kw(KEK, KeyWrapAlgorithm::AesKw128)
+            .encrypt_binary(b"referenced recipient")
+            .expect("encryption succeeds");
+        let xml = encrypted.encrypted_data_xml;
+        let start = xml.find("<xenc:EncryptedKey").expect("an EncryptedKey");
+        let end = xml.find("</xenc:EncryptedKey>").expect("its end") + "</xenc:EncryptedKey>".len();
+        let recipient = xml[start..end].to_owned();
+        let xml = format!(
+            "{}<dsig11:KeyInfoReference xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\" \
+             xml:base=\"https://example.test/\" URI=\"keys.xml\"/>{}",
+            &xml[..start],
+            &xml[end..]
+        );
+        let keys =
+            format!("<ds:KeyInfo xmlns:ds=\"{DS}\" xmlns:xenc=\"{ENC}\">{recipient}</ds:KeyInfo>");
+        let resources = BTreeMap::from([(
+            "https://example.test/keys.xml".to_owned(),
+            keys.into_bytes(),
+        )]);
+        let resolver = KekDecryptor::new(KEK);
+        let decrypt = |classes: UriTypeSet| {
+            let mut policy = policy();
+            policy.uris.key_info_references = classes;
+            DecryptContext::new(&resolver)
+                .policy(policy)
+                .external_resources(&resources)
+                .decrypt(&xml)
+        };
+        let local_only = UriTypeSet::SAME_DOCUMENT.with_external_locations(true, false);
+        let refused = decrypt(local_only);
+        assert!(
+            format!("{refused:?}").contains("resolved key reference URI location is not permitted"),
+            "{refused:?}"
+        );
+        let mut policy = policy();
+        policy.uris.key_info_references = local_only;
+        let listed = needed(&resolver, policy, &BTreeMap::new(), &xml);
+        assert!(
+            format!("{listed:?}").contains("resolved key reference URI location is not permitted"),
+            "{listed:?}"
+        );
+        let remote_only = UriTypeSet::SAME_DOCUMENT.with_external_locations(false, true);
+        assert_eq!(
+            decrypt(remote_only).expect("a remote key reference").output,
+            DecryptedContent::Bytes(b"referenced recipient".to_vec())
+        );
+    }
+
     /// An external `CipherReference` selecting part of its resource is
     /// refused as decrypting refuses it, rather than listed under a key no
     /// supplied bytes could satisfy.

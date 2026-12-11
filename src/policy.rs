@@ -159,6 +159,8 @@ pub(crate) mod resource_name {
     pub const OPC_WORKSPACE_BYTES: &str = "OPC workspace bytes";
     pub const OPC_PARAMETER_BYTES: &str = "OPC parameter bytes";
     pub const RELATIONSHIP_SOURCE_IDS: &str = "relationship SourceId selectors";
+    /// Element depth walked by a relationship transform.
+    pub const RELATIONSHIP_DEPTH: &str = "relationship transform depth";
     pub const XSLT_WORK: &str = "XSLT work";
     pub const XSLT_WORKSPACE_BYTES: &str = "XSLT workspace bytes";
     pub const XSLT_OUTPUT_BYTES: &str = "XSLT output bytes";
@@ -716,6 +718,11 @@ pub struct ResourcePolicy {
     /// Maximum `SourceId` selectors (`RelationshipReference` elements) of one
     /// relationship transform.
     pub max_relationship_source_ids: usize,
+    /// Maximum element depth a relationship transform walks below the part's
+    /// root (the root's children are at depth 1). It bounds the transform's
+    /// recursion on its own, as libxmlsec1's transform-context `maxDepth`
+    /// does; the document's depth limit still applies.
+    pub max_relationship_depth: usize,
     /// Maximum XSLT work of each kind per operation: stylesheet serialization,
     /// `XPath` evaluations and steps,
     /// extension calls, pattern tests, template applications, sort comparisons,
@@ -787,6 +794,7 @@ impl Default for ResourcePolicy {
             max_opc_workspace_bytes: crate::hard_limits::OPC_WORKSPACE_BYTE_CEILING,
             max_opc_parameter_bytes: crate::hard_limits::OPC_PARAMETER_BYTE_CEILING,
             max_relationship_source_ids: crate::hard_limits::RELATIONSHIP_SOURCE_ID_CEILING,
+            max_relationship_depth: crate::hard_limits::XML_DOCUMENT_DEPTH_CEILING,
             max_xslt_work: crate::hard_limits::XSLT_WORK_CEILING,
             max_xslt_workspace_bytes: crate::hard_limits::XSLT_WORKSPACE_BYTE_CEILING,
             max_xslt_output_bytes: crate::hard_limits::XSLT_OUTPUT_BYTE_CEILING,
@@ -1059,6 +1067,11 @@ impl ResourcePolicy {
             resource_name::RELATIONSHIP_SOURCE_IDS,
             self.max_relationship_source_ids,
             crate::hard_limits::RELATIONSHIP_SOURCE_ID_CEILING,
+        )?;
+        Self::within(
+            resource_name::RELATIONSHIP_DEPTH,
+            self.max_relationship_depth,
+            crate::hard_limits::XML_DOCUMENT_DEPTH_CEILING,
         )?;
         for (resource, selected, ceiling) in [
             (
@@ -1356,13 +1369,21 @@ impl KeyNameSemantics {
 /// This is not an OPC package-conformance profile: signature placement and
 /// package-wide part identity constraints require a package validator.
 #[cfg(feature = "xmldsig")]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OpcRelationshipEdition {
     /// ECMA-376 Part 2 (2012), including libxmlsec1's case-sensitive selection.
     Ecma2012,
     /// ECMA-376 Part 2 (2021) section 10.6, ASCII-insensitive selection.
     #[default]
     Ecma2021,
+    /// libxmlsec1's historical output, which signatures made by older xmlsec
+    /// versions digest (its `XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY`):
+    /// no markup compatibility processing; every node of the part written,
+    /// text, comment and processing instruction nodes as empty elements of
+    /// their libxml2 names; foreign elements, attributes and `Relationship`
+    /// content kept; one unprefixed `xmlns` per element for the first
+    /// namespace it declares. Selection compares exactly, as in 2012.
+    XmlSecHistorical,
 }
 
 /// `XMLDSig` transform and canonicalization decisions shared by signing and verification.
@@ -1957,6 +1978,8 @@ pub struct RequestSelections {
     pub rsa_pkcs1_digest_infos: BTreeSet<RsaPkcs1DigestInfo>,
     /// Manifest processing a request may select.
     pub manifest_processing: BTreeSet<ManifestProcessing>,
+    /// OPC relationship editions a request may select.
+    pub opc_relationship_editions: BTreeSet<OpcRelationshipEdition>,
 }
 
 #[cfg(feature = "xmldsig")]
@@ -1974,6 +1997,7 @@ impl RequestSelections {
                 ManifestProcessing::Ignore,
                 ManifestProcessing::Process,
             ]),
+            opc_relationship_editions: BTreeSet::from([OpcRelationshipEdition::XmlSecHistorical]),
         }
     }
 
@@ -1999,6 +2023,11 @@ impl RequestSelections {
             manifest_processing: self
                 .manifest_processing
                 .intersection(&other.manifest_processing)
+                .copied()
+                .collect(),
+            opc_relationship_editions: self
+                .opc_relationship_editions
+                .intersection(&other.opc_relationship_editions)
                 .copied()
                 .collect(),
         }
@@ -2074,6 +2103,24 @@ macro_rules! select_methods {
                     self.manifest_processing,
                     processing,
                     "manifest_processing",
+                )?;
+                Ok(())
+            }
+
+            /// Selects `edition` for this request's OPC relationship transforms.
+            ///
+            /// # Errors
+            /// [`PolicyViolation::RequestSelection`] when the policy does not
+            /// list it.
+            pub fn select_opc_relationship_edition(
+                &mut self,
+                edition: OpcRelationshipEdition,
+            ) -> Result<(), PolicyViolation> {
+                self.transforms.opc_relationship_edition = RequestSelections::admit(
+                    &self.request_selections.opc_relationship_editions,
+                    self.transforms.opc_relationship_edition,
+                    edition,
+                    "opc_relationship_edition",
                 )?;
                 Ok(())
             }
@@ -2615,10 +2662,61 @@ pub struct DecryptionPolicy {
     pub xml: XmlInputPolicy,
     /// Resource ceilings.
     pub resources: ResourcePolicy,
+    /// Values a decryption request may select in place of the policy's.
+    pub request_selections: DecryptionRequestSelections,
+}
+
+/// The [`RequestSelections`] that apply to decryption: a caller's
+/// compatibility option takes effect only when the policy lists its value.
+#[cfg(feature = "xmlenc")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DecryptionRequestSelections {
+    /// OPC relationship editions a `CipherReference` request may select.
+    pub opc_relationship_editions: BTreeSet<OpcRelationshipEdition>,
+}
+
+#[cfg(feature = "xmlenc")]
+impl DecryptionRequestSelections {
+    /// Every value libxmlsec1's context flags select.
+    #[must_use]
+    pub fn libxmlsec1() -> Self {
+        Self {
+            opc_relationship_editions: BTreeSet::from([OpcRelationshipEdition::XmlSecHistorical]),
+        }
+    }
+
+    /// The selections both `self` and `other` admit.
+    #[must_use]
+    pub fn intersection(&self, other: &Self) -> Self {
+        Self {
+            opc_relationship_editions: self
+                .opc_relationship_editions
+                .intersection(&other.opc_relationship_editions)
+                .copied()
+                .collect(),
+        }
+    }
 }
 
 #[cfg(feature = "xmlenc")]
 impl DecryptionPolicy {
+    /// Selects `edition` for this request's OPC relationship transforms.
+    ///
+    /// # Errors
+    /// [`PolicyViolation::RequestSelection`] when the policy does not list it.
+    pub fn select_opc_relationship_edition(
+        &mut self,
+        edition: OpcRelationshipEdition,
+    ) -> Result<(), PolicyViolation> {
+        self.transforms.opc_relationship_edition = RequestSelections::admit(
+            &self.request_selections.opc_relationship_editions,
+            self.transforms.opc_relationship_edition,
+            edition,
+            "opc_relationship_edition",
+        )?;
+        Ok(())
+    }
+
     /// Validate the complete snapshot before inbound decryption work begins.
     ///
     /// # Errors
@@ -2839,8 +2937,7 @@ mod tests {
                 => max_xml_namespace_bindings;
             SIGNATURE_REFERENCES: limit::SIGNATURE_REFERENCE_CEILING => max_references;
             VERIFICATION_SIGNATURES: limit::VERIFICATION_SIGNATURE_CEILING => max_signatures;
-            REFERENCE_TRANSFORMS: limit::REFERENCE_TRANSFORM_CEILING
-                => max_transforms_per_reference;
+            REFERENCE_TRANSFORMS: limit::REFERENCE_TRANSFORM_CEILING => max_transforms_per_reference;
             XML_BASE_COMPONENTS: limit::XML_BASE_COMPONENT_CEILING => max_xml_base_components;
             XML_BASE_RESOLUTION_BYTES: limit::XML_BASE_RESOLUTION_BYTE_CEILING
                 => max_xml_base_resolution_bytes;
@@ -2896,6 +2993,7 @@ mod tests {
             OPC_WORKSPACE_BYTES: limit::OPC_WORKSPACE_BYTE_CEILING => max_opc_workspace_bytes;
             RELATIONSHIP_SOURCE_IDS: limit::RELATIONSHIP_SOURCE_ID_CEILING
                 => max_relationship_source_ids;
+            RELATIONSHIP_DEPTH: limit::XML_DOCUMENT_DEPTH_CEILING => max_relationship_depth;
             NODE_SET_ENTRIES: limit::NODE_SET_ENTRY_CEILING => max_node_set_entries;
             NODE_SET_OWNED_STRING_BYTES: limit::NODE_SET_OWNED_STRING_BYTE_CEILING
                 => max_node_set_owned_string_bytes;
@@ -2975,6 +3073,7 @@ mod tests {
             max_opc_workspace_bytes: 0,
             max_opc_parameter_bytes: 0,
             max_relationship_source_ids: 0,
+            max_relationship_depth: 0,
             max_xslt_work: 0,
             max_xslt_workspace_bytes: 0,
             max_xslt_output_bytes: 0,

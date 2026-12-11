@@ -2,8 +2,9 @@ use super::{KeySourceKind, KeySourcePolicy, Table, Value, key_sources, source_sn
 
 #[test]
 fn all_key_source_subsets_preserve_the_toml_contract() {
-    // Every old Boolean combination keeps its exact names and values in both
-    // directions; the compact Rust representation must not change the schema.
+    // Every Boolean combination, the eleven sources and whether a disabled
+    // one is skipped, keeps its exact names and values in both directions;
+    // the compact Rust representation must not change the schema.
     let fields = [
         ("preset_key", KeySourceKind::PresetKey),
         ("key_name", KeySourceKind::KeyName),
@@ -11,8 +12,16 @@ fn all_key_source_subsets_preserve_the_toml_contract() {
         ("der_encoded_key_value", KeySourceKind::DerEncodedKeyValue),
         ("x509_data", KeySourceKind::X509Data),
         ("key_info_reference", KeySourceKind::KeyInfoReference),
+        ("retrieval_method", KeySourceKind::RetrievalMethod),
+        ("rsa_key_value", KeySourceKind::RsaKeyValue),
+        ("dsa_key_value", KeySourceKind::DsaKeyValue),
+        ("ec_key_value", KeySourceKind::EcKeyValue),
+        ("dh_key_value", KeySourceKind::DhKeyValue),
     ];
-    for subset in 0_u8..64 {
+    // Bits 0..11 are the sources in that order, the next bit the skip flag.
+    let skip_bit = 1_u32 << fields.len();
+    for subset in 0..(skip_bit << 1) {
+        let skip = subset & skip_bit != 0;
         let expected = Value::Table(
             fields
                 .iter()
@@ -23,6 +32,7 @@ fn all_key_source_subsets_preserve_the_toml_contract() {
                         Value::Boolean(subset & (1 << index) != 0),
                     )
                 })
+                .chain([("skip_disabled".to_string(), Value::Boolean(skip))])
                 .collect(),
         );
         let mut policy = KeySourcePolicy::ALL;
@@ -30,6 +40,7 @@ fn all_key_source_subsets_preserve_the_toml_contract() {
         for (index, (_, kind)) in fields.iter().enumerate() {
             assert_eq!(policy.contains(*kind), subset & (1 << index) != 0);
         }
+        assert_eq!(policy.skips_disabled(), skip);
         assert_eq!(source_snapshot(policy), expected);
     }
 }

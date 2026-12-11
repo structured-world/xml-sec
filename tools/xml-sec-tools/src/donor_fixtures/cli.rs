@@ -14,7 +14,7 @@ use std::process::Command;
 mod tests;
 
 /// The donor files the snapshot holds, relative to the donor `tests` tree.
-pub(crate) const ASSETS: [&str; 17] = [
+pub(crate) const ASSETS: [&str; 30] = [
     "testrun.sh",
     "testDSig.sh",
     "testEnc.sh",
@@ -26,6 +26,21 @@ pub(crate) const ASSETS: [&str; 17] = [
     "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-max-refs.xml",
     "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-too-many-refs.xml",
     "aleksey-xmldsig-01/relationship/whitespace-input.xml",
+    // The historical output's vectors, templates and parts, and the keys
+    // their recipes sign and verify with.
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-whitespace-legacy.xml",
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-whitespace-legacy.tmpl",
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-cdata-legacy.xml",
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-cdata-legacy.tmpl",
+    "aleksey-xmldsig-01/relationship/cdata-input.xml",
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-ns-legacy.xml",
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-ns-legacy.tmpl",
+    "aleksey-xmldsig-01/relationship/ns-input.xml",
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-targetmode-legacy.xml",
+    "aleksey-xmldsig-01/enveloping-sha256-rsa-sha256-relationship-targetmode-legacy.tmpl",
+    "aleksey-xmldsig-01/relationship/targetmode-input.xml",
+    "keys/cacert.der",
+    "keys/rsa/rsa-2048-key.p12",
     "phaos-xmldsig-three/signature-rsa-enveloped-bad-digest-val.xml",
     "phaos-xmldsig-three/certs/rsa-ca-cert.der",
     "xmlenc11-interop-2012/xenc11-example-AES128-GCM.xml",

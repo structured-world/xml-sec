@@ -1094,12 +1094,56 @@ impl<'a> InspectedKeyCandidateBudget<'a> {
     }
 }
 
+/// Whether `allowed` permits the document source `source`.
+pub(crate) fn key_info_source_permitted(
+    source: &KeyInfoSource,
+    allowed: crate::policy::KeySourcePolicy,
+) -> bool {
+    use crate::policy::KeySourceKind;
+
+    match source {
+        KeyInfoSource::X509Data(_) => allowed.contains(KeySourceKind::X509Data),
+        KeyInfoSource::DerEncodedKeyValue(_) => allowed.contains(KeySourceKind::DerEncodedKeyValue),
+        KeyInfoSource::KeyName(_) => allowed.contains(KeySourceKind::KeyName),
+        KeyInfoSource::KeyValue(value) => {
+            allowed.contains(KeySourceKind::KeyValue)
+                && key_value_kind(value).is_none_or(|kind| allowed.contains(kind))
+        }
+        KeyInfoSource::KeyInfoReference { .. } => allowed.contains(KeySourceKind::KeyInfoReference),
+        KeyInfoSource::RetrievalMethod { .. } => allowed.contains(KeySourceKind::RetrievalMethod),
+    }
+}
+
+/// The key value kind of a parsed `KeyValue` child, as the key source policy
+/// names it; `None` for a child it names no kind for.
+fn key_value_kind(value: &KeyValueInfo) -> Option<crate::policy::KeySourceKind> {
+    use crate::policy::KeySourceKind;
+    match value {
+        KeyValueInfo::Rsa { .. } => Some(KeySourceKind::RsaKeyValue),
+        KeyValueInfo::Dsa { .. } => Some(KeySourceKind::DsaKeyValue),
+        KeyValueInfo::Ec { .. } | KeyValueInfo::InvalidEcKeyValue => {
+            Some(KeySourceKind::EcKeyValue)
+        }
+        KeyValueInfo::Dh { .. } => Some(KeySourceKind::DhKeyValue),
+        // A recognized key type the parser cannot use keeps its kind, so a
+        // disabled one is still refused; an unknown child has none.
+        KeyValueInfo::Unsupported {
+            namespace,
+            local_name,
+        } => KeySourceKind::key_value(namespace.as_deref(), local_name),
+    }
+}
+
 pub(crate) fn validate_key_info_source_permissions(
     key_info: &KeyInfo,
     allowed: crate::policy::KeySourcePolicy,
 ) -> Result<(), crate::policy::PolicyViolation> {
     use crate::policy::KeySourceKind;
 
+    // A source the policy skips is read as absent, not refused.
+    if allowed.skips_disabled() {
+        return Ok(());
+    }
     for source in &key_info.sources {
         let disabled_reason = match source {
             KeyInfoSource::X509Data(_) if !allowed.contains(KeySourceKind::X509Data) => {
@@ -1116,10 +1160,20 @@ pub(crate) fn validate_key_info_source_permissions(
             KeyInfoSource::KeyValue(_) if !allowed.contains(KeySourceKind::KeyValue) => {
                 Some("KeyValue key sources are disabled")
             }
+            KeyInfoSource::KeyValue(value)
+                if key_value_kind(value).is_some_and(|kind| !allowed.contains(kind)) =>
+            {
+                Some("this KeyValue key type is disabled")
+            }
             KeyInfoSource::KeyInfoReference { .. }
                 if !allowed.contains(KeySourceKind::KeyInfoReference) =>
             {
                 Some("KeyInfoReference key sources are disabled")
+            }
+            KeyInfoSource::RetrievalMethod { .. }
+                if !allowed.contains(KeySourceKind::RetrievalMethod) =>
+            {
+                Some("RetrievalMethod key sources are disabled")
             }
             KeyInfoSource::X509Data(_)
             | KeyInfoSource::DerEncodedKeyValue(_)
@@ -2087,6 +2141,14 @@ impl DefaultKeyResolver {
         let mut configured_material_checked = false;
         for source in &key_info.sources[scope.source_range(key_info.sources.len())] {
             if !document_sources && matches!(source, KeyInfoSource::KeyName(_)) {
+                continue;
+            }
+            // Under a policy that skips them, what it does not permit is absent.
+            // Verification's document read already passes over such children
+            // before parsing them (`SourceContext::skipping`), so a malformed
+            // one never reaches here; this covers a KeyInfo handed to the
+            // resolver directly.
+            if document_sources && !key_info_source_permitted(source, policy.key_sources) {
                 continue;
             }
             let caller_trusted = !document_sources || matches!(source, KeyInfoSource::KeyName(_));
@@ -6157,6 +6219,54 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn a_policy_that_skips_disabled_sources_reads_them_as_absent() {
+        // libxmlsec1 reads only the key data it enables: under a policy that
+        // skips them, a disabled X509Data is passed over and the permitted
+        // KeyName resolves, and a disabled KeyName names no key at all.
+        let mut config = KeyResolverConfig::default();
+        config.named_keys.insert(
+            "idp-signing".into(),
+            VerificationKey {
+                algorithm: SignatureAlgorithm::EcdsaSha256,
+                public_key_bytes: public_key_der(SAML_PUBLIC_KEY),
+                certificate_der: None,
+                name: Some("idp-signing".into()),
+            },
+        );
+        let resolver = DefaultKeyResolver::new(config);
+        let key_info = KeyInfo {
+            sources: vec![
+                KeyInfoSource::X509Data(X509DataInfo::default()),
+                KeyInfoSource::KeyName("idp-signing".into()),
+            ],
+        };
+        let mut policy = crate::policy::VerificationPolicy::default();
+        policy
+            .key_sources
+            .remove(crate::policy::KeySourceKind::X509Data);
+        policy.key_sources.set_skip_disabled(true);
+        assert!(
+            resolver
+                .resolve_with_policy(Some(&key_info), SignatureAlgorithm::EcdsaSha256, &policy)
+                .expect("the disabled source is skipped")
+                .is_some()
+        );
+        policy
+            .key_sources
+            .remove(crate::policy::KeySourceKind::KeyName);
+        assert!(
+            resolver
+                .resolve_with_policy(Some(&key_info), SignatureAlgorithm::EcdsaSha256, &policy)
+                .expect("both sources are skipped")
+                .is_none()
+        );
+        // Composition refuses unless both layers skip.
+        let mut refusing = policy.key_sources;
+        refusing.set_skip_disabled(false);
+        assert!(!policy.key_sources.intersection(refusing).skips_disabled());
     }
 
     #[test]

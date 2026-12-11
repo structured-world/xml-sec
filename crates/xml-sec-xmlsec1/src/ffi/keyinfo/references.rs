@@ -459,6 +459,16 @@ unsafe fn retrieve(
         let Some(pinned) = read_policy(ctx, here) else {
             return -1;
         };
+        // Binary key data the policy skips is passed over before anything is
+        // dereferenced, so nothing is read and no result stays in the
+        // retrieval context. XML key data is checked as the klass that
+        // reads the retrieved element.
+        if !data_id.is_null()
+            && (*data_id).usage & USAGE_RETRIEVAL_METHOD_NODE_XML == 0
+            && super::source_skipped(data_id, &pinned)
+        {
+            return 0;
+        }
         let context = &raw mut (*ctx).retrieval_method_ctx;
         let uri = xsGetProp(node, xmlSecAttrURI.as_ptr());
         // RetrievalMethod requires its URI (XMLDSig 1.1 section 4.5.3), and

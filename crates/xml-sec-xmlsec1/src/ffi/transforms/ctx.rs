@@ -2335,9 +2335,12 @@ impl<'a> ResourceScope<'a> {
 /// What a pre-execute callback can change of a chain: its transforms in
 /// order, with their klasses, operations, statuses (a transform the
 /// callback ran) and `here` nodes (an enveloped signature transform finds
-/// the signature it excludes from its node), and its URI selection. A
-/// transform's own settings (its key, an expression) live in its klass's
-/// context and are watched by [`PreExecuteWatch`].
+/// the signature it excludes from its node), its URI selection and the
+/// flags and `max_depth` the core read before the callback (the historical
+/// Relationship output and its depth; a klass reads the other flags when it
+/// runs). A transform's own
+/// settings (its key, an expression) live in its klass's context and are
+/// watched by [`PreExecuteWatch`].
 #[derive(PartialEq, Eq)]
 struct ChainShape {
     transforms: Vec<(
@@ -2349,6 +2352,8 @@ struct ChainShape {
     )>,
     uri: Option<Vec<u8>>,
     xptr_expr: Option<Vec<u8>>,
+    flags: c_uint,
+    max_depth: c_uint,
 }
 
 std::thread_local! {
@@ -2435,6 +2440,8 @@ impl ChainShape {
                 transforms,
                 uri: text((*ctx).uri),
                 xptr_expr: text((*ctx).xptr_expr),
+                flags: (*ctx).flags & super::super::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY,
+                max_depth: (*ctx).max_depth,
             }
         }
     }
