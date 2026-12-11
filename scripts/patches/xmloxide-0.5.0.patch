@@ -11510,7 +11510,7 @@
 -pub use xml::{serialize, serialize_with_options, SerializeOptions};
 +pub use xml::{
 +    SerializeOptions, serialize, serialize_subtree, serialize_subtree_in_document,
-+    serialize_with_options, written_at_document_level,
++    serialize_with_options, serialize_within, written_at_document_level,
 +};
 --- a/xmloxide/src/serial/xml.rs
 +++ b/xmloxide/src/serial/xml.rs
@@ -11550,7 +11550,81 @@
  /// use xmloxide::Document;
  /// use xmloxide::serial::{serialize_with_options, SerializeOptions};
  ///
-@@ -118,8 +120,15 @@
+@@ -96,7 +98,73 @@
+ #[must_use]
+ pub fn serialize_with_options(doc: &Document, options: &SerializeOptions) -> String {
+     let mut output = String::new();
++    write_document(doc, options, &mut output);
++    output
++}
++
++/// [`serialize`], or `None` once the text would pass `max_bytes`: the text
++/// held never grows past `max_bytes`, however much escaping expands the
++/// document's content, and the walk stops at the first write that would.
++#[must_use]
++pub fn serialize_within(doc: &Document, max_bytes: usize) -> Option<String> {
++    let mut output = Capped {
++        text: String::new(),
++        max: max_bytes,
++        over: false,
++    };
++    write_document(doc, &SerializeOptions::default(), &mut output);
++    (!output.over).then_some(output.text)
++}
++
++/// Where the serializer writes: a string, or one held to a size.
++trait Out {
++    fn push(&mut self, ch: char);
++    fn push_str(&mut self, text: &str);
++    /// Whether nothing more is kept, so the walk may stop.
++    fn full(&self) -> bool {
++        false
++    }
++}
++
++impl Out for String {
++    #[inline]
++    fn push(&mut self, ch: char) {
++        String::push(self, ch);
++    }
++
++    #[inline]
++    fn push_str(&mut self, text: &str) {
++        String::push_str(self, text);
++    }
++}
++
++/// Text held to `max` octets; a write past it is dropped and marks it over.
++struct Capped {
++    text: String,
++    max: usize,
++    over: bool,
++}
+ 
++impl Out for Capped {
++    fn push(&mut self, ch: char) {
++        self.push_str(ch.encode_utf8(&mut [0; 4]));
++    }
++
++    fn push_str(&mut self, text: &str) {
++        // `text` never grows past `max`, so the subtraction holds.
++        if self.over || text.len() > self.max - self.text.len() {
++            self.over = true;
++            return;
++        }
++        self.text.push_str(text);
++    }
++
++    fn full(&self) -> bool {
++        self.over
++    }
++}
++
++fn write_document(doc: &Document, options: &SerializeOptions, output: &mut impl Out) {
+     // XML declaration — always emit, defaulting to version 1.0 (matches libxml2)
+     let version = doc.version.as_deref().unwrap_or("1.0");
+     output.push_str("<?xml version=\"");
+@@ -118,22 +186,78 @@
      // re-encoded as hex character references (matches libxml2 behavior).
      let reencode_non_ascii = doc.encoding.is_none();
  
@@ -11561,22 +11635,24 @@
 +    // libxml2 keeps no node for, so the white-space text the parser records
 +    // there is not written; other text a caller links there is written.
      for child in doc.children(doc.root()) {
+-        serialize_node(
+-            doc,
+-            child,
+-            &mut output,
+-            reencode_non_ascii,
+-            options,
+-            0,
+-            false,
+-        );
++        if output.full() {
++            return;
++        }
 +        if !written_at_document_level(doc, child) {
 +            continue;
 +        }
-         serialize_node(
-             doc,
-             child,
-@@ -129,11 +138,67 @@
-             0,
-             false,
-         );
++        serialize_node(doc, child, output, reencode_non_ascii, options, 0, false);
 +        output.push('\n');
      }
- 
--    // Trailing newline (matches libxml2 output convention)
--    output.push('\n');
-+    output
 +}
 +
 +/// Serializes the node `id` and its subtree as libxml2's `xmlNodeDumpOutput`
@@ -11607,7 +11683,9 @@
 +            if content.bytes().all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
 +    )
 +}
-+
+ 
+-    // Trailing newline (matches libxml2 output convention)
+-    output.push('\n');
 +/// [`serialize_subtree`] as the node's text within [`serialize`] of its
 +/// document: non-ASCII characters are character references when the
 +/// document declares no encoding, as there.
@@ -11637,7 +11715,7 @@
      output
  }
  
-@@ -154,7 +219,6 @@
+@@ -154,11 +278,10 @@
      has_element_child
  }
  
@@ -11645,7 +11723,12 @@
  fn serialize_node(
      doc: &Document,
      id: NodeId,
-@@ -166,93 +230,23 @@
+-    out: &mut String,
++    out: &mut impl Out,
+     reencode_non_ascii: bool,
+     options: &SerializeOptions,
+     depth: usize,
+@@ -166,93 +289,30 @@
  ) {
      let indent = options.indent;
      match &doc.node(id).kind {
@@ -11747,11 +11830,18 @@
 +            // split across adjacent sections, as libxml2 writes it.
              out.push_str("<![CDATA[");
 -            out.push_str(content);
-+            out.push_str(&content.replace("]]>", "]]]]><![CDATA[>"));
++            let mut pieces = content.split("]]>");
++            if let Some(first) = pieces.next() {
++                out.push_str(first);
++            }
++            for piece in pieces {
++                out.push_str("]]]]><![CDATA[>");
++                out.push_str(piece);
++            }
              out.push_str("]]>");
          }
          NodeKind::Comment { content } => {
-@@ -313,7 +307,7 @@
+@@ -313,7 +373,7 @@
                  }
                  _ => {}
              }
@@ -11760,14 +11850,14 @@
                  out.push_str(" [");
                  out.push_str(subset);
                  out.push_str("]>");
-@@ -327,17 +321,118 @@
+@@ -327,27 +387,141 @@
      }
  }
  
 +fn serialize_element_node(
 +    doc: &Document,
 +    id: NodeId,
-+    out: &mut String,
++    out: &mut impl Out,
 +    reencode_non_ascii: bool,
 +    options: &SerializeOptions,
 +    depth: usize,
@@ -11831,6 +11921,9 @@
 +            out.push('\n');
 +        }
 +        for child in doc.children(id) {
++            if out.full() {
++                return;
++            }
 +            if element_only
 +                && let NodeKind::Text { content } = &doc.node(child).kind
 +                && content.trim().is_empty()
@@ -11866,10 +11959,22 @@
 +}
 +
  /// Writes a hexadecimal character reference (`&#xHH;`) for a Unicode code point.
- fn write_hex_char_ref(out: &mut String, ch: char) {
+-fn write_hex_char_ref(out: &mut String, ch: char) {
 -    use std::fmt::Write;
-+    use core::fmt::Write;
-     let _ = write!(out, "&#x{:X};", ch as u32);
+-    let _ = write!(out, "&#x{:X};", ch as u32);
++fn write_hex_char_ref(out: &mut impl Out, ch: char) {
++    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
++    let code = ch as u32;
++    // At most six digits for a code point; zero is written as one digit.
++    let digits = (u32::BITS - code.leading_zeros()).div_ceil(4).max(1) as usize;
++    let mut reference = [0u8; 10];
++    reference[..3].copy_from_slice(b"&#x");
++    for (position, slot) in reference[3..3 + digits].iter_mut().enumerate() {
++        let shift = 4 * (digits - 1 - position);
++        *slot = DIGITS[((code >> shift) & 0xF) as usize];
++    }
++    reference[3 + digits] = b';';
++    out.push_str(core::str::from_utf8(&reference[..4 + digits]).expect("ASCII reference"));
  }
  
  /// Escapes text content for XML output.
@@ -11882,7 +11987,10 @@
  /// - `\t` and `\n` are passed through
  /// - Control characters below 0x20 (other than `\t`, `\n`, `\r`) are hex-encoded
  /// - Non-ASCII characters are passed through as raw UTF-8
-@@ -347,7 +442,7 @@
+-fn write_escaped_text(out: &mut String, text: &str, reencode_non_ascii: bool) {
++fn write_escaped_text(out: &mut impl Out, text: &str, reencode_non_ascii: bool) {
+     for ch in text.chars() {
+         match ch {
              '&' => out.push_str("&amp;"),
              '<' => out.push_str("&lt;"),
              '>' => out.push_str("&gt;"),
@@ -11891,7 +11999,16 @@
              '\t' | '\n' => out.push(ch),
              c if (c as u32) < 0x20 => write_hex_char_ref(out, c),
              c if reencode_non_ascii && (c as u32) >= 0x80 => write_hex_char_ref(out, c),
-@@ -372,7 +467,7 @@
+@@ -363,7 +537,7 @@
+ /// (`&amp;`, `&lt;`, `&gt;`, `&apos;`, `&quot;`) are decoded to their
+ /// actual characters and then re-escaped normally through the attribute
+ /// escaping logic. This matches libxml2's serialization behavior.
+-fn write_escaped_attr_preserve_refs(out: &mut String, text: &str, reencode_non_ascii: bool) {
++fn write_escaped_attr_preserve_refs(out: &mut impl Out, text: &str, reencode_non_ascii: bool) {
+     let bytes = text.as_bytes();
+     let len = bytes.len();
+     let mut i = 0;
+@@ -372,7 +546,7 @@
          let b = bytes[i];
          if b == b'&' {
              // Check if this starts a valid reference
@@ -11900,7 +12017,16 @@
                  let ref_str = &text[i..=ref_end];
                  if ref_str.starts_with("&#") {
                      // Character reference — decode to char, then escape normally
-@@ -468,7 +563,8 @@
+@@ -452,7 +626,7 @@
+ }
+ 
+ /// Writes a single character with attribute escaping rules.
+-fn write_escaped_attr_char(out: &mut String, ch: char, reencode_non_ascii: bool) {
++fn write_escaped_attr_char(out: &mut impl Out, ch: char, reencode_non_ascii: bool) {
+     match ch {
+         '&' => out.push_str("&amp;"),
+         '<' => out.push_str("&lt;"),
+@@ -468,7 +642,8 @@
  }
  
  /// Finds the end of an entity/character reference in attribute raw value.
@@ -11910,7 +12036,7 @@
      if start >= bytes.len() || bytes[start] != b'&' {
          return None;
      }
-@@ -501,23 +597,20 @@
+@@ -501,23 +676,20 @@
          }
          Some(i)
      } else {
@@ -11945,7 +12071,16 @@
      }
  }
  
-@@ -549,7 +642,62 @@
+@@ -528,7 +700,7 @@
+ /// - `\t` → `&#9;`, `\n` → `&#10;`, `\r` → `&#13;`
+ /// - When `reencode_non_ascii` is true (doc has no declared encoding), non-ASCII
+ ///   characters (>= U+0080) are encoded as hex character references
+-fn write_escaped_attr(out: &mut String, text: &str, reencode_non_ascii: bool) {
++fn write_escaped_attr(out: &mut impl Out, text: &str, reencode_non_ascii: bool) {
+     for ch in text.chars() {
+         match ch {
+             '&' => out.push_str("&amp;"),
+@@ -549,7 +721,96 @@
  #[allow(clippy::unwrap_used)]
  mod tests {
      use super::*;
@@ -11984,6 +12119,40 @@
 +    }
 +
 +    #[test]
++    fn a_bounded_serialization_is_the_text_or_nothing() {
++        // Escaping expands a 36-octet document to more than twice its size;
++        // the bounded form gives that text whole when it fits and nothing
++        // one octet short, never a truncated prefix.
++        let doc =
++            Document::parse_str("<r a='\"\"\"'>&lt;&lt;\u{e9}<![CDATA[]]]]><![CDATA[>]]></r>")
++                .unwrap();
++        let full = serialize(&doc);
++        assert!(full.contains("&quot;&quot;&quot;") && full.contains("&#xE9;"));
++        assert_eq!(serialize_within(&doc, full.len()).as_deref(), Some(&*full));
++        assert_eq!(serialize_within(&doc, full.len() - 1), None);
++        assert_eq!(serialize_within(&doc, 0), None);
++    }
++
++    #[test]
++    fn hex_references_name_every_code_point_as_formatting_does() {
++        // The reference writer gives what `{:X}` formatting gives, from the
++        // one-digit code points to the six-digit ones.
++        for ch in [
++            '\0',
++            '\u{1}',
++            '\u{1f}',
++            '\u{e9}',
++            '\u{fff}',
++            '\u{1f600}',
++            '\u{10ffff}',
++        ] {
++            let mut out = String::new();
++            write_hex_char_ref(&mut out, ch);
++            assert_eq!(out, alloc::format!("&#x{:X};", ch as u32));
++        }
++    }
++
++    #[test]
 +    fn document_level_text_is_written_unless_it_is_white_space() {
 +        // White space outside the document element is no document content and
 +        // is not written; text a caller appends there is content and is kept.
@@ -12009,7 +12178,7 @@
  
      #[test]
      fn test_serialize_empty_element() {
-@@ -765,4 +913,19 @@
+@@ -765,4 +1026,19 @@
          let xml2 = serialize_with_options(&doc, &SerializeOptions::default());
          assert_eq!(xml1, xml2);
      }

@@ -790,7 +790,9 @@ fn parse_indirect_key_info<'doc>(
         .map_or(crate::xmldsig::UriTypeSet::SAME_DOCUMENT, |uris| {
             uris.key_info_references
         });
-    if !allowed.allows(uri) {
+    // Checked as written; an external URI's resolved location is checked
+    // when it is resolved (CipherReferenceContext::resolve_key_reference).
+    if !allowed.allows_written(uri) {
         return Err(crate::policy::PolicyViolation::Algorithm {
             operation: "encryption KeyInfo reference URI",
             algorithm: uri.to_owned(),
@@ -941,7 +943,9 @@ fn parse_key_retrieval<'doc>(
         .map_or(crate::xmldsig::UriTypeSet::SAME_DOCUMENT, |uris| {
             uris.retrieval_methods
         });
-    if !allowed.allows(uri) {
+    // Checked as written; an external URI's resolved location is checked
+    // when it is resolved (CipherReferenceContext::resolve_key_reference).
+    if !allowed.allows_written(uri) {
         return Err(crate::policy::PolicyViolation::Algorithm {
             operation: "encryption key retrieval URI",
             algorithm: uri.to_owned(),
@@ -1199,7 +1203,9 @@ fn parse_encapsulation_key_info<'doc>(
                     .map_or(crate::xmldsig::UriTypeSet::SAME_DOCUMENT, |uris| {
                         uris.key_info_references
                     });
-                if !allowed.allows(&uri) {
+                // Checked as written; the resolved location is checked when
+                // an external URI is resolved.
+                if !allowed.allows_written(&uri) {
                     return Err(crate::policy::PolicyViolation::Uri {
                         operation: "encryption KeyInfoReference",
                         reason: "URI class is disabled",

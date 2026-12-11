@@ -301,6 +301,23 @@ impl<'a> CipherReferenceContext<'a> {
             document_base.map(str::to_owned)
         };
         if let Some(key) = resolved.as_deref().filter(|_| external) {
+            // The URI was admitted as written; its resolved location decides
+            // (a relative URI under a remote xml:base is remote), as for a
+            // signature's key references, before a listing names it or its
+            // bytes are read.
+            let allowed = match kind {
+                crate::xmldsig::ExternalResourceKind::KeyInfoReference => {
+                    self.policy.uris.key_info_references
+                }
+                _ => self.policy.uris.retrieval_methods,
+            };
+            if !allowed.allows_location(crate::xmldsig::ExternalUriLocation::of(key)) {
+                return Err(crate::policy::PolicyViolation::Uri {
+                    operation: "encryption key reference",
+                    reason: "resolved key reference URI location is not permitted",
+                }
+                .into());
+            }
             // Dereferencing refuses a fragment of an external key document
             // whatever the bytes, so a listing does not ask for them.
             crate::xmldsig::uri::refuse_external_fragment(key)?;
@@ -506,7 +523,7 @@ impl<'a> CipherReferenceContext<'a> {
             transforms,
             self.policy.transforms.opc_relationship_edition,
         )?;
-        if !self.policy.uris.references.allows(uri) {
+        if !self.policy.uris.references.allows_written(uri) {
             return Err(crate::policy::PolicyViolation::Algorithm {
                 operation: "cipher reference URI",
                 algorithm: uri.to_owned(),
@@ -544,6 +561,29 @@ impl<'a> CipherReferenceContext<'a> {
                 .map_err(|error| {
                     XmlEncError::InvalidStructure(format!("cipher reference XML Base: {error}"))
                 })?;
+            // The URI as resolved is held to the reference classes by its
+            // location: a relative URI under a remote xml:base names a remote
+            // resource, and `.` without a base resolves to "", still a local
+            // URI rather than the empty same-document reference. Key
+            // retrievals sharing these resources keep their own URI policy.
+            let location = crate::xmldsig::ExternalUriLocation::of(&absolute);
+            if !self.policy.uris.references.allows_location(location) {
+                return Err(crate::xmldsig::TransformError::Policy(
+                    crate::policy::PolicyViolation::Uri {
+                        operation: "cipher reference",
+                        reason: "resolved reference URI location is not permitted",
+                    },
+                )
+                .into());
+            }
+            // An external CipherReference names a resource, never this
+            // document: a resolution that leaves only "" or a fragment would
+            // otherwise select same-document input.
+            if absolute.is_empty() || absolute.starts_with('#') {
+                return Err(XmlEncError::InvalidStructure(
+                    "an external cipher reference resolves to no external resource".into(),
+                ));
+            }
             // A listing reads no ciphertext; one the caller has not supplied
             // is recorded and stands empty, unless dereferencing would refuse
             // it whatever the bytes.

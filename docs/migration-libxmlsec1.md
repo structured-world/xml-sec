@@ -102,7 +102,16 @@ be accepted even when every cryptographic signature is valid.
   is given (XMLDSig 1.1 section 4.4.3.2). libxmlsec1 serializes the whole
   document instead, so it refuses any node set it cannot see covers the
   document, including a set listing the document node itself; this library
-  processes such a set, and a subset, as the octets they stand for.
+  processes such a set, and a subset, as the octets they stand for. The
+  historical output that `XMLSEC_DSIG_FLAGS_RELATIONSHIP_LEGACY`,
+  `XMLSEC_TRANSFORMCTX_FLAGS_RELATIONSHIP_LEGACY` and `--relationship-legacy`
+  select serializes the whole document here too, and takes only the whole
+  document, as libxmlsec1 master does.
+- A transform chain with the OPC Relationship transform must canonicalize its
+  output next with inclusive C14N 1.0 (ISO/IEC 29500-2 sections 13.2.4.24 and
+  13.2.4.4), in the C library as in a chain read from XML. libxmlsec1 accepts
+  any transform or none after it and passes its output on; this library
+  refuses such a chain, the historical output included.
 - Certificate discovery and X.509 signature verification are not application
   trust. Keep anchors, purpose, time, revocation and selected-key provenance explicit.
 - SAML audience/recipient/replay and SOAP/XAdES application semantics remain

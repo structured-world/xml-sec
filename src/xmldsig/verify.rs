@@ -385,12 +385,31 @@ pub trait KeyResolver {
 ///
 /// External URIs resolve only from bytes supplied through
 /// [`VerifyContext::external_resources`]; allowing them never enables I/O.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[must_use = "pass the policy to VerifyContext::allowed_uri_types(), or store it for reuse"]
 pub struct UriTypeSet {
-    allow_empty: bool,
-    allow_same_document: bool,
-    allow_external: bool,
+    /// The admitted classes, one `URI_*` bit each.
+    bits: u8,
+}
+
+/// The empty URI.
+const URI_EMPTY: u8 = 1;
+/// Same-document fragments.
+const URI_SAME_DOCUMENT: u8 = 2;
+/// External URIs naming a local file ([`ExternalUriLocation::Local`]).
+const URI_LOCAL: u8 = 4;
+/// External URIs with another scheme ([`ExternalUriLocation::Remote`]).
+const URI_REMOTE: u8 = 8;
+
+impl core::fmt::Debug for UriTypeSet {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("UriTypeSet")
+            .field("empty", &self.allows_empty())
+            .field("same_document", &self.allows_same_document())
+            .field("local", &self.allows_location(ExternalUriLocation::Local))
+            .field("remote", &self.allows_location(ExternalUriLocation::Remote))
+            .finish()
+    }
 }
 
 /// The structural class of a URI, which [`UriTypeSet`] permits or refuses.
@@ -414,7 +433,8 @@ impl UriClass {
 
 /// Where an external URI names its resource: a local file, or elsewhere.
 /// The core resolves neither (external bytes come only from the caller);
-/// a compatibility layer that admits the two apart reads the split here.
+/// a [`UriTypeSet`] may admit the two apart, as libxmlsec1's `local` and
+/// `remote` URI types do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalUriLocation {
     /// A `file:` URI in any case and form, or one without a scheme (a
@@ -482,39 +502,97 @@ fn classify_uri(uri: &str) -> UriClass {
 }
 
 impl UriTypeSet {
-    /// Create a custom URI policy.
+    /// Create a custom URI policy; `allow_external` admits external URIs at
+    /// every location.
     pub const fn new(allow_empty: bool, allow_same_document: bool, allow_external: bool) -> Self {
+        // A bool is 0 or 1 (Rust reference, "Boolean type"), so the product
+        // keeps the bit or clears it without a branch.
         Self {
-            allow_empty,
-            allow_same_document,
-            allow_external,
+            bits: (allow_empty as u8 * URI_EMPTY)
+                | (allow_same_document as u8 * URI_SAME_DOCUMENT)
+                | (allow_external as u8 * (URI_LOCAL | URI_REMOTE)),
         }
     }
 
+    /// This set admitting external URIs only at the locations given: a local
+    /// file (`local`) and another scheme (`remote`), libxmlsec1's `local` and
+    /// `remote` URI types.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::UriTypeSet;
+    ///
+    /// let local = UriTypeSet::SAME_DOCUMENT.with_external_locations(true, false);
+    /// assert!(local.allows("part.xml") && local.allows("file:///part.xml"));
+    /// assert!(!local.allows("https://example.org/part.xml"));
+    /// ```
+    pub const fn with_external_locations(mut self, local: bool, remote: bool) -> Self {
+        self.bits &= !(URI_LOCAL | URI_REMOTE);
+        if local {
+            self.bits |= URI_LOCAL;
+        }
+        if remote {
+            self.bits |= URI_REMOTE;
+        }
+        self
+    }
+
     /// Allow only same-document references (`""`, `#id`, `#xpointer(...)`).
-    pub const SAME_DOCUMENT: Self = Self {
-        allow_empty: true,
-        allow_same_document: true,
-        allow_external: false,
-    };
+    pub const SAME_DOCUMENT: Self = Self::new(true, true, false);
 
     /// Allow all URI classes.
     ///
     /// External URIs still require an explicit caller-owned resource map.
-    pub const ALL: Self = Self {
-        allow_empty: true,
-        allow_same_document: true,
-        allow_external: true,
-    };
+    pub const ALL: Self = Self::new(true, true, true);
 
-    /// Return whether this set permits the URI's structural class.
+    /// Return whether this set permits the URI's structural class, and for
+    /// an external URI its location.
     #[must_use]
     pub fn allows(self, uri: &str) -> bool {
         match classify_uri(uri) {
-            UriClass::Empty => self.allow_empty,
-            UriClass::SameDocument => self.allow_same_document,
-            UriClass::External => self.allow_external,
+            UriClass::Empty => self.allows_empty(),
+            UriClass::SameDocument => self.allows_same_document(),
+            UriClass::External => self.allows_location(ExternalUriLocation::of(uri)),
         }
+    }
+
+    /// Whether this set admits `uri` as written, before XML Base resolves it.
+    /// A URI with a scheme names its location itself and is checked as
+    /// [`Self::allows`] checks it; a relative one takes its location from
+    /// its base (under a remote `xml:base` it is remote), so it passes when
+    /// any external location is admitted and its resolved form is checked
+    /// when it is read.
+    #[must_use]
+    pub fn allows_written(self, uri: &str) -> bool {
+        match classify_uri(uri) {
+            UriClass::External if !has_scheme(uri.as_bytes()) => {
+                self.bits & (URI_LOCAL | URI_REMOTE) != 0
+            }
+            UriClass::External | UriClass::Empty | UriClass::SameDocument => self.allows(uri),
+        }
+    }
+
+    /// Whether this set admits external URIs at `location`.
+    #[must_use]
+    pub const fn allows_location(self, location: ExternalUriLocation) -> bool {
+        let bit = match location {
+            ExternalUriLocation::Local => URI_LOCAL,
+            ExternalUriLocation::Remote => URI_REMOTE,
+        };
+        self.bits & bit != 0
+    }
+
+    /// Whether this set admits the empty URI.
+    #[must_use]
+    pub const fn allows_empty(self) -> bool {
+        self.bits & URI_EMPTY != 0
+    }
+
+    /// Whether this set admits same-document fragments.
+    #[must_use]
+    pub const fn allows_same_document(self) -> bool {
+        self.bits & URI_SAME_DOCUMENT != 0
     }
 }
 
@@ -2911,6 +2989,7 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
         let resolver = UriReferenceResolver::with_document_view(view, ctx.id_attributes)
             .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
             .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
+            .with_reference_locations(ctx.policy.uris.references)
             .with_external_resource_limits(
                 ctx.policy.resources.max_external_resource_bytes,
                 ctx.policy.resources.max_external_resource_total_bytes,
@@ -3038,6 +3117,7 @@ fn verification_resolver<'v, 'a: 'v>(
     let resolver = UriReferenceResolver::with_document_view(view, ctx.id_attributes)
         .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
         .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
+        .with_reference_locations(ctx.policy.uris.references)
         .with_external_resource_limits(
             ctx.policy.resources.max_external_resource_bytes,
             ctx.policy.resources.max_external_resource_total_bytes,
@@ -3627,11 +3707,13 @@ fn prepare_verification_signature<'a, C: VerificationCapture>(
         signature_children
             .key_info
             .map(|node| {
-                super::parse::validate_x509_digest_policy(
-                    node,
-                    ctx.policy.xml.empty_x509_values,
-                    &|algorithm| ctx.policy.check_digest_algorithm(algorithm),
-                )?;
+                if !skips_x509_data(ctx.policy.key_source_skipping()) {
+                    super::parse::validate_x509_digest_policy(
+                        node,
+                        ctx.policy.xml.empty_x509_values,
+                        &|algorithm| ctx.policy.check_digest_algorithm(algorithm),
+                    )?;
+                }
                 super::parse::parse_key_info_in_session(
                     node,
                     ctx.provider,
@@ -3641,6 +3723,7 @@ fn prepare_verification_signature<'a, C: VerificationCapture>(
                         document_base: None,
                         origins: key_info_origins.as_mut(),
                         xml: ctx.policy.xml,
+                        skipping: ctx.policy.key_source_skipping(),
                     },
                     ctx.policy
                         .key_trust
@@ -4499,6 +4582,15 @@ trait KeyInfoReferencePolicy {
     fn key_info_reference_uris(&self) -> UriTypeSet;
     fn retrieval_method_uris(&self) -> UriTypeSet;
     fn key_info_reference_source_enabled(&self) -> bool;
+    /// Whether a `KeyInfoReference` the policy does not enable is skipped
+    /// as absent rather than refusing the operation.
+    fn key_info_reference_source_skipped(&self) -> bool;
+    /// The key-source policy whose disabled children a `KeyInfo` read
+    /// passes over unread, `None` when every child is read.
+    fn key_source_skipping(&self) -> Option<crate::policy::KeySourcePolicy>;
+    /// Whether a `RetrievalMethod` is followed: `Ok(true)` when permitted,
+    /// `Ok(false)` when the policy skips it as absent, the refusal otherwise.
+    fn retrieval_method_source(&self) -> Result<bool, crate::policy::PolicyViolation>;
     fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_>;
 }
 
@@ -4535,6 +4627,18 @@ impl KeyInfoReferencePolicy for crate::policy::SigningPolicy {
 
     fn key_info_reference_source_enabled(&self) -> bool {
         true
+    }
+
+    fn key_info_reference_source_skipped(&self) -> bool {
+        false
+    }
+
+    fn key_source_skipping(&self) -> Option<crate::policy::KeySourcePolicy> {
+        None
+    }
+
+    fn retrieval_method_source(&self) -> Result<bool, crate::policy::PolicyViolation> {
+        Ok(true)
     }
 
     fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_> {
@@ -4578,9 +4682,56 @@ impl KeyInfoReferencePolicy for crate::policy::VerificationPolicy {
             .contains(crate::policy::KeySourceKind::KeyInfoReference)
     }
 
+    fn key_info_reference_source_skipped(&self) -> bool {
+        !self.key_info_reference_source_enabled() && self.key_sources.skips_disabled()
+    }
+
+    fn key_source_skipping(&self) -> Option<crate::policy::KeySourcePolicy> {
+        self.key_sources
+            .skips_disabled()
+            .then_some(self.key_sources)
+    }
+
+    fn retrieval_method_source(&self) -> Result<bool, crate::policy::PolicyViolation> {
+        if self
+            .key_sources
+            .contains(crate::policy::KeySourceKind::RetrievalMethod)
+        {
+            Ok(true)
+        } else if self.key_sources.skips_disabled() {
+            Ok(false)
+        } else {
+            Err(crate::policy::PolicyViolation::KeyTrust {
+                reason: "RetrievalMethod key sources are disabled",
+            })
+        }
+    }
+
     fn allowed_transforms(&self) -> crate::policy::TransformAdmission<'_> {
         self.transforms.admission()
     }
+}
+
+/// Whether a `RetrievalMethod` of `resource_type` is followed under `policy`:
+/// refused or skipped as a source before anything it names is read, and
+/// skipped too when it retrieves `X509Data` a skipping policy passes over,
+/// as it passes over a direct `X509Data`.
+fn retrieval_followed<P: KeyInfoReferencePolicy>(
+    policy: &P,
+    resource_type: Option<&str>,
+) -> Result<bool, crate::policy::PolicyViolation> {
+    if !policy.retrieval_method_source()? {
+        return Ok(false);
+    }
+    Ok(!policy
+        .key_source_skipping()
+        .is_some_and(|sources| sources.skips_retrieval(resource_type)))
+}
+
+/// Whether a `KeyInfo` read under `skipping` passes over `X509Data`, so its
+/// selector digests are neither read nor checked.
+fn skips_x509_data(skipping: Option<crate::policy::KeySourcePolicy>) -> bool {
+    skipping.is_some_and(|sources| !sources.contains(crate::policy::KeySourceKind::X509Data))
 }
 
 struct KeyInfoReferenceMaterializationContext<'a, 'budget, P> {
@@ -4629,10 +4780,14 @@ fn parse_referenced_key_info<P: KeyInfoReferencePolicy>(
             .key_establishment()
             .check_encapsulation(mechanism.algorithm)?;
     }
-    super::parse::validate_x509_digest_policy(node, source.xml.empty_x509_values, &|algorithm| {
-        context.policy.check_digest_algorithm(algorithm)
-    })
-    .map_err(map_key_info_parse_error)?;
+    if !skips_x509_data(source.skipping) {
+        super::parse::validate_x509_digest_policy(
+            node,
+            source.xml.empty_x509_values,
+            &|algorithm| context.policy.check_digest_algorithm(algorithm),
+        )
+        .map_err(map_key_info_parse_error)?;
+    }
     super::parse::parse_key_info_in_session(
         node,
         context.provider,
@@ -4745,6 +4900,7 @@ fn materialize_external_key_info<P: KeyInfoReferencePolicy>(
                 document_base: Some(resource_uri),
                 origins: None,
                 xml: *context.policy.xml(),
+                skipping: context.policy.key_source_skipping(),
             },
         )?;
         let mut nested_outcome = materialize_key_info_visit(
@@ -4817,6 +4973,7 @@ fn parse_same_document_key_info<P: KeyInfoReferencePolicy>(
             document_base: None,
             origins: origins.as_mut(),
             xml: *context.policy.xml(),
+            skipping: context.policy.key_source_skipping(),
         },
     )?;
     Ok((referenced, origins))
@@ -4883,6 +5040,9 @@ fn materialize_key_info_visit<P: KeyInfoReferencePolicy>(
             materialized_origins.extend(origin);
             continue;
         };
+        if context.policy.key_info_reference_source_skipped() {
+            continue;
+        }
         if !context.policy.key_info_reference_source_enabled() {
             return Err(crate::policy::PolicyViolation::KeyTrust {
                 reason: "KeyInfoReference key sources are disabled",
@@ -5367,6 +5527,14 @@ fn visit_encapsulation<P: KeyInfoReferencePolicy>(
         if uri.len() > super::parse::MAX_KEY_NAME_TEXT_LEN {
             continue;
         }
+        // A skipped source is absent for the discovery probe too, which runs
+        // without materialization for an explicit key; refusing applies only
+        // where the source is read.
+        if let Some((policy, _)) = external
+            && policy.key_info_reference_source_skipped()
+        {
+            continue;
+        }
         if state.materialization.is_some()
             && let Some((policy, _)) = external
             && !policy.key_info_reference_source_enabled()
@@ -5454,8 +5622,11 @@ fn inspect_signature_key_info_with_budgets<P: KeyInfoReferencePolicy>(
         provider,
         budgets.execution.xml_base_resolution(),
         policy.resources(),
+        // The policy's skipped sources are passed over unread here too, as
+        // verification's own read passes over them.
         super::parse::SourceContext {
             xml: *policy.xml(),
+            skipping: policy.key_source_skipping(),
             ..super::parse::SourceContext::default()
         },
         policy.certificate_signature_algorithms(),
@@ -5501,8 +5672,11 @@ fn inspect_signature_key_info_with_budgets<P: KeyInfoReferencePolicy>(
                     provider,
                     budgets.execution.xml_base_resolution(),
                     policy.resources(),
+                    // The recipient's hints are read as the signature's are:
+                    // a source the policy skips is passed over unread.
                     super::parse::SourceContext {
                         xml: *policy.xml(),
+                        skipping: policy.key_source_skipping(),
                         ..super::parse::SourceContext::default()
                     },
                     policy.certificate_signature_algorithms(),
@@ -6020,6 +6194,9 @@ fn materialize_retrieval_methods_with_budgets<P: KeyInfoReferencePolicy>(
             materialized_origins.extend(origin);
             continue;
         };
+        if !retrieval_followed(policy, resource_type.as_deref())? {
+            continue;
+        }
 
         let identity = (
             resolved_uri.clone(),
@@ -6900,7 +7077,7 @@ fn enforce_reference_policies(
             .ok_or(SignatureVerificationPipelineError::Reference(
                 ReferenceProcessingError::MissingUri,
             ))?;
-        if !allowed_uri_types.allows(uri) {
+        if !allowed_uri_types.allows_written(uri) {
             return Err(crate::policy::PolicyViolation::Uri {
                 operation: "verification",
                 reason: "reference URI class is not permitted",

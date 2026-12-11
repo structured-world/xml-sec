@@ -34,6 +34,53 @@ Both editions order Ids case-sensitively, reject duplicate identifiers, remove
 namespace prefixes and unused namespace declarations, and insert an absent
 `TargetMode="Internal"`. The CLI selects the 2012 compatibility contract.
 
+## Historical libxmlsec1 Output
+
+`OpcRelationshipEdition::XmlSecHistorical` writes the output older xmlsec
+versions digest, which libxmlsec1 master keeps behind
+`XMLSEC_DSIG_FLAGS_RELATIONSHIP_LEGACY` (`--relationship-legacy`), so their
+signatures verify. It is not an ECMA-376 edition: it serializes the part's
+tree instead of normalizing it.
+
+- No markup compatibility processing and no vocabulary check: every element
+  and attribute of the part is written, a foreign one by its local name.
+- Each text node becomes `<text></text>`, each comment `<comment></comment>`,
+  each processing instruction an empty element named by its target; a CDATA
+  section is not written, and splits the text around it in two.
+- In each list of siblings the other nodes come first, in document order,
+  then the selected `Relationship` elements sorted by `Id` (one without an
+  `Id` is never selected), with their content.
+- An element declares the first namespace it declares as its default; a
+  Relationships-namespace `TargetMode` is written unprefixed, and an absent
+  one as `TargetMode="Internal"`.
+- `Id`, `Type` and the selectors match by local name in any namespace,
+  exactly.
+
+The output is written as the inclusive C14N 1.0 of the document libxml2 reads
+from it: an attribute keeps a prefix the output never declares, by its
+qualified name in no namespace. A comment or instruction outside the root
+element would be a second root, which libxmlsec1's parser refuses, and the
+transform refuses that part. A node-set input must stand for the whole
+document, as libxmlsec1 master requires. A tab or line break in a
+relationship `Type` or `Target` stays refused, as in the ECMA editions.
+
+A request selects the edition only where the policy lists it in
+`request_selections.opc_relationship_editions`; the `XmlSecCompatible`
+profile lists it for verification, signing and decryption, the others do not:
+
+```rust
+use xml_sec::policy::{OpcRelationshipEdition, VerificationPolicy};
+
+let mut policy = VerificationPolicy::default();
+policy.request_selections.opc_relationship_editions =
+    [OpcRelationshipEdition::XmlSecHistorical].into();
+policy
+    .select_opc_relationship_edition(OpcRelationshipEdition::XmlSecHistorical)
+    .expect("the policy lists the edition");
+```
+
+The C library selects it from either flag, the CLI from `--relationship-legacy`.
+
 `TransformPolicy::relationship_target_mode_semantics` decides how a
 `TargetMode` bound to the Relationships namespace (`rel:TargetMode`) is read.
 `Specification`, the default, refuses it: the Part 2 schema declares the
@@ -71,8 +118,9 @@ xmlsec1 verify --pubkey-pem public.pem --url-map:part.rels part.rels signed.xml
 ```
 
 The mapping matches the resolved reference URI exactly. Duplicate mappings and
-missing URL parameters are rejected. Unmapped references never open files or
-fetch URLs; per-file and aggregate operation limits bound mapped bytes.
+missing URL parameters are rejected. Unmapped references open no file unless
+`--enabled-reference-uris` lists `local` or `any`, and never fetch URLs;
+per-file and aggregate operation limits bound the bytes read.
 
 MCE processing follows the selected edition, with only the Relationships
 application namespace understood. Ignorable and ProcessContent bindings retain
@@ -98,7 +146,11 @@ Traversal is iterative and charged to operation limits.
 `max_relationship_source_ids` bounds the `SourceId` selectors of one transform. The
 compatibility profiles set it to libxmlsec1's 100 (`XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS`),
 which refuses a transform with more; the other profiles bound selection by its
-node-filter work instead. Shared XML, node-filter work, and canonical output limits
+node-filter work instead. `max_relationship_depth` bounds how deep the transform
+walks below the part's root (a non-empty child list of the root's children is at
+depth 2); the compatibility profiles set it to libxmlsec1's default transform
+context `maxDepth` of 16, and the C library narrows it to a context's non-zero
+`maxDepth`. Shared XML, node-filter work, and canonical output limits
 also apply. Node-set input respects
 its visibility mask, a subset included, where libxmlsec1 refuses every set it
 does not recognize as the whole document ([migration guide](migration-libxmlsec1.md));

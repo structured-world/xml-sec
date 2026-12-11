@@ -740,6 +740,11 @@ impl InventoryVerificationResolver<'_> {
             })
             .into_iter()
             .flat_map(|info| &info.sources)
+            // A document source the policy does not permit is absent, its
+            // revocation evidence included.
+            .filter(|source| {
+                crate::xmldsig::keys::key_info_source_permitted(source, policy.key_sources)
+            })
             .filter_map(|source| match source {
                 KeyInfoSource::X509Data(data) => Some(data.crls.as_slice()),
                 _ => None,
@@ -878,7 +883,13 @@ impl InventoryVerificationResolver<'_> {
         if let Some(info) = key_info {
             crate::xmldsig::keys::validate_key_info_source_permissions(info, policy.key_sources)?;
         }
-        let selection = self.select_named(key_info, inspected_candidates)?;
+        // A KeyName the policy skips names no inventory key.
+        let named = key_info.filter(|_| {
+            policy
+                .key_sources
+                .contains(crate::policy::KeySourceKind::KeyName)
+        });
+        let selection = self.select_named(named, inspected_candidates)?;
         self.resolve_selected(
             key_info,
             selection,
@@ -957,16 +968,23 @@ impl InventoryVerificationResolver<'_> {
             .transpose()?
             .unwrap_or(0);
         let selected_info = candidate.map_or(key_info, |entry| Some(&entry.key_info));
+        // The document's sources the policy skips are absent; an inventory
+        // entry's own KeyInfo is caller material and is read whole.
+        let document_info = candidate.is_none();
         let configured_x509_index = selected_info.and_then(|info| {
-            info.sources.iter().position(|source| match source {
-                KeyInfoSource::X509Data(data) if data.certificate_chain.is_empty() => {
-                    crate::xmldsig::parse::x509_data_has_lookup_identifiers(data)
-                }
-                KeyInfoSource::X509Data(_) => {
-                    policy.key_trust.verify_x509_chains
-                        || !self.inventory.trusted_certificates.is_empty()
-                }
-                _ => false,
+            info.sources.iter().position(|source| {
+                (!document_info
+                    || crate::xmldsig::keys::key_info_source_permitted(source, policy.key_sources))
+                    && match source {
+                        KeyInfoSource::X509Data(data) if data.certificate_chain.is_empty() => {
+                            crate::xmldsig::parse::x509_data_has_lookup_identifiers(data)
+                        }
+                        KeyInfoSource::X509Data(_) => {
+                            policy.key_trust.verify_x509_chains
+                                || !self.inventory.trusted_certificates.is_empty()
+                        }
+                        _ => false,
+                    }
             })
         });
         // Try only sources preceding the first configured-X.509 use without

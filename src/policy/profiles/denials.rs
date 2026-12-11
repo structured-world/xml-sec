@@ -62,12 +62,18 @@ impl Denials {
     }
 
     fn uris(&self, policy: &mut UriPolicy) {
+        use crate::xmldsig::ExternalUriLocation::{Local, Remote};
         let denied = |class| self.reference_uri_classes.contains(&class);
         let set = policy.references;
+        let external = !denied(UriClass::External);
         policy.references = UriTypeSet::new(
-            set.allows("") && !denied(UriClass::Empty),
-            set.allows("#id") && !denied(UriClass::SameDocument),
-            set.allows("external") && !denied(UriClass::External),
+            set.allows_empty() && !denied(UriClass::Empty),
+            set.allows_same_document() && !denied(UriClass::SameDocument),
+            false,
+        )
+        .with_external_locations(
+            set.allows_location(Local) && external,
+            set.allows_location(Remote) && external,
         );
     }
 }

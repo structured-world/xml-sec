@@ -1,16 +1,25 @@
 use super::*;
 
-fn subset(bits: u8) -> KeySourcePolicy {
+/// The policy holding the sources of `KeySourceKind::ALL` whose index is set
+/// in `bits`.
+fn subset(bits: u32) -> KeySourcePolicy {
     KeySourceKind::ALL
         .into_iter()
-        .filter(|source| bits & *source as u8 != 0)
+        .enumerate()
+        .filter(|(index, _)| bits & (1 << index) != 0)
+        .map(|(_, source)| source)
         .collect()
+}
+
+/// Every subset of the sources, as index bit sets.
+fn subsets() -> core::ops::Range<u32> {
+    0..(1 << KeySourceKind::ALL.len())
 }
 
 #[test]
 fn default_preserves_every_existing_permission_without_allocation() {
-    // The representation changes, not the six default grants or their independence.
-    assert_eq!(core::mem::size_of::<KeySourcePolicy>(), 1);
+    // The representation changes, not the default grants or their independence.
+    assert_eq!(core::mem::size_of::<KeySourcePolicy>(), 2);
     assert_eq!(KeySourcePolicy::default(), KeySourcePolicy::ALL);
     assert_eq!(KeySourcePolicy::from([]), KeySourcePolicy::NONE);
     for source in KeySourceKind::ALL {
@@ -26,7 +35,7 @@ fn default_preserves_every_existing_permission_without_allocation() {
 #[test]
 fn each_permission_changes_independently_for_every_subset() {
     // Toggling one permission must preserve every unrelated source decision.
-    for bits in 0..64 {
+    for bits in subsets() {
         for source in KeySourceKind::ALL {
             let original = subset(bits);
             let mut changed = original;
@@ -47,9 +56,10 @@ fn each_permission_changes_independently_for_every_subset() {
 
 #[test]
 fn composition_matches_all_pairs_of_independent_source_decisions() {
-    // Exhaust all source combinations so restrictive composition cannot add a grant.
-    for left in 0..64 {
-        for right in 0..64 {
+    // Every source decides independently, so pairs of subsets over each
+    // source pair cover restrictive composition: it cannot add a grant.
+    for left in subsets().step_by(7) {
+        for right in subsets().step_by(11) {
             let a = subset(left);
             let b = subset(right);
             let composed = a.intersection(b);

@@ -293,7 +293,7 @@ pub(crate) fn validate_signing_reference_uri(
     uri: &str,
     policy: &crate::policy::SigningPolicy,
 ) -> Result<(), crate::policy::PolicyViolation> {
-    if !policy.uris.references.allows(uri) {
+    if !policy.uris.references.allows_written(uri) {
         return Err(crate::policy::PolicyViolation::Uri {
             operation: "signing",
             reason: "signing reference URI class is not permitted",
@@ -555,6 +555,7 @@ pub(crate) fn validate_external_resource_map(
 pub(crate) struct ExternalResourceContext<'a> {
     resources: Option<&'a BTreeMap<String, Vec<u8>>>,
     budget: Rc<ExternalResourceBudget>,
+    reference_locations: super::UriTypeSet,
 }
 
 #[cfg(feature = "xmldsig-sign")]
@@ -570,7 +571,15 @@ impl<'a> ExternalResourceContext<'a> {
                 max_resource_bytes,
                 max_total_bytes,
             )),
+            reference_locations: super::UriTypeSet::ALL,
         }
+    }
+
+    /// The `Reference` URI classes whose external locations a resolved
+    /// reference may be read from ([`UriReferenceResolver::with_reference_locations`]).
+    pub(crate) fn with_reference_locations(mut self, classes: super::UriTypeSet) -> Self {
+        self.reference_locations = classes;
+        self
     }
 
     pub(crate) fn is_configured(&self) -> bool {
@@ -594,7 +603,8 @@ impl<'a> ExternalResourceContext<'a> {
         'a: 'doc,
     {
         let mut resolver = UriReferenceResolver::with_id_registrations(doc, registrations)
-            .with_same_document_id_semantics(same_document_id_semantics);
+            .with_same_document_id_semantics(same_document_id_semantics)
+            .with_reference_locations(self.reference_locations);
         resolver.external_resources = self.resources.map(ExternalResourceSet::Map);
         resolver.external_resource_budget = Rc::clone(&self.budget);
         resolver
@@ -700,6 +710,9 @@ pub struct UriReferenceResolver<'a> {
     external_resource_budget: Rc<ExternalResourceBudget>,
     same_document_id_semantics: SameDocumentIdSemantics,
     external_resource_fragments: crate::policy::ExternalResourceFragments,
+    /// The external locations a reference's resource may be read from,
+    /// checked on the URI as resolved against its XML Base.
+    reference_locations: super::UriTypeSet,
 }
 
 enum ResolverIdIndex<'a> {
@@ -781,6 +794,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_budget: Rc::new(ExternalResourceBudget::default()),
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
+            reference_locations: super::UriTypeSet::ALL,
         }
     }
 
@@ -804,6 +818,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_budget: Rc::new(ExternalResourceBudget::default()),
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
+            reference_locations: super::UriTypeSet::ALL,
         }
     }
 
@@ -822,6 +837,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_budget: Rc::new(ExternalResourceBudget::default()),
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
+            reference_locations: super::UriTypeSet::ALL,
         }
     }
 
@@ -840,6 +856,29 @@ impl<'a> UriReferenceResolver<'a> {
     ) -> Self {
         self.external_resource_fragments = fragments;
         self
+    }
+
+    /// The `Reference` URI classes whose external locations a reference's
+    /// resource may be read from, checked on the resolved URI: a relative
+    /// URI under a remote `xml:base` is remote.
+    pub(crate) fn with_reference_locations(mut self, classes: super::UriTypeSet) -> Self {
+        self.reference_locations = classes;
+        self
+    }
+
+    /// Refuses a reference resource at a location the policy does not admit,
+    /// before it is looked up; `uri` is resolved.
+    fn admit_reference_location(&self, uri: &str) -> Result<(), TransformError> {
+        let location = super::ExternalUriLocation::of(uri);
+        if self.reference_locations.allows_location(location) {
+            return Ok(());
+        }
+        Err(TransformError::Policy(
+            crate::policy::PolicyViolation::Uri {
+                operation: "reference",
+                reason: "resolved reference URI location is not permitted",
+            },
+        ))
     }
 
     /// Rebind document-local URI resolution while retaining caller-owned
@@ -861,6 +900,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_budget: Rc::clone(&self.external_resource_budget),
             same_document_id_semantics: self.same_document_id_semantics,
             external_resource_fragments: self.external_resource_fragments,
+            reference_locations: self.reference_locations,
         }
     }
 
@@ -942,7 +982,17 @@ impl<'a> UriReferenceResolver<'a> {
             resources.max_xml_base_components,
             resources.max_xml_base_resolution_bytes,
         );
-        let mut resolved = resolve_uri_from_node_with_budget(origin, uri, &budget)
+        Self::external_resource_key_in(origin, uri, &budget)
+    }
+
+    /// [`Self::external_resource_key`] charged to `budget`, which several
+    /// resolutions of one operation share.
+    pub(crate) fn external_resource_key_in(
+        origin: Node<'_, '_>,
+        uri: &str,
+        budget: &XmlBaseResolutionBudget,
+    ) -> Result<String, TransformError> {
+        let mut resolved = resolve_uri_from_node_with_budget(origin, uri, budget)
             .map_err(map_xml_base_resolution_error)?;
         if let Some(at) = resolved.find('#') {
             resolved.truncate(at);
@@ -1033,6 +1083,7 @@ impl<'a> UriReferenceResolver<'a> {
         if selects_external_fragment(uri) {
             return Err(Native.diagnostic(UriFailureKind::ExternalFragment, &[uri]));
         }
+        self.admit_reference_location(uri)?;
         Ok(self
             .charged_resource(uri, &Native)?
             .map(|resource| resource.bytes))
@@ -1045,6 +1096,7 @@ impl<'a> UriReferenceResolver<'a> {
         uri: &str,
         scratch: &impl UriScratch,
     ) -> Result<Option<ReferenceInput<'a>>, TransformError> {
+        self.admit_reference_location(uri)?;
         Ok(self.charged_resource(uri, scratch)?.map(
             |ChargedResource {
                  key,
@@ -1196,6 +1248,9 @@ impl<'a> UriReferenceResolver<'a> {
         if let Some(fragment) = fragment {
             self.resource_selection(&resolved, fragment, &Native)?;
         }
+        // Refused as dereferencing refuses it, whether or not bytes are
+        // offered: the location is the resolved URI's.
+        self.admit_reference_location(resource)?;
         let offered = self
             .external_resources
             .is_some_and(|resources| resources.lists(resource));

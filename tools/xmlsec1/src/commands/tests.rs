@@ -290,6 +290,42 @@ fn mapped_references_enforce_individual_and_aggregate_limits() {
 }
 
 #[test]
+fn a_mapping_outside_the_listed_reference_classes_is_left_out() {
+    // `--enabled-reference-uris remote` refuses the local URI part.bin even
+    // when --url-map names it, and `local` refuses a mapped https URI; the
+    // other mapping stays, and nothing left out is charged.
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("part");
+    fs::write(&file, b"abc").unwrap();
+    let file = file.to_str().unwrap();
+    let load = |classes: &str| {
+        let request = invocation(&[
+            "xmlsec1",
+            "verify",
+            "--enabled-reference-uris",
+            classes,
+            "--url-map:part.bin",
+            file,
+            "--url-map:https://example.org/part.bin",
+            file,
+        ]);
+        let mut budget = ExternalMaterialBudget::new(1 << 20);
+        let map =
+            load_mapped_reference_resources(&request, &ResourcePolicy::default(), &mut budget)
+                .unwrap();
+        (map.into_keys().collect::<Vec<_>>(), budget.remaining())
+    };
+    assert_eq!(
+        load("remote"),
+        (
+            vec!["https://example.org/part.bin".to_owned()],
+            (1 << 20) - 3
+        )
+    );
+    assert_eq!(load("local"), (vec!["part.bin".to_owned()], (1 << 20) - 3));
+}
+
+#[test]
 fn the_command_reads_xml_as_the_compatible_profile_does() {
     // The command runs under the XmlSecCompatible profile: X509 lookup names
     // in libxmlsec1's syntax and a DHKeyValue without Q are read as that

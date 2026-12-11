@@ -73,7 +73,8 @@ impl SignContext<'_> {
             Some(self.external_resources.unwrap_or(&none)),
             self.policy.resources.max_external_resource_bytes,
             self.policy.resources.max_external_resource_total_bytes,
-        );
+        )
+        .with_reference_locations(self.policy.uris.references);
         // The canonicalization signing generates for a chain left as a node
         // set is admitted as signing admits it, before anything is fetched,
         // and ends the chains checked here as it ends those signing checks.

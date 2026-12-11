@@ -231,7 +231,10 @@ fn uri_contract(uris: UriPolicy, context: PolicyCompileContext) -> Result<(), Po
             uris.key_info_references,
         ]
         .into_iter()
-        .any(|set| set.allows("external"))
+        .any(|set| {
+            set.allows_location(crate::xmldsig::ExternalUriLocation::Local)
+                || set.allows_location(crate::xmldsig::ExternalUriLocation::Remote)
+        })
     {
         return Err(configuration(
             "external URI permission requires caller-provided resource contract",

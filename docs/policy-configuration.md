@@ -54,13 +54,14 @@ Each operation exposes its applicable typed policy fields, with the same names:
 | verification | `key_trust`, `key_sources`, `rsa_pkcs1_digest_info` |
 | signing | `rsa_keys`, `dsa_keys` |
 | encryption/decryption | `data_algorithms`, `key_transport_algorithms`, `key_wrap_algorithms`, `oaep_digests`, `rsa_keys`, `key_establishment`, `xml`, `resources`, `validity` |
-| decryption | `uris`, `transforms` |
+| decryption | `uris`, `transforms`, `request_selections` (`opc_relationship_editions` only) |
 
 Nested fields use their public typed-policy names, including all `ResourcePolicy`
 ceilings. Enum values use their documented Rust variant names. Algorithm sets
 are arrays of exact public algorithm URIs; an empty array denies all. The string
 `"default"` represents the core field's `None` semantics, not universal permission.
-URI sets are arrays of `"empty"`, `"same-document"`, `"external"`. Integers are
+URI sets are arrays of `"empty"`, `"same-document"`, `"external"`, or its two
+locations `"local"` (a local file) and `"remote"` (another scheme). Integers are
 nonnegative and must satisfy the core policy compiler's bounds and contradictions.
 
 An exact RSA-PSS selection may be an inline table containing `uri`, `digest`,

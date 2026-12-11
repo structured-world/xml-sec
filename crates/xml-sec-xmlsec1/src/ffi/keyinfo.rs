@@ -124,9 +124,12 @@ unsafe fn candidates_exhausted(ctx: *mut XmlSecKeyInfoCtx) -> bool {
 
 /// The key source of the document the klass `id` reads, as the verification
 /// policy's `key_sources` names it: a key the document names, carries or
-/// references. `None` for a klass whose result another klass reads (a
-/// retrieval method), which is checked as that klass.
+/// references. What a retrieval method finds is checked again as the klass
+/// that reads it.
 pub(crate) fn key_source(id: *const XmlSecKeyDataKlass) -> Option<KeySourceKind> {
+    if std::ptr::eq(id, super::keysdata::xmlSecKeyDataRetrievalMethodGetKlass()) {
+        return Some(KeySourceKind::RetrievalMethod);
+    }
     if std::ptr::eq(id, xmlSecKeyDataNameGetKlass()) {
         return Some(KeySourceKind::KeyName);
     }
@@ -209,6 +212,50 @@ pub(crate) unsafe fn charge_candidate(
     charged
 }
 
+/// The key value kind the value klass `id` reads, by the element it reads
+/// (`RSAKeyValue`, ...), as the core names it; `None` for another klass.
+fn key_value_kind(id: *const XmlSecKeyDataKlass) -> Option<KeySourceKind> {
+    // SAFETY: a klass the caller validated; its node name and namespace are
+    // null or NUL-terminated static strings.
+    let klass = unsafe { id.as_ref() }?;
+    if klass.usage & USAGE_KEY_VALUE_NODE_READ == 0 || klass.data_node_name.is_null() {
+        return None;
+    }
+    // SAFETY: as above.
+    let (name, namespace) = unsafe {
+        (
+            std::ffi::CStr::from_ptr(klass.data_node_name.cast())
+                .to_str()
+                .ok()?,
+            (!klass.data_node_ns.is_null())
+                .then(|| {
+                    std::ffi::CStr::from_ptr(klass.data_node_ns.cast())
+                        .to_str()
+                        .ok()
+                })
+                .flatten(),
+        )
+    };
+    KeySourceKind::key_value(namespace, name)
+}
+
+/// The first source among those the klass `id` reads (its own, and for a
+/// value klass its key value kind) that `pinned` does not permit.
+fn denied_source(id: *const XmlSecKeyDataKlass, pinned: &policy::Pinned) -> Option<KeySourceKind> {
+    let sources = pinned.verification.key_sources;
+    [key_source(id), key_value_kind(id)]
+        .into_iter()
+        .flatten()
+        .find(|source| !sources.contains(*source))
+}
+
+/// Whether `pinned` passes over the document key source the klass `id`
+/// reads as absent: a source it does not permit under a policy that skips
+/// such sources, as libxmlsec1 reads only the key data it enables.
+pub(crate) fn source_skipped(id: *const XmlSecKeyDataKlass, pinned: &policy::Pinned) -> bool {
+    pinned.verification.key_sources.skips_disabled() && denied_source(id, pinned).is_some()
+}
+
 /// Whether `pinned` refuses the document key source the klass `id` reads,
 /// reported at `here` when it does.
 pub(crate) fn source_refused(
@@ -216,12 +263,9 @@ pub(crate) fn source_refused(
     pinned: &policy::Pinned,
     here: errors::Here,
 ) -> bool {
-    let Some(source) = key_source(id) else {
+    let Some(source) = denied_source(id, pinned) else {
         return false;
     };
-    if pinned.verification.key_sources.contains(source) {
-        return false;
-    }
     errors::report(
         here,
         // SAFETY: a klass the caller validated.
@@ -1183,6 +1227,11 @@ pub(crate) unsafe extern "C" fn value_xml_read(
                 }
                 return 0;
             }
+            // A KeyValue whose key type the policy skips is passed over whole,
+            // as the core skips it, before its content is checked.
+            if skipped_key_value(ctx, cur) {
+                return 0;
+            }
             let data_id = child_klass(ctx, cur, USAGE_KEY_VALUE_NODE_READ);
             if !data_id.is_null() {
                 if xmlSecKeyDataXmlRead(data_id, key.cast(), cur.cast(), ctx.cast()) < 0 {
@@ -1207,6 +1256,36 @@ pub(crate) unsafe extern "C" fn value_xml_read(
         }
         0
     })
+}
+
+/// Whether the policy pinned for `ctx`'s read skips the key type of the
+/// `KeyValue` child `child`, named by its element as the core names it.
+///
+/// # Safety
+/// `ctx` is a `KeyInfo` context whose read holds its policy pin; `child` is a
+/// live element.
+unsafe fn skipped_key_value(ctx: *mut XmlSecKeyInfoCtx, child: *mut XmlNode) -> bool {
+    // SAFETY: by the caller's contract; the name and namespace are null or
+    // NUL-terminated strings of the live element.
+    unsafe {
+        let Some(pinned) = policy::pinned((*ctx).reserved0) else {
+            return false;
+        };
+        let sources = pinned.verification.key_sources;
+        if !sources.skips_disabled() {
+            return false;
+        }
+        let text = |text: *const u8| {
+            (!text.is_null())
+                .then(|| std::ffi::CStr::from_ptr(text.cast()).to_str().ok())
+                .flatten()
+        };
+        text(xsNodeName(child).cast())
+            .and_then(|name| {
+                KeySourceKind::key_value(text(xmlSecGetNodeNsHref(child).cast()), name)
+            })
+            .is_some_and(|kind| !sources.contains(kind))
+    }
 }
 
 /// `xmlWrite` of the `KeyValue` klass: replaces the element's content with
