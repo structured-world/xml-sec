@@ -364,9 +364,17 @@ unsafe fn render_under(
     // node set received, converted to octets as the core converts a
     // relationship transform's node-set input, so what a preceding filter
     // removed stays removed.
+    // Escaping can make the dump several times the document's size, so it is
+    // held to the document limit the core then parses it under while it is
+    // written, never kept whole past it.
     let dumped = if historical {
-        match xml_sec_libxml2::document::dump(doc) {
-            Ok(text) => Some(text.into_bytes()),
+        let limit = policy.resource_policy().max_xml_document_bytes;
+        match xml_sec_libxml2::document::dump_within(doc, limit) {
+            Ok(Some(text)) => Some(text.into_bytes()),
+            Ok(None) => {
+                errors::limit_exceeded(here, name(), "max_xml_document_bytes", limit);
+                return -1;
+            }
             Err(error) => {
                 failed(&error.to_string());
                 return -1;
@@ -493,7 +501,14 @@ pub(crate) unsafe fn historical_source(
         while !prev.is_null() && std::ptr::eq((*prev).id, super::parser::xml_parser()) {
             prev = (*prev).prev;
         }
-        if !prev.is_null() && std::ptr::eq((*prev).id, relationship()) && historical(ctx) {
+        // A Relationship transform with nothing before it never receives a
+        // part; its empty output is the plain chain's, whose parser refuses
+        // the empty stream, so the pull is not fused.
+        if !prev.is_null()
+            && !(*prev).prev.is_null()
+            && std::ptr::eq((*prev).id, relationship())
+            && historical(ctx)
+        {
             prev
         } else {
             std::ptr::null_mut()

@@ -587,6 +587,13 @@ impl OwnedTree {
         xmloxide::serial::serialize(&self.document)
     }
 
+    /// [`Self::serialize`], or `None` when that text is longer than
+    /// `max_bytes`; no more than `max_bytes` of it is held meanwhile.
+    #[must_use]
+    pub fn serialize_within(&self, max_bytes: usize) -> Option<String> {
+        xmloxide::serial::serialize_within(&self.document, max_bytes)
+    }
+
     /// The node `node` and its subtree as XML text, as libxml2's
     /// `xmlNodeDumpOutput` writes it unformatted with no encoding named:
     /// UTF-8, only the namespace declarations the nodes carry, no XML

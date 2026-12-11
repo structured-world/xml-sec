@@ -942,6 +942,121 @@ fn a_pop_after_a_fused_push_is_refused_as_after_a_plain_push() {
     }
 }
 
+/// A pulled chain whose Relationship transform is first, with no source to
+/// read a part from, gives the parser before the canonicalization an empty
+/// stream it refuses. A historical Relationship fused with that
+/// canonicalization refuses the pull as the plain chain does, never
+/// reporting an empty success.
+#[test]
+fn a_historical_pull_that_never_received_a_document_is_refused() {
+    let selectors =
+        b"<Transform xmlns:m='http://schemas.openxmlformats.org/package/2006/digital-signature'>\
+        <m:RelationshipReference SourceId='rId3'/></Transform>";
+    crate::ffi::tests::own_process();
+    // SAFETY: the registry, documents, transforms and context are used while
+    // live, by this test alone (one process per test).
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let template =
+            crate::ffi::parser::xmlSecParseMemory(selectors.as_ptr(), selectors.len(), 0);
+        let pull = |flags: std::ffi::c_uint| {
+            let ctx = xmlSecTransformCtxCreate();
+            (*ctx).flags |= flags;
+            let relationship =
+                xmlSecTransformCtxCreateAndAppend(ctx, super::relationship::relationship());
+            let read = (*super::relationship::relationship())
+                .read_node
+                .expect("the klass reads its node");
+            assert_eq!(read(relationship, nodes::first_child(template), ctx), 0);
+            let adapter = xmlSecTransformCtxCreateAndAppend(ctx, super::parser::xml_parser());
+            let c14n = xmlSecTransformCtxCreateAndAppend(ctx, super::builtin::incl_c14n());
+            assert!(!adapter.is_null() && !c14n.is_null());
+            let mut chunk = [0u8; 64];
+            let mut size = 0;
+            let status = super::xmlSecTransformPopBin(
+                c14n,
+                chunk.as_mut_ptr(),
+                chunk.len(),
+                &raw mut size,
+                ctx,
+            );
+            xmlSecTransformCtxDestroy(ctx);
+            status
+        };
+        assert_eq!(pull(0), -1);
+        assert_eq!(
+            pull(crate::ffi::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY),
+            -1
+        );
+        xml_sec_libxml2::document::free(template);
+    }
+}
+
+/// The historical output reads the document's dump, whose escaping can make
+/// it several times the document's own size: a dump past the policy's
+/// document size is refused as that limit while it is written, though the
+/// document it comes from fits.
+#[test]
+fn a_historical_dump_past_the_document_limit_is_refused_as_that_limit() {
+    let quotes = "\"".repeat(200);
+    let xml = format!(
+        "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
+        <Relationship Id='rId3' Type='urn:t:c' Target='c.xml' q='{quotes}'/></Relationships>"
+    );
+    let transforms = b"<t:Transforms xmlns:t='http://www.w3.org/2000/09/xmldsig#'>\
+        <t:Transform Algorithm='http://schemas.openxmlformats.org/package/2006/RelationshipTransform'>\
+        <r:RelationshipReference xmlns:r='http://schemas.openxmlformats.org/package/2006/digital-signature' SourceId='rId3'/>\
+        </t:Transform><t:Transform Algorithm='http://www.w3.org/TR/2001/REC-xml-c14n-20010315'/></t:Transforms>";
+    crate::ffi::tests::own_process();
+    // Each `"` of the attribute is written `&quot;`: the dump is over a
+    // thousand octets while the document is under 600.
+    assert!(xml.len() < 600);
+    crate::ffi::policy::republish(
+        |verification| verification.resources.max_xml_document_bytes = 600,
+        |signing| signing.resources.max_xml_document_bytes = 600,
+    )
+    .expect("the library policy compiles");
+    // SAFETY: the registry, documents, node set and context are used while
+    // live, by this test alone (one process per test).
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        crate::ffi::errors::xmlSecErrorsSetCallback(Some(record_message));
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        let template =
+            crate::ffi::parser::xmlSecParseMemory(transforms.as_ptr(), transforms.len(), 0);
+        assert!(!doc.is_null() && !template.is_null());
+        let ctx = xmlSecTransformCtxCreate();
+        (*ctx).flags |= crate::ffi::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY;
+        assert_eq!(
+            super::ctx::xmlSecTransformCtxNodesListRead(
+                ctx,
+                nodes::first_child(template),
+                super::USAGE_DSIG_TRANSFORM
+            ),
+            0
+        );
+        let whole = crate::ffi::nodeset::xmlSecNodeSetCreate(
+            doc,
+            std::ptr::null_mut(),
+            crate::ffi::nodeset::TREE,
+        );
+        let status = super::ctx::xmlSecTransformCtxXmlExecute(ctx, whole);
+        crate::ffi::errors::xmlSecErrorsSetCallback(None);
+        let messages = std::mem::take(&mut *MESSAGES.lock().expect("one test thread"));
+        assert_eq!(status, -1);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("max_xml_document_bytes")),
+            "{messages:?}"
+        );
+        xmlSecTransformCtxDestroy(ctx);
+        crate::ffi::nodeset::xmlSecNodeSetDestroy(whole);
+        xml_sec_libxml2::document::free(template);
+        xml_sec_libxml2::document::free(doc);
+    }
+}
+
 /// The messages reported while the historical Relationship test runs.
 static MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 

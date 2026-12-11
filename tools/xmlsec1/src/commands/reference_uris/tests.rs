@@ -124,6 +124,29 @@ fn local_keys_name_files_as_libxmlsec1_opens_them() {
     assert_eq!(path("file:///tmp/a%0Ab").as_deref(), Some("/tmp/a\nb"));
     assert_eq!(path("https://example.org/a.xml"), None);
     assert_eq!(path("urn:payload"), None);
+    // RFC 8089 appendix E.2: a drive letter after the authority is a Windows
+    // drive path there and an ordinary absolute path elsewhere.
+    let drive = if cfg!(windows) {
+        "C:/a.xml"
+    } else {
+        "/C:/a.xml"
+    };
+    assert_eq!(path("file:///C:/a.xml").as_deref(), Some(drive));
+}
+
+/// The `file:` URI of `path` (RFC 8089), with a Windows drive path written
+/// as `file:///C:/...` and spaces escaped.
+fn file_uri(path: &std::path::Path) -> String {
+    let text = path
+        .to_str()
+        .unwrap()
+        .replace('\\', "/")
+        .replace(' ', "%20");
+    if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    }
 }
 
 #[test]
@@ -131,7 +154,7 @@ fn a_local_file_is_read_up_to_one_past_the_limit() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("a b.xml");
     std::fs::write(&file, b"0123456789").unwrap();
-    let key = format!("file://{}", file.to_str().unwrap().replace(' ', "%20"));
+    let key = file_uri(&file);
     let read = |key: &str, most: usize| read_local(key, most, most);
     assert_eq!(read(&key, 64).as_deref(), Some(&b"0123456789"[..]));
     // One octet past the limit, which the operation refuses.
@@ -193,7 +216,7 @@ fn local_files_share_the_external_material_budget() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("part.xml");
     std::fs::write(&file, b"0123456789").unwrap();
-    let key = format!("file://{}", file.to_str().unwrap());
+    let key = file_uri(&file);
     let mapped = std::collections::BTreeMap::from([("urn:m".to_owned(), b"mapped".to_vec())]);
     let left = std::cell::Cell::new(15);
     let fetch = |key: &str| fetch_with_budget((&mapped, &left, None), key, 1 << 20);
@@ -210,6 +233,26 @@ fn local_files_share_the_external_material_budget() {
 }
 
 #[test]
+fn a_local_file_past_the_operation_limit_is_not_charged() {
+    // The one-octet probe past the operation's own limit is passed on so the
+    // core refuses it with its typed size error, but the core keeps nothing,
+    // so the shared budget is not charged for it, however often it is asked.
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("part.xml");
+    std::fs::write(&file, b"0123456789").unwrap();
+    let key = file_uri(&file);
+    let mapped = std::collections::BTreeMap::new();
+    let left = std::cell::Cell::new(1 << 20);
+    for _ in 0..2 {
+        assert_eq!(
+            fetch_with_budget((&mapped, &left, None), &key, 4).map(|b| b.len()),
+            Some(5)
+        );
+        assert_eq!(left.get(), 1 << 20);
+    }
+}
+
+#[test]
 fn a_local_file_is_held_to_the_uri_read_limit() {
     // --uri-read-bytes-limit 5 lets one URI give four octets: a ten-octet
     // local file is unavailable, as a mapped one is left out, even though
@@ -217,7 +260,7 @@ fn a_local_file_is_held_to_the_uri_read_limit() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("part.xml");
     std::fs::write(&file, b"0123456789").unwrap();
-    let key = format!("file://{}", file.to_str().unwrap());
+    let key = file_uri(&file);
     let mapped = std::collections::BTreeMap::new();
     let left = std::cell::Cell::new(1 << 20);
     assert_eq!(
@@ -306,7 +349,7 @@ fn a_local_file_two_references_name_is_read_and_charged_once() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("part.bin");
     std::fs::write(&file, b"0123456789").unwrap();
-    let key = format!("file://{}", file.to_str().unwrap());
+    let key = file_uri(&file);
     let reference = format!(
         concat!(
             r#"<Reference URI="{key}"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,

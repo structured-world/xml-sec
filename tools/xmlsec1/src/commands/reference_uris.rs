@@ -200,7 +200,11 @@ fn fetch_with_budget(
     if bytes.len() > bound {
         return None;
     }
-    left.set(left.get() - bytes.len());
+    // A probe past `most` is refused by the operation and never kept, so it
+    // is passed on uncharged for the core to report its typed size refusal.
+    if bytes.len() <= most {
+        left.set(left.get() - bytes.len());
+    }
     Some(bytes)
 }
 
@@ -306,7 +310,17 @@ fn local_path(key: &str) -> Option<String> {
         }
         None => rest,
     };
-    percent_decode(path).filter(|path| !path.is_empty())
+    let path = percent_decode(path).filter(|path| !path.is_empty())?;
+    // RFC 8089 appendix E.2: on Windows `file:///C:/a` names the drive path
+    // `C:/a`, as libxml2's file callback opens it; elsewhere `/C:/a` is an
+    // ordinary absolute path.
+    #[cfg(windows)]
+    if let [b'/', drive, b':', ..] = path.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        return Some(path[1..].to_owned());
+    }
+    Some(path)
 }
 
 /// The octets of the local resource `key`, a relative path read from the

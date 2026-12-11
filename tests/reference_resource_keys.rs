@@ -127,11 +127,17 @@ fn reference_classes_admit_local_and_remote_apart() {
     let outcome = |uri: &str, local: bool, remote: bool| {
         let mut policy = VerificationPolicy::default();
         policy.uris.references = UriTypeSet::SAME_DOCUMENT.with_external_locations(local, remote);
-        let xml = signature("only", uri).replace("rsa-sha256", "hmac-sha256");
+        // A SignatureValue of HMAC-SHA256's length, so an admitted URI goes
+        // on to reference processing.
+        let xml = signature("only", uri)
+            .replace("rsa-sha256", "hmac-sha256")
+            .replace(
+                "<SignatureValue>AAAA",
+                &format!("<SignatureValue>{}=", "A".repeat(43)),
+            );
         VerifyContext::new().policy(policy).key(&key).verify(&xml)
     };
-    // The refusal is the typed URI policy violation; an admitted URI goes on
-    // to signature work, which this unsigned fixture then fails otherwise.
+    // The refusal is the typed URI policy violation.
     let refused = |result: Result<_, xml_sec::xmldsig::DsigError>| {
         matches!(
             result,
@@ -143,14 +149,30 @@ fn reference_classes_admit_local_and_remote_apart() {
             ))
         )
     };
+    // An admitted URI is recorded as an admitted external reference, and
+    // verification goes on to the signature value, which this unsigned
+    // fixture fails.
+    let admitted = |result: Result<xml_sec::xmldsig::VerifyResult, _>| {
+        use xml_sec::policy::{PolicyDecision, UriRole};
+        use xml_sec::xmldsig::{DsigStatus, FailureReason, UriClass};
+        let result = result.unwrap();
+        assert_eq!(
+            result.status,
+            DsigStatus::Invalid(FailureReason::SignatureMismatch)
+        );
+        assert!(result.policy.decisions.contains(&PolicyDecision::Uri {
+            role: UriRole::Reference,
+            class: UriClass::External,
+        }));
+    };
     assert!(refused(outcome("https://example.org/a.xml", true, false)));
-    assert!(!refused(outcome("https://example.org/a.xml", false, true)));
+    admitted(outcome("https://example.org/a.xml", false, true));
     assert!(refused(outcome("file:///parts/a.xml", false, true)));
-    assert!(!refused(outcome("file:///parts/a.xml", true, false)));
+    admitted(outcome("file:///parts/a.xml", true, false));
     // A relative URI takes its location from its base, so it is admitted
     // as written and its resolved location decides when it is read
     // (a_relative_reference_under_a_remote_base_is_remote).
-    assert!(!refused(outcome("parts/a.xml", false, true)));
+    admitted(outcome("parts/a.xml", false, true));
 }
 
 #[cfg(feature = "xmldsig-sign")]

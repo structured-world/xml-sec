@@ -132,14 +132,17 @@ pub fn snapshot<T>(
 }
 
 /// The document any handle of it names as XML text, as libxml2's
-/// `xmlDocDumpMemory` writes it: the XML declaration, every node linked under
-/// the document node, then a newline.
+/// `xmlDocDumpMemory` writes it (the XML declaration, every node linked under
+/// the document node, then a newline), or `None` when that text is longer
+/// than `max_bytes`; no more than `max_bytes` of it is held meanwhile.
 ///
 /// # Errors
 /// A handle that names nothing live or a lent document.
-pub fn dump<T>(node: *const T) -> Result<String, DocumentError> {
+pub fn dump_within<T>(node: *const T, max_bytes: usize) -> Result<Option<String>, DocumentError> {
     let slot = handles::document(handle_of(node))?;
-    Ok(handles::read_document(slot, OwnedTree::serialize)?)
+    Ok(handles::read_document(slot, |tree| {
+        tree.serialize_within(max_bytes)
+    })?)
 }
 
 /// The element `node` and its subtree as a document of its own, read under
