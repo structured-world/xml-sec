@@ -196,7 +196,7 @@ fn fetch_with_budget(
         return Some(bytes.clone());
     }
     let bound = uri_most.map_or(left.get(), |uri| uri.min(left.get()));
-    let bytes = read_local(key, most.min(bound))?;
+    let bytes = read_local(key, most.min(bound), left.get())?;
     if bytes.len() > bound {
         return None;
     }
@@ -257,7 +257,11 @@ pub(super) fn add_signing_local_resources(
         let most = resources
             .max_external_resource_bytes
             .min(budget.remaining());
-        if let Some(bytes) = read_local(&resource.key, uri_most.map_or(most, |uri| uri.min(most))) {
+        if let Some(bytes) = read_local(
+            &resource.key,
+            uri_most.map_or(most, |uri| uri.min(most)),
+            budget.remaining(),
+        ) {
             if uri_most.is_some_and(|uri| bytes.len() > uri) {
                 continue;
             }
@@ -311,12 +315,15 @@ fn local_path(key: &str) -> Option<String> {
 /// local file. The buffer never holds more capacity than those `most + 1`
 /// octets: it starts at the file's size, grows within that bound and keeps
 /// no more than it read, so a caller charging the octets read charges what
-/// is allocated.
-pub(super) fn read_local(key: &str, most: usize) -> Option<Vec<u8>> {
+/// is allocated. While it grows the old and the new allocation are both
+/// live, so their sum is held to `room`, what the caller's budget has left,
+/// and one more octet; a file that would need more is unavailable.
+pub(super) fn read_local(key: &str, most: usize, room: usize) -> Option<Vec<u8>> {
     const CHUNK: usize = 8192;
     let path = local_path(key)?;
     let mut file = File::open(path).ok()?;
     let bound = most.checked_add(1)?;
+    let ceiling = room.checked_add(1)?;
     // Metadata sizes the buffer once; a file that grows while read still
     // stops at the bound.
     let size = file
@@ -325,7 +332,7 @@ pub(super) fn read_local(key: &str, most: usize) -> Option<Vec<u8>> {
         .and_then(|metadata| usize::try_from(metadata.len()).ok())
         .unwrap_or(0);
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size.min(bound)).ok()?;
+    bytes.try_reserve_exact(size.min(bound).min(ceiling)).ok()?;
     let mut chunk = [0_u8; CHUNK];
     while bytes.len() < bound {
         let room = bound - bytes.len();
@@ -338,6 +345,13 @@ pub(super) fn read_local(key: &str, most: usize) -> Option<Vec<u8>> {
                 .capacity()
                 .checked_mul(2)
                 .map_or(bound, |doubled| doubled.max(bytes.len() + count).min(bound));
+            // The allocator may have given more capacity than asked for.
+            if ceiling
+                .checked_sub(bytes.capacity())
+                .is_none_or(|free| grown > free)
+            {
+                return None;
+            }
             bytes.try_reserve_exact(grown - bytes.len()).ok()?;
         }
         bytes.extend_from_slice(&chunk[..count]);

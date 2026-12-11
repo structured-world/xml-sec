@@ -132,15 +132,56 @@ fn a_local_file_is_read_up_to_one_past_the_limit() {
     let file = directory.path().join("a b.xml");
     std::fs::write(&file, b"0123456789").unwrap();
     let key = format!("file://{}", file.to_str().unwrap().replace(' ', "%20"));
-    assert_eq!(read_local(&key, 64).as_deref(), Some(&b"0123456789"[..]));
+    let read = |key: &str, most: usize| read_local(key, most, most);
+    assert_eq!(read(&key, 64).as_deref(), Some(&b"0123456789"[..]));
     // One octet past the limit, which the operation refuses.
-    assert_eq!(read_local(&key, 4).map(|bytes| bytes.len()), Some(5));
+    assert_eq!(read(&key, 4).map(|bytes| bytes.len()), Some(5));
     // The buffer holds no more capacity than those octets, so charging the
     // octets read charges what was allocated.
-    assert!(read_local(&key, 4).is_some_and(|bytes| bytes.capacity() <= 5));
-    assert!(read_local(&key, 64).is_some_and(|bytes| bytes.capacity() <= 11));
-    assert_eq!(read_local(&key.replace("a%20b", "missing"), 64), None);
-    assert_eq!(read_local("https://example.org/a", 64), None);
+    assert!(read(&key, 4).is_some_and(|bytes| bytes.capacity() <= 5));
+    assert!(read(&key, 64).is_some_and(|bytes| bytes.capacity() <= 11));
+    assert_eq!(read(&key.replace("a%20b", "missing"), 64), None);
+    assert_eq!(read("https://example.org/a", 64), None);
+}
+
+/// A file that gives more than its metadata said (here a FIFO, which reports
+/// no size) makes the buffer grow, and during each growth the old and the new
+/// allocation are both live: their sum is held to the room the caller has, so
+/// 40 000 octets that fit the 50 000 left are still refused once doubling
+/// would hold 32 768 and 50 001 at once. A regular file of the same size is
+/// sized once from its metadata and never grows.
+#[cfg(unix)]
+#[test]
+fn growing_a_local_buffer_holds_both_allocations_to_the_room() {
+    let directory = tempfile::tempdir().unwrap();
+    let pipe = directory.path().join("part.pipe");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let writer = {
+        let pipe = pipe.clone();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().write(true).open(pipe).unwrap();
+            // The reader may stop early and close its end; a broken pipe is
+            // then the expected end of this writer.
+            match file.write_all(&vec![b'a'; 40_000]) {
+                Ok(()) | Err(_) => {}
+            }
+        })
+    };
+    let key = pipe.to_str().unwrap().to_owned();
+    assert_eq!(read_local(&key, 50_000, 50_000), None);
+    writer.join().unwrap();
+
+    let file = directory.path().join("part.xml");
+    std::fs::write(&file, vec![b'a'; 40_000]).unwrap();
+    assert_eq!(
+        read_local(file.to_str().unwrap(), 50_000, 50_000).map(|bytes| bytes.len()),
+        Some(40_000)
+    );
 }
 
 #[test]
