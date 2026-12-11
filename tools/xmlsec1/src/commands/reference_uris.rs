@@ -175,12 +175,13 @@ pub(super) fn with_verification_resources<R>(
     verify(VerificationResources::Lazy(&lazy))
 }
 
-/// The octets of resource `key` for a lazy verification: a mapped one from
-/// `mapped` (already charged and held to the URI limit), a local one from
-/// disk charged to `left`, the shared budget's remainder; `None` for a local
-/// file past it or past `uri_most`. Each bound is checked on its own, so a
-/// file one octet past a smaller bound is never passed on under the larger
-/// limit `most` of the operation.
+/// The octets of resource `key` for a lazy verification: a copy of a mapped
+/// one from `mapped` (held to the URI limit when the map was read), or a
+/// local one from disk, either charged to `left`, the shared budget's
+/// remainder, since the lazy set keeps its own copy beside the map; `None`
+/// for one past it, or a local file past `uri_most`. Each bound is checked on
+/// its own, so a file one octet past a smaller bound is never passed on under
+/// the larger limit `most` of the operation.
 fn fetch_with_budget(
     (mapped, left, uri_most): (
         &BTreeMap<String, Vec<u8>>,
@@ -191,6 +192,7 @@ fn fetch_with_budget(
     most: usize,
 ) -> Option<Vec<u8>> {
     if let Some(bytes) = mapped.get(key) {
+        left.set(left.get().checked_sub(bytes.len())?);
         return Some(bytes.clone());
     }
     let bound = uri_most.map_or(left.get(), |uri| uri.min(left.get()));
@@ -307,8 +309,9 @@ fn local_path(key: &str) -> Option<String> {
 /// working directory as libxmlsec1 opens it, at most `most` of them and one
 /// more, which the operation refuses; `None` when `key` names no readable
 /// local file. The buffer never holds more capacity than those `most + 1`
-/// octets: it starts at the file's size and grows within that bound, so a
-/// caller charging the octets read charges what is allocated.
+/// octets: it starts at the file's size, grows within that bound and keeps
+/// no more than it read, so a caller charging the octets read charges what
+/// is allocated.
 pub(super) fn read_local(key: &str, most: usize) -> Option<Vec<u8>> {
     const CHUNK: usize = 8192;
     let path = local_path(key)?;
@@ -339,6 +342,9 @@ pub(super) fn read_local(key: &str, most: usize) -> Option<Vec<u8>> {
         }
         bytes.extend_from_slice(&chunk[..count]);
     }
+    // A file cut short after its size was read leaves capacity past the
+    // octets read, which a caller charging those octets would not pay for.
+    bytes.shrink_to_fit();
     Some(bytes)
 }
 

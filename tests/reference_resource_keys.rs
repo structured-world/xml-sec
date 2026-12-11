@@ -292,6 +292,39 @@ fn reference_key_discovery_shares_one_xml_base_budget() {
 }
 
 #[test]
+fn a_manifest_reference_verification_never_resolves_spends_no_allowance() {
+    // A Manifest Reference with a transform this build cannot run is recorded
+    // invalid without its URI being resolved; its long URI, met first in the
+    // walk, must not spend the allowance `a` needs.
+    let long = "u".repeat(100);
+    let xml = signature("only", "#m").replace(
+        "</SignedInfo>",
+        &format!(
+            concat!(
+                r#"</SignedInfo><Object Id="m"><Manifest>"#,
+                r#"<Reference URI="a"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+                r#"<DigestValue>AAAA</DigestValue></Reference>"#,
+                r#"<Reference URI="{long}.xml"><Transforms><Transform Algorithm="urn:unsupported"/></Transforms>"#,
+                r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+                r#"<DigestValue>AAAA</DigestValue></Reference></Manifest></Object>"#
+            ),
+            long = long
+        ),
+    );
+    let document = XmlDocument::parse(&xml).unwrap();
+    let mut policy = VerificationPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    policy.resources.max_xml_base_resolution_bytes = 64;
+    let keys = VerifyContext::new()
+        .policy(policy)
+        .process_manifests(true)
+        .first_document_signature()
+        .reference_resource_keys(&document)
+        .unwrap();
+    assert_eq!(keys, ["a"]);
+}
+
+#[test]
 fn a_filtered_target_s_manifest_never_displaces_an_authenticating_one() {
     // SignedInfo references `#good` plainly and `#decoy` through an XPath
     // filter, which cannot authenticate a Manifest. The decoy's long URI

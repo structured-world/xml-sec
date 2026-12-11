@@ -147,8 +147,8 @@ fn a_local_file_is_read_up_to_one_past_the_limit() {
 fn local_files_share_the_external_material_budget() {
     // Each local file is charged to what the keys, certificates and mapped
     // files left of the shared budget; one past it is unavailable, however
-    // much the operation itself could still take. Mapped bytes were charged
-    // when the map was read.
+    // much the operation itself could still take. The lazy set keeps its own
+    // copy of a mapped file beside the map, so that copy is charged too.
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("part.xml");
     std::fs::write(&file, b"0123456789").unwrap();
@@ -160,8 +160,12 @@ fn local_files_share_the_external_material_budget() {
     assert_eq!(left.get(), 5);
     assert_eq!(fetch(&key), None);
     assert_eq!(left.get(), 5);
-    assert_eq!(fetch("urn:m").as_deref(), Some(&b"mapped"[..]));
+    // Six mapped octets do not fit in the five left.
+    assert_eq!(fetch("urn:m"), None);
     assert_eq!(left.get(), 5);
+    left.set(8);
+    assert_eq!(fetch("urn:m").as_deref(), Some(&b"mapped"[..]));
+    assert_eq!(left.get(), 2);
 }
 
 #[test]

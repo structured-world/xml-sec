@@ -880,6 +880,68 @@ fn relationship_transform_keeps_the_incoming_selection() {
     }
 }
 
+/// A binary pop from the C14N that ends a chain an XML push already ran
+/// finds the push's octets in that C14N's buffer, which libxmlsec1's C14N
+/// refuses to pop from a finished transform. A historical Relationship fused
+/// with that C14N behaves as the plain chain does, never reporting success
+/// with no octets while its output stays unread.
+#[test]
+fn a_pop_after_a_fused_push_is_refused_as_after_a_plain_push() {
+    let xml =
+        b"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>\
+        <Relationship Id='rId3' Type='urn:t:c' Target='c.xml'/></Relationships>";
+    let transforms = b"<t:Transforms xmlns:t='http://www.w3.org/2000/09/xmldsig#'>\
+        <t:Transform Algorithm='http://schemas.openxmlformats.org/package/2006/RelationshipTransform'>\
+        <r:RelationshipReference xmlns:r='http://schemas.openxmlformats.org/package/2006/digital-signature' SourceId='rId3'/>\
+        </t:Transform><t:Transform Algorithm='http://www.w3.org/TR/2001/REC-xml-c14n-20010315'/></t:Transforms>";
+    crate::ffi::tests::own_process();
+    // SAFETY: the registry, documents, node set and context are used while
+    // live, by this test alone (one process per test).
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        let template =
+            crate::ffi::parser::xmlSecParseMemory(transforms.as_ptr(), transforms.len(), 0);
+        let whole = crate::ffi::nodeset::xmlSecNodeSetCreate(
+            doc,
+            std::ptr::null_mut(),
+            crate::ffi::nodeset::TREE,
+        );
+        // The pop's status and octets after a push, plain or historical.
+        let pop_after_push = |flags: std::ffi::c_uint| {
+            let ctx = xmlSecTransformCtxCreate();
+            (*ctx).flags |= flags;
+            assert_eq!(
+                super::ctx::xmlSecTransformCtxNodesListRead(
+                    ctx,
+                    nodes::first_child(template),
+                    super::USAGE_DSIG_TRANSFORM
+                ),
+                0
+            );
+            assert_eq!(super::xmlSecTransformPushXml((*ctx).first, whole, ctx), 0);
+            let mut chunk = [0u8; 4096];
+            let mut size = 0;
+            let status = super::xmlSecTransformPopBin(
+                (*ctx).last,
+                chunk.as_mut_ptr(),
+                chunk.len(),
+                &raw mut size,
+                ctx,
+            );
+            xmlSecTransformCtxDestroy(ctx);
+            (status, size)
+        };
+        let plain = pop_after_push(0);
+        assert_eq!(plain.0, -1, "{plain:?}");
+        let historical = pop_after_push(crate::ffi::xmldsig::TRANSFORMCTX_RELATIONSHIP_LEGACY);
+        assert_eq!(historical, plain);
+        crate::ffi::nodeset::xmlSecNodeSetDestroy(whole);
+        xml_sec_libxml2::document::free(template);
+        xml_sec_libxml2::document::free(doc);
+    }
+}
+
 /// The messages reported while the historical Relationship test runs.
 static MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 

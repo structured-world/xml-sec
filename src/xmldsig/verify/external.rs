@@ -183,12 +183,35 @@ fn reachable_reference_keys<'a>(
                 && node
                     .parent_element()
                     .is_some_and(|parent| parent.has_tag_name((super::XMLDSIG_NS, "Manifest")));
-            if manifest_reference {
+            if manifest_reference && manifest_reference_runs(node, policy) {
                 visit_reference(node, resolver, &budget, (&mut keys, &mut regions));
             }
         }
     }
     keys.into_iter().collect()
+}
+
+/// Whether verification dereferences the Manifest `Reference` element
+/// `reference`: one with a transform this build cannot run is recorded
+/// invalid without its URI being resolved, so it spends no allowance here.
+/// It is parsed as verification parses it.
+fn manifest_reference_runs(
+    reference: crate::xml::dom::Node<'_, '_>,
+    policy: &crate::policy::VerificationPolicy,
+) -> bool {
+    let execution =
+        crate::xmldsig::transforms::TransformExecutionBudget::from_resources(&policy.resources);
+    let mut xpath = crate::xmldsig::transforms::XPathSignatureParseBudget::for_execution(
+        &policy.resources,
+        policy.xml,
+        &execution,
+    );
+    !matches!(
+        crate::xmldsig::parse::parse_reference_with_xpath_budget(reference, &mut xpath),
+        Err(crate::xmldsig::parse::ParseError::Transform(
+            crate::xmldsig::TransformError::UnsupportedTransform(_)
+        ))
+    )
 }
 
 /// Whether every `Transform` of the `Reference` element `reference` is a

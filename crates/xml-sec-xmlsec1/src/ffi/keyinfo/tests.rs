@@ -1009,6 +1009,45 @@ fn a_key_source_the_policy_skips_is_read_as_absent() {
     }
 }
 
+#[test]
+fn a_key_value_of_a_skipped_type_is_passed_over_whole() {
+    // With RsaKeyValue skipped, the whole KeyValue is passed over, as the
+    // core skips it: an extra child after the RSAKeyValue, which a permitted
+    // KeyValue refuses, does not fail the read.
+    own_process();
+    let xml =
+        "<KeyValue xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><RSAKeyValue/><Extra/></KeyValue>";
+    // SAFETY: a context, key and document created and destroyed here.
+    unsafe {
+        assert_eq!(xmlSecKeyDataIdsInit(), 0);
+        let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+        let read = || {
+            let doc = parse(xml);
+            let key = xmlSecKeyCreate();
+            let read = xmlSecKeyDataXmlRead(
+                super::xmlSecKeyDataValueGetKlass(),
+                key.cast(),
+                xsDocGetRootElement(doc).cast(),
+                ctx.cast(),
+            );
+            xmlSecKeyDestroy(key);
+            xsFreeDoc(doc);
+            read
+        };
+        assert_eq!(read(), -1, "a permitted KeyValue refuses the extra child");
+        policy::republish(
+            |verification| {
+                verification.key_sources.remove(KeySourceKind::RsaKeyValue);
+                verification.key_sources.set_skip_disabled(true);
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        assert_eq!(read(), 0);
+        xmlSecKeyInfoCtxDestroy(ctx);
+    }
+}
+
 /// What the external resource the reference reads holds.
 const REFERENCED: &str =
     "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><KeyName>alice</KeyName></KeyInfo>";

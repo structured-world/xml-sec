@@ -1292,8 +1292,11 @@ unsafe extern "C" fn c14n_pop_bin(
     // SAFETY: a C14N-family transform, its chain and context.
     unsafe {
         // Only a canonicalization gives the historical output's octets back;
-        // the tag-removing adapter keeps its own rendering.
-        let source = if fuses_historical_relationship(id) {
+        // the tag-removing adapter keeps its own rendering. After a fused push
+        // those octets sit in this transform's buffer, so the pop is this
+        // transform's own, as after a plain push.
+        let pushed = xmlSecBufferGetSize(&raw mut (*transform).out_buf) > 0;
+        let source = if !pushed && fuses_historical_relationship(id) {
             relationship::historical_source(transform, ctx)
         } else {
             std::ptr::null_mut()

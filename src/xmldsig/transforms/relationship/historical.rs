@@ -299,16 +299,21 @@ fn selected<S: Scratch, D: Storage>(
     let Some(id) = id else {
         return Ok(false);
     };
-    let mut kind = None;
+    // The relationship's Type, read once; a missing one matches no
+    // SourceType, an empty value included.
+    let mut kind: Option<Option<&str>> = None;
     for selector in selectors {
         let (_, parameter, expected) = selector.parameter();
         let actual = if parameter == "SourceId" {
             id
-        } else if let Some(kind) = kind {
-            kind
         } else {
-            let found = attribute(node, "Type", budget)?.unwrap_or_default();
-            kind = Some(found);
+            let found = match kind {
+                Some(found) => found,
+                None => *kind.insert(attribute(node, "Type", budget)?),
+            };
+            let Some(found) = found else {
+                continue;
+            };
             found
         };
         budget
@@ -406,6 +411,24 @@ fn text_runs<S: Scratch, D: Storage>(
         rest = &section[end + CLOSE.len()..];
     }
     Ok(runs + usize::from(!rest.is_empty()))
+}
+
+/// The namespace `prefix` is bound to in scope on `element`, empty when
+/// unbound; each in-scope binding compared is charged, so inherited bindings
+/// ahead of it are paid for. `xmlns:xml` is never a first declaration
+/// ([`scan_start_tag`]), so `xml` needs no case of its own.
+fn declared_namespace<'a, S: Scratch, D: Storage>(
+    element: Node<'a, 'a, D>,
+    prefix: Option<&str>,
+    budget: &CurrentBudget<'_, S>,
+) -> Result<&'a str, TransformError> {
+    for namespace in element.namespaces() {
+        budget.node_filter.charge(1)?;
+        if namespace.name() == prefix {
+            return Ok(namespace.uri());
+        }
+    }
+    Ok("")
 }
 
 /// A namespace declaration written on a start tag.
@@ -567,9 +590,7 @@ fn open_element<'a, B: crate::c14n::scratch::Bytes, S: Scratch, D: Storage>(
     let mut default = inherited;
     if let Some(declaration) = first_declaration(element, source, budget)? {
         // Declared on this element, so the binding in scope is the one declared.
-        default = element
-            .lookup_namespace_uri(declaration.prefix())
-            .unwrap_or_default();
+        default = declared_namespace(element, declaration.prefix(), budget)?;
         // The output is canonical XML, which must fail on a relative
         // namespace URI (C14N 1.0 section 2.1).
         // https://www.w3.org/TR/2001/REC-xml-c14n-20010315#DataModel

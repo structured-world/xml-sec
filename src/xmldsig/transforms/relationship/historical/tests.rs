@@ -385,6 +385,69 @@ fn a_long_start_tag_is_charged_before_it_is_read_to_its_end() {
 }
 
 #[test]
+fn the_namespace_lookup_of_a_first_declaration_is_charged() {
+    // Finding the binding of a first declaration walks the element's
+    // in-scope bindings: 300 inherited ones ahead of a rebound prefix cost at
+    // least one unit each, not nothing.
+    use structured_asn1::{
+        Encoding, Limits, Parser,
+        memory::{Memory, MemoryAccount},
+    };
+    let bindings = (0..300).fold(String::new(), |mut bindings, n| {
+        use std::fmt::Write as _;
+        write!(bindings, " xmlns:p{n}=\"urn:p{n}\"").expect("writing to a string");
+        bindings
+    });
+    let part = |extra: &str| {
+        format!(
+            "<Relationships xmlns=\"{REL}\"{extra} xmlns:q=\"urn:q\"><q:e xmlns:q=\"urn:r\"/></Relationships>"
+        )
+    };
+    let cost = |xml: &str| {
+        let document = Document::parse(xml).expect("well-formed part");
+        let memory = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 20, 1 << 24)));
+        let parser = Parser::new(
+            Encoding::Der,
+            Limits {
+                max_work: 1 << 24,
+                ..Default::default()
+            },
+            memory.clone(),
+        );
+        let reader = parser.read(&[], 0).expect("empty query input");
+        let work = reader.execution();
+        let before = memory.work_used();
+        normalize_in(
+            &document,
+            &ids(&["a"]),
+            &TransformExecutionBudget::default(),
+            &crate::c14n::scratch::Accounted(&work),
+        )
+        .expect("a historical output");
+        memory.work_used() - before
+    };
+    let plain = cost(&part(""));
+    let crowded = cost(&part(&bindings));
+    assert!(crowded >= plain + 300, "{plain} then {crowded}");
+}
+
+#[test]
+fn an_empty_source_type_does_not_select_a_relationship_without_a_type() {
+    // SourceType="" names an empty Type, not a missing one; a later SourceId
+    // selector still selects the same record.
+    let xml = format!(
+        "<Relationships xmlns=\"{REL}\"><Relationship Id=\"a\" Target=\"a\"/></Relationships>"
+    );
+    let empty = RelationshipSelector::SourceType(String::new());
+    assert!(
+        !written(&xml, std::slice::from_ref(&empty)).contains("Target=\"a\""),
+        "a missing Type matched SourceType=\"\""
+    );
+    let by_id = [empty, RelationshipSelector::SourceId("a".into())];
+    assert!(written(&xml, &by_id).contains("Target=\"a\""));
+}
+
+#[test]
 fn an_attribute_value_is_charged_before_it_is_escaped() {
     // Escaping scans every byte of an attribute value, so the walk's work
     // allowance pays for it before the scan: a value longer than the
