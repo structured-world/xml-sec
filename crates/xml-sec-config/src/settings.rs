@@ -240,6 +240,8 @@ fn uris(p: &mut UriPolicy, v: &Value) -> Result<(), Error> {
             }
         }
         let set = UriTypeSet::new(empty, same, false).with_external_locations(local, remote);
+        // `local` and `remote` name where a URI points once resolved against
+        // its XML Base; every reference and key reference is checked so.
         match key.as_str() {
             "references" => p.references = set,
             "retrieval_methods" => p.retrieval_methods = set,
