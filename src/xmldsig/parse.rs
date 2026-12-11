@@ -921,6 +921,21 @@ pub enum ParseError {
     #[error("invalid structure: {0}")]
     InvalidStructure(String),
 
+    /// A child element its parent does not take, such as a `SignatureMethod`
+    /// parameter its method does not define.
+    #[error("{parent} parameters do not match the selected algorithm: unexpected <{element}>")]
+    UnexpectedElement {
+        /// Local name of the parent element.
+        parent: &'static str,
+        /// Local name of the unexpected child.
+        element: String,
+    },
+
+    /// A second `SignatureContext` of one signature, which may carry at most
+    /// one (draft-eastlake-rfc9231bis-xmlsec-uris section 3.3.15).
+    #[error("a signature has more than one SignatureContext")]
+    DuplicateSignatureContext,
+
     /// Invalid structure whose diagnostic retains its current-query capacity charge.
     #[error("invalid structure: {0}")]
     AccountedInvalidStructure(structured_asn1::memory::OwnedText),
@@ -1132,7 +1147,7 @@ pub fn parse_signature_method(
         None
     };
     if in_method.is_some() && in_object.is_some() {
-        return Err(more_than_one_context());
+        return Err(ParseError::DuplicateSignatureContext);
     }
     let context = match in_method.or(in_object) {
         Some(element) => decode_signature_context(element, resources)?,
@@ -1351,26 +1366,21 @@ fn is_signature_context(node: Node<'_, '_>) -> bool {
     node.has_tag_name((SIGNATURE_CONTEXT_NS, SIGNATURE_CONTEXT_ELEMENT))
 }
 
-fn more_than_one_context() -> ParseError {
-    ParseError::InvalidStructure("a signature has more than one SignatureContext".into())
-}
-
 /// The context a context-taking `SignatureMethod` carries as its only
 /// parameter, as upstream libxmlsec1 also accepts.
 fn method_signature_context<'a>(node: Node<'a, 'a>) -> Result<Option<Node<'a, 'a>>, ParseError> {
-    let mismatch = || {
-        ParseError::InvalidStructure(
-            "SignatureMethod parameters do not match the selected algorithm".into(),
-        )
+    let unexpected = |child: Node<'_, '_>| ParseError::UnexpectedElement {
+        parent: "SignatureMethod",
+        element: child.tag_name().name().to_owned(),
     };
     let mut children = element_children(node);
     let found = match children.next() {
         Some(child) if is_signature_context(child) => Some(child),
         None => None,
-        Some(_) => return Err(mismatch()),
+        Some(child) => return Err(unexpected(child)),
     };
-    if children.next().is_some() {
-        return Err(mismatch());
+    if let Some(child) = children.next() {
+        return Err(unexpected(child));
     }
     Ok(found)
 }
@@ -1393,7 +1403,7 @@ fn signature_object_context<'a>(node: Node<'a, 'a>) -> Result<Option<Node<'a, 'a
         .filter(|child| is_signature_context(*child));
     for context in in_objects {
         if found.replace(context).is_some() {
-            return Err(more_than_one_context());
+            return Err(ParseError::DuplicateSignatureContext);
         }
     }
     Ok(found)

@@ -84,7 +84,7 @@
   "classifications": {
     "backend-provider-transform-surface": {
       "outcome": "provider-limited",
-      "rationale": "The native provider contract implements the algorithm of this transform, whose URI the native API claims; this backend-specific symbol is not provided, because no backend header is shipped. From C, the generic klass identity of the algorithm runs it through the provider, except the EdDSA, ML-DSA and SLH-DSA klasses, which the C library does not provide yet.",
+      "rationale": "The native provider contract implements the algorithm of this transform, whose URI the native API claims; this backend-specific symbol is not provided, because no backend header is shipped. From C, the generic klass identity of the algorithm runs it through the provider.",
       "evidence": "provider-contract"
     },
     "backend-specific-surface": {
@@ -219,7 +219,7 @@
     },
     "planned-c-klasses": {
       "outcome": "planned",
-      "rationale": "The built-in provider table has no klass of this kind, so its getter reports libxmlsec1's missing-method error and returns null: no provider implements GOST, and the EdDSA, ML-DSA and SLH-DSA klasses over the core's implementations are not provided yet.",
+      "rationale": "The built-in provider table has no klass of this kind, so its getter reports libxmlsec1's missing-method error and returns null: no provider implements GOST.",
       "evidence": "c-library-surface"
     },
     "planned-cli-options": {
@@ -14526,7 +14526,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -14889,7 +14889,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -15246,7 +15246,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -20848,7 +20848,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -20892,7 +20892,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -20914,7 +20914,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -20936,7 +20936,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -20969,7 +20969,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -22346,7 +22346,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -22405,7 +22405,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -22464,7 +22464,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -23962,7 +23962,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -23984,7 +23984,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -24006,7 +24006,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -24028,7 +24028,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -24050,7 +24050,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",
@@ -24072,7 +24072,7 @@
         "#ifndef XMLSEC_APP_H",
         "#ifndef XMLSEC_NO_CRYPTO_DYNAMIC_LOADING"
       ],
-      "classification": "planned-c-klasses"
+      "classification": "binary-c-surface"
     },
     {
       "kind": "class-id",

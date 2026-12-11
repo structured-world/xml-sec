@@ -81,6 +81,7 @@ pub(crate) fn default_paths() -> Vec<String> {
             ));
         }
     }
+    paths.extend(signature_family_paths());
     // Signatures whose context sits in SignatureMethod or in a ds:Object, and
     // the documents that carry two contexts.
     for method in [
@@ -119,6 +120,49 @@ pub(crate) fn default_paths() -> Vec<String> {
     ] {
         for extension in ["xml", "tmpl", "data"] {
             paths.push(format!("xmlenc/aleksey-xmlenc-01/enc-{family}.{extension}"));
+        }
+    }
+    paths
+}
+
+/// The `EdDSA`, ML-DSA and SLH-DSA signatures without a context and their
+/// templates, the `EdDSA` ones also with the key in a `DEREncodedKeyValue`, and
+/// the templates that sign with a context in each placement.
+fn signature_family_paths() -> Vec<String> {
+    let mut paths = Vec::new();
+    for method in [
+        "sha256-eddsa-ed25519",
+        "sha256-eddsa-ed25519ph",
+        "sha256-eddsa-ed448",
+        "sha256-eddsa-ed448ph",
+        "sha512-mldsa44",
+        "sha512-mldsa65",
+        "sha512-mldsa87",
+        "sha512-slhdsa-sha2-128f",
+        "sha512-slhdsa-sha2-128s",
+        "sha512-slhdsa-sha2-192f",
+        "sha512-slhdsa-sha2-192s",
+        "sha512-slhdsa-sha2-256f",
+        "sha512-slhdsa-sha2-256s",
+    ] {
+        for extension in ["xml", "tmpl"] {
+            paths.push(format!(
+                "xmldsig/aleksey-xmldsig-01/enveloped-{method}.{extension}"
+            ));
+        }
+    }
+    for curve in ["ed25519", "ed448"] {
+        for extension in ["xml", "tmpl"] {
+            paths.push(format!(
+                "xmldsig/aleksey-xmldsig-01/enveloping-sha256-eddsa-{curve}-der-encoded-key-value.{extension}"
+            ));
+        }
+    }
+    for method in ["sha256-eddsa-ed25519ctx", "sha512-mldsa44"] {
+        for placement in ["signature-context", "object-signature-context"] {
+            paths.push(format!(
+                "xmldsig/aleksey-xmldsig-01/enveloped-{method}-with-{placement}.tmpl"
+            ));
         }
     }
     paths

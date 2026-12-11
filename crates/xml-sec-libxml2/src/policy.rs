@@ -18,7 +18,7 @@ use xml_sec::policy::{
     VerificationPolicy,
 };
 use xml_sec::provider::ProviderCapability;
-use xml_sec::xmldsig::UriTypeSet;
+use xml_sec::xmldsig::{PqAlgorithm, SignatureAlgorithm, UriTypeSet};
 
 /// The published snapshots of every operation.
 struct Published {
@@ -84,6 +84,17 @@ fn compile() -> Option<Published> {
         .ok()?;
     let mut verification = compiled.verification()?.clone();
     verification.uris.references = UriTypeSet::ALL;
+    // The experimental ML-DSA and SLH-DSA methods libxmlsec1 builds on request
+    // are admitted where the provider has them, as the xmlsec1 command admits
+    // them; the profile itself keeps them to an explicit allowlist.
+    if let Some(methods) = verification.signature_algorithms.as_mut() {
+        methods.extend(
+            PqAlgorithm::ALL
+                .map(SignatureAlgorithm::PostQuantum)
+                .into_iter()
+                .filter(|method| provider.supports(ProviderCapability::Verify(*method))),
+        );
+    }
     // libxmlsec1 processes Manifests unless a context asks it not to; the
     // profile lets a request select either.
     verification.manifest_processing = ManifestProcessing::Process;

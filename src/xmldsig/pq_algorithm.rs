@@ -84,6 +84,25 @@ impl PqAlgorithm {
             .find(|algorithm| algorithm.object_oid().as_bytes() == oid)
     }
 
+    /// Exact public key width (FIPS 204 table 2 / FIPS 205 table 2).
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::PqAlgorithm;
+    /// assert_eq!(PqAlgorithm::MlDsa44.public_key_len(), 1312);
+    /// assert_eq!(PqAlgorithm::SlhDsaSha2_256s.public_key_len(), 64);
+    /// ```
+    #[must_use]
+    pub const fn public_key_len(self) -> usize {
+        match self {
+            Self::MlDsa44 => 1312,
+            Self::MlDsa65 => 1952,
+            Self::MlDsa87 => 2592,
+            Self::SlhDsaSha2_128f | Self::SlhDsaSha2_128s => 32,
+            Self::SlhDsaSha2_192f | Self::SlhDsaSha2_192s => 48,
+            Self::SlhDsaSha2_256f | Self::SlhDsaSha2_256s => 64,
+        }
+    }
+
     /// Exact signature wire width (FIPS 204 table 2 / FIPS 205 table 2).
     #[must_use]
     pub const fn signature_len(self) -> usize {

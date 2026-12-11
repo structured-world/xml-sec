@@ -13,13 +13,14 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 
 use xml_sec::key_manager::{KeyInventory, KeyStoreError, PrivateKeyContainer};
 use xml_sec::policy::ResourcePolicy;
-use xml_sec::xmldsig::{KeyInfoSource, KeyValueInfo};
+use xml_sec::xmldsig::{KeyInfoSource, KeyValueInfo, intrinsic_signature_method};
 use zeroize::Zeroizing;
 
 use super::asymkeys::{self, Material};
 use super::errors::{self, Here, here};
 use super::keys::{XmlSecKey, xmlSecKeyCreate, xmlSecKeyDestroy, xmlSecKeySetValue};
 use super::mlkemkeys::{self, MlKemKey};
+use super::sigkeys::{self, SigningKey};
 use super::xdhkeys::{self, XdhKey};
 use super::{contain, policy};
 
@@ -104,20 +105,24 @@ impl Password {
     }
 }
 
-/// A key a file holds, as the key data of its klass will hold it.
-enum Loaded {
+/// A key a file or certificate holds, as the key data of its klass will
+/// hold it.
+pub(crate) enum Loaded {
     /// An RSA, DSA, EC or DH key.
     Asymmetric(Material),
     /// An X25519 or X448 key, which only agrees on keys.
     Xdh(XdhKey),
     /// An ML-KEM key, which only transports keys.
     MlKem(MlKemKey),
+    /// An `EdDSA`, ML-DSA or SLH-DSA key, which only signs.
+    Signing(SigningKey),
 }
 
 impl Loaded {
     /// The key whose public key is the SPKI `spki`, with `private` PKCS#8:
-    /// an XDH or ML-KEM key, or the key value of another family.
-    fn from_spki(
+    /// an XDH, ML-KEM, `EdDSA`, ML-DSA or SLH-DSA key, or the key value of
+    /// another family.
+    pub(crate) fn from_spki(
         spki: Vec<u8>,
         private: Option<Zeroizing<Vec<u8>>>,
         resources: &ResourcePolicy,
@@ -132,9 +137,71 @@ impl Loaded {
                 private,
             }));
         }
-        let value = KeyValueInfo::from_spki_der(&spki, resources)
-            .map_err(|_| KeyStoreError::Selection("unsupported key family"))?;
+        let unsupported = |_| KeyStoreError::Selection("unsupported key family");
+        if let Some(method) = intrinsic_signature_method(&spki, resources).map_err(unsupported)? {
+            return Ok(Self::Signing(SigningKey {
+                method,
+                spki,
+                private,
+            }));
+        }
+        let value = KeyValueInfo::from_spki_der(&spki, resources).map_err(unsupported)?;
         Ok(Self::Asymmetric(Material { value, private }))
+    }
+
+    /// New key data of the key's klass holding it; null when it cannot be
+    /// created.
+    pub(crate) fn into_data(self) -> *mut super::keysdata::XmlSecKeyData {
+        match self {
+            Self::Asymmetric(material) => asymkeys::adopt(material),
+            Self::Xdh(key) => xdhkeys::adopt(key),
+            Self::MlKem(key) => mlkemkeys::adopt(key),
+            Self::Signing(key) => sigkeys::adopt(key),
+        }
+    }
+}
+
+/// The DER `SubjectPublicKeyInfo` of the public key the key data `data`
+/// holds: an RSA, DSA, EC, DH, XDH, ML-KEM, `EdDSA`, ML-DSA or SLH-DSA key.
+///
+/// # Safety
+/// `data` is null or a key-data object.
+pub(crate) unsafe fn public_spki(data: *mut super::keysdata::XmlSecKeyData) -> Option<Vec<u8>> {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        if let Some(value) = asymkeys::value_of(data) {
+            return value.to_spki_der().ok();
+        }
+        xdhkeys::key_of(data)
+            .map(|key| &key.spki)
+            .or_else(|| mlkemkeys::key_of(data).map(|key| &key.spki))
+            .or_else(|| sigkeys::key_of(data).map(|key| &key.spki))
+            .cloned()
+    }
+}
+
+/// Whether the key data `data` holds the public key of the
+/// `SubjectPublicKeyInfo` `spki`.
+///
+/// # Safety
+/// `data` is null or a key-data object.
+pub(crate) unsafe fn holds_public_key(
+    data: *mut super::keysdata::XmlSecKeyData,
+    spki: &[u8],
+    resources: &ResourcePolicy,
+) -> bool {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        if let Some(value) = asymkeys::value_of(data) {
+            return KeyValueInfo::from_spki_der(spki, resources).is_ok_and(|held| held == *value);
+        }
+        // The other families hold the importer's DER, as a certificate does
+        // (X.690 section 10: one encoding per value).
+        let held = xdhkeys::key_of(data)
+            .map(|key| &key.spki)
+            .or_else(|| mlkemkeys::key_of(data).map(|key| &key.spki))
+            .or_else(|| sigkeys::key_of(data).map(|key| &key.spki));
+        held.is_some_and(|held| held.as_slice() == spki)
     }
 }
 
@@ -267,26 +334,12 @@ unsafe fn load(
             return null;
         }
     };
-    match loaded {
-        Loaded::Asymmetric(material) => key_with(here, material, None),
-        Loaded::Xdh(key) => key_holding(here, xdhkeys::adopt(key), None),
-        Loaded::MlKem(key) => key_holding(here, mlkemkeys::adopt(key), None),
-    }
-}
-
-/// A new key whose value holds `material`, with `x509` as its X.509 data
-/// when given; null after a report at `here`.
-pub(crate) fn key_with(
-    here: Here,
-    material: Material,
-    x509: Option<super::x509::data::X509State>,
-) -> *mut c_void {
-    key_holding(here, asymkeys::adopt(material), x509)
+    key_holding(here, loaded.into_data(), None)
 }
 
 /// A new key whose value is the new key data `data`, with `x509` as its
 /// X.509 data when given; null after a report at `here`, `data` released.
-fn key_holding(
+pub(crate) fn key_holding(
     here: Here,
     data: *mut super::keysdata::XmlSecKeyData,
     x509: Option<super::x509::data::X509State>,
@@ -449,11 +502,7 @@ pub(crate) unsafe extern "C" fn pkcs12_load_memory(
         for (position, cert) in key.certificates().iter().enumerate() {
             x509.add_cert(cert.clone(), has_leaf && position == 0);
         }
-        match loaded {
-            Loaded::Asymmetric(material) => key_with(here, material, Some(x509)),
-            Loaded::Xdh(xdh) => key_holding(here, xdhkeys::adopt(xdh), Some(x509)),
-            Loaded::MlKem(key) => key_holding(here, mlkemkeys::adopt(key), Some(x509)),
-        }
+        key_holding(here, loaded.into_data(), Some(x509))
     })
 }
 

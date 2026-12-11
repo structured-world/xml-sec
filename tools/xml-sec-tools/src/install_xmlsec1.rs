@@ -43,7 +43,10 @@ pub(crate) const COMPATIBILITY: [&str; 10] = [
     "kw-tripledes",
     "xslt",
 ];
-pub(crate) const MODERN: [&str; 8] = [
+/// The modern methods, ML-KEM, ML-DSA and SLH-DSA among them, which upstream
+/// builds only on request (`--enable-ml-kem`, `--enable-ml-dsa`,
+/// `--enable-slh-dsa`).
+pub(crate) const MODERN: [&str; 17] = [
     "eddsa-ed25519",
     "eddsa-ed25519ctx",
     "eddsa-ed25519ph",
@@ -52,6 +55,15 @@ pub(crate) const MODERN: [&str; 8] = [
     "ml-kem-512",
     "ml-kem-768",
     "ml-kem-1024",
+    "ml-dsa-44",
+    "ml-dsa-65",
+    "ml-dsa-87",
+    "slh-dsa-sha2-128f",
+    "slh-dsa-sha2-128s",
+    "slh-dsa-sha2-192f",
+    "slh-dsa-sha2-192s",
+    "slh-dsa-sha2-256f",
+    "slh-dsa-sha2-256s",
 ];
 
 /// What to install and where.
@@ -736,7 +748,7 @@ fn build(
         "--enable-des",
     ];
     if install.modern {
-        options.push("--enable-ml-kem");
+        options.extend(["--enable-ml-kem", "--enable-ml-dsa", "--enable-slh-dsa"]);
     }
     options.push(&with_openssl);
     // `autogen.sh` configures the directory it runs in: the build directory,

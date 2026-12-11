@@ -6,11 +6,9 @@
 
 use std::ffi::{c_int, c_uint, c_void};
 
-use xml_sec::xmldsig::{
-    KeyValueInfo, LeapSecondsList, parse_x509_certificate_with_resources, validate_x509_crl,
-};
+use xml_sec::xmldsig::{LeapSecondsList, parse_x509_certificate_with_resources, validate_x509_crl};
 
-use super::super::asymkeys::{self, Material};
+use super::super::app::{Loaded, holds_public_key, key_holding};
 use super::super::errors::{self, Here, here};
 use super::super::keyinfo::{XmlSecKeyInfoCtx, read_policy};
 use std::cell::Cell;
@@ -447,16 +445,16 @@ unsafe fn certifies_key(
     cert: &[u8],
     resources: &xml_sec::policy::ResourcePolicy,
 ) -> bool {
-    // SAFETY: by the caller's contract.
-    let Some(value) = (unsafe { asymkeys::value_of(xmlSecKeyGetValue(key)) }) else {
-        return false;
-    };
-    parse_x509_certificate_with_resources(cert, resources)
-        .ok()
-        .and_then(|parsed| {
-            KeyValueInfo::from_spki_der(&parsed.subject_public_key_info, resources).ok()
-        })
-        .is_some_and(|certified| certified == *value)
+    parse_x509_certificate_with_resources(cert, resources).is_ok_and(|parsed| {
+        // SAFETY: by the caller's contract.
+        unsafe {
+            holds_public_key(
+                xmlSecKeyGetValue(key),
+                &parsed.subject_public_key_info,
+                resources,
+            )
+        }
+    })
 }
 
 /// Adds the certificate `cert` to the X.509 data of `key`, as its key
@@ -552,29 +550,21 @@ pub(crate) fn key_from_certificate(here: Here, bytes: &[u8], format: c_int) -> *
             return null;
         }
     };
-    let value =
-        match KeyValueInfo::from_spki_der(&parsed.subject_public_key_info, &policy.resources) {
-            Ok(value) => value,
-            Err(error) => {
-                errors::internal_with(
-                    here,
-                    std::ptr::null(),
-                    c"xmlSecOpenSSLX509CertGetKey",
-                    &error.to_string(),
-                );
-                return null;
-            }
-        };
+    let loaded = match Loaded::from_spki(parsed.subject_public_key_info, None, &policy.resources) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            errors::internal_with(
+                here,
+                std::ptr::null(),
+                c"xmlSecOpenSSLX509CertGetKey",
+                &error.to_string(),
+            );
+            return null;
+        }
+    };
     let mut state = X509State::default();
     state.add_cert(cert, true);
-    super::super::app::key_with(
-        here,
-        Material {
-            value,
-            private: None,
-        },
-        Some(state),
-    )
+    key_holding(here, loaded.into_data(), Some(state))
 }
 
 /// `cryptoAppDefaultKeysMngrInit` of the built-in table: a simple keys

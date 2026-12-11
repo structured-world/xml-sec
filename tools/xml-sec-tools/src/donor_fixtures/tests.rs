@@ -222,7 +222,20 @@ fn the_default_import_covers_every_rsa_pss_and_ml_kem_family_member() {
         &"xmldsig/aleksey-xmldsig-01/enveloped-sha512-mldsa44-with-object-signature-context.xml"
             .to_owned()
     ));
-    assert_eq!(paths.len(), 25 + 9 * 2 + 8 * 2 + 3 * 5 + 12 * 2 + 3 + 3 * 3);
+    // The plain EdDSA, ML-DSA and SLH-DSA vectors with their templates, the
+    // DEREncodedKeyValue ones, and the context templates.
+    for path in [
+        "xmldsig/aleksey-xmldsig-01/enveloped-sha256-eddsa-ed448.tmpl",
+        "xmldsig/aleksey-xmldsig-01/enveloped-sha512-slhdsa-sha2-256s.xml",
+        "xmldsig/aleksey-xmldsig-01/enveloping-sha256-eddsa-ed25519-der-encoded-key-value.xml",
+        "xmldsig/aleksey-xmldsig-01/enveloped-sha512-mldsa44-with-object-signature-context.tmpl",
+    ] {
+        assert!(paths.contains(&path.to_owned()), "{path}");
+    }
+    assert_eq!(
+        paths.len(),
+        25 + 9 * 2 + 8 * 2 + 3 * 5 + 13 * 2 + 2 * 2 + 2 * 2 + 12 * 2 + 3 + 3 * 3
+    );
 }
 
 #[test]

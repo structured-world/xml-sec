@@ -264,7 +264,10 @@ fn fixture_file_count_matches_expected() {
         // The PTB calibration certificate adds its unsigned and signed forms.
         // The first-key-wins vector adds its signature, template, certificate
         // and key; the absent DigestInfo parameters vectors add two signatures.
-        ("xmldsig", 435),
+        // The EdDSA, ML-DSA and SLH-DSA signatures without a context add 13
+        // signatures and their templates, the two DEREncodedKeyValue ones
+        // theirs, and four templates sign with a context.
+        ("xmldsig", 469),
         ("saml", 2),
         // Complete Merlin, Phaos and Aleksey snapshots, plus shared XDH keys.
         // Agreement recipes additionally need all 66 EC and 12 DHX key files.

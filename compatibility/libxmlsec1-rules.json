@@ -192,7 +192,7 @@
       "kinds": ["backend-api"],
       "name_regex": "^xmlSec(?:GCrypt|GnuTLS|MSCng|MSCrypto|Nss|OpenSSL)Transform(?:Aes128Cbc|Aes128Gcm|Aes192Cbc|Aes192Gcm|Aes256Cbc|Aes256Gcm|Des3Cbc|DsaSha1|DsaSha256|EcdsaRipemd160|EcdsaSha1|EcdsaSha224|EcdsaSha256|EcdsaSha384|EcdsaSha512|HmacMd5|HmacRipemd160|HmacSha1|HmacSha224|HmacSha256|HmacSha384|HmacSha512|KWAes128|KWAes192|KWAes256|KWDes3|Md5|Ripemd160|RsaMd5|RsaOaep|RsaOaepEnc11|RsaPkcs1|RsaPssSha1|RsaPssSha224|RsaPssSha256|RsaPssSha384|RsaPssSha512|RsaPssSha3_224|RsaPssSha3_256|RsaPssSha3_384|RsaPssSha3_512|RsaRipemd160|RsaSha1|RsaSha224|RsaSha256|RsaSha384|RsaSha512|Sha1|Sha224|Sha256|Sha384|Sha512|Sha3_224|Sha3_256|Sha3_384|Sha3_512|EcdsaSha3_224|EcdsaSha3_256|EcdsaSha3_384|EcdsaSha3_512|EdDSAEd25519|EdDSAEd25519ctx|EdDSAEd25519ph|EdDSAEd448|EdDSAEd448ph|MLDSA44|MLDSA65|MLDSA87|SLHDSA_SHA2_128f|SLHDSA_SHA2_128s|SLHDSA_SHA2_192f|SLHDSA_SHA2_192s|SLHDSA_SHA2_256f|SLHDSA_SHA2_256s|MLKEM512|MLKEM768|MLKEM1024|Camellia128Cbc|Camellia192Cbc|Camellia256Cbc|KWCamellia128|KWCamellia192|KWCamellia256|ChaCha20|ChaCha20Poly1305|ConcatKdf|Pbkdf2|Hkdf|Ecdh|DhEs|X25519|X448)GetKlass$",
       "outcome": "provider-limited",
-      "rationale": "The native provider contract implements the algorithm of this transform, whose URI the native API claims; this backend-specific symbol is not provided, because no backend header is shipped. From C, the generic klass identity of the algorithm runs it through the provider, except the EdDSA, ML-DSA and SLH-DSA klasses, which the C library does not provide yet.",
+      "rationale": "The native provider contract implements the algorithm of this transform, whose URI the native API claims; this backend-specific symbol is not provided, because no backend header is shipped. From C, the generic klass identity of the algorithm runs it through the provider.",
       "evidence": "provider-contract"
     },
     {
@@ -229,9 +229,9 @@
     {
       "id": "planned-c-klasses",
       "kinds": ["class-id"],
-      "name_regex": " xmlSec(?:KeyData(?:EdDSA|MLDSA|SLHDSA|Gost2001|GostR3410_2012_(?:256|512))|Transform(?:EdDSAEd(?:25519(?:ctx|ph)?|448(?:ph)?)|Gost2001GostR3411_94|GostR3410_2012GostR3411_2012_(?:256|512)|GostR3411_2012_(?:256|512)|GostR3411_94|MLDSA(?:44|65|87)|SLHDSA_SHA2_(?:128|192|256)[fs]))GetKlass\\(\\)$",
+      "name_regex": " xmlSec(?:KeyData(?:Gost2001|GostR3410_2012_(?:256|512))|Transform(?:Gost2001GostR3411_94|GostR3410_2012GostR3411_2012_(?:256|512)|GostR3411_2012_(?:256|512)|GostR3411_94))GetKlass\\(\\)$",
       "outcome": "planned",
-      "rationale": "The built-in provider table has no klass of this kind, so its getter reports libxmlsec1's missing-method error and returns null: no provider implements GOST, and the EdDSA, ML-DSA and SLH-DSA klasses over the core's implementations are not provided yet.",
+      "rationale": "The built-in provider table has no klass of this kind, so its getter reports libxmlsec1's missing-method error and returns null: no provider implements GOST.",
       "evidence": "c-library-surface"
     },
     {

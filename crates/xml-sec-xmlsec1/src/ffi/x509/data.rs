@@ -16,10 +16,10 @@ use xml_sec::policy::{EmptyX509Values, UnknownX509CertificateSemantics, Verifica
 use xml_sec::xmldsig::x509_template::{
     X509DataChild, X509DataTemplateError, read_x509_data_template,
 };
-use xml_sec::xmldsig::{KeyValueInfo, parse_x509_certificate_with_resources, validate_x509_crl};
+use xml_sec::xmldsig::{parse_x509_certificate_with_resources, validate_x509_crl};
 use xml_sec_libxml2::handles;
 
-use super::super::asymkeys::{self, Material};
+use super::super::app::Loaded;
 use super::super::base64::{
     xmlSecBase64DecodeInPlace, xmlSecBase64Encode, xmlSecBase64GetDefaultLineSize,
 };
@@ -787,8 +787,8 @@ pub(crate) unsafe fn verify_and_adopt(
             }
             return Ok(false);
         };
-        let value = match KeyValueInfo::from_spki_der(&verified.spki, &policy.resources) {
-            Ok(value) => value,
+        let loaded = match Loaded::from_spki(verified.spki, None, &policy.resources) {
+            Ok(loaded) => loaded,
             Err(error) => {
                 errors::internal_with(
                     here,
@@ -804,10 +804,7 @@ pub(crate) unsafe fn verify_and_adopt(
         let cert = state.certs[verified.index].clone();
         state.certs.insert(0, cert);
         state.key_cert = Some(0);
-        let value = asymkeys::adopt(Material {
-            value,
-            private: None,
-        });
+        let value = loaded.into_data();
         if value.is_null() {
             errors::internal(here, x509_name(), c"xmlSecOpenSSLX509CertGetKey");
             return Err(());
