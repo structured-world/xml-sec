@@ -3015,6 +3015,34 @@
       "adopts": [
         "pKey"
       ],
+      "name": "xmlSecOpenSSLKeyDataMLDSAAdoptEvp",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLKeyDataMLDSAGetEvp",
+      "returns": {
+        "kind": "borrowed",
+        "owner": "data"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLKeyDataMLDSAGetKL",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLKeyDataMLDSAGetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
+      "adopts": [
+        "pKey"
+      ],
       "name": "xmlSecOpenSSLKeyDataMLKEMAdoptEvp",
       "returns": {
         "kind": "value"
@@ -3075,6 +3103,28 @@
     },
     {
       "name": "xmlSecOpenSSLKeyDataRsaGetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
+      "adopts": [
+        "pKey"
+      ],
+      "name": "xmlSecOpenSSLKeyDataSLHDSAAdoptEvp",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLKeyDataSLHDSAGetEvp",
+      "returns": {
+        "kind": "borrowed",
+        "owner": "data"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLKeyDataSLHDSAGetKlass",
       "returns": {
         "kind": "static"
       }
@@ -3508,6 +3558,24 @@
       }
     },
     {
+      "name": "xmlSecOpenSSLTransformMLDSA44GetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLTransformMLDSA65GetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLTransformMLDSA87GetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
       "name": "xmlSecOpenSSLTransformMLKEM1024GetKlass",
       "returns": {
         "kind": "static"
@@ -3653,6 +3721,42 @@
     },
     {
       "name": "xmlSecOpenSSLTransformRsaSha512GetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_128fGetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_128sGetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_192fGetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_192sGetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_256fGetKlass",
+      "returns": {
+        "kind": "static"
+      }
+    },
+    {
+      "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_256sGetKlass",
       "returns": {
         "kind": "static"
       }
@@ -5531,6 +5635,12 @@
       }
     },
     {
+      "name": "xmlSecTransformMLDSAReadContextString",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
       "name": "xmlSecTransformMLKEM1024GetKlass",
       "returns": {
         "kind": "static"
@@ -5795,6 +5905,12 @@
       "name": "xmlSecTransformRsaSha512GetKlass",
       "returns": {
         "kind": "static"
+      }
+    },
+    {
+      "name": "xmlSecTransformSLHDSAReadContextString",
+      "returns": {
+        "kind": "value"
       }
     },
     {
@@ -11933,6 +12049,11 @@
           "name": "xmlSecTransformMLDSA87GetKlass"
         },
         {
+          "declaration": "internal-export",
+          "kind": "function",
+          "name": "xmlSecTransformMLDSAReadContextString"
+        },
+        {
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecTransformMLKEM1024GetKlass"
@@ -12151,6 +12272,11 @@
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecTransformRsaSha512GetKlass"
+        },
+        {
+          "declaration": "internal-export",
+          "kind": "function",
+          "name": "xmlSecTransformSLHDSAReadContextString"
         },
         {
           "declaration": "export-function",
@@ -12767,6 +12893,26 @@
         {
           "declaration": "backend-api",
           "kind": "function",
+          "name": "xmlSecOpenSSLKeyDataMLDSAAdoptEvp"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLKeyDataMLDSAGetEvp"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLKeyDataMLDSAGetKL"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLKeyDataMLDSAGetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
           "name": "xmlSecOpenSSLKeyDataMLKEMAdoptEvp"
         },
         {
@@ -12813,6 +12959,21 @@
           "declaration": "backend-api",
           "kind": "function",
           "name": "xmlSecOpenSSLKeyDataRsaGetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLKeyDataSLHDSAAdoptEvp"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLKeyDataSLHDSAGetEvp"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLKeyDataSLHDSAGetKlass"
         },
         {
           "declaration": "backend-api",
@@ -13169,6 +13330,21 @@
         {
           "declaration": "backend-api",
           "kind": "function",
+          "name": "xmlSecOpenSSLTransformMLDSA44GetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLTransformMLDSA65GetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLTransformMLDSA87GetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
           "name": "xmlSecOpenSSLTransformMLKEM1024GetKlass"
         },
         {
@@ -13290,6 +13466,36 @@
           "declaration": "backend-api",
           "kind": "function",
           "name": "xmlSecOpenSSLTransformRsaSha512GetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_128fGetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_128sGetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_192fGetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_192sGetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_256fGetKlass"
+        },
+        {
+          "declaration": "backend-api",
+          "kind": "function",
+          "name": "xmlSecOpenSSLTransformSLHDSA_SHA2_256sGetKlass"
         },
         {
           "declaration": "backend-api",
@@ -17167,12 +17373,6 @@
       },
       {
         "define": "-DXMLSEC_NO_HTTP=1"
-      },
-      {
-        "define": "-DXMLSEC_NO_MLDSA=1"
-      },
-      {
-        "define": "-DXMLSEC_NO_SLHDSA=1"
       }
     ],
     "object_format": "elf",
