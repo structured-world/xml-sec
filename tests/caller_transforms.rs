@@ -1567,3 +1567,39 @@ fn a_cipher_reference_runs_the_step() {
             .is_err()
     );
 }
+
+/// A Manifest Reference whose step is a registered caller transform is one
+/// verification runs, so its external resource is listed for the caller to
+/// supply; without the registry the step is unknown and nothing is listed.
+#[test]
+fn a_manifest_reference_through_a_caller_step_is_listed() {
+    use xml_sec::xmldsig::UriTypeSet;
+    let xml = concat!(
+        r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+        r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+        r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+        r##"<Reference URI="#m"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"##,
+        r#"<DigestValue>AAAA</DigestValue></Reference></SignedInfo>"#,
+        r#"<SignatureValue>AAAA</SignatureValue><Object Id="m"><Manifest>"#,
+        r#"<Reference URI="part.xml"><Transforms><Transform Algorithm="urn:test:reverse"/></Transforms>"#,
+        r#"<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+        r#"<DigestValue>AAAA</DigestValue></Reference></Manifest></Object></Signature>"#
+    );
+    let document = xml_sec::XmlDocument::parse(xml).unwrap();
+    let mut policy = VerificationPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    let registry = Registry::new();
+    let listed = VerifyContext::new()
+        .policy(policy.clone())
+        .process_manifests(true)
+        .caller_transforms(&registry)
+        .reference_resource_keys(&document)
+        .unwrap();
+    assert_eq!(listed, ["part.xml"]);
+    let unknown = VerifyContext::new()
+        .policy(policy)
+        .process_manifests(true)
+        .reference_resource_keys(&document)
+        .unwrap();
+    assert_eq!(unknown, Vec::<String>::new());
+}

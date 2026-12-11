@@ -387,8 +387,9 @@ fn a_long_start_tag_is_charged_before_it_is_read_to_its_end() {
 #[test]
 fn the_namespace_lookup_of_a_first_declaration_is_charged() {
     // Finding the binding of a first declaration walks the element's
-    // in-scope bindings: 300 inherited ones ahead of a rebound prefix cost at
-    // least one unit each, not nothing.
+    // in-scope bindings: each binding ahead of the rebound prefix costs at
+    // least one unit. How many are ahead depends on the backend's binding
+    // order, so the expected cost is read from that order.
     use structured_asn1::{
         Encoding, Limits, Parser,
         memory::{Memory, MemoryAccount},
@@ -403,8 +404,18 @@ fn the_namespace_lookup_of_a_first_declaration_is_charged() {
             "<Relationships xmlns=\"{REL}\"{extra} xmlns:q=\"urn:q\"><q:e xmlns:q=\"urn:r\"/></Relationships>"
         )
     };
+    // The cost of the walk, and how many bindings the lookup compares.
     let cost = |xml: &str| {
         let document = Document::parse(xml).expect("well-formed part");
+        let element = document
+            .root_element()
+            .first_element_child()
+            .expect("the rebinding element");
+        let compared = element
+            .namespaces()
+            .position(|namespace| namespace.name() == Some("q"))
+            .expect("q is bound")
+            + 1;
         let memory = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 20, 1 << 24)));
         let parser = Parser::new(
             Encoding::Der,
@@ -424,11 +435,15 @@ fn the_namespace_lookup_of_a_first_declaration_is_charged() {
             &crate::c14n::scratch::Accounted(&work),
         )
         .expect("a historical output");
-        memory.work_used() - before
+        (memory.work_used() - before, compared)
     };
-    let plain = cost(&part(""));
-    let crowded = cost(&part(&bindings));
-    assert!(crowded >= plain + 300, "{plain} then {crowded}");
+    let (plain, plain_compared) = cost(&part(""));
+    let (crowded, crowded_compared) = cost(&part(&bindings));
+    let ahead = crowded_compared - plain_compared;
+    assert!(
+        crowded >= plain + ahead,
+        "{plain} then {crowded} with {ahead} more bindings compared"
+    );
 }
 
 #[test]

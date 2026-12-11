@@ -113,7 +113,11 @@ impl VerifyContext<'_> {
         document.with_view(|view| {
             let resolver = verification_resolver(view, self);
             let signature = selected_signature(view, self, &resolver)?;
-            Ok(reachable_reference_keys(signature, &resolver, &self.policy))
+            Ok(reachable_reference_keys(
+                signature,
+                &resolver,
+                (&self.policy, self.caller_transforms),
+            ))
         })
     }
 }
@@ -135,7 +139,10 @@ impl VerifyContext<'_> {
 fn reachable_reference_keys<'a>(
     signature: crate::xml::dom::Node<'a, 'a>,
     resolver: &crate::xmldsig::uri::UriReferenceResolver<'a>,
-    policy: &crate::policy::VerificationPolicy,
+    (policy, callers): (
+        &crate::policy::VerificationPolicy,
+        Option<&dyn crate::xmldsig::caller::CallerTransforms>,
+    ),
 ) -> Vec<alloc::string::String> {
     let resources = &policy.resources;
     let budget = crate::c14n::xml_base::XmlBaseResolutionBudget::with_limits(
@@ -183,7 +190,7 @@ fn reachable_reference_keys<'a>(
                 && node
                     .parent_element()
                     .is_some_and(|parent| parent.has_tag_name((super::XMLDSIG_NS, "Manifest")));
-            if manifest_reference && manifest_reference_runs(node, policy) {
+            if manifest_reference && manifest_reference_runs(node, (policy, callers)) {
                 visit_reference(node, resolver, &budget, (&mut keys, &mut regions));
             }
         }
@@ -194,10 +201,14 @@ fn reachable_reference_keys<'a>(
 /// Whether verification dereferences the Manifest `Reference` element
 /// `reference`: one with a transform this build cannot run is recorded
 /// invalid without its URI being resolved, so it spends no allowance here.
-/// It is parsed as verification parses it.
+/// It is parsed as verification parses it, the context's caller transforms
+/// admitted.
 fn manifest_reference_runs(
     reference: crate::xml::dom::Node<'_, '_>,
-    policy: &crate::policy::VerificationPolicy,
+    (policy, callers): (
+        &crate::policy::VerificationPolicy,
+        Option<&dyn crate::xmldsig::caller::CallerTransforms>,
+    ),
 ) -> bool {
     let execution =
         crate::xmldsig::transforms::TransformExecutionBudget::from_resources(&policy.resources);
@@ -206,6 +217,9 @@ fn manifest_reference_runs(
         policy.xml,
         &execution,
     );
+    if let Some(callers) = callers {
+        xpath.admit_callers(crate::xmldsig::transforms::AdmittedCallers::read(callers));
+    }
     !matches!(
         crate::xmldsig::parse::parse_reference_with_xpath_budget(reference, &mut xpath),
         Err(crate::xmldsig::parse::ParseError::Transform(

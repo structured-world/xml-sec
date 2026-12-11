@@ -76,7 +76,9 @@ minima, feature/provider availability and cross-field consistency.
 an array containing any distinct subset of `"empty"`, `"same-document"`,
 `"external"`, `"local"`, `"remote"`. `"local"` admits external URIs naming a
 local file (a `file:` URI or one without a scheme), `"remote"` those with any
-other scheme, and `"external"` both. An empty array denies every URI class. External permission does
+other scheme, and `"external"` both. The location is that of the URI as
+resolved against its XML Base, so a relative URI under a remote `xml:base` is
+remote, for references and key references alike. An empty array denies every URI class. External permission does
 not create a resolver, resource map or network access. In the `encryption`
 table, `references` bounds a resource an encryption reads by URI and the other
 two bound the key references of its key.

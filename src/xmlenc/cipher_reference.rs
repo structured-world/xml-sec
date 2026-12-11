@@ -301,6 +301,23 @@ impl<'a> CipherReferenceContext<'a> {
             document_base.map(str::to_owned)
         };
         if let Some(key) = resolved.as_deref().filter(|_| external) {
+            // The URI was admitted as written; its resolved location decides
+            // (a relative URI under a remote xml:base is remote), as for a
+            // signature's key references, before a listing names it or its
+            // bytes are read.
+            let allowed = match kind {
+                crate::xmldsig::ExternalResourceKind::KeyInfoReference => {
+                    self.policy.uris.key_info_references
+                }
+                _ => self.policy.uris.retrieval_methods,
+            };
+            if !allowed.allows_location(crate::xmldsig::ExternalUriLocation::of(key)) {
+                return Err(crate::policy::PolicyViolation::Uri {
+                    operation: "encryption key reference",
+                    reason: "resolved key reference URI location is not permitted",
+                }
+                .into());
+            }
             // Dereferencing refuses a fragment of an external key document
             // whatever the bytes, so a listing does not ask for them.
             crate::xmldsig::uri::refuse_external_fragment(key)?;
