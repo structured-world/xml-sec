@@ -725,7 +725,9 @@ pub(crate) unsafe extern "C" fn xmlSecKeyDataXmlRead(
             };
             // The verification policy decides which document key sources a
             // read may use, whatever klasses the context enables; one it
-            // skips is read as absent.
+            // skips is read as absent. A KeyValue whose key type is skipped
+            // is passed over whole by the KeyValue reader, before its content
+            // is checked.
             if super::policy::pinned((*info).reserved0)
                 .is_some_and(|pinned| super::keyinfo::source_skipped(id, pinned))
             {
