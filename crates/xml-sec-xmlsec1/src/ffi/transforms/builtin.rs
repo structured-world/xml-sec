@@ -1294,7 +1294,9 @@ unsafe extern "C" fn c14n_pop_bin(
         // Only a canonicalization gives the historical output's octets back;
         // the tag-removing adapter keeps its own rendering. After a fused push
         // those octets sit in this transform's buffer, so the pop is this
-        // transform's own, as after a plain push.
+        // transform's own, as after a plain push. A Relationship transform
+        // with nothing before it gives no source, so a pull that never
+        // received a document fails in the parser as the plain chain does.
         let pushed = xmlSecBufferGetSize(&raw mut (*transform).out_buf) > 0;
         let source = if !pushed && fuses_historical_relationship(id) {
             relationship::historical_source(transform, ctx)
