@@ -1010,6 +1010,46 @@ fn a_key_source_the_policy_skips_is_read_as_absent() {
 }
 
 #[test]
+fn a_retrieval_of_skipped_x509_data_is_passed_over_before_it_is_followed() {
+    // With X509Data skipped and RetrievalMethod permitted, a RetrievalMethod
+    // retrieving X509Data is passed over before its URI is dereferenced, as
+    // the core passes it over: a target that does not exist does not fail
+    // the read, which a policy permitting X509Data does follow and fail.
+    own_process();
+    let xml = concat!(
+        "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+        "<RetrievalMethod URI=\"#missing\" Type=\"http://www.w3.org/2000/09/xmldsig#X509Data\"/>",
+        "<KeyName>alice</KeyName></KeyInfo>"
+    );
+    // SAFETY: a context created and destroyed here.
+    unsafe {
+        assert_eq!(xmlSecKeyDataIdsInit(), 0);
+        let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+        policy::republish(
+            |verification| verification.key_sources.set_skip_disabled(true),
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        assert_eq!(
+            read_reported(xml, ctx).0,
+            -1,
+            "a permitted X509Data is followed"
+        );
+        policy::republish(
+            |verification| {
+                verification.key_sources.remove(KeySourceKind::X509Data);
+                verification.key_sources.set_skip_disabled(true);
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        let (read, reasons) = read_reported(xml, ctx);
+        assert_eq!(read, 0, "{reasons:?}");
+        xmlSecKeyInfoCtxDestroy(ctx);
+    }
+}
+
+#[test]
 fn a_key_value_of_a_skipped_type_is_passed_over_whole() {
     // With RsaKeyValue skipped, the whole KeyValue is passed over, as the
     // core skips it: an extra child after the RSAKeyValue, which a permitted

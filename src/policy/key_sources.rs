@@ -144,6 +144,36 @@ impl KeySourcePolicy {
         }
     }
 
+    /// Whether a `RetrievalMethod` of `resource_type` is passed over before
+    /// anything it names is read: it retrieves `X509Data` (or a raw X.509
+    /// certificate), which this snapshot skips, as it passes over a direct
+    /// `X509Data`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::policy::{KeySourceKind, KeySourcePolicy};
+    ///
+    /// let mut sources = KeySourcePolicy::ALL;
+    /// sources.remove(KeySourceKind::X509Data);
+    /// let x509 = Some("http://www.w3.org/2000/09/xmldsig#X509Data");
+    /// assert!(!sources.skips_retrieval(x509), "a refusing policy refuses it instead");
+    /// sources.set_skip_disabled(true);
+    /// assert!(sources.skips_retrieval(x509));
+    /// assert!(!sources.skips_retrieval(Some("http://www.w3.org/2000/09/xmldsig#RSAKeyValue")));
+    /// ```
+    #[must_use]
+    pub fn skips_retrieval(self, resource_type: Option<&str>) -> bool {
+        let retrieves_x509 = matches!(
+            resource_type,
+            Some(
+                "http://www.w3.org/2000/09/xmldsig#rawX509Certificate"
+                    | "http://www.w3.org/2000/09/xmldsig#X509Data"
+            )
+        );
+        retrieves_x509 && self.skips_disabled() && !self.contains(KeySourceKind::X509Data)
+    }
+
     /// Retain only sources permitted by both snapshots; a source neither
     /// permits is skipped only when both skip it, refusing being stricter.
     #[must_use]

@@ -443,10 +443,10 @@ unsafe fn retrieve(
         } else {
             xmlSecKeyDataIdListFindByHref(enabled(ctx), retrieval_type, USAGE_RETRIEVAL_METHOD_NODE)
         };
-        free(retrieval_type.cast());
         // Lax schema validation unless the caller stops on unknown types: an
         // unknown or absent Type leaves the retrieved XML to name its data.
         if data_id.is_null() && (*ctx).flags & FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF != 0 {
+            free(retrieval_type.cast());
             errors::invalid_node_attribute(
                 here,
                 node,
@@ -457,8 +457,20 @@ unsafe fn retrieve(
             return -1;
         }
         let Some(pinned) = read_policy(ctx, here) else {
+            free(retrieval_type.cast());
             return -1;
         };
+        // The core passes over a retrieval of X509Data its policy skips before
+        // anything it names is read, whatever klass reads the result. A Type
+        // that is not UTF-8 names no type the core knows.
+        let skipped = !retrieval_type.is_null()
+            && std::ffi::CStr::from_ptr(retrieval_type.cast())
+                .to_str()
+                .is_ok_and(|href| pinned.verification.key_sources.skips_retrieval(Some(href)));
+        free(retrieval_type.cast());
+        if skipped {
+            return 0;
+        }
         // Binary key data the policy skips is passed over before anything is
         // dereferenced, so nothing is read and no result stays in the
         // retrieval context. XML key data is checked as the klass that

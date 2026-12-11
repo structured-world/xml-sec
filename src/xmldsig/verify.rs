@@ -4723,14 +4723,9 @@ fn retrieval_followed<P: KeyInfoReferencePolicy>(
     if !policy.retrieval_method_source()? {
         return Ok(false);
     }
-    let retrieves_x509 = matches!(
-        resource_type,
-        Some(
-            "http://www.w3.org/2000/09/xmldsig#rawX509Certificate"
-                | "http://www.w3.org/2000/09/xmldsig#X509Data"
-        )
-    );
-    Ok(!(retrieves_x509 && skips_x509_data(policy.key_source_skipping())))
+    Ok(!policy
+        .key_source_skipping()
+        .is_some_and(|sources| sources.skips_retrieval(resource_type)))
 }
 
 /// Whether a `KeyInfo` read under `skipping` passes over `X509Data`, so its
