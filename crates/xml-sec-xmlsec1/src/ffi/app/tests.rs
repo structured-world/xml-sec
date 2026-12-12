@@ -428,7 +428,7 @@ fn rsa_and_dsa_keys_write_and_read_back_their_private_components() {
     // private key from the document.
     use crate::ffi::asymkeys;
     use crate::ffi::keys::{TYPE_PRIVATE, TYPE_PUBLIC};
-    use crate::ffi::transforms::{OPERATION_NONE, OPERATION_VERIFY};
+    use crate::ffi::transforms::{OPERATION_NONE, OPERATION_SIGN, OPERATION_VERIFY};
     use xml_sec::key_manager::key_file_private_component;
     const RSA_PRIVATE: &[u8] =
         include_bytes!("../../../../../tests/fixtures/keys/rsa/rsa-2048-key.pem");
@@ -483,10 +483,23 @@ fn rsa_and_dsa_keys_write_and_read_back_their_private_components() {
                 })
                 .collect::<Vec<_>>()
         };
-        let public = write_key_value(klass, &loaded, element, TYPE_PUBLIC);
+        let public = write_key_value(klass, &loaded, element, TYPE_PUBLIC, OPERATION_NONE);
         assert_eq!(public.0, expected(true), "{element} public write");
-        let private = write_key_value(klass, &loaded, element, TYPE_PRIVATE);
+        let private = write_key_value(klass, &loaded, element, TYPE_PRIVATE, OPERATION_NONE);
         assert_eq!(private.0, expected(false), "{element} private write");
+        // A signature's KeyInfo stays public whatever its write context asks.
+        let signed = write_key_value(
+            klass,
+            &loaded,
+            element,
+            TYPE_PUBLIC | TYPE_PRIVATE,
+            OPERATION_SIGN,
+        );
+        assert_eq!(
+            signed.0,
+            expected(true),
+            "{element} write inside a signature"
+        );
 
         let (result, read) = read_key_value(klass, &private.1, OPERATION_NONE);
         assert_eq!(result, 0, "{element} read from a key file");
@@ -526,13 +539,14 @@ fn parse_tree(xml: &str) -> *mut crate::ffi::tree::XmlDoc {
 }
 
 /// Writes `material` with klass `klass` into an empty `element` under the
-/// request `key_type`: the children written, as [`child_names`] gives them,
-/// and the written element.
+/// request `key_type` in a context of `operation`: the children written, as
+/// [`child_names`] gives them, and the written element.
 fn write_key_value(
     klass: *const crate::ffi::keysdata::XmlSecKeyDataKlass,
     material: &Material,
     element: &str,
     key_type: std::ffi::c_uint,
+    operation: std::ffi::c_int,
 ) -> (Vec<String>, String) {
     use crate::ffi::keyinfo::{MODE_WRITE, xmlSecKeyInfoCtxCreate, xmlSecKeyInfoCtxDestroy};
     use crate::ffi::keys::{xmlSecKeyCreate, xmlSecKeyDestroy, xmlSecKeySetValue};
@@ -551,6 +565,7 @@ fn write_key_value(
         );
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
         (*ctx).mode = MODE_WRITE;
+        (*ctx).operation = operation;
         (*ctx).key_req.key_type = key_type;
         let node = xsDocGetRootElement(doc.cast());
         assert_eq!(

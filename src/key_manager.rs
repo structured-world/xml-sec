@@ -4163,6 +4163,22 @@ fn element_text(node: Node<'_, '_>) -> Result<String, KeyStoreError> {
     Ok(text)
 }
 
+/// Refuses text beside the child elements of the key value `node`, as the
+/// public `KeyValue` parser does; whitespace and comments are layout.
+fn ensure_element_only(node: Node<'_, '_>, name: &str) -> Result<(), KeyStoreError> {
+    if node.children().any(|child| {
+        child.is_text()
+            && !child
+                .text()
+                .is_some_and(crate::xmldsig::whitespace::is_xml_whitespace_only)
+    }) {
+        return Err(KeyStoreError::Invalid(format!(
+            "{name} must not contain non-whitespace mixed content"
+        )));
+    }
+    Ok(())
+}
+
 fn decode_xml_base64(node: Node<'_, '_>) -> Result<Vec<u8>, KeyStoreError> {
     xml_base64_payload(node)?
         .decode()
@@ -4373,6 +4389,7 @@ fn parse_xmlsec_dsa_key_value(
     let mut counter = None;
     let mut private_x = None;
     let mut previous_position = None;
+    ensure_element_only(node, "DSAKeyValue")?;
     for child in node.children().filter(Node::is_element) {
         let (position, slot) = if child.has_tag_name((XMLDSIG_NS, "P")) {
             (0, Some(&mut p))
@@ -4475,6 +4492,7 @@ fn parse_xmlsec_rsa_key_value(
     budget: &mut XmlImportMaterialBudget,
     resources: &ResourcePolicy,
 ) -> Result<ParsedMaterial, KeyStoreError> {
+    ensure_element_only(node, "RSAKeyValue")?;
     let mut children = node.children().filter(Node::is_element);
     let mut component = |name: &str| {
         children
@@ -4580,7 +4598,10 @@ pub fn read_key_file_value(
                 value,
                 private: None,
             })
-            .map_err(|error| KeyStoreError::Invalid(error.to_string()));
+            .map_err(|error| match error {
+                crate::xmldsig::ParseError::Policy(violation) => KeyStoreError::Policy(violation),
+                error => KeyStoreError::Invalid(error.to_string()),
+            });
     }
     // The components of one key value are one resource, charged before any
     // is decoded.

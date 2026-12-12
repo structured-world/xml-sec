@@ -5574,6 +5574,65 @@ fn a_key_file_value_never_prints_its_private_key() {
 
 #[cfg(feature = "xmldsig-sign")]
 #[test]
+fn a_public_key_file_value_past_its_resource_is_a_policy_refusal() {
+    // A public key value past the caller's resource limit is a policy
+    // refusal, as the private one is, never reported as malformed material.
+    let (n, e, _) = rsa_fixture_exponents();
+    let xml = rsa_key_file_value(&n, &e, None);
+    let doc = crate::Document::parse(&xml).expect("well-formed");
+    let resources = ResourcePolicy {
+        max_external_resource_bytes: n.len() + e.len() - 1,
+        ..ResourcePolicy::default()
+    };
+    let read = read_key_file_value(
+        doc.root_element(),
+        &resources,
+        crate::policy::DhKeyValueGroup::Specification,
+    );
+    assert!(matches!(read, Err(KeyStoreError::Policy(_))), "{read:?}");
+}
+
+#[cfg(feature = "xmldsig-sign")]
+#[test]
+fn a_private_key_file_value_with_text_content_is_refused() {
+    // A key value carrying a private component is element-only content, as
+    // the public KeyValue parser requires: text beside its components refuses
+    // the value before any key is built. Whitespace and comments stay valid.
+    let (n, e, d) = rsa_fixture_exponents();
+    let read = |xml: &str| {
+        let doc = crate::Document::parse(xml).expect("well-formed");
+        read_key_file_value(
+            doc.root_element(),
+            &ResourcePolicy::default(),
+            crate::policy::DhKeyValueGroup::Specification,
+        )
+    };
+    let rsa = rsa_key_file_value(&n, &e, Some(&d));
+    let indented = rsa
+        .replacen("<Modulus>", "\n  <!-- n -->\n  <Modulus>", 1)
+        .replacen("<Exponent>", "\n  <Exponent>", 1);
+    assert!(
+        read(&indented).is_ok(),
+        "whitespace and comments are layout"
+    );
+    let refused = |xml: &str| {
+        matches!(
+            read(xml),
+            Err(KeyStoreError::Invalid(reason)) if reason.contains("mixed content")
+        )
+    };
+    assert!(
+        refused(&rsa.replacen("<Modulus>", "stray<Modulus>", 1)),
+        "RSAKeyValue text"
+    );
+    let dsa = format!(
+        "<DSAKeyValue xmlns=\"{XMLDSIG_NS}\"><P>AQ==</P><Q>AQ==</Q>stray<G>AQ==</G><X xmlns=\"{XMLSEC_NS}\">AQ==</X><Y>AQ==</Y></DSAKeyValue>"
+    );
+    assert!(refused(&dsa), "DSAKeyValue text");
+}
+
+#[cfg(feature = "xmldsig-sign")]
+#[test]
 fn a_key_file_private_exponent_of_another_key_is_refused() {
     // A private exponent that does not factor the modulus is no key of it:
     // the read fails instead of yielding a private key that cannot sign.

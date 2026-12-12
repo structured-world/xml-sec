@@ -668,9 +668,14 @@ unsafe extern "C" fn xml_write(
         };
         // libxmlsec1 writes RSA's PrivateExponent and DSA's X when the
         // context asks for the private key and the key holds one; EC and DH
-        // values carry no private component.
+        // values carry no private component. Only a write outside any
+        // operation, a key file's, carries them: the KeyInfo a signature or
+        // an encryption writes stays public whatever its context asks, as
+        // XMLDSig 1.1 section 4.5.2 defines only public KeyValue content.
         // SAFETY: a context.
-        let private_requested = unsafe { (*ctx).key_req.key_type } & TYPE_PRIVATE != 0;
+        let private_requested = unsafe {
+            (*ctx).key_req.key_type & TYPE_PRIVATE != 0 && (*ctx).operation == OPERATION_NONE
+        };
         let private = match material.private.as_deref() {
             Some(der) if private_requested && matches!(family, Family::Rsa | Family::Dsa) => {
                 // SAFETY: a context.
