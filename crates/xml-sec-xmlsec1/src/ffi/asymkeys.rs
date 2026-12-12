@@ -514,12 +514,14 @@ unsafe fn write_component(
             return Err(c"xmlSecBase64Encode");
         }
         let encoded = c_text(text).unwrap_or_default();
+        let encoded_len = encoded.len();
         // The line feed, the Base64 and the line feed, which libxmlsec1 sets
         // and appends in three calls that end as this one text.
         let content = Zeroizing::new(format!("{line_feed}{encoded}{line_feed}"));
         let set = set_content(child, &content);
-        // The encoder's text may hold a private component.
-        std::ptr::write_bytes(text, 0, encoded.len());
+        // The encoder's text may hold a private component. A plain write right
+        // before `free` is a dead store the optimizer may drop; zeroize's is not.
+        zeroize::Zeroize::zeroize(std::slice::from_raw_parts_mut(text, encoded_len));
         free(text.cast());
         set
     }

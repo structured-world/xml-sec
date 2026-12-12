@@ -1453,6 +1453,80 @@ fn a_refused_completion_records_no_result() {
 }
 
 #[test]
+fn a_refused_streamed_finish_records_no_result() {
+    // A streamed payload completing two References reports both as computed
+    // hash uses. Whatever work is left at finish, the payload either records
+    // both results or is refused before recording either; a refusal while the
+    // completed Signature processes its Manifests fails that Signature.
+    let payload = b"one payload for two References";
+    let document = signed(
+        &[
+            Detached {
+                uri: "first.bin",
+                base64: false,
+                digest: DigestAlgorithm::Sha256,
+                payload,
+            },
+            Detached {
+                uri: "second.bin",
+                base64: false,
+                digest: DigestAlgorithm::Sha256,
+                payload,
+            },
+        ],
+        false,
+    );
+    let (mut refused, mut completed) = (0, 0);
+    for left in 0..4096_usize {
+        let key = HmacVerificationKey::new(SECRET.to_vec()).unwrap();
+        let context = VerifyContext::new().policy(verification_policy()).key(&key);
+        let work = work();
+        with_verified_request(
+            &document,
+            &context,
+            &VerificationRequest::default(),
+            &work,
+            |mut session| {
+                let pending = pending_references(&session, DetachedCompletion::Complete);
+                let mut stream =
+                    session.detached_payload(&pending, DetachedCompletion::Complete)?;
+                stream.update(payload)?;
+                work.charge_work(u64::try_from(work.work_remaining() - left).unwrap())
+                    .unwrap();
+                let finished = stream.finish();
+                let Ok(result) = session.evidence().signatures()[0].result() else {
+                    // The Signature itself failed with the refusal.
+                    assert!(finished.is_err(), "{left} work left");
+                    refused += 1;
+                    return Ok(());
+                };
+                let statuses: Vec<_> = result.signed_info_references[1..]
+                    .iter()
+                    .map(|reference| reference.status)
+                    .collect();
+                if finished.is_err() {
+                    refused += 1;
+                    assert!(
+                        statuses.iter().all(|status| matches!(
+                            status,
+                            DsigStatus::Invalid(FailureReason::ReferenceUnavailable { .. })
+                        )),
+                        "{left} work left: {finished:?} recorded {statuses:?}"
+                    );
+                } else {
+                    completed += 1;
+                    assert_eq!(statuses, [DsigStatus::Valid; 2]);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    assert!(refused > 0, "some allowance refuses the finish");
+    assert!(completed > 0, "some allowance completes it");
+}
+
+#[test]
 fn a_finish_without_capacity_keeps_earlier_results_and_records_none() {
     // A payload whose finish finds no memory for its digests is refused: its
     // Reference stays pending while a Reference completed earlier keeps its
