@@ -268,17 +268,19 @@ fn chacha_key(bytes: &[u8]) -> *mut XmlSecKey {
 }
 
 #[test]
-fn a_chacha_chain_without_its_method_draws_a_nonce_only_to_encrypt() {
-    // A ChaCha20-Poly1305 chain read from no EncryptionMethod draws the nonce
-    // it encrypts with, as libxmlsec1 does; decrypting needs the nonce the
-    // method carries, so the same chain cannot decrypt without one. ChaCha20
-    // without its method has no counter and encrypts nothing.
+fn a_chacha_chain_without_its_method_neither_encrypts_nor_decrypts() {
+    // The nonce of a ChaCha klass travels only in its EncryptionMethod: a
+    // chain with no node to write a drawn nonce to would produce a ciphertext
+    // no one can decrypt, so libxmlsec1 master refuses to encrypt, and
+    // decrypting needs the nonce the method carries. ChaCha20 without its
+    // method has no counter either.
     let key = chacha_key(&[0x66; 32]);
-    let sealed = run(chacha20_poly1305(), OPERATION_ENCRYPT, key, b"payload").expect("encrypts");
-    // The Poly1305 tag follows the ciphertext; the nonce stays out of it.
-    assert_eq!(sealed.len(), b"payload".len() + 16);
     assert_eq!(
-        run(chacha20_poly1305(), OPERATION_DECRYPT, key, &sealed),
+        run(chacha20_poly1305(), OPERATION_ENCRYPT, key, b"payload"),
+        None
+    );
+    assert_eq!(
+        run(chacha20_poly1305(), OPERATION_DECRYPT, key, &[0; 23]),
         None
     );
     assert_eq!(run(chacha20(), OPERATION_ENCRYPT, key, b"payload"), None);
@@ -425,8 +427,26 @@ fn the_policy_decides_the_chacha_ciphers() {
     // refuses the klass before any work. Republishing runs in this test's own
     // process.
     crate::ffi::tests::own_process();
+    // SAFETY: the library initialized on this test's own thread.
+    unsafe {
+        assert_eq!(crate::ffi::library::xmlSecInit(), 0);
+        assert_eq!(
+            crate::ffi::crypto::xmlSecCryptoDLLoadLibrary(std::ptr::null()),
+            0
+        );
+        assert_eq!(crate::ffi::crypto::xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(crate::ffi::crypto::xmlSecCryptoInit(), 0);
+    }
     let key = chacha_key(&[0x77; 32]);
-    assert!(run(chacha20_poly1305(), OPERATION_ENCRYPT, key, b"payload").is_some());
+    // The method node is where the drawn nonce goes, so the encryption runs
+    // from a template.
+    let template = "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">\
+                    <EncryptionMethod Algorithm=\"http://www.w3.org/2021/04/xmldsig-more#\
+                    chacha20poly1305\"/><CipherData><CipherValue/></CipherData></EncryptedData>";
+    assert_eq!(
+        template_round_trip(template, key, b"payload").as_deref(),
+        Some(&b"payload"[..])
+    );
     xml_sec_libxml2::policy::republish_encryption(
         |encryption| {
             if let Some(ciphers) = encryption.data_algorithms.as_mut() {
@@ -436,10 +456,7 @@ fn the_policy_decides_the_chacha_ciphers() {
         |_| {},
     )
     .expect("the library policy compiles");
-    assert_eq!(
-        run(chacha20_poly1305(), OPERATION_ENCRYPT, key, b"payload"),
-        None
-    );
+    assert_eq!(template_round_trip(template, key, b"payload"), None);
     // SAFETY: the key created above.
     unsafe { xmlSecKeyDestroy(key) };
 }

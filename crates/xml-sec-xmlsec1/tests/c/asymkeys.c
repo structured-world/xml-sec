@@ -223,6 +223,19 @@ static void refused(const char *label, xmlSecKeyDataId id, const char *xml) {
     xsFreeDoc(doc);
 }
 
+#if XS_MASTER_BEHAVIOR
+/* Reads the hex `spki` from a DEREncodedKeyValue and prints only whether it
+ * was refused. */
+static void der_refused(const char *label, const char *spki) {
+    static char xml[2048];
+    xmlChar *encoded = base64(spki);
+    snprintf(xml, sizeof(xml), "<DEREncodedKeyValue xmlns=\"" DSIG11 "\">%s</DEREncodedKeyValue>",
+             encoded);
+    xsFree(encoded);
+    refused(label, xmlSecKeyDataDEREncodedKeyValueId, xml);
+}
+#endif
+
 /* Reads the SPKI `prefix` `body` `suffix` (hex) from a DEREncodedKeyValue,
  * prints the key and writes it back as a DEREncodedKeyValue. */
 static void der(const char *label, const char *prefix, const char *body, const char *suffix) {
@@ -321,6 +334,15 @@ int main(void) {
             "<DEREncodedKeyValue xmlns=\"" DSIG11 "\">AAECAw==</DEREncodedKeyValue>");
     refused("der with a child", xmlSecKeyDataDEREncodedKeyValueId,
             "<DEREncodedKeyValue xmlns=\"" DSIG11 "\"><x/></DEREncodedKeyValue>");
+    /* XMLDSig 1.1 section 4.5.9 asks for DER: master refuses a BER outer
+     * SEQUENCE, a long-form length that fits one byte or an indefinite one,
+     * which the release reads. */
+#if XS_MASTER_BEHAVIOR
+    snprintf(xml, sizeof(xml), "308159%s%s", ecSpkiPrefix + 4, ecPoint);
+    der_refused("master: der with a long-form length", xml);
+    snprintf(xml, sizeof(xml), "3080%s%s0000", ecSpkiPrefix + 4, ecPoint);
+    der_refused("master: der with an indefinite length", xml);
+#endif
 
     xmlSecCryptoShutdown();
     xmlSecCryptoAppShutdown();

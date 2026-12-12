@@ -615,10 +615,10 @@ fn an_empty_digest_selects_no_certificate() {
 }
 
 #[test]
-fn an_issuer_serial_with_one_empty_component_fails_the_read() {
-    // The writer needs both components, so one without the other would be
-    // dropped on a round trip; libxmlsec1 refuses it when it reads it, even
-    // beside a carried certificate that would give the key.
+fn an_issuer_serial_with_one_empty_component_is_ignored() {
+    // An X509IssuerSerial with one component empty selects nothing: libxmlsec1
+    // master drops the whole node, as it drops an empty one, so the carried
+    // certificate still gives the key rather than the read failing.
     crate::ffi::tests::own_process();
     limits(64, 1 << 20);
     // SAFETY: a manager created and destroyed here.
@@ -629,7 +629,7 @@ fn an_issuer_serial_with_one_empty_component_fails_the_read() {
             "<X509IssuerName/><X509SerialNumber>1</X509SerialNumber>",
         ] {
             let xml = carrying_leaf(&format!("<X509IssuerSerial>{serial}</X509IssuerSerial>"));
-            assert_eq!(read_key_info(mngr, &xml).0, -1, "{serial}");
+            assert_eq!(read_key_info(mngr, &xml), (0, true), "{serial}");
         }
         xmlSecKeysMngrDestroy(mngr);
     }

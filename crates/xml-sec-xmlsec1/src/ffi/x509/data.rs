@@ -635,20 +635,17 @@ fn read_issuer_serial(
         );
         return false;
     }
-    // An empty component is skipped, but the writer needs both: one without
-    // the other would be dropped on a read and write round trip.
+    // An empty component is skipped, and the pair is only used whole: a node
+    // with one component left is ignored as an empty node is, so the value
+    // keeps libxmlsec1's "both or neither" invariant.
     if value.issuer_name.is_null() != value.issuer_serial.is_null() {
-        // SAFETY: `node` is the live X509IssuerSerial element.
-        unsafe {
-            errors::invalid_node_content(
-                here,
-                node,
-                std::ptr::null(),
-                "only one of the X509IssuerName or X509SerialNumber child nodes is empty: \
-                 the X509IssuerSerial node will be skipped when the data is written back",
-            );
+        for text in [&mut value.issuer_name, &mut value.issuer_serial] {
+            if !text.is_null() {
+                // SAFETY: a string of libxml2's allocator `read_string` gave.
+                unsafe { free(text.cast()) };
+                *text = std::ptr::null_mut();
+            }
         }
-        return false;
     }
     true
 }
