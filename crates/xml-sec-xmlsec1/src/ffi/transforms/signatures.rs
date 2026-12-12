@@ -103,6 +103,18 @@ pub(crate) unsafe fn private_pkcs8<'a>(
     }
 }
 
+/// How `readNode` read the `SignatureContext` of a signature transform.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContextRead {
+    /// No element was read: the method takes the empty context.
+    Unread,
+    /// Read under the policy of this side.
+    Under(Side),
+    /// Read before the operation was known and refused only by the limits of
+    /// the side guessed for it: the run reads it under its own side.
+    Deferred,
+}
+
 /// The state of a signature transform.
 struct Signature {
     /// The verifying key, from `setKey`.
@@ -112,8 +124,8 @@ struct Signature {
     /// The `SignatureContext` the method signs and verifies with: the one
     /// `readNode` read, empty for a method that reads no element.
     context: SignatureContext,
-    /// The side whose policy `readNode` read `context` under.
-    context_side: Option<Side>,
+    /// How `readNode` read `context`.
+    context_read: ContextRead,
     /// The signing key admitted under the run's policy before its first
     /// chunk, which signs the collected bytes.
     signer: Option<Box<dyn SigningKey + Send + Sync>>,
@@ -350,7 +362,7 @@ unsafe extern "C" fn initialize(transform: *mut XmlSecTransform) -> c_int {
                 key: None,
                 private: None,
                 context: SignatureContext::default(),
-                context_side: None,
+                context_read: ContextRead::Unread,
                 signer: None,
                 data: Vec::new(),
                 policy: None,
@@ -487,9 +499,10 @@ unsafe extern "C" fn read_node(
             errors::assertion(here, c"node != NULL");
             return -1;
         }
+        let known = operation_side(object.operation);
         // SAFETY: a non-null, initialized context.
         let scope = unsafe {
-            match operation_side(object.operation) {
+            match known {
                 Some(side) => run_policy(ctx, here).map(|pinned| (pinned, side)),
                 None => read_scope(ctx, here),
             }
@@ -501,7 +514,20 @@ unsafe extern "C" fn read_node(
         match unsafe { context_of(node, pinned.of(side)) } {
             Ok(context) => {
                 signature.context = context;
-                signature.context_side = Some(side);
+                signature.context_read = ContextRead::Under(side);
+                0
+            }
+            // A method read before its operation is known may be refused by
+            // the limits of the side guessed for it alone: when the other side
+            // the method can serve reads it, the run reads it under its own.
+            Err(_)
+                if known.is_none()
+                    && [Side::Sign, Side::Verify].into_iter().any(|other| {
+                        // SAFETY: a live element, as above.
+                        other != side && unsafe { context_of(node, pinned.of(other)) }.is_ok()
+                    }) =>
+            {
+                signature.context_read = ContextRead::Deferred;
                 0
             }
             Err((reason, message)) => {
@@ -842,9 +868,14 @@ unsafe extern "C" fn execute(
             }
             // A context read before the operation was known is read again
             // under the policy of the side the run serves.
-            if let (Some(read), Some(run)) = (signature.context_side, signature.policy.as_ref()) {
+            if let Some(run) = signature.policy.as_ref() {
                 let (operation, side) = run.operation();
-                if read != side {
+                let reread = match signature.context_read {
+                    ContextRead::Unread => false,
+                    ContextRead::Under(read) => read != side,
+                    ContextRead::Deferred => true,
+                };
+                if reread {
                     if object.here_node.is_null() {
                         errors::assertion(here, c"transform->hereNode != NULL");
                         return -1;
@@ -854,7 +885,7 @@ unsafe extern "C" fn execute(
                     match unsafe { context_of(object.here_node, operation) } {
                         Ok(context) => {
                             signature.context = context;
-                            signature.context_side = Some(side);
+                            signature.context_read = ContextRead::Under(side);
                         }
                         Err((reason, message)) => {
                             errors::report(

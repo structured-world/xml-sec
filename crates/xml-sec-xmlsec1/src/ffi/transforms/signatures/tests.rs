@@ -542,20 +542,47 @@ fn run_klass(
     input: &[u8],
     value: &[u8],
 ) -> Result<Vec<u8>, c_int> {
+    run_klass_on(
+        getter,
+        xml.map_or(std::ptr::null_mut(), parse),
+        (read_for, operation),
+        key,
+        input,
+        value,
+    )
+}
+
+/// The document `xml`, parsed under the library policy in force.
+fn parse(xml: &str) -> *mut xml_sec_libxml2::ffi::tree::Doc {
+    // SAFETY: the text outlives the call; the caller frees the document.
+    let doc = unsafe {
+        xml_sec_libxml2::ffi::tree::xsReadMemory(
+            xml.as_ptr().cast(),
+            c_int::try_from(xml.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    assert!(!doc.is_null(), "the document parses");
+    doc
+}
+
+/// [`run_klass`] over the parsed document `doc`, which it frees; a null
+/// `doc` reads no method.
+fn run_klass_on(
+    getter: Getter,
+    doc: *mut xml_sec_libxml2::ffi::tree::Doc,
+    (read_for, operation): (c_int, c_int),
+    key: *mut XmlSecKey,
+    input: &[u8],
+    value: &[u8],
+) -> Result<Vec<u8>, c_int> {
     use crate::ffi::strings::{xmlSecDSigNs, xmlSecNodeSignatureMethod};
     use crate::ffi::xmltree::xmlSecFindNode;
-    use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc, xsReadMemory};
+    use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc};
     // SAFETY: every object is created and released here.
     unsafe {
-        let doc = xml.map_or(std::ptr::null_mut(), |xml| {
-            xsReadMemory(
-                xml.as_ptr().cast(),
-                c_int::try_from(xml.len()).expect("a short document"),
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-            )
-        });
         let ctx = xmlSecTransformCtxCreate();
         let transform = xmlSecTransformCtxCreateAndAppend(ctx, getter());
         let mut result = Err(-1);
@@ -784,6 +811,47 @@ fn a_context_read_before_the_operation_is_known_reaches_the_run() {
         ),
         Err(super::super::STATUS_FAIL),
         "the context took part in the signature"
+    );
+}
+
+#[test]
+fn a_read_before_the_operation_is_known_leaves_the_limits_to_the_run() {
+    // Read with no operation set, a method cannot know whose limits apply: a
+    // signature document over the verification limit but within the signing
+    // one still signs, and the run that verifies refuses it under its own.
+    own_process();
+    let (private, public) = signing_keys!("eddsa", "eddsa-ed25519");
+    // The context's whitespace counts against the side's document limit.
+    let padded = format!("Y3R4{}", " ".repeat(4096));
+    let xml = signature_document(super::eddsa_ed25519ctx, Some(&padded), None);
+    // Parsed before the limit, which the reader would apply as well.
+    let (to_sign, to_verify) = (parse(&xml), parse(&xml));
+    policy::republish(
+        |verification| verification.resources.max_xml_document_bytes = 1024,
+        |_| {},
+    )
+    .expect("the library policy compiles");
+    let message = b"the signed bytes";
+    let value = run_klass_on(
+        super::eddsa_ed25519ctx,
+        to_sign,
+        (super::super::OPERATION_NONE, OPERATION_SIGN),
+        key(private),
+        message,
+        &[],
+    )
+    .expect("the message signs under the signing limits");
+    assert_eq!(
+        run_klass_on(
+            super::eddsa_ed25519ctx,
+            to_verify,
+            (super::super::OPERATION_NONE, OPERATION_VERIFY),
+            key(public),
+            message,
+            &value
+        ),
+        Err(-1),
+        "the verifying run refuses the document under its limit"
     );
 }
 
