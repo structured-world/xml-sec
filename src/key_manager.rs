@@ -39,7 +39,7 @@ use rsa::PrivateKey as RsaPrivateKey;
 #[cfg(feature = "xmlenc")]
 use rsa::PublicKey as RsaPublicKey;
 use structured_asn1::memory::Memory;
-/// Accounted secret bytes wiped on drop, as [`key_file_private_component`]
+/// Accounted secret bytes wiped on drop, as [`key_value_private_component`]
 /// returns them.
 #[cfg(feature = "xmldsig-sign")]
 pub use structured_cms::personal::Plaintext;
