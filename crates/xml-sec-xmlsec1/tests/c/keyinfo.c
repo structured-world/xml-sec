@@ -320,6 +320,13 @@ static void references(void) {
     read_reference("retrieval of unknown type", doc, 4, ctx);
     ctx->flags = XMLSEC_KEYINFO_FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF;
     read_reference("unknown type stops", doc, 4, ctx);
+    /* The flag is fail-closed on an absent Type as well; master names the
+     * attribute missing, the release calls it an unknown type. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    read_reference("absent type stops", doc, 3, ctx);
+    XS_MASTER_END();
+#endif
     ctx->flags = 0;
     read_reference("unexpected child", doc, 5, ctx);
     /* master refuses a RetrievalMethod without its URI; the release reads

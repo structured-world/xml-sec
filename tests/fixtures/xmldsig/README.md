@@ -29,7 +29,9 @@ fixture provenance and CI coverage difficult to audit.
 Core xmlsec1-generated XMLDSig vectors used by the signing and verification
 pipeline tests. They cover RSA SHA-1/SHA-256/SHA-384/SHA-512, ECDSA P-256 and
 P-384, SHA-256/SHA-512 X.509 digest selectors, X.509 KeyInfo, and template
-signing.
+signing. The EdDSA, ML-DSA and SLH-DSA signatures and templates, with and
+without a `SignatureContext`, back the C library's differential program
+(`crates/xml-sec-xmlsec1/tests/c/signing.c`).
 
 ### `merlin-xmldsig-twenty-three`
 

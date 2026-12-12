@@ -1254,7 +1254,7 @@ pub struct XmlInputPolicy {
     /// Which `DHKeyValue` domain components travel together.
     pub dh_key_value_group: DhKeyValueGroup,
     /// What an empty `X509Certificate`, `X509CRL`, `X509SKI` or `X509Digest`
-    /// is.
+    /// is, and an `X509IssuerSerial` with an empty component.
     pub empty_x509_values: EmptyX509Values,
     /// What an Exclusive C14N `InclusiveNamespaces` without an unqualified
     /// `PrefixList` is.
@@ -1288,12 +1288,14 @@ impl AbsentPrefixList {
 }
 
 /// What an `X509Data` child that carries no value is: an empty
-/// `X509Certificate`, `X509CRL`, `X509SKI` or `X509Digest`.
+/// `X509Certificate`, `X509CRL`, `X509SKI` or `X509Digest`, or an
+/// `X509IssuerSerial` whose `X509IssuerName` or `X509SerialNumber` is empty.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EmptyX509Values {
     /// Refused: `XMLDSig` 1.1 section 4.5.4 gives each a `base64Binary`
-    /// certificate, revocation list, key identifier or digest, which an
-    /// empty element does not carry.
+    /// certificate, revocation list, key identifier or digest, and an issuer
+    /// name with an integer serial number, which an empty element does not
+    /// carry.
     #[default]
     Refuse,
     /// libxmlsec1: skipped as an absent value, so an `X509Data` that holds

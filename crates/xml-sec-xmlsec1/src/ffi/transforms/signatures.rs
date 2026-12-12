@@ -1,12 +1,14 @@
-//! The built-in provider's RSA, RSA-PSS, ECDSA and DSA signature transform
-//! klasses.
+//! The built-in provider's RSA, RSA-PSS, ECDSA, DSA, `EdDSA`, ML-DSA and
+//! SLH-DSA signature transform klasses.
 //!
 //! A transform collects its binary input, the signed bytes. Verifying, it
 //! checks a signature value over them with the key's public key through the
 //! core's policy-checked signature verification; signing, it signs them with
 //! the key's private key through the core's policy-checked signing key and
 //! outputs the value. Both run under the library policy, with the key of the
-//! RSA, DSA or EC klass the method requires.
+//! klass the method requires. The `EdDSA`, ML-DSA and SLH-DSA klasses read
+//! their `SignatureMethod` element as the core reads it, for the
+//! `SignatureContext` the method signs and verifies with.
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::sync::Arc;
@@ -15,9 +17,13 @@ use xml_sec::key_manager::{KeyInventory, KeyUsages};
 use xml_sec::policy::{PolicyViolation, RsaPkcs1DigestInfo, SigningPolicy, VerificationPolicy};
 use xml_sec::xmldsig::sign::sign_signature_value;
 use xml_sec::xmldsig::verify::verify_signature_value;
-use xml_sec::xmldsig::{SignatureAlgorithm, SignatureContext, SigningKey, VerificationKey};
+use xml_sec::xmldsig::{
+    ParseError, PqAlgorithm, SignatureAlgorithm, SignatureContext, SigningKey, VerificationKey,
+    parse_signature_method,
+};
 use zeroize::Zeroizing;
 
+use super::super::app::public_spki;
 use super::super::asymkeys::{self, material_of};
 use super::super::buffer::{
     xmlSecBufferAppend, xmlSecBufferGetData, xmlSecBufferGetSize, xmlSecBufferRemoveHead,
@@ -26,12 +32,16 @@ use super::super::errors::{self, Here, here};
 use super::super::keys::{
     TYPE_PRIVATE, TYPE_PUBLIC, XmlSecKey, xmlSecKeyGetSize, xmlSecKeyGetValue,
 };
-use super::super::keysdata::{XmlSecKeyDataKlass, check_id};
+use super::super::keysdata::{XmlSecKeyData, XmlSecKeyDataKlass, check_id};
+use super::super::policy::{OperationPolicy, Side, with_document_policy};
+use super::super::sigkeys;
 use super::super::strings;
+use super::super::tree::{XmlNode, nodes};
 use super::super::xmldsig::TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS;
+use super::super::xmltree::{has_name, next_element};
 use super::super::{contain, policy};
 use super::builtin::klass;
-use super::ctx::run_policy;
+use super::ctx::{operation_side, read_scope, run_policy};
 use super::{
     OPERATION_SIGN, OPERATION_VERIFY, STATUS_FAIL, STATUS_FINISHED, STATUS_NONE, STATUS_OK,
     STATUS_WORKING, USAGE_SIGNATURE_METHOD, WithContext, XmlSecKeyReq, XmlSecTransform,
@@ -50,6 +60,9 @@ enum Family {
     Rsa,
     Dsa,
     Ec,
+    EdDsa,
+    MlDsa,
+    SlhDsa,
 }
 
 impl Family {
@@ -58,8 +71,48 @@ impl Family {
             Self::Rsa => asymkeys::rsa(),
             Self::Dsa => asymkeys::dsa(),
             Self::Ec => asymkeys::ec(),
+            Self::EdDsa => sigkeys::eddsa(),
+            Self::MlDsa => sigkeys::mldsa(),
+            Self::SlhDsa => sigkeys::slhdsa(),
         }
     }
+
+    /// Whether the family's methods read their `SignatureMethod` element:
+    /// the families whose keys name their scheme, whose methods may take a
+    /// `SignatureContext` (RFC 8032 section 5, FIPS 204 section 5.2,
+    /// FIPS 205 section 10.2).
+    const fn reads_method(self) -> bool {
+        matches!(self, Self::EdDsa | Self::MlDsa | Self::SlhDsa)
+    }
+}
+
+/// The PKCS#8 DER of the private key the asymmetric or signing key data
+/// `value` holds, if any.
+///
+/// # Safety
+/// `value` is null or a key-data object that outlives the result.
+pub(crate) unsafe fn private_pkcs8<'a>(
+    value: *mut XmlSecKeyData,
+) -> Option<&'a Zeroizing<Vec<u8>>> {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        match material_of(value) {
+            Some(material) => material.private.as_ref(),
+            None => sigkeys::key_of(value).and_then(|key| key.private.as_ref()),
+        }
+    }
+}
+
+/// How `readNode` read the `SignatureContext` of a signature transform.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContextRead {
+    /// No element was read: the method takes the empty context.
+    Unread,
+    /// Read under the policy of this side.
+    Under(Side),
+    /// Read before the operation was known and refused only by the limits of
+    /// the side guessed for it: the run reads it under its own side.
+    Deferred,
 }
 
 /// The state of a signature transform.
@@ -68,6 +121,11 @@ struct Signature {
     key: Option<VerificationKey>,
     /// The PKCS#8 DER of the signing key, from `setKey` when signing.
     private: Option<Zeroizing<Vec<u8>>>,
+    /// The `SignatureContext` the method signs and verifies with: the one
+    /// `readNode` read, empty for a method that reads no element.
+    context: SignatureContext,
+    /// How `readNode` read `context`.
+    context_read: ContextRead,
     /// The signing key admitted under the run's policy before its first
     /// chunk, which signs the collected bytes.
     signer: Option<Box<dyn SigningKey + Send + Sync>>,
@@ -113,6 +171,14 @@ impl RunPolicy {
         }
     }
 
+    /// The snapshot as the side of the operation it governs.
+    fn operation(&self) -> (OperationPolicy<'_>, Side) {
+        match self {
+            Self::Signing(policy) => (OperationPolicy::Sign(policy), Side::Sign),
+            Self::Verification(policy) => (OperationPolicy::Verify(policy), Side::Verify),
+        }
+    }
+
     fn max_canonicalized_bytes(&self) -> usize {
         match self {
             Self::Signing(policy) => policy.resources.max_canonicalized_bytes,
@@ -121,9 +187,18 @@ impl RunPolicy {
     }
 }
 
-/// A signature klass of `name` and `href`.
-const fn signature_klass(name: &'static [u8], href: &'static [u8]) -> XmlSecTransformKlass {
+/// A signature klass of `name` and `href` for keys of `family`.
+const fn signature_klass(
+    name: &'static [u8],
+    href: &'static [u8],
+    family: Family,
+) -> XmlSecTransformKlass {
     XmlSecTransformKlass {
+        read_node: if family.reads_method() {
+            Some(read_node)
+        } else {
+            None
+        },
         initialize: Some(initialize),
         finalize: Some(finalize),
         set_key_req: Some(set_key_req),
@@ -142,11 +217,11 @@ const fn signature_klass(name: &'static [u8], href: &'static [u8]) -> XmlSecTran
 }
 
 macro_rules! signatures {
-    ($($(#[$meta:meta])* $klass:ident, $getter:ident, $name:ident, $href:ident, $algorithm:ident, $family:ident;)*) => {
+    ($($(#[$meta:meta])* $klass:ident, $getter:ident, $name:ident, $href:ident, $algorithm:ident $(($parameter:ident))?, $family:ident;)*) => {
         $(
             $(#[$meta])*
             static $klass: XmlSecTransformKlass =
-                signature_klass(&strings::$name, &strings::$href);
+                signature_klass(&strings::$name, &strings::$href, Family::$family);
 
             $(#[$meta])*
             #[doc = concat!("The built-in table's `", stringify!($klass), "` klass.")]
@@ -160,7 +235,10 @@ macro_rules! signatures {
             $(
                 $(#[$meta])*
                 if std::ptr::eq(id, &raw const $klass) {
-                    return Some((SignatureAlgorithm::$algorithm, Family::$family));
+                    return Some((
+                        SignatureAlgorithm::$algorithm $((PqAlgorithm::$parameter))?,
+                        Family::$family,
+                    ));
                 }
             )*
             None
@@ -200,6 +278,20 @@ signatures! {
     ECDSA_SHA3_256, ecdsa_sha3_256, xmlSecNameEcdsaSha3_256, xmlSecHrefEcdsaSha3_256, EcdsaSha3_256, Ec;
     ECDSA_SHA3_384, ecdsa_sha3_384, xmlSecNameEcdsaSha3_384, xmlSecHrefEcdsaSha3_384, EcdsaSha3_384, Ec;
     ECDSA_SHA3_512, ecdsa_sha3_512, xmlSecNameEcdsaSha3_512, xmlSecHrefEcdsaSha3_512, EcdsaSha3_512, Ec;
+    EDDSA_ED25519, eddsa_ed25519, xmlSecNameEdDSAEd25519, xmlSecHrefEdDSAEd25519, Ed25519, EdDsa;
+    EDDSA_ED25519CTX, eddsa_ed25519ctx, xmlSecNameEdDSAEd25519ctx, xmlSecHrefEdDSAEd25519ctx, Ed25519Ctx, EdDsa;
+    EDDSA_ED25519PH, eddsa_ed25519ph, xmlSecNameEdDSAEd25519ph, xmlSecHrefEdDSAEd25519ph, Ed25519Ph, EdDsa;
+    EDDSA_ED448, eddsa_ed448, xmlSecNameEdDSAEd448, xmlSecHrefEdDSAEd448, Ed448, EdDsa;
+    EDDSA_ED448PH, eddsa_ed448ph, xmlSecNameEdDSAEd448ph, xmlSecHrefEdDSAEd448ph, Ed448Ph, EdDsa;
+    MLDSA44, mldsa44, xmlSecNameMLDSA44, xmlSecHrefMLDSA44, PostQuantum(MlDsa44), MlDsa;
+    MLDSA65, mldsa65, xmlSecNameMLDSA65, xmlSecHrefMLDSA65, PostQuantum(MlDsa65), MlDsa;
+    MLDSA87, mldsa87, xmlSecNameMLDSA87, xmlSecHrefMLDSA87, PostQuantum(MlDsa87), MlDsa;
+    SLHDSA_SHA2_128F, slhdsa_sha2_128f, xmlSecNameSLHDSA_SHA2_128f, xmlSecHrefSLHDSA_SHA2_128f, PostQuantum(SlhDsaSha2_128f), SlhDsa;
+    SLHDSA_SHA2_128S, slhdsa_sha2_128s, xmlSecNameSLHDSA_SHA2_128s, xmlSecHrefSLHDSA_SHA2_128s, PostQuantum(SlhDsaSha2_128s), SlhDsa;
+    SLHDSA_SHA2_192F, slhdsa_sha2_192f, xmlSecNameSLHDSA_SHA2_192f, xmlSecHrefSLHDSA_SHA2_192f, PostQuantum(SlhDsaSha2_192f), SlhDsa;
+    SLHDSA_SHA2_192S, slhdsa_sha2_192s, xmlSecNameSLHDSA_SHA2_192s, xmlSecHrefSLHDSA_SHA2_192s, PostQuantum(SlhDsaSha2_192s), SlhDsa;
+    SLHDSA_SHA2_256F, slhdsa_sha2_256f, xmlSecNameSLHDSA_SHA2_256f, xmlSecHrefSLHDSA_SHA2_256f, PostQuantum(SlhDsaSha2_256f), SlhDsa;
+    SLHDSA_SHA2_256S, slhdsa_sha2_256s, xmlSecNameSLHDSA_SHA2_256s, xmlSecHrefSLHDSA_SHA2_256s, PostQuantum(SlhDsaSha2_256s), SlhDsa;
 }
 
 /// The signature object of a valid transform of these klasses, after
@@ -269,6 +361,8 @@ unsafe extern "C" fn initialize(transform: *mut XmlSecTransform) -> c_int {
             (&raw mut (*transform.cast::<WithContext<Signature>>()).context).write(Signature {
                 key: None,
                 private: None,
+                context: SignatureContext::default(),
+                context_read: ContextRead::Unread,
                 signer: None,
                 data: Vec::new(),
                 policy: None,
@@ -293,6 +387,161 @@ unsafe extern "C" fn finalize(transform: *mut XmlSecTransform) {
             }
         }
     });
+}
+
+/// The position of the element `node` among the element children of its
+/// parent.
+fn element_index(node: *mut XmlNode) -> usize {
+    let mut index = 0;
+    let mut sibling = next_element(nodes::first_child(nodes::parent(node)));
+    while !sibling.is_null() && !std::ptr::eq(sibling, node) {
+        index += 1;
+        sibling = next_element(nodes::next(sibling));
+    }
+    index
+}
+
+/// The element the core reads the `SignatureMethod` element `node` within
+/// and the path of element positions from it down to `node`: its
+/// `ds:Signature` when the method sits in that signature's `SignedInfo` and
+/// the signature has a `ds:Object`, where a context may also be
+/// (draft-eastlake-rfc9231bis-xmlsec-uris section 3.3.15); the method alone
+/// otherwise, so a signature's other content is not copied.
+///
+/// # Safety
+/// `node` is a live element.
+unsafe fn method_scope(node: *mut XmlNode) -> (*mut XmlNode, Option<[usize; 2]>) {
+    let ds = strings::xmlSecDSigNs.as_ptr();
+    let info = nodes::parent(node);
+    let signature = nodes::parent(info);
+    // SAFETY: by the caller's contract, its ancestors are live.
+    unsafe {
+        if !nodes::is_element(info)
+            || !nodes::is_element(signature)
+            || !has_name(info, strings::xmlSecNodeSignedInfo.as_ptr(), ds)
+            || !has_name(signature, strings::xmlSecNodeSignature.as_ptr(), ds)
+        {
+            return (node, None);
+        }
+        let mut child = next_element(nodes::first_child(signature));
+        while !child.is_null() {
+            if has_name(child, strings::xmlSecNodeObject.as_ptr(), ds) {
+                return (signature, Some([element_index(info), element_index(node)]));
+            }
+            child = next_element(nodes::next(child));
+        }
+    }
+    (node, None)
+}
+
+/// The `SignatureContext` of the `SignatureMethod` element `node`, as the
+/// core reads it under `operation`'s policy: in the method or in a
+/// `ds:Object` of its signature, at most one, nonempty only for a method
+/// taking one; otherwise libxmlsec1's reason for the core's error, and its
+/// message.
+///
+/// # Safety
+/// `node` is a live element.
+unsafe fn context_of(
+    node: *mut XmlNode,
+    operation: OperationPolicy<'_>,
+) -> Result<SignatureContext, (c_int, String)> {
+    // libxmlsec1 reports another child of the method as an unexpected node
+    // and a second context as invalid content of its element.
+    let reason = |error: &ParseError| match error {
+        ParseError::UnexpectedElement { .. } => errors::R_UNEXPECTED_NODE,
+        ParseError::DuplicateSignatureContext => errors::R_INVALID_NODE_CONTENT,
+        _ => errors::R_INVALID_TRANSFORM,
+    };
+    // SAFETY: by the caller's contract.
+    let (root, path) = unsafe { method_scope(node) };
+    with_document_policy!(operation, |policy| {
+        xml_sec_libxml2::document::subtree(root, policy)
+            .map_err(|error| (errors::R_INVALID_TRANSFORM, error.to_string()))
+            .and_then(|document| {
+                document.with_view(|view| {
+                    let mut method = view.document().root_element();
+                    for index in path.into_iter().flatten() {
+                        method = method
+                            .children()
+                            .filter(xml_sec::Node::is_element)
+                            .nth(index)
+                            .ok_or_else(|| {
+                                (
+                                    errors::R_INVALID_TRANSFORM,
+                                    "the SignatureMethod element is not found".to_owned(),
+                                )
+                            })?;
+                    }
+                    parse_signature_method(method, operation.resources())
+                        .map(|(_, _, context)| context)
+                        .map_err(|error| (reason(&error), error.to_string()))
+                })
+            })
+    })
+}
+
+/// `readNode`: the `SignatureContext` of the `SignatureMethod` element
+/// `node`, read under the policy of the side the transform serves, or of the
+/// chain's side while the operation is not yet known.
+unsafe extern "C" fn read_node(
+    transform: *mut XmlSecTransform,
+    node: *mut XmlNode,
+    ctx: *mut XmlSecTransformCtx,
+) -> c_int {
+    contain(-1, || {
+        let here = here!("xmlSecOpenSSLEvpSignatureNodeRead");
+        // SAFETY: the dispatcher passes a transform.
+        let Some((object, _, _, signature)) = (unsafe { object(transform, here) }) else {
+            return -1;
+        };
+        if node.is_null() || ctx.is_null() {
+            errors::assertion(here, c"node != NULL");
+            return -1;
+        }
+        // A verification the caller selected is as known as a signing: only
+        // a transform with no operation yet guesses its side.
+        let known = if object.operation == OPERATION_VERIFY {
+            Some(Side::Verify)
+        } else {
+            operation_side(object.operation)
+        };
+        // SAFETY: a non-null, initialized context.
+        let scope = unsafe {
+            match known {
+                Some(side) => run_policy(ctx, here).map(|pinned| (pinned, side)),
+                None => read_scope(ctx, here),
+            }
+        };
+        let Some((pinned, side)) = scope else {
+            return -1;
+        };
+        // SAFETY: a live element, by the dispatcher's contract.
+        match unsafe { context_of(node, pinned.of(side)) } {
+            Ok(context) => {
+                signature.context = context;
+                signature.context_read = ContextRead::Under(side);
+                0
+            }
+            // A method read before its operation is known may be refused by
+            // the limits of the side guessed for it alone: when the other side
+            // the method can serve reads it, the run reads it under its own.
+            Err(_)
+                if known.is_none()
+                    && [Side::Sign, Side::Verify].into_iter().any(|other| {
+                        // SAFETY: a live element, as above.
+                        other != side && unsafe { context_of(node, pinned.of(other)) }.is_ok()
+                    }) =>
+            {
+                signature.context_read = ContextRead::Deferred;
+                0
+            }
+            Err((reason, message)) => {
+                errors::report(here, name_of(object), std::ptr::null(), reason, &message);
+                -1
+            }
+        }
+    })
 }
 
 /// `setKeyReq`: a key of the method's family, private to sign and public to
@@ -351,15 +600,13 @@ unsafe extern "C" fn set_key(transform: *mut XmlSecTransform, key: *mut c_void) 
                 errors::internal(here, name, c"xmlSecKeyGetSize");
                 return -1;
             }
-            let Some(material) = material_of(value) else {
+            let signing = object.operation == OPERATION_SIGN;
+            let Some(spki) = public_spki(value) else {
                 errors::internal(here, name, c"xmlSecKeyGetValue");
                 return -1;
             };
-            let Ok(spki) = material.value.to_spki_der() else {
-                errors::internal(here, name, c"KeyValueInfo::to_spki_der");
-                return -1;
-            };
-            if object.operation == OPERATION_SIGN && material.private.is_none() {
+            let private = private_pkcs8(value);
+            if signing && private.is_none() {
                 errors::report(
                     here,
                     name,
@@ -378,11 +625,8 @@ unsafe extern "C" fn set_key(transform: *mut XmlSecTransform, key: *mut c_void) 
             }
             // The last key set is the transform's key: a private key from an
             // earlier one must not sign after a switch of operation.
-            signature.private = if object.operation == OPERATION_SIGN {
-                material.private.clone()
-            } else {
-                None
-            };
+            // A verifying run copies no private key.
+            signature.private = private.filter(|_| signing).cloned();
             signature.key = Some(VerificationKey {
                 algorithm,
                 public_key_bytes: spki,
@@ -439,13 +683,12 @@ unsafe extern "C" fn verify(
         };
         // SAFETY: the caller's `size` bytes.
         let value = unsafe { std::slice::from_raw_parts(data, size) };
-        // libxmlsec1's signature klasses carry no context string.
         match verify_signature_value(
             policy,
             xml_sec::provider::default_provider(),
             key,
             algorithm,
-            &xml_sec::xmldsig::SignatureContext::default(),
+            &signature.context,
             &signature.data,
             value,
         ) {
@@ -529,14 +772,13 @@ fn collect(
             errors::assertion(here, c"ctx->policy != NULL");
             return -1;
         };
-        // The value document signing writes, ECDSA in the policy's encoding;
-        // libxmlsec1's signature klasses carry no context string.
+        // The value document signing writes, ECDSA in the policy's encoding.
         let value = match sign_signature_value(
             policy,
             xml_sec::provider::default_provider(),
             signer,
             algorithm,
-            &SignatureContext::default(),
+            &signature.context,
             &signature.data,
         ) {
             Ok(value) => value,
@@ -628,6 +870,40 @@ unsafe extern "C" fn execute(
                         &violation.to_string(),
                     );
                     return -1;
+                }
+            }
+            // A context read before the operation was known is read again
+            // under the policy of the side the run serves.
+            if let Some(run) = signature.policy.as_ref() {
+                let (operation, side) = run.operation();
+                let reread = match signature.context_read {
+                    ContextRead::Unread => false,
+                    ContextRead::Under(read) => read != side,
+                    ContextRead::Deferred => true,
+                };
+                if reread {
+                    if object.here_node.is_null() {
+                        errors::assertion(here, c"transform->hereNode != NULL");
+                        return -1;
+                    }
+                    // SAFETY: the element the transform was read from, live
+                    // for the operation.
+                    match unsafe { context_of(object.here_node, operation) } {
+                        Ok(context) => {
+                            signature.context = context;
+                            signature.context_read = ContextRead::Under(side);
+                        }
+                        Err((reason, message)) => {
+                            errors::report(
+                                here,
+                                name_of(object),
+                                std::ptr::null(),
+                                reason,
+                                &message,
+                            );
+                            return -1;
+                        }
+                    }
                 }
             }
             // A signing key the run's policy refuses (family, strength,

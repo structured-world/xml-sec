@@ -921,6 +921,21 @@ pub enum ParseError {
     #[error("invalid structure: {0}")]
     InvalidStructure(String),
 
+    /// A child element its parent does not take, such as a `SignatureMethod`
+    /// parameter its method does not define.
+    #[error("{parent} parameters do not match the selected algorithm: unexpected <{element}>")]
+    UnexpectedElement {
+        /// Local name of the parent element.
+        parent: &'static str,
+        /// Local name of the unexpected child.
+        element: String,
+    },
+
+    /// A second `SignatureContext` of one signature, which may carry at most
+    /// one (draft-eastlake-rfc9231bis-xmlsec-uris section 3.3.15).
+    #[error("a signature has more than one SignatureContext")]
+    DuplicateSignatureContext,
+
     /// Invalid structure whose diagnostic retains its current-query capacity charge.
     #[error("invalid structure: {0}")]
     AccountedInvalidStructure(structured_asn1::memory::OwnedText),
@@ -1132,7 +1147,7 @@ pub fn parse_signature_method(
         None
     };
     if in_method.is_some() && in_object.is_some() {
-        return Err(more_than_one_context());
+        return Err(ParseError::DuplicateSignatureContext);
     }
     let context = match in_method.or(in_object) {
         Some(element) => decode_signature_context(element, resources)?,
@@ -1351,26 +1366,21 @@ fn is_signature_context(node: Node<'_, '_>) -> bool {
     node.has_tag_name((SIGNATURE_CONTEXT_NS, SIGNATURE_CONTEXT_ELEMENT))
 }
 
-fn more_than_one_context() -> ParseError {
-    ParseError::InvalidStructure("a signature has more than one SignatureContext".into())
-}
-
 /// The context a context-taking `SignatureMethod` carries as its only
 /// parameter, as upstream libxmlsec1 also accepts.
 fn method_signature_context<'a>(node: Node<'a, 'a>) -> Result<Option<Node<'a, 'a>>, ParseError> {
-    let mismatch = || {
-        ParseError::InvalidStructure(
-            "SignatureMethod parameters do not match the selected algorithm".into(),
-        )
+    let unexpected = |child: Node<'_, '_>| ParseError::UnexpectedElement {
+        parent: "SignatureMethod",
+        element: child.tag_name().name().to_owned(),
     };
     let mut children = element_children(node);
     let found = match children.next() {
         Some(child) if is_signature_context(child) => Some(child),
         None => None,
-        Some(_) => return Err(mismatch()),
+        Some(child) => return Err(unexpected(child)),
     };
-    if children.next().is_some() {
-        return Err(mismatch());
+    if let Some(child) = children.next() {
+        return Err(unexpected(child));
     }
     Ok(found)
 }
@@ -1393,7 +1403,7 @@ fn signature_object_context<'a>(node: Node<'a, 'a>) -> Result<Option<Node<'a, 'a
         .filter(|child| is_signature_context(*child));
     for context in in_objects {
         if found.replace(context).is_some() {
-            return Err(more_than_one_context());
+            return Err(ParseError::DuplicateSignatureContext);
         }
     }
     Ok(found)
@@ -2926,8 +2936,10 @@ pub(crate) fn parse_x509_data_in_session(
             }
             (Some(XMLDSIG_NS), "X509IssuerSerial") => {
                 ensure_x509_data_entry_budget(&info)?;
-                let issuer_serial = parse_x509_issuer_serial(child)?;
-                info.issuer_serials.push(issuer_serial);
+                if let Some(issuer_serial) = parse_x509_issuer_serial(child, xml.empty_x509_values)?
+                {
+                    info.issuer_serials.push(issuer_serial);
+                }
             }
             (Some(XMLDSIG_NS), "X509SKI") => {
                 ensure_no_element_children(child, "X509SKI")?;
@@ -4390,7 +4402,13 @@ fn x509_serial_decimal_to_hex(serial: &str) -> Option<String> {
     x509_serial_decimal_bytes(serial).map(|bytes| format_x509_serial_value_hex(&bytes))
 }
 
-fn parse_x509_issuer_serial(node: Node<'_, '_>) -> Result<(String, String), ParseError> {
+/// The issuer and serial number of an `X509IssuerSerial`; `None` for one
+/// with an empty component when `empty` ignores it, as libxmlsec1 drops the
+/// pair it only uses whole.
+fn parse_x509_issuer_serial(
+    node: Node<'_, '_>,
+    empty: crate::policy::EmptyX509Values,
+) -> Result<Option<(String, String)>, ParseError> {
     verify_ds_element(node, "X509IssuerSerial")?;
     ensure_no_non_whitespace_text(node, "X509IssuerSerial")?;
 
@@ -4430,14 +4448,25 @@ fn parse_x509_issuer_serial(node: Node<'_, '_>) -> Result<(String, String), Pars
 
     let serial_node = children[1];
     ensure_no_element_children(serial_node, "X509SerialNumber")?;
-    let serial_number = collect_x509_serial_number(serial_node)?;
-    if issuer_name.trim().is_empty() {
+    let blank_serial = serial_node.children().all(|text| {
+        !text.is_text()
+            || text
+                .text()
+                .unwrap_or_default()
+                .bytes()
+                .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+    });
+    if issuer_name.trim().is_empty() || blank_serial {
+        if empty == crate::policy::EmptyX509Values::Ignore {
+            return Ok(None);
+        }
         return Err(ParseError::InvalidStructure(
             "X509IssuerSerial requires non-empty X509IssuerName and X509SerialNumber".into(),
         ));
     }
+    let serial_number = collect_x509_serial_number(serial_node)?;
 
-    Ok((issuer_name, serial_number))
+    Ok(Some((issuer_name, serial_number)))
 }
 
 /// Base64-decode a digest value string, stripping whitespace.
@@ -5550,14 +5579,19 @@ BA== </Modulus>
     #[test]
     fn empty_x509data_values_follow_the_xml_policy() {
         // An empty X509Certificate, X509CRL, X509SKI or X509Digest carries no
-        // value: refused by default, as XMLDSig gives each a base64Binary
-        // value, and skipped as libxmlsec1 reads it under `Ignore`.
+        // value, nor an X509IssuerSerial one of whose components is empty:
+        // refused by default, as XMLDSig gives each a value, and skipped as
+        // libxmlsec1 reads it under `Ignore`.
         use crate::policy::{EmptyX509Values, ResourcePolicy, XmlInputPolicy};
         for element in [
             "<X509Certificate/>",
             "<X509CRL> </X509CRL>",
             "<X509SKI/>",
             "<dsig11:X509Digest Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+            "<X509IssuerSerial><X509IssuerName>CN=Issuer</X509IssuerName>\
+             <X509SerialNumber> </X509SerialNumber></X509IssuerSerial>",
+            "<X509IssuerSerial><X509IssuerName/>\
+             <X509SerialNumber>1</X509SerialNumber></X509IssuerSerial>",
         ] {
             let xml = format!(
                 "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \

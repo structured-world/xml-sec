@@ -14,6 +14,7 @@ fn asymmetric(loaded: Loaded) -> Material {
         Loaded::Asymmetric(material) => material,
         Loaded::Xdh(_) => panic!("an XDH key, not an asymmetric one"),
         Loaded::MlKem(_) => panic!("an ML-KEM key, not an asymmetric one"),
+        Loaded::Signing(_) => panic!("a signing key, not an asymmetric one"),
     }
 }
 
@@ -74,7 +75,9 @@ fn ml_kem_keys_load_as_ml_kem_key_data() {
     .expect("a format it reads")
     {
         Loaded::MlKem(key) => key,
-        Loaded::Asymmetric(_) | Loaded::Xdh(_) => panic!("not an ML-KEM key"),
+        Loaded::Asymmetric(_) | Loaded::Xdh(_) | Loaded::Signing(_) => {
+            panic!("not an ML-KEM key")
+        }
     };
     macro_rules! key_files {
         ($size:literal) => {
@@ -236,7 +239,9 @@ fn xdh_keys_load_as_xdh_key_data() {
     .expect("a format it reads")
     {
         Loaded::Xdh(key) => key,
-        Loaded::Asymmetric(_) | Loaded::MlKem(_) => panic!("not an XDH key"),
+        Loaded::Asymmetric(_) | Loaded::MlKem(_) | Loaded::Signing(_) => {
+            panic!("not an XDH key")
+        }
     };
     for (private, encrypted, public, width) in [
         (
@@ -271,6 +276,126 @@ fn xdh_keys_load_as_xdh_key_data() {
         assert_eq!(from_private.spki, from_public.spki);
         assert_eq!(from_encrypted.spki, from_public.spki);
         assert_eq!(from_public.public().map(|(_, key)| key.len()), Some(width));
+    }
+}
+
+#[test]
+fn signature_keys_load_as_their_family_key_data() {
+    // EdDSA, ML-DSA and SLH-DSA key files load as the key data libxmlsec1
+    // names `eddsa`, `ml-dsa` and `slh-dsa`, sized as OpenSSL's
+    // EVP_PKEY_get_bits (eight bits per public key byte). The private file
+    // holds both halves, the public file only the public key.
+    use crate::ffi::keys::{TYPE_PRIVATE, TYPE_PUBLIC, xmlSecKeyDestroy, xmlSecKeyGetValue};
+    use crate::ffi::keysdata::{xmlSecKeyDataGetSize, xmlSecKeyDataGetType};
+    use crate::ffi::transforms::klass_text;
+    macro_rules! pair {
+        ($dir:literal, $stem:literal) => {
+            (
+                &include_bytes!(concat!(
+                    "../../../../../tests/fixtures/xmldsig/keys/",
+                    $dir,
+                    "/",
+                    $stem,
+                    "-key.pem"
+                ))[..],
+                &include_bytes!(concat!(
+                    "../../../../../tests/fixtures/xmldsig/keys/",
+                    $dir,
+                    "/",
+                    $stem,
+                    "-pubkey.pem"
+                ))[..],
+            )
+        };
+    }
+    for ((private, public), name, size) in [
+        (pair!("eddsa", "eddsa-ed25519"), "eddsa", 256),
+        (pair!("eddsa", "eddsa-ed448"), "eddsa", 456),
+        (pair!("ml-dsa", "ml-dsa-44"), "ml-dsa", 10_496),
+        (pair!("ml-dsa", "ml-dsa-65"), "ml-dsa", 15_616),
+        (pair!("ml-dsa", "ml-dsa-87"), "ml-dsa", 20_736),
+        (pair!("slh-dsa", "slh-dsa-sha2-128f"), "slh-dsa", 256),
+        (pair!("slh-dsa", "slh-dsa-sha2-192s"), "slh-dsa", 384),
+        (pair!("slh-dsa", "slh-dsa-sha2-256f"), "slh-dsa", 512),
+    ] {
+        for (bytes, key_type) in [(private, TYPE_PUBLIC | TYPE_PRIVATE), (public, TYPE_PUBLIC)] {
+            // SAFETY: the fixture's bytes; the key is released here.
+            unsafe {
+                let key = super::key_load_memory(
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    FORMAT_PEM,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+                .cast::<crate::ffi::keys::XmlSecKey>();
+                assert!(!key.is_null(), "{name} {size}: the key loads");
+                let value = xmlSecKeyGetValue(key);
+                assert_eq!(klass_text((*(*value).id).name), name);
+                assert_eq!(xmlSecKeyDataGetSize(value), size, "{name}");
+                assert_eq!(xmlSecKeyDataGetType(value), key_type, "{name} {size}");
+                xmlSecKeyDestroy(key);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_signing_key_certificate_is_the_key_certificate_of_its_key() {
+    // A certificate of an EdDSA or ML-DSA key loads as the key data of its
+    // family; added to the private key of the same file set, it becomes that
+    // key's certificate, while a certificate of another key is only added.
+    use crate::ffi::keys::{xmlSecKeyDestroy, xmlSecKeyGetData, xmlSecKeyGetValue};
+    use crate::ffi::transforms::klass_text;
+    use crate::ffi::x509::FORMAT_CERT_PEM;
+    use crate::ffi::x509::data::{state_of, x509_data};
+    use crate::ffi::x509::load::key_cert_load_memory;
+    let load = |bytes: &[u8], format| {
+        // SAFETY: the fixture's bytes.
+        let key = unsafe {
+            super::key_load_memory(
+                bytes.as_ptr(),
+                bytes.len(),
+                format,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(!key.is_null(), "the key loads");
+        key.cast::<crate::ffi::keys::XmlSecKey>()
+    };
+    let ed25519_cert =
+        include_bytes!("../../../../../tests/fixtures/xmldsig/keys/eddsa/eddsa-ed25519-cert.pem");
+    let ml_dsa_cert =
+        include_bytes!("../../../../../tests/fixtures/xmldsig/keys/ml-dsa/ml-dsa-44-cert.pem");
+    for (cert, name) in [(&ed25519_cert[..], "eddsa"), (&ml_dsa_cert[..], "ml-dsa")] {
+        let key = load(cert, FORMAT_CERT_PEM);
+        // SAFETY: the key loaded above, released here.
+        unsafe {
+            assert_eq!(klass_text((*(*xmlSecKeyGetValue(key)).id).name), name);
+            xmlSecKeyDestroy(key);
+        }
+    }
+    let private = load(
+        include_bytes!("../../../../../tests/fixtures/xmldsig/keys/eddsa/eddsa-ed25519-key.pem"),
+        FORMAT_PEM,
+    );
+    // SAFETY: the key loaded above, released here.
+    unsafe {
+        let add = |cert: &[u8]| {
+            assert_eq!(
+                key_cert_load_memory(private.cast(), cert.as_ptr(), cert.len(), FORMAT_PEM),
+                0
+            );
+            let state = state_of(xmlSecKeyGetData(private, x509_data())).expect("X.509 data");
+            (state.certs.len(), state.key_cert)
+        };
+        assert_eq!(add(ml_dsa_cert), (1, None), "another key's certificate");
+        // The key's certificate leads the key's certificates.
+        assert_eq!(add(ed25519_cert), (2, Some(0)), "the key's own certificate");
+        xmlSecKeyDestroy(private);
     }
 }
 

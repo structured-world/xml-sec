@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Envelope xmlns="urn:envelope">
+  <Data>
+	Hello, World!
+  </Data>
+  <Signature xmlns="http://www.w3.org/2000/09/xmldsig#">
+    <SignedInfo>
+      <CanonicalizationMethod Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315"/>
+      <SignatureMethod Algorithm="http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44"/>
+      <Reference URI="">
+        <Transforms>
+          <Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>
+	        <Transform Algorithm="http://www.w3.org/TR/1999/REC-xpath-19991116">
+	          <XPath xmlns:dsig="http://www.w3.org/2000/09/xmldsig#">not(ancestor-or-self::dsig:Signature)</XPath>
+	        </Transform>
+        </Transforms>
+        <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"/>
+        <DigestValue>j12SN+LRqX4RricEwl5iEpjyand0nCMO8T5dNYR5P661F2ZrUS5wSbyMdu826KrG
+IQbvvjmkI+9+QmCrcJyXXA==</DigestValue>
+      </Reference>
+    </SignedInfo>
+    <SignatureValue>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
+AAAAAAAAAAAAAAAAAAAAABMeMTk=</SignatureValue>
+    <KeyInfo>
+      <KeyName>TestKeyName-ml-dsa-44</KeyName>
+    </KeyInfo>
+  </Signature>
+</Envelope>

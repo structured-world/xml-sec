@@ -16,13 +16,17 @@ fn a_fetch_waits_out_a_burst_of_maven_central_rate_limits() {
             .and_then(|value| value.parse::<u64>().ok())
     };
     let retries = value("--retry").expect("a retry count");
-    // Exponential backoff from one second waits 2^n - 1 seconds over n
-    // retries; at least 240 of them.
+    let ceiling = value("--retry-max-time").expect("a retry ceiling");
+    let attempt = value("--max-time").expect("a per-attempt limit");
+    // A release run later met nine 429 answers across the 255 seconds eight
+    // retries wait. Exponential backoff from one second waits 2^n - 1 seconds
+    // over n retries; they must reach the retry ceiling, less one attempt,
+    // rather than stop well short of it.
     assert!(
-        (1_u64 << retries) > 240,
-        "{retries} retries wait too briefly"
+        (1_u64 << retries) > ceiling - attempt,
+        "{retries} retries wait too briefly for a {ceiling}-second ceiling"
     );
-    assert!(value("--retry-max-time").is_some_and(|ceiling| ceiling >= 300));
+    assert!(ceiling >= 300);
     // CI also met a 404 for metadata the CDN served a moment later; curl
     // retries such an answer only with every error retried.
     assert!(
@@ -31,8 +35,6 @@ fn a_fetch_waits_out_a_burst_of_maven_central_rate_limits() {
     );
     // A stalled attempt is cut off, so the retry ceiling plus one attempt
     // bounds the whole call.
-    let attempt = value("--max-time").expect("a per-attempt limit");
-    let ceiling = value("--retry-max-time").expect("a retry ceiling");
     assert!(ceiling + attempt <= 900, "{ceiling} + {attempt} seconds");
     assert!(value("--connect-timeout").is_some_and(|connect| connect <= attempt));
 }

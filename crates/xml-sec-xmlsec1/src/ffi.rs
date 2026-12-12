@@ -27,6 +27,7 @@ pub(crate) mod nodeset;
 pub(crate) mod parser;
 pub(crate) mod policy;
 pub(crate) mod resources;
+pub(crate) mod sigkeys;
 pub(crate) mod strings;
 pub(crate) mod symkeys;
 pub(crate) mod templates;

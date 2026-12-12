@@ -429,6 +429,51 @@ macro_rules! ml_pipeline_test {
 
 #[cfg(feature = "experimental-pq")]
 #[test]
+fn only_the_libxmlsec1_compatible_profile_verifies_pq_signatures() {
+    use xml_sec::policy::{PolicyCompileContext, PolicyCompiler, PolicyProfile};
+    use xml_sec::provider::RustCryptoProvider;
+    use xml_sec::xmldsig::{PqAlgorithm, SignatureAlgorithm};
+    // libxmlsec1 verifies ML-DSA and SLH-DSA when built with them, so the
+    // profile that equals it admits every one the provider has; compiling
+    // them in grants nothing to the other profiles, which keep them to an
+    // explicit allowlist.
+    let verified = |profile| {
+        PolicyCompiler::new(profile, &RustCryptoProvider, None)
+            .unwrap()
+            .compile(&PolicyCompileContext {
+                external_resources: false,
+                target_evidence: true,
+            })
+            .unwrap()
+            .verification()
+            .unwrap()
+            .signature_algorithms
+            .clone()
+            .unwrap_or_default()
+    };
+    let compatible = verified(PolicyProfile::XmlSecCompatible);
+    for algorithm in PqAlgorithm::ALL {
+        assert!(
+            compatible.contains(&SignatureAlgorithm::PostQuantum(algorithm)),
+            "{algorithm:?}"
+        );
+    }
+    for profile in [
+        PolicyProfile::Modern,
+        PolicyProfile::SecureSaml,
+        PolicyProfile::XadesConformant,
+    ] {
+        assert!(
+            !verified(profile)
+                .iter()
+                .any(|method| matches!(method, SignatureAlgorithm::PostQuantum(_))),
+            "{profile:?}"
+        );
+    }
+}
+
+#[cfg(feature = "experimental-pq")]
+#[test]
 fn pq_signature_whitespace_uses_the_operation_document_budget() {
     use xml_sec::policy::{SigningPolicy, VerificationPolicy};
     use xml_sec::xmldsig::{
@@ -1033,6 +1078,53 @@ fn more_than_one_signature_context_is_refused() {
     for xml in [in_method_and_object, in_two_objects, twice_in_one_object] {
         assert!(SignContext::new(&key).sign_template(&xml).is_err(), "{xml}");
     }
+}
+
+#[test]
+fn a_second_context_or_another_method_child_is_a_typed_error() {
+    use xml_sec::policy::ResourcePolicy;
+    use xml_sec::xmldsig::{ParseError, SignatureAlgorithm, parse_signature_method};
+    // The method's reader names what is wrong, so a caller reports another
+    // child of SignatureMethod apart from a second context, as libxmlsec1
+    // reports an unexpected node apart from invalid node content.
+    let uri = SignatureAlgorithm::Ed25519Ctx.uri();
+    let context = format!("<c:SignatureContext xmlns:c=\"{CONTEXT_NS}\">Zm9v</c:SignatureContext>");
+    let parse = |inner: &str, objects: &str| {
+        let xml = format!(
+            "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>\
+             <SignatureMethod Algorithm=\"{uri}\">{inner}</SignatureMethod></SignedInfo>\
+             {objects}</Signature>"
+        );
+        let document = xml_sec::XmlDocument::parse(&xml).unwrap();
+        document.with_view(|view| {
+            let method = view
+                .document()
+                .descendants()
+                .find(|node| node.has_tag_name("SignatureMethod"))
+                .unwrap();
+            parse_signature_method(method, &ResourcePolicy::default())
+                .map(|(_, _, context)| context)
+        })
+    };
+    let object = format!("<Object>{context}</Object>");
+    assert!(parse(&context, "").is_ok());
+    assert!(matches!(
+        parse(&format!("{context}{context}"), ""),
+        Err(ParseError::UnexpectedElement { parent: "SignatureMethod", ref element })
+            if element == "SignatureContext"
+    ));
+    assert!(matches!(
+        parse("<Other xmlns=\"urn:other\"/>", ""),
+        Err(ParseError::UnexpectedElement { ref element, .. }) if element == "Other"
+    ));
+    assert!(matches!(
+        parse(&context, &object),
+        Err(ParseError::DuplicateSignatureContext)
+    ));
+    assert!(matches!(
+        parse("", &format!("{object}{object}")),
+        Err(ParseError::DuplicateSignatureContext)
+    ));
 }
 
 #[test]

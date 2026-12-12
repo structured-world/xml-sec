@@ -747,7 +747,7 @@ fn c_library_classifications_follow_its_exports() {
         }
     }
     assert!(implemented > 0);
-    assert_eq!(missing, 104);
+    assert_eq!(missing, 87);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]

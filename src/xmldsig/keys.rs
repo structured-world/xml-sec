@@ -2687,19 +2687,75 @@ fn validate_spki_algorithm(
     }
 }
 
+/// The pure method a key of `family` signs with, for a family whose
+/// algorithm identifier names its signature scheme (RFC 8410 section 3,
+/// RFC 9881 section 2, RFC 9909 section 3).
+const fn intrinsic_method(family: super::pkix::SpkiAlgorithm) -> Option<SignatureAlgorithm> {
+    use super::pkix::SpkiAlgorithm;
+    match family {
+        SpkiAlgorithm::Ed25519 => Some(SignatureAlgorithm::Ed25519),
+        SpkiAlgorithm::Ed448 => Some(SignatureAlgorithm::Ed448),
+        SpkiAlgorithm::PostQuantum(parameter) => Some(SignatureAlgorithm::PostQuantum(parameter)),
+        _ => None,
+    }
+}
+
+/// The pure signature method of an Ed25519, Ed448, ML-DSA or SLH-DSA
+/// `SubjectPublicKeyInfo`, whose algorithm identifier names the scheme the
+/// key signs with (RFC 8410 section 3, RFC 9881 section 2, RFC 9909 section
+/// 3), with the key validated as verification validates it within the X.509
+/// budgets of `resources`; `None` for a key of another family, whose method
+/// a document names.
+///
+/// # Examples
+///
+/// ```
+/// use xml_sec::policy::ResourcePolicy;
+/// use xml_sec::xmldsig::{SignatureAlgorithm, intrinsic_signature_method};
+///
+/// // An Ed25519 SubjectPublicKeyInfo (RFC 8410 section 10.1).
+/// let mut spki = vec![
+///     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+/// ];
+/// spki.extend([
+///     0x19, 0xbf, 0x44, 0x09, 0x69, 0x84, 0xcd, 0xfe, 0x85, 0x41, 0xba, 0xc1, 0x67, 0xdc,
+///     0x3b, 0x96, 0xc8, 0x50, 0x86, 0xaa, 0x30, 0xb6, 0xb6, 0xcb, 0x0c, 0x5c, 0x38, 0xad,
+///     0x70, 0x31, 0x66, 0xe1,
+/// ]);
+/// let method = intrinsic_signature_method(&spki, &ResourcePolicy::default())?;
+/// assert_eq!(method, Some(SignatureAlgorithm::Ed25519));
+/// # Ok::<(), xml_sec::xmldsig::KeyResolutionError>(())
+/// ```
+///
+/// # Errors
+/// [`KeyResolutionError::InvalidPublicKey`] for malformed DER or a malformed
+/// key of these families; a resource error when the budgets are exhausted.
+pub fn intrinsic_signature_method(
+    spki_der: &[u8],
+    resources: &crate::policy::ResourcePolicy,
+) -> Result<Option<SignatureAlgorithm>, KeyResolutionError> {
+    let session = super::pkix::CertificateSession::new(resources);
+    let family = session
+        .spki_algorithm(spki_der)
+        .map_err(|error| structured_key_error(&session, error))?;
+    let Some(method) = intrinsic_method(family) else {
+        return Ok(None);
+    };
+    super::modern::validate_public_key(method, spki_der, &session).map_err(spki_check_error)?;
+    Ok(Some(method))
+}
+
 pub(crate) fn supported_spki_is_rsa(
     session: &super::pkix::CertificateSession,
     public_key_bytes: &[u8],
 ) -> Result<bool, KeyResolutionError> {
     use super::pkix::SpkiAlgorithm;
-    let modern = match session
+    let family = session
         .spki_algorithm(public_key_bytes)
-        .map_err(|error| structured_key_error(session, error))?
-    {
-        SpkiAlgorithm::PostQuantum(parameter) => SignatureAlgorithm::PostQuantum(parameter),
-        SpkiAlgorithm::Ed25519 => SignatureAlgorithm::Ed25519,
-        SpkiAlgorithm::Ed448 => SignatureAlgorithm::Ed448,
-        SpkiAlgorithm::RsaEncryption => {
+        .map_err(|error| structured_key_error(session, error))?;
+    let modern = match (intrinsic_method(family), family) {
+        (Some(modern), _) => modern,
+        (None, SpkiAlgorithm::RsaEncryption) => {
             validate_rsa_spki(session, public_key_bytes)?;
             // The built-in backend also admits the key it would verify with.
             #[cfg(feature = "rustcrypto")]
@@ -2708,23 +2764,17 @@ pub(crate) fn supported_spki_is_rsa(
                 .ok_or(KeyResolutionError::InvalidPublicKey)?;
             return Ok(true);
         }
-        SpkiAlgorithm::Dsa => {
+        (None, SpkiAlgorithm::Dsa) => {
             validate_dsa_spki(session, public_key_bytes)?;
             return Ok(false);
         }
-        SpkiAlgorithm::Ec => {
+        (None, SpkiAlgorithm::Ec) => {
             validate_ec_spki_point(session, public_key_bytes)?;
             return Ok(false);
         }
         // Agreement-only keys (RFC 3279 section 2.3.3, RFC 8410 section 3)
         // verify no signature.
-        SpkiAlgorithm::RsaPss
-        | SpkiAlgorithm::Dh
-        | SpkiAlgorithm::X25519
-        | SpkiAlgorithm::X448
-        | SpkiAlgorithm::Other => {
-            return Err(KeyResolutionError::AlgorithmMismatch);
-        }
+        (None, _) => return Err(KeyResolutionError::AlgorithmMismatch),
     };
     super::modern::validate_public_key(modern, public_key_bytes, session)
         .map_err(spki_check_error)?;
