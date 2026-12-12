@@ -24,8 +24,12 @@ PKCS#8), RSA PKCS#1 private DER or PEM, PKCS#12 bundles, DER X.509 certificates
 and CRLs, and libxmlsec1 `keys.xml` bytes. Private-key and PKCS#12 import and
 signer selection need the `xmldsig-sign` feature; `xmldsig` alone imports public
 material, certificates, CRLs and symmetric keys. The `keys.xml` importer recognizes
-HMAC, AES, public RSA/EC, and libxmlsec1's private DSA extension. RSA private
-keys are imported through the PEM/DER or PKCS#12 APIs, not `RSAKeyValue`.
+HMAC, AES, public RSA/EC, and libxmlsec1's private extensions: an RSA key's
+`PrivateExponent` (the primes are recovered from the modulus and both exponents,
+NIST SP 800-56B Rev. 2 appendix C.2) and a DSA key's `X`, each checked against
+its public key. `read_key_file_value` reads one such key value of a key file and
+`key_file_private_component` gives the component back for writing one; neither
+is for a document's `KeyInfo`, where a private key would be the author's.
 DES key entries
 are rejected because this build has no DES encryption operation. Unknown
 algorithms in a mixed xmlsec key store are skipped; malformed supported entries

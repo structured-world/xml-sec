@@ -201,6 +201,27 @@ fn width(data: &[u8]) -> pkcs1::Result<u32> {
         .ok_or(pkcs1::Error::KeyMalformed)
 }
 
+/// The private key of modulus `modulus`, public exponent `exponent` and
+/// private exponent `private_exponent` (unsigned big-endian), its primes
+/// recovered as NIST SP 800-56B Rev. 2 appendix C.2 recovers them; an
+/// exponent pair that does not factor the modulus is refused.
+#[cfg(feature = "xmldsig-sign")]
+pub(crate) fn private_key_from_exponents(
+    modulus: &[u8],
+    exponent: &[u8],
+    private_exponent: &[u8],
+) -> pkcs1::Result<RsaPrivateKey> {
+    let bits = width(modulus)?;
+    // The private exponent is below the modulus; a wider one is no key.
+    if private_exponent.len() > modulus.len() {
+        return Err(pkcs1::Error::KeyMalformed);
+    }
+    let n = uint(modulus, bits)?;
+    let e = uint(exponent, width(exponent)?)?;
+    let d = uint(private_exponent, bits)?;
+    RsaPrivateKey::from_components(n, e, d, Vec::new()).map_err(|_| pkcs1::Error::KeyMalformed)
+}
+
 #[cfg(feature = "xmldsig-sign")]
 impl RsaPrivateKeyEncoding for RsaPrivateKey {
     fn from_pkcs1_der(bytes: &[u8]) -> pkcs1::Result<Self> {

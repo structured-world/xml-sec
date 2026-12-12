@@ -399,57 +399,196 @@ fn a_signing_key_certificate_is_the_key_certificate_of_its_key() {
     }
 }
 
-#[test]
-fn a_private_key_value_is_refused_rather_than_written_public() {
-    // A context asking for the private key gets a failure, not a KeyValue
-    // holding only the public part; asking for the public key writes it.
-    use crate::ffi::asymkeys;
-    use crate::ffi::keyinfo::{MODE_WRITE, xmlSecKeyInfoCtxCreate, xmlSecKeyInfoCtxDestroy};
-    use crate::ffi::keys::{
-        TYPE_PRIVATE, TYPE_PUBLIC, xmlSecKeyCreate, xmlSecKeyDestroy, xmlSecKeySetValue,
-    };
-    use crate::ffi::keysdata::xmlSecKeyDataXmlWrite;
+/// The element children of `node` as `{namespace}name`, in order.
+fn child_names(node: *mut crate::ffi::tree::XmlNode) -> Vec<String> {
     use crate::ffi::tree::nodes;
-    use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc, xsReadMemory};
+    let mut names = Vec::new();
+    let mut child = nodes::first_child(node);
+    while !child.is_null() {
+        if nodes::is_element(child) {
+            names.push(format!(
+                "{{{}}}{}",
+                nodes::namespace(child).unwrap_or_default(),
+                nodes::name(child).unwrap_or_default()
+            ));
+        }
+        child = nodes::next(child);
+    }
+    names
+}
+
+#[test]
+fn rsa_and_dsa_keys_write_and_read_back_their_private_components() {
+    // A private-key request writes libxmlsec1's PrivateExponent after an RSA
+    // key's Exponent and X between a DSA key's G and Y; a KeyInfo read
+    // outside any operation, as a key file's, reads the private key back,
+    // the same component and public key. A public-key request writes the
+    // public components only, and a read inside an operation (a verified
+    // document's KeyInfo) refuses the private component instead of taking a
+    // private key from the document.
+    use crate::ffi::asymkeys;
+    use crate::ffi::keys::{TYPE_PRIVATE, TYPE_PUBLIC};
+    use crate::ffi::transforms::{OPERATION_NONE, OPERATION_VERIFY};
+    use xml_sec::key_manager::key_file_private_component;
     const RSA_PRIVATE: &[u8] =
         include_bytes!("../../../../../tests/fixtures/keys/rsa/rsa-2048-key.pem");
-    let private = asymmetric(
-        material(
-            RSA_PRIVATE,
-            FORMAT_PEM,
-            &password(None),
-            &ResourcePolicy::default(),
-        )
-        .expect("a private key reads")
-        .expect("a format it reads"),
+    const DSA_PRIVATE: &[u8] = include_bytes!(
+        "../../../../../tests/fixtures/keys/dsa/dsa-2048-key-traditional-encrypted.pem"
     );
-    assert!(private.private.is_some());
-    let xml = "<RSAKeyValue xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/>";
+    const DSIG: &str = "{http://www.w3.org/2000/09/xmldsig#}";
+    const XMLSEC: &str = "{http://www.aleksey.com/xmlsec/2002}";
+    let cases = [
+        (
+            RSA_PRIVATE,
+            None,
+            asymkeys::rsa(),
+            "RSAKeyValue",
+            vec!["Modulus", "Exponent", "PrivateExponent"],
+        ),
+        (
+            DSA_PRIVATE,
+            Some(c"legacy-dsa-password"),
+            asymkeys::dsa(),
+            "DSAKeyValue",
+            vec!["P", "Q", "G", "X", "Y"],
+        ),
+    ];
+    for (pem, secret, klass, element, private_children) in cases {
+        let loaded = asymmetric(
+            material(
+                pem,
+                FORMAT_PEM,
+                &password(secret),
+                &ResourcePolicy::default(),
+            )
+            .expect("a private key reads")
+            .expect("a format it reads"),
+        );
+        let component = key_file_private_component(loaded.private.as_ref().expect("private"))
+            .expect("a PKCS#8 key")
+            .expect("RSA and DSA have a private component");
+        let expected = |public: bool| {
+            private_children
+                .iter()
+                .filter(|name| !public || !matches!(**name, "PrivateExponent" | "X"))
+                .map(|name| {
+                    let ns = if matches!(*name, "PrivateExponent" | "X") {
+                        XMLSEC
+                    } else {
+                        DSIG
+                    };
+                    format!("{ns}{name}")
+                })
+                .collect::<Vec<_>>()
+        };
+        let public = write_key_value(klass, &loaded, element, TYPE_PUBLIC);
+        assert_eq!(public.0, expected(true), "{element} public write");
+        let private = write_key_value(klass, &loaded, element, TYPE_PRIVATE);
+        assert_eq!(private.0, expected(false), "{element} private write");
+
+        let (result, read) = read_key_value(klass, &private.1, OPERATION_NONE);
+        assert_eq!(result, 0, "{element} read from a key file");
+        let read = read.expect("the key file's key");
+        assert_eq!(read.value, loaded.value, "{element} public key");
+        let read_component =
+            key_file_private_component(read.private.as_ref().expect("the key file's private key"))
+                .expect("a PKCS#8 key")
+                .expect("a private component");
+        assert_eq!(*read_component, *component, "{element} private component");
+
+        let (result, read) = read_key_value(klass, &private.1, OPERATION_VERIFY);
+        assert_eq!(result, -1, "{element} read inside an operation");
+        assert!(read.is_none(), "{element} took no key from the document");
+    }
+}
+
+/// A document whose root element is `xml`, which the caller frees.
+fn parse_tree(xml: &str) -> *mut crate::ffi::tree::XmlDoc {
+    // SAFETY: the bytes outlive the call; the caller frees the document.
+    unsafe {
+        xml_sec_libxml2::ffi::tree::xsReadMemory(
+            xml.as_ptr().cast(),
+            i32::try_from(xml.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+        .cast()
+    }
+}
+
+/// Writes `material` with klass `klass` into an empty `element` under the
+/// request `key_type`: the children written, as [`child_names`] gives them,
+/// and the written element.
+fn write_key_value(
+    klass: *const crate::ffi::keysdata::XmlSecKeyDataKlass,
+    material: &Material,
+    element: &str,
+    key_type: std::ffi::c_uint,
+) -> (Vec<String>, String) {
+    use crate::ffi::keyinfo::{MODE_WRITE, xmlSecKeyInfoCtxCreate, xmlSecKeyInfoCtxDestroy};
+    use crate::ffi::keys::{xmlSecKeyCreate, xmlSecKeyDestroy, xmlSecKeySetValue};
+    use crate::ffi::keysdata::xmlSecKeyDataXmlWrite;
+    use crate::ffi::tree::nodes;
+    use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc};
+    let doc = parse_tree(&format!(
+        "<{element} xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/>"
+    ));
     // SAFETY: objects created and destroyed here.
     unsafe {
         let key = xmlSecKeyCreate();
-        assert_eq!(xmlSecKeySetValue(key, asymkeys::adopt(private)), 0);
+        assert_eq!(
+            xmlSecKeySetValue(key, crate::ffi::asymkeys::adopt(material.clone())),
+            0
+        );
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
         (*ctx).mode = MODE_WRITE;
-        for (key_type, expected) in [(TYPE_PRIVATE, -1), (TYPE_PUBLIC, 0)] {
-            let doc = xsReadMemory(
-                xml.as_ptr().cast(),
-                i32::try_from(xml.len()).expect("a short document"),
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-            );
-            let node = xsDocGetRootElement(doc);
-            (*ctx).key_req.key_type = key_type;
-            assert_eq!(
-                xmlSecKeyDataXmlWrite(asymkeys::rsa(), key.cast(), node.cast(), ctx.cast()),
-                expected,
-                "key type {key_type}"
-            );
-            assert_eq!(nodes::first_child(node).is_null(), expected < 0);
-            xsFreeDoc(doc);
-        }
+        (*ctx).key_req.key_type = key_type;
+        let node = xsDocGetRootElement(doc.cast());
+        assert_eq!(
+            xmlSecKeyDataXmlWrite(klass, key.cast(), node.cast(), ctx.cast()),
+            0,
+            "{element} write of key type {key_type}"
+        );
+        let written = (
+            child_names(node),
+            nodes::dump(node).expect("the written element"),
+        );
         xmlSecKeyInfoCtxDestroy(ctx);
         xmlSecKeyDestroy(key);
+        xsFreeDoc(doc.cast());
+        written
+    }
+}
+
+/// Reads the key value element `xml` with klass `klass` in a context of
+/// `operation`: the read's result and the key it set.
+fn read_key_value(
+    klass: *const crate::ffi::keysdata::XmlSecKeyDataKlass,
+    xml: &str,
+    operation: std::ffi::c_int,
+) -> (std::ffi::c_int, Option<Material>) {
+    use crate::ffi::keyinfo::{MODE_READ, xmlSecKeyInfoCtxCreate, xmlSecKeyInfoCtxDestroy};
+    use crate::ffi::keys::{xmlSecKeyCreate, xmlSecKeyDestroy, xmlSecKeyGetValue};
+    use crate::ffi::keysdata::xmlSecKeyDataXmlRead;
+    use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc};
+    let doc = parse_tree(xml);
+    // SAFETY: objects created and destroyed here.
+    unsafe {
+        let key = xmlSecKeyCreate();
+        let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+        (*ctx).mode = MODE_READ;
+        (*ctx).operation = operation;
+        let result = xmlSecKeyDataXmlRead(
+            klass,
+            key.cast(),
+            xsDocGetRootElement(doc.cast()).cast(),
+            ctx.cast(),
+        );
+        let read = crate::ffi::asymkeys::material_of(xmlSecKeyGetValue(key)).cloned();
+        xmlSecKeyInfoCtxDestroy(ctx);
+        xmlSecKeyDestroy(key);
+        xsFreeDoc(doc.cast());
+        (result, read)
     }
 }

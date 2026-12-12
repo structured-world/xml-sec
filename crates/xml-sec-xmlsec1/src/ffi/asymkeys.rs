@@ -8,11 +8,15 @@
 //! subtree and the components are validated as key resolution validates
 //! them; key strength is the operation policy's decision when the key is
 //! used, and a DH group is validated by the agreement that uses it.
-//! libxmlsec1's `PrivateExponent`/`X` extension children are not read:
-//! private keys come from key files, never from XML.
+//! libxmlsec1's `PrivateExponent`/`X` extension children of an RSA and a DSA
+//! key are written when the context asks for the private key, and read only
+//! by a `KeyInfo` read outside any operation, as libxmlsec1 reads its key
+//! files: a document a signature or encryption reads never supplies a
+//! private key.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 
+use xml_sec::key_manager::{key_file_private_component, read_key_file_value};
 use xml_sec::xmldsig::{KeyValueInfo, parse_key_value_child};
 use xml_sec_libxml2::ffi::tree::xsSetProp;
 use zeroize::Zeroizing;
@@ -40,10 +44,11 @@ use super::strings::{
     xmlSecNameECKeyValue, xmlSecNameRSAKeyValue, xmlSecNodeDEREncodedKeyValue,
     xmlSecNodeDHGenerator, xmlSecNodeDHKeyValue, xmlSecNodeDHP, xmlSecNodeDHPgenCounter,
     xmlSecNodeDHPublic, xmlSecNodeDHQ, xmlSecNodeDHSeed, xmlSecNodeDSAG, xmlSecNodeDSAKeyValue,
-    xmlSecNodeDSAP, xmlSecNodeDSAQ, xmlSecNodeDSAY, xmlSecNodeECKeyValue, xmlSecNodeNamedCurve,
-    xmlSecNodePublicKey, xmlSecNodeRSAExponent, xmlSecNodeRSAKeyValue, xmlSecNodeRSAModulus,
+    xmlSecNodeDSAP, xmlSecNodeDSAQ, xmlSecNodeDSAX, xmlSecNodeDSAY, xmlSecNodeECKeyValue,
+    xmlSecNodeNamedCurve, xmlSecNodePublicKey, xmlSecNodeRSAExponent, xmlSecNodeRSAKeyValue,
+    xmlSecNodeRSAModulus, xmlSecNodeRSAPrivateExponent, xmlSecNs,
 };
-use super::transforms::klass_text;
+use super::transforms::{OPERATION_NONE, klass_text};
 use super::tree::{XmlNode, c_text, nodes};
 use super::xmltree::{xmlSecAddChild, xmlSecGetDefaultLineFeed, xmlSecGetNextElementNode};
 use super::{contain, free, write_stream};
@@ -349,27 +354,46 @@ fn set_content(node: *mut XmlNode, content: &str) -> Result<(), &'static CStr> {
     nodes::set_content(node, content).map_err(|_| c"xmlNodeSetContent")
 }
 
-/// The key value the core reads from the key-value element `node`, under the
-/// policy of the read with `ctx`.
+/// The key the core reads from the key-value element `node`, under the
+/// policy of the read with `ctx`. A read outside any operation is a key
+/// file's, as libxmlsec1's key stores read theirs, and takes the private
+/// component the core's key-file reader finds; any other read takes the
+/// public key only.
 ///
 /// # Safety
 /// `node` is a live element of a live document; `ctx` is a context.
-unsafe fn read_value(
+unsafe fn read_material(
     here: Here,
     node: *mut XmlNode,
     ctx: *mut XmlSecKeyInfoCtx,
-) -> Result<KeyValueInfo, String> {
+) -> Result<Material, String> {
     // SAFETY: by the caller's contract.
     let pinned = unsafe { read_policy(ctx, here) }.ok_or("the library policy is unavailable")?;
+    // SAFETY: a context.
+    let key_file = unsafe { (*ctx).operation } == OPERATION_NONE;
     let document = xml_sec_libxml2::document::subtree(node, &*pinned.verification)
         .map_err(|error| error.to_string())?;
+    let (resources, dh_group) = (
+        &pinned.verification.resources,
+        pinned.verification.xml.dh_key_value_group,
+    );
     document.with_view(|view| {
-        parse_key_value_child(
-            view.document().root_element(),
-            &pinned.verification.resources,
-            pinned.verification.xml.dh_key_value_group,
-        )
-        .map_err(|error| error.to_string())
+        let element = view.document().root_element();
+        if key_file {
+            read_key_file_value(element, resources, dh_group)
+                .map(|read| Material {
+                    value: read.value,
+                    private: read.private,
+                })
+                .map_err(|error| error.to_string())
+        } else {
+            parse_key_value_child(element, resources, dh_group)
+                .map(|value| Material {
+                    value,
+                    private: None,
+                })
+                .map_err(|error| error.to_string())
+        }
     })
 }
 
@@ -411,8 +435,8 @@ unsafe extern "C" fn xml_read(
             return 0;
         }
         // SAFETY: a live element of a live document.
-        let value = match unsafe { read_value(here, node, ctx) } {
-            Ok(value) if family.holds(&value) => value,
+        let material = match unsafe { read_material(here, node, ctx) } {
+            Ok(material) if family.holds(&material.value) => material,
             Ok(_) => {
                 errors::internal_with(
                     here,
@@ -431,14 +455,14 @@ unsafe extern "C" fn xml_read(
         // group's order is the agreeing key's, and its components were
         // checked as they were read.
         let orderless = matches!(
-            value,
+            material.value,
             KeyValueInfo::Dh {
                 q: None,
                 p: Some(_),
                 ..
             }
         );
-        if !orderless && let Err(error) = value.to_spki_der() {
+        if !orderless && let Err(error) = material.value.to_spki_der() {
             errors::internal_with(
                 here,
                 object_name,
@@ -454,20 +478,15 @@ unsafe extern "C" fn xml_read(
                 errors::internal(here, object_name, c"xmlSecKeyDataCreate");
                 return -1;
             };
-            replace(
-                object,
-                Material {
-                    value,
-                    private: None,
-                },
-            );
+            replace(object, material);
             install_value(here, object_name, key, data, &raw mut (*ctx).key_req)
         }
     })
 }
 
 /// Appends to `parent` the child `name` in `ns` holding the Base64 of
-/// `bytes` between line feeds, as libxmlsec1 writes a key component.
+/// `bytes` between line feeds, as libxmlsec1 writes a key component. The
+/// intermediate texts of a private component are wiped once written.
 ///
 /// # Safety
 /// `parent` is a live element of a live document.
@@ -497,23 +516,36 @@ unsafe fn write_component(
         let encoded = c_text(text).unwrap_or_default();
         // The line feed, the Base64 and the line feed, which libxmlsec1 sets
         // and appends in three calls that end as this one text.
-        let set = set_content(child, &format!("{line_feed}{encoded}{line_feed}"));
+        let content = Zeroizing::new(format!("{line_feed}{encoded}{line_feed}"));
+        let set = set_content(child, &content);
+        // The encoder's text may hold a private component.
+        std::ptr::write_bytes(text, 0, encoded.len());
         free(text.cast());
         set
     }
 }
 
-/// Writes the children of the key-value element `node` for `value`.
+/// Writes the children of the key-value element `node` for `value`, with
+/// `private`, an RSA key's private exponent or a DSA key's X, where
+/// libxmlsec1 writes it: after `Exponent`, between `G` and `Y`.
 ///
 /// # Safety
 /// `node` is a live element of a live document.
-unsafe fn write_value(node: *mut XmlNode, value: &KeyValueInfo) -> Result<(), &'static CStr> {
+unsafe fn write_value(
+    node: *mut XmlNode,
+    value: &KeyValueInfo,
+    private: Option<&[u8]>,
+) -> Result<(), &'static CStr> {
     // SAFETY: by the caller's contract.
     unsafe {
         match value {
             KeyValueInfo::Rsa { modulus, exponent } => {
                 write_component(node, &xmlSecNodeRSAModulus, &xmlSecDSigNs, modulus)?;
-                write_component(node, &xmlSecNodeRSAExponent, &xmlSecDSigNs, exponent)
+                write_component(node, &xmlSecNodeRSAExponent, &xmlSecDSigNs, exponent)?;
+                if let Some(d) = private {
+                    write_component(node, &xmlSecNodeRSAPrivateExponent, &xmlSecNs, d)?;
+                }
+                Ok(())
             }
             KeyValueInfo::Dsa {
                 p: Some(p),
@@ -525,11 +557,13 @@ unsafe fn write_value(node: *mut XmlNode, value: &KeyValueInfo) -> Result<(), &'
                     (&xmlSecNodeDSAP[..], p),
                     (&xmlSecNodeDSAQ[..], q),
                     (&xmlSecNodeDSAG[..], g),
-                    (&xmlSecNodeDSAY[..], y),
                 ] {
                     write_component(node, name, &xmlSecDSigNs, bytes)?;
                 }
-                Ok(())
+                if let Some(x) = private {
+                    write_component(node, &xmlSecNodeDSAX, &xmlSecNs, x)?;
+                }
+                write_component(node, &xmlSecNodeDSAY, &xmlSecDSigNs, y)
             }
             KeyValueInfo::Ec {
                 curve_oid,
@@ -631,24 +665,27 @@ unsafe extern "C" fn xml_write(
             return -1;
         };
         // libxmlsec1 writes RSA's PrivateExponent and DSA's X when the
-        // context asks for the private key and the key holds one. Those
-        // components are not written here, so the request fails before the
-        // node is edited instead of producing a public-only value. EC and DH
-        // values carry no private component in libxmlsec1 either.
+        // context asks for the private key and the key holds one; EC and DH
+        // values carry no private component.
         // SAFETY: a context.
         let private_requested = unsafe { (*ctx).key_req.key_type } & TYPE_PRIVATE != 0;
-        if private_requested
-            && material.private.is_some()
-            && matches!(family, Family::Rsa | Family::Dsa)
-        {
-            errors::other(
-                here,
-                errors::R_INVALID_KEY_DATA,
-                object_name,
-                Some("private key components are not written"),
-            );
-            return -1;
-        }
+        let private = match material.private.as_deref() {
+            Some(der) if private_requested && matches!(family, Family::Rsa | Family::Dsa) => {
+                match key_file_private_component(der) {
+                    Ok(component) => component,
+                    Err(error) => {
+                        let callee = if family == Family::Rsa {
+                            c"xmlSecKeyDataRsaWrite"
+                        } else {
+                            c"xmlSecKeyDataDsaWrite"
+                        };
+                        errors::internal_with(here, object_name, callee, &error.to_string());
+                        return -1;
+                    }
+                }
+            }
+            _ => None,
+        };
         let value = &material.value;
         // A DH value carrying only one of seed and pgenCounter would not read
         // back; the core decides which values are paired.
@@ -661,7 +698,8 @@ unsafe extern "C" fn xml_write(
             return -1;
         }
         // SAFETY: a live element of a live document.
-        if let Err(failed) = unsafe { write_value(node, value) } {
+        if let Err(failed) = unsafe { write_value(node, value, private.as_deref().map(|d| &d[..])) }
+        {
             errors::internal(here, object_name, failed);
             return -1;
         }
