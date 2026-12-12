@@ -5782,6 +5782,10 @@ fn an_xml_store_imports_a_private_rsa_key_value() {
         .expect("the RSA private key is imported");
     assert!(private.usages.allows(KeyUsage::Sign));
     assert!(
+        private.usages.allows(KeyUsage::Decrypt),
+        "an RSA private key also decrypts, as every RSA import grants"
+    );
+    assert!(
         inventory
             .public_keys()
             .iter()

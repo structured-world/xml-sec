@@ -2874,25 +2874,46 @@ impl KeyInventory {
     }
 
     /// Keeps the private key a `keys.xml` entry carried, its PKCS#8 charged
-    /// with the store's decoded material, for `usages` or, when none are
-    /// given, the usages of its family.
+    /// with the store's decoded material, for `usages`. The shared primitive
+    /// already checked the key against its public components, so it is not
+    /// decoded again here.
     #[cfg(feature = "xmldsig-sign")]
-    fn push_xml_private_key(
-        &mut self,
-        name: String,
-        der: PrivateKeyDer,
-        usages: Option<KeyUsages>,
-    ) -> Result<(), KeyStoreError> {
-        let usages = match usages {
-            Some(usages) => usages,
-            None => PrivateKeyIdentity::decode(&der)?.automatic_usages(),
-        };
+    fn push_xml_private_key(&mut self, name: String, der: PrivateKeyDer, usages: KeyUsages) {
         self.private_keys.push(StoredPrivateKey {
             name,
             pkcs8_der: der,
             usages,
             certificate_chain: Vec::new(),
             has_matching_leaf: false,
+        });
+    }
+
+    /// Keeps the public key value a `keys.xml` entry carried, checked with
+    /// the store's `session`, for verification and, for RSA, encryption.
+    fn push_xml_public_value(
+        &mut self,
+        name: String,
+        value: KeyValueInfo,
+        session: &crate::xmldsig::pkix::CertificateSession,
+    ) -> Result<(), KeyStoreError> {
+        let is_rsa =
+            crate::xmldsig::keys::supported_key_value_is_rsa(session, &value).map_err(|error| {
+                key_import_error(error, || {
+                    KeyStoreError::Invalid("invalid public KeyValue".into())
+                })
+            })?;
+        let usages = if is_rsa {
+            KeyUsages::VERIFY.union(KeyUsages::ENCRYPT)
+        } else {
+            KeyUsages::VERIFY
+        };
+        let mut key_info = KeyInfo::default();
+        key_info.sources.push(KeyInfoSource::KeyName(name.clone()));
+        key_info.sources.push(KeyInfoSource::KeyValue(value));
+        self.public_keys.push(StoredPublicKey {
+            name,
+            key_info,
+            usages,
         });
         Ok(())
     }
@@ -2945,35 +2966,7 @@ impl KeyInventory {
                     usages,
                 });
             }
-            ParsedMaterial::Public(value) => {
-                let mut key_info = KeyInfo::default();
-                key_info.sources.push(KeyInfoSource::KeyName(name.clone()));
-                key_info.sources.push(KeyInfoSource::KeyValue(value));
-                let is_rsa = key_info
-                    .sources
-                    .iter()
-                    .find_map(|source| match source {
-                        KeyInfoSource::KeyValue(value) => Some(value),
-                        _ => None,
-                    })
-                    .ok_or_else(|| KeyStoreError::Invalid("invalid public KeyValue".into()))?;
-                let is_rsa = crate::xmldsig::keys::supported_key_value_is_rsa(session, is_rsa)
-                    .map_err(|error| {
-                        key_import_error(error, || {
-                            KeyStoreError::Invalid("invalid public KeyValue".into())
-                        })
-                    })?;
-                let usages = if is_rsa {
-                    KeyUsages::VERIFY.union(KeyUsages::ENCRYPT)
-                } else {
-                    KeyUsages::VERIFY
-                };
-                self.public_keys.push(StoredPublicKey {
-                    name,
-                    key_info,
-                    usages,
-                });
-            }
+            ParsedMaterial::Public(value) => self.push_xml_public_value(name, value, session)?,
             ParsedMaterial::Dsa {
                 public,
                 #[cfg(feature = "xmldsig-sign")]
@@ -2982,7 +2975,7 @@ impl KeyInventory {
                 let key_info = dsa_store_key_info(&name, public, session)?;
                 #[cfg(feature = "xmldsig-sign")]
                 if let Some(der) = private {
-                    self.push_xml_private_key(name.clone(), der, Some(KeyUsages::SIGN))?;
+                    self.push_xml_private_key(name.clone(), der, KeyUsages::SIGN);
                 }
                 self.public_keys.push(StoredPublicKey {
                     name,
@@ -2997,7 +2990,9 @@ impl KeyInventory {
             } => {
                 #[cfg(feature = "xmldsig-sign")]
                 if let Some(der) = private {
-                    self.push_xml_private_key(name.clone(), der, None)?;
+                    // An RSA private key's automatic usages, without a decode.
+                    let usages = KeyUsages::SIGN.union(KeyUsages::DECRYPT);
+                    self.push_xml_private_key(name.clone(), der, usages);
                 }
                 self.insert_xml_material(name, ParsedMaterial::Public(public), resources, session)?;
             }
