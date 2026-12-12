@@ -171,13 +171,18 @@ static xmlNodePtr signature_of(xmlDocPtr doc) {
     return xmlSecFindNode(xsDocGetRootElement(doc), xmlSecNodeSignature, xmlSecDSigNs);
 }
 
+/* The signatures one library signs for the other to verify that did not go
+ * through: every one of them must, so any fails the program. */
+static int exchange_failures = 0;
+
 /* Verifies `doc` with the public key of `method`, or, when `method` is NULL,
  * with the key its DEREncodedKeyValue holds, the only key data enabled as
- * the donor's runner enables it. */
-static void verify(xmlDocPtr doc, const struct method *method) {
+ * the donor's runner enables it; whether the signature verified. */
+static int verify(xmlDocPtr doc, const struct method *method) {
     xmlSecKeysMngrPtr mngr = manager(method);
     xmlSecDSigCtxPtr ctx = xmlSecDSigCtxCreate(mngr);
     int ret;
+    int verified;
     if (method == NULL) {
         xmlSecPtrListAdd(&(ctx->keyInfoReadCtx.enabledKeyData),
                          (void *)xmlSecKeyDataDEREncodedKeyValueId);
@@ -186,8 +191,10 @@ static void verify(xmlDocPtr doc, const struct method *method) {
     ret = xmlSecDSigCtxVerify(ctx, signature_of(doc));
     printf("  verify: %d status=%s reason=%s\n", ret, xmlSecDSigCtxGetStatusString(ctx->status),
            xmlSecDSigCtxGetFailureReasonString(ctx->failureReason));
+    verified = ret == 0 && ctx->status == xmlSecDSigStatusSucceeded;
     xmlSecDSigCtxDestroy(ctx);
     xmlSecKeysMngrDestroy(mngr);
+    return verified;
 }
 
 /* The donor's signature `VECTORS<stem>.xml`, verified as `method`'s. */
@@ -204,12 +211,14 @@ static void vector(const char *stem, const struct method *method) {
 }
 
 /* The donor's template `VECTORS<stem>.tmpl` signed with the private key of
- * `method`; the signed document, or NULL. */
-static xmlDocPtr sign(const char *stem, const struct method *method) {
+ * `method`; the document, or NULL when the template is missing, with
+ * `*succeeded` set when the signing succeeded. */
+static xmlDocPtr sign(const char *stem, const struct method *method, int *succeeded) {
     char path[512];
     xmlDocPtr doc;
     xmlSecDSigCtxPtr ctx;
     int ret;
+    *succeeded = 0;
     snprintf(path, sizeof(path), VECTORS "%s.tmpl", stem);
     doc = document(path);
     if (doc == NULL) {
@@ -221,6 +230,7 @@ static xmlDocPtr sign(const char *stem, const struct method *method) {
      * order of evaluation C leaves open. */
     ret = xmlSecDSigCtxSign(ctx, signature_of(doc));
     printf("  sign: %d status=%s\n", ret, xmlSecDSigCtxGetStatusString(ctx->status));
+    *succeeded = ret == 0 && ctx->status == xmlSecDSigStatusSucceeded;
     xmlSecDSigCtxDestroy(ctx);
     return doc;
 }
@@ -238,8 +248,9 @@ static void dump(xmlDocPtr doc) {
  * `written`, and prints it: EdDSA signs deterministically. */
 static void deterministic(const char *stem, const struct method *method, int written) {
     xmlDocPtr doc;
+    int succeeded;
     printf("sign %s\n", stem);
-    doc = sign(stem, method);
+    doc = sign(stem, method, &succeeded);
     if (doc != NULL) {
         verify(doc, method);
         if (written) {
@@ -251,24 +262,30 @@ static void deterministic(const char *stem, const struct method *method, int wri
 }
 
 /* Signs the template of `method` with its private key, verifies the result
- * and writes it into `directory` for the other library. */
+ * and writes it into `directory` for the other library; each step must
+ * succeed. */
 static void exchange(const struct method *method, const char *directory) {
     char path[512];
     xmlChar *text = NULL;
     int size = 0;
+    int succeeded;
     FILE *file;
     xmlDocPtr doc;
     printf("sign %s\n", method->vector);
-    doc = sign(method->vector, method);
+    doc = sign(method->vector, method, &succeeded);
     if (doc == NULL) {
+        ++exchange_failures;
         return;
     }
-    verify(doc, method);
+    if (!verify(doc, method) || !succeeded) {
+        ++exchange_failures;
+    }
     snprintf(path, sizeof(path), "%s/%s.xml", directory, method->vector);
     xsDocDumpMemory(doc, &text, &size);
     file = fopen(path, "wb");
     if (file == NULL || fwrite(text, 1, (size_t)size, file) != (size_t)size) {
         printf("  not written\n");
+        ++exchange_failures;
     }
     if (file != NULL) {
         fclose(file);
@@ -303,7 +320,8 @@ static void key_data(const struct method *method) {
     }
 }
 
-/* Verifies what the other library signed, in `directory`. */
+/* Verifies what the other library signed, in `directory`: every document
+ * must be there and verify. */
 static void verify_exchanged(const char *directory) {
     size_t i;
     for (i = 0; i < sizeof(exchanged) / sizeof(exchanged[0]); ++i) {
@@ -312,10 +330,14 @@ static void verify_exchanged(const char *directory) {
         printf("exchanged %s\n", exchanged[i].vector);
         snprintf(path, sizeof(path), "%s/%s.xml", directory, exchanged[i].vector);
         doc = document(path);
-        if (doc != NULL) {
-            verify(doc, &exchanged[i]);
-            xsFreeDoc(doc);
+        if (doc == NULL) {
+            ++exchange_failures;
+            continue;
         }
+        if (!verify(doc, &exchanged[i])) {
+            ++exchange_failures;
+        }
+        xsFreeDoc(doc);
     }
 }
 
@@ -393,5 +415,9 @@ int main(int argc, char **argv) {
     xmlSecCryptoShutdown();
     xmlSecCryptoAppShutdown();
     xmlSecShutdown();
+    if (exchange_failures != 0) {
+        printf("%d exchanged signatures failed\n", exchange_failures);
+        return 1;
+    }
     return 0;
 }

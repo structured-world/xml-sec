@@ -1024,7 +1024,10 @@ impl ProgramPair<'_> {
         )
         .map_err(named)?;
         let mut lines = self.agree(source, &name, "", &expected, &printed)?;
-        if has_entries(&my_documents) || has_entries(&their_documents) {
+        // A side that writes nothing has nothing to exchange, as the release
+        // oracle for master-only methods; a side that fails to write what it
+        // signs has already failed its own run.
+        if has_entries(&my_documents) && has_entries(&their_documents) {
             // What one library signed, the other verifies: run with `verify`
             // and the other side's directory, both must print the same.
             let verify = PathBuf::from(VERIFY_ARGUMENT);
