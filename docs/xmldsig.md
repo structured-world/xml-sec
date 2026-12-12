@@ -849,8 +849,9 @@ as upstream libxmlsec1 uses them; the draft is not yet an RFC and may still chan
 `http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#` identifiers of libxmlsec1 1.3.13 are not
 recognized. Compilation alone does not grant
 permission: signing and verification require an explicit algorithm allowlist in the immutable
-operation policy. The libxmlsec1-compatible C library and the `xmlsec1` command add them to
-their policy, as libxmlsec1 offers them when built with them. PKCS#8 and SPKI use RFC 9881/RFC 9909 encodings. ML-DSA import accepts
+operation policy. The `XmlSecCompatible` profile verifies every one the provider supports, as
+libxmlsec1 does when built with them; the libxmlsec1-compatible C library takes them from that
+profile and signs with them as well, and the `xmlsec1` command admits them. PKCS#8 and SPKI use RFC 9881/RFC 9909 encodings. ML-DSA import accepts
 seed-only, expanded-only, and consistent seed-plus-expanded keys; expanded imports are checked
 before signing. See [the maintained `RustCrypto` patch](ml-dsa-patch.md) for provenance,
 validation, and reproduction. These key primitives are dispatched through `CryptoProvider`.

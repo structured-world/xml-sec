@@ -429,6 +429,51 @@ macro_rules! ml_pipeline_test {
 
 #[cfg(feature = "experimental-pq")]
 #[test]
+fn only_the_libxmlsec1_compatible_profile_verifies_pq_signatures() {
+    use xml_sec::policy::{PolicyCompileContext, PolicyCompiler, PolicyProfile};
+    use xml_sec::provider::RustCryptoProvider;
+    use xml_sec::xmldsig::{PqAlgorithm, SignatureAlgorithm};
+    // libxmlsec1 verifies ML-DSA and SLH-DSA when built with them, so the
+    // profile that equals it admits every one the provider has; compiling
+    // them in grants nothing to the other profiles, which keep them to an
+    // explicit allowlist.
+    let verified = |profile| {
+        PolicyCompiler::new(profile, &RustCryptoProvider, None)
+            .unwrap()
+            .compile(&PolicyCompileContext {
+                external_resources: false,
+                target_evidence: true,
+            })
+            .unwrap()
+            .verification()
+            .unwrap()
+            .signature_algorithms
+            .clone()
+            .unwrap_or_default()
+    };
+    let compatible = verified(PolicyProfile::XmlSecCompatible);
+    for algorithm in PqAlgorithm::ALL {
+        assert!(
+            compatible.contains(&SignatureAlgorithm::PostQuantum(algorithm)),
+            "{algorithm:?}"
+        );
+    }
+    for profile in [
+        PolicyProfile::Modern,
+        PolicyProfile::SecureSaml,
+        PolicyProfile::XadesConformant,
+    ] {
+        assert!(
+            !verified(profile)
+                .iter()
+                .any(|method| matches!(method, SignatureAlgorithm::PostQuantum(_))),
+            "{profile:?}"
+        );
+    }
+}
+
+#[cfg(feature = "experimental-pq")]
+#[test]
 fn pq_signature_whitespace_uses_the_operation_document_budget() {
     use xml_sec::policy::{SigningPolicy, VerificationPolicy};
     use xml_sec::xmldsig::{

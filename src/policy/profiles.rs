@@ -609,7 +609,10 @@ fn verification_profile(
                 || (conformant && SHA1_SIGNATURES.contains(a))
                 || (a.signing_allowed() && a.hmac_output_bits().is_none_or(|bits| bits >= 256))
         })
-        .filter(|a| !matches!(a, SignatureAlgorithm::PostQuantum(_)))
+        // Compiling the post-quantum methods in grants nothing: only the
+        // profile that equals libxmlsec1 verifies them, as libxmlsec1 does
+        // when built with them.
+        .filter(|a| compatibility || !matches!(a, SignatureAlgorithm::PostQuantum(_)))
         .collect();
     let digests: BTreeSet<_> = DigestAlgorithm::ALL
         .into_iter()
