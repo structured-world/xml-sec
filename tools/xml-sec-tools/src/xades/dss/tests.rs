@@ -33,9 +33,15 @@ fn a_fetch_waits_out_a_burst_of_maven_central_rate_limits() {
         args.iter().any(|arg| arg == "--retry-all-errors"),
         "{args:?}"
     );
-    // A stalled attempt is cut off, so the retry ceiling plus one attempt
-    // bounds the whole call.
-    assert!(ceiling + attempt <= 900, "{ceiling} + {attempt} seconds");
+    // curl admits a retry until the ceiling, then still sleeps its backoff,
+    // the longest being the last, before an attempt it cuts off: the three
+    // together end the call within the deadline every logged command runs
+    // under, so the call fails on its own terms rather than being killed.
+    let last_backoff = 1_u64 << (retries - 1);
+    assert!(
+        ceiling + last_backoff + attempt <= super::super::process::DEADLINE.as_secs(),
+        "{ceiling} + {last_backoff} + {attempt} seconds"
+    );
     assert!(value("--connect-timeout").is_some_and(|connect| connect <= attempt));
 }
 

@@ -875,6 +875,56 @@ fn a_read_before_the_operation_is_known_leaves_the_limits_to_the_run() {
 }
 
 #[test]
+fn a_context_read_under_another_revision_is_read_again_by_the_run() {
+    // A method read under one policy revision and run under a stricter one,
+    // after the standalone transform joins a context created since, is read
+    // again under the run's revision rather than kept from the earlier read.
+    use super::super::xmlSecTransformCreate;
+    use crate::ffi::strings::{xmlSecDSigNs, xmlSecNodeSignatureMethod};
+    use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc};
+    own_process();
+    let (_, public) = signing_keys!("eddsa", "eddsa-ed25519");
+    let padded = format!("Y3R4{}", " ".repeat(4096));
+    let xml = signature_document(super::eddsa_ed25519ctx, Some(&padded), None);
+    let message = b"the signed bytes";
+    let doc = parse(&xml);
+    // SAFETY: every object is created and released here.
+    unsafe {
+        let reading = xmlSecTransformCtxCreate();
+        let transform = xmlSecTransformCreate(super::eddsa_ed25519ctx());
+        let method = crate::ffi::xmltree::xmlSecFindNode(
+            xsDocGetRootElement(doc).cast(),
+            xmlSecNodeSignatureMethod.as_ptr(),
+            xmlSecDSigNs.as_ptr(),
+        );
+        (*transform).operation = OPERATION_VERIFY;
+        (*transform).here_node = method;
+        assert_eq!(super::read_node(transform, method, reading), 0);
+        xmlSecTransformCtxDestroy(reading);
+        policy::republish(
+            |verification| verification.resources.max_xml_document_bytes = 1024,
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        let running = xmlSecTransformCtxCreate();
+        assert_eq!(
+            super::super::ctx::xmlSecTransformCtxAppend(running, transform),
+            0
+        );
+        let key = key(public);
+        assert_eq!(xmlSecTransformSetKey(transform, key.cast()), 0);
+        assert_eq!(
+            xmlSecTransformCtxBinaryExecute(running, message.as_ptr(), message.len()),
+            -1,
+            "the run's limit refuses the context"
+        );
+        xmlSecTransformCtxDestroy(running);
+        xmlSecKeyDestroy(key);
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
 fn a_method_with_contexts_it_cannot_take_fails_its_read() {
     // Two contexts, or a nonempty context on pure Ed25519, which takes none
     // (RFC 8032 section 5.1), fail the method's read rather than being

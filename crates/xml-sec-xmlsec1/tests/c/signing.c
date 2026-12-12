@@ -171,9 +171,11 @@ static xmlNodePtr signature_of(xmlDocPtr doc) {
     return xmlSecFindNode(xsDocGetRootElement(doc), xmlSecNodeSignature, xmlSecDSigNs);
 }
 
-/* The signatures one library signs for the other to verify that did not go
- * through: every one of them must, so any fails the program. */
-static int exchange_failures = 0;
+/* The cases whose outcome was not the expected one: a positive case whose
+ * input is missing, or that does not sign, verify or write, and a negative
+ * one that verifies. Any fails the program, so both sides failing alike
+ * never passes the comparison. */
+static int failures = 0;
 
 /* Verifies `doc` with the public key of `method`, or, when `method` is NULL,
  * with the key its DEREncodedKeyValue holds, the only key data enabled as
@@ -197,17 +199,22 @@ static int verify(xmlDocPtr doc, const struct method *method) {
     return verified;
 }
 
-/* The donor's signature `VECTORS<stem>.xml`, verified as `method`'s. */
-static void vector(const char *stem, const struct method *method) {
+/* The donor's signature `VECTORS<stem>.xml`, verified as `method`'s; it must
+ * verify when `valid`, and must not otherwise. */
+static void vector(const char *stem, const struct method *method, int valid) {
     char path[512];
     xmlDocPtr doc;
     printf("vector %s\n", stem);
     snprintf(path, sizeof(path), VECTORS "%s.xml", stem);
     doc = document(path);
-    if (doc != NULL) {
-        verify(doc, method);
-        xsFreeDoc(doc);
+    if (doc == NULL) {
+        ++failures;
+        return;
     }
+    if (verify(doc, method) != valid) {
+        ++failures;
+    }
+    xsFreeDoc(doc);
 }
 
 /* The donor's template `VECTORS<stem>.tmpl` signed with the private key of
@@ -244,21 +251,24 @@ static void dump(xmlDocPtr doc) {
 }
 
 /* Signs the template `stem` with `method`'s private key, verifies the result
- * with its public key, and with the key it wrote into its KeyInfo when
- * `written`, and prints it: EdDSA signs deterministically. */
+ * with its public key, and prints it: EdDSA signs deterministically. Signing
+ * and that verification must succeed. When `written` is not negative, the
+ * result is also verified with the KeyInfo it carries, which must verify
+ * when `written` is set and must not otherwise. */
 static void deterministic(const char *stem, const struct method *method, int written) {
     xmlDocPtr doc;
     int succeeded;
     printf("sign %s\n", stem);
     doc = sign(stem, method, &succeeded);
-    if (doc != NULL) {
-        verify(doc, method);
-        if (written) {
-            verify(doc, NULL);
-        }
-        dump(doc);
-        xsFreeDoc(doc);
+    if (doc == NULL) {
+        ++failures;
+        return;
     }
+    if (!succeeded || !verify(doc, method) || (written >= 0 && verify(doc, NULL) != written)) {
+        ++failures;
+    }
+    dump(doc);
+    xsFreeDoc(doc);
 }
 
 /* Signs the template of `method` with its private key, verifies the result
@@ -269,26 +279,30 @@ static void exchange(const struct method *method, const char *directory) {
     xmlChar *text = NULL;
     int size = 0;
     int succeeded;
+    int written;
     FILE *file;
     xmlDocPtr doc;
     printf("sign %s\n", method->vector);
     doc = sign(method->vector, method, &succeeded);
     if (doc == NULL) {
-        ++exchange_failures;
+        ++failures;
         return;
     }
     if (!verify(doc, method) || !succeeded) {
-        ++exchange_failures;
+        ++failures;
     }
     snprintf(path, sizeof(path), "%s/%s.xml", directory, method->vector);
     xsDocDumpMemory(doc, &text, &size);
     file = fopen(path, "wb");
-    if (file == NULL || fwrite(text, 1, (size_t)size, file) != (size_t)size) {
-        printf("  not written\n");
-        ++exchange_failures;
+    written = file != NULL && fwrite(text, 1, (size_t)size, file) == (size_t)size;
+    /* A buffered write that fwrite reports complete may still fail when
+     * fclose flushes it. */
+    if (file != NULL && fclose(file) != 0) {
+        written = 0;
     }
-    if (file != NULL) {
-        fclose(file);
+    if (!written) {
+        printf("  not written\n");
+        ++failures;
     }
     xsFree(text);
     xsFreeDoc(doc);
@@ -331,11 +345,11 @@ static void verify_exchanged(const char *directory) {
         snprintf(path, sizeof(path), "%s/%s.xml", directory, exchanged[i].vector);
         doc = document(path);
         if (doc == NULL) {
-            ++exchange_failures;
+            ++failures;
             continue;
         }
         if (!verify(doc, &exchanged[i])) {
-            ++exchange_failures;
+            ++failures;
         }
         xsFreeDoc(doc);
     }
@@ -367,8 +381,8 @@ int main(int argc, char **argv) {
             key_data(&eddsa[2 * i]);
         }
         for (i = 0; i < sizeof(eddsa) / sizeof(eddsa[0]); ++i) {
-            vector(eddsa[i].vector, &eddsa[i]);
-            deterministic(eddsa[i].vector, &eddsa[i], 0);
+            vector(eddsa[i].vector, &eddsa[i], 1);
+            deterministic(eddsa[i].vector, &eddsa[i], -1);
         }
 
         /* The contexts are master's SignatureContext, ML-DSA and SLH-DSA
@@ -377,32 +391,35 @@ int main(int argc, char **argv) {
         if (XS_MASTER_BEHAVIOR) {
         XS_MASTER_BEGIN();
         /* The key the document carries in a DEREncodedKeyValue verifies it. */
-        vector("enveloping-sha256-eddsa-ed25519-der-encoded-key-value", NULL);
-        vector("enveloping-sha256-eddsa-ed448-der-encoded-key-value", NULL);
-        deterministic("enveloping-sha256-eddsa-ed25519-der-encoded-key-value", &eddsa[0], 1);
-        deterministic("enveloping-sha256-eddsa-ed448-der-encoded-key-value", &eddsa[2], 1);
+        vector("enveloping-sha256-eddsa-ed25519-der-encoded-key-value", NULL, 1);
+        vector("enveloping-sha256-eddsa-ed448-der-encoded-key-value", NULL, 1);
+        /* A key loaded from PEM carries no DER for the template's empty
+         * DEREncodedKeyValue: master leaves it empty, so the signed document
+         * names no key of its own. */
+        deterministic("enveloping-sha256-eddsa-ed25519-der-encoded-key-value", &eddsa[0], 0);
+        deterministic("enveloping-sha256-eddsa-ed448-der-encoded-key-value", &eddsa[2], 0);
         for (i = 0; i < post_quantum_count; ++i) {
             key_data(&post_quantum[i]);
-            vector(post_quantum[i].vector, &post_quantum[i]);
+            vector(post_quantum[i].vector, &post_quantum[i], 1);
         }
         for (i = 0; i < sizeof(contexts) / sizeof(contexts[0]); ++i) {
             char stem[256];
             snprintf(stem, sizeof(stem), "%s-with-signature-context", contexts[i].vector);
-            vector(stem, &contexts[i]);
+            vector(stem, &contexts[i], 1);
             snprintf(stem, sizeof(stem), "%s-with-object-signature-context", contexts[i].vector);
-            vector(stem, &contexts[i]);
+            vector(stem, &contexts[i], 1);
         }
         /* A signature may carry one context only. */
         vector("enveloped-sha512-mldsa44-with-two-signature-contexts-in-signature-method",
-               &post_quantum[0]);
+               &post_quantum[0], 0);
         vector("enveloped-sha512-mldsa44-with-two-signature-contexts-in-signature-method-and-object",
-               &post_quantum[0]);
+               &post_quantum[0], 0);
         vector("enveloped-sha512-slhdsa-sha2-128s-with-two-signature-contexts-in-objects",
-               &post_quantum[4]);
+               &post_quantum[4], 0);
         deterministic("enveloped-sha256-eddsa-ed25519ctx-with-signature-context", &contexts[0],
-                      0);
+                      -1);
         deterministic("enveloped-sha256-eddsa-ed25519ctx-with-object-signature-context",
-                      &contexts[0], 0);
+                      &contexts[0], -1);
         if (argc == 2) {
             for (i = 0; i < sizeof(exchanged) / sizeof(exchanged[0]); ++i) {
                 exchange(&exchanged[i], argv[1]);
@@ -415,8 +432,8 @@ int main(int argc, char **argv) {
     xmlSecCryptoShutdown();
     xmlSecCryptoAppShutdown();
     xmlSecShutdown();
-    if (exchange_failures != 0) {
-        printf("%d exchanged signatures failed\n", exchange_failures);
+    if (failures != 0) {
+        printf("%d cases failed\n", failures);
         return 1;
     }
     return 0;

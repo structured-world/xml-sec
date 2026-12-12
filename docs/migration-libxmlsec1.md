@@ -45,7 +45,7 @@ transforms and key data of a context narrow further on top.
 
 The EdDSA, ML-DSA and SLH-DSA klasses (`xmlSecKeyDataEdDSAId`,
 `xmlSecTransformEdDSAEd25519Id`, `xmlSecTransformMLDSA44Id`,
-`xmlSecTransformSLHDSA_SHA2_128fId` and the rest of their families) take
+`xmlSecTransformSLHDSA_SHA2_128f_Id` and the rest of their families) take
 master's names and URIs. Their keys load from PEM, DER, PKCS#8, PKCS#12 and
 certificates; a key's size is its public key in bits, as OpenSSL reports it.
 The library policy admits the ML-DSA and SLH-DSA methods from the

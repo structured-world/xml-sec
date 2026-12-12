@@ -430,15 +430,24 @@ macro_rules! ml_pipeline_test {
 #[cfg(feature = "experimental-pq")]
 #[test]
 fn only_the_libxmlsec1_compatible_profile_verifies_pq_signatures() {
-    use xml_sec::policy::{PolicyCompileContext, PolicyCompiler, PolicyProfile};
+    use xml_sec::policy::{
+        Instant, PolicyCompileContext, PolicyCompiler, PolicyProfile, PolicyValidity,
+    };
     use xml_sec::provider::RustCryptoProvider;
     use xml_sec::xmldsig::{PqAlgorithm, SignatureAlgorithm};
     // libxmlsec1 verifies ML-DSA and SLH-DSA when built with them, so the
     // profile that equals it admits every one the provider has; compiling
     // them in grants nothing to the other profiles, which keep them to an
-    // explicit allowlist.
+    // explicit allowlist, the legacy verification profile included.
     let verified = |profile| {
-        PolicyCompiler::new(profile, &RustCryptoProvider, None)
+        let validity = (profile == PolicyProfile::LegacyVerify).then(|| PolicyValidity {
+            authorization_id: "test-grant".into(),
+            authority: "caller".into(),
+            reason: "local interoperability".into(),
+            not_before: Instant::new(0, 0).unwrap(),
+            expires_at: Instant::new(i64::from(i32::MAX), 0).unwrap(),
+        });
+        PolicyCompiler::new(profile, &RustCryptoProvider, validity)
             .unwrap()
             .compile(&PolicyCompileContext {
                 external_resources: false,
@@ -462,6 +471,7 @@ fn only_the_libxmlsec1_compatible_profile_verifies_pq_signatures() {
         PolicyProfile::Modern,
         PolicyProfile::SecureSaml,
         PolicyProfile::XadesConformant,
+        PolicyProfile::LegacyVerify,
     ] {
         assert!(
             !verified(profile)

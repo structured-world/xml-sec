@@ -104,12 +104,15 @@ pub(crate) unsafe fn private_pkcs8<'a>(
 }
 
 /// How `readNode` read the `SignatureContext` of a signature transform.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum ContextRead {
     /// No element was read: the method takes the empty context.
     Unread,
-    /// Read under the policy of this side.
-    Under(Side),
+    /// Read under the policy of `side` in `revision`, which this holds, so a
+    /// run under another revision is told apart and reads it again.
+    Under {
+        side: Side,
+        revision: policy::Pinned,
+    },
     /// Read before the operation was known and refused only by the limits of
     /// the side guessed for it: the run reads it under its own side.
     Deferred,
@@ -520,7 +523,10 @@ unsafe extern "C" fn read_node(
         match unsafe { context_of(node, pinned.of(side)) } {
             Ok(context) => {
                 signature.context = context;
-                signature.context_read = ContextRead::Under(side);
+                signature.context_read = ContextRead::Under {
+                    side,
+                    revision: pinned,
+                };
                 0
             }
             // A method read before its operation is known may be refused by
@@ -859,7 +865,7 @@ unsafe extern "C" fn execute(
             };
             // SAFETY: a non-null context, as above.
             let flags = unsafe { (*ctx).flags };
-            match RunPolicy::admit(pinned, object.operation, algorithm, flags) {
+            match RunPolicy::admit(pinned.clone(), object.operation, algorithm, flags) {
                 Ok(run) => signature.policy = Some(run),
                 Err(violation) => {
                     errors::report(
@@ -872,13 +878,17 @@ unsafe extern "C" fn execute(
                     return -1;
                 }
             }
-            // A context read before the operation was known is read again
-            // under the policy of the side the run serves.
+            // A context read before the operation was known, or under another
+            // revision than the run's, is read again under the policy of the
+            // side the run serves in the run's revision.
             if let Some(run) = signature.policy.as_ref() {
                 let (operation, side) = run.operation();
-                let reread = match signature.context_read {
+                let reread = match &signature.context_read {
                     ContextRead::Unread => false,
-                    ContextRead::Under(read) => read != side,
+                    ContextRead::Under {
+                        side: read,
+                        revision,
+                    } => *read != side || !revision.of(side).same(pinned.of(side)),
                     ContextRead::Deferred => true,
                 };
                 if reread {
@@ -891,7 +901,10 @@ unsafe extern "C" fn execute(
                     match unsafe { context_of(object.here_node, operation) } {
                         Ok(context) => {
                             signature.context = context;
-                            signature.context_read = ContextRead::Under(side);
+                            signature.context_read = ContextRead::Under {
+                                side,
+                                revision: pinned,
+                            };
                         }
                         Err((reason, message)) => {
                             errors::report(

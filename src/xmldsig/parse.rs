@@ -2935,9 +2935,10 @@ pub(crate) fn parse_x509_data_in_session(
                 info.subject_names.push(subject_name);
             }
             (Some(XMLDSIG_NS), "X509IssuerSerial") => {
-                ensure_x509_data_entry_budget(&info)?;
+                // An ignored pair is no entry, as an ignored empty value is not.
                 if let Some(issuer_serial) = parse_x509_issuer_serial(child, xml.empty_x509_values)?
                 {
+                    ensure_x509_data_entry_budget(&info)?;
                     info.issuer_serials.push(issuer_serial);
                 }
             }
@@ -5465,12 +5466,14 @@ BA== </Modulus>
     fn an_ignored_empty_value_takes_no_x509_data_entry() {
         // An ignored empty value is no entry: after the entry limit is
         // reached by populated values, a trailing empty one still parses,
-        // as it does when placed first.
+        // as it does when placed first; an issuer serial with an empty
+        // component as well.
         use crate::policy::{EmptyX509Values, ResourcePolicy, XmlInputPolicy};
         let skis = "<X509SKI>AQ==</X509SKI>".repeat(MAX_X509_DATA_ENTRY_COUNT);
         let xml = format!(
             "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
-             {skis}<X509SKI/></X509Data></KeyInfo>"
+             {skis}<X509SKI/><X509IssuerSerial><X509IssuerName/>\
+             <X509SerialNumber>1</X509SerialNumber></X509IssuerSerial></X509Data></KeyInfo>"
         );
         let doc = Document::parse(&xml).unwrap();
         let resources = ResourcePolicy::default();
