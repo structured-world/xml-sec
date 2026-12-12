@@ -15,6 +15,7 @@ use xml_sec::xmldsig::{
 /// allocator does.
 pub struct RefusingStateProvider {
     allowed: AtomicUsize,
+    begun: AtomicUsize,
     finalized: AtomicUsize,
 }
 
@@ -22,8 +23,14 @@ impl RefusingStateProvider {
     pub fn after(allowed: usize) -> Self {
         Self {
             allowed: AtomicUsize::new(allowed),
+            begun: AtomicUsize::new(0),
             finalized: AtomicUsize::new(0),
         }
+    }
+
+    /// Digest states requested so far, refused ones included.
+    pub fn begun(&self) -> usize {
+        self.begun.load(Relaxed)
     }
 
     /// Provider finalizations so far.
@@ -69,6 +76,7 @@ impl CryptoProvider for RefusingStateProvider {
         algorithm: DigestAlgorithm,
         memory: &Memory,
     ) -> Result<Box<dyn DigestState + '_>, ProviderError> {
+        self.begun.fetch_add(1, Relaxed);
         let remaining = self
             .allowed
             .load(Relaxed)

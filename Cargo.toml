@@ -360,7 +360,8 @@ x448 = { version = "0.14.0-pre.12", default-features = false, features = ["stati
 signature = { version = "3", optional = true }
 subtle = { version = "2", default-features = false, optional = true }
 getrandom = { version = "0.4", features = ["sys_rng"], optional = true }
-zeroize = { version = "1", optional = true }
+# 1.9 redacts `Zeroizing` in Debug output; earlier releases print the secret.
+zeroize = { version = "1.9", optional = true }
 # Each cipher wipes the key schedule it expands from a key when dropped.
 aes = { version = "0.9.2", features = ["zeroize"], optional = true }
 aes-gcm = { version = "0.11.1", features = ["zeroize"], optional = true }
@@ -377,8 +378,9 @@ structured-asn1 = { version = "0.34", default-features = false, features = ["all
 # RSAES-PKCS1-v1_5 implicit rejection and the RSASSA-PKCS1-v1_5 check of a
 # DigestInfo without parameters.
 structured-pkix = { version = "0.34", default-features = false, features = ["alloc"], optional = true }
-# PKCS#12 containers and their password engine, OpenSSL traditional private keys.
-structured-cms = { version = "0.34", default-features = false, features = ["alloc"], optional = true }
+# PKCS#12 containers and their password engine, OpenSSL traditional private keys
+# and private keys from their components (0.34.3).
+structured-cms = { version = "0.34.3", default-features = false, features = ["alloc"], optional = true }
 tinyvec = { version = "1.13", optional = true }
 # `pem` is RFC 7468 decoding of caller key and certificate text.
 der = { version = "0.8", default-features = false, features = ["alloc", "pem"], optional = true }

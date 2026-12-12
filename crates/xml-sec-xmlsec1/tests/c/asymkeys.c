@@ -1,7 +1,9 @@
 /* The RSA, DSA and EC key-data klasses of the default crypto library as a
  * libxmlsec1 caller uses them: the klasses' identities, reading a public key
  * from its KeyValue child, the key's size, type and dumps, refusing a second
- * value, duplicating, and writing the key back under the key requirements.
+ * value, duplicating, and writing the key back under the key requirements;
+ * an RSA and a DSA private key written with their private components and
+ * read back as a key file is read.
  * Built against the libxmlsec1 oracle with its default crypto library and
  * against this crate, both must print the same. Failures whose reports name
  * the implementation's own reader print their result only. */
@@ -264,6 +266,69 @@ static void der(const char *label, const char *prefix, const char *body, const c
     xsFreeDoc(doc);
 }
 
+/* The private key in the PEM file `path`, opened with `pwd`; NULL when the
+ * file is unreadable or the key does not load. */
+static xmlSecKeyPtr load_private(const char *path, const char *pwd) {
+    static xmlSecByte bytes[1 << 14];
+    size_t size;
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) {
+        printf("  missing key file %s\n", path);
+        return NULL;
+    }
+    size = fread(bytes, 1, sizeof(bytes), file);
+    fclose(file);
+    return xmlSecCryptoAppKeyLoadMemory(bytes, (xmlSecSize)size, xmlSecKeyDataFormatPem, pwd, NULL,
+                                        NULL);
+}
+
+/* Writes the private key in `path` as its key value element `name` under a
+ * private-key request, reads the written element back as a key file is read
+ * (a context of no operation) and writes the read key again. */
+static void private_round_trip(const char *label, xmlSecKeyDataId id, const char *path,
+                               const char *pwd, const char *name) {
+    char xml[64];
+    xmlDocPtr doc;
+    xmlChar *dumped = NULL;
+    int size = 0;
+    xmlSecKeyInfoCtxPtr ctx;
+    xmlSecKeyPtr read;
+    xmlSecKeyPtr key = load_private(path, pwd);
+    /* Both libraries failing to load the key would print alike and prove
+     * nothing. */
+    if (key == NULL) {
+        printf("%s: key not loaded\n", label);
+        exit(1);
+    }
+    ctx = xmlSecKeyInfoCtxCreate(NULL);
+    ctx->mode = xmlSecKeyInfoModeWrite;
+    ctx->keyReq.keyType = xmlSecKeyDataTypePrivate;
+    snprintf(xml, sizeof(xml), "<%s xmlns=\"" DSIG "\"/>", name);
+    doc = parse(xml);
+    printf("%s write private: %d\n", label,
+           xmlSecKeyDataXmlWrite(id, key, xsDocGetRootElement(doc), ctx));
+    xsDocDumpMemory(doc, &dumped, &size);
+    printf("%.*s", size, (const char *)dumped);
+    xsFree(dumped);
+    xmlSecKeyInfoCtxDestroy(ctx);
+    xmlSecKeyDestroy(key);
+
+    ctx = xmlSecKeyInfoCtxCreate(NULL);
+    read = xmlSecKeyCreate();
+    printf("%s read back: %d\n", label,
+           xmlSecKeyDataXmlRead(id, read, xsDocGetRootElement(doc), ctx));
+    printf("%s read back private: %d\n", label,
+           (xmlSecKeyGetType(read) & xmlSecKeyDataTypePrivate) != 0);
+    xsFreeDoc(doc);
+    ctx->mode = xmlSecKeyInfoModeWrite;
+    ctx->keyReq.keyType = xmlSecKeyDataTypePrivate;
+    write_key("rewrite private", id, read, ctx, name, DSIG);
+    ctx->keyReq.keyType = xmlSecKeyDataTypePublic;
+    write_key("rewrite public", id, read, ctx, name, DSIG);
+    xmlSecKeyDestroy(read);
+    xmlSecKeyInfoCtxDestroy(ctx);
+}
+
 int main(void) {
     static char xml[8192];
     xmlChar *parts[4];
@@ -320,6 +385,14 @@ int main(void) {
     for (i = 0; i < 4; ++i) {
         xsFree(parts[i]);
     }
+
+    /* libxmlsec1's key files carry an RSA key's PrivateExponent and a DSA
+     * key's X when written under a private-key request. */
+    private_round_trip("rsa private", xmlSecKeyDataRsaId, "tests/fixtures/keys/rsa/rsa-2048-key.pem",
+                       NULL, "RSAKeyValue");
+    private_round_trip("dsa private", xmlSecKeyDataDsaId,
+                       "tests/fixtures/keys/dsa/dsa-2048-key-traditional-encrypted.pem",
+                       "legacy-dsa-password", "DSAKeyValue");
 
     /* master gives the DEREncodedKeyValue klass its href. */
 #if XS_MASTER_BEHAVIOR

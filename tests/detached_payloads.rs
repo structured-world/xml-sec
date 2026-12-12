@@ -1277,3 +1277,285 @@ fn listing_does_not_reparse_chains_that_cannot_stream() {
         DsigStatus::Invalid(FailureReason::ReferenceUnavailable { ref_index: 0 })
     );
 }
+
+#[test]
+fn a_work_refusal_starting_a_payload_never_follows_the_provider() {
+    // Whatever work is left, starting a payload either begins its digest
+    // state and succeeds, or is refused before the provider begins one: the
+    // insertion of the state is admitted before the provider is entered.
+    let payload = b"detached part";
+    let document = signed(
+        &[Detached {
+            uri: "part.bin",
+            base64: false,
+            digest: DigestAlgorithm::Sha256,
+            payload,
+        }],
+        false,
+    );
+    let key = HmacVerificationKey::new(SECRET.to_vec()).unwrap();
+    let (mut refused, mut started_ok) = (0, 0);
+    for left in 0..4096_usize {
+        let provider = RefusingStateProvider::after(usize::MAX);
+        let context = VerifyContext::new()
+            .policy(verification_policy())
+            .key(&key)
+            .provider(&provider);
+        let work = work();
+        with_verified_request(
+            &document,
+            &context,
+            &VerificationRequest::default(),
+            &work,
+            |mut session| {
+                let reference = pending_references(&session, DetachedCompletion::Complete)[0];
+                let begun = provider.begun();
+                work.charge_work(u64::try_from(work.work_remaining() - left).unwrap())
+                    .unwrap();
+                let started = session
+                    .detached_payload(&[reference], DetachedCompletion::Complete)
+                    .map(|_| ());
+                if started.is_err() {
+                    refused += 1;
+                    assert_eq!(provider.begun(), begun, "{left} work left: {started:?}");
+                } else {
+                    started_ok += 1;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    assert!(refused > 0, "some allowance refuses the start");
+    assert!(started_ok > 0, "some allowance admits the start");
+}
+
+#[test]
+fn a_refused_completion_records_no_result() {
+    // Whatever work is left, completing a Reference either records its result
+    // or is refused with the Reference still pending: a refusal never leaves a
+    // recorded result whose signature was not revalidated.
+    let payload = b"attested part";
+    let document = signed(
+        &[Detached {
+            uri: "part.bin",
+            base64: false,
+            digest: DigestAlgorithm::Sha256,
+            payload,
+        }],
+        false,
+    );
+    let digest = Sha256::digest(payload);
+    let mut policy = verification_policy();
+    policy.detached_digest_attestation = DetachedDigestAttestation::Accepted;
+    let (mut refused, mut completed) = (0, 0);
+    for left in 0..4096_usize {
+        let key = HmacVerificationKey::new(SECRET.to_vec()).unwrap();
+        let context = VerifyContext::new().policy(policy.clone()).key(&key);
+        let work = work();
+        with_verified_request(
+            &document,
+            &context,
+            &VerificationRequest::default(),
+            &work,
+            |mut session| {
+                let reference = pending_references(&session, DetachedCompletion::Complete)[0];
+                work.charge_work(u64::try_from(work.work_remaining() - left).unwrap())
+                    .unwrap();
+                let attested =
+                    session.attest_detached(reference, &digest, DetachedCompletion::Complete);
+                let status = session.evidence().signatures()[0]
+                    .result()
+                    .as_ref()
+                    .unwrap()
+                    .signed_info_references[1]
+                    .status;
+                if attested.is_err() {
+                    refused += 1;
+                    assert!(
+                        matches!(
+                            status,
+                            DsigStatus::Invalid(FailureReason::ReferenceUnavailable { .. })
+                        ),
+                        "{left} work left: {attested:?} recorded {status:?}"
+                    );
+                } else {
+                    completed += 1;
+                    assert_eq!(status, DsigStatus::Valid);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    assert!(refused > 0, "some allowance refuses the completion");
+    assert!(completed > 0, "some allowance completes it");
+}
+
+#[test]
+fn a_finish_without_capacity_keeps_earlier_results_and_records_none() {
+    // A payload whose finish finds no memory for its digests is refused: its
+    // Reference stays pending while a Reference completed earlier keeps its
+    // result. Dropping an unfinished payload releases everything it held.
+    let first = b"first part";
+    let second = b"second part";
+    let document = signed(
+        &[
+            Detached {
+                uri: "first.bin",
+                base64: false,
+                digest: DigestAlgorithm::Sha256,
+                payload: first,
+            },
+            Detached {
+                uri: "second.bin",
+                base64: false,
+                digest: DigestAlgorithm::Sha256,
+                payload: second,
+            },
+        ],
+        false,
+    );
+    let key = HmacVerificationKey::new(SECRET.to_vec()).unwrap();
+    let context = VerifyContext::new().policy(verification_policy()).key(&key);
+    let work = work();
+    with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &work,
+        |mut session| {
+            let pending = pending_references(&session, DetachedCompletion::Complete);
+            stream(
+                &mut session,
+                &[pending[0]],
+                first,
+                4,
+                DetachedCompletion::Complete,
+            )?;
+
+            let before = work.used();
+            let mut dropped =
+                session.detached_payload(&[pending[1]], DetachedCompletion::Complete)?;
+            dropped.update(second)?;
+            assert!(
+                work.used() > before,
+                "an open payload holds charged storage"
+            );
+            drop(dropped);
+            assert_eq!(work.used(), before, "a dropped payload releases it");
+
+            let mut refused =
+                session.detached_payload(&[pending[1]], DetachedCompletion::Complete)?;
+            refused.update(second)?;
+            let held = work
+                .reserve(work.limit() - work.used())
+                .expect("the rest of the account");
+            let finished = refused.finish();
+            assert!(
+                matches!(finished, Err(DsigError::SharedExecution(_))),
+                "{finished:?}"
+            );
+            drop(held);
+            let references = &session.evidence().signatures()[0]
+                .result()
+                .as_ref()
+                .unwrap()
+                .signed_info_references;
+            assert_eq!(
+                references[1].status,
+                DsigStatus::Valid,
+                "the earlier result stays"
+            );
+            assert!(
+                matches!(
+                    references[2].status,
+                    DsigStatus::Invalid(FailureReason::ReferenceUnavailable { .. })
+                ),
+                "{:?}",
+                references[2].status
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_detached_payload_without_capacity_is_refused_before_the_provider() {
+    // The session's account funds what a payload retains: its pending
+    // targets, their expected digests and its digest states. With the
+    // account's memory taken after verification, starting a payload is a typed
+    // resource refusal before any digest state begins, and the Reference stays
+    // unavailable; once the memory is released the same payload completes it.
+    let payload = b"detached part";
+    let document = signed(
+        &[Detached {
+            uri: "part.bin",
+            base64: false,
+            digest: DigestAlgorithm::Sha256,
+            payload,
+        }],
+        false,
+    );
+    let key = HmacVerificationKey::new(SECRET.to_vec()).unwrap();
+    let provider = RefusingStateProvider::after(usize::MAX);
+    let context = VerifyContext::new()
+        .policy(verification_policy())
+        .key(&key)
+        .provider(&provider);
+    let work = work();
+    let evidence = with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &work,
+        |mut session| {
+            let reference = pending_references(&session, DetachedCompletion::Complete)[0];
+            let begun = provider.begun();
+            let held = work
+                .reserve(work.limit() - work.used())
+                .expect("the rest of the account");
+            let refused = session
+                .detached_payload(&[reference], DetachedCompletion::Complete)
+                .map(|_| ());
+            assert!(
+                matches!(refused, Err(DsigError::SharedExecution(_))),
+                "{refused:?}"
+            );
+            assert_eq!(provider.begun(), begun, "no digest state began");
+            let status = session.evidence().signatures()[0]
+                .result()
+                .as_ref()
+                .unwrap()
+                .signed_info_references[1]
+                .status;
+            assert!(
+                matches!(
+                    status,
+                    DsigStatus::Invalid(FailureReason::ReferenceUnavailable { .. })
+                ),
+                "{status:?}"
+            );
+            drop(held);
+            stream(
+                &mut session,
+                &[reference],
+                payload,
+                4,
+                DetachedCompletion::Complete,
+            )?;
+            Ok(session.into_evidence())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        evidence.signatures()[0]
+            .result()
+            .as_ref()
+            .unwrap()
+            .signed_info_references[1]
+            .status,
+        DsigStatus::Valid
+    );
+}

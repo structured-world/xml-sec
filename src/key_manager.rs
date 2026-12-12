@@ -3,6 +3,7 @@
 use alloc::{
     borrow::ToOwned,
     boxed::Box,
+    format,
     string::{String, ToString},
     sync::Arc,
     vec,
@@ -14,16 +15,10 @@ use crate::collections::Set;
 #[cfg(all(test, feature = "xmldsig-sign"))]
 use crate::xmldsig::DsaSigningKey;
 #[cfg(feature = "xmldsig-sign")]
-use crypto_bigint::{
-    BoxedUint,
-    modular::{BoxedMontyForm, BoxedMontyParams},
-};
+use crypto_bigint::BoxedUint;
 use der::Decode as _;
 #[cfg(feature = "xmldsig-sign")]
-use dsa::{
-    Components as DsaComponents, SigningKey as NativeDsaSigningKey,
-    VerifyingKey as DsaVerifyingKey, pkcs8::EncodePrivateKey as _,
-};
+use dsa::SigningKey as NativeDsaSigningKey;
 // Private-key and protected-container import compile only with signing.
 #[cfg(feature = "xmldsig-sign")]
 mod openssl;
@@ -43,6 +38,10 @@ use pkcs12_import::Limits as Pkcs12Limits;
 use rsa::PrivateKey as RsaPrivateKey;
 #[cfg(feature = "xmlenc")]
 use rsa::PublicKey as RsaPublicKey;
+/// Accounted secret bytes wiped on drop, as [`key_file_private_component`]
+/// returns them.
+#[cfg(feature = "xmldsig-sign")]
+pub use structured_cms::personal::Plaintext;
 #[cfg(all(test, feature = "xmldsig-sign"))]
 use x509_parser::prelude::FromDer as _;
 #[cfg(all(test, feature = "xmldsig-sign"))]
@@ -1075,7 +1074,14 @@ enum ParsedMaterial {
         public: KeyValueInfo,
         /// PKCS#8 form of the store's `X`; a verification-only build keeps none.
         #[cfg(feature = "xmldsig-sign")]
-        private: Option<Zeroizing<Vec<u8>>>,
+        private: Option<PrivateKeyDer>,
+    },
+    Rsa {
+        public: KeyValueInfo,
+        /// PKCS#8 form of the store's `PrivateExponent`; a verification-only
+        /// build keeps none.
+        #[cfg(feature = "xmldsig-sign")]
+        private: Option<PrivateKeyDer>,
     },
     Unsupported,
 }
@@ -2825,7 +2831,13 @@ impl KeyInventory {
                 value = Some(if let Some(kind) = material {
                     ParsedMaterial::Symmetric(kind, decode_xml_base64_secret(key)?)
                 } else if key.has_tag_name((XMLDSIG_NS, "DSAKeyValue")) {
-                    parse_xmlsec_dsa_key_value(key, material_budget)?
+                    parse_xmlsec_dsa_key_value(key, material_budget, resources)?
+                } else if key.has_tag_name((XMLDSIG_NS, "RSAKeyValue"))
+                    && key
+                        .children()
+                        .any(|child| child.has_tag_name((XMLSEC_NS, "PrivateExponent")))
+                {
+                    parse_xmlsec_rsa_key_value(key, material_budget, resources)?
                 } else if key.has_tag_name((XMLDSIG_NS, "RSAKeyValue"))
                     // XMLDSig 1.1 section 4.5.2.3 places ECKeyValue in dsig11:
                     // https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-ECKeyValue
@@ -2857,6 +2869,30 @@ impl KeyInventory {
         let name = name.ok_or_else(|| KeyStoreError::Invalid("missing KeyName".into()))?;
         let material = value.ok_or_else(|| KeyStoreError::Invalid("missing KeyValue".into()))?;
         Ok((name, material))
+    }
+
+    /// Keeps the private key a `keys.xml` entry carried, its PKCS#8 charged
+    /// with the store's decoded material, for `usages` or, when none are
+    /// given, the usages of its family.
+    #[cfg(feature = "xmldsig-sign")]
+    fn push_xml_private_key(
+        &mut self,
+        name: String,
+        der: PrivateKeyDer,
+        usages: Option<KeyUsages>,
+    ) -> Result<(), KeyStoreError> {
+        let usages = match usages {
+            Some(usages) => usages,
+            None => PrivateKeyIdentity::decode(&der)?.automatic_usages(),
+        };
+        self.private_keys.push(StoredPrivateKey {
+            name,
+            pkcs8_der: der,
+            usages,
+            certificate_chain: Vec::new(),
+            has_matching_leaf: false,
+        });
+        Ok(())
     }
 
     fn insert_xml_material(
@@ -2944,19 +2980,24 @@ impl KeyInventory {
                 let key_info = dsa_store_key_info(&name, public, session)?;
                 #[cfg(feature = "xmldsig-sign")]
                 if let Some(der) = private {
-                    self.private_keys.push(StoredPrivateKey {
-                        name: name.clone(),
-                        pkcs8_der: PrivateKeyDer::Owned(der),
-                        usages: KeyUsages::SIGN,
-                        certificate_chain: Vec::new(),
-                        has_matching_leaf: false,
-                    });
+                    self.push_xml_private_key(name.clone(), der, Some(KeyUsages::SIGN))?;
                 }
                 self.public_keys.push(StoredPublicKey {
                     name,
                     key_info,
                     usages: KeyUsages::VERIFY,
                 });
+            }
+            ParsedMaterial::Rsa {
+                public,
+                #[cfg(feature = "xmldsig-sign")]
+                private,
+            } => {
+                #[cfg(feature = "xmldsig-sign")]
+                if let Some(der) = private {
+                    self.push_xml_private_key(name.clone(), der, None)?;
+                }
+                self.insert_xml_material(name, ParsedMaterial::Public(public), resources, session)?;
             }
             ParsedMaterial::Unsupported => {}
         }
@@ -4152,6 +4193,15 @@ struct XmlImportMaterialBudget {
 }
 
 impl XmlImportMaterialBudget {
+    /// The bytes the import may still hold; none once the budget is spent.
+    #[cfg(feature = "xmldsig-sign")]
+    fn remaining(&self) -> usize {
+        // The live material an import starts with may already pass the
+        // maximum (`reserve` then refuses everything); no room is left then,
+        // which is exactly the floor this clamps to.
+        self.maximum.saturating_sub(self.used)
+    }
+
     fn reserve(&mut self, length: usize) -> Result<(), KeyStoreError> {
         if self.used > self.maximum || length > self.maximum - self.used {
             return Err(import_resource_limit(
@@ -4187,6 +4237,15 @@ fn preflight_xml_material(
             } else {
                 3
             }
+        }
+        // The private key's name is one more copy.
+        Some(key)
+            if key.has_tag_name((XMLDSIG_NS, "RSAKeyValue"))
+                && key
+                    .children()
+                    .any(|child| child.has_tag_name((XMLSEC_NS, "PrivateExponent"))) =>
+        {
+            4
         }
         Some(key)
             if key.has_tag_name((XMLDSIG_NS, "RSAKeyValue"))
@@ -4253,76 +4312,58 @@ fn preflight_xml_material(
     Ok(())
 }
 
+/// The PKCS#8 of a key file's DSA private key, checked by the shared
+/// primitive (Y = G^X mod P) within what the import may still hold, then kept
+/// against the import's material budget.
 #[cfg(feature = "xmldsig-sign")]
 fn encode_xmlsec_dsa_private(
-    modulus: &[u8],
-    order: &[u8],
-    generator: &[u8],
-    public_value: &[u8],
-    secret: &[u8],
+    parts: structured_cms::openssl::DsaComponents<'_>,
     budget: &mut XmlImportMaterialBudget,
-) -> Result<Zeroizing<Vec<u8>>, KeyStoreError> {
-    use der::Encode as _;
+    resources: &ResourcePolicy,
+) -> Result<PrivateKeyDer, KeyStoreError> {
+    let (memory, work) = openssl::component_account(resources, budget.remaining());
+    let error = |error| openssl::component_error(error, work, resources, "DSA");
+    let key = structured_cms::openssl::Key::from_dsa_components(
+        parts,
+        crate::hard_limits::DSA_KEY_COMPONENT_BYTE_CEILING,
+        &memory,
+    )
+    .map_err(error)?;
+    // The retained PKCS#8 is admitted before it is allocated.
+    budget.reserve(key.encoded_len())?;
+    let mut der = Zeroizing::new(vec![0; key.encoded_len()]);
+    key.write(&mut der, &memory).map_err(error)?;
+    Ok(PrivateKeyDer::Owned(der))
+}
 
-    let components = DsaComponents::from_components(
-        BoxedUint::from_be_slice_vartime(modulus),
-        BoxedUint::from_be_slice_vartime(order),
-        BoxedUint::from_be_slice_vartime(generator),
+/// The PKCS#8 of a key file's RSA private key, rebuilt from `n`, `e` and `d`
+/// by the shared primitive within what the import may still hold, then kept
+/// against the import's material budget.
+#[cfg(feature = "xmldsig-sign")]
+fn encode_xmlsec_rsa_private(
+    modulus: &[u8],
+    exponent: &[u8],
+    private_exponent: &[u8],
+    budget: &mut XmlImportMaterialBudget,
+    resources: &ResourcePolicy,
+) -> Result<PrivateKeyDer, KeyStoreError> {
+    let (memory, work) = openssl::component_account(resources, budget.remaining());
+    let pkcs8 = structured_cms::openssl::rsa_from_exponents(
+        modulus,
+        exponent,
+        private_exponent,
+        crate::hard_limits::RSA_MODULUS_BIT_CEILING,
+        &memory,
     )
-    .map_err(|_| KeyStoreError::Invalid("invalid DSA parameters".into()))?;
-    let x_value = BoxedUint::from_be_slice_vartime(secret);
-    let monty = BoxedMontyParams::new(components.p().clone());
-    let expected_y = BoxedMontyForm::new((**components.g()).clone(), &monty)
-        .pow(&x_value)
-        .retrieve();
-    if expected_y != BoxedUint::from_be_slice_vartime(public_value) {
-        return Err(KeyStoreError::Invalid(
-            "DSA private and public values differ".into(),
-        ));
-    }
-    let public = DsaVerifyingKey::from_components(components, expected_y)
-        .map_err(|_| KeyStoreError::Invalid("invalid DSA public key".into()))?;
-    let private = NativeDsaSigningKey::from_components(public, x_value)
-        .map_err(|_| KeyStoreError::Invalid("invalid DSA private key".into()))?;
-    // The native encoder owns parameter DER, padded X bytes, X DER and
-    // PKCS#8 DER concurrently; the retained copy also exists before return.
-    let parameters_len = usize::try_from(
-        private
-            .verifying_key()
-            .components()
-            .encoded_len()
-            .map_err(|_| KeyStoreError::Invalid("DSA private key encoding failed".into()))?,
-    )
-    .map_err(|_| KeyStoreError::Selection("key material size overflow"))?;
-    let x_bytes_len = usize::try_from(private.x().bits_precision() / 8)
-        .map_err(|_| KeyStoreError::Selection("key material size overflow"))?;
-    // DER length headers and the PKCS#8 algorithm identifier fit this
-    // checked bound: each header is at most 1 tag + 1 count + sizeof(usize).
-    let header = 2 + core::mem::size_of::<usize>();
-    let x_der_len = x_bytes_len
-        .checked_add(header + 1)
-        .ok_or(KeyStoreError::Selection("key material size overflow"))?;
-    let pkcs8_len = parameters_len
-        .checked_add(x_der_len)
-        .and_then(|length| length.checked_add(4 * header + 16))
-        .ok_or(KeyStoreError::Selection("key material size overflow"))?;
-    budget.reserve(parameters_len)?;
-    budget.reserve(x_bytes_len)?;
-    budget.reserve(x_der_len)?;
-    budget.reserve(pkcs8_len)?;
-    budget.reserve(pkcs8_len)?;
-    Ok(Zeroizing::new(
-        private
-            .to_pkcs8_der()
-            .map_err(|_| KeyStoreError::Invalid("DSA private key encoding failed".into()))?
-            .as_bytes()
-            .to_vec(),
-    ))
+    .map_err(|error| openssl::component_error(error, work, resources, "RSA"))?;
+    budget.reserve(pkcs8.as_bytes().len())?;
+    Ok(PrivateKeyDer::Retained(pkcs8))
 }
 
 fn parse_xmlsec_dsa_key_value(
     node: Node<'_, '_>,
     budget: &mut XmlImportMaterialBudget,
+    resources: &ResourcePolicy,
 ) -> Result<ParsedMaterial, KeyStoreError> {
     let mut p = None;
     let mut q = None;
@@ -4406,18 +4447,193 @@ fn parse_xmlsec_dsa_key_value(
                 "private DSA key requires P, Q, and G".into(),
             ));
         };
-        Some(encode_xmlsec_dsa_private(p, q, g, &y, &x, budget)?)
+        let parts = structured_cms::openssl::DsaComponents {
+            p,
+            q,
+            g,
+            y: &y,
+            x: &x,
+        };
+        Some(encode_xmlsec_dsa_private(parts, budget, resources)?)
     } else {
         None
     };
     // A verification-only inventory keeps the public tuple and wipes X.
     #[cfg(not(feature = "xmldsig-sign"))]
-    drop((private_x, budget));
+    drop((private_x, budget, resources));
     Ok(ParsedMaterial::Dsa {
         public: KeyValueInfo::Dsa { p, q, g, y },
         #[cfg(feature = "xmldsig-sign")]
         private,
     })
+}
+
+/// libxmlsec1's `RSAKeyValue` of a key file: `Modulus`, `Exponent` and, for a
+/// private key, its `xmlsec:PrivateExponent` extension last.
+fn parse_xmlsec_rsa_key_value(
+    node: Node<'_, '_>,
+    budget: &mut XmlImportMaterialBudget,
+    resources: &ResourcePolicy,
+) -> Result<ParsedMaterial, KeyStoreError> {
+    let mut children = node.children().filter(Node::is_element);
+    let mut component = |name: &str| {
+        children
+            .next()
+            .filter(|child| child.has_tag_name((XMLDSIG_NS, name)))
+            .ok_or_else(|| KeyStoreError::Invalid(format!("RSAKeyValue requires {name} in order")))
+    };
+    let modulus = decode_xml_base64(component("Modulus")?)?;
+    let exponent = decode_xml_base64(component("Exponent")?)?;
+    // XMLDSig 1.1 section 4.5.2.2 has no private exponent; libxmlsec1's key
+    // files add one after Exponent, which only key files are read with.
+    // https://www.w3.org/TR/xmldsig-core1/#sec-RSAKeyValue
+    let private_exponent = match children.next() {
+        Some(child) if child.has_tag_name((XMLSEC_NS, "PrivateExponent")) => {
+            Some(decode_xml_base64_secret(child)?)
+        }
+        Some(_) => {
+            return Err(KeyStoreError::Invalid(
+                "unsupported RSAKeyValue child".into(),
+            ));
+        }
+        None => None,
+    };
+    if children.next().is_some() {
+        return Err(KeyStoreError::Invalid(
+            "unsupported RSAKeyValue child".into(),
+        ));
+    }
+    let byte_ceiling = crate::hard_limits::RSA_MODULUS_BIT_CEILING / 8;
+    if [Some(&modulus), Some(&exponent), private_exponent.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|component| component.is_empty() || component.len() > byte_ceiling)
+    {
+        return Err(KeyStoreError::Invalid(
+            "RSA component is empty or exceeds the safety limit".into(),
+        ));
+    }
+    #[cfg(feature = "xmldsig-sign")]
+    let private = match private_exponent {
+        Some(d) => Some(encode_xmlsec_rsa_private(
+            &modulus, &exponent, &d, budget, resources,
+        )?),
+        None => None,
+    };
+    // A verification-only inventory keeps the public key and wipes d.
+    #[cfg(not(feature = "xmldsig-sign"))]
+    drop((private_exponent, budget, resources));
+    Ok(ParsedMaterial::Rsa {
+        public: KeyValueInfo::Rsa { modulus, exponent },
+        #[cfg(feature = "xmldsig-sign")]
+        private,
+    })
+}
+
+/// A key value read from a key file: the public key, and the private key as
+/// PKCS#8 DER when the value carries libxmlsec1's private component.
+// The derived Debug prints no private byte: `Zeroizing` formats as
+// `Zeroizing { .. }` (pinned by a key manager test).
+#[derive(Debug)]
+pub struct KeyFileValue {
+    /// The public key.
+    pub value: KeyValueInfo,
+    /// The PKCS#8 DER of the private key, when the value carries one.
+    pub private: Option<Zeroizing<Vec<u8>>>,
+}
+
+/// Reads the key-value element `node` (`RSAKeyValue`, `DSAKeyValue`,
+/// `dsig11:ECKeyValue`, `xenc:DHKeyValue`) of a key file the caller owns.
+///
+/// Beside the public key it reads libxmlsec1's private components, which
+/// `XMLDSig` does not define and its key files write: `xmlsec:PrivateExponent`
+/// of an RSA key and `xmlsec:X` of a DSA key, checked against the public key
+/// and returned as PKCS#8. A key value without them is read as
+/// [`parse_key_value_child`](crate::xmldsig::parse_key_value_child) reads a
+/// document's. Never use it on a document's `KeyInfo`: a private key there
+/// is the document author's, not the caller's.
+///
+/// # Errors
+/// Returns [`KeyStoreError`] for malformed components, a private component
+/// that does not match its public key, or components past
+/// `resources.max_external_resource_bytes`.
+#[cfg(feature = "xmldsig-sign")]
+pub fn read_key_file_value(
+    node: Node<'_, '_>,
+    resources: &ResourcePolicy,
+    dh_group: crate::policy::DhKeyValueGroup,
+) -> Result<KeyFileValue, KeyStoreError> {
+    let private_child = if node.has_tag_name((XMLDSIG_NS, "RSAKeyValue")) {
+        Some("PrivateExponent")
+    } else if node.has_tag_name((XMLDSIG_NS, "DSAKeyValue")) {
+        Some("X")
+    } else {
+        None
+    };
+    let carries_private = private_child.is_some_and(|name| {
+        node.children()
+            .any(|child| child.has_tag_name((XMLSEC_NS, name)))
+    });
+    if !carries_private {
+        return crate::xmldsig::parse_key_value_child(node, resources, dh_group)
+            .map(|value| KeyFileValue {
+                value,
+                private: None,
+            })
+            .map_err(|error| KeyStoreError::Invalid(error.to_string()));
+    }
+    // The components of one key value are one resource, charged before any
+    // is decoded.
+    let mut budget = XmlImportMaterialBudget {
+        used: 0,
+        maximum: resources.max_external_resource_bytes,
+    };
+    for component in node.children().filter(Node::is_element) {
+        budget.reserve(xml_base64_payload(component)?.decoded_len)?;
+    }
+    let parsed = if private_child == Some("PrivateExponent") {
+        parse_xmlsec_rsa_key_value(node, &mut budget, resources)?
+    } else {
+        parse_xmlsec_dsa_key_value(node, &mut budget, resources)?
+    };
+    match parsed {
+        ParsedMaterial::Rsa { public, private } | ParsedMaterial::Dsa { public, private } => {
+            Ok(KeyFileValue {
+                value: public,
+                // The primitive's retained RSA encoding is copied into the
+                // caller's wiping buffer once; a DSA encoding is already one.
+                private: private.map(|der| match der {
+                    PrivateKeyDer::Owned(der) => der,
+                    PrivateKeyDer::Retained(plaintext) => {
+                        Zeroizing::new(plaintext.as_bytes().to_vec())
+                    }
+                }),
+            })
+        }
+        _ => Err(KeyStoreError::Invalid("invalid key value".into())),
+    }
+}
+
+/// The private component libxmlsec1's key files write for the PKCS#8
+/// private key `pkcs8`: an RSA key's private exponent (`PrivateExponent`) or
+/// a DSA key's `X`, unsigned big-endian without leading zeros; `None` for a
+/// key of another family, which has none.
+///
+/// The component is read by the shared primitive into wiping storage charged
+/// to an account of one external resource and the policy's X.509 work.
+///
+/// # Errors
+/// Returns [`KeyStoreError::Invalid`] for DER that is not a PKCS#8 RSA or
+/// DSA private key of its algorithm, or the resource limit it reaches.
+#[cfg(feature = "xmldsig-sign")]
+pub fn key_file_private_component(
+    pkcs8: &[u8],
+    resources: &ResourcePolicy,
+) -> Result<Option<structured_cms::personal::Plaintext>, KeyStoreError> {
+    let (memory, work) =
+        openssl::component_account(resources, resources.max_external_resource_bytes);
+    structured_cms::openssl::private_component(pkcs8, &memory)
+        .map_err(|error| openssl::component_error(error, work, resources, "PKCS#8"))
 }
 
 // The inventory tests import private keys and select signers.

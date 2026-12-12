@@ -371,7 +371,12 @@ resident path and its ceilings.
   bytes this library hashed.
 - Streamed bytes are bounded by `max_detached_payload_bytes` per payload and
   `max_detached_payload_total_bytes` per session. Streaming retains no input, so these bound hashing
-  work, not memory. A Base64 chain also spends the operation's
+  work, not memory. What a stream holds (its pending Reference targets, their expected digests, its
+  digest states, the computed digests and results) is charged to the session's `Work` before it
+  grows and released when the stream is finished or dropped. Without the capacity the step fails with
+  the resource refusal before it grows (`detached_payload` before the provider begins any digest
+  state), the stream records no result, and results completed earlier stay. A Base64 chain also
+  spends the operation's
   `max_base64_transform_input_bytes` and `max_base64_transform_output_bytes`, like a resident Base64
   transform; exceeding them refuses the payload, as it ends resident processing.
 
