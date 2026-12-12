@@ -5441,6 +5441,30 @@ fn a_key_file_rsa_value_reads_its_private_exponent_back() {
 
 #[cfg(feature = "xmldsig-sign")]
 #[test]
+fn a_key_file_value_never_prints_its_private_key() {
+    // Debug output of a key file's value is for logs: it names whether a
+    // private key is held, never its bytes.
+    let (n, e, d) = rsa_fixture_exponents();
+    let xml = rsa_key_file_value(&n, &e, Some(&d));
+    let doc = crate::Document::parse(&xml).expect("well-formed");
+    let read = read_key_file_value(
+        doc.root_element(),
+        &ResourcePolicy::default(),
+        crate::policy::DhKeyValueGroup::Specification,
+    )
+    .expect("a key file's RSA key");
+    let pkcs8 = read.private.as_ref().expect("the private key").to_vec();
+    let printed = format!("{read:?}");
+    let leading = format!("{:?}", &pkcs8[..8]);
+    let leading = leading.trim_start_matches('[').trim_end_matches(']');
+    assert!(
+        !printed.contains(leading),
+        "the PKCS#8 bytes stay out of the output: {printed}"
+    );
+}
+
+#[cfg(feature = "xmldsig-sign")]
+#[test]
 fn a_key_file_private_exponent_of_another_key_is_refused() {
     // A private exponent that does not factor the modulus is no key of it:
     // the read fails instead of yielding a private key that cannot sign.

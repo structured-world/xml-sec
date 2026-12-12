@@ -4543,6 +4543,8 @@ fn parse_xmlsec_rsa_key_value(
 
 /// A key value read from a key file: the public key, and the private key as
 /// PKCS#8 DER when the value carries libxmlsec1's private component.
+// The derived Debug prints no private byte: `Zeroizing` formats as
+// `Zeroizing { .. }` (pinned by a key manager test).
 #[derive(Debug)]
 pub struct KeyFileValue {
     /// The public key.

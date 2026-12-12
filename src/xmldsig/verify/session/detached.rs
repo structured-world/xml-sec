@@ -100,6 +100,31 @@ struct Target<W: Work> {
     chain: DetachedChain,
 }
 
+/// The slot of a digest state the provider has not begun yet. Zero-sized, so
+/// its box allocates nothing; it is replaced before any byte is fed.
+struct Unstarted;
+
+impl crate::provider::DigestState for Unstarted {
+    fn update(&mut self, _data: &[u8]) -> Result<(), crate::provider::ProviderError> {
+        Err(unstarted())
+    }
+
+    fn finalize(
+        &mut self,
+        _output: &mut [u8; crate::xmldsig::MAX_DIGEST_OUTPUT],
+    ) -> Result<usize, crate::provider::ProviderError> {
+        Err(unstarted())
+    }
+}
+
+/// A slot whose state never began supports no digest work.
+fn unstarted() -> crate::provider::ProviderError {
+    crate::provider::ProviderError::Unsupported {
+        operation: crate::provider::ProviderOperation::Digest,
+        algorithm: None,
+    }
+}
+
 /// One digest state per distinct (algorithm, chain): equal identities share it.
 struct StreamState<'p> {
     algorithm: DigestAlgorithm,
@@ -196,18 +221,22 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
             }) {
                 continue;
             }
-            // The slot is admitted before the provider begins the state.
-            states.try_reserve(1)?;
+            // The slot, its storage and its insertion work, is admitted before
+            // the provider begins the state that fills it.
             states.try_push(StreamState {
                 algorithm: target.algorithm,
                 chain: target.chain,
-                state: super::super::super::digest::begin_digest(
-                    provider,
-                    target.algorithm,
-                    self.work.memory(),
-                )
-                .map_err(|error| DsigError::Reference(error.into()))?,
+                state: Box::new(Unstarted),
             })?;
+            let state = super::super::super::digest::begin_digest(
+                provider,
+                target.algorithm,
+                self.work.memory(),
+            )
+            .map_err(|error| DsigError::Reference(error.into()))?;
+            if let Some(slot) = states.last_mut() {
+                slot.state = state;
+            }
         }
         let base64 = targets
             .iter()
@@ -488,9 +517,19 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
         payload: ExternalPayload,
         completion: DetachedCompletion,
     ) -> Result<(), DsigError> {
-        // Admitted before any result is recorded, so a refusal records none.
+        // The Signatures to revalidate are collected before any result is
+        // recorded, so a refusal here records none. Fail-fast records results
+        // up to the first failure in the caller's order, and only theirs.
         let mut affected = self.work.vector();
         affected.try_reserve_exact(results.len())?;
+        for (target, status) in results {
+            if !affected.contains(&target.signature) {
+                affected.try_push(target.signature)?;
+            }
+            if *status != DsigStatus::Valid && completion == DetachedCompletion::FailFast {
+                break;
+            }
+        }
         let mut failed = false;
         for (target, status) in results {
             let retained = &self.operations[target.signature];
@@ -538,9 +577,6 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
             reference.external_resource_fingerprint = fingerprint;
             reference.external_payload = Some(payload);
             failed |= !accepted;
-            if !affected.contains(&target.signature) {
-                affected.try_push(target.signature)?;
-            }
             // Fail-fast stops at the first failure in the caller's order; the
             // rest of this payload's References stay pending for stop_detached.
             if failed && completion == DetachedCompletion::FailFast {
