@@ -9,7 +9,7 @@
 //! charges the operation's resource budget and imports into the inventory.
 //! The strict PKCS#8 importers never reach this path.
 
-use alloc::{string::String, sync::Arc, vec, vec::Vec};
+use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
 
 use pkcs8::PrivateKeyInfoRef;
 use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
@@ -340,6 +340,73 @@ fn work_account(resources: &ResourcePolicy) -> (Memory, usize) {
         work,
     )));
     (memory, work)
+}
+
+/// The work account of a private key built from a key file's components:
+/// the policy's X.509 work, and as memory the `capacity` bytes the import may
+/// still hold, so the shared primitive is refused before it allocates past it.
+pub(super) fn component_account(resources: &ResourcePolicy, capacity: usize) -> (Memory, usize) {
+    let work = component_work(resources);
+    (
+        Memory::new(Arc::new(MemoryAccount::new(capacity, work))),
+        work,
+    )
+}
+
+/// The policy's X.509 work under its hard ceiling.
+pub(super) fn component_work(resources: &ResourcePolicy) -> usize {
+    resources
+        .max_x509_work
+        .min(crate::hard_limits::X509_WORK_CEILING)
+}
+
+/// The work one import spends on every private key it builds from key file
+/// components: the policy's X.509 work, shared by all of them.
+pub(super) fn import_work(resources: &ResourcePolicy) -> Memory {
+    Memory::new(Arc::new(MemoryAccount::new(0, component_work(resources))))
+}
+
+/// Runs `build` on an account of the `capacity` bytes the import may still
+/// hold and the work `import` has left, then charges the work it spent to
+/// `import`, refused or not, so the keys of one import share its allowance.
+pub(super) fn with_component_account<T>(
+    resources: &ResourcePolicy,
+    capacity: usize,
+    import: &Memory,
+    build: impl FnOnce(&Memory) -> Result<T, KeyStoreError>,
+) -> Result<T, KeyStoreError> {
+    let account = Memory::new(Arc::new(MemoryAccount::new(
+        capacity,
+        import.work_remaining(),
+    )));
+    let result = build(&account);
+    // The account's work limit is what `import` had left, so this charge fits.
+    let settled = u64::try_from(account.work_used())
+        .map_err(|_| MemoryError::WorkExceeded)
+        .and_then(|spent| import.charge_work(spent));
+    let value = result?;
+    settled.map_err(|error| work_limit(error, component_work(resources), resources))?;
+    Ok(value)
+}
+
+/// The import error of the shared primitive's refusal to build a `family`
+/// private key from its components.
+pub(super) fn component_error(
+    error: OpenSslError,
+    work: usize,
+    resources: &ResourcePolicy,
+    family: &str,
+) -> KeyStoreError {
+    match error {
+        OpenSslError::Resource(error) => work_limit(error, work, resources),
+        OpenSslError::RsaSize | OpenSslError::ComponentLimit => {
+            KeyStoreError::Invalid(format!("{family} component exceeds the safety limit"))
+        }
+        OpenSslError::RecoveryExhausted => {
+            KeyStoreError::Invalid("RSA factor recovery exhausted its attempts".into())
+        }
+        _ => KeyStoreError::Invalid(format!("invalid {family} private key")),
+    }
 }
 
 /// The refusal of the shared primitive's work account.

@@ -124,6 +124,14 @@ be accepted even when every cryptographic signature is valid.
   13.2.4.4), in the C library as in a chain read from XML. libxmlsec1 accepts
   any transform or none after it and passes its output on; this library
   refuses such a chain, the historical output included.
+- The C library writes an RSA key's `PrivateExponent` and a DSA key's `X` under
+  a private-key request and reads them back only in a `KeyInfo` outside any
+  operation (a context whose `operation` is `xmlSecTransformOperationNone`), as
+  a key file is written and read. libxmlsec1 reads them in every `KeyInfo`, so a
+  document under verification or decryption could hand it a private key; here
+  such a `KeyValue` is refused. libxmlsec1 also writes them into the `KeyInfo`
+  of a signature or encryption whose write context asks for a private key; here
+  that `KeyInfo` gets the public components only.
 - Certificate discovery and X.509 signature verification are not application
   trust. Keep anchors, purpose, time, revocation and selected-key provenance explicit.
 - SAML audience/recipient/replay and SOAP/XAdES application semantics remain

@@ -87,16 +87,42 @@ impl<W: Work> PendingDetached<W> {
     }
 }
 
-/// One pending Reference, located in the session evidence.
-struct Target {
+/// One pending Reference, located in the session evidence; its expected
+/// digest is charged to the session's account while it is held.
+struct Target<W: Work> {
     signature: usize,
     set: ReferenceSet,
     ordinal: usize,
     reference: NodeIdentity,
     reference_index: usize,
     algorithm: DigestAlgorithm,
-    expected: Vec<u8>,
+    expected: OwnedVec<u8, W>,
     chain: DetachedChain,
+}
+
+/// The slot of a digest state the provider has not begun yet. Zero-sized, so
+/// its box allocates nothing; it is replaced before any byte is fed.
+struct Unstarted;
+
+impl crate::provider::DigestState for Unstarted {
+    fn update(&mut self, _data: &[u8]) -> Result<(), crate::provider::ProviderError> {
+        Err(unstarted())
+    }
+
+    fn finalize(
+        &mut self,
+        _output: &mut [u8; crate::xmldsig::MAX_DIGEST_OUTPUT],
+    ) -> Result<usize, crate::provider::ProviderError> {
+        Err(unstarted())
+    }
+}
+
+/// A slot whose state never began supports no digest work.
+fn unstarted() -> crate::provider::ProviderError {
+    crate::provider::ProviderError::Unsupported {
+        operation: crate::provider::ProviderOperation::Digest,
+        algorithm: None,
+    }
 }
 
 /// One digest state per distinct (algorithm, chain): equal identities share it.
@@ -108,11 +134,12 @@ struct StreamState<'p> {
 
 /// A detached payload being streamed into one session. Feed every chunk once
 /// with [`Self::update`], then [`Self::finish`]. A refusal is sticky: the
-/// payload yields no result and its References stay unavailable.
+/// payload yields no result and its References stay unavailable. What it
+/// holds is charged to the session's account until it is finished or dropped.
 pub struct DetachedPayload<'s, 'view, 'scope, 'inputs, W: Work> {
     session: &'s mut VerifiedSession<'view, 'scope, 'inputs, W>,
-    targets: Vec<Target>,
-    states: Vec<StreamState<'scope>>,
+    targets: OwnedVec<Target<W>, W>,
+    states: OwnedVec<StreamState<'scope>, W>,
     // A separate SHA-256 pass only when no Reference already digests the raw
     // payload with SHA-256; that digest is the fingerprint itself.
     fingerprint: Option<sha2::Sha256>,
@@ -186,25 +213,29 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
         }
         let targets = self.select_targets(references, completion)?;
         let provider = self.context.provider;
-        let mut states: Vec<StreamState<'scope>> = Vec::new();
+        let mut states = self.work.vector();
         for target in &targets {
             self.work.charge_work(1)?;
-            if states
-                .iter()
-                .any(|state| state.algorithm == target.algorithm && state.chain == target.chain)
-            {
+            if states.iter().any(|state: &StreamState<'scope>| {
+                state.algorithm == target.algorithm && state.chain == target.chain
+            }) {
                 continue;
             }
-            states.push(StreamState {
+            // Every slot, its storage and its insertion work, is admitted
+            // before the provider begins any state.
+            states.try_push(StreamState {
                 algorithm: target.algorithm,
                 chain: target.chain,
-                state: super::super::super::digest::begin_digest(
-                    provider,
-                    target.algorithm,
-                    self.work.memory(),
-                )
-                .map_err(|error| DsigError::Reference(error.into()))?,
-            });
+                state: Box::new(Unstarted),
+            })?;
+        }
+        for slot in &mut *states {
+            slot.state = super::super::super::digest::begin_digest(
+                provider,
+                slot.algorithm,
+                self.work.memory(),
+            )
+            .map_err(|error| DsigError::Reference(error.into()))?;
         }
         let base64 = targets
             .iter()
@@ -267,8 +298,11 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
     }
 
     /// Every pending Reference eligible under `completion`.
-    fn detached_targets(&self, completion: DetachedCompletion) -> Result<Vec<Target>, DsigError> {
-        let mut targets = Vec::new();
+    fn detached_targets(
+        &self,
+        completion: DetachedCompletion,
+    ) -> Result<OwnedVec<Target<W>, W>, DsigError> {
+        let mut targets = self.work.vector();
         if completion == DetachedCompletion::FailFast && self.detached_stopped {
             return Ok(targets);
         }
@@ -284,7 +318,7 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
             {
                 continue;
             }
-            let mut found = Vec::new();
+            let mut found = self.work.vector();
             let mut core_failed = false;
             for (set, references) in [
                 (ReferenceSet::SignedInfo, &result.signed_info_references),
@@ -307,13 +341,17 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
                         // A failure the caller cannot repair by streaming.
                         core_failed = true;
                     }
-                    found.extend(target);
+                    if let Some(target) = target {
+                        found.try_push(target)?;
+                    }
                 }
             }
             if completion == DetachedCompletion::FailFast && core_failed {
                 continue;
             }
-            targets.append(&mut found);
+            for target in found.try_drain_all()? {
+                targets.try_push(target)?;
+            }
         }
         Ok(targets)
     }
@@ -326,7 +364,7 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
         set: ReferenceSet,
         ordinal: usize,
         identity: NodeIdentity,
-    ) -> Result<Option<Target>, DsigError> {
+    ) -> Result<Option<Target<W>>, DsigError> {
         let node = self.view.resolve_node(identity)?;
         for descendant in node.descendants() {
             let text = descendant
@@ -374,6 +412,10 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
             },
             Err(_) => return Ok(None),
         };
+        // The expected digest is held for the payload's lifetime: a charged
+        // copy, the parse's own buffer released with it.
+        let mut expected = self.work.vector();
+        expected.try_extend_from_slice(&reference.digest_value)?;
         Ok(Some(Target {
             signature,
             set,
@@ -381,7 +423,7 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
             reference: identity,
             reference_index,
             algorithm: reference.digest_method,
-            expected: reference.digest_value,
+            expected,
             chain,
         }))
     }
@@ -417,13 +459,15 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
         Ok(chain)
     }
 
+    /// The pending targets of `references`, in their order.
     fn select_targets(
         &self,
         references: &[NodeIdentity],
         completion: DetachedCompletion,
-    ) -> Result<Vec<Target>, DsigError> {
+    ) -> Result<OwnedVec<Target<W>, W>, DsigError> {
         let mut pending = self.detached_targets(completion)?;
-        let mut selected = Vec::with_capacity(references.len());
+        let mut positions = self.work.vector();
+        positions.try_reserve_exact(references.len())?;
         for (position, reference) in references.iter().enumerate() {
             // One comparison per earlier listed Reference and per pending one.
             let comparisons = pending
@@ -443,7 +487,22 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
                 .ok_or(DsigError::InvalidRequest {
                     reason: "Reference is not a pending detached Reference",
                 })?;
-            selected.push(pending.swap_remove(index));
+            positions.try_push(index)?;
+        }
+        let mut slots = self.work.vector();
+        slots.try_reserve_exact(pending.len())?;
+        for target in pending.try_drain_all()? {
+            slots.try_push(Some(target))?;
+        }
+        let mut selected = self.work.vector();
+        selected.try_reserve_exact(positions.len())?;
+        for &index in &positions {
+            // Each position names a different pending Reference: duplicates
+            // were refused above.
+            let target = slots[index]
+                .take()
+                .expect("each pending Reference is selected once");
+            selected.try_push(target)?;
         }
         Ok(selected)
     }
@@ -452,31 +511,32 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
     /// request's acceptance to the session evidence.
     fn complete(
         &mut self,
-        results: &[(Target, DsigStatus)],
+        results: &[(Target<W>, DsigStatus)],
         fingerprint: Option<[u8; 32]>,
         payload: ExternalPayload,
         completion: DetachedCompletion,
     ) -> Result<(), DsigError> {
-        let mut affected = Vec::new();
-        let mut failed = false;
+        // Everything that can be refused runs in this first pass, before any
+        // result is recorded, so a refusal records none: the digest nodes, the
+        // hash uses and the Signatures to revalidate. Fail-fast records results
+        // up to the first failure in the caller's order, and only theirs.
+        let mut digest_nodes = self.work.vector();
+        digest_nodes.try_reserve_exact(results.len())?;
+        let mut affected = self.work.vector();
+        affected.try_reserve_exact(results.len())?;
         for (target, status) in results {
             let retained = &self.operations[target.signature];
-            let digest_node = retained
-                .operation
-                .reference_digest_node(target.reference_index, target.set == ReferenceSet::Manifest)
-                .ok_or(DsigError::InvalidRequest {
-                    reason: "pending detached Reference has no original digest node",
-                })?;
-            let accepted = *status == DsigStatus::Valid;
-            retained.operation.set_outcome(
-                digest_node,
-                accepted,
-                if accepted {
-                    crate::operation::OperationDecisionReason::ReferenceDigestVerified
-                } else {
-                    crate::operation::OperationDecisionReason::ReferenceDigestRejected
-                },
-            );
+            digest_nodes.try_push(
+                retained
+                    .operation
+                    .reference_digest_node(
+                        target.reference_index,
+                        target.set == ReferenceSet::Manifest,
+                    )
+                    .ok_or(DsigError::InvalidRequest {
+                        reason: "pending detached Reference has no original digest node",
+                    })?,
+            )?;
             // Hash-use inspection reports what this operation hashed: not an
             // attested digest, and not a chain that failed before a complete
             // digest input existed. A mismatch was still computed.
@@ -493,6 +553,32 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
                     Some(node.id()),
                 )?;
             }
+            if !affected.contains(&target.signature) {
+                affected.try_push(target.signature)?;
+            }
+            // The same stop as the recording pass below: a failure counts
+            // where the Signature still has a result to record it in.
+            let recorded = self.evidence.signatures[target.signature].result.is_ok();
+            if recorded
+                && *status != DsigStatus::Valid
+                && completion == DetachedCompletion::FailFast
+            {
+                break;
+            }
+        }
+        let mut failed = false;
+        for ((target, status), &digest_node) in results.iter().zip(&*digest_nodes) {
+            let retained = &self.operations[target.signature];
+            let accepted = *status == DsigStatus::Valid;
+            retained.operation.set_outcome(
+                digest_node,
+                accepted,
+                if accepted {
+                    crate::operation::OperationDecisionReason::ReferenceDigestVerified
+                } else {
+                    crate::operation::OperationDecisionReason::ReferenceDigestRejected
+                },
+            );
             let entry = &mut self.evidence.signatures[target.signature];
             let Ok(result) = &mut entry.result else {
                 continue;
@@ -504,21 +590,26 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
             reference.status = *status;
             reference.external_resource_fingerprint = fingerprint;
             reference.external_payload = Some(payload);
+            // Fail-fast stopped the first pass at the first failure in the
+            // caller's order; the rest stay pending for stop_detached.
             failed |= !accepted;
-            if !affected.contains(&target.signature) {
-                affected.push(target.signature);
-            }
-            // Fail-fast stops at the first failure in the caller's order; the
-            // rest of this payload's References stay pending for stop_detached.
-            if failed && completion == DetachedCompletion::FailFast {
-                break;
-            }
         }
         if failed && completion == DetachedCompletion::FailFast {
             self.stop_detached();
         }
-        for signature in affected {
-            self.revalidate(signature)?;
+        // A Signature whose completed core validation is refused while it
+        // processes its Manifests records that failure as its result. Every
+        // other affected Signature is still revalidated, so no recorded result
+        // is left without its Signature's status; the first refusal then ends
+        // the operation.
+        let mut refusal = None;
+        for &signature in &affected {
+            if let Err(error) = self.revalidate(signature) {
+                refusal.get_or_insert(error);
+            }
+        }
+        if let Some(error) = refusal {
+            return Err(error);
         }
         super::super::accept_verification_evidence(
             self.view,
@@ -709,7 +800,7 @@ fn is_raw_sha256(state: &StreamState<'_>) -> bool {
     state.algorithm == DigestAlgorithm::Sha256 && state.chain == DetachedChain::Octets
 }
 
-fn digest_status(target: &Target, digest: Option<&[u8]>) -> DsigStatus {
+fn digest_status<W: Work>(target: &Target<W>, digest: Option<&[u8]>) -> DsigStatus {
     match digest {
         Some(digest) if super::super::super::digest::constant_time_eq(digest, &target.expected) => {
             DsigStatus::Valid
@@ -856,17 +947,18 @@ impl<W: Work> DetachedPayload<'_, '_, '_, '_, W> {
         {
             return Err(crate::policy::PolicyViolation::EmptyDigestInput.into());
         }
-        let mut digests = Vec::with_capacity(states.len());
+        let mut digests = session.work.vector();
+        digests.try_reserve_exact(states.len())?;
         for mut state in states {
             session
                 .work
                 .charge_work(state.algorithm.output_len() as u64)?;
-            digests.push((
+            digests.try_push((
                 state.algorithm,
                 state.chain,
                 super::super::super::digest::finish_digest(state.algorithm, &mut *state.state)
                     .map_err(provider_error)?,
-            ));
+            ))?;
         }
         let fingerprint: [u8; 32] = match fingerprint {
             Some(fingerprint) => sha2::Digest::finalize(fingerprint).into(),
@@ -881,7 +973,8 @@ impl<W: Work> DetachedPayload<'_, '_, '_, '_, W> {
                     reason: "raw SHA-256 digest is missing for the payload fingerprint",
                 })?,
         };
-        let mut results = Vec::with_capacity(targets.len());
+        let mut results = session.work.vector();
+        results.try_reserve_exact(targets.len())?;
         for target in targets {
             let digest = if target.chain == DetachedChain::Base64 && base64_failure {
                 None
@@ -894,7 +987,7 @@ impl<W: Work> DetachedPayload<'_, '_, '_, '_, W> {
                     .map(|(_, _, digest)| &**digest)
             };
             let status = digest_status(&target, digest);
-            results.push((target, status));
+            results.try_push((target, status))?;
         }
         session.complete(
             &results,
