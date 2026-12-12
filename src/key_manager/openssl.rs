@@ -9,7 +9,7 @@
 //! charges the operation's resource budget and imports into the inventory.
 //! The strict PKCS#8 importers never reach this path.
 
-use alloc::{string::String, sync::Arc, vec, vec::Vec};
+use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
 
 use pkcs8::PrivateKeyInfoRef;
 use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
@@ -340,6 +340,39 @@ fn work_account(resources: &ResourcePolicy) -> (Memory, usize) {
         work,
     )));
     (memory, work)
+}
+
+/// The work account of a private key built from a key file's components:
+/// the policy's X.509 work, and as memory the `capacity` bytes the import may
+/// still hold, so the shared primitive is refused before it allocates past it.
+pub(super) fn component_account(resources: &ResourcePolicy, capacity: usize) -> (Memory, usize) {
+    let work = resources
+        .max_x509_work
+        .min(crate::hard_limits::X509_WORK_CEILING);
+    (
+        Memory::new(Arc::new(MemoryAccount::new(capacity, work))),
+        work,
+    )
+}
+
+/// The import error of the shared primitive's refusal to build a `family`
+/// private key from its components.
+pub(super) fn component_error(
+    error: OpenSslError,
+    work: usize,
+    resources: &ResourcePolicy,
+    family: &str,
+) -> KeyStoreError {
+    match error {
+        OpenSslError::Resource(error) => work_limit(error, work, resources),
+        OpenSslError::RsaSize | OpenSslError::ComponentLimit => {
+            KeyStoreError::Invalid(format!("{family} component exceeds the safety limit"))
+        }
+        OpenSslError::RecoveryExhausted => {
+            KeyStoreError::Invalid("RSA factor recovery exhausted its attempts".into())
+        }
+        _ => KeyStoreError::Invalid(format!("invalid {family} private key")),
+    }
 }
 
 /// The refusal of the shared primitive's work account.
