@@ -65,7 +65,7 @@ description = "libxmlsec1-compatible C interface over the xml-sec core"
 version = "1.3.14"
 # The defines libxmlsec1's xmlsec1.pc emits for the features this build has;
 # the C checks of the repository compile with the same list.
-cflags = "-DXMLSEC_CRYPTO_DYNAMIC_LOADING=1 -DXMLSEC_FUNCTION=__func__ -DXMLSEC_NO_FTP=1 -DXMLSEC_NO_HTTP=1 -DXMLSEC_NO_GOST=1 -DXMLSEC_NO_GOST2012=1 -DXMLSEC_NO_MLDSA=1 -DXMLSEC_NO_SLHDSA=1 -DXMLSEC_NO_DES=1"
+cflags = "-DXMLSEC_CRYPTO_DYNAMIC_LOADING=1 -DXMLSEC_FUNCTION=__func__ -DXMLSEC_NO_FTP=1 -DXMLSEC_NO_HTTP=1 -DXMLSEC_NO_GOST=1 -DXMLSEC_NO_GOST2012=1 -DXMLSEC_NO_DES=1"
 
 [package.metadata.capi.cmake]
 name = "xmlsec1-rs"

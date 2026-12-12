@@ -91,6 +91,18 @@ pub(crate) enum OperationPolicy<'a> {
 }
 
 impl<'a> OperationPolicy<'a> {
+    /// Whether `other` is this very snapshot: the same side of the same
+    /// published revision.
+    pub(crate) fn same(self, other: OperationPolicy<'_>) -> bool {
+        match (self, other) {
+            (Self::Verify(a), OperationPolicy::Verify(b)) => std::ptr::eq(a, b),
+            (Self::Sign(a), OperationPolicy::Sign(b)) => std::ptr::eq(a, b),
+            (Self::Encrypt(a), OperationPolicy::Encrypt(b)) => std::ptr::eq(a, b),
+            (Self::Decrypt(a), OperationPolicy::Decrypt(b)) => std::ptr::eq(a, b),
+            _ => false,
+        }
+    }
+
     /// The resource ceilings of the operation.
     pub(crate) fn resources(self) -> &'a ResourcePolicy {
         match self {

@@ -445,15 +445,15 @@ unsafe fn retrieve(
         };
         // Lax schema validation unless the caller stops on unknown types: an
         // unknown or absent Type leaves the retrieved XML to name its data.
+        // The flag is fail-closed: an absent Type is refused as an unknown one.
         if data_id.is_null() && (*ctx).flags & FLAGS_RETRMETHOD_STOP_ON_UNKNOWN_HREF != 0 {
+            let reason = if retrieval_type.is_null() {
+                "missing"
+            } else {
+                "retrieval type is unknown"
+            };
             free(retrieval_type.cast());
-            errors::invalid_node_attribute(
-                here,
-                node,
-                c"Type",
-                object,
-                "retrieval type is unknown",
-            );
+            errors::invalid_node_attribute(here, node, c"Type", object, reason);
             return -1;
         }
         let Some(pinned) = read_policy(ctx, here) else {

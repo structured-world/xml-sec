@@ -25,7 +25,7 @@ use xml_sec::xmldsig::{
 };
 use xml_sec_libxml2::ffi::tree::{xsNodeGetChildren, xsNodeGetDoc};
 
-use super::super::asymkeys::material_of;
+use super::super::app::public_spki;
 use super::super::buffer::{
     XmlSecBuffer, xmlSecBufferCreate, xmlSecBufferDestroy, xmlSecBufferGetData,
     xmlSecBufferGetSize, xmlSecBufferSetData,
@@ -47,7 +47,7 @@ use super::super::transforms::ctx::{
     run_spent, serve_side, xmlSecTransformCtxCreateAndAppend, xmlSecTransformCtxExecute,
     xmlSecTransformCtxNodeRead, xmlSecTransformCtxNodesListRead, xmlSecTransformCtxSetUri,
 };
-use super::super::transforms::signatures::signing_key;
+use super::super::transforms::signatures::{private_pkcs8, signing_key};
 use super::super::transforms::{
     OPERATION_ENCODE, OPERATION_SIGN, OPERATION_VERIFY, STATUS_OK, USAGE_C14N_METHOD,
     USAGE_DIGEST_METHOD, USAGE_DSIG_TRANSFORM, USAGE_SIGNATURE_METHOD, xmlSecTransformSetKey,
@@ -1348,8 +1348,7 @@ unsafe fn verifying_key(
             .map(|key| Box::new(key) as Box<dyn VerifyingKey>);
     }
     // SAFETY: by the caller's contract.
-    let material = unsafe { material_of(xmlSecKeyGetValue(key)) }?;
-    let spki = material.value.to_spki_der().ok()?;
+    let spki = unsafe { public_spki(xmlSecKeyGetValue(key)) }?;
     Some(Box::new(VerificationKey {
         algorithm,
         public_key_bytes: spki,
@@ -1375,12 +1374,8 @@ unsafe fn signer(
             .map_err(|error| error.to_string());
     }
     // SAFETY: by the caller's contract.
-    let material =
-        unsafe { material_of(xmlSecKeyGetValue(key)) }.ok_or("the key holds no value")?;
-    let private = material
-        .private
-        .as_ref()
-        .ok_or("the key holds no private key")?;
+    let private =
+        unsafe { private_pkcs8(xmlSecKeyGetValue(key)) }.ok_or("the key holds no private key")?;
     signing_key(policy, algorithm, private)
 }
 

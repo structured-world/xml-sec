@@ -13,6 +13,9 @@
 //! from the binary baseline that prints every recorded structure layout, is
 //! built once against the oracle (with `XS_ORACLE`, so its tree calls are
 //! libxml2's) and once against the library, and both must print the same.
+//! A program that writes the documents it signs into the directory it is
+//! given is then run with `verify` on the other side's directory, so each
+//! library verifies what the other signed, and both must print the same.
 
 use crate::repo::{Failure, Run, Step, System, describe, require, root};
 use object::{NameOrOrdinal, Object as _};
@@ -165,6 +168,7 @@ impl Target {
                 "tests/c/app.c",
                 "tests/c/x509.c",
                 "tests/c/xmldsig.c",
+                "tests/c/signing.c",
                 "tests/c/custom.c",
                 "tests/c/xmlenc.c",
             ],
@@ -995,26 +999,101 @@ impl ProgramPair<'_> {
             flags: oracle,
         };
         checked(runner, &oracle_compile_step(&compiler, &program)).map_err(named)?;
+        // Each side writes what it signs into a directory of its own, its
+        // only argument, which the other side then reads back.
+        let (their_documents, my_documents) = (
+            self.scratch.join(format!("{name}-oracle.signed")),
+            self.scratch.join(format!("{name}-ours.signed")),
+        );
+        for directory in [&their_documents, &my_documents] {
+            fresh_directory(directory).map_err(|error| format!("{}: {error}", source.display()))?;
+        }
         let expected = standard_output(
             runner,
-            &oracle_program_step(&theirs, &[], self.prefix, self.library),
+            &oracle_program_step(
+                &theirs,
+                std::slice::from_ref(&their_documents),
+                self.prefix,
+                self.library,
+            ),
         )
         .map_err(named)?;
-        let printed =
-            standard_output(runner, &program_step(&mine, &[], self.library)).map_err(named)?;
-        let actual = shared_output(&printed, self.build)
+        let printed = standard_output(
+            runner,
+            &program_step(&mine, std::slice::from_ref(&my_documents), self.library),
+        )
+        .map_err(named)?;
+        let mut lines = self.agree(source, &name, "", &expected, &printed)?;
+        // A side that writes nothing has nothing to exchange, as the release
+        // oracle for master-only methods; a side that fails to write what it
+        // signs has already failed its own run.
+        if has_entries(&my_documents) && has_entries(&their_documents) {
+            // What one library signed, the other verifies: run with `verify`
+            // and the other side's directory, both must print the same.
+            let verify = PathBuf::from(VERIFY_ARGUMENT);
+            let expected = standard_output(
+                runner,
+                &oracle_program_step(
+                    &theirs,
+                    &[verify.clone(), my_documents],
+                    self.prefix,
+                    self.library,
+                ),
+            )
+            .map_err(named)?;
+            let printed = standard_output(
+                runner,
+                &program_step(&mine, &[verify, their_documents], self.library),
+            )
+            .map_err(named)?;
+            lines += self.agree(source, &name, ".verify", &expected, &printed)?;
+        }
+        Ok(lines)
+    }
+
+    /// The number of lines both sides printed alike when the oracle's
+    /// `expected` output and the library's `printed` one agree, or the first
+    /// difference; the outputs of a pass are kept under `name` and `pass`.
+    fn agree(
+        &self,
+        source: &Path,
+        name: &str,
+        pass: &str,
+        expected: &str,
+        printed: &str,
+    ) -> Result<usize, String> {
+        let actual = shared_output(printed, self.build)
             .map_err(|error| format!("{}: {error}", source.display()))?;
-        let kept = keep_outputs(&name, &expected, &actual);
-        if let Some(difference) = first_difference(&expected, &actual) {
+        let kept = keep_outputs(&format!("{name}{pass}"), expected, &actual);
+        if let Some(difference) = first_difference(expected, &actual) {
             return Err(format!(
                 "{}: {} prints differently from libxmlsec1 {}: {difference}{kept}",
-                target.package(),
+                Target::Xmlsec1.package(),
                 source.display(),
                 self.build
             ));
         }
         Ok(actual.lines().count())
     }
+}
+
+/// The first argument that runs a program on the documents the other side
+/// signed, in the directory its second argument names.
+const VERIFY_ARGUMENT: &str = "verify";
+
+/// `directory`, emptied of what an earlier run left there.
+fn fresh_directory(directory: &Path) -> Result<(), String> {
+    if directory.exists() {
+        std::fs::remove_dir_all(directory)
+            .map_err(|error| format!("remove {}: {error}", directory.display()))?;
+    }
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("create {}: {error}", directory.display()))
+}
+
+/// Whether `directory` holds anything.
+fn has_entries(directory: &Path) -> bool {
+    std::fs::read_dir(directory).is_ok_and(|mut entries| entries.next().is_some())
 }
 
 /// Every export of the libxmlsec1-compatible `library` is declared: a

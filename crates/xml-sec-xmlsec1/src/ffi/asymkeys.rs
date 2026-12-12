@@ -865,22 +865,19 @@ unsafe fn der_adopt(
             return 0;
         }
         let spki = std::slice::from_raw_parts(xmlSecBufferGetData(buffer), size);
-        let value = match KeyValueInfo::from_spki_der(spki, resources) {
-            Ok(value) => value,
+        let loaded = match super::app::Loaded::from_spki(spki.to_vec(), None, resources) {
+            Ok(loaded) => loaded,
             Err(error) => {
                 errors::internal_with(
                     here,
                     object_name,
-                    c"KeyValueInfo::from_spki_der",
+                    c"xmlSecOpenSSLEvpKeyAdopt",
                     &format!("size={size}; {error}"),
                 );
                 return -1;
             }
         };
-        let data = adopt(Material {
-            value,
-            private: None,
-        });
+        let data = loaded.into_data();
         if data.is_null() {
             errors::internal(here, object_name, c"xmlSecKeyDataCreate");
             return -1;
@@ -935,9 +932,8 @@ unsafe extern "C" fn der_xml_write(
         }
         let object_name = xmlSecNameDEREncodedKeyValue.as_ptr().cast::<c_char>();
         // SAFETY: a key; its value is null or key data.
-        let value = unsafe { value_of(xmlSecKeyGetValue(key)) };
-        let Some(spki) = value.and_then(|value| value.to_spki_der().ok()) else {
-            errors::internal(here, object_name, c"KeyValueInfo::to_spki_der");
+        let Some(spki) = (unsafe { super::app::public_spki(xmlSecKeyGetValue(key)) }) else {
+            errors::internal(here, object_name, c"xmlSecOpenSSLKeyDataGetEvp");
             return -1;
         };
         // SAFETY: the SPKI bytes and a live element; the text is freed here.

@@ -511,26 +511,33 @@ fn an_empty_value_follows_the_operations_xml_policy() {
     // What an empty X509Data value is the core's policy decides: the library
     // profile skips it as libxmlsec1 does, a policy that refuses empty values
     // fails the read even when the context does not stop on empty nodes.
+    // An X509IssuerSerial with an empty component is such a value as well.
     crate::ffi::tests::own_process();
-    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
-               <X509Certificate/></X509Data></KeyInfo>";
-    for (empty, read) in [
-        (xml_sec::policy::EmptyX509Values::Ignore, 0),
-        (xml_sec::policy::EmptyX509Values::Refuse, -1),
+    for xml in [
+        "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+         <X509Certificate/></X509Data></KeyInfo>",
+        "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data><X509IssuerSerial>\
+         <X509IssuerName>CN=Issuer</X509IssuerName><X509SerialNumber/></X509IssuerSerial>\
+         </X509Data></KeyInfo>",
     ] {
-        policy::republish(
-            |verification| {
-                verification.resources.max_key_candidates = 64;
-                verification.xml.empty_x509_values = empty;
-            },
-            |_| {},
-        )
-        .expect("the library policy compiles");
-        // SAFETY: a manager created and destroyed here.
-        unsafe {
-            let mngr = default_manager(&[LEAF]);
-            assert_eq!(read_key_info(mngr, xml).0, read, "{empty:?}");
-            xmlSecKeysMngrDestroy(mngr);
+        for (empty, read) in [
+            (xml_sec::policy::EmptyX509Values::Ignore, 0),
+            (xml_sec::policy::EmptyX509Values::Refuse, -1),
+        ] {
+            policy::republish(
+                |verification| {
+                    verification.resources.max_key_candidates = 64;
+                    verification.xml.empty_x509_values = empty;
+                },
+                |_| {},
+            )
+            .expect("the library policy compiles");
+            // SAFETY: a manager created and destroyed here.
+            unsafe {
+                let mngr = default_manager(&[LEAF]);
+                assert_eq!(read_key_info(mngr, xml).0, read, "{empty:?} {xml}");
+                xmlSecKeysMngrDestroy(mngr);
+            }
         }
     }
 }
@@ -615,10 +622,10 @@ fn an_empty_digest_selects_no_certificate() {
 }
 
 #[test]
-fn an_issuer_serial_with_one_empty_component_fails_the_read() {
-    // The writer needs both components, so one without the other would be
-    // dropped on a round trip; libxmlsec1 refuses it when it reads it, even
-    // beside a carried certificate that would give the key.
+fn an_issuer_serial_with_one_empty_component_is_ignored() {
+    // An X509IssuerSerial with one component empty selects nothing: libxmlsec1
+    // master drops the whole node, as it drops an empty one, so the carried
+    // certificate still gives the key rather than the read failing.
     crate::ffi::tests::own_process();
     limits(64, 1 << 20);
     // SAFETY: a manager created and destroyed here.
@@ -629,7 +636,7 @@ fn an_issuer_serial_with_one_empty_component_fails_the_read() {
             "<X509IssuerName/><X509SerialNumber>1</X509SerialNumber>",
         ] {
             let xml = carrying_leaf(&format!("<X509IssuerSerial>{serial}</X509IssuerSerial>"));
-            assert_eq!(read_key_info(mngr, &xml).0, -1, "{serial}");
+            assert_eq!(read_key_info(mngr, &xml), (0, true), "{serial}");
         }
         xmlSecKeysMngrDestroy(mngr);
     }

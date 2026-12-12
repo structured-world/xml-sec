@@ -406,6 +406,13 @@ int main(void) {
                   "<X509IssuerName>CN=Test</X509IssuerName></X509IssuerSerial>"
                   "</X509Data></KeyInfo>",
                   0, 0);
+    /* One empty component: master ignores the whole X509IssuerSerial, as it
+     * ignores an empty one; the release refuses the node. */
+    read_key_info("issuer serial with an empty serial number", mngr,
+                  "<KeyInfo xmlns='" DSIG "'><X509Data><X509IssuerSerial>"
+                  "<X509IssuerName>CN=Test</X509IssuerName><X509SerialNumber/>"
+                  "</X509IssuerSerial></X509Data></KeyInfo>",
+                  0, 0);
     XS_MASTER_END();
 #endif
     read_key_info("issuer serial with another element in place", mngr,

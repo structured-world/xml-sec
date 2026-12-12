@@ -478,6 +478,10 @@ fn collect(
     };
     let provider = xml_sec::provider::default_provider();
     let encrypting = object.operation == OPERATION_ENCRYPT;
+    if let Some(message) = missing_nonce(object, method, cipher) {
+        errors::invalid_data(here, name, message);
+        return -1;
+    }
     let output = match method {
         Method::Data(algorithm) if is_chacha(method) => chacha_crypt(
             algorithm,
@@ -540,12 +544,32 @@ fn collect(
     0
 }
 
+/// Why a `ChaCha` run has no nonce to use, as libxmlsec1 reports it: the
+/// nonce travels only in the `EncryptionMethod`, so decrypting needs the one
+/// it carries, and a drawn one needs the node to be written to, or the
+/// ciphertext could never be decrypted.
+fn missing_nonce(
+    object: &XmlSecTransform,
+    method: Method,
+    cipher: &Cipher,
+) -> Option<&'static str> {
+    if !is_chacha(method) || cipher.chacha.as_ref().is_some_and(|p| p.nonce.is_some()) {
+        return None;
+    }
+    if object.operation != OPERATION_ENCRYPT {
+        Some("nonce is expected to be in XML transform node")
+    } else if object.here_node.is_null() {
+        Some("nonce is expected to be written to XML transform node")
+    } else {
+        None
+    }
+}
+
 /// `ChaCha` encryption or decryption of `data` with the method's `parameters`.
 /// An encryption whose parameters name no nonce draws one from the provider
-/// and keeps it in `parameters` for `writeNode`, as libxmlsec1 draws it; a
-/// decryption needs the nonce its `EncryptionMethod` carries. An encryption
-/// context refuses a template without an `EncryptionMethod` for these klasses
-/// before they run, so no drawn nonce is lost with the context.
+/// and keeps it in `parameters` for `writeNode`, as libxmlsec1 draws it; the
+/// caller has refused a run without the node to write it to, and a decryption
+/// without the nonce its `EncryptionMethod` carries.
 fn chacha_crypt(
     algorithm: DataEncryptionAlgorithm,
     key: &[u8],
@@ -555,9 +579,6 @@ fn chacha_crypt(
 ) -> Result<Vec<u8>, String> {
     let parameters = parameters.get_or_insert_with(ChaChaParameters::default);
     if parameters.nonce.is_none() {
-        if !encrypting {
-            return Err("the nonce is expected in the EncryptionMethod".to_owned());
-        }
         let mut nonce = [0; 12];
         provider
             .fill_random(&mut nonce)

@@ -104,10 +104,13 @@ pub(crate) fn maven(corpus: &Corpus, version: &str) -> PathBuf {
 /// `curl` arguments that fetch `url` into `output`. Maven Central answers
 /// shared CI addresses with 429 under load, often without Retry-After, and
 /// its CDN at times answers 404 for a file it serves a moment later, which
-/// curl's transient-error retries skip: every error is retried, eight times
-/// with backoff for 255 seconds in all. No retry starts after ten minutes and
-/// each attempt, connection included, ends within two, so a call ends within
-/// twelve minutes. A retry rewrites `output` from its start.
+/// curl's transient-error retries skip: every error is retried, nine times
+/// with backoff for 511 seconds in all, which a burst of 429 answers has
+/// outlasted at eight. curl admits no retry after 520 seconds, though an
+/// admitted one still sleeps its backoff, at most 256 seconds, and each
+/// attempt, connection included, ends within two minutes: a call ends within
+/// 896 seconds, inside the fifteen minutes any logged command gets. A retry
+/// rewrites `output` from its start.
 pub(crate) fn fetch(url: &str, output: &Path) -> Vec<std::ffi::OsString> {
     line(&[
         &"curl",
@@ -119,10 +122,10 @@ pub(crate) fn fetch(url: &str, output: &Path) -> Vec<std::ffi::OsString> {
         &"--max-time",
         &"120",
         &"--retry",
-        &"8",
+        &"9",
         &"--retry-all-errors",
         &"--retry-max-time",
-        &"600",
+        &"520",
         &"--output",
         &output,
         &url,

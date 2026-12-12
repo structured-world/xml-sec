@@ -27,7 +27,7 @@ use super::list::{
 use super::transforms::{Global, XmlSecTransformKlass, xmlSecTransformIdsRegister, zero_list};
 use super::transforms::{ciphers, digests, hmac, kam, kdf, kem, signatures, transport};
 use super::version::VERSION;
-use super::{app, asymkeys, mlkemkeys, symkeys, x509, xdhkeys};
+use super::{app, asymkeys, mlkemkeys, sigkeys, symkeys, x509, xdhkeys};
 
 /// An opaque `xmlSecKeysMngrPtr`, `xmlSecKeyPtr` or `xmlSecKeyInfoCtxPtr`.
 type Opaque = *mut c_void;
@@ -213,6 +213,9 @@ static BUILTIN: Global<XmlSecCryptoDLFunctions> = Global::new(XmlSecCryptoDLFunc
     key_data_rsa: Some(asymkeys::rsa),
     key_data_xdh: Some(xdhkeys::xdh),
     key_data_mlkem: Some(mlkemkeys::mlkem),
+    key_data_eddsa: Some(sigkeys::eddsa),
+    key_data_mldsa: Some(sigkeys::mldsa),
+    key_data_slhdsa: Some(sigkeys::slhdsa),
     transform_mlkem512: Some(kem::mlkem512),
     transform_mlkem768: Some(kem::mlkem768),
     transform_mlkem1024: Some(kem::mlkem1024),
@@ -273,6 +276,20 @@ static BUILTIN: Global<XmlSecCryptoDLFunctions> = Global::new(XmlSecCryptoDLFunc
     transform_ecdsa_sha3_256: Some(signatures::ecdsa_sha3_256),
     transform_ecdsa_sha3_384: Some(signatures::ecdsa_sha3_384),
     transform_ecdsa_sha3_512: Some(signatures::ecdsa_sha3_512),
+    transform_eddsa_ed25519: Some(signatures::eddsa_ed25519),
+    transform_eddsa_ed25519ctx: Some(signatures::eddsa_ed25519ctx),
+    transform_eddsa_ed25519ph: Some(signatures::eddsa_ed25519ph),
+    transform_eddsa_ed448: Some(signatures::eddsa_ed448),
+    transform_eddsa_ed448ph: Some(signatures::eddsa_ed448ph),
+    transform_mldsa44: Some(signatures::mldsa44),
+    transform_mldsa65: Some(signatures::mldsa65),
+    transform_mldsa87: Some(signatures::mldsa87),
+    transform_slhdsa_sha2_128f: Some(signatures::slhdsa_sha2_128f),
+    transform_slhdsa_sha2_128s: Some(signatures::slhdsa_sha2_128s),
+    transform_slhdsa_sha2_192f: Some(signatures::slhdsa_sha2_192f),
+    transform_slhdsa_sha2_192s: Some(signatures::slhdsa_sha2_192s),
+    transform_slhdsa_sha2_256f: Some(signatures::slhdsa_sha2_256f),
+    transform_slhdsa_sha2_256s: Some(signatures::slhdsa_sha2_256s),
     #[cfg(feature = "legacy-algorithms")]
     transform_rsa_md5: Some(signatures::rsa_md5),
     #[cfg(feature = "legacy-algorithms")]

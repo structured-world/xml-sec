@@ -413,6 +413,9 @@ fn profile_policies(
         profile,
         PolicyProfile::XmlSecCompatible | PolicyProfile::LegacyVerify
     );
+    // Only the profile that equals libxmlsec1 verifies the post-quantum
+    // methods it builds on request; every other takes them by allowlist.
+    let post_quantum = profile == PolicyProfile::XmlSecCompatible;
     let constraints = match profile {
         PolicyProfile::SecureSaml => SignatureConstraints::Saml,
         PolicyProfile::WsSecurity => SignatureConstraints::WsSecurity,
@@ -428,7 +431,7 @@ fn profile_policies(
     };
     let (verification, transforms) = verification_profile(
         provider,
-        compatibility,
+        (compatibility, post_quantum),
         constraints,
         breadth,
         validity.as_ref(),
@@ -593,9 +596,11 @@ const SHA1_SIGNATURES: [SignatureAlgorithm; 4] = [
     SignatureAlgorithm::RsaPssSha1,
 ];
 
+/// `compatibility` selects libxmlsec1's verification rules, `post_quantum`
+/// whether its post-quantum methods come with them.
 fn verification_profile(
     provider: &dyn CryptoProvider,
-    compatibility: bool,
+    (compatibility, post_quantum): (bool, bool),
     constraints: SignatureConstraints,
     breadth: Breadth,
     validity: Option<&PolicyValidity>,
@@ -609,7 +614,10 @@ fn verification_profile(
                 || (conformant && SHA1_SIGNATURES.contains(a))
                 || (a.signing_allowed() && a.hmac_output_bits().is_none_or(|bits| bits >= 256))
         })
-        .filter(|a| !matches!(a, SignatureAlgorithm::PostQuantum(_)))
+        // Compiling the post-quantum methods in grants nothing: only the
+        // profile that equals libxmlsec1 verifies them, as libxmlsec1 does
+        // when built with them.
+        .filter(|a| post_quantum || !matches!(a, SignatureAlgorithm::PostQuantum(_)))
         .collect();
     let digests: BTreeSet<_> = DigestAlgorithm::ALL
         .into_iter()
