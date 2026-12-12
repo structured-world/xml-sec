@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/structured-world/xml-sec/compare/v0.9.0...v0.10.0) - 2026-12-12
+
+### Added
+
+- *(xmlsec1)* define the EdDSA, ML-DSA and SLH-DSA klasses ([#562](https://github.com/structured-world/xml-sec/pull/562))
+- *(xmldsig)* [**breaking**] write libxmlsec1's historical relationship output ([#558](https://github.com/structured-world/xml-sec/pull/558))
+
 ## [0.9.0](https://github.com/structured-world/xml-sec/compare/v0.8.0...v0.9.0) - 2026-12-09
 
 ### Added
