@@ -511,26 +511,33 @@ fn an_empty_value_follows_the_operations_xml_policy() {
     // What an empty X509Data value is the core's policy decides: the library
     // profile skips it as libxmlsec1 does, a policy that refuses empty values
     // fails the read even when the context does not stop on empty nodes.
+    // An X509IssuerSerial with an empty component is such a value as well.
     crate::ffi::tests::own_process();
-    let xml = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
-               <X509Certificate/></X509Data></KeyInfo>";
-    for (empty, read) in [
-        (xml_sec::policy::EmptyX509Values::Ignore, 0),
-        (xml_sec::policy::EmptyX509Values::Refuse, -1),
+    for xml in [
+        "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+         <X509Certificate/></X509Data></KeyInfo>",
+        "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data><X509IssuerSerial>\
+         <X509IssuerName>CN=Issuer</X509IssuerName><X509SerialNumber/></X509IssuerSerial>\
+         </X509Data></KeyInfo>",
     ] {
-        policy::republish(
-            |verification| {
-                verification.resources.max_key_candidates = 64;
-                verification.xml.empty_x509_values = empty;
-            },
-            |_| {},
-        )
-        .expect("the library policy compiles");
-        // SAFETY: a manager created and destroyed here.
-        unsafe {
-            let mngr = default_manager(&[LEAF]);
-            assert_eq!(read_key_info(mngr, xml).0, read, "{empty:?}");
-            xmlSecKeysMngrDestroy(mngr);
+        for (empty, read) in [
+            (xml_sec::policy::EmptyX509Values::Ignore, 0),
+            (xml_sec::policy::EmptyX509Values::Refuse, -1),
+        ] {
+            policy::republish(
+                |verification| {
+                    verification.resources.max_key_candidates = 64;
+                    verification.xml.empty_x509_values = empty;
+                },
+                |_| {},
+            )
+            .expect("the library policy compiles");
+            // SAFETY: a manager created and destroyed here.
+            unsafe {
+                let mngr = default_manager(&[LEAF]);
+                assert_eq!(read_key_info(mngr, xml).0, read, "{empty:?} {xml}");
+                xmlSecKeysMngrDestroy(mngr);
+            }
         }
     }
 }

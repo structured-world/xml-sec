@@ -525,7 +525,7 @@ unsafe fn read_child(
         } else if is(node, &xmlSecNodeX509SubjectName, &xmlSecDSigNs) {
             read_string(here, &mut value.subject, node, flags)
         } else if is(node, &xmlSecNodeX509IssuerSerial, &xmlSecDSigNs) {
-            read_issuer_serial(here, value, node, flags)
+            read_issuer_serial(here, value, node, (flags, read.1))
         } else if is(node, &xmlSecNodeX509Digest, &xmlSecDSig11Ns) {
             let Some(algorithm) = nodes::property(node, "Algorithm") else {
                 errors::report(
@@ -559,12 +559,13 @@ unsafe fn read_child(
 }
 
 /// Reads an `X509IssuerSerial` element: `X509IssuerName` then
-/// `X509SerialNumber` and nothing else.
+/// `X509SerialNumber` and nothing else; one with an empty component is what
+/// the reading operation's `empty` policy makes it.
 fn read_issuer_serial(
     here: Here,
     value: &mut X509DataValue,
     node: *mut XmlNode,
-    flags: c_uint,
+    (flags, empty): (c_uint, EmptyX509Values),
 ) -> bool {
     let missing = |name: &str| {
         errors::report(
@@ -635,16 +636,26 @@ fn read_issuer_serial(
         );
         return false;
     }
-    // An empty component is skipped, and the pair is only used whole: a node
-    // with one component left is ignored as an empty node is, so the value
-    // keeps libxmlsec1's "both or neither" invariant.
-    if value.issuer_name.is_null() != value.issuer_serial.is_null() {
+    // The pair is only used whole: a node with an empty component is what the
+    // operation's policy makes an empty value, ignored as libxmlsec1 ignores
+    // it, so the value keeps its "both or neither" invariant, or refused.
+    if value.issuer_name.is_null() || value.issuer_serial.is_null() {
         for text in [&mut value.issuer_name, &mut value.issuer_serial] {
             if !text.is_null() {
                 // SAFETY: a string of libxml2's allocator `read_string` gave.
                 unsafe { free(text.cast()) };
                 *text = std::ptr::null_mut();
             }
+        }
+        if empty == EmptyX509Values::Refuse {
+            errors::report(
+                here,
+                std::ptr::null(),
+                std::ptr::null(),
+                errors::R_INVALID_NODE_CONTENT,
+                "empty",
+            );
+            return false;
         }
     }
     true

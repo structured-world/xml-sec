@@ -2936,8 +2936,10 @@ pub(crate) fn parse_x509_data_in_session(
             }
             (Some(XMLDSIG_NS), "X509IssuerSerial") => {
                 ensure_x509_data_entry_budget(&info)?;
-                let issuer_serial = parse_x509_issuer_serial(child)?;
-                info.issuer_serials.push(issuer_serial);
+                if let Some(issuer_serial) = parse_x509_issuer_serial(child, xml.empty_x509_values)?
+                {
+                    info.issuer_serials.push(issuer_serial);
+                }
             }
             (Some(XMLDSIG_NS), "X509SKI") => {
                 ensure_no_element_children(child, "X509SKI")?;
@@ -4400,7 +4402,13 @@ fn x509_serial_decimal_to_hex(serial: &str) -> Option<String> {
     x509_serial_decimal_bytes(serial).map(|bytes| format_x509_serial_value_hex(&bytes))
 }
 
-fn parse_x509_issuer_serial(node: Node<'_, '_>) -> Result<(String, String), ParseError> {
+/// The issuer and serial number of an `X509IssuerSerial`; `None` for one
+/// with an empty component when `empty` ignores it, as libxmlsec1 drops the
+/// pair it only uses whole.
+fn parse_x509_issuer_serial(
+    node: Node<'_, '_>,
+    empty: crate::policy::EmptyX509Values,
+) -> Result<Option<(String, String)>, ParseError> {
     verify_ds_element(node, "X509IssuerSerial")?;
     ensure_no_non_whitespace_text(node, "X509IssuerSerial")?;
 
@@ -4440,14 +4448,25 @@ fn parse_x509_issuer_serial(node: Node<'_, '_>) -> Result<(String, String), Pars
 
     let serial_node = children[1];
     ensure_no_element_children(serial_node, "X509SerialNumber")?;
-    let serial_number = collect_x509_serial_number(serial_node)?;
-    if issuer_name.trim().is_empty() {
+    let blank_serial = serial_node.children().all(|text| {
+        !text.is_text()
+            || text
+                .text()
+                .unwrap_or_default()
+                .bytes()
+                .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+    });
+    if issuer_name.trim().is_empty() || blank_serial {
+        if empty == crate::policy::EmptyX509Values::Ignore {
+            return Ok(None);
+        }
         return Err(ParseError::InvalidStructure(
             "X509IssuerSerial requires non-empty X509IssuerName and X509SerialNumber".into(),
         ));
     }
+    let serial_number = collect_x509_serial_number(serial_node)?;
 
-    Ok((issuer_name, serial_number))
+    Ok(Some((issuer_name, serial_number)))
 }
 
 /// Base64-decode a digest value string, stripping whitespace.
@@ -5560,14 +5579,19 @@ BA== </Modulus>
     #[test]
     fn empty_x509data_values_follow_the_xml_policy() {
         // An empty X509Certificate, X509CRL, X509SKI or X509Digest carries no
-        // value: refused by default, as XMLDSig gives each a base64Binary
-        // value, and skipped as libxmlsec1 reads it under `Ignore`.
+        // value, nor an X509IssuerSerial one of whose components is empty:
+        // refused by default, as XMLDSig gives each a value, and skipped as
+        // libxmlsec1 reads it under `Ignore`.
         use crate::policy::{EmptyX509Values, ResourcePolicy, XmlInputPolicy};
         for element in [
             "<X509Certificate/>",
             "<X509CRL> </X509CRL>",
             "<X509SKI/>",
             "<dsig11:X509Digest Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+            "<X509IssuerSerial><X509IssuerName>CN=Issuer</X509IssuerName>\
+             <X509SerialNumber> </X509SerialNumber></X509IssuerSerial>",
+            "<X509IssuerSerial><X509IssuerName/>\
+             <X509SerialNumber>1</X509SerialNumber></X509IssuerSerial>",
         ] {
             let xml = format!(
                 "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
