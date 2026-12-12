@@ -173,8 +173,10 @@ fn a_storage_refusal_in_a_manifest_reference_ends_the_operation() {
             .process_manifests(true)
             .verify(&signed)
     };
-    let admitted = verify(&RefusingStateProvider::after(2)).expect("both digests fit");
+    let both = RefusingStateProvider::after(2);
+    let admitted = verify(&both).expect("both digests fit");
     assert_eq!(admitted.manifest_references.len(), 1);
+    assert_eq!(both.begun(), 2, "one digest state per Reference");
     let error =
         verify(&RefusingStateProvider::after(1)).expect_err("the Manifest digest cannot start");
     assert!(

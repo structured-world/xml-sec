@@ -1277,3 +1277,82 @@ fn listing_does_not_reparse_chains_that_cannot_stream() {
         DsigStatus::Invalid(FailureReason::ReferenceUnavailable { ref_index: 0 })
     );
 }
+
+#[test]
+fn a_detached_payload_without_capacity_is_refused_before_the_provider() {
+    // The session's account funds what a payload retains: its pending
+    // targets, their expected digests and its digest states. With the
+    // account's memory taken after verification, starting a payload is a typed
+    // resource refusal before any digest state begins, and the Reference stays
+    // unavailable; once the memory is released the same payload completes it.
+    let payload = b"detached part";
+    let document = signed(
+        &[Detached {
+            uri: "part.bin",
+            base64: false,
+            digest: DigestAlgorithm::Sha256,
+            payload,
+        }],
+        false,
+    );
+    let key = HmacVerificationKey::new(SECRET.to_vec()).unwrap();
+    let provider = RefusingStateProvider::after(usize::MAX);
+    let context = VerifyContext::new()
+        .policy(verification_policy())
+        .key(&key)
+        .provider(&provider);
+    let work = work();
+    let evidence = with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &work,
+        |mut session| {
+            let reference = pending_references(&session, DetachedCompletion::Complete)[0];
+            let begun = provider.begun();
+            let held = work
+                .reserve(work.limit() - work.used())
+                .expect("the rest of the account");
+            let refused = session
+                .detached_payload(&[reference], DetachedCompletion::Complete)
+                .map(|_| ());
+            assert!(
+                matches!(refused, Err(DsigError::SharedExecution(_))),
+                "{refused:?}"
+            );
+            assert_eq!(provider.begun(), begun, "no digest state began");
+            let status = session.evidence().signatures()[0]
+                .result()
+                .as_ref()
+                .unwrap()
+                .signed_info_references[1]
+                .status;
+            assert!(
+                matches!(
+                    status,
+                    DsigStatus::Invalid(FailureReason::ReferenceUnavailable { .. })
+                ),
+                "{status:?}"
+            );
+            drop(held);
+            stream(
+                &mut session,
+                &[reference],
+                payload,
+                4,
+                DetachedCompletion::Complete,
+            )?;
+            Ok(session.into_evidence())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        evidence.signatures()[0]
+            .result()
+            .as_ref()
+            .unwrap()
+            .signed_info_references[1]
+            .status,
+        DsigStatus::Valid
+    );
+}
