@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1](https://github.com/structured-world/xml-sec/compare/v0.10.0...v0.10.1) - 2026-12-12
+
+### Added
+
+- *(xmlsec1)* private RSA and DSA key values and accounted detached payloads ([#564](https://github.com/structured-world/xml-sec/pull/564))
+
 ## [0.10.0](https://github.com/structured-world/xml-sec/compare/v0.9.0...v0.10.0) - 2026-12-12
 
 ### Added
