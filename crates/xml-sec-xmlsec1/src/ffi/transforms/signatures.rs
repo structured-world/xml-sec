@@ -499,7 +499,13 @@ unsafe extern "C" fn read_node(
             errors::assertion(here, c"node != NULL");
             return -1;
         }
-        let known = operation_side(object.operation);
+        // A verification the caller selected is as known as a signing: only
+        // a transform with no operation yet guesses its side.
+        let known = if object.operation == OPERATION_VERIFY {
+            Some(Side::Verify)
+        } else {
+            operation_side(object.operation)
+        };
         // SAFETY: a non-null, initialized context.
         let scope = unsafe {
             match known {

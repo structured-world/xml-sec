@@ -825,12 +825,31 @@ fn a_read_before_the_operation_is_known_leaves_the_limits_to_the_run() {
     let padded = format!("Y3R4{}", " ".repeat(4096));
     let xml = signature_document(super::eddsa_ed25519ctx, Some(&padded), None);
     // Parsed before the limit, which the reader would apply as well.
-    let (to_sign, to_verify) = (parse(&xml), parse(&xml));
+    let (to_sign, to_verify, to_read) = (parse(&xml), parse(&xml), parse(&xml));
     policy::republish(
         |verification| verification.resources.max_xml_document_bytes = 1024,
         |_| {},
     )
     .expect("the library policy compiles");
+    // A read for a verification the caller already selected knows its side,
+    // and refuses the context there rather than deferring it.
+    // SAFETY: every object is created and released here.
+    unsafe {
+        use crate::ffi::strings::{xmlSecDSigNs, xmlSecNodeSignatureMethod};
+        use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc};
+        let ctx = xmlSecTransformCtxCreate();
+        let transform = xmlSecTransformCtxCreateAndAppend(ctx, super::eddsa_ed25519ctx());
+        let method = crate::ffi::xmltree::xmlSecFindNode(
+            xsDocGetRootElement(to_read).cast(),
+            xmlSecNodeSignatureMethod.as_ptr(),
+            xmlSecDSigNs.as_ptr(),
+        );
+        (*transform).operation = OPERATION_VERIFY;
+        (*transform).here_node = method;
+        assert_eq!(super::read_node(transform, method, ctx), -1);
+        xmlSecTransformCtxDestroy(ctx);
+        xsFreeDoc(to_read);
+    }
     let message = b"the signed bytes";
     let value = run_klass_on(
         super::eddsa_ed25519ctx,
