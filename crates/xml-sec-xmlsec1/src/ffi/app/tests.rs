@@ -464,9 +464,11 @@ fn rsa_and_dsa_keys_write_and_read_back_their_private_components() {
             .expect("a private key reads")
             .expect("a format it reads"),
         );
-        let component = key_file_private_component(loaded.private.as_ref().expect("private"))
-            .expect("a PKCS#8 key")
-            .expect("RSA and DSA have a private component");
+        let resources = ResourcePolicy::default();
+        let component =
+            key_file_private_component(loaded.private.as_ref().expect("private"), &resources)
+                .expect("a PKCS#8 key")
+                .expect("RSA and DSA have a private component");
         let expected = |public: bool| {
             private_children
                 .iter()
@@ -490,11 +492,17 @@ fn rsa_and_dsa_keys_write_and_read_back_their_private_components() {
         assert_eq!(result, 0, "{element} read from a key file");
         let read = read.expect("the key file's key");
         assert_eq!(read.value, loaded.value, "{element} public key");
-        let read_component =
-            key_file_private_component(read.private.as_ref().expect("the key file's private key"))
-                .expect("a PKCS#8 key")
-                .expect("a private component");
-        assert_eq!(*read_component, *component, "{element} private component");
+        let read_component = key_file_private_component(
+            read.private.as_ref().expect("the key file's private key"),
+            &resources,
+        )
+        .expect("a PKCS#8 key")
+        .expect("a private component");
+        assert_eq!(
+            read_component.as_bytes(),
+            component.as_bytes(),
+            "{element} private component"
+        );
 
         let (result, read) = read_key_value(klass, &private.1, OPERATION_VERIFY);
         assert_eq!(result, -1, "{element} read inside an operation");

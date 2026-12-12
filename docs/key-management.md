@@ -25,9 +25,10 @@ and CRLs, and libxmlsec1 `keys.xml` bytes. Private-key and PKCS#12 import and
 signer selection need the `xmldsig-sign` feature; `xmldsig` alone imports public
 material, certificates, CRLs and symmetric keys. The `keys.xml` importer recognizes
 HMAC, AES, public RSA/EC, and libxmlsec1's private extensions: an RSA key's
-`PrivateExponent` (the primes are recovered from the modulus and both exponents,
-NIST SP 800-56B Rev. 2 appendix C.2) and a DSA key's `X`, each checked against
-its public key. `read_key_file_value` reads one such key value of a key file and
+`PrivateExponent` (the primes are recovered from the modulus and both exponents
+for every public exponent) and a DSA key's `X`, each checked against its public
+key by the shared `structured_cms::openssl` primitive within what the import may
+still hold. `read_key_file_value` reads one such key value of a key file and
 `key_file_private_component` gives the component back for writing one; neither
 is for a document's `KeyInfo`, where a private key would be the author's.
 DES key entries

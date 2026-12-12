@@ -16,7 +16,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 
-use xml_sec::key_manager::{key_file_private_component, read_key_file_value};
+use xml_sec::key_manager::{Plaintext, key_file_private_component, read_key_file_value};
 use xml_sec::xmldsig::{KeyValueInfo, parse_key_value_child};
 use xml_sec_libxml2::ffi::tree::xsSetProp;
 use zeroize::Zeroizing;
@@ -671,7 +671,11 @@ unsafe extern "C" fn xml_write(
         let private_requested = unsafe { (*ctx).key_req.key_type } & TYPE_PRIVATE != 0;
         let private = match material.private.as_deref() {
             Some(der) if private_requested && matches!(family, Family::Rsa | Family::Dsa) => {
-                match key_file_private_component(der) {
+                // SAFETY: a context.
+                let Some(pinned) = (unsafe { read_policy(ctx, here) }) else {
+                    return -1;
+                };
+                match key_file_private_component(der, &pinned.verification.resources) {
                     Ok(component) => component,
                     Err(error) => {
                         let callee = if family == Family::Rsa {
@@ -697,9 +701,9 @@ unsafe extern "C" fn xml_write(
             );
             return -1;
         }
+        let private = private.as_ref().map(Plaintext::as_bytes);
         // SAFETY: a live element of a live document.
-        if let Err(failed) = unsafe { write_value(node, value, private.as_deref().map(|d| &d[..])) }
-        {
+        if let Err(failed) = unsafe { write_value(node, value, private) } {
             errors::internal(here, object_name, failed);
             return -1;
         }

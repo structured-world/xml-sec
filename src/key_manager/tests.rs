@@ -1,5 +1,7 @@
 // RSA codec calls are qualified: `rsa`'s own codecs add same-named methods.
 use crate::rsa_encoding::RsaPublicKeyEncoding;
+#[cfg(feature = "xmldsig-sign")]
+use pkcs8::EncodePrivateKey as _;
 use pkcs8::EncodePublicKey as _;
 #[cfg(feature = "xmldsig-sign")]
 use pkcs8::EncryptedPrivateKeyInfoRef;
@@ -5429,14 +5431,85 @@ fn a_key_file_rsa_value_reads_its_private_exponent_back() {
     let pkcs8 = private.private.expect("the private key");
     assert!(RsaPrivateKey::from_pkcs8_der(&pkcs8).is_ok());
     assert_eq!(
-        key_file_private_component(&pkcs8)
+        key_file_private_component(&pkcs8, &ResourcePolicy::default())
             .expect("PKCS#8")
-            .as_deref()
-            .map(|d| &d[..]),
+            .as_ref()
+            .map(structured_cms::personal::Plaintext::as_bytes),
         Some(&d[..])
     );
     let public = read(&rsa_key_file_value(&n, &e, None)).expect("a public RSA key");
     assert!(public.private.is_none());
+}
+
+#[cfg(feature = "xmldsig-sign")]
+#[test]
+fn a_key_file_rsa_value_with_a_small_public_exponent_reads_back() {
+    // An RSA key with e = 3 is a key the public decoders accept, so its key
+    // file must read back: recovering the primes from d works for every
+    // public exponent, not only those above 2^16.
+    use rsa::traits::{PrivateKeyParts as _, PublicKeyParts as _};
+    let mut rng = ChaCha8Rng::seed_from_u64(3);
+    let key = RsaPrivateKey::new_with_exp(&mut rng, 1024, BoxedUint::from(3_u64))
+        .expect("a 1024-bit key with e = 3");
+    let trim = |bytes: Vec<u8>| {
+        let start = bytes.iter().position(|byte| *byte != 0).unwrap_or(0);
+        bytes[start..].to_vec()
+    };
+    let (n, e, d) = (
+        trim(key.n().to_be_bytes().to_vec()),
+        trim(key.e().to_be_bytes().to_vec()),
+        trim(key.d().to_be_bytes().to_vec()),
+    );
+    assert_eq!(e, [3]);
+    let xml = rsa_key_file_value(&n, &e, Some(&d));
+    let doc = crate::Document::parse(&xml).expect("well-formed");
+    let read = read_key_file_value(
+        doc.root_element(),
+        &ResourcePolicy::default(),
+        crate::policy::DhKeyValueGroup::Specification,
+    )
+    .expect("a key file's RSA key with e = 3");
+    let pkcs8 = read.private.expect("the private key");
+    assert_eq!(
+        key_file_private_component(&pkcs8, &ResourcePolicy::default())
+            .expect("PKCS#8")
+            .as_ref()
+            .map(structured_cms::personal::Plaintext::as_bytes),
+        Some(&d[..])
+    );
+}
+
+#[cfg(feature = "xmldsig-sign")]
+#[test]
+fn a_private_rsa_key_value_without_room_is_a_resource_refusal() {
+    // Rebuilding a store's RSA private key allocates only within what the
+    // import may still hold: below that the import is refused for the
+    // resource, never as an invalid key, and with room it imports.
+    let (n, e, d) = rsa_fixture_exponents();
+    let xml = format!(
+        "<Keys xmlns=\"{XMLSEC_NS}\"><KeyInfo xmlns=\"{XMLDSIG_NS}\"><KeyName>rsa</KeyName><KeyValue>{}</KeyValue></KeyInfo></Keys>",
+        rsa_key_file_value(&n, &e, Some(&d))
+    );
+    let mut imported = false;
+    for room in (0..8192).step_by(64) {
+        let resources = ResourcePolicy {
+            max_external_resource_total_bytes: xml.len() + n.len() + e.len() + d.len() + room,
+            ..ResourcePolicy::default()
+        };
+        match KeyInventory::from_xml_bytes(
+            xml.as_bytes(),
+            &xml_policy(resources),
+            XmlBackend::default(),
+        ) {
+            Ok(_) => {
+                imported = true;
+                break;
+            }
+            Err(KeyStoreError::Policy(_)) => {}
+            Err(error) => panic!("{room} bytes of room: {error:?}"),
+        }
+    }
+    assert!(imported, "the key imports once it has room");
 }
 
 #[cfg(feature = "xmldsig-sign")]
