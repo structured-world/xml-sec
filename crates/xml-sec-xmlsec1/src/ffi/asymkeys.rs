@@ -16,8 +16,8 @@
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 
-use xml_sec::key_manager::{Plaintext, key_file_private_component, read_key_file_value};
-use xml_sec::xmldsig::{KeyValueInfo, parse_key_value_child};
+use xml_sec::key_manager::{KeyValueOwner, Plaintext, key_value_private_component, read_key_value};
+use xml_sec::xmldsig::KeyValueInfo;
 use xml_sec_libxml2::ffi::tree::xsSetProp;
 use zeroize::Zeroizing;
 
@@ -354,11 +354,23 @@ fn set_content(node: *mut XmlNode, content: &str) -> Result<(), &'static CStr> {
     nodes::set_content(node, content).map_err(|_| c"xmlNodeSetContent")
 }
 
+/// Who owns the key value a `KeyInfo` context of `ctx` reads or writes: a
+/// context outside any operation is a key file's, as libxmlsec1's key stores
+/// read and write theirs; any other is a document's.
+///
+/// # Safety
+/// `ctx` is a context.
+unsafe fn owner(ctx: *const XmlSecKeyInfoCtx) -> KeyValueOwner {
+    // SAFETY: by the caller's contract.
+    if unsafe { (*ctx).operation } == OPERATION_NONE {
+        KeyValueOwner::KeyFile
+    } else {
+        KeyValueOwner::Document
+    }
+}
+
 /// The key the core reads from the key-value element `node`, under the
-/// policy of the read with `ctx`. A read outside any operation is a key
-/// file's, as libxmlsec1's key stores read theirs, and takes the private
-/// component the core's key-file reader finds; any other read takes the
-/// public key only.
+/// policy of the read with `ctx`, for the owner the context names.
 ///
 /// # Safety
 /// `node` is a live element of a live document; `ctx` is a context.
@@ -370,7 +382,7 @@ unsafe fn read_material(
     // SAFETY: by the caller's contract.
     let pinned = unsafe { read_policy(ctx, here) }.ok_or("the library policy is unavailable")?;
     // SAFETY: a context.
-    let key_file = unsafe { (*ctx).operation } == OPERATION_NONE;
+    let owner = unsafe { owner(ctx) };
     let document = xml_sec_libxml2::document::subtree(node, &*pinned.verification)
         .map_err(|error| error.to_string())?;
     let (resources, dh_group) = (
@@ -378,22 +390,12 @@ unsafe fn read_material(
         pinned.verification.xml.dh_key_value_group,
     );
     document.with_view(|view| {
-        let element = view.document().root_element();
-        if key_file {
-            read_key_file_value(element, resources, dh_group)
-                .map(|read| Material {
-                    value: read.value,
-                    private: read.private,
-                })
-                .map_err(|error| error.to_string())
-        } else {
-            parse_key_value_child(element, resources, dh_group)
-                .map(|value| Material {
-                    value,
-                    private: None,
-                })
-                .map_err(|error| error.to_string())
-        }
+        read_key_value(view.document().root_element(), resources, dh_group, owner)
+            .map(|read| Material {
+                value: read.value,
+                private: read.private,
+            })
+            .map_err(|error| error.to_string())
     })
 }
 
@@ -666,23 +668,20 @@ unsafe extern "C" fn xml_write(
             errors::internal(here, object_name, c"xmlSecKeyDataCheckId");
             return -1;
         };
-        // libxmlsec1 writes RSA's PrivateExponent and DSA's X when the
-        // context asks for the private key and the key holds one; EC and DH
-        // values carry no private component. Only a write outside any
-        // operation, a key file's, carries them: the KeyInfo a signature or
-        // an encryption writes stays public whatever its context asks, as
-        // XMLDSig 1.1 section 4.5.2 defines only public KeyValue content.
+        // A private-key request writes the private component the core gives
+        // for the owner the context names: libxmlsec1's PrivateExponent or X
+        // in a key file, none in a document.
         // SAFETY: a context.
-        let private_requested = unsafe {
-            (*ctx).key_req.key_type & TYPE_PRIVATE != 0 && (*ctx).operation == OPERATION_NONE
-        };
+        let private_requested = unsafe { (*ctx).key_req.key_type } & TYPE_PRIVATE != 0;
         let private = match material.private.as_deref() {
-            Some(der) if private_requested && matches!(family, Family::Rsa | Family::Dsa) => {
+            Some(der) if private_requested => {
                 // SAFETY: a context.
                 let Some(pinned) = (unsafe { read_policy(ctx, here) }) else {
                     return -1;
                 };
-                match key_file_private_component(der, &pinned.verification.resources) {
+                // SAFETY: a context.
+                let owner = unsafe { owner(ctx) };
+                match key_value_private_component(der, &pinned.verification.resources, owner) {
                     Ok(component) => component,
                     Err(error) => {
                         let callee = if family == Family::Rsa {

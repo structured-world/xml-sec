@@ -5388,6 +5388,62 @@ fn rsa_fixture_exponents() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     )
 }
 
+/// The key value `node` read as a key file's.
+#[cfg(feature = "xmldsig-sign")]
+fn read_key_file_value(
+    node: Node<'_, '_>,
+    resources: &ResourcePolicy,
+    dh_group: crate::policy::DhKeyValueGroup,
+) -> Result<KeyFileValue, KeyStoreError> {
+    read_key_value(node, resources, dh_group, KeyValueOwner::KeyFile)
+}
+
+/// The private component a key file writes for `pkcs8`.
+#[cfg(feature = "xmldsig-sign")]
+fn key_file_private_component(
+    pkcs8: &[u8],
+    resources: &ResourcePolicy,
+) -> Result<Option<structured_cms::personal::Plaintext>, KeyStoreError> {
+    key_value_private_component(pkcs8, resources, KeyValueOwner::KeyFile)
+}
+
+#[cfg(feature = "xmldsig-sign")]
+#[test]
+fn a_document_key_value_neither_yields_nor_carries_a_private_key() {
+    // A document's key value is public: its private component is refused on
+    // read, and no component is given to write into it, while the same value
+    // and key in a key file read and write the private exponent.
+    let (n, e, d) = rsa_fixture_exponents();
+    let xml = rsa_key_file_value(&n, &e, Some(&d));
+    let doc = crate::Document::parse(&xml).expect("well-formed");
+    let read = |owner| {
+        read_key_value(
+            doc.root_element(),
+            &ResourcePolicy::default(),
+            crate::policy::DhKeyValueGroup::Specification,
+            owner,
+        )
+    };
+    assert!(
+        matches!(
+            read(KeyValueOwner::Document),
+            Err(KeyStoreError::Invalid(_))
+        ),
+        "a document supplies no private key"
+    );
+    let pkcs8 = read(KeyValueOwner::KeyFile)
+        .expect("a key file's key")
+        .private
+        .expect("the private key");
+    let component = |owner| {
+        key_value_private_component(&pkcs8, &ResourcePolicy::default(), owner)
+            .expect("PKCS#8")
+            .map(|plaintext| plaintext.as_bytes().to_vec())
+    };
+    assert_eq!(component(KeyValueOwner::KeyFile), Some(d));
+    assert_eq!(component(KeyValueOwner::Document), None);
+}
+
 /// An `RSAKeyValue` of libxmlsec1's key files with `private_exponent`.
 #[cfg(feature = "xmldsig-sign")]
 fn rsa_key_file_value(modulus: &[u8], exponent: &[u8], private_exponent: Option<&[u8]>) -> String {
@@ -5649,6 +5705,58 @@ fn a_key_file_private_exponent_of_another_key_is_refused() {
         ),
         Err(KeyStoreError::Invalid(reason)) if reason == "invalid RSA private key"
     ));
+}
+
+#[cfg(feature = "xmldsig-sign")]
+#[test]
+fn private_key_values_of_one_store_share_its_x509_work() {
+    // max_x509_work bounds the whole import: the least work that imports a
+    // store of one private RSA key cannot also import two of them, as it
+    // could while each key's reconstruction had a fresh allowance.
+    let (n, e, d) = rsa_fixture_exponents();
+    let value = rsa_key_file_value(&n, &e, Some(&d));
+    let store = |names: &[&str]| {
+        let mut entries = String::new();
+        for name in names {
+            use core::fmt::Write as _;
+            write!(
+                entries,
+                "<KeyInfo xmlns=\"{XMLDSIG_NS}\"><KeyName>{name}</KeyName><KeyValue>{value}</KeyValue></KeyInfo>"
+            )
+            .expect("writing to a String cannot fail");
+        }
+        format!("<Keys xmlns=\"{XMLSEC_NS}\">{entries}</Keys>")
+    };
+    let import = |xml: &str, work: usize| {
+        KeyInventory::from_xml_bytes(
+            xml.as_bytes(),
+            &xml_policy(ResourcePolicy {
+                max_x509_work: work,
+                ..ResourcePolicy::default()
+            }),
+            XmlBackend::default(),
+        )
+    };
+    let one = store(&["first"]);
+    let (mut refused, mut imported) = (0, ResourcePolicy::default().max_x509_work);
+    assert!(
+        import(&one, imported).is_ok(),
+        "the default work imports one key"
+    );
+    while imported - refused > 1 {
+        let middle = refused + (imported - refused) / 2;
+        if import(&one, middle).is_ok() {
+            imported = middle;
+        } else {
+            refused = middle;
+        }
+    }
+    let two = import(&store(&["first", "second"]), imported);
+    assert!(
+        matches!(two, Err(KeyStoreError::Policy(_))),
+        "{imported} work imports one key: {:?}",
+        two.err()
+    );
 }
 
 #[cfg(feature = "xmldsig-sign")]

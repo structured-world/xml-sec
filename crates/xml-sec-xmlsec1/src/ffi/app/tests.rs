@@ -429,7 +429,7 @@ fn rsa_and_dsa_keys_write_and_read_back_their_private_components() {
     use crate::ffi::asymkeys;
     use crate::ffi::keys::{TYPE_PRIVATE, TYPE_PUBLIC};
     use crate::ffi::transforms::{OPERATION_NONE, OPERATION_SIGN, OPERATION_VERIFY};
-    use xml_sec::key_manager::key_file_private_component;
+    use xml_sec::key_manager::{KeyValueOwner, key_value_private_component};
     const RSA_PRIVATE: &[u8] =
         include_bytes!("../../../../../tests/fixtures/keys/rsa/rsa-2048-key.pem");
     const DSA_PRIVATE: &[u8] = include_bytes!(
@@ -437,6 +437,9 @@ fn rsa_and_dsa_keys_write_and_read_back_their_private_components() {
     );
     const DSIG: &str = "{http://www.w3.org/2000/09/xmldsig#}";
     const XMLSEC: &str = "{http://www.aleksey.com/xmlsec/2002}";
+    let key_file_private_component = |pkcs8: &[u8], resources: &ResourcePolicy| {
+        key_value_private_component(pkcs8, resources, KeyValueOwner::KeyFile)
+    };
     let cases = [
         (
             RSA_PRIVATE,

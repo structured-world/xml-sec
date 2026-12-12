@@ -28,9 +28,11 @@ HMAC, AES, public RSA/EC, and libxmlsec1's private extensions: an RSA key's
 `PrivateExponent` (the primes are recovered from the modulus and both exponents
 for every public exponent) and a DSA key's `X`, each checked against its public
 key by the shared `structured_cms::openssl` primitive within what the import may
-still hold. `read_key_file_value` reads one such key value of a key file and
-`key_file_private_component` gives the component back for writing one; neither
-is for a document's `KeyInfo`, where a private key would be the author's.
+still hold, and the private keys of one store share its `max_x509_work`.
+`read_key_value` reads one such key value and `key_value_private_component`
+gives the component back for writing one, both for a `KeyValueOwner`: a
+`KeyFile` carries the private component, a `Document` stays public, since a
+private key in a document's `KeyInfo` would be the author's.
 DES key entries
 are rejected because this build has no DES encryption operation. Unknown
 algorithms in a mixed xmlsec key store are skipped; malformed supported entries
