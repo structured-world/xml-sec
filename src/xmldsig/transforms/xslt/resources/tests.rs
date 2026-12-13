@@ -361,3 +361,121 @@ fn resources_are_bounded_by_the_external_limits() {
         "{error:?}"
     );
 }
+
+// Each resource is held to the per-resource limit on its own; together they
+// are held only to the total. Two resources that each fit the per-resource
+// limit, whose sum does not, are both read.
+#[test]
+fn resources_together_are_held_to_the_total_only() {
+    let mut catalog = Catalog::with("a.xml", NAMES);
+    catalog
+        .resources
+        .insert("b.xml".to_owned(), NAMES.as_bytes().to_vec());
+    let source: Arc<dyn StylesheetResources> = Arc::new(catalog);
+    let mut policy = granting(EXTERNAL);
+    policy.resources.max_external_resource_bytes = NAMES.len();
+    policy.resources.max_external_resource_total_bytes = 4 * NAMES.len();
+    let both = Transform::Xslt(
+        XsltStylesheet::new(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 <xsl:template match="/"><out><xsl:copy-of select="document('a.xml')//name"/><xsl:copy-of select="document('b.xml')//name"/></out></xsl:template>
+               </xsl:stylesheet>"#,
+        )
+        .expect("a valid stylesheet"),
+    );
+    let (output, usage) = run(both, &policy, ChainUsage::default(), Some(&source))
+        .expect("each resource fits its own limit");
+    assert_eq!(
+        output,
+        serialized("<out><name>a</name><name>b</name><name>a</name><name>b</name></out>")
+    );
+    assert_eq!(usage.external_resource_bytes, 2 * NAMES.len());
+}
+
+/// A document whose internal subset declares the entity `n`.
+const DECLARING: &str = "<!DOCTYPE names [<!ENTITY n 'a'>]><names><name>&n;</name></names>";
+
+// A read resource is XML input of the operation: without the policy's
+// allowance for internal DTDs a document type declaration in a document()
+// target or an imported module is refused before any entity expands, as in
+// the transform's own input.
+#[test]
+fn a_read_resource_follows_the_operations_xml_policy() {
+    let mut catalog = Catalog::with("names.xml", DECLARING);
+    let module = r#"<!DOCTYPE xsl:stylesheet [<!ENTITY n 'a'>]><xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><imported>&n;</imported></xsl:template></xsl:stylesheet>"#;
+    catalog
+        .resources
+        .insert("module.xsl".to_owned(), module.as_bytes().to_vec());
+    let source: Arc<dyn StylesheetResources> = Arc::new(catalog);
+    let importing = || {
+        Transform::Xslt(
+            XsltStylesheet::new(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 <xsl:import href="module.xsl"/>
+               </xsl:stylesheet>"#,
+            )
+            .expect("a valid stylesheet"),
+        )
+    };
+    let mut forbidding = granting(EXTERNAL);
+    forbidding.xml.allow_internal_dtd = false;
+    for transform in [reading("names.xml"), importing()] {
+        let error = run(transform, &forbidding, ChainUsage::default(), Some(&source))
+            .expect_err("the declaration is refused");
+        assert!(
+            matches!(
+                error,
+                TransformError::XmlParse(crate::document::XmlDocumentError::Parse(
+                    crate::xml::dom::ParseError::DtdDetected
+                ))
+            ),
+            "{error:?}"
+        );
+    }
+
+    let mut allowing = granting(EXTERNAL);
+    allowing.xml.allow_internal_dtd = true;
+    let (output, _) = run(
+        reading("names.xml"),
+        &allowing,
+        ChainUsage::default(),
+        Some(&source),
+    )
+    .expect("the policy allows the declaration");
+    assert_eq!(output, serialized("<out><name>a</name></out>"));
+}
+
+// Parsing a read resource is parse work of the operation: a document() target
+// past what the operation's parse work still admits is refused by that limit.
+#[test]
+fn a_read_resource_is_charged_to_the_parse_work() {
+    let large = format!("<names>{}</names>", "<name>a</name>".repeat(200));
+    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog::with("names.xml", &large));
+    let mut policy = granting(EXTERNAL);
+    let (_, spent) = run(
+        reading("other.xml"),
+        &policy,
+        ChainUsage::default(),
+        Some(&source),
+    )
+    .expect("a stylesheet reading nothing runs");
+    // Room for the stylesheet and the input, not for reading the resource.
+    policy.resources.max_xml_parse_work_bytes = spent.xml_parse_work_bytes + large.len();
+    let error = run(
+        reading("names.xml"),
+        &policy,
+        ChainUsage::default(),
+        Some(&source),
+    )
+    .expect_err("the resource's parse is refused");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XML_PARSE_WORK_BYTES,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+}

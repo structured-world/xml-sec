@@ -803,7 +803,10 @@ must also supply a [`StylesheetResources`](crate::xmldsig::StylesheetResources) 
 
 The core calls the source with the resolved URI, the purpose of the read and the most bytes the
 operation can still take, and charges what it returns to the same per-resource and aggregate
-external-resource limits as external References. A location outside the grant, no source, a
+external-resource limits as external References: each resource to the per-resource limit, all of
+them together to the total. A read resource is XML input of the operation: a document type
+declaration in it follows `xml.allow_internal_dtd`, it obeys the document, node and depth limits,
+and every pass over it is charged to `max_xml_parse_work_bytes`. A location outside the grant, no source, a
 source's refusal or an exhausted limit fails with `PolicyViolation::Uri` or
 `PolicyViolation::ResourceLimit`; a `document()` resource the source reports missing is an empty
 node-set (XSLT 1.0 section 12.1), and a missing imported or included module is

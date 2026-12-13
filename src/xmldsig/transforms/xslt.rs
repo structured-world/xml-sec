@@ -18,7 +18,7 @@ use crate::xslt::{
     ExecutionOptions, ExecutionUsage, NoResolver, Parameters, ParseBudget, ParseUsage, Reported,
     Resolver, UnboundPrefixLists,
 };
-use resources::{Access, Refusal};
+use resources::{Access, Refusal, XmlInput};
 
 pub(crate) mod resources;
 mod source;
@@ -1319,22 +1319,28 @@ fn reject_document_type<S: TransformScratch>(
         return Ok(());
     }
     scratch.charge(xml.len())?;
+    if declares_document_type(xml) {
+        return Err(super::map_transform_xml_parse_error(
+            XmlDocumentError::Parse(crate::xml::dom::ParseError::DtdDetected),
+            settings,
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `xml` declares a document type before its root element. A
+/// lexical error is reported by the engine's own parse of the same text.
+fn declares_document_type(xml: &str) -> bool {
     let mut scanner = crate::xml_input_shared::lexical::Scanner::new(xml);
-    // A lexical error is reported by the engine's own parse of the same text.
     while let Ok(Some(event)) = scanner.next_event() {
         match event {
-            crate::xml_input_shared::lexical::Event::DocType { .. } => {
-                return Err(super::map_transform_xml_parse_error(
-                    XmlDocumentError::Parse(crate::xml::dom::ParseError::DtdDetected),
-                    settings,
-                ));
-            }
+            crate::xml_input_shared::lexical::Event::DocType { .. } => return true,
             crate::xml_input_shared::lexical::Event::Start(_)
-            | crate::xml_input_shared::lexical::Event::Empty(_) => return Ok(()),
+            | crate::xml_input_shared::lexical::Event::Empty(_) => return false,
             _ => {}
         }
     }
-    Ok(())
+    false
 }
 
 /// The parser work an engine pass may do: what both the operation and the query admit.
@@ -1654,7 +1660,11 @@ pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     xml_parse: &XmlParseWorkBudget,
     scratch: &S,
 ) -> Result<ExecutionData<'d, S, D>, TransformError> {
-    let grant = Grant::of(stylesheets);
+    let settings = DocumentParseSettings {
+        allow_dtd,
+        ..budget.xml_parse_settings
+    };
+    let grant = Grant::of(stylesheets, settings, xml_parse);
     let outcome = transform(
         parameter,
         input,
@@ -1665,7 +1675,7 @@ pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
         scratch,
     );
     match grant {
-        Some(grant) => grant.settle(outcome),
+        Some(grant) => grant.settle(outcome, xml_parse),
         None => outcome,
     }
 }
@@ -1675,12 +1685,19 @@ pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
 struct Grant<'b> {
     access: Arc<Access>,
     budget: &'b ExternalResourceBudget,
+    /// The XML settings the read resources were checked under.
+    settings: DocumentParseSettings,
 }
 
 impl<'b> Grant<'b> {
     /// The reading `binding` grants: none without a source, a budget, or an
-    /// external location the policy admits.
-    fn of(binding: super::StylesheetBinding<'b>) -> Option<Self> {
+    /// external location the policy admits. Each resource read is XML input
+    /// of the operation under `settings` and its parse work `xml_parse`.
+    fn of(
+        binding: super::StylesheetBinding<'b>,
+        settings: DocumentParseSettings,
+        xml_parse: &XmlParseWorkBudget,
+    ) -> Option<Self> {
         let (Some(source), Some(budget)) = (binding.source, binding.budget) else {
             return None;
         };
@@ -1690,29 +1707,43 @@ impl<'b> Grant<'b> {
         {
             return None;
         }
+        let xml = XmlInput {
+            settings,
+            maximum: xml_parse.maximum(),
+            remaining: xml_parse.remaining(),
+        };
         let access = if budget.admit().is_ok() {
             Access::new(
                 Arc::clone(source),
                 locations,
-                budget.per_resource(),
-                budget.remaining_total(),
+                (budget.per_resource(), budget.remaining_total()),
+                xml,
             )
         } else {
             // An earlier refusal ended the operation's reading.
-            Access::closed(Arc::clone(source))
+            Access::closed(Arc::clone(source), xml)
         };
         Some(Self {
             access: Arc::new(access),
             budget,
+            settings,
         })
     }
 
-    /// Charges what the reads took to the operation's budget, and makes a
+    /// Charges what the reads took to the operation's budgets, and makes a
     /// refused read the transform's failure: a refusal never becomes a
     /// `document()` that selects nothing.
-    fn settle<T>(self, outcome: Result<T, TransformError>) -> Result<T, TransformError> {
-        // Every read stayed within the allowance taken from this budget.
-        self.budget.charge(self.access.taken())?;
+    fn settle<T>(
+        self,
+        outcome: Result<T, TransformError>,
+        xml_parse: &XmlParseWorkBudget,
+    ) -> Result<T, TransformError> {
+        // Each read was held to the per-resource limit and to what remained
+        // of the total when it was read, so together they fit the total;
+        // their sum is no single resource.
+        self.budget.charge_total(self.access.taken());
+        // The reads' parse work stayed within what remained of it.
+        xml_parse.charge_policy(self.access.parse_taken())?;
         let refusal = |reason| -> TransformError {
             PolicyViolation::Uri {
                 operation: "XSLT transform",
@@ -1728,6 +1759,9 @@ impl<'b> Grant<'b> {
             Some(Refusal::Caller) => Err(refusal("the caller refused the stylesheet resource")),
             Some(Refusal::Oversize(bytes)) => Err(self.budget.refuse(bytes)),
             Some(Refusal::Closed) => self.budget.admit().and(outcome),
+            Some(Refusal::Xml(error)) => {
+                Err(super::map_transform_xml_parse_error(error, self.settings))
+            }
         }
     }
 }
