@@ -153,12 +153,8 @@ impl Access {
         let xml_error = |error| super::super::map_transform_xml_parse_error(error, settings);
         // The engine expands an internal DTD's entities and applies its
         // attribute defaults, so a declaration follows the operation's XML
-        // input policy, as in the transform's input.
-        if !settings.allow_dtd && super::declares_document_type(text) {
-            return Err(xml_error(XmlDocumentError::Parse(
-                crate::xml::dom::ParseError::DtdDetected,
-            )));
-        }
+        // input policy, as in the transform's input: the charged check refuses
+        // it where the policy does, before the engine parses the resource.
         crate::document::preflight_xml_limits(
             text,
             settings,
@@ -209,9 +205,11 @@ impl Resolver for Access {
         let budget = XmlParseWorkBudget::within(self.parse_maximum, offered);
         let memory = Memory::new(Arc::new(MemoryAccount::new(limits.owned_bytes, usize::MAX)));
         let checked = self.check_xml(xml, &budget, &memory);
-        // The lexical check resolves no xml:base; the engine's parse does.
+        // Only admitted work is spent: a refused charge ends the local
+        // allowance but takes nothing. The lexical check resolves no xml:base;
+        // the engine's parse does.
         let usage = ParseUsage {
-            parse_work_bytes: offered - budget.remaining(),
+            parse_work_bytes: budget.admitted(),
             xml_base_bytes: 0,
         };
         let outcome = checked.map_err(|error| match error {

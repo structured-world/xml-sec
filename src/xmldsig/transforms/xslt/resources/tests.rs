@@ -831,6 +831,82 @@ fn a_resource_check_holds_its_storage_in_the_engines_free_workspace() {
     assert!(admit(16).outcome.is_err(), "the bindings do not fit");
 }
 
+/// The admission check of `xml` under `settings`, offered `work` parser work.
+fn admitted_with(
+    xml: &str,
+    settings: crate::document::DocumentParseSettings,
+    work: usize,
+) -> crate::xslt::Reported<(), crate::xslt::ParseUsage> {
+    use crate::xslt::{Resolver as _, XmlAdmissionLimits};
+    let access = super::Access::new(
+        Arc::new(Catalog::default()),
+        EXTERNAL,
+        (usize::MAX, usize::MAX),
+        super::XmlInput {
+            settings,
+            maximum: usize::MAX,
+        },
+    );
+    access.admit_xml(
+        xml,
+        XmlAdmissionLimits {
+            parse_work_bytes: work,
+            owned_bytes: 1 << 24,
+        },
+    )
+}
+
+// Refused parser work is not spent: a check refused at its first pass
+// reports none, and the refusal is the engine's parse-work limit.
+#[test]
+fn a_refused_resource_check_reports_only_the_work_it_admitted() {
+    let settings = crate::document::DocumentParseSettings {
+        allow_dtd: true,
+        ..crate::document::DocumentParseSettings::default()
+    };
+    let checked = admitted_with("<r/>", settings, 3);
+    assert!(
+        matches!(
+            checked.outcome,
+            Err(crate::xslt::Error::Budget {
+                kind: crate::xslt::BudgetKind::ParseWorkBytes,
+                ..
+            })
+        ),
+        "{:?}",
+        checked.outcome
+    );
+    assert_eq!(checked.usage.parse_work_bytes, 0);
+}
+
+// A resource refused for its document type declaration is found refused by
+// the charged check: with less parser work than the document, the check does
+// not run, and the refusal is the work it would need.
+#[test]
+fn a_document_type_is_found_by_the_charged_resource_check() {
+    let xml = "<!DOCTYPE names><names/>";
+    let settings = crate::document::DocumentParseSettings::default();
+    let refused = admitted_with(xml, settings, usize::MAX);
+    assert!(
+        matches!(refused.outcome, Err(crate::xslt::Error::Resolver { .. })),
+        "{:?}",
+        refused.outcome
+    );
+    assert!(refused.usage.parse_work_bytes >= xml.len());
+    let short = admitted_with(xml, settings, xml.len() - 1);
+    assert!(
+        matches!(
+            short.outcome,
+            Err(crate::xslt::Error::Budget {
+                kind: crate::xslt::BudgetKind::ParseWorkBytes,
+                ..
+            })
+        ),
+        "{:?}",
+        short.outcome
+    );
+}
+
 // The engine's own parse of a document() target is charged as it really
 // runs: a target whose internal entities expand is scanned again expanded,
 // and that pass is parse work of the operation too, not only the length of
