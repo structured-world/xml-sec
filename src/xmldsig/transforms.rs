@@ -31,6 +31,7 @@ mod caller_nodes;
 mod parameters;
 mod relationship;
 mod source;
+mod stylesheet;
 #[cfg(feature = "xslt")]
 mod xslt;
 pub(crate) use parameters::ParseStorage;
@@ -39,6 +40,7 @@ pub(super) use parameters::{Expression as ExpressionParameter, Filter as FilterP
 use parameters::{Instruction, View as InstructionView};
 pub(crate) use relationship::validate_edition as validate_relationship_chain;
 pub use relationship::{RELATIONSHIP_TRANSFORM_URI, RelationshipSelector};
+pub use stylesheet::{StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources};
 #[cfg(feature = "xslt")]
 pub use xslt::XsltStylesheet;
 
@@ -193,7 +195,66 @@ pub(crate) struct TransformOptions<'r> {
     /// The transforms the operation's policy admits, for a conversion the
     /// chain decides only while it runs.
     admission: crate::policy::TransformAdmission<'r>,
+    #[cfg(feature = "xslt")]
+    stylesheets: StylesheetBinding<'r>,
 }
+
+/// What a stylesheet of the operation may read: the caller's source, the
+/// external locations the policy admits, and the operation's external
+/// resource budget its reads are charged to. Without all three it reads
+/// nothing.
+#[cfg(feature = "xslt")]
+#[derive(Clone, Copy)]
+pub(crate) struct StylesheetBinding<'r> {
+    pub(crate) source: Option<&'r alloc::sync::Arc<dyn StylesheetResources>>,
+    pub(crate) locations: super::UriTypeSet,
+    pub(crate) budget: Option<&'r super::uri::ExternalResourceBudget>,
+}
+
+#[cfg(feature = "xslt")]
+impl Default for StylesheetBinding<'_> {
+    fn default() -> Self {
+        Self {
+            source: None,
+            locations: super::UriTypeSet::NONE,
+            budget: None,
+        }
+    }
+}
+
+#[cfg(feature = "xslt")]
+impl core::fmt::Debug for StylesheetBinding<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("StylesheetBinding")
+            .field("source", &self.source.is_some())
+            .field("locations", &self.locations)
+            .field("budget", &self.budget.is_some())
+            .finish()
+    }
+}
+
+// Two bindings are the same request input when they name the same source and
+// budget under the same locations.
+#[cfg(feature = "xslt")]
+impl PartialEq for StylesheetBinding<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        let same_source = match (self.source, other.source) {
+            (Some(left), Some(right)) => alloc::sync::Arc::ptr_eq(left, right),
+            (None, None) => true,
+            _ => false,
+        };
+        let same_budget = match (self.budget, other.budget) {
+            (Some(left), Some(right)) => core::ptr::eq(left, right),
+            (None, None) => true,
+            _ => false,
+        };
+        same_source && same_budget && self.locations == other.locations
+    }
+}
+
+#[cfg(feature = "xslt")]
+impl Eq for StylesheetBinding<'_> {}
 
 /// The operation's caller transforms, if it has any.
 #[derive(Clone, Copy, Default)]
@@ -652,6 +713,34 @@ impl<'r> TransformOptions<'r> {
     ) -> Self {
         self.callers = CallerBinding(callers);
         self
+    }
+    /// Lets the chains' stylesheets read from `source` at the external
+    /// locations `locations` admits, once an external-resource budget is
+    /// bound with [`Self::external_resource_budget`].
+    #[cfg(feature = "xslt")]
+    pub(crate) fn stylesheet_resources(
+        mut self,
+        source: Option<&'r alloc::sync::Arc<dyn StylesheetResources>>,
+        locations: super::UriTypeSet,
+    ) -> Self {
+        self.stylesheets.source = source;
+        self.stylesheets.locations = locations;
+        self
+    }
+    /// Charges the chains' stylesheet reads to `budget`, the operation's
+    /// external-resource budget its references are read within.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn external_resource_budget(
+        mut self,
+        budget: &'r super::uri::ExternalResourceBudget,
+    ) -> Self {
+        self.stylesheets.budget = Some(budget);
+        self
+    }
+    /// What the chains' stylesheets may read.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn stylesheets(self) -> StylesheetBinding<'r> {
+        self.stylesheets
     }
     /// Whether a Reference with no data is digested, for its [`DigestRequest`].
     pub(crate) fn empty_digest_decision(&self) -> crate::policy::EmptyDigestInput {
@@ -1185,6 +1274,7 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
         input,
         context.options.xslt_stylesheet_semantics,
         context.options.internal_dtd_allowed(),
+        context.options.stylesheets(),
         context.budget,
         context.xml_parse,
         context.scratch,
@@ -1760,6 +1850,9 @@ pub trait TransformChainPolicy: chain_policy_sealed::Sealed {
 
     #[doc(hidden)]
     fn resources_policy(&self) -> &crate::policy::ResourcePolicy;
+
+    #[doc(hidden)]
+    fn uri_policy(&self) -> &crate::policy::UriPolicy;
 }
 
 macro_rules! impl_chain_policy {
@@ -1781,6 +1874,10 @@ macro_rules! impl_chain_policy {
 
             fn resources_policy(&self) -> &crate::policy::ResourcePolicy {
                 &self.resources
+            }
+
+            fn uri_policy(&self) -> &crate::policy::UriPolicy {
+                &self.uris
             }
         }
     };
@@ -1818,6 +1915,7 @@ pub fn execute_transforms_with_policy<'a>(
         transforms,
         policy,
         ChainUsage::default(),
+        None,
     )
     .map(|(output, _)| output)
 }
@@ -1831,6 +1929,9 @@ pub struct ChainUsage {
     pub xml_parse_work_bytes: usize,
     /// What the operation's stylesheets spent.
     pub xslt: XsltUsage,
+    /// Octets of external resources the operation read, its stylesheets'
+    /// reads included, of `max_external_resource_total_bytes`.
+    pub external_resource_bytes: usize,
 }
 
 /// What an operation's stylesheets spent: each kind of XSLT work, which
@@ -1865,6 +1966,9 @@ impl XsltUsage {
 /// [`execute_transforms_with_policy`] for one part of an operation that has
 /// already spent `spent`: the part receives only what remains of each
 /// allowance, and the operation's total after it comes back with the output.
+/// The chain's stylesheets read from `stylesheets` at the locations the
+/// policy's [`UriPolicy::stylesheet_resources`](crate::policy::UriPolicy::stylesheet_resources)
+/// admits, within what remains of the external-resource limits.
 ///
 /// # Errors
 ///
@@ -1876,6 +1980,7 @@ pub fn execute_transforms_resuming<'a>(
     transforms: &[Transform],
     policy: &impl TransformChainPolicy,
     spent: ChainUsage,
+    stylesheets: Option<&alloc::sync::Arc<dyn StylesheetResources>>,
 ) -> Result<(Vec<u8>, ChainUsage), TransformError> {
     policy.validate_snapshot()?;
     let resources = policy.resources_policy();
@@ -1908,12 +2013,33 @@ pub fn execute_transforms_resuming<'a>(
         "transform execution",
     )?;
     let permissions = policy.transform_policy();
+    // The part reads within what the operation's earlier parts left of the
+    // external-resource total.
+    let external = super::uri::ExternalResourceBudget::with_limits(
+        resources.max_external_resource_bytes,
+        resources.max_external_resource_total_bytes,
+    );
+    if spent.external_resource_bytes > resources.max_external_resource_total_bytes {
+        return Err(transform_resource_limit(
+            crate::policy::resource_name::AGGREGATE_EXTERNAL_RESOURCE_BYTES,
+            resources.max_external_resource_total_bytes,
+            spent.external_resource_bytes,
+        ));
+    }
+    external.charge_total(spent.external_resource_bytes);
     let options = TransformOptions::default()
         .opc_relationship_edition(permissions.opc_relationship_edition)
         .relationship_target_mode_semantics(permissions.relationship_target_mode_semantics)
         .xpath_here_semantics(permissions.xpath_here_semantics)
         .xslt_stylesheet_semantics(permissions.xslt_stylesheet_semantics)
         .allow_internal_dtd(policy.xml_policy().allow_internal_dtd);
+    #[cfg(feature = "xslt")]
+    let options = options
+        .stylesheet_resources(stylesheets, policy.uri_policy().stylesheet_resources)
+        .external_resource_budget(&external);
+    // Without XSLT no chain reads a stylesheet resource.
+    #[cfg(not(feature = "xslt"))]
+    let _ = stylesheets;
     let budget = TransformExecutionBudget::from_resources(resources);
     budget
         .xml_parse_work
@@ -1936,6 +2062,7 @@ pub fn execute_transforms_resuming<'a>(
         ChainUsage {
             xml_parse_work_bytes: budget.xml_parse_work.consumed(),
             xslt,
+            external_resource_bytes: external.used_total(),
         },
     ))
 }

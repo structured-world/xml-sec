@@ -1552,6 +1552,104 @@ fn a_template_lists_its_references_and_signs_from_added_bytes() {
 }
 
 #[test]
+fn a_stylesheet_reads_the_bytes_added_to_the_context() {
+    // With the library's read check allowing local files, a Reference's
+    // stylesheet reads `document()` from the bytes added to the context, as
+    // a Reference reads them: signing and verifying open no callback, and a
+    // verification given other bytes fails, so the added bytes were signed.
+    own_process();
+    let template = concat!(
+        "<root><data/><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"\"><Transforms>",
+        "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>",
+        "<Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+        "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">",
+        "<xsl:output method=\"text\"/><xsl:template match=\"/\">",
+        "<xsl:value-of select=\"document('names.xml')/names/name\"/>",
+        "</xsl:template></xsl:stylesheet></Transform></Transforms>",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"
+    );
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        serve_constant();
+        let block = xml_sec_libxslt::ffi::xsGetDefaultSecurityPrefs();
+        assert_eq!(
+            xml_sec_libxslt::ffi::xsSetSecurityPrefs(
+                block,
+                xml_sec_libxslt::security::SecurityOption::ReadFile as i32,
+                Some(xml_sec_libxslt::ffi::xsSecurityAllow),
+            ),
+            0
+        );
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let root = xmlSecFindNode(
+            xsDocGetRootElement(doc),
+            c"Signature".as_ptr().cast(),
+            c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+        );
+        let run = |names: &[u8], sign: bool| {
+            let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+            (*ctx).sign_key = hmac_key(ctx);
+            add_resource(ctx, c"names.xml", names);
+            let status = if sign {
+                assert_eq!(xmlSecDSigCtxSign(ctx, root), 0);
+                STATUS_SUCCEEDED
+            } else {
+                assert_eq!(xmlSecDSigCtxVerify(ctx, root), 0);
+                (*ctx).status
+            };
+            xmlSecDSigCtxDestroy(ctx);
+            status
+        };
+        let names = b"<names><name>a</name></names>";
+        run(names, true);
+        assert_eq!(run(names, false), STATUS_SUCCEEDED);
+        assert!(
+            CONSTANT_OPENED.lock().expect("opened URIs").is_empty(),
+            "no callback was asked while the bytes were added"
+        );
+        assert_ne!(
+            run(b"<names><name>b</name></names>", false),
+            STATUS_SUCCEEDED,
+            "other bytes are not the ones signed"
+        );
+        // The read check decides before the added bytes are looked at.
+        assert_eq!(
+            xml_sec_libxslt::ffi::xsSetSecurityPrefs(
+                block,
+                xml_sec_libxslt::security::SecurityOption::ReadFile as i32,
+                Some(xml_sec_libxslt::ffi::xsSecurityForbid),
+            ),
+            0
+        );
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        add_resource(ctx, c"names.xml", names);
+        assert_eq!(xmlSecDSigCtxSign(ctx, root), -1);
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
 fn a_template_listing_is_held_to_the_enabled_reference_uris() {
     // A context that enables only same-document references refuses to list
     // an external one, as signing would refuse to read it.

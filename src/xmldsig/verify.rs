@@ -538,6 +538,9 @@ impl UriTypeSet {
         self
     }
 
+    /// Allow no URI class.
+    pub const NONE: Self = Self::new(false, false, false);
+
     /// Allow only same-document references (`""`, `#id`, `#xpointer(...)`).
     pub const SAME_DOCUMENT: Self = Self::new(true, true, false);
 
@@ -636,6 +639,7 @@ pub struct VerifyContext<'a> {
     signature_selection: SignatureSelection<'a>,
     id_attributes: &'a [crate::IdAttributeRegistration],
     caller_transforms: Option<&'a dyn super::caller::CallerTransforms>,
+    stylesheet_resources: Option<&'a Arc<dyn super::StylesheetResources>>,
 }
 
 impl<'a> VerifyContext<'a> {
@@ -663,6 +667,7 @@ impl<'a> VerifyContext<'a> {
             signature_selection: SignatureSelection::UniqueDocumentSignature,
             id_attributes: &[],
             caller_transforms: None,
+            stylesheet_resources: None,
         }
     }
 
@@ -671,6 +676,19 @@ impl<'a> VerifyContext<'a> {
     /// them and admitted by the policy as a built-in algorithm is.
     pub fn caller_transforms(mut self, callers: &'a dyn super::caller::CallerTransforms) -> Self {
         self.caller_transforms = Some(callers);
+        self
+    }
+
+    /// Let the stylesheets of the references' XSLT transforms read from
+    /// `source` (`xsl:import`, `xsl:include`, `document()`), at the external
+    /// locations the policy's
+    /// [`UriPolicy::stylesheet_resources`](crate::policy::UriPolicy::stylesheet_resources)
+    /// admits, within the operation's external-resource limits. A reference
+    /// is transformed only after the signature value verified, so a forged
+    /// signature makes the source read nothing. A key's `RetrievalMethod`
+    /// chain reads nothing from it.
+    pub fn stylesheet_resources(mut self, source: &'a Arc<dyn super::StylesheetResources>) -> Self {
+        self.stylesheet_resources = Some(source);
         self
     }
 
@@ -983,7 +1001,13 @@ impl<'a> VerifyContext<'a> {
     }
 
     fn transform_options(&self) -> TransformOptions<'_> {
-        TransformOptions::default()
+        let options = TransformOptions::default();
+        #[cfg(feature = "xslt")]
+        let options = options.stylesheet_resources(
+            self.stylesheet_resources,
+            self.policy.uris.stylesheet_resources,
+        );
+        options
             .id_attributes(self.id_attributes)
             .allow_internal_dtd(self.policy.xml.allow_internal_dtd)
             .xpath_here_semantics(self.policy.transforms.xpath_here_semantics)
@@ -2000,6 +2024,14 @@ fn process_reference_with_options<C: VerificationCapture>(
             execution.transform_budget.charge_node_filter_work(1)
         })
         .map_err(ReferenceProcessingError::Transform)?;
+    // A stylesheet of the chain reads within the operation's external
+    // resource budget, which its references are read within.
+    #[cfg(feature = "xslt")]
+    let options = execution
+        .transform_options
+        .external_resource_budget(resolver.external_resource_budget());
+    #[cfg(not(feature = "xslt"))]
+    let options = execution.transform_options;
     // 3. Compute the digest while the final transform output is produced;
     // its bytes are retained only when the caller asked for them.
     let super::transforms::ReferenceDigest {
@@ -2010,7 +2042,7 @@ fn process_reference_with_options<C: VerificationCapture>(
         containing_signature,
         initial_data,
         &reference.transforms,
-        execution.transform_options,
+        options,
         execution.transform_budget,
         execution.transform_budget.xml_parse_work(),
         super::transforms::DigestRequest {

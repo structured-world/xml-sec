@@ -84,6 +84,9 @@ fn compile() -> Option<Published> {
         .ok()?;
     let mut verification = compiled.verification()?.clone();
     verification.uris.references = UriTypeSet::ALL;
+    // A stylesheet reads what libxmlsec1 lets libxslt read, from the caller's
+    // callbacks and added bytes, as the XSLT security preferences allow.
+    verification.uris.stylesheet_resources = UriTypeSet::NONE.with_external_locations(true, true);
     // libxmlsec1 processes Manifests unless a context asks it not to; the
     // profile lets a request select either.
     verification.manifest_processing = ManifestProcessing::Process;
@@ -93,6 +96,7 @@ fn compile() -> Option<Published> {
     // A detached reference is digested when it is signed, from the same
     // caller-supplied bytes it is verified from.
     signing.uris.references = verification.uris.references;
+    signing.uris.stylesheet_resources = verification.uris.stylesheet_resources;
     signing.manifest_processing = verification.manifest_processing;
     signing.signature_algorithms = verification.signature_algorithms.as_ref().map(|methods| {
         methods
@@ -130,6 +134,7 @@ fn compile() -> Option<Published> {
     // URIs from the bytes the caller's input callbacks supply, same-document
     // IDs as libxmlsec1 finds them.
     decryption.uris.references = verification.uris.references;
+    decryption.uris.stylesheet_resources = verification.uris.stylesheet_resources;
     decryption.transforms.same_document_id_semantics =
         verification.transforms.same_document_id_semantics;
     // Encryption admits what this boundary decrypts, as libxmlsec1 encrypts

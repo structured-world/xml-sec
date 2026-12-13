@@ -434,7 +434,7 @@ unsafe fn run_operation(
                     );
                     return -1;
                 };
-                run_signing(ctx, node, &policy, (resources, supplied))
+                run_signing(ctx, node, &policy, (resources, reading.as_ref()))
             }
             // Verification reads a resource only when the core dereferences
             // it, after the SignatureValue verified.
@@ -1488,31 +1488,10 @@ unsafe fn run_verification(
         bytes
     };
     let resources = LazyExternalResources::new(keys.iter().cloned(), &fetch);
-    let kept = flagged_inputs(ctx.flags);
-    // A key the KeyInfo read decapsulated is offered for its own
-    // encapsulation alone.
-    // SAFETY: the context's own read context and key.
-    let established = unsafe { take_encapsulation(&raw mut ctx.key_info_read_ctx, ctx.sign_key) };
-    // The snapshot leaves the tree readable, so each run of a caller klass
-    // reads a fresh object from its element.
-    // SAFETY: the context's own reference contexts, read from this tree.
-    let callers = unsafe { KlassTransforms::reading(reference_chains(ctx)) };
-    let mut context = VerifyContext::new()
-        .shared_policy(policy)
-        .key(key.as_ref())
-        .signature(signature)
-        .lazy_external_resources(&resources)
-        .keep_inputs(kept);
-    if !callers.is_empty() {
-        context = context.caller_transforms(&callers);
-    }
-    if let Some((algorithm, ciphertext)) = &established {
-        context = context.established_encapsulation(EstablishedEncapsulation {
-            algorithm: *algorithm,
-            ciphertext,
-        });
-    }
-    let outcome = context.verify_document(&document);
+    let request = (key.as_ref(), signature, &resources);
+    // SAFETY: the context's own state, read from this tree; the verification
+    // holds `reading` while it runs.
+    let outcome = unsafe { verify_with(ctx, &document, policy, request, reading.as_ref()) };
     let result = match outcome {
         Ok(result) => result,
         Err(error) => {
@@ -1532,6 +1511,54 @@ unsafe fn run_verification(
     }
     // SAFETY: the context's lists and buffers.
     unsafe { report_verification(ctx, &document, &result) }
+}
+
+/// Runs the core verification of `document` under `policy` with the key,
+/// Signature and external resources of `request`, and the context's kept
+/// inputs, caller klasses, decapsulated key and stylesheet resources.
+///
+/// # Safety
+/// The context's reference contexts were read from `document`'s tree, which
+/// stays readable; `reading` is held until the verification ends.
+unsafe fn verify_with(
+    ctx: &mut XmlSecDSigCtx,
+    document: &XmlDocument,
+    policy: Arc<VerificationPolicy>,
+    (key, signature, resources): (
+        &dyn VerifyingKey,
+        xml_sec::NodeIdentity,
+        &LazyExternalResources<'_>,
+    ),
+    reading: Option<&super::super::resources::Reading>,
+) -> Result<VerifyResult, xml_sec::xmldsig::DsigError> {
+    let kept = flagged_inputs(ctx.flags);
+    // A key the KeyInfo read decapsulated is offered for its own
+    // encapsulation alone.
+    // SAFETY: the context's own read context and key.
+    let established = unsafe { take_encapsulation(&raw mut ctx.key_info_read_ctx, ctx.sign_key) };
+    // The snapshot leaves the tree readable, so each run of a caller klass
+    // reads a fresh object from its element.
+    // SAFETY: the context's own reference contexts, read from this tree.
+    let callers = unsafe { KlassTransforms::reading(reference_chains(ctx)) };
+    // SAFETY: used by this verification alone, which holds `reading`.
+    let stylesheets = unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading) };
+    let mut context = VerifyContext::new()
+        .shared_policy(policy)
+        .key(key)
+        .signature(signature)
+        .lazy_external_resources(resources)
+        .stylesheet_resources(&stylesheets)
+        .keep_inputs(kept);
+    if !callers.is_empty() {
+        context = context.caller_transforms(&callers);
+    }
+    if let Some((algorithm, ciphertext)) = &established {
+        context = context.established_encapsulation(EstablishedEncapsulation {
+            algorithm: *algorithm,
+            ciphertext,
+        });
+    }
+    context.verify_document(document)
 }
 
 /// The inputs a verification keeps for the context's storage `flags`: each
@@ -1920,8 +1947,11 @@ unsafe fn run_signing(
     ctx: &mut XmlSecDSigCtx,
     node: *mut XmlNode,
     policy: &Arc<SigningPolicy>,
-    (resources, supplied): (ReadResources, Option<&super::super::resources::Supplied>),
+    (resources, reading): (ReadResources, Option<&super::super::resources::Reading>),
 ) -> c_int {
+    let supplied = reading.map(super::super::resources::Reading::map);
+    // SAFETY: used by this signing alone, which holds `reading`.
+    let stylesheets = unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading) };
     let here = here!("xmlSecDSigCtxSign");
     // SAFETY: the method was read.
     let Some(algorithm) = (unsafe { algorithm(ctx) }) else {
@@ -1966,6 +1996,7 @@ unsafe fn run_signing(
         let mut context = SignContext::new(key.as_ref())
             .shared_policy(Arc::clone(policy))
             .external_resources(&resources)
+            .stylesheet_resources(&stylesheets)
             // libxmlsec1 writes the values through Base64 transforms of the
             // default line size.
             .base64_line_size(line_size)

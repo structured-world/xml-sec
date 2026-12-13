@@ -573,6 +573,93 @@ fn stylesheets_cannot_reach_external_resources() {
     }
 }
 
+/// A source holding one names document, counting its reads.
+struct Names(std::sync::atomic::AtomicUsize);
+
+impl xml_sec::xmldsig::StylesheetResources for Names {
+    fn read(
+        &self,
+        uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<Option<Vec<u8>>, xml_sec::xmldsig::StylesheetResourceRefused> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok((uri == "names.xml").then(|| b"<names><name>a</name></names>".to_vec()))
+    }
+}
+
+#[test]
+fn granted_stylesheets_read_the_operations_source_when_signing_and_verifying() {
+    // With the policy's grant and the caller's source, document() reads the
+    // resource in both directions and the signature verifies over what it read;
+    // a verifier without the source refuses the reference rather than digest a
+    // document() that selected nothing.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let local = UriTypeSet::NONE.with_external_locations(true, false);
+    let names = Arc::new(Names(std::sync::atomic::AtomicUsize::new(0)));
+    let source: Arc<dyn StylesheetResources> = names.clone();
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(stylesheet(
+            r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+        )));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = local;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&source)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("the stylesheet reads its document through the source")
+        .output;
+    let reads = names.0.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(reads > 0);
+
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = local;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification.clone())
+        .stylesheet_resources(&source)
+        .store_pre_digest(true)
+        .verify(&signed)
+        .expect("verification runs");
+    assert_eq!(result.status, DsigStatus::Valid);
+    assert_eq!(
+        result.signed_info_references[0].pre_digest_data.as_deref(),
+        Some(b"<?xml version=\"1.0\"?>\n<r><name>a</name></r>\n".as_slice())
+    );
+    assert!(names.0.load(std::sync::atomic::Ordering::SeqCst) > reads);
+
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .verify(&signed)
+        .expect("verification runs");
+    assert_eq!(
+        result.status,
+        DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferencePolicyViolation {
+            ref_index: 0
+        })
+    );
+    assert!(
+        result.policy.decisions.iter().any(|decision| matches!(
+            decision,
+            xml_sec::policy::PolicyDecision::Rejected(PolicyViolation::Uri {
+                operation: "XSLT transform",
+                ..
+            })
+        )),
+        "{:?}",
+        result.policy
+    );
+}
+
 #[test]
 fn unbound_prefix_lists_follow_the_operation_policy() {
     // XSLT 1.0 section 7.1.1 makes an unbound prefix in exclude-result-prefixes an error by

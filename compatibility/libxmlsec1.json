@@ -134,7 +134,7 @@
     },
     "feature-gated-xslt-uri": {
       "outcome": "compatibility-profile-only",
-      "rationale": "The optional xslt feature executes XSLT 1.0 stylesheets without external resources and within the operation's XSLT resource limits. Secure profiles exclude it from their transform allowlists; the default and libxmlsec1-compatible policies permit it when built. Stylesheets are read as elements of the signed document by default, with every namespace in scope; the libxmlsec1-compatible profile and the CLI compile the Transform content alone and skip unbound prefix-list entries, as libxmlsec1 and libxslt do.",
+      "rationale": "The optional xslt feature executes XSLT 1.0 stylesheets within the operation's XSLT resource limits; a stylesheet reads an external resource only at a location the policy's stylesheet_resources grant admits, from a source the request supplies, within the operation's external-resource limits, and no profile grants one. Secure profiles exclude it from their transform allowlists; the default and libxmlsec1-compatible policies permit it when built. Stylesheets are read as elements of the signed document by default, with every namespace in scope; the libxmlsec1-compatible profile and the CLI compile the Transform content alone and skip unbound prefix-list entries, as libxmlsec1 and libxslt do.",
       "evidence": "xslt-transform-tests"
     },
     "internal-crypto-export": {

@@ -1,0 +1,208 @@
+//! The engine's resolver over a caller's [`StylesheetResources`].
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
+use super::super::stylesheet::{
+    StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
+};
+use crate::xmldsig::{ExternalUriLocation, UriClass, UriTypeSet};
+use crate::xslt::{
+    AccessDenialReason, Error, ResolvePurpose, ResolveRequest, ResolvedResource, Resolver,
+    ResourceAccess, ResourceIdentity,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// No refusal recorded yet.
+const NONE: u8 = 0;
+/// The policy does not admit the resource's location.
+const LOCATION: u8 = 1;
+/// The caller refused the read.
+const CALLER: u8 = 2;
+/// The resource is longer than the operation can take.
+const OVERSIZE: u8 = 3;
+/// An earlier refusal ended the operation's reading.
+const CLOSED: u8 = 4;
+
+/// Why a stylesheet's read was refused, as the operation reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The policy does not admit the resource's location.
+    Location,
+    /// The caller refused the read.
+    Caller,
+    /// A resource of this many octets is longer than the operation can take.
+    Oversize(usize),
+    /// An earlier refusal ended the operation's reading.
+    Closed,
+}
+
+/// The engine's resolver over a caller's source for one stylesheet's
+/// compilation and execution: it admits the locations the policy grants,
+/// tells the source what the operation can still take, and counts the octets
+/// it takes. The engine requires a shared resolver, so the counts are atomic;
+/// the operation settles them into its own budget when the run ends.
+pub(crate) struct Access {
+    source: Arc<dyn StylesheetResources>,
+    locations: UriTypeSet,
+    per_resource: usize,
+    /// What the operation can still take of every resource together.
+    remaining: AtomicUsize,
+    /// The octets taken, settled into the operation's budget.
+    taken: AtomicUsize,
+    /// The first refusal: one of the constants above.
+    refusal: AtomicU8,
+    /// The length of an oversized resource.
+    oversize: AtomicUsize,
+    /// An earlier refusal of the operation ended its reading.
+    closed: bool,
+}
+
+impl Access {
+    /// A resolver reading from `source` at `locations`, for an operation
+    /// that can take `per_resource` octets of one resource and `remaining`
+    /// of all of them.
+    pub(crate) fn new(
+        source: Arc<dyn StylesheetResources>,
+        locations: UriTypeSet,
+        per_resource: usize,
+        remaining: usize,
+    ) -> Self {
+        Self {
+            source,
+            locations,
+            per_resource,
+            remaining: AtomicUsize::new(remaining),
+            taken: AtomicUsize::new(0),
+            refusal: AtomicU8::new(NONE),
+            oversize: AtomicUsize::new(0),
+            closed: false,
+        }
+    }
+
+    /// A resolver for an operation whose reading an earlier refusal ended:
+    /// it reads nothing, and a read reports that refusal.
+    pub(crate) fn closed(source: Arc<dyn StylesheetResources>) -> Self {
+        Self {
+            closed: true,
+            ..Self::new(source, UriTypeSet::NONE, 0, 0)
+        }
+    }
+
+    /// The octets the stylesheet's reads took.
+    pub(crate) fn taken(&self) -> usize {
+        self.taken.load(Ordering::Acquire)
+    }
+
+    /// The first refusal of a read, if any.
+    pub(crate) fn refusal(&self) -> Option<Refusal> {
+        match self.refusal.load(Ordering::Acquire) {
+            LOCATION => Some(Refusal::Location),
+            CALLER => Some(Refusal::Caller),
+            OVERSIZE => Some(Refusal::Oversize(self.oversize.load(Ordering::Acquire))),
+            CLOSED => Some(Refusal::Closed),
+            _ => None,
+        }
+    }
+
+    /// Records `kind` unless an earlier refusal is recorded: the first one is
+    /// the cause, and the engine reads on the calling thread, so no other
+    /// read records one in between.
+    fn refuse(&self, kind: u8) {
+        if self.refusal.load(Ordering::Acquire) == NONE {
+            self.refusal.store(kind, Ordering::Release);
+        }
+    }
+
+    /// Whether the policy admits reading `uri`, resolved: only an external
+    /// location can be read, at a location the policy lists.
+    fn admits(&self, uri: &str) -> bool {
+        UriClass::of(uri) == UriClass::External
+            && self.locations.allows_location(ExternalUriLocation::of(uri))
+    }
+
+    /// The resolved URI of `request`, as the engine resolves it.
+    fn resolved(request: ResolveRequest<'_>) -> String {
+        crate::xslt::resolve_uri_reference(request.base_uri, request.uri)
+    }
+}
+
+impl Resolver for Access {
+    fn authorize(&self, access: ResourceAccess<'_>) -> crate::xslt::Result<()> {
+        if self.closed {
+            self.refuse(CLOSED);
+            return Err(access.denied(AccessDenialReason::NotGranted));
+        }
+        let uri = match access {
+            ResourceAccess::Request(request) | ResourceAccess::Retained { request, .. } => {
+                Self::resolved(request)
+            }
+            // The identity is the resolved URI the read below gave it.
+            ResourceAccess::Dependency(identity) => identity.0.clone(),
+        };
+        if self.admits(&uri) {
+            return Ok(());
+        }
+        self.refuse(LOCATION);
+        Err(access.denied(AccessDenialReason::NotGranted))
+    }
+
+    fn resolve(&self, request: ResolveRequest<'_>) -> crate::xslt::Result<ResolvedResource> {
+        let denied = || ResourceAccess::Request(request).denied(AccessDenialReason::NotGranted);
+        if self.closed {
+            self.refuse(CLOSED);
+            return Err(denied());
+        }
+        if self.refusal.load(Ordering::Acquire) != NONE {
+            // A refusal ends the operation's reading: nothing is read after it.
+            return Err(denied());
+        }
+        let uri = Self::resolved(request);
+        if !self.admits(&uri) {
+            self.refuse(LOCATION);
+            return Err(denied());
+        }
+        let purpose = match request.purpose {
+            ResolvePurpose::Import => StylesheetResourcePurpose::Import,
+            ResolvePurpose::Include => StylesheetResourcePurpose::Include,
+            ResolvePurpose::Document => StylesheetResourcePurpose::Document,
+            // The operation grants no XInclude processing.
+            _ => {
+                self.refuse(LOCATION);
+                return Err(denied());
+            }
+        };
+        let most = self
+            .per_resource
+            .min(self.remaining.load(Ordering::Acquire));
+        let bytes = match self.source.read(&uri, purpose, most) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Err(Error::ResourceNotFound { uri }),
+            Err(StylesheetResourceRefused) => {
+                self.refuse(CALLER);
+                return Err(denied());
+            }
+        };
+        if bytes.len() > most {
+            self.oversize.store(bytes.len(), Ordering::Release);
+            self.refuse(OVERSIZE);
+            return Err(Error::Resolver {
+                uri,
+                message: "the resource is longer than the operation can take".into(),
+            });
+        }
+        // The engine reads on the calling thread, one resource at a time, so
+        // the remainder read above is still the remainder here.
+        self.remaining.fetch_sub(bytes.len(), Ordering::AcqRel);
+        self.taken.fetch_add(bytes.len(), Ordering::AcqRel);
+        Ok(ResolvedResource {
+            canonical_uri: uri.clone(),
+            identity: ResourceIdentity(uri),
+            bytes,
+            media_type: None,
+            encoding: None,
+        })
+    }
+}

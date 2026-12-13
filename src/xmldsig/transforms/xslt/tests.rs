@@ -1,6 +1,6 @@
 use super::super::{
-    Transform, TransformData, TransformError, TransformExecutionBudget, TransformOptions,
-    execute_transforms_with_options_and_budget,
+    StylesheetBinding, Transform, TransformData, TransformError, TransformExecutionBudget,
+    TransformOptions, execute_transforms_with_options_and_budget,
 };
 use super::XsltStylesheet;
 use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
@@ -34,7 +34,7 @@ fn a_resumed_allowance_keeps_each_kind_apart() {
     // XPath evaluations, the first counter, spent 8 of 10.
     spent.work[0] = 8;
     earlier.resume(&spent).expect("within the limit");
-    let budget = earlier.execution_budget(0);
+    let budget = earlier.execution_budget(0, 0);
     assert_eq!(budget.xpath_evaluations, 2);
     assert_eq!(budget.xpath_operations, 10);
     assert_eq!(earlier.spent(), spent);
@@ -343,6 +343,7 @@ fn implicit_c14n_input_holds_no_octets_in_the_xslt_workspace() {
             },
             crate::policy::XsltStylesheetSemantics::Specification,
             false,
+            StylesheetBinding::default(),
             &budget,
             budget.xml_parse_work(),
             &scratch,
@@ -390,6 +391,7 @@ fn a_node_set_converts_in_a_query_account_below_the_workspace() {
         },
         crate::policy::XsltStylesheetSemantics::Specification,
         false,
+        StylesheetBinding::default(),
         &budget,
         budget.xml_parse_work(),
         &crate::c14n::scratch::Accounted(&account),
@@ -462,6 +464,7 @@ fn replay_output_copy_obeys_xslt_workspace_peak() {
             octets(b"<doc/>"),
             crate::policy::XsltStylesheetSemantics::Specification,
             false,
+            StylesheetBinding::default(),
             &budget,
             budget.xml_parse_work(),
             &crate::c14n::scratch::Accounted(&memory),
@@ -550,6 +553,7 @@ fn in_place_stylesheet_preserves_document_siblings() {
             octets(b"<doc/>"),
             semantics,
             false,
+            StylesheetBinding::default(),
             &budget,
             budget.xml_parse_work(),
             &crate::c14n::scratch::Native,
@@ -936,6 +940,7 @@ fn query_run_with(
         octets(input),
         crate::policy::XsltStylesheetSemantics::Specification,
         false,
+        StylesheetBinding::default(),
         &budget,
         budget.xml_parse_work(),
         &scratch,
@@ -1138,6 +1143,7 @@ fn entity_preflight_stops_at_the_current_query_remainder() {
         octets(input.as_bytes()),
         crate::policy::XsltStylesheetSemantics::Specification,
         true,
+        StylesheetBinding::default(),
         &budget,
         budget.xml_parse_work(),
         &scratch,
@@ -1198,6 +1204,7 @@ fn inherited_xml_space_preserves_stylesheet_whitespace() {
             octets(b"<doc/>"),
             semantics,
             false,
+            StylesheetBinding::default(),
             &budget,
             budget.xml_parse_work(),
             &crate::c14n::scratch::Native,
@@ -1305,7 +1312,7 @@ fn the_parsed_input_is_charged_to_the_workspace_once() {
                 &Parameters::new(),
                 ExecutionEnvironment::new(std::sync::Arc::new(NoResolver)),
                 ExecutionOptions {
-                    budget: allowance.execution_budget(owned),
+                    budget: allowance.execution_budget(owned, 0),
                     initial_mode: None,
                     initial_template: None,
                 },

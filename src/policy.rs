@@ -1622,6 +1622,12 @@ pub struct UriPolicy {
     pub retrieval_methods: UriTypeSet,
     /// URI classes accepted by `XMLDSig` 1.1 `KeyInfoReference` processing.
     pub key_info_references: UriTypeSet,
+    /// External locations an XSLT transform's stylesheet may read through
+    /// `xsl:import`, `xsl:include` and `document()`, checked on the URI as
+    /// resolved and read only from the operation's stylesheet resource
+    /// source. Only the external locations of the set are consulted: a
+    /// stylesheet's own document is no resource. None by default.
+    pub stylesheet_resources: UriTypeSet,
 }
 
 #[cfg(feature = "xmldsig")]
@@ -1631,6 +1637,7 @@ impl Default for UriPolicy {
             references: UriTypeSet::SAME_DOCUMENT,
             retrieval_methods: UriTypeSet::SAME_DOCUMENT,
             key_info_references: UriTypeSet::SAME_DOCUMENT,
+            stylesheet_resources: UriTypeSet::NONE,
         }
     }
 }

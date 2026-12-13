@@ -125,5 +125,101 @@ impl SecurityPrefs {
     }
 }
 
+/// What libxslt's `xsltCheckRead` asks before a stylesheet reads `url`: the
+/// option that decides it and the value its check receives, `None` standing
+/// for a null pointer. A URL without `://` is a local file named by the URL
+/// itself; otherwise the URL is parsed as a URI, and one without a scheme or
+/// with the scheme `file` (compared exactly, as libxslt compares it) is a
+/// local file named by its unescaped path, any other a network resource named
+/// by the URL. `None` when the URL holds `://` but is no URI, which
+/// `xsltCheckRead` reports as an error.
+#[must_use]
+pub fn read_target(url: &str) -> Option<(SecurityOption, Option<Vec<u8>>)> {
+    if !url.contains("://") {
+        return Some((SecurityOption::ReadFile, Some(url.as_bytes().to_vec())));
+    }
+    let (scheme, path) = parse_uri(url)?;
+    Some(match scheme {
+        None | Some("file") => (SecurityOption::ReadFile, path),
+        Some(_) => (SecurityOption::ReadNetwork, Some(url.as_bytes().to_vec())),
+    })
+}
+
+/// The scheme and unescaped path of `uri` as libxml2's `xmlParseURI` reads
+/// them (RFC 3986 section 3, no lenient characters), `None` when `uri` is not
+/// a URI reference. The path is `None` when it is empty.
+/// <https://www.rfc-editor.org/rfc/rfc3986#section-3>
+fn parse_uri(uri: &str) -> Option<(Option<&str>, Option<Vec<u8>>)> {
+    let bytes = uri.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'%' => {
+                let escape = bytes.get(at + 1..at + 3)?;
+                if !escape.iter().all(u8::is_ascii_hexdigit) {
+                    return None;
+                }
+                at += 3;
+            }
+            byte if allowed(byte) => at += 1,
+            _ => return None,
+        }
+    }
+    let (scheme, rest) = match uri.split_once(':') {
+        Some((scheme, rest)) if is_scheme(scheme) => (Some(scheme), rest),
+        _ => (None, uri),
+    };
+    let hierarchy = rest.split(['?', '#']).next().unwrap_or_default();
+    let path = match hierarchy.strip_prefix("//") {
+        Some(authority) => authority.find('/').map_or("", |slash| &authority[slash..]),
+        None => hierarchy,
+    };
+    Some((scheme, (!path.is_empty()).then(|| unescape(path))))
+}
+
+/// Whether `byte` may appear unescaped in a URI reference: unreserved,
+/// reserved (gen-delims and sub-delims), RFC 3986 section 2.
+fn allowed(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=".contains(&byte)
+}
+
+/// `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`, RFC 3986 section 3.1.
+fn is_scheme(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte))
+}
+
+/// `text` with every `%XX` replaced by its octet; the escapes were checked.
+fn unescape(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let digits = std::str::from_utf8(&bytes[at + 1..at + 3]).unwrap_or("00");
+            out.push(u8::from_str_radix(digits, 16).unwrap_or(0));
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    out
+}
+
+/// What libxslt's `xsltCheckRead` decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadDecision {
+    /// The read may go ahead (1).
+    Allowed,
+    /// The check of the option refused it (0).
+    Refused(SecurityOption),
+    /// The URL could not be parsed (-1).
+    Failed,
+}
+
 #[cfg(test)]
 mod tests;

@@ -794,10 +794,21 @@ Both modes preserve comments and processing instructions beside the stylesheet r
 Whitespace-only siblings are omitted from that document, including decoded carriage
 return references; whitespace inside the stylesheet retains its XSLT meaning.
 
-Stylesheets cannot resolve external resources: `xsl:import`, `xsl:include` and external `document()`
-fail with `PolicyViolation::Uri`. Exhausted limits are `PolicyViolation::ResourceLimit` errors,
-and invalid stylesheets or execution failures are `TransformError::Xslt`; none of them is a
-digest mismatch.
+A stylesheet reads an external resource (`xsl:import`, `xsl:include`, an external `document()`)
+only when two things agree. The policy's `uris.stylesheet_resources` must admit the resource's
+location once resolved: no profile admits any, so a policy built in code grants it. The request
+must also supply a [`StylesheetResources`](crate::xmldsig::StylesheetResources) source through
+`VerifyContext::stylesheet_resources`, `SignContext::stylesheet_resources` or
+`DecryptContext::stylesheet_resources` (the trait's documentation shows a source).
+
+The core calls the source with the resolved URI, the purpose of the read and the most bytes the
+operation can still take, and charges what it returns to the same per-resource and aggregate
+external-resource limits as external References. A location outside the grant, no source, a
+source's refusal or an exhausted limit fails with `PolicyViolation::Uri` or
+`PolicyViolation::ResourceLimit`; a `document()` resource the source reports missing is an empty
+node-set (XSLT 1.0 section 12.1), and a missing imported or included module is
+`TransformError::ExternalResourceUnavailable`. Invalid stylesheets or execution failures are
+`TransformError::Xslt`. None of them is a digest mismatch.
 
 ## Current Scope
 

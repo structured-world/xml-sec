@@ -17,8 +17,16 @@ fn chain() -> [Transform; 1] {
 #[test]
 fn the_library_policy_runs_a_stylesheet_over_the_input() {
     let policy = crate::ffi::policy::verification().expect("the library policy compiles");
-    let (output, _) = run(&chain(), b"<in v=\"42\"/>", &*policy, ChainUsage::default())
-        .expect("the transform runs");
+    // SAFETY: no supplied bytes.
+    let source = unsafe { resources::source(None) };
+    let (output, _) = run(
+        &chain(),
+        b"<in v=\"42\"/>",
+        &*policy,
+        ChainUsage::default(),
+        &source,
+    )
+    .expect("the transform runs");
     assert_eq!(String::from_utf8(output).expect("UTF-8"), "<out>42</out>\n");
 }
 
@@ -34,8 +42,16 @@ fn a_policy_without_xslt_refuses_it_with_the_typed_violation() {
             .map(str::to_owned)
             .collect();
     policy.transforms.allowed_algorithms = Some(admitted);
-    let error = run(&chain(), b"<in v=\"1\"/>", &policy, ChainUsage::default())
-        .expect_err("XSLT is refused");
+    // SAFETY: no supplied bytes.
+    let source = unsafe { resources::source(None) };
+    let error = run(
+        &chain(),
+        b"<in v=\"1\"/>",
+        &policy,
+        ChainUsage::default(),
+        &source,
+    )
+    .expect_err("XSLT is refused");
     assert!(
         matches!(error, TransformError::Policy(_)),
         "a typed policy violation, got {error:?}"
@@ -215,46 +231,55 @@ fn reading_a_stylesheet_leaves_the_chain_side_open() {
     }
 }
 
-// The library's block takes the forbidding checks a caller sets: an option
-// the caller had allowed in the block itself is forbidden again, and an
-// allowing check passed in is refused, leaving the block's forbid in place.
+// The library's block takes every read check a caller sets, allowing ones
+// included, as libxmlsec1 copies them; a write check is taken only when it
+// forbids, so an allowing one leaves the block's forbid in place.
 #[test]
-fn forbidding_checks_are_taken_into_the_library_block() {
+fn read_checks_are_taken_into_the_library_block_as_set() {
     const READ_FILE: c_int = SecurityOption::ReadFile as c_int;
+    const WRITE_FILE: c_int = SecurityOption::WriteFile as c_int;
     assert_eq!(initialize(), 0);
     let block = prefs::xsGetDefaultSecurityPrefs();
     let requested = prefs::xsNewSecurityPrefs();
+    let check = |option| {
+        // SAFETY: the library's live block.
+        unsafe { prefs::read(block) }.and_then(|block| block.get(option))
+    };
     // SAFETY: the library's live block and a block created and released here.
     unsafe {
-        assert_eq!(
-            prefs::xsSetSecurityPrefs(block, READ_FILE, Some(prefs::xsSecurityAllow)),
-            0
-        );
-        *requested = SecurityPrefs::forbid_all();
-        xmlSecTransformXsltSetDefaultSecurityPrefs(requested);
-        assert_eq!(
-            prefs::read(block).and_then(|block| block.get(SecurityOption::ReadFile)),
-            Some(SecurityCheck::Forbid)
-        );
+        assert_eq!(check(SecurityOption::ReadFile), Some(SecurityCheck::Forbid));
         assert_eq!(
             prefs::xsSetSecurityPrefs(requested, READ_FILE, Some(prefs::xsSecurityAllow)),
             0
         );
-        xmlSecTransformXsltSetDefaultSecurityPrefs(requested);
         assert_eq!(
-            prefs::read(block).and_then(|block| block.get(SecurityOption::ReadFile)),
+            prefs::xsSetSecurityPrefs(requested, WRITE_FILE, Some(prefs::xsSecurityAllow)),
+            0
+        );
+        xmlSecTransformXsltSetDefaultSecurityPrefs(requested);
+        assert_eq!(check(SecurityOption::ReadFile), Some(SecurityCheck::Allow));
+        assert_eq!(
+            check(SecurityOption::WriteFile),
             Some(SecurityCheck::Forbid)
         );
+        // An option the request leaves unset keeps the block's check.
+        assert_eq!(
+            check(SecurityOption::ReadNetwork),
+            Some(SecurityCheck::Forbid)
+        );
+        *requested = SecurityPrefs::forbid_all();
+        xmlSecTransformXsltSetDefaultSecurityPrefs(requested);
+        assert_eq!(check(SecurityOption::ReadFile), Some(SecurityCheck::Forbid));
         prefs::xsFreeSecurityPrefs(requested);
     }
     shutdown();
 }
 
-// Only a forbidding check matches what the core does; allow and a caller's
-// function would let a stylesheet reach a resource, and an option left unset
-// keeps the library's forbidden check.
+// Only a write check that does not forbid is refused: the library writes
+// nothing for a stylesheet. Read checks, allowing or a caller's function,
+// are honoured, and an option left unset keeps the library's check.
 #[test]
-fn only_forbidding_checks_are_taken() {
+fn only_widening_write_checks_are_refused() {
     unsafe extern "C" fn custom(
         _: *mut std::ffi::c_void,
         _: *mut std::ffi::c_void,
@@ -271,9 +296,14 @@ fn only_forbidding_checks_are_taken() {
         SecurityOption::WriteFile,
         Some(SecurityCheck::Custom(custom)),
     );
-    requested.set(SecurityOption::ReadFile, None);
+    requested.set(
+        SecurityOption::ReadFile,
+        Some(SecurityCheck::Custom(custom)),
+    );
+    requested.set(SecurityOption::CreateDirectory, Some(SecurityCheck::Allow));
+    requested.set(SecurityOption::WriteNetwork, None);
     assert_eq!(
         widening(&requested),
-        [SecurityOption::WriteFile, SecurityOption::ReadNetwork]
+        [SecurityOption::WriteFile, SecurityOption::CreateDirectory]
     );
 }

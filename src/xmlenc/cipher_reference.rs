@@ -96,6 +96,8 @@ pub struct CipherReferenceContext<'a> {
     callers: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
     /// What `callers` implements, read once for the operation.
     admitted: Option<crate::xmldsig::transforms::AdmittedCallers>,
+    /// The source the stylesheets of `CipherReference` chains read from.
+    stylesheets: Option<&'a alloc::sync::Arc<dyn crate::xmldsig::StylesheetResources>>,
     /// Present while the operation lists what it needs instead of running:
     /// a resource the caller did not supply is recorded and read as absent.
     listing: Option<std::cell::RefCell<ResourceListing>>,
@@ -399,8 +401,19 @@ impl<'a> CipherReferenceContext<'a> {
             recipients_declined: false,
             callers: None,
             admitted: None,
+            stylesheets: None,
             listing: None,
         })
+    }
+
+    /// Lets the stylesheets of the operation's `CipherReference` chains read
+    /// from `source`, at the locations the policy admits.
+    pub(super) fn with_stylesheet_resources(
+        mut self,
+        source: Option<&'a alloc::sync::Arc<dyn crate::xmldsig::StylesheetResources>>,
+    ) -> Self {
+        self.stylesheets = source;
+        self
     }
 
     /// Lists the external resources the operation needs rather than failing
@@ -619,6 +632,13 @@ impl<'a> CipherReferenceContext<'a> {
         } else {
             None
         };
+        let options = TransformOptions::default();
+        // A stylesheet reads within the budget the operation's references
+        // are read in.
+        #[cfg(feature = "xslt")]
+        let options = options
+            .stylesheet_resources(self.stylesheets, self.policy.uris.stylesheet_resources)
+            .external_resource_budget(resolver.external_resource_budget());
         let mut action = || {
             let input = match external {
                 Some(bytes) => crate::xmldsig::TransformData::Resource { bytes, uri },
@@ -636,7 +656,7 @@ impl<'a> CipherReferenceContext<'a> {
                 }),
                 input,
                 transforms,
-                TransformOptions::default()
+                options
                     .id_attributes(resolver.id_registrations())
                     .xpath_here_semantics(self.policy.transforms.xpath_here_semantics)
                     .opc_relationship_edition(self.policy.transforms.opc_relationship_edition)
