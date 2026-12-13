@@ -35,7 +35,7 @@ use super::super::keyinfo::xmlSecKeyInfoNodeWrite;
 use super::super::keys::{XmlSecKey, xmlSecKeyGetValue, xmlSecKeyMatch};
 use super::super::keysdata::xmlSecKeyDataBinaryValueGetBuffer;
 use super::super::list::{xmlSecPtrListAdd, xmlSecPtrListGetItem, xmlSecPtrListGetSize};
-use super::super::policy::{Pinned, Side, SlotPin};
+use super::super::policy::{Pinned, Side, SlotPin, Spent};
 use super::super::strings;
 use super::super::transforms::builtin::{
     xmlSecTransformBase64GetKlass, xmlSecTransformMemBufGetBuffer, xmlSecTransformMemBufGetKlass,
@@ -1465,9 +1465,12 @@ unsafe fn run_verification(
     // context is refused until it ends.
     // SAFETY: the context's own supplied slot.
     let reading = unsafe { super::super::resources::supplied(ctx.reserved1) };
-    // The read stops at the same policy's limits chunk by chunk, so the most
-    // the core can take needs no separate bound here.
-    let fetch = |key: &str, _most: usize| {
+    let total = policy.resources.max_external_resource_total_bytes;
+    // The core also charges octets this counter never sees (bytes the caller
+    // added, a stylesheet's reads), so its `most` bounds the read: the read
+    // starts as if the rest of the total were spent, then the counter keeps
+    // only what this read took.
+    let fetch = |key: &str, most: usize| {
         // Bytes the caller supplied stand in for the input callbacks; the
         // core charges them as it charges every external resource.
         if let Some(bytes) = reading.as_ref().and_then(|reading| reading.map().get(key)) {
@@ -1480,10 +1483,27 @@ unsafe fn run_verification(
             .iter()
             .zip(&keys)
             .find(|(_, resource_key)| *resource_key == key)?;
-        let mut scope = ResourceScope::new(pinned, Side::Verify, spent.get());
+        let counted = spent.get();
+        // `most` is at most what the core leaves of the total.
+        let start = counted
+            .external_resources
+            .max(total.checked_sub(most).unwrap_or(0));
+        let mut scope = ResourceScope::new(
+            pinned,
+            Side::Verify,
+            Spent {
+                external_resources: start,
+                ..counted
+            },
+        );
         // SAFETY: by the contract of `run_verification`.
         let bytes = unsafe { read_pending(resource, doc, &mut scope) };
-        spent.set(scope.spent);
+        // The read only adds to the counter it started from.
+        let read = scope.spent.external_resources - start;
+        spent.set(Spent {
+            external_resources: counted.external_resources + read,
+            ..scope.spent
+        });
         exhausted.set(scope.refused_by.is_some());
         bytes
     };
