@@ -193,7 +193,8 @@ impl XsltParameter<'_> {
     }
 
     /// [`Self::base`] resolved within what the workspace still admits beside
-    /// what the parameter carries, with the bytes both hold together.
+    /// what the parameter carries and the `live` bytes the transform's input
+    /// holds, with the bytes the parameter and the kept base hold together.
     ///
     /// The resolution copies inherited values before later ones replace them,
     /// so its storage is a private account limited to that room, reserved from
@@ -203,7 +204,7 @@ impl XsltParameter<'_> {
         self,
         semantics: XsltStylesheetSemantics,
         budget: &crate::c14n::xml_base::XmlBaseResolutionBudget,
-        allowance: &Allowance,
+        (allowance, live): (&Allowance, usize),
         scratch: &S,
     ) -> Result<(Option<HeldBase<S>>, usize), TransformError> {
         use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
@@ -211,10 +212,13 @@ impl XsltParameter<'_> {
         if semantics != XsltStylesheetSemantics::Specification {
             return Ok((None, carried));
         }
+        let occupied = carried
+            .checked_add(live)
+            .ok_or_else(|| allowance.workspace_error(usize::MAX))?;
         let room = allowance
             .max_workspace
-            .checked_sub(carried)
-            .ok_or_else(|| allowance.workspace_error(carried))?;
+            .checked_sub(occupied)
+            .ok_or_else(|| allowance.workspace_error(occupied))?;
         let (reservation, granted) = scratch.reserve_workspace(room)?;
         let storage = Memory::new(std::sync::Arc::new(MemoryAccount::new(
             granted,
@@ -2004,8 +2008,12 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     let input_storage = input.storage();
     // The base the stylesheet compiles under is held from here until the
     // transform ends, beside what the parameter carries.
-    let (base, held) =
-        parameter.held_base(semantics, budget.xml_base_resolution(), allowance, scratch)?;
+    let (base, held) = parameter.held_base(
+        semantics,
+        budget.xml_base_resolution(),
+        (allowance, input_storage),
+        scratch,
+    )?;
     let carried = held
         .checked_add(input_storage)
         .ok_or_else(|| allowance.workspace_error(usize::MAX))?;
