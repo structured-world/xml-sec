@@ -204,6 +204,30 @@ impl ParseWork {
     pub(crate) const fn remaining(&self) -> usize {
         self.limit - self.used
     }
+
+    /// Charges a pass that ran within what this counter offered it
+    /// ([`Self::remaining`] at the time): its reported work, and a refusal
+    /// for passing the offered remainder as this counter's own refusal.
+    pub(crate) fn charge_reported<T>(&mut self, reported: Reported<T, ParseUsage>) -> Result<T> {
+        let offered = self.remaining();
+        self.charge(reported.usage.parse_work_bytes)?;
+        match reported.outcome {
+            Err(Error::Budget {
+                kind: BudgetKind::ParseWorkBytes,
+                actual,
+                ..
+            }) if actual > offered => {
+                // What the check needed past the offer is past this limit too.
+                self.charge(self.remaining() + (actual - offered))
+                    .and(Err(Error::Budget {
+                        kind: BudgetKind::ParseWorkBytes,
+                        limit: self.limit,
+                        actual: usize::MAX,
+                    }))
+            }
+            outcome => outcome,
+        }
+    }
 }
 
 /// Policy-neutral immutable enforcement limits shared by one transformation execution.
@@ -331,9 +355,12 @@ impl Meter {
         self.parse_work.remaining()
     }
 
-    /// Charge the parser work a loaded document's parse reported.
-    pub(crate) fn charge_parse_work(&mut self, usage: ParseUsage) -> Result<()> {
-        self.parse_work.charge(usage.parse_work_bytes)
+    /// [`ParseWork::charge_reported`] for a pass over a loaded document.
+    pub(crate) fn charge_reported_parse_work<T>(
+        &mut self,
+        reported: Reported<T, ParseUsage>,
+    ) -> Result<T> {
+        self.parse_work.charge_reported(reported)
     }
 
     /// Work the ceiling still admits, across every kind it bounds.

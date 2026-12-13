@@ -1063,6 +1063,59 @@ fn query_run_with(
     }
 }
 
+/// A source holding one document under every URI.
+struct Always(Vec<u8>);
+
+impl super::super::StylesheetResources for Always {
+    fn read(
+        &self,
+        _uri: &str,
+        _purpose: super::super::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<super::super::StylesheetResource, super::super::StylesheetResourceRefused> {
+        Ok(super::super::StylesheetResource::Found(self.0.clone()))
+    }
+}
+
+#[test]
+fn a_read_resources_checks_are_paid_by_the_query() {
+    // Admitting a resource the stylesheet reads, and parsing it, are parser
+    // passes of the current query as much as of the operation: the query pays
+    // for every pass the operation is charged.
+    use structured_asn1::memory::{Memory, MemoryAccount};
+    let names = format!("<names>{}</names>", "<name>a</name>".repeat(4000));
+    let source: std::sync::Arc<dyn super::super::StylesheetResources> =
+        std::sync::Arc::new(Always(names.into_bytes()));
+    let sheet = stylesheet(
+        r#"<xsl:template match="/"><out><xsl:value-of select="count(document('names.xml')//name)"/></out></xsl:template>"#,
+    );
+    let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
+    let resources = crate::xmldsig::uri::ExternalResourceBudget::with_limits(1 << 26, 1 << 26);
+    let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 26, 1 << 26)));
+    let before = work.work_used();
+    super::execute::<_, Native, Native>(
+        super::XsltParameter::Stylesheet(&sheet),
+        octets(b"<doc/>"),
+        crate::policy::XsltStylesheetSemantics::Specification,
+        false,
+        StylesheetBinding {
+            source: Some(&source),
+            locations: crate::xmldsig::UriTypeSet::NONE.with_external_locations(true, true),
+            budget: Some(&resources),
+        },
+        &budget,
+        budget.xml_parse_work(),
+        &crate::c14n::scratch::Accounted(&work),
+    )
+    .expect("the stylesheet reads its document");
+    let paid = work.work_used() - before;
+    let scanned = budget.xml_parse_work().consumed();
+    assert!(
+        paid >= scanned,
+        "the query paid {paid} for {scanned} of the operation's parser work"
+    );
+}
+
 /// [`query_run`] with ample memory; returns the outcome, the executed and the paid work.
 fn run_in_query(
     stylesheet: &XsltStylesheet,

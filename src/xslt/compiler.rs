@@ -587,7 +587,7 @@ impl<R: Resolver> Compiler<R> {
                 (Arc::new(resolved), document_id, true)
             };
         if new_identity {
-            state.cache_module_document(&resource, document_id)?;
+            state.cache_module_document(&resource, document_id, self.resolver.as_ref())?;
         }
         state
             .resolved_requests
@@ -2444,13 +2444,24 @@ impl CompileState {
         Ok(())
     }
 
-    fn cache_module_document(
+    fn cache_module_document<R: super::Resolver + ?Sized>(
         &mut self,
         resource: &Arc<ResolvedResource>,
         document_id: StylesheetDocumentId,
+        resolver: &R,
     ) -> Result<()> {
         self.charge_owned(module_document_cache_entry_bytes())?;
         let source = resource_source(resource, self)?;
+        // The resolver's XML input rules run within what compiling still has,
+        // and their passes are its parser work.
+        let admitted = resolver.admit_xml(
+            source.as_str(),
+            super::XmlAdmissionLimits {
+                parse_work_bytes: self.parse_work.remaining(),
+                owned_bytes: self.remaining_owned_bytes(),
+            },
+        );
+        self.parse_work.charge_reported(admitted)?;
         let document =
             parse_semantic_document_metered(source.as_str(), Some(&resource.canonical_uri), self)?;
         self.module_documents.insert(

@@ -1484,10 +1484,8 @@ unsafe fn run_verification(
             .zip(&keys)
             .find(|(_, resource_key)| *resource_key == key)?;
         let counted = spent.get();
-        // `most` is at most what the core leaves of the total.
-        let start = counted
-            .external_resources
-            .max(total.checked_sub(most).unwrap_or(0));
+        // `most` is at most what the core leaves of this same snapshot's total.
+        let start = counted.external_resources.max(total - most);
         let mut scope = ResourceScope::new(
             pinned,
             Side::Verify,

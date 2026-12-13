@@ -596,55 +596,40 @@ fn a_read_resource_is_charged_to_the_parse_work() {
     );
 }
 
-// Checking a resource holds its decoded copy and the lexical pass's storage
-// within what the reading stage has of the XSLT workspace: a UTF-16 target
-// whose transcoding does not fit is refused before the engine receives it,
-// and the same target is read when the stage has room.
+// Checking a resource holds what it stores within what the engine still has
+// of its workspace: the check of a document with many namespace bindings is
+// refused with a workspace that only its text fits, and admitted with room.
 #[test]
-fn a_resource_past_the_stages_workspace_is_refused_before_the_engine_has_it() {
-    use crate::xslt::{ResolvePurpose, ResolveRequest, Resolver as _};
-    let xml = format!("<names>{}</names>", "<name>a</name>".repeat(500));
-    let mut utf16 = vec![0xFF, 0xFE];
-    utf16.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
-    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog {
-        resources: BTreeMap::from([("names.xml".to_owned(), utf16)]),
-        ..Catalog::default()
+fn a_resource_check_holds_its_storage_in_the_engines_free_workspace() {
+    use crate::xslt::{Resolver as _, XmlAdmissionLimits};
+    use std::fmt::Write as _;
+    let declarations = (0..400).fold(String::new(), |mut out, index| {
+        write!(out, r#" xmlns:p{index}="urn:p{index}""#).expect("writing to a string");
+        out
     });
-    let access = |workspace| {
-        super::Access::new(
-            Arc::clone(&source),
-            EXTERNAL,
-            (usize::MAX, usize::MAX),
-            super::XmlInput {
-                settings: crate::document::DocumentParseSettings::default(),
-                maximum: usize::MAX,
-                remaining: usize::MAX,
-                workspace,
+    let xml = format!("<names{declarations}><name/></names>");
+    let access = super::Access::new(
+        Arc::new(Catalog::default()),
+        EXTERNAL,
+        (usize::MAX, usize::MAX),
+        super::XmlInput {
+            settings: crate::document::DocumentParseSettings::default(),
+            maximum: usize::MAX,
+        },
+    );
+    let admit = |owned_bytes| {
+        access.admit_xml(
+            &xml,
+            XmlAdmissionLimits {
+                parse_work_bytes: usize::MAX,
+                owned_bytes,
             },
         )
     };
-    let request = ResolveRequest {
-        uri: "names.xml",
-        base_uri: None,
-        purpose: ResolvePurpose::Document,
-        accept: None,
-        accept_language: None,
-    };
-    let roomy = access(1 << 20);
-    roomy
-        .resolve(request)
-        .expect("the stage holds the transcoded copy");
-    assert!(roomy.refusal().is_none());
-
-    let narrow = access(xml.len() / 2);
-    narrow
-        .resolve(request)
-        .expect_err("the transcoded copy does not fit the stage");
-    assert!(
-        matches!(narrow.refusal(), Some(super::Refusal::Xml(_))),
-        "{:?}",
-        narrow.refusal()
-    );
+    let roomy = admit(1 << 24);
+    assert!(roomy.outcome.is_ok(), "{:?}", roomy.outcome);
+    assert!(roomy.usage.parse_work_bytes >= xml.len());
+    assert!(admit(16).outcome.is_err(), "the bindings do not fit");
 }
 
 // The engine's own parse of a document() target is charged as it really

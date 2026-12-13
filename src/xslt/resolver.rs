@@ -1,7 +1,7 @@
 #[cfg(feature = "embedded")]
 use crate::xml_input_shared as xml_sec_xml_input;
 
-use super::Result;
+use super::{ParseUsage, Reported, Result};
 
 /// Stable caller-defined identity for resolved bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -120,6 +120,31 @@ pub trait Resolver: Send + Sync {
     /// # Errors
     /// Returns acquisition or access failures without substituting another resource.
     fn resolve(&self, request: ResolveRequest<'_>) -> Result<ResolvedResource>;
+
+    /// Admit the decoded text of a resource this resolver returned before the
+    /// engine parses it as XML (a `document()` target or a stylesheet module),
+    /// within `limits`, what the run still has of its parser work and of its
+    /// live workspace. Reports the parser work the check did, whether or not it
+    /// admitted the text; the engine charges it to the run. A resolver that
+    /// applies no XML input rules of its own keeps the default, which admits
+    /// every text at no cost.
+    fn admit_xml(&self, xml: &str, limits: XmlAdmissionLimits) -> Reported<(), ParseUsage> {
+        let _ = (xml, limits);
+        Reported {
+            outcome: Ok(()),
+            usage: ParseUsage::default(),
+        }
+    }
+}
+
+/// What a run still has when a resolver admits a resource's text
+/// ([`Resolver::admit_xml`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XmlAdmissionLimits {
+    /// Parser work, one charge per pass over a text.
+    pub parse_work_bytes: usize,
+    /// Live workspace the check may hold while it runs.
+    pub owned_bytes: usize,
 }
 
 pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> String {

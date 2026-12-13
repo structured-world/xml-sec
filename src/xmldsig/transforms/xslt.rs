@@ -195,6 +195,22 @@ impl<'a> XsltParameter<'a> {
         .map(|base| base.map(Cow::Owned))
         .map_err(super::super::uri::map_xml_base_resolution_error)
     }
+
+    /// [`Self::base`], with the bytes the parameter carries and the base's
+    /// copy holds together.
+    fn held_base(
+        self,
+        semantics: XsltStylesheetSemantics,
+        budget: &crate::c14n::xml_base::XmlBaseResolutionBudget,
+    ) -> Result<(Option<std::borrow::Cow<'a, str>>, usize), TransformError> {
+        let base = self.base(semantics, budget)?;
+        let copy = match &base {
+            Some(std::borrow::Cow::Owned(base)) => base.capacity(),
+            _ => 0,
+        };
+        // Both are held allocations, so their sum is a size.
+        Ok((base, self.carried_bytes() + copy))
+    }
 }
 
 impl ParsedStylesheet {
@@ -1547,11 +1563,12 @@ fn compile_stylesheet<S: TransformScratch>(
     // Each document of the graph is held to the document size on its own (the
     // stylesheet by its preflight, each module as it is read); together they
     // are the stylesheet and the module bytes the operation can still read.
+    // A sum past the largest size is no limit at all, which the largest
+    // size expresses: saturating is the intended reading of the two limits.
     let graph_bytes = access.map_or(allowance.max_document_bytes, |access| {
         allowance
             .max_document_bytes
-            .checked_add(access.remaining())
-            .unwrap_or(usize::MAX)
+            .saturating_add(access.remaining())
     });
     let budget = CompileBudget::new(
         graph_bytes,
@@ -1561,11 +1578,9 @@ fn compile_stylesheet<S: TransformScratch>(
     )
     .with_parse_work_bytes(parse_work_limit(xml_parse, scratch));
     let reported = match access {
-        Some(access) => {
-            // A module read while compiling is checked within what compiling has.
-            access.bound_workspace(workspace);
-            compile(Arc::clone(access), budget, semantics, (text, base))
-        }
+        // A module read while compiling is admitted within what compiling
+        // still has, and its checks are reported with the compilation's work.
+        Some(access) => compile(Arc::clone(access), budget, semantics, (text, base)),
         None => compile(Arc::new(NoResolver), budget, semantics, (text, base)),
     };
     charge_parse_work(reported, xml_parse, scratch)
@@ -1773,11 +1788,7 @@ pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
         allow_dtd,
         ..budget.xml_parse_settings
     };
-    let grant = Grant::of(
-        stylesheets,
-        (settings, budget.xslt.max_workspace),
-        xml_parse,
-    );
+    let grant = Grant::of(stylesheets, settings, xml_parse);
     let outcome = transform(
         parameter,
         input,
@@ -1788,7 +1799,7 @@ pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
         scratch,
     );
     match grant {
-        Some(grant) => grant.settle(outcome, xml_parse),
+        Some(grant) => grant.settle(outcome),
         None => outcome,
     }
 }
@@ -1803,11 +1814,11 @@ struct Grant<'b> {
 impl<'b> Grant<'b> {
     /// The reading `binding` grants: none without a source, a budget, or an
     /// external location the policy admits. Each resource read is XML input
-    /// of the operation under `settings` and its parse work `xml_parse`,
-    /// checked within the XSLT `workspace`.
+    /// of the operation under `settings`, admitted by the engine within the
+    /// parser work and workspace it still has.
     fn of(
         binding: super::StylesheetBinding<'b>,
-        (settings, workspace): (DocumentParseSettings, usize),
+        settings: DocumentParseSettings,
         xml_parse: &XmlParseWorkBudget,
     ) -> Option<Self> {
         let (Some(source), Some(budget)) = (binding.source, binding.budget) else {
@@ -1822,8 +1833,6 @@ impl<'b> Grant<'b> {
         let xml = XmlInput {
             settings,
             maximum: xml_parse.maximum(),
-            remaining: xml_parse.remaining(),
-            workspace,
         };
         let access = if budget.admit().is_ok() && !budget.stylesheet_reads_refused() {
             Access::new(
@@ -1845,17 +1854,12 @@ impl<'b> Grant<'b> {
     /// Charges what the reads took to the operation's budgets, and makes a
     /// refused read the transform's failure: a refusal never becomes a
     /// `document()` that selects nothing.
-    fn settle<T>(
-        self,
-        outcome: Result<T, TransformError>,
-        xml_parse: &XmlParseWorkBudget,
-    ) -> Result<T, TransformError> {
+    fn settle<T>(self, outcome: Result<T, TransformError>) -> Result<T, TransformError> {
         // Each read was held to the per-resource limit and to what remained
         // of the total when it was read, so together they fit the total;
-        // their sum is no single resource.
+        // their sum is no single resource. Their parse work the engine
+        // reported with its own.
         self.budget.charge_total(self.access.taken());
-        // The reads' parse work stayed within what remained of it.
-        xml_parse.charge_policy(self.access.parse_taken())?;
         let refusal = |reason| -> TransformError {
             PolicyViolation::Uri {
                 operation: "XSLT transform",
@@ -1899,15 +1903,9 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     let input_storage = input.storage();
     // The base the stylesheet compiles under is held from here until the
     // transform ends, beside what the parameter carries.
-    let base = parameter.base(semantics, budget.xml_base_resolution())?;
-    let base_bytes = base.as_ref().map_or(0, |base| match base {
-        std::borrow::Cow::Owned(base) => base.capacity(),
-        std::borrow::Cow::Borrowed(_) => 0,
-    });
-    let carried = parameter
-        .carried_bytes()
+    let (base, held) = parameter.held_base(semantics, budget.xml_base_resolution())?;
+    let carried = held
         .checked_add(input_storage)
-        .and_then(|carried| carried.checked_add(base_bytes))
         .ok_or_else(|| allowance.workspace_error(usize::MAX))?;
     let available = allowance
         .max_workspace
@@ -2069,10 +2067,6 @@ fn run_stylesheet<S: TransformScratch>(
                 0,
             )
         })?;
-    // A document() target is checked within what the execution has free.
-    if let Some(access) = access {
-        access.bound_workspace(workspace - held);
-    }
     // The query's remainder bounds the work of every kind together, so the engine
     // stops where the query would refuse it rather than after the policy allows.
     let ceiling = scratch.work_remaining();
