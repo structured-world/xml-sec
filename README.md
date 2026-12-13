@@ -251,7 +251,8 @@ by the side that did not make it, with the remaining differences recorded and ex
 XAdES is opt-in. Depending on `xml-sec` alone does not pull in the adapter,
 even with all core features enabled. Add `xml-sec-xades` for validation or
 enable its `produce` feature for signing, augmentation and renewal. The adapter
-declares the compatible core version and has its own release line.
+declares the compatible core version. Joint releases share a version number;
+adapter-only releases do not require a new core release.
 
 ## Safe-Rust XSLT
 
