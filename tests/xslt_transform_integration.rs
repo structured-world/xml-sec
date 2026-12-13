@@ -661,6 +661,76 @@ fn granted_stylesheets_read_the_operations_source_when_signing_and_verifying() {
     );
 }
 
+/// A source refusing every read, counting them.
+struct Refusing(std::sync::atomic::AtomicUsize);
+
+impl xml_sec::xmldsig::StylesheetResources for Refusing {
+    fn read(
+        &self,
+        _uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(xml_sec::xmldsig::StylesheetResourceRefused)
+    }
+}
+
+#[test]
+fn a_callers_refusal_ends_the_operations_stylesheet_reads() {
+    // The caller's refusal is not attempted again: a later Reference's
+    // stylesheet of the same verification is refused by it without asking the
+    // source, and reports the same refusal.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let local = UriTypeSet::NONE.with_external_locations(true, false);
+    let reading = || {
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("")
+            .transform(Transform::Enveloped)
+            .transform(Transform::Xslt(stylesheet(
+                r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+            )))
+    };
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reading())
+        .add_reference(reading());
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let names: Arc<dyn StylesheetResources> =
+        Arc::new(Names(std::sync::atomic::AtomicUsize::new(0)));
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = local;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&names)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("both stylesheets read their document when signing")
+        .output;
+    let refusing = Arc::new(Refusing(std::sync::atomic::AtomicUsize::new(0)));
+    let source: Arc<dyn StylesheetResources> = refusing.clone();
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = local;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .stylesheet_resources(&source)
+        .verify(&signed)
+        .expect("verification runs");
+    let refused = DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferencePolicyViolation {
+        ref_index: 0,
+    });
+    assert_eq!(result.status, refused);
+    assert_eq!(
+        result.signed_info_references[1].status,
+        DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferencePolicyViolation {
+            ref_index: 1
+        })
+    );
+    assert_eq!(refusing.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 /// A source holding the module `module.xsl` when `.0` is true.
 struct Module(bool);
 

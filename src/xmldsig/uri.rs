@@ -507,6 +507,10 @@ pub(crate) struct ExternalResourceBudget {
     /// actual)`: a refusal ends the operation, so no later resource is
     /// fetched and every later lookup reports it.
     refused: Cell<Option<(&'static str, usize, usize)>>,
+    /// The caller refused a stylesheet's read: no later stylesheet of the
+    /// operation reads again, and each reports that refusal.
+    #[cfg(feature = "xslt")]
+    stylesheet_refused: Cell<bool>,
 }
 
 pub(crate) enum ExternalResourceMapError {
@@ -627,7 +631,22 @@ impl ExternalResourceBudget {
             per_resource: max_resource_bytes,
             total: max_total_bytes,
             refused: Cell::new(None),
+            #[cfg(feature = "xslt")]
+            stylesheet_refused: Cell::new(false),
         }
+    }
+
+    /// Records the caller's refusal of a stylesheet's read for the rest of
+    /// the operation.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn refuse_stylesheet_reads(&self) {
+        self.stylesheet_refused.set(true);
+    }
+
+    /// Whether the caller refused a stylesheet's read earlier in the operation.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn stylesheet_reads_refused(&self) -> bool {
+        self.stylesheet_refused.get()
     }
 
     /// The most octets of one resource.

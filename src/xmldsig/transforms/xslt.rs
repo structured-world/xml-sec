@@ -1776,7 +1776,7 @@ impl<'b> Grant<'b> {
             remaining: xml_parse.remaining(),
             workspace,
         };
-        let access = if budget.admit().is_ok() {
+        let access = if budget.admit().is_ok() && !budget.stylesheet_reads_refused() {
             Access::new(
                 Arc::clone(source),
                 locations,
@@ -1814,13 +1814,18 @@ impl<'b> Grant<'b> {
             }
             .into()
         };
+        let caller = || refusal("the caller refused the stylesheet resource");
         match self.access.refusal() {
             None => outcome,
             Some(Refusal::Location) => Err(refusal(
                 "the stylesheet resource's location is not permitted",
             )),
-            Some(Refusal::Caller) => Err(refusal("the caller refused the stylesheet resource")),
+            Some(Refusal::Caller) => {
+                self.budget.refuse_stylesheet_reads();
+                Err(caller())
+            }
             Some(Refusal::Oversize(bytes)) => Err(self.budget.refuse(bytes)),
+            Some(Refusal::Closed) if self.budget.stylesheet_reads_refused() => Err(caller()),
             Some(Refusal::Closed) => self.budget.admit().and(outcome),
             Some(Refusal::Xml(error)) => Err(error),
         }
