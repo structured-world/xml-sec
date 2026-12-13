@@ -147,6 +147,19 @@ pub struct XmlAdmissionLimits {
     pub owned_bytes: usize,
 }
 
+/// The bytes to admit before [`resolve_uri_reference`] builds its result: the
+/// base and reference joined by one separator (RFC 3986 section 5.2.3), each
+/// byte percent-encoded at most once into three (section 2.1). Host
+/// normalization can still lengthen a short host (an IPv4 number, an IDNA
+/// label), so the caller settles the actual length against this in both
+/// directions.
+pub(crate) fn resolved_uri_bound(base: Option<&str>, reference: &str) -> Option<usize> {
+    base.map_or(0, str::len)
+        .checked_add(reference.len())?
+        .checked_add(1)?
+        .checked_mul(3)
+}
+
 pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> String {
     if let Ok(absolute) = url::Url::parse(reference) {
         return absolute.to_string();

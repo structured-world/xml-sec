@@ -389,6 +389,87 @@ fn an_inherited_count_that_cannot_grow_is_refused_as_the_component_limit() {
 }
 
 #[test]
+fn a_static_base_the_uri_serializer_lengthens_compiles() {
+    // Resolution serializes a URI with each non-ASCII byte percent-encoded
+    // (RFC 3986 section 2.1), so the resolved base is longer than its base and
+    // reference together; compiling it is admitted, not a broken accounting.
+    let stylesheet = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xml:base="éé/"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet>"#;
+    let compiled = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 16, 256, 4 << 20),
+    )
+    .compile(stylesheet, Some("https://example.org/a/"));
+    assert!(compiled.is_ok(), "{:?}", compiled.err());
+}
+
+/// Runs `stylesheet`, compiled under an inherited `xml:base` count no
+/// refinement can add to, over `source`.
+fn run_under_an_exhausted_base_count(stylesheet: &str, source: &str) -> Result<(), Error> {
+    let compiled = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 16, 256, 4 << 20),
+    )
+    .base_components(usize::MAX)
+    .compile(stylesheet, Some("https://example.org/a/"))
+    .expect("a stylesheet without its own xml:base compiles under any count");
+    let document = Document::parse(source, None).expect("source parses");
+    compiled
+        .execute_reported(
+            &document,
+            &Parameters::new(),
+            ExecutionEnvironment::new(Arc::new(NoResolver)),
+            ExecutionOptions {
+                budget: execution_budget(source.len()),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .outcome
+        .map(drop)
+}
+
+#[test]
+fn a_computed_base_whose_count_cannot_grow_is_refused_as_the_component_limit() {
+    // The instruction's base carries the caller's count; an xml:base the
+    // execution adds to its result element cannot add one to it, and is
+    // refused as the component limit rather than overflowing.
+    let outcome = run_under_an_exhausted_base_count(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><xsl:element name="out"><xsl:attribute name="xml:base">c/</xsl:attribute></xsl:element></xsl:template></xsl:stylesheet>"#,
+        "<doc/>",
+    );
+    assert!(
+        matches!(
+            outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::XmlBaseComponents,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_copied_base_whose_count_cannot_grow_is_refused_as_the_component_limit() {
+    // A top-level copy's xml:base continues the copy instruction's count; one
+    // that cannot grow is refused as the component limit.
+    let outcome = run_under_an_exhausted_base_count(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><xsl:copy-of select="/doc"/></xsl:template></xsl:stylesheet>"#,
+        r#"<doc xml:base="s/"/>"#,
+    );
+    assert!(
+        matches!(
+            outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::XmlBaseComponents,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[test]
 fn a_loaded_documents_parse_draws_on_the_work_ceiling() {
     // The caller pays for parsing a document() target from the same remainder as
     // for executing: under a ceiling below their sum the execution is refused
@@ -10109,6 +10190,65 @@ fn document_fragments_share_one_physical_resource_cache_entry() {
         .expect("document views resolve");
     assert_eq!(result.serialized.bytes, b"1");
     assert_eq!(resolver.calls.load(Ordering::Relaxed), 1);
+}
+
+/// The text `select` gives over a source document, with `a.xml` and `b.xml`
+/// granted.
+fn value_with_granted_documents(select: &str) -> Result<String, Error> {
+    let resolver = Arc::new(CountingResolver::default());
+    {
+        let mut resources = resolver.resources.lock().expect("resolver mutex");
+        resources.insert("a.xml".into(), "<a/>".into());
+        resources.insert("b.xml".into(), "<b/>".into());
+    }
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        &format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="{select}"/></xsl:template></xsl:stylesheet>"#
+        ),
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let result = stylesheet.execute(
+        &Document::parse("<source/>", None).expect("source parses"),
+        &Parameters::new(),
+        resolver,
+        ExecutionOptions {
+            budget: execution_budget(1024),
+            initial_mode: None,
+            initial_template: None,
+        },
+    )?;
+    Ok(String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"))
+}
+
+#[test]
+fn an_extension_argument_loads_the_document_it_reads() {
+    // Extension arguments are evaluated before the call; a document() read in
+    // one is loaded and the argument evaluated with it, as anywhere else.
+    assert_eq!(
+        value_with_granted_documents("exsl:object-type(document('a.xml'))")
+            .expect("the granted document loads"),
+        "node-set"
+    );
+}
+
+#[test]
+fn a_fragment_pointer_has_no_document_function() {
+    // The xpointer() scheme's function library is XPath's: a pointer selects
+    // within the document it was read from. It is refused as an unknown
+    // function even when the document it names is already loaded.
+    let refused = value_with_granted_documents(
+        "count(document('b.xml') | document('a.xml#xpointer(document(&quot;b.xml&quot;)/b)'))",
+    );
+    assert!(
+        matches!(&refused, Err(Error::Dynamic(message))
+            if message.contains("document") && !message.contains("read pending")),
+        "{refused:?}"
+    );
 }
 
 #[test]

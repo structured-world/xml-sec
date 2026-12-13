@@ -1222,7 +1222,7 @@ impl Evaluator {
             if let Some(custom_calls) = custom_calls {
                 custom_calls.begin_attempt();
             }
-            let prepared = self.prepare_extension_calls(
+            let prepared = match self.prepare_extension_calls(
                 expression,
                 node,
                 position,
@@ -1230,7 +1230,24 @@ impl Evaluator {
                 variables,
                 meter,
                 custom_calls,
-            )?;
+            ) {
+                Ok(prepared) => prepared,
+                // An extension argument stopped at a document() read not loaded
+                // yet: it is loaded and the arguments prepared again.
+                Err(error) => {
+                    let loaded = if self.pending_document_requests.borrow().items.is_empty() {
+                        Err(error)
+                    } else {
+                        self.load_pending_documents(variables, meter)
+                    };
+                    if loaded.is_err() {
+                        *self.pending_document_requests.borrow_mut() =
+                            PendingDocumentRequests::default();
+                    }
+                    loaded?;
+                    continue;
+                }
+            };
             let outcome = (|| {
                 let (prepared_expression, augmented) = prepared.parts();
                 let value = if let Some(name) = variable_reference_name(
@@ -1260,22 +1277,11 @@ impl Evaluator {
                         Err(error) => return Err(error),
                     }
                 };
-                let requested = std::mem::take(&mut *self.pending_document_requests.borrow_mut());
-                if requested.items.is_empty() {
-                    return Ok(Some(value));
+                if self.load_pending_documents(augmented, meter)? {
+                    Ok(None)
+                } else {
+                    Ok(Some(value))
                 }
-                let requested_owned_bytes = requested.retained_owned_bytes();
-                meter.charge(BudgetKind::OwnedBytes, requested_owned_bytes)?;
-                let prepared_count = self.documents.len();
-                let prepared = self.prepare_document_requests(requested.items, augmented, meter);
-                meter.release_owned_bytes(requested_owned_bytes);
-                prepared?;
-                if self.documents.len() == prepared_count {
-                    return Err(Error::Dynamic(
-                        "document() resolution made no progress".into(),
-                    ));
-                }
-                Ok(None)
             })();
             let reserved_owned_bytes = prepared.reserved_owned_bytes();
             drop(prepared);
@@ -1287,6 +1293,31 @@ impl Evaluator {
                 return Ok(value);
             }
         }
+    }
+
+    /// Loads the `document()` reads an evaluation stopped at; whether any was
+    /// pending, so the evaluation runs again with them.
+    fn load_pending_documents(
+        &mut self,
+        variables: &dyn VariableBindings,
+        meter: &mut Meter,
+    ) -> Result<bool> {
+        let requested = std::mem::take(&mut *self.pending_document_requests.borrow_mut());
+        if requested.items.is_empty() {
+            return Ok(false);
+        }
+        let requested_owned_bytes = requested.retained_owned_bytes();
+        meter.charge(BudgetKind::OwnedBytes, requested_owned_bytes)?;
+        let prepared_count = self.documents.len();
+        let prepared = self.prepare_document_requests(requested.items, variables, meter);
+        meter.release_owned_bytes(requested_owned_bytes);
+        prepared?;
+        if self.documents.len() == prepared_count {
+            return Err(Error::Dynamic(
+                "document() resolution made no progress".into(),
+            ));
+        }
+        Ok(true)
     }
 
     pub(crate) fn document_order(&self, mut nodes: Vec<SourceNode>) -> Vec<SourceNode> {
@@ -2618,19 +2649,21 @@ impl Evaluator {
         document_access_error: &'function RefCell<Option<Error>>,
         custom_calls: Option<&'function CustomCallSession>,
     ) {
-        context.set_function(
-            "document",
-            DocumentFunction {
-                paths: self.projected_paths(),
-                resolver: self.resolver.as_ref(),
-                access_error: document_access_error,
-                static_base_uri: expression.static_base_uri.as_deref(),
-                static_document: expression.stylesheet_document,
-                roots: &self.document_roots,
-                pending: &self.pending_document_requests,
-                node_base_uris: &self.node_base_uris,
-            },
-        );
+        if expression.reads_documents {
+            context.set_function(
+                "document",
+                DocumentFunction {
+                    paths: self.projected_paths(),
+                    resolver: self.resolver.as_ref(),
+                    access_error: document_access_error,
+                    static_base_uri: expression.static_base_uri.as_deref(),
+                    static_document: expression.stylesheet_document,
+                    roots: &self.document_roots,
+                    pending: &self.pending_document_requests,
+                    node_base_uris: &self.node_base_uris,
+                },
+            );
+        }
         if let Some(custom_calls) = custom_calls {
             for name in self.stylesheet_functions.iter() {
                 let qname: sxd_xpath_no_unsafe::OwnedQName = name.namespace.as_deref().map_or_else(
@@ -3053,7 +3086,7 @@ impl Evaluator {
             return Ok(());
         };
         let selected = self.evaluate_core(
-            &Expression::generated(expression, Vec::new()),
+            &Expression::fragment_pointer(expression),
             root,
             1,
             1,
@@ -7407,6 +7440,7 @@ fn prepare_extension_expression(
         static_base_uri: expression.static_base_uri.clone(),
         stylesheet_document: expression.stylesheet_document,
         prepared: None,
+        reads_documents: expression.reads_documents,
     };
     let source = expression.source.clone();
     Ok((prepared_expression, source))

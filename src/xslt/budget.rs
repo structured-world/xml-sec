@@ -276,6 +276,18 @@ impl ParseWork {
         Ok(resolved)
     }
 
+    /// The count of an `xml:base` value refining a URI resolved from
+    /// `inherited` values, under a component `limit`. A caller may hand in any
+    /// inherited count; one that cannot grow is past every limit and is
+    /// refused as that limit.
+    pub(crate) fn refined_xml_base_components(inherited: usize, limit: usize) -> Result<usize> {
+        inherited.checked_add(1).ok_or(Error::Budget {
+            kind: BudgetKind::XmlBaseComponents,
+            limit,
+            actual: usize::MAX,
+        })
+    }
+
     fn charge_xml_base(&mut self, bytes: usize) -> Result<()> {
         let actual = self.xml_base_used.checked_add(bytes).ok_or(Error::Budget {
             kind: BudgetKind::XmlBaseBytes,

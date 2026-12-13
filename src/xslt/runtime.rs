@@ -10,9 +10,9 @@ use icu_collator::{Collator, CollatorBorrowed, CollatorPreferences, options::Col
 use icu_locale::Locale;
 
 use super::budget::{
-    EXECUTION_RECURSION_DEPTH_CEILING, Meter, append_metered_string, reconcile_replacement_growth,
-    reserve_metered_string, reserve_retained_hash_map_slot, reserve_retained_hash_set_slot,
-    reserve_retained_vec_slot, reserve_temporary_vec_slot,
+    EXECUTION_RECURSION_DEPTH_CEILING, Meter, ParseWork, append_metered_string,
+    reconcile_replacement_growth, reserve_metered_string, reserve_retained_hash_map_slot,
+    reserve_retained_hash_set_slot, reserve_retained_vec_slot, reserve_temporary_vec_slot,
 };
 use super::compiler::{
     AttributeSet, AttributeValueTemplate, AvtPart, Expression, ExsltFunction, Instruction,
@@ -5092,8 +5092,10 @@ impl<'a> Execution<'a> {
                     };
                     let (base_uri, components) = match own_xml_base(&source.kind) {
                         Some(reference) => {
-                            // At most one per copied element, so bounded by its depth.
-                            let components = inherited_components + 1;
+                            let components = ParseWork::refined_xml_base_components(
+                                inherited_components,
+                                self.meter.xml_base_remaining().components,
+                            )?;
                             let resolved = self.meter.resolve_xml_base(
                                 inherited_base,
                                 reference,
@@ -5421,10 +5423,11 @@ impl<'a> Execution<'a> {
             .result
             .node(element)
             .and_then(|node| node.base_uri.as_deref());
-        // One more than the values the refined URI was resolved from; each
-        // refinement is an attribute the execution was charged for, far below
-        // `usize::MAX`.
-        let components = self.result.xml_base_components(element) + 1;
+        // One more than the values the refined URI was resolved from.
+        let components = ParseWork::refined_xml_base_components(
+            self.result.xml_base_components(element),
+            self.meter.xml_base_remaining().components,
+        )?;
         let resolved = self
             .meter
             .resolve_xml_base(inherited, reference, components)?;

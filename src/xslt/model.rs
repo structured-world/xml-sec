@@ -3251,26 +3251,19 @@ fn project_staged_element<'a>(
         attributes.iter().find(|attribute| {
             attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
         }) {
-        // The document's base may carry any count its caller gave; one that
-        // cannot grow is past every component limit.
-        let components = inherited_components.checked_add(1).ok_or(Error::Budget {
-            kind: BudgetKind::XmlBaseComponents,
-            limit: meter.xml_base_component_limit(),
-            actual: usize::MAX,
-        })?;
-        // A resolved URI is at most its base and reference joined by one
-        // separator (RFC 3986 section 5.2.3); it is staged before it is built,
-        // and settling the payload below returns what it did not take.
-        let bound = inherited_base
-            .as_deref()
-            .map_or(0, str::len)
-            .checked_add(attribute.value.len())
-            .and_then(|bytes| bytes.checked_add(1))
-            .ok_or(Error::Budget {
-                kind: BudgetKind::OwnedBytes,
-                limit: meter.budget.owned_bytes,
-                actual: usize::MAX,
-            })?;
+        let components = ParseWork::refined_xml_base_components(
+            inherited_components,
+            meter.xml_base_component_limit(),
+        )?;
+        // The resolved URI is staged before it is built; settling the payload
+        // below returns what it did not take or charges what it took beyond.
+        let bound =
+            super::resolver::resolved_uri_bound(inherited_base.as_deref(), &attribute.value)
+                .ok_or(Error::Budget {
+                    kind: BudgetKind::OwnedBytes,
+                    limit: meter.budget.owned_bytes,
+                    actual: usize::MAX,
+                })?;
         meter.charge_owned(bound)?;
         let resolved =
             meter.resolve_xml_base(inherited_base.as_deref(), &attribute.value, components)?;

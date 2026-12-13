@@ -1187,6 +1187,9 @@ pub(crate) struct Expression {
     /// Engine form prepared under the compile budget. Text created during execution is
     /// prepared per evaluation instead, after its workspace is admitted.
     pub(crate) prepared: Option<PreparedXPath>,
+    /// Whether `document()` is in the expression's function library: an
+    /// `xpointer()` fragment pointer is evaluated without it.
+    pub(crate) reads_documents: bool,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Pattern {
@@ -1435,6 +1438,7 @@ impl Expression {
             stylesheet_document,
             variable_references,
             prepared: Some(prepared),
+            reads_documents: true,
         })
     }
 
@@ -1456,6 +1460,17 @@ impl Expression {
         )
     }
 
+    /// The expression of an `xpointer()` fragment pointer. Its function
+    /// library is `XPath`'s (`XPointer` `xpointer()` scheme, section 5.4), so it has
+    /// no `document()`: a pointer selects within the document it was read from.
+    /// <https://www.w3.org/TR/xptr-xpointer/#xpointer-functions>
+    pub(crate) fn fragment_pointer(source: impl Into<String>) -> Self {
+        Self {
+            reads_documents: false,
+            ..Self::generated(source, Vec::new())
+        }
+    }
+
     fn from_parts(
         source: String,
         namespaces: Arc<NamespaceBindings>,
@@ -1470,6 +1485,7 @@ impl Expression {
             static_base_uri,
             stylesheet_document,
             prepared: None,
+            reads_documents: true,
         }
     }
 }
@@ -3824,30 +3840,31 @@ impl StaticBases {
                 Some((base, components)) => (Some(&**base), *components),
                 None => (module_base, bases.module_components),
             };
-            let components = inherited_components.checked_add(1).ok_or(Error::Budget {
-                kind: BudgetKind::XmlBaseComponents,
-                limit: state.budget.xml_base.components,
-                actual: usize::MAX,
-            })?;
-            // A resolved URI is at most its base and reference joined by one
-            // separator (RFC 3986 section 5.2.3): admit that before building it.
-            let bound = base
-                .map_or(0, str::len)
-                .checked_add(reference.len())
-                .and_then(|bytes| bytes.checked_add(1))
+            let components = ParseWork::refined_xml_base_components(
+                inherited_components,
+                state.budget.xml_base.components,
+            )?;
+            // Admitted before the URI is built, then settled to its length.
+            let bound = super::resolver::resolved_uri_bound(base, reference)
                 .ok_or_else(|| state.workspace().overflow())?;
             state.charge_owned(bound)?;
-            let resolved = match state
+            let resolved = state
                 .parse_work
                 .resolve_xml_base(base, reference, components)
-            {
+                .and_then(|resolved| match resolved.len().checked_sub(bound) {
+                    None => {
+                        state.release_owned(bound - resolved.len());
+                        Ok(resolved)
+                    }
+                    Some(excess) => state.charge_owned(excess).map(|()| resolved),
+                });
+            let resolved = match resolved {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     state.release_owned(bound);
                     return Err(error);
                 }
             };
-            state.release_owned(bound - resolved.len());
             bases
                 .entries
                 .insert(element.id(), (Arc::from(resolved), components));
