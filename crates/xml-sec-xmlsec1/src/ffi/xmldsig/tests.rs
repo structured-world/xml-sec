@@ -2380,6 +2380,76 @@ fn a_reference_callback_reads_no_more_than_the_core_can_take() {
     }
 }
 
+#[test]
+fn a_reference_callback_after_a_key_read_reads_no_more_than_the_core_can_take() {
+    // Octets the KeyInfo read spent narrow the core's policy, while the
+    // callbacks are bounded by the operation's own ceiling: a Reference read
+    // after both a key read and bytes the caller added reads at most one
+    // octet past the core's remainder, not the key read's octets more.
+    own_process();
+    let template = concat!(
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"test:supplied\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>",
+        "<Reference URI=\"test:payload\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature>"
+    );
+    let supplied: &[u8] = b"bytes the caller added to the context";
+    let remainder = CONSTANT.len() / 2;
+    // SAFETY: the library, a document, a manager, keys and contexts set up
+    // and torn down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        serve_constant();
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        add_resource(ctx, c"test:supplied", supplied);
+        assert_eq!(xmlSecDSigCtxSign(ctx, xsDocGetRootElement(doc)), 0);
+        xmlSecDSigCtxDestroy(ctx);
+        crate::ffi::policy::republish(
+            |verification| {
+                verification.resources.max_external_resource_total_bytes =
+                    KEY_READ_OCTETS + supplied.len() + remainder;
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        let mngr = crate::ffi::keysmngr::xmlSecKeysMngrCreate();
+        (*mngr).get_key = Some(charging_lookup);
+        let ctx = xmlSecDSigCtxCreate(mngr);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        add_resource(ctx, c"test:supplied", supplied);
+        assert_eq!(xmlSecDSigCtxVerify(ctx, xsDocGetRootElement(doc)), -1);
+        assert!(
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed) <= remainder + 1,
+            "the callbacks served {} octets past a remainder of {remainder}",
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        xmlSecDSigCtxDestroy(ctx);
+        crate::ffi::keysmngr::xmlSecKeysMngrDestroy(mngr);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
 /// A key manager's lookup that republishes snapshots refusing any
 /// canonicalization longer than sixteen octets while it answers, then hands
 /// back the HMAC key of [`TAMPERED`].

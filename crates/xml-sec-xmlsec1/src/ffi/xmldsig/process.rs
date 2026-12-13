@@ -1465,7 +1465,12 @@ unsafe fn run_verification(
     // context is refused until it ends.
     // SAFETY: the context's own supplied slot.
     let reading = unsafe { super::super::resources::supplied(ctx.reserved1) };
-    let total = policy.resources.max_external_resource_total_bytes;
+    // The ceiling the read's scope enforces: the pinned operation's, not the
+    // core's policy, which the KeyInfo read's octets already narrowed.
+    let total = pinned
+        .of(Side::Verify)
+        .resources()
+        .max_external_resource_total_bytes;
     // The core also charges octets this counter never sees (bytes the caller
     // added, a stylesheet's reads), so its `most` bounds the read: the read
     // starts as if the rest of the total were spent, then the counter keeps
@@ -1484,7 +1489,8 @@ unsafe fn run_verification(
             .zip(&keys)
             .find(|(_, resource_key)| *resource_key == key)?;
         let counted = spent.get();
-        // `most` is at most what the core leaves of this same snapshot's total.
+        // `most` is at most what the core leaves of its policy's total, which
+        // is the pinned total less what the KeyInfo read spent.
         let start = counted.external_resources.max(total - most);
         let mut scope = ResourceScope::new(
             pinned,
