@@ -18,7 +18,6 @@ use xml_sec::policy::{
     VerificationPolicy,
 };
 use xml_sec::provider::ProviderCapability;
-use xml_sec::xmldsig::UriTypeSet;
 
 /// The published snapshots of every operation.
 struct Published {
@@ -66,11 +65,11 @@ static WRITER: Mutex<Option<Layers>> = Mutex::new(None);
 /// compiled.
 ///
 /// The library is a compatibility boundary, as the xmlsec1 command is: it
-/// admits external reference URIs, which libxmlsec1 reads, and resolves them
-/// only from bytes the caller supplies, the caller-owned resource contract
-/// the compilation declares. The profile itself keeps same-document
-/// references, so the permission is granted here rather than by any profile
-/// a core caller selects.
+/// declares the caller-owned resource contract (the input callbacks are the
+/// only source of external bytes) and selects the core's named value for
+/// what libxmlsec1 reads through them
+/// ([`xml_sec::policy::UriPolicy::with_xmlsec1_caller_resources`]), which a Rust caller can
+/// select the same way; the profile itself keeps its defaults.
 fn compile() -> Option<Published> {
     let provider = xml_sec::provider::default_provider();
     // No expected targets reach these runs.
@@ -83,10 +82,10 @@ fn compile() -> Option<Published> {
         .compile(&context)
         .ok()?;
     let mut verification = compiled.verification()?.clone();
-    verification.uris.references = UriTypeSet::ALL;
-    // A stylesheet reads what libxmlsec1 lets libxslt read, from the caller's
-    // callbacks and added bytes, as the XSLT security preferences allow.
-    verification.uris.stylesheet_resources = UriTypeSet::NONE.with_external_locations(true, true);
+    // References and stylesheets read what libxmlsec1 reads, from the
+    // caller's callbacks and added bytes; a stylesheet's reads are further
+    // held to the XSLT security preferences.
+    verification.uris = verification.uris.with_xmlsec1_caller_resources();
     // libxmlsec1 processes Manifests unless a context asks it not to; the
     // profile lets a request select either.
     verification.manifest_processing = ManifestProcessing::Process;
