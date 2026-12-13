@@ -1,6 +1,7 @@
 name: Install Debian packages
 description: >-
-  Install packages with apt-get, refreshing the package index once per job.
+  Install packages from the distribution's archive with apt-get, refreshing
+  the package index once per job.
   Every attempt runs under a time limit and a failed or stalled attempt is
   retried, so one unresponsive mirror cannot hold the job until its timeout.
 inputs:
@@ -22,7 +23,17 @@ runs:
       run: |
         set -euo pipefail
         read -r -a packages <<< "$PACKAGES"
-        options=(-q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+        # Every package comes from the distribution's archive, so apt reads
+        # only the distribution's sources: a third-party repository the image
+        # adds (and whose server may refuse or drop its signature) cannot fail
+        # the index refresh. The image's own files stay as they are.
+        sources=/etc/apt/sources.list
+        if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+        fi
+        no_parts=$(mktemp -d)
+        options=(-q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+          -o "Dir::Etc::SourceList=$sources" -o "Dir::Etc::SourceParts=$no_parts")
         install=(install --yes)
         if [ "$RECOMMENDS" != true ]; then
           install+=(--no-install-recommends)
