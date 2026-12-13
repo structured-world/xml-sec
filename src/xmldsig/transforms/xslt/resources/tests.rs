@@ -578,6 +578,12 @@ fn xml_bases_inside_xslt_documents_follow_the_operations_limits() {
     let error = run(including(), &narrow, ChainUsage::default(), Some(&source))
         .expect_err("two components are past the limit");
     assert!(components(&error), "{error:?}");
+    // The module's base is refused before the module is asked for: a source
+    // without it does not turn the refusal into an unavailable module.
+    let empty: Arc<dyn StylesheetResources> = Arc::new(Catalog::with("other.xsl", module));
+    let error = run(including(), &narrow, ChainUsage::default(), Some(&empty))
+        .expect_err("two components are past the limit");
+    assert!(components(&error), "{error:?}");
 
     // The transform input's own xml:base values follow the same limit.
     let document = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
