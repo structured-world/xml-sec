@@ -1495,8 +1495,17 @@ fn compile_stylesheet<S: TransformScratch>(
             })
             .compile_reported(text, base)
     }
+    // Each document of the graph is held to the document size on its own (the
+    // stylesheet by its preflight, each module as it is read); together they
+    // are the stylesheet and the module bytes the operation can still read.
+    let graph_bytes = access.map_or(allowance.max_document_bytes, |access| {
+        allowance
+            .max_document_bytes
+            .checked_add(access.remaining())
+            .unwrap_or(usize::MAX)
+    });
     let budget = CompileBudget::new(
-        allowance.max_document_bytes,
+        graph_bytes,
         external_resources(access),
         allowance.max_recursion,
         workspace,

@@ -467,6 +467,47 @@ fn octets_of_a_failed_read_count_against_the_total() {
     );
 }
 
+// The document size limit bounds each XML document: a stylesheet and the
+// module it imports, each within it, compile together though their sum is
+// past it; the module's bytes are bounded by the external-resource limits.
+#[test]
+fn a_stylesheet_and_its_module_are_each_held_to_the_document_size() {
+    let padding = "x".repeat(400);
+    let module = format!(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><!--{padding}--><xsl:template match="/"><imported/></xsl:template></xsl:stylesheet>"#
+    );
+    let principal = format!(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><!--{padding}--><xsl:import href="module.xsl"/></xsl:stylesheet>"#
+    );
+    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog::with("module.xsl", &module));
+    let mut policy = granting(EXTERNAL);
+    let limit = module.len().max(principal.len()) + 10;
+    assert!(module.len() + principal.len() > limit, "the sum is past it");
+    policy.resources.max_xml_document_bytes = limit;
+    let importing =
+        || Transform::Xslt(XsltStylesheet::new(principal.clone()).expect("a valid stylesheet"));
+    let (output, _) = run(importing(), &policy, ChainUsage::default(), Some(&source))
+        .expect("each document fits the size limit");
+    assert_eq!(output, serialized("<imported/>"));
+
+    // A module past the document size is still refused on its own.
+    policy.resources.max_xml_document_bytes = principal.len() + 10;
+    let large = module.replace(&padding, &"x".repeat(2 * principal.len()));
+    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog::with("module.xsl", &large));
+    let error = run(importing(), &policy, ChainUsage::default(), Some(&source))
+        .expect_err("the module is past the document size");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XML_DOCUMENT,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+}
+
 /// A document whose internal subset declares the entity `n`.
 const DECLARING: &str = "<!DOCTYPE names [<!ENTITY n 'a'>]><names><name>&n;</name></names>";
 
