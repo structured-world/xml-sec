@@ -122,6 +122,17 @@ pub(crate) fn compute_effective_xml_base_with_budget(
         .map_err(|error| native_policy_error(&error))
 }
 
+/// The effective `xml:base` of `element`, from its own attribute and its
+/// ancestors', within `budget`; `None` when none of them declares one.
+#[cfg(feature = "xslt")]
+pub(crate) fn effective_xml_base(
+    element: Node<'_, '_>,
+    budget: &XmlBaseResolutionBudget,
+) -> Result<Option<String>, XmlBaseResolutionError> {
+    compute_effective_xml_base_in(element, None, budget, &Native)
+        .map_err(|error| native_policy_error(&error))
+}
+
 pub(super) fn compute_effective_xml_base_in<S: Scratch, D: DomStorage>(
     start: Node<'_, '_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,

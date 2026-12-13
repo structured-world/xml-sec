@@ -479,3 +479,85 @@ fn a_read_resource_is_charged_to_the_parse_work() {
         "{error:?}"
     );
 }
+
+// Checking a resource holds its decoded copy and the lexical pass's storage
+// within what the reading stage has of the XSLT workspace: a UTF-16 target
+// whose transcoding does not fit is refused before the engine receives it,
+// and the same target is read when the stage has room.
+#[test]
+fn a_resource_past_the_stages_workspace_is_refused_before_the_engine_has_it() {
+    use crate::xslt::{ResolvePurpose, ResolveRequest, Resolver as _};
+    let xml = format!("<names>{}</names>", "<name>a</name>".repeat(500));
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog {
+        resources: BTreeMap::from([("names.xml".to_owned(), utf16)]),
+        ..Catalog::default()
+    });
+    let access = |workspace| {
+        super::Access::new(
+            Arc::clone(&source),
+            EXTERNAL,
+            (usize::MAX, usize::MAX),
+            super::XmlInput {
+                settings: crate::document::DocumentParseSettings::default(),
+                maximum: usize::MAX,
+                remaining: usize::MAX,
+                workspace,
+            },
+        )
+    };
+    let request = ResolveRequest {
+        uri: "names.xml",
+        base_uri: None,
+        purpose: ResolvePurpose::Document,
+        accept: None,
+        accept_language: None,
+    };
+    let roomy = access(1 << 20);
+    roomy
+        .resolve(request)
+        .expect("the stage holds the transcoded copy");
+    assert!(roomy.refusal().is_none());
+
+    let narrow = access(xml.len() / 2);
+    narrow
+        .resolve(request)
+        .expect_err("the transcoded copy does not fit the stage");
+    assert!(
+        matches!(narrow.refusal(), Some(super::Refusal::Xml(_))),
+        "{:?}",
+        narrow.refusal()
+    );
+}
+
+// The engine's own parse of a document() target is charged as it really
+// runs: a target whose internal entities expand is scanned again expanded,
+// and that pass is parse work of the operation too, not only the length of
+// the bytes read.
+#[test]
+fn the_engines_parse_of_a_read_resource_is_charged_as_it_runs() {
+    let value = "x".repeat(2000);
+    let expanding = format!(
+        "<!DOCTYPE names [<!ENTITY e '{value}'>]><names><name>{}</name></names>",
+        "&e;".repeat(10)
+    );
+    let expanded = 10 * value.len();
+    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog::with("names.xml", &expanding));
+    let mut policy = granting(EXTERNAL);
+    policy.xml.allow_internal_dtd = true;
+    let spent = |href: &str| {
+        run(reading(href), &policy, ChainUsage::default(), Some(&source))
+            .expect("the chain runs")
+            .1
+            .xml_parse_work_bytes
+    };
+    let reading_nothing = spent("other.xml");
+    let reading_target = spent("names.xml");
+    // The lexical pass scans the expansion once; the engine's parse scans
+    // the expanded document at least once more.
+    assert!(
+        reading_target - reading_nothing >= 2 * expanded,
+        "{reading_target} - {reading_nothing} < 2 * {expanded}"
+    );
+}

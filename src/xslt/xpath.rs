@@ -6058,8 +6058,14 @@ fn parse_external_document_metered(
         usize::MAX,
         remaining,
         remaining,
-    );
-    let document = match Document::parse_with_budget(xml, base_uri, budget) {
+    )
+    .with_parse_work_bytes(meter.parse_work_remaining());
+    // Every pass the parse made is the execution's work, whether it succeeded.
+    let reported = Document::parse_with_budget_reported(xml, base_uri, budget);
+    let document = match meter
+        .charge_parse_work(reported.usage)
+        .and(reported.outcome)
+    {
         Ok(document) => document,
         Err(error) => {
             meter.release_owned_bytes(workspace_reservation);

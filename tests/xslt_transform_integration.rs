@@ -660,6 +660,69 @@ fn granted_stylesheets_read_the_operations_source_when_signing_and_verifying() {
     );
 }
 
+/// A source holding one names document at the absolute URI `.0`.
+struct NamesAt(&'static str);
+
+impl xml_sec::xmldsig::StylesheetResources for NamesAt {
+    fn read(
+        &self,
+        uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<Option<Vec<u8>>, xml_sec::xmldsig::StylesheetResourceRefused> {
+        Ok((uri == self.0).then(|| b"<names><name>a</name></names>".to_vec()))
+    }
+}
+
+#[test]
+fn a_stylesheet_resolves_its_reads_against_the_base_of_its_transform() {
+    // XSLT 1.0 section 12.1 resolves a relative document() reference against
+    // the base URI of the stylesheet node; read as the element of the signed
+    // document it is, the stylesheet's base is the effective xml:base of its
+    // Transform, so the source is asked for the resolved URI in both
+    // directions and the signature covers what it holds there.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let remote = UriTypeSet::NONE.with_external_locations(false, true);
+    let source: Arc<dyn StylesheetResources> =
+        Arc::new(NamesAt("https://example.org/data/names.xml"));
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(stylesheet(
+            r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+        )));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = remote;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&source)
+        .sign_with_builder(
+            r#"<root xml:base="https://example.org/data/"><item>b</item></root>"#,
+            &builder,
+        )
+        .expect("the stylesheet reads its document at the resolved URI")
+        .output;
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = remote;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .stylesheet_resources(&source)
+        .store_pre_digest(true)
+        .verify(&signed)
+        .expect("verification runs");
+    assert_eq!(result.status, DsigStatus::Valid);
+    assert_eq!(
+        result.signed_info_references[0].pre_digest_data.as_deref(),
+        Some(b"<?xml version=\"1.0\"?>\n<r><name>a</name></r>\n".as_slice())
+    );
+}
+
 #[test]
 fn unbound_prefix_lists_follow_the_operation_policy() {
     // XSLT 1.0 section 7.1.1 makes an unbound prefix in exclude-result-prefixes an error by

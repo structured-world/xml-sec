@@ -60,6 +60,7 @@ pub struct ExecutionEnvironment<R: Resolver + 'static> {
     pub(crate) clock: Option<Arc<dyn Clock>>,
     pub(crate) process_xinclude: bool,
     pub(crate) work_ceiling: usize,
+    pub(crate) parse_work_bytes: usize,
 }
 
 impl<R: Resolver + 'static> ExecutionEnvironment<R> {
@@ -70,7 +71,18 @@ impl<R: Resolver + 'static> ExecutionEnvironment<R> {
             clock: None,
             process_xinclude: false,
             work_ceiling: usize::MAX,
+            parse_work_bytes: usize::MAX,
         }
+    }
+
+    /// Bound the XML text scanned by every parser pass over the documents the
+    /// execution loads (`document()` targets), one charge per pass; the
+    /// execution reports what it scanned in
+    /// [`ExecutionUsage::parse_work_bytes`](super::ExecutionUsage::parse_work_bytes).
+    #[must_use]
+    pub const fn with_parse_work_bytes(mut self, bytes: usize) -> Self {
+        self.parse_work_bytes = bytes;
+        self
     }
 
     /// Bound every kind of execution work together, on top of each kind's own limit.

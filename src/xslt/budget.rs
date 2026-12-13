@@ -199,6 +199,11 @@ impl ParseWork {
             parse_work_bytes: self.used,
         }
     }
+
+    /// What the limit still admits; a charge never passes it.
+    pub(crate) const fn remaining(&self) -> usize {
+        self.limit - self.used
+    }
 }
 
 /// Policy-neutral immutable enforcement limits shared by one transformation execution.
@@ -240,6 +245,9 @@ pub struct ExecutionUsage {
     pub result_nodes: usize,
     pub serialized_bytes: usize,
     pub messages: usize,
+    /// XML text scanned by parser passes over loaded documents, one charge
+    /// per pass, of the environment's parse-work bound.
+    pub parse_work_bytes: usize,
 }
 
 #[derive(Debug)]
@@ -259,6 +267,7 @@ pub(crate) struct Meter {
     external_documents: usize,
     work: usize,
     work_ceiling: usize,
+    parse_work: ParseWork,
 }
 
 impl BudgetKind {
@@ -301,6 +310,7 @@ impl Meter {
             external_documents: 0,
             work: 0,
             work_ceiling: usize::MAX,
+            parse_work: ParseWork::new(usize::MAX),
         })
     }
 
@@ -308,6 +318,22 @@ impl Meter {
     pub(crate) const fn with_work_ceiling(mut self, ceiling: usize) -> Self {
         self.work_ceiling = ceiling;
         self
+    }
+
+    /// Bound the parser passes over loaded documents to `bytes` of text.
+    pub(crate) const fn with_parse_work(mut self, bytes: usize) -> Self {
+        self.parse_work = ParseWork::new(bytes);
+        self
+    }
+
+    /// Parser work still admissible for a document the execution loads.
+    pub(crate) const fn parse_work_remaining(&self) -> usize {
+        self.parse_work.remaining()
+    }
+
+    /// Charge the parser work a loaded document's parse reported.
+    pub(crate) fn charge_parse_work(&mut self, usage: ParseUsage) -> Result<()> {
+        self.parse_work.charge(usage.parse_work_bytes)
     }
 
     /// Work the ceiling still admits, across every kind it bounds.
@@ -477,6 +503,7 @@ impl Meter {
             result_nodes: admitted(self.result_nodes, limits.result_nodes),
             serialized_bytes: admitted(self.serialized_bytes, limits.serialized_bytes),
             messages: admitted(self.messages, limits.messages),
+            parse_work_bytes: self.parse_work.usage().parse_work_bytes,
         }
     }
 

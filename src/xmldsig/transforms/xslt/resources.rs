@@ -6,8 +6,11 @@ use std::sync::{Arc, Mutex};
 use super::super::stylesheet::{
     StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
 };
+use structured_asn1::memory::{Memory, MemoryAccount};
+
+use super::super::TransformScratch;
 use crate::document::{DocumentParseSettings, XmlDocumentError, XmlParseWorkBudget};
-use crate::xmldsig::{ExternalUriLocation, UriClass, UriTypeSet};
+use crate::xmldsig::{ExternalUriLocation, TransformError, UriClass, UriTypeSet};
 use crate::xslt::{
     AccessDenialReason, Error, ResolvePurpose, ResolveRequest, ResolvedResource, Resolver,
     ResourceAccess, ResourceIdentity,
@@ -40,18 +43,20 @@ pub(crate) enum Refusal {
     Oversize(usize),
     /// An earlier refusal ended the operation's reading.
     Closed,
-    /// The resource is XML input the operation's XML policy or parse work
-    /// refuses.
-    Xml(XmlDocumentError),
+    /// The resource is XML input the operation's XML policy, parse work or
+    /// workspace refuses.
+    Xml(TransformError),
 }
 
-/// How the operation reads a resource as XML: its parse settings and what
-/// remains of its parse work, of which the reads take what they scan.
+/// How the operation reads a resource as XML: its parse settings, what
+/// remains of its parse work, of which the reads take what they scan, and
+/// the XSLT workspace that bounds what checking one holds.
 #[derive(Clone, Copy)]
 pub(crate) struct XmlInput {
     pub(crate) settings: DocumentParseSettings,
     pub(crate) maximum: usize,
     pub(crate) remaining: usize,
+    pub(crate) workspace: usize,
 }
 
 /// The engine's resolver over a caller's source for one stylesheet's
@@ -73,7 +78,9 @@ pub(crate) struct Access {
     oversize: AtomicUsize,
     /// The XML refusal of a resource, taken when the operation settles.
     // no-std: the xslt feature requires std; a spin::Mutex would do.
-    xml_refusal: Mutex<Option<XmlDocumentError>>,
+    xml_refusal: Mutex<Option<TransformError>>,
+    /// What the stage of the transform reading now has of the workspace.
+    workspace: AtomicUsize,
     /// The operation's XML parse settings.
     xml: DocumentParseSettings,
     /// The operation's whole parse work, for its refusals.
@@ -105,6 +112,7 @@ impl Access {
             refusal: AtomicU8::new(NONE),
             oversize: AtomicUsize::new(0),
             xml_refusal: Mutex::new(None),
+            workspace: AtomicUsize::new(xml.workspace),
             xml: xml.settings,
             parse_maximum: xml.maximum,
             parse_remaining: AtomicUsize::new(xml.remaining),
@@ -149,48 +157,72 @@ impl Access {
         }
     }
 
+    /// Bounds what checking a resource may hold to `bytes`, what the stage
+    /// of the transform reading it still has of the XSLT workspace.
+    pub(crate) fn bound_workspace(&self, bytes: usize) {
+        self.workspace.store(bytes, Ordering::Release);
+    }
+
     /// Reads `bytes` as XML input of the operation before the engine parses
     /// them: decoded and scanned under its parse settings, its allowance for
-    /// internal DTDs included, with every pass charged to its parse work. A
-    /// `document()` target is parsed by the engine once more, which that
-    /// work pays too; a module's parse the compilation reports itself.
-    fn check_xml(
-        &self,
-        bytes: &[u8],
-        purpose: StylesheetResourcePurpose,
-    ) -> Result<(), XmlDocumentError> {
+    /// internal DTDs included, with both passes charged to its parse work
+    /// and their storage held within the stage's workspace, refused before
+    /// it is allocated. The engine reports its own parse of the resource.
+    fn check_xml(&self, bytes: &[u8]) -> Result<(), TransformError> {
         let before = self.parse_remaining.load(Ordering::Acquire);
         let budget = XmlParseWorkBudget::within(self.parse_maximum, before);
-        let checked =
-            crate::document::decode_xml_with_budget(bytes, self.xml.max_bytes, Some(&budget))
-                .and_then(|text| {
-                    // The engine expands an internal DTD's entities and
-                    // applies its attribute defaults, so a declaration
-                    // follows the operation's XML input policy, as in the
-                    // transform's input.
-                    if !self.xml.allow_dtd && super::declares_document_type(&text) {
-                        return Err(XmlDocumentError::Parse(
-                            crate::xml::dom::ParseError::DtdDetected,
-                        ));
-                    }
-                    crate::document::preflight_xml_limits(
-                        &text,
-                        self.xml,
-                        &budget,
-                        crate::xml::dom::storage::Native,
-                    )?;
-                    if purpose == StylesheetResourcePurpose::Document {
-                        // The engine's own decode and parse of the target.
-                        budget.charge(bytes.len())?;
-                        budget.charge(text.len())?;
-                    }
-                    Ok(())
-                });
+        let memory = Memory::new(Arc::new(MemoryAccount::new(
+            self.workspace.load(Ordering::Acquire),
+            usize::MAX,
+        )));
+        let checked = self.scan(bytes, &budget, &memory);
         // The engine reads on the calling thread, one resource at a time.
         let used = before - budget.remaining();
         self.parse_remaining.fetch_sub(used, Ordering::AcqRel);
         self.parse_taken.fetch_add(used, Ordering::AcqRel);
         checked
+    }
+
+    /// The decoding and lexical passes of [`Self::check_xml`].
+    fn scan(
+        &self,
+        bytes: &[u8],
+        budget: &XmlParseWorkBudget,
+        memory: &Memory,
+    ) -> Result<(), TransformError> {
+        let settings = self.xml;
+        let xml_error = |error| super::super::map_transform_xml_parse_error(error, settings);
+        if bytes.len() > settings.max_bytes {
+            return Err(xml_error(XmlDocumentError::DocumentTooLarge {
+                maximum: settings.max_bytes,
+                actual: bytes.len(),
+            }));
+        }
+        // Decoding is a pass over the octets.
+        budget.charge_policy(bytes.len())?;
+        let decoded = crate::xml_input_shared::decode_xml_in(
+            bytes,
+            settings.max_bytes,
+            |_, _| Ok(()),
+            &crate::encoding::AccountedDecoder(memory),
+        )
+        .map_err(<crate::c14n::scratch::Accounted<'_, Memory> as TransformScratch>::decode_error)?;
+        let text: &str = decoded.as_ref();
+        // The engine expands an internal DTD's entities and applies its
+        // attribute defaults, so a declaration follows the operation's XML
+        // input policy, as in the transform's input.
+        if !settings.allow_dtd && super::declares_document_type(text) {
+            return Err(xml_error(XmlDocumentError::Parse(
+                crate::xml::dom::ParseError::DtdDetected,
+            )));
+        }
+        crate::document::preflight_xml_limits(
+            text,
+            settings,
+            budget,
+            crate::xml::dom::storage::Accounted(memory),
+        )
+        .map_err(xml_error)
     }
 
     /// Records `kind` unless an earlier refusal is recorded: the first one is
@@ -283,7 +315,7 @@ impl Resolver for Access {
         // the remainder read above is still the remainder here.
         self.remaining.fetch_sub(bytes.len(), Ordering::AcqRel);
         self.taken.fetch_add(bytes.len(), Ordering::AcqRel);
-        if let Err(error) = self.check_xml(&bytes, purpose) {
+        if let Err(error) = self.check_xml(&bytes) {
             if let Ok(mut held) = self.xml_refusal.lock() {
                 held.get_or_insert(error);
             }

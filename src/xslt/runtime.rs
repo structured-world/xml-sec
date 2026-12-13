@@ -270,7 +270,9 @@ impl Stylesheet {
         options: &ExecutionOptions,
     ) -> Reported<Execution<'_>, ExecutionUsage> {
         let mut meter = match Meter::new(options.budget, source.source_bytes()) {
-            Ok(meter) => meter.with_work_ceiling(environment.work_ceiling),
+            Ok(meter) => meter
+                .with_work_ceiling(environment.work_ceiling)
+                .with_parse_work(environment.parse_work_bytes),
             Err(error) => {
                 return Reported {
                     outcome: Err(error),

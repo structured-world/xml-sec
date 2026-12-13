@@ -801,12 +801,15 @@ must also supply a [`StylesheetResources`](crate::xmldsig::StylesheetResources) 
 `VerifyContext::stylesheet_resources`, `SignContext::stylesheet_resources` or
 `DecryptContext::stylesheet_resources` (the trait's documentation shows a source).
 
-The core calls the source with the resolved URI, the purpose of the read and the most bytes the
+Under `Specification` semantics a relative reference resolves against the effective `xml:base`
+of the stylesheet's `<Transform>` (XSLT 1.0 section 12.1); `Libxmlsec1` compiles the content
+alone, without a base, as libxmlsec1 does. The core calls the source with the resolved URI, the purpose of the read and the most bytes the
 operation can still take, and charges what it returns to the same per-resource and aggregate
 external-resource limits as external References: each resource to the per-resource limit, all of
 them together to the total. A read resource is XML input of the operation: a document type
 declaration in it follows `xml.allow_internal_dtd`, it obeys the document, node and depth limits,
-and every pass over it is charged to `max_xml_parse_work_bytes`. A location outside the grant, no source, a
+every pass over it, the engine's own parse included, is charged to `max_xml_parse_work_bytes`, and
+checking it holds no more than the XSLT workspace has left. A location outside the grant, no source, a
 source's refusal or an exhausted limit fails with `PolicyViolation::Uri` or
 `PolicyViolation::ResourceLimit`; a `document()` resource the source reports missing is an empty
 node-set (XSLT 1.0 section 12.1), and a missing imported or included module is
