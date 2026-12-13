@@ -324,6 +324,69 @@ fn unparsed_entities_are_charged_to_the_parse() {
 }
 
 #[test]
+fn a_loaded_documents_parse_draws_on_the_work_ceiling() {
+    // The caller pays for parsing a document() target from the same remainder as
+    // for executing: under a ceiling below their sum the execution is refused
+    // before it has done all of its own work, not admitted in full beside the parse.
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:template match="/"><out><xsl:for-each select="document('names.xml')//name"><n/></xsl:for-each></out></xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    let names = format!("<names>{}</names>", "<name>a</name>".repeat(2000));
+    let resolver = Arc::new(MemoryResolver::default());
+    resolver
+        .resources
+        .lock()
+        .expect("test resolver mutex is not poisoned")
+        .insert("names.xml".into(), names);
+    let source = Document::parse("<doc/>", None).expect("source parses");
+    let run = |ceiling: usize| {
+        stylesheet.execute_reported(
+            &source,
+            &Parameters::new(),
+            ExecutionEnvironment::new(Arc::clone(&resolver)).with_work_ceiling(ceiling),
+            ExecutionOptions {
+                budget: execution_budget("<doc/>".len()),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+    };
+    let unbounded = run(usize::MAX);
+    assert!(unbounded.outcome.is_ok(), "{:?}", unbounded.outcome);
+    let usage = unbounded.usage;
+    let execution = usage.xpath_evaluations
+        + usage.xpath_operations
+        + usage.extension_operations
+        + usage.pattern_evaluations
+        + usage.template_applications
+        + usage.sort_comparisons
+        + usage.key_entries
+        + usage.result_nodes
+        + usage.messages
+        + usage.serialized_bytes;
+    let parse = usage.parse_work_bytes;
+    assert!(parse > 0, "the target was parsed");
+    assert!(
+        run(execution + parse).outcome.is_ok(),
+        "the exact total fits"
+    );
+    // Enough for either the execution or the parse, not for both.
+    let refused = run(execution.max(parse) + execution.min(parse) / 2);
+    assert!(
+        matches!(
+            refused.outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                ..
+            })
+        ),
+        "the ceiling below execution and parse together admitted the run"
+    );
+}
+
+#[test]
 fn the_work_ceiling_stops_an_xpath_evaluation_while_it_runs() {
     // One XPath expression can scan the whole source. Under a small ceiling it is
     // refused as it crosses it, not after the whole scan has run.

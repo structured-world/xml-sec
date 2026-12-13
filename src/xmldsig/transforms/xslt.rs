@@ -150,7 +150,7 @@ pub(crate) enum XsltParameter<'a> {
     Transform(crate::xml::dom::Node<'a, 'a>),
 }
 
-impl<'a> XsltParameter<'a> {
+impl XsltParameter<'_> {
     /// Bytes a stylesheet parsed from a signature keeps for the whole operation.
     /// Markup given to `XsltStylesheet::new` belongs to
     /// the caller; a `<Transform>` read in place keeps nothing.
@@ -174,43 +174,103 @@ impl<'a> XsltParameter<'a> {
     /// `<Transform>`, against which `document()`, `xsl:import` and
     /// `xsl:include` resolve relative references (XSLT 1.0 sections 12.1 and
     /// 2.6); none under libxmlsec1's, which compiles the content alone.
-    fn base(
+    fn base<S: crate::c14n::scratch::Scratch>(
         self,
-        semantics: XsltStylesheetSemantics,
         budget: &crate::c14n::xml_base::XmlBaseResolutionBudget,
-    ) -> Result<Option<std::borrow::Cow<'a, str>>, TransformError> {
-        use std::borrow::Cow;
-        if semantics != XsltStylesheetSemantics::Specification {
-            return Ok(None);
-        }
+        scratch: &S,
+    ) -> Result<Option<S::Text>, crate::c14n::C14nError> {
         match self {
             Self::Stylesheet(XsltStylesheet {
                 parsed: Some(parsed),
                 ..
-            }) => crate::c14n::xml_base::resolve_xml_base_chain(&parsed.bases, budget),
+            }) => crate::c14n::xml_base::resolve_xml_base_chain_in(&parsed.bases, budget, scratch),
             Self::Stylesheet(_) => Ok(None),
             Self::Transform(transform) => {
-                crate::c14n::xml_base::effective_xml_base(transform, budget)
+                crate::c14n::xml_base::effective_xml_base_in(transform, budget, scratch)
             }
         }
-        .map(|base| base.map(Cow::Owned))
-        .map_err(super::super::uri::map_xml_base_resolution_error)
     }
 
-    /// [`Self::base`], with the bytes the parameter carries and the base's
-    /// copy holds together.
-    fn held_base(
+    /// [`Self::base`] resolved within what the workspace still admits beside
+    /// what the parameter carries, with the bytes both hold together.
+    ///
+    /// The resolution copies inherited values before later ones replace them,
+    /// so its storage is a private account limited to that room, reserved from
+    /// the query's memory while it runs; its work is the query's. The base it
+    /// keeps stays reserved from the query until the transform ends.
+    fn held_base<S: TransformScratch>(
         self,
         semantics: XsltStylesheetSemantics,
         budget: &crate::c14n::xml_base::XmlBaseResolutionBudget,
-    ) -> Result<(Option<std::borrow::Cow<'a, str>>, usize), TransformError> {
-        let base = self.base(semantics, budget)?;
-        let copy = match &base {
-            Some(std::borrow::Cow::Owned(base)) => base.capacity(),
-            _ => 0,
+        allowance: &Allowance,
+        scratch: &S,
+    ) -> Result<(Option<HeldBase<S>>, usize), TransformError> {
+        use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
+        let carried = self.carried_bytes();
+        if semantics != XsltStylesheetSemantics::Specification {
+            return Ok((None, carried));
+        }
+        let room = allowance
+            .max_workspace
+            .checked_sub(carried)
+            .ok_or_else(|| allowance.workspace_error(carried))?;
+        let (reservation, granted) = scratch.reserve_workspace(room)?;
+        let storage = Memory::new(std::sync::Arc::new(MemoryAccount::new(
+            granted,
+            scratch.work_remaining(),
+        )));
+        let resolved = self.base(budget, &crate::c14n::scratch::Accounted(&storage));
+        // The private account admitted at most the query's remainder.
+        scratch.charge(storage.work_used())?;
+        drop(reservation);
+        let text = match resolved {
+            Ok(text) => text,
+            Err(error) => {
+                return Err(match error {
+                    // The room was the workspace's: past it is past the workspace.
+                    crate::c14n::C14nError::SharedExecution(MemoryError::LimitExceeded)
+                        if granted == room =>
+                    {
+                        // The workspace limit stays within its hard ceiling, far below
+                        // `usize::MAX`; the copy needed more than all of it.
+                        allowance.workspace_error(allowance.max_workspace + 1)
+                    }
+                    error => crate::c14n::xml_base::xml_base_policy_error(&error).map_or_else(
+                        || TransformError::from(error),
+                        super::super::uri::map_xml_base_resolution_error,
+                    ),
+                });
+            }
         };
+        // What the private account still holds is the kept base alone.
+        let kept = storage.used();
+        let Some(text) = text else {
+            return Ok((None, carried));
+        };
+        let (reservation, admitted) = scratch.reserve_workspace(kept)?;
+        if admitted < kept {
+            return Err(crate::c14n::C14nError::SharedExecution(MemoryError::LimitExceeded).into());
+        }
         // Both are held allocations, so their sum is a size.
-        Ok((base, self.carried_bytes() + copy))
+        Ok((
+            Some(HeldBase {
+                text,
+                _reservation: reservation,
+            }),
+            carried + kept,
+        ))
+    }
+}
+
+/// The base URI a stylesheet compiles under, with the query memory it holds.
+struct HeldBase<S: TransformScratch> {
+    text: structured_asn1::memory::OwnedText<structured_asn1::memory::Memory>,
+    _reservation: S::Reservation,
+}
+
+impl<S: TransformScratch> HeldBase<S> {
+    fn as_str(&self) -> &str {
+        self.text.as_str()
     }
 }
 
@@ -1933,7 +1993,8 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     let input_storage = input.storage();
     // The base the stylesheet compiles under is held from here until the
     // transform ends, beside what the parameter carries.
-    let (base, held) = parameter.held_base(semantics, budget.xml_base_resolution())?;
+    let (base, held) =
+        parameter.held_base(semantics, budget.xml_base_resolution(), allowance, scratch)?;
     let carried = held
         .checked_add(input_storage)
         .ok_or_else(|| allowance.workspace_error(usize::MAX))?;
@@ -1996,7 +2057,7 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
         .checked_sub(carried)
         .ok_or_else(|| fail(exhausted(carried), Phase::Stylesheet, 0))?;
     let compiled = compile_stylesheet(
-        (stylesheet_text, base.as_deref()),
+        (stylesheet_text, base.as_ref().map(HeldBase::as_str)),
         semantics,
         compile_workspace,
         allowance,

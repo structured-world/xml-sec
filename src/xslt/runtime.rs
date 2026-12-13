@@ -5090,18 +5090,16 @@ impl<'a> Execution<'a> {
                             .node(current.target_parent)
                             .and_then(|node| node.base_uri.as_deref())
                     };
-                    let base_uri = match own_xml_base(&source.kind) {
-                        Some(reference) => {
-                            // Under the xml:base values of the copy's result ancestors.
-                            let components =
-                                self.result.xml_base_components(current.target_parent) + 1;
-                            Some(self.meter.resolve_xml_base(
-                                inherited_base,
-                                reference,
-                                components,
-                            )?)
-                        }
-                        None => inherited_base.map(str::to_owned),
+                    // Under the xml:base values of the copy's result ancestors.
+                    let own_components = own_xml_base(&source.kind)
+                        .map(|_| self.result.xml_base_components(current.target_parent) + 1);
+                    let base_uri = match (own_xml_base(&source.kind), own_components) {
+                        (Some(reference), Some(components)) => Some(self.meter.resolve_xml_base(
+                            inherited_base,
+                            reference,
+                            components,
+                        )?),
+                        _ => inherited_base.map(str::to_owned),
                     };
                     let clone_bytes = node_kind_owned_bytes(&source.kind)
                         .saturating_add(base_uri.as_deref().map_or(0, str::len));
@@ -5114,7 +5112,11 @@ impl<'a> Execution<'a> {
                     self.meter
                         .check_additional(BudgetKind::OwnedBytes, clone_bytes)?;
                     let kind = source.kind.clone();
-                    self.push_node_with_base(current.target_parent, kind, base_uri)?
+                    let copied = self.push_node_with_base(current.target_parent, kind, base_uri)?;
+                    if let Some(components) = own_components {
+                        self.result.set_xml_base_components(copied, components);
+                    }
+                    copied
                 };
                 for index in (0..child_count).rev() {
                     let child = match document {
@@ -5403,11 +5405,15 @@ impl<'a> Execution<'a> {
         let inherited = node.and_then(|node| node.base_uri.as_deref());
         // This xml:base is the element's own, replacing any it had, under
         // those of its ancestors.
-        let ancestors = node
+        let components = node
             .and_then(|node| node.parent)
-            .map_or(0, |parent| self.result.xml_base_components(parent));
-        self.meter
-            .resolve_xml_base(inherited, reference, ancestors + 1)
+            .map_or(0, |parent| self.result.xml_base_components(parent))
+            + 1;
+        let resolved = self
+            .meter
+            .resolve_xml_base(inherited, reference, components)?;
+        self.result.set_xml_base_components(element, components);
+        Ok(resolved)
     }
 
     fn add_attribute_with_position(

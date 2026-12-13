@@ -136,6 +136,9 @@ pub struct Node {
     pub base_uri: Option<String>,
     /// One-based source line when the parser can retain lexical location.
     pub source_line: Option<usize>,
+    /// The `xml:base` values `base_uri` resolved, the node's own included: what
+    /// a resolution under the node inherits.
+    pub(crate) base_components: usize,
 }
 
 impl Node {
@@ -691,7 +694,6 @@ impl Document {
         elements.push(StreamElementFrame {
             node: document.root,
             lexical_name: None,
-            base_components: 0,
         });
         let mut builder = DocumentBuilder(StreamDocumentBuilder {
             document: &mut document,
@@ -766,7 +768,6 @@ impl Document {
         elements.push(StreamElementFrame {
             node: document.root,
             lexical_name: None,
-            base_components: 0,
         });
         let mut builder = StreamDocumentBuilder {
             document: &mut document,
@@ -832,6 +833,7 @@ impl Document {
                 children: Vec::new(),
                 base_uri,
                 source_line: None,
+                base_components: 0,
             }],
             root: NodeId(0, identity),
             logical_roots: vec![NodeId(0, identity)],
@@ -1403,19 +1405,18 @@ impl Document {
             .map(|(index, node)| (NodeId(index, self.identity), node))
     }
 
-    /// The `xml:base` values `node` and its ancestors declare: what a
-    /// resolution under `node` inherits.
+    /// The `xml:base` values `node`'s base URI resolved: what a resolution
+    /// under `node` inherits.
     pub(crate) fn xml_base_components(&self, node: NodeId) -> usize {
-        let mut count = 0;
-        let mut current = Some(node);
-        while let Some(id) = current {
-            let Some(node) = self.node(id) else {
-                break;
-            };
-            count += usize::from(node.xml_base_reference().is_some());
-            current = node.parent;
+        self.node(node).map_or(0, |node| node.base_components)
+    }
+
+    /// Records that `node`'s base URI resolved its own `xml:base` under its
+    /// parent's `components`.
+    pub(crate) fn set_xml_base_components(&mut self, node: NodeId, components: usize) {
+        if let Some(node) = self.node_mut(node) {
+            node.base_components = components;
         }
-        count
     }
 
     pub(crate) fn push(
@@ -1425,12 +1426,15 @@ impl Document {
         base_uri: Option<String>,
     ) -> NodeId {
         let id = NodeId(self.nodes.len(), self.identity);
+        // A node inherits its parent's base until its own xml:base replaces it.
+        let base_components = self.xml_base_components(parent);
         self.nodes.push(Node {
             kind,
             parent: Some(parent),
             children: Vec::new(),
             base_uri,
             source_line: None,
+            base_components,
         });
         if let Some(parent) = self.nodes.get_mut(parent.0) {
             parent.children.push(id);
@@ -2848,8 +2852,6 @@ impl DocumentBuilder<'_, '_> {
 struct StreamElementFrame<'a> {
     node: NodeId,
     lexical_name: Option<xml_sec_xml_input::lexical::Name<'a>>,
-    /// The `xml:base` values the element's base URI inherits, its own included.
-    base_components: usize,
 }
 
 struct StreamParseMeter<'w> {
@@ -3229,8 +3231,7 @@ fn project_staged_element<'a>(
         additional_id_attributes,
     } = project_stream_attributes(raw_attributes, &namespaces, &namespace_index, meter)?;
     let inherited_base = copy_base_uri(document, parent, meter)?;
-    // The parent's frame is the innermost open element, or the root's.
-    let inherited_components = elements.last().map_or(0, |frame| frame.base_components);
+    let inherited_components = document.xml_base_components(parent);
     let (effective_base, base_components) = if let Some(attribute) =
         attributes.iter().find(|attribute| {
             attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
@@ -3265,6 +3266,7 @@ fn project_staged_element<'a>(
     }
     reserve_node_storage(document, parent, meter)?;
     let projected = document.push(parent, kind, effective_base);
+    document.set_xml_base_components(projected, base_components);
     register_stream_id_attributes(
         document,
         projected,
@@ -3278,7 +3280,6 @@ fn project_staged_element<'a>(
         elements.push(StreamElementFrame {
             node: projected,
             lexical_name,
-            base_components,
         });
     }
     Ok(projected)

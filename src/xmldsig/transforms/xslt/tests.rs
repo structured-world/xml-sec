@@ -684,6 +684,69 @@ fn transcoded_input_refuses_growth_before_consuming_the_document() {
 }
 
 #[test]
+fn resolving_an_inherited_base_stays_within_the_workspace() {
+    // Resolving the base a `<Transform>` inherits copies the outer xml:base
+    // before the inner one replaces its path: a long intermediate for a short
+    // result. A workspace below that copy refuses the transform as its
+    // workspace limit, rather than admitting what the copy already exceeded.
+    let xml = |outer: &str| {
+        format!(
+            r#"<r xml:base="https://example.org/{outer}/"><Transform xml:base="/x/"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet></Transform></r>"#
+        )
+    };
+    let run = |xml: &str, workspace: usize| {
+        let document = Document::parse(xml).expect("fixed XML parses");
+        let transform = document
+            .root_element()
+            .first_child()
+            .expect("the Transform element");
+        let budget = TransformExecutionBudget::from_resources(&ResourcePolicy {
+            max_xslt_workspace_bytes: workspace,
+            ..ResourcePolicy::default()
+        });
+        super::execute::<_, Native, Native>(
+            super::XsltParameter::Transform(transform),
+            octets(b"<doc/>"),
+            crate::policy::XsltStylesheetSemantics::Specification,
+            false,
+            StylesheetBinding::default(),
+            &budget,
+            budget.xml_parse_work(),
+            &crate::c14n::scratch::Native,
+        )
+        .map(drop)
+    };
+    // The least workspace the transform needs when the outer base is short:
+    // the same stylesheet, input and resolved base.
+    let short = xml("p");
+    let (mut low, mut high) = (0usize, 1usize << 22);
+    run(&short, high).expect("an ample workspace runs the transform");
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if run(&short, middle).is_ok() {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    // An outer base longer than that whole workspace: the copy cannot fit even
+    // before anything else is held, while the resolved base stays short.
+    let limit = high + 512;
+    let error = run(&xml(&"p".repeat(limit)), limit).expect_err("the copy exceeds the workspace");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XSLT_WORKSPACE_BYTES,
+                maximum,
+                ..
+            }) if maximum == limit
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn in_place_stylesheet_preserves_document_siblings() {
     // XSLT 1.0 section 12.1: document('') observes the stylesheet document,
     // including accepted top-level processing instructions and comments.

@@ -478,9 +478,13 @@ impl Meter {
         self
     }
 
-    /// Parser work still admissible for a document the execution loads.
+    /// Parser work still admissible for a document the execution loads: what
+    /// both its parse-work bound and the ceiling over all its work admit, as
+    /// the caller pays for parsing from the same remainder as for executing.
     pub(crate) const fn parse_work_remaining(&self) -> usize {
-        self.parse_work.remaining()
+        let parse = self.parse_work.remaining();
+        let aggregate = self.work_remaining();
+        if parse < aggregate { parse } else { aggregate }
     }
 
     /// The `xml:base` limits still admissible to the execution.
@@ -499,12 +503,41 @@ impl Meter {
             .resolve_xml_base(base, reference, components)
     }
 
-    /// [`ParseWork::charge_reported`] for a pass over a loaded document.
+    /// [`ParseWork::charge_reported`] for a pass over a loaded document that
+    /// ran within [`Self::parse_work_remaining`]: its work is also work under
+    /// the ceiling, and a refusal past the offer is the ceiling's when the
+    /// ceiling set it.
     pub(crate) fn charge_reported_parse_work<T>(
         &mut self,
         reported: Reported<T, ParseUsage>,
     ) -> Result<T> {
-        self.parse_work.charge_reported(reported)
+        let offered = self.parse_work_remaining();
+        let ceiling_set_it = self.work_remaining() < self.parse_work.remaining();
+        let before = self.parse_work.usage().parse_work_bytes;
+        let Reported { outcome, usage } = reported;
+        let outcome = match outcome {
+            Err(Error::Budget {
+                kind: BudgetKind::ParseWorkBytes,
+                actual,
+                ..
+            }) if ceiling_set_it && actual > offered => {
+                self.parse_work.charge_reported(Reported {
+                    outcome: Ok(()),
+                    usage,
+                })?;
+                Err(Error::Budget {
+                    kind: BudgetKind::AggregateWork,
+                    limit: self.work_ceiling,
+                    // A diagnostic: all spent before the pass and all the pass
+                    // needed, capped at the largest total it can name.
+                    actual: self.work.saturating_add(actual),
+                })
+            }
+            outcome => self.parse_work.charge_reported(Reported { outcome, usage }),
+        };
+        // The pass ran within the offer, which the ceiling admitted.
+        self.work += self.parse_work.usage().parse_work_bytes - before;
+        outcome
     }
 
     /// Work the ceiling still admits, across every kind it bounds.

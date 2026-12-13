@@ -133,14 +133,15 @@ pub(crate) fn compute_effective_xml_base_with_budget(
 }
 
 /// The effective `xml:base` of `element`, from its own attribute and its
-/// ancestors', within `budget`; `None` when none of them declares one.
+/// ancestors', within `budget` and stored in `scratch`; `None` when none of
+/// them declares one.
 #[cfg(feature = "xslt")]
-pub(crate) fn effective_xml_base(
+pub(crate) fn effective_xml_base_in<S: Scratch>(
     element: Node<'_, '_>,
     budget: &XmlBaseResolutionBudget,
-) -> Result<Option<String>, XmlBaseResolutionError> {
-    compute_effective_xml_base_in(element, None, budget, &Native)
-        .map_err(|error| native_policy_error(&error))
+    scratch: &S,
+) -> Result<Option<S::Text>, C14nError> {
+    compute_effective_xml_base_in(element, None, budget, scratch)
 }
 
 /// The non-empty `xml:base` `element` declares itself.
@@ -150,35 +151,53 @@ pub(crate) fn own_xml_base<'a>(element: Node<'a, '_>) -> Option<&'a str> {
 }
 
 /// The effective base of the `xml:base` values `bases`, outermost first, as
-/// [`effective_xml_base`] resolves the same values read from the tree, with
-/// the same charges to `budget`; `None` when there are none.
+/// [`effective_xml_base_in`] resolves the same values read from the tree, with
+/// the same charges to `budget` and `scratch`; `None` when there are none.
 #[cfg(feature = "xslt")]
-pub(crate) fn resolve_xml_base_chain(
+pub(crate) fn resolve_xml_base_chain_in<S: Scratch>(
     bases: &[String],
     budget: &XmlBaseResolutionBudget,
-) -> Result<Option<String>, XmlBaseResolutionError> {
-    let resolve = || -> Result<Option<String>, C14nError> {
-        for (count, base) in bases.iter().rev().enumerate() {
-            budget
-                .check_components(count + 1)
-                .map_err(super::serialize::map_xml_base_error)?;
-            budget
-                .charge_bytes(base.len())
-                .map_err(super::serialize::map_xml_base_error)?;
-        }
-        let Some((first, rest)) = bases.split_first() else {
-            return Ok(None);
-        };
+    scratch: &S,
+) -> Result<Option<S::Text>, C14nError> {
+    for (count, base) in bases.iter().rev().enumerate() {
         budget
-            .charge_bytes(first.len())
+            .check_components(count + 1)
             .map_err(super::serialize::map_xml_base_error)?;
-        let mut effective = first.clone();
-        for relative in rest {
-            effective = resolve_uri_with_budget_in(&effective, relative, budget, &Native)?;
-        }
-        Ok(Some(effective))
+        budget
+            .charge_bytes(base.len())
+            .map_err(super::serialize::map_xml_base_error)?;
+    }
+    let Some((first, rest)) = bases.split_first() else {
+        return Ok(None);
     };
-    resolve().map_err(|error| native_policy_error(&error))
+    budget
+        .charge_bytes(first.len())
+        .map_err(super::serialize::map_xml_base_error)?;
+    let mut effective = scratch.text(&[first])?;
+    for relative in rest {
+        effective = resolve_uri_with_budget_in(effective.view()?, relative, budget, scratch)?;
+    }
+    Ok(Some(effective))
+}
+
+/// The policy refusal an XML Base resolution reported, if it was one.
+#[cfg(feature = "xslt")]
+pub(crate) const fn xml_base_policy_error(error: &C14nError) -> Option<XmlBaseResolutionError> {
+    match *error {
+        C14nError::XmlBaseComponentsTooLarge { max, actual } => {
+            Some(XmlBaseResolutionError::Components {
+                maximum: max,
+                actual,
+            })
+        }
+        C14nError::XmlBaseResolutionTooLarge { max_bytes, actual } => {
+            Some(XmlBaseResolutionError::Bytes {
+                maximum: max_bytes,
+                actual,
+            })
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn compute_effective_xml_base_in<S: Scratch, D: DomStorage>(
