@@ -915,6 +915,8 @@ fn inherited_bases<W: FnMut(usize) -> Result<(), TransformError>>(
             if held > limit {
                 return Err(Unavailable::Exceeds(held));
             }
+            // The copy is work of the serialization, as the markup it writes is.
+            work(base.len())?;
             let refused =
                 |_| TransformError::from(structured_asn1::memory::MemoryError::LimitExceeded);
             bases.try_reserve_exact(1).map_err(refused)?;

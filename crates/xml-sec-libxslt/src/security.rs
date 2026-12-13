@@ -206,20 +206,28 @@ fn is_authority(authority: &str) -> bool {
             return false;
         }
         match rest.strip_prefix(':') {
-            Some(port) => port,
-            None if rest.is_empty() => "",
+            Some(port) => Some(port),
+            None if rest.is_empty() => None,
             None => return false,
         }
     } else {
         // reg-name = *( unreserved / pct-encoded / sub-delims ), section 3.2.2
-        let (host, port) = host_port.split_once(':').unwrap_or((host_port, ""));
+        let (host, port) = match host_port.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host_port, None),
+        };
         if !host.bytes().all(reg_name) {
             return false;
         }
         port
     };
-    // port = *DIGIT, section 3.2.3
-    port.bytes().all(|byte| byte.is_ascii_digit())
+    // port = *DIGIT, section 3.2.3; libxml2's xmlParse3986Port refuses a
+    // `:` without digits and a value past INT_MAX, so they fail here too.
+    port.is_none_or(|port| {
+        !port.is_empty()
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<i32>().is_ok()
+    })
 }
 
 /// An octet of `reg-name`: unreserved, sub-delims or part of a

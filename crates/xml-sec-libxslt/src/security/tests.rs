@@ -107,6 +107,9 @@ fn a_url_whose_authority_is_malformed_fails() {
         "file://ho[st/x",
         "file://a@b@c/x",
         "https://example.org:8o/a.xml",
+        // libxml2's xmlParse3986Port takes at least one digit and at most INT_MAX.
+        "file://host:/x",
+        "file://host:2147483648/x",
     ] {
         assert_eq!(read_target(url), None, "{url}");
     }
@@ -116,7 +119,7 @@ fn a_url_whose_authority_is_malformed_fails() {
         ("file://user:pw@host/x", b"/x"),
         ("file://[::1]:80/x", b"/x"),
         ("file://[v1.x]/x", b"/x"),
-        ("file://host:/x", b"/x"),
+        ("file://host:2147483647/x", b"/x"),
         ("file://%41host/x", b"/x"),
     ] {
         assert_eq!(

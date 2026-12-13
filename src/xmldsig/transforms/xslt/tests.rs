@@ -347,6 +347,48 @@ fn an_inherited_base_is_resolved_under_the_operations_limits_when_it_is_used() {
 }
 
 #[test]
+fn copying_the_inherited_bases_is_paid_as_serialization_work() {
+    // Reading a stylesheet copies the xml:base values its Transform
+    // inherits; the copy is work of the serialization like the markup it
+    // writes, so the least XSLT work that reads it grows with the copy.
+    let parse_within = |base: &str, work: usize| {
+        let xml = format!(
+            r#"<r xml:base="https://example.org/{base}"><Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"/></Transform></r>"#,
+            super::super::XSLT_TRANSFORM_URI
+        );
+        let document = Document::parse(&xml).expect("valid markup");
+        let transform = document
+            .root_element()
+            .first_child()
+            .expect("the Transform element");
+        let allowance = super::Allowance::new(&ResourcePolicy {
+            max_xslt_work: work,
+            ..ResourcePolicy::default()
+        });
+        XsltStylesheet::from_parsed(transform, &allowance).is_ok()
+    };
+    let least = |base: &str| {
+        let (mut low, mut high) = (0usize, 1usize << 20);
+        assert!(parse_within(base, high), "ample work reads the stylesheet");
+        while low + 1 < high {
+            let middle = low + (high - low) / 2;
+            if parse_within(base, middle) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        high
+    };
+    let length = 4096;
+    let grown = least(&"p".repeat(length)) - least("");
+    assert!(
+        grown >= length,
+        "a {length}-byte base raised the work by {grown}"
+    );
+}
+
+#[test]
 fn the_resolved_base_is_held_in_the_workspace() {
     // The base a stylesheet compiles under is a copy the transform holds from
     // its start, beside what the parameter carries: a workspace one byte short
