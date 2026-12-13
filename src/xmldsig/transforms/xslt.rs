@@ -194,7 +194,8 @@ impl XsltParameter<'_> {
 
     /// [`Self::base`] resolved within what the workspace still admits beside
     /// what the parameter carries and the `live` bytes the transform's input
-    /// holds, with the bytes the parameter and the kept base hold together.
+    /// holds, with the bytes the parameter, the input and the kept base hold
+    /// together.
     ///
     /// The resolution copies inherited values before later ones replace them,
     /// so its storage is a private account limited to that room, reserved from
@@ -208,13 +209,13 @@ impl XsltParameter<'_> {
         scratch: &S,
     ) -> Result<(Option<HeldBase<S>>, usize), TransformError> {
         use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
-        let carried = self.carried_bytes();
-        if semantics != XsltStylesheetSemantics::Specification {
-            return Ok((None, carried));
-        }
-        let occupied = carried
+        let occupied = self
+            .carried_bytes()
             .checked_add(live)
             .ok_or_else(|| allowance.workspace_error(usize::MAX))?;
+        if semantics != XsltStylesheetSemantics::Specification {
+            return Ok((None, occupied));
+        }
         let room = allowance
             .max_workspace
             .checked_sub(occupied)
@@ -250,20 +251,20 @@ impl XsltParameter<'_> {
         // What the private account still holds is the kept base alone.
         let kept = storage.used();
         let Some((text, components)) = text else {
-            return Ok((None, carried));
+            return Ok((None, occupied));
         };
         let (reservation, admitted) = scratch.reserve_workspace(kept)?;
         if admitted < kept {
             return Err(crate::c14n::C14nError::SharedExecution(MemoryError::LimitExceeded).into());
         }
-        // Both are held allocations, so their sum is a size.
+        // The kept base fit the room the workspace left beside `occupied`.
         Ok((
             Some(HeldBase {
                 text,
                 components,
                 _reservation: reservation,
             }),
-            carried + kept,
+            occupied + kept,
         ))
     }
 }
@@ -2007,16 +2008,10 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     let allowance = &budget.xslt;
     let input_storage = input.storage();
     // The base the stylesheet compiles under is held from here until the
-    // transform ends, beside what the parameter carries.
-    let (base, held) = parameter.held_base(
-        semantics,
-        budget.xml_base_resolution(),
-        (allowance, input_storage),
-        scratch,
-    )?;
-    let carried = held
-        .checked_add(input_storage)
-        .ok_or_else(|| allowance.workspace_error(usize::MAX))?;
+    // transform ends, beside what the parameter carries and the input holds.
+    let live = (&**allowance, input_storage);
+    let (base, carried) =
+        parameter.held_base(semantics, budget.xml_base_resolution(), live, scratch)?;
     let available = allowance
         .max_workspace
         .checked_sub(carried)

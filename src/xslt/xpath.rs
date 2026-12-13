@@ -1240,7 +1240,7 @@ impl Evaluator {
                 {
                     XPathValue::StoredExpression(source.clone())
                 } else {
-                    self.evaluate_core(
+                    match self.evaluate_core(
                         prepared_expression,
                         node,
                         position,
@@ -1248,7 +1248,17 @@ impl Evaluator {
                         augmented,
                         meter,
                         custom_calls,
-                    )?
+                    ) {
+                        Ok(value) => value,
+                        // A document() read not loaded yet stopped the
+                        // evaluation; it is loaded below and evaluated again.
+                        // Any other refusal the stopped evaluation hit comes
+                        // back on that evaluation, the meter being monotonic.
+                        Err(_) if !self.pending_document_requests.borrow().items.is_empty() => {
+                            XPathValue::NodeSet(Vec::new())
+                        }
+                        Err(error) => return Err(error),
+                    }
                 };
                 let requested = std::mem::take(&mut *self.pending_document_requests.borrow_mut());
                 if requested.items.is_empty() {
@@ -9732,7 +9742,12 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
                     .saturating_add(request.payload_owned_bytes());
                 pending.items.insert(request);
             }
-            return Ok(());
+            // The rest of the evaluation may depend on this read's result, so
+            // it stops here: the read is loaded and the expression evaluated
+            // again with it, and no later read it would skip is asked for.
+            return Err(function::Error::Other {
+                what: "document() read pending".into(),
+            });
         };
         if let Err(error) =
             authorize_document_request(self.resolver, &request, cached.identity.as_deref())

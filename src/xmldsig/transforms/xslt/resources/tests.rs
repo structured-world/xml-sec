@@ -20,6 +20,8 @@ struct Catalog {
     /// Resources whose read fails after transferring this many octets.
     failing: BTreeMap<String, usize>,
     refuse: bool,
+    /// One URI the caller refuses, the others read as usual.
+    refused: Option<String>,
     reads: AtomicUsize,
     last: std::sync::Mutex<Option<(String, StylesheetResourcePurpose, usize)>>,
 }
@@ -43,7 +45,7 @@ impl StylesheetResources for Catalog {
         self.reads.fetch_add(1, Ordering::SeqCst);
         *self.last.lock().expect("the catalog's own record") =
             Some((uri.to_owned(), purpose, most));
-        if self.refuse {
+        if self.refuse || self.refused.as_deref() == Some(uri) {
             return Err(StylesheetResourceRefused);
         }
         if let Some(&read) = self.failing.get(uri) {
@@ -829,6 +831,49 @@ fn a_resource_check_holds_its_storage_in_the_engines_free_workspace() {
     assert!(roomy.outcome.is_ok(), "{:?}", roomy.outcome);
     assert!(roomy.usage.parse_work_bytes >= xml.len());
     assert!(admit(16).outcome.is_err(), "the bindings do not fit");
+}
+
+// A document() read the evaluation would skip is never asked for: with a.xml
+// found, `or` decides on it and does not read b.xml, so the caller's refusal
+// of b.xml cannot fail the transform. A read b.xml's result decides is asked
+// for, and its refusal still fails it.
+#[test]
+fn a_document_read_the_evaluation_skips_is_not_asked_for() {
+    let catalog = || Catalog {
+        refused: Some("b.xml".to_owned()),
+        ..Catalog::with("a.xml", "<a/>")
+    };
+    let testing = |select: &str| {
+        Transform::Xslt(
+            XsltStylesheet::new(format!(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="{select}"/></xsl:template></xsl:stylesheet>"#
+            ))
+            .expect("a valid stylesheet"),
+        )
+    };
+    let policy = granting(EXTERNAL);
+    let source: Arc<dyn StylesheetResources> = Arc::new(catalog());
+    let (output, _) = run(
+        testing("boolean(document('a.xml')/*) or boolean(document('b.xml')/*)"),
+        &policy,
+        ChainUsage::default(),
+        Some(&source),
+    )
+    .expect("b.xml is not read");
+    assert_eq!(output, "true");
+    let source: Arc<dyn StylesheetResources> = Arc::new(catalog());
+    let error = run(
+        testing("boolean(document('a.xml')/none) or boolean(document('b.xml')/*)"),
+        &policy,
+        ChainUsage::default(),
+        Some(&source),
+    )
+    .expect_err("b.xml decides the value and is refused");
+    assert_eq!(
+        uri_refusal(&error),
+        Some("the caller refused the stylesheet resource"),
+        "{error:?}"
+    );
 }
 
 /// The admission check of `xml` under `settings`, offered `work` parser work.
