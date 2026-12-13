@@ -657,7 +657,9 @@ and the Merlin same-document `X509Data` `XPath` selection. Relative external `Re
 `RetrievalMethod` URIs are resolved against the owning element's effective `xml:base` using RFC
 3986 before lookup, so resource-map keys must use that resolved URI. The compiled resource policy
 bounds both inherited `xml:base` components and cumulative URI-resolution bytes across external
-References, `RetrievalMethod`, Reference transforms, and `SignedInfo` C14N 1.1 fixup; implementation
+References, `RetrievalMethod`, Reference transforms (an XSLT transform's stylesheet, its modules,
+its input, its `document()` targets and its result tree included), and `SignedInfo` C14N 1.1
+fixup; implementation
 ceilings are 64 components and 1 MiB per operation. Other retrieval transform chains fail closed
 instead of being ignored.
 XMLDSig 1.1 `KeyInfoReference` has separate source and URI policy gates plus a

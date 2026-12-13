@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::{ExecutionData, TransformError, TransformExecutionBudget, TransformScratch};
 use crate::c14n::scratch::Bytes as _;
 use crate::c14n::scratch::List as _;
+use crate::c14n::xml_base::XmlBaseResolutionBudget;
 use crate::document::{DocumentParseSettings, XmlDocumentError, XmlParseWorkBudget};
 use crate::policy::{PolicyViolation, ResourcePolicy, XsltStylesheetSemantics, resource_name};
 use crate::xml::dom::storage::Storage as DomStorage;
@@ -1461,17 +1462,41 @@ fn parse_work_limit<S: TransformScratch>(xml_parse: &XmlParseWorkBudget, scratch
     xml_parse.remaining().min(scratch.work_remaining())
 }
 
-/// Debit the parser work an engine pass admitted from the operation and the query; a
-/// pass refused at the offered limit is refused by whichever of the two set it.
+/// Debit the parser work an engine pass admitted from the operation and the query, and
+/// its `xml:base` resolution from the operation's XML Base budget; a pass refused at the
+/// offered limit is refused by whichever limit set it, with that limit's own refusal.
 fn charge_parse_work<T, S: TransformScratch>(
     reported: Reported<T, ParseUsage>,
-    xml_parse: &XmlParseWorkBudget,
+    (xml_parse, xml_base): (&XmlParseWorkBudget, &XmlBaseResolutionBudget),
     scratch: &S,
 ) -> Result<Result<T, Error>, TransformError> {
     // The engine was offered the smaller remainder, so what it admitted fits both.
     let used = reported.usage.parse_work_bytes;
     debit_parse_work(used, xml_parse, scratch)?;
+    // The engine was offered what remains of the bytes, so what it used fits.
+    let resolved = reported.usage.xml_base_bytes;
+    let xml_base_error = super::super::uri::map_xml_base_resolution_error;
+    xml_base.charge_bytes(resolved).map_err(xml_base_error)?;
     match reported.outcome {
+        // The operation's own XML Base refusals, as its other resolutions report them.
+        Err(Error::Budget {
+            kind: BudgetKind::XmlBaseComponents,
+            actual,
+            ..
+        }) => Err(xml_base
+            .check_components(actual)
+            .map_err(xml_base_error)
+            .err()
+            .unwrap_or_else(|| TransformError::Xslt("xml:base components exceeded".into()))),
+        Err(Error::Budget {
+            kind: BudgetKind::XmlBaseBytes,
+            actual,
+            ..
+        }) => Err(xml_base
+            .charge_bytes(actual - resolved)
+            .map_err(xml_base_error)
+            .err()
+            .unwrap_or_else(|| TransformError::Xslt("xml:base resolution exceeded".into()))),
         Err(Error::Budget {
             kind: BudgetKind::ParseWorkBytes,
             actual,
@@ -1546,7 +1571,7 @@ fn compile_stylesheet<S: TransformScratch>(
     workspace: usize,
     allowance: &Allowance,
     access: Option<&Arc<Access>>,
-    xml_parse: &XmlParseWorkBudget,
+    (xml_parse, xml_base): (&XmlParseWorkBudget, &XmlBaseResolutionBudget),
     scratch: &S,
 ) -> Result<Result<crate::xslt::Stylesheet, Error>, TransformError> {
     fn compile<R: Resolver>(
@@ -1579,14 +1604,15 @@ fn compile_stylesheet<S: TransformScratch>(
         allowance.max_recursion,
         workspace,
     )
-    .with_parse_work_bytes(parse_work_limit(xml_parse, scratch));
+    .with_parse_work_bytes(parse_work_limit(xml_parse, scratch))
+    .with_xml_base(xml_base.remaining());
     let reported = match access {
         // A module read while compiling is admitted within what compiling
         // still has, and its checks are reported with the compilation's work.
         Some(access) => compile(Arc::clone(access), budget, semantics, (text, base)),
         None => compile(Arc::new(NoResolver), budget, semantics, (text, base)),
     };
-    charge_parse_work(reported, xml_parse, scratch)
+    charge_parse_work(reported, (xml_parse, xml_base), scratch)
 }
 
 /// How many modules or documents a stylesheet may read: none without a
@@ -1604,7 +1630,7 @@ fn parse_source<S: TransformScratch>(
     allow_dtd: bool,
     workspace: usize,
     allowance: &Allowance,
-    xml_parse: &XmlParseWorkBudget,
+    (xml_parse, xml_base): (&XmlParseWorkBudget, &XmlBaseResolutionBudget),
     scratch: &S,
 ) -> Result<Result<Document, Error>, TransformError> {
     let (entity_references, entity_expansion_bytes) = if allow_dtd {
@@ -1631,9 +1657,10 @@ fn parse_source<S: TransformScratch>(
                 workspace,
             )
             .with_owned_bytes(workspace)
-            .with_parse_work_bytes(parse_work_limit(xml_parse, scratch)),
+            .with_parse_work_bytes(parse_work_limit(xml_parse, scratch))
+            .with_xml_base(xml_base.remaining()),
         ),
-        xml_parse,
+        (xml_parse, xml_base),
         scratch,
     )
 }
@@ -1766,7 +1793,7 @@ impl<T: AsRef<str>, S: TransformScratch> Source<'_, T, source::Tape<'_, S>> {
                 settings.allow_dtd,
                 workspace,
                 &budget.xslt,
-                xml_parse,
+                (xml_parse, budget.xml_base_resolution()),
                 scratch,
             ),
             Self::Nodes(tape) => source::build(&tape, workspace, budget, xml_parse, scratch),
@@ -1974,7 +2001,7 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
         compile_workspace,
         allowance,
         access,
-        xml_parse,
+        (xml_parse, budget.xml_base_resolution()),
         scratch,
     )?
     .map_err(|error| fail(error, Phase::Stylesheet, carried + assembled + decoded))?;
@@ -2011,7 +2038,7 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
         source,
         (workspace, held),
         allowance,
-        (access, xml_parse),
+        (access, xml_parse, budget.xml_base_resolution()),
         scratch,
     )?;
     // The native output sits inside the workspace reservations. An accounted
@@ -2029,14 +2056,18 @@ fn run_stylesheet<S: TransformScratch>(
     source: Document,
     (workspace, held): (usize, usize),
     allowance: &Allowance,
-    (access, xml_parse): (Option<&Arc<Access>>, &XmlParseWorkBudget),
+    (access, xml_parse, xml_base): (
+        Option<&Arc<Access>>,
+        &XmlParseWorkBudget,
+        &XmlBaseResolutionBudget,
+    ),
     scratch: &S,
 ) -> Result<Vec<u8>, TransformError> {
     fn run<R: Resolver + 'static>(
         compiled: &crate::xslt::Stylesheet,
         source: Document,
         resolver: Arc<R>,
-        (work_ceiling, parse_work): (usize, usize),
+        (work_ceiling, parse_work, xml_base): (usize, usize, crate::xslt::XmlBaseBudget),
         budget: ExecutionBudget,
     ) -> Reported<crate::xslt::TransformResult, ExecutionUsage> {
         compiled.execute_owned_reported(
@@ -2044,7 +2075,8 @@ fn run_stylesheet<S: TransformScratch>(
             &Parameters::new(),
             ExecutionEnvironment::new(resolver)
                 .with_work_ceiling(work_ceiling)
-                .with_parse_work_bytes(parse_work),
+                .with_parse_work_bytes(parse_work)
+                .with_xml_base(xml_base),
             ExecutionOptions {
                 budget,
                 initial_mode: None,
@@ -2073,8 +2105,13 @@ fn run_stylesheet<S: TransformScratch>(
     // The query's remainder bounds the work of every kind together, so the engine
     // stops where the query would refuse it rather than after the policy allows.
     let ceiling = scratch.work_remaining();
-    // A document() target's parser passes are the operation's parse work.
-    let limits = (ceiling, parse_work_limit(xml_parse, scratch));
+    // A document() target's parser passes are the operation's parse work, and
+    // every xml:base the execution resolves is of its XML Base budget.
+    let limits = (
+        ceiling,
+        parse_work_limit(xml_parse, scratch),
+        xml_base.remaining(),
+    );
     let budget = allowance.execution_budget(execution_workspace, external_resources(access));
     let reported = match access {
         Some(access) => run(&compiled, source, Arc::clone(access), limits, budget),
@@ -2096,9 +2133,10 @@ fn run_stylesheet<S: TransformScratch>(
             outcome: reported.outcome,
             usage: ParseUsage {
                 parse_work_bytes: usage.parse_work_bytes,
+                xml_base_bytes: usage.xml_base_bytes,
             },
         },
-        xml_parse,
+        (xml_parse, xml_base),
         scratch,
     );
     let outcome = match parsed {

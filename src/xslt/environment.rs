@@ -61,6 +61,7 @@ pub struct ExecutionEnvironment<R: Resolver + 'static> {
     pub(crate) process_xinclude: bool,
     pub(crate) work_ceiling: usize,
     pub(crate) parse_work_bytes: usize,
+    pub(crate) xml_base: super::XmlBaseBudget,
 }
 
 impl<R: Resolver + 'static> ExecutionEnvironment<R> {
@@ -72,7 +73,17 @@ impl<R: Resolver + 'static> ExecutionEnvironment<R> {
             process_xinclude: false,
             work_ceiling: usize::MAX,
             parse_work_bytes: usize::MAX,
+            xml_base: super::XmlBaseBudget::UNBOUNDED,
         }
+    }
+
+    /// Bound the `xml:base` resolution of the documents the execution loads
+    /// and of its result tree; the execution reports the bytes it processed
+    /// in [`ExecutionUsage::xml_base_bytes`](super::ExecutionUsage::xml_base_bytes).
+    #[must_use]
+    pub const fn with_xml_base(mut self, xml_base: super::XmlBaseBudget) -> Self {
+        self.xml_base = xml_base;
+        self
     }
 
     /// Bound the XML text scanned by every parser pass over the documents the

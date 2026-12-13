@@ -130,7 +130,7 @@ fn reparsed(
         false,
         budget.xslt.max_workspace,
         &budget.xslt,
-        budget.xml_parse_work(),
+        (budget.xml_parse_work(), budget.xml_base_resolution()),
         &Native,
     )
     .map_err(|error| error.to_string())?

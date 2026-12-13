@@ -543,6 +543,58 @@ fn transcoded_modules_are_held_to_their_octets_and_document_size() {
     assert_eq!(usage.external_resource_bytes, octets);
 }
 
+// The operation's XML Base limits bound every xml:base the engine resolves:
+// a stylesheet resolving two xml:base components to name its module is
+// refused under a one-component limit, as is a transform input whose
+// elements nest two, with the policy's own XML Base refusal.
+#[test]
+fn xml_bases_inside_xslt_documents_follow_the_operations_limits() {
+    let module = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><imported/></xsl:template></xsl:stylesheet>"#;
+    let source: Arc<dyn StylesheetResources> =
+        Arc::new(Catalog::with("https://example.org/a/b/module.xsl", module));
+    let including = || {
+        Transform::Xslt(
+            XsltStylesheet::new(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xml:base="https://example.org/a/"><xsl:include xml:base="b/" href="module.xsl"/></xsl:stylesheet>"#,
+            )
+            .expect("a valid stylesheet"),
+        )
+    };
+    let components = |error: &TransformError| {
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XML_BASE_COMPONENTS,
+                ..
+            })
+        )
+    };
+    let policy = granting(EXTERNAL);
+    let (output, _) = run(including(), &policy, ChainUsage::default(), Some(&source))
+        .expect("the default limits admit two components");
+    assert_eq!(output, serialized("<imported/>"));
+    let mut narrow = granting(EXTERNAL);
+    narrow.resources.max_xml_base_components = 1;
+    let error = run(including(), &narrow, ChainUsage::default(), Some(&source))
+        .expect_err("two components are past the limit");
+    assert!(components(&error), "{error:?}");
+
+    // The transform input's own xml:base values follow the same limit.
+    let document = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
+    let error = crate::xmldsig::transforms::execute_transforms_resuming(
+        document.root(),
+        crate::xmldsig::types::TransformData::BorrowedBinary(
+            br#"<doc xml:base="https://example.org/a/"><item xml:base="b/"/></doc>"#,
+        ),
+        &[reading("names.xml")],
+        &narrow,
+        ChainUsage::default(),
+        None,
+    )
+    .expect_err("the input nests two components");
+    assert!(components(&error), "{error:?}");
+}
+
 /// A document whose internal subset declares the entity `n`.
 const DECLARING: &str = "<!DOCTYPE names [<!ENTITY n 'a'>]><names><name>&n;</name></names>";
 

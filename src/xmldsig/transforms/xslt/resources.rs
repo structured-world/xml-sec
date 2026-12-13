@@ -209,8 +209,10 @@ impl Resolver for Access {
         let budget = XmlParseWorkBudget::within(self.parse_maximum, offered);
         let memory = Memory::new(Arc::new(MemoryAccount::new(limits.owned_bytes, usize::MAX)));
         let checked = self.check_xml(xml, &budget, &memory);
+        // The lexical check resolves no xml:base; the engine's parse does.
         let usage = ParseUsage {
             parse_work_bytes: offered - budget.remaining(),
+            xml_base_bytes: 0,
         };
         let outcome = checked.map_err(|error| match error {
             // Parser work past what was offered is the engine's refusal, as its

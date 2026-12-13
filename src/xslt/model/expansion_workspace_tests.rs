@@ -149,6 +149,7 @@ fn live_element_stack_capacity_remains_charged() {
         let mut elements = vec![StreamElementFrame {
             node: document.root(),
             lexical_name: None,
+            base_components: 0,
         }];
         let budget = ParseBudget::UNBOUNDED;
         let mut meter = StreamParseMeter {
@@ -249,6 +250,7 @@ fn attribute_staging_is_admitted_before_semantic_processing() {
         let mut elements = vec![StreamElementFrame {
             node: document.root(),
             lexical_name: None,
+            base_components: 0,
         }];
         let budget = ParseBudget::UNBOUNDED.with_owned_bytes(1024);
         let mut meter = StreamParseMeter {

@@ -336,7 +336,7 @@ impl Document {
         base_uri: Option<&str>,
         budget: ParseBudget,
     ) -> Reported<Self, ParseUsage> {
-        let mut work = ParseWork::new(budget.parse_work_bytes);
+        let mut work = ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base);
         let outcome = ensure(BudgetKind::SourceBytes, budget.source_bytes, xml.len())
             .and_then(|()| Self::parse_iterative_bounded(xml, base_uri, budget, &mut work));
         Reported {
@@ -387,7 +387,7 @@ impl Document {
             &xml,
             base_uri,
             budget,
-            &mut ParseWork::new(budget.parse_work_bytes),
+            &mut ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base),
         )
     }
 
@@ -664,7 +664,7 @@ impl Document {
         source_bytes: usize,
         construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> Result<()>,
     ) -> Reported<Self, ParseUsage> {
-        let mut work = ParseWork::new(budget.parse_work_bytes);
+        let mut work = ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base);
         let outcome = Self::build_bounded(base_uri, budget, source_bytes, &mut work, construct);
         Reported {
             outcome,
@@ -691,6 +691,7 @@ impl Document {
         elements.push(StreamElementFrame {
             node: document.root,
             lexical_name: None,
+            base_components: 0,
         });
         let mut builder = DocumentBuilder(StreamDocumentBuilder {
             document: &mut document,
@@ -765,6 +766,7 @@ impl Document {
         elements.push(StreamElementFrame {
             node: document.root,
             lexical_name: None,
+            base_components: 0,
         });
         let mut builder = StreamDocumentBuilder {
             document: &mut document,
@@ -1399,6 +1401,21 @@ impl Document {
             .iter()
             .enumerate()
             .map(|(index, node)| (NodeId(index, self.identity), node))
+    }
+
+    /// The `xml:base` values `node` and its ancestors declare: what a
+    /// resolution under `node` inherits.
+    pub(crate) fn xml_base_components(&self, node: NodeId) -> usize {
+        let mut count = 0;
+        let mut current = Some(node);
+        while let Some(id) = current {
+            let Some(node) = self.node(id) else {
+                break;
+            };
+            count += usize::from(node.xml_base_reference().is_some());
+            current = node.parent;
+        }
+        count
     }
 
     pub(crate) fn push(
@@ -2831,6 +2848,8 @@ impl DocumentBuilder<'_, '_> {
 struct StreamElementFrame<'a> {
     node: NodeId,
     lexical_name: Option<xml_sec_xml_input::lexical::Name<'a>>,
+    /// The `xml:base` values the element's base URI inherits, its own included.
+    base_components: usize,
 }
 
 struct StreamParseMeter<'w> {
@@ -2859,6 +2878,20 @@ impl StreamParseMeter<'_> {
         ensure(BudgetKind::OwnedBytes, self.budget.owned_bytes, actual)?;
         self.owned_bytes = owned;
         Ok(())
+    }
+
+    /// Resolve an element's `xml:base` within the parse's XML Base limits; a
+    /// parse without a work meter resolves it unbounded.
+    fn resolve_xml_base(
+        &mut self,
+        base: Option<&str>,
+        reference: &str,
+        components: usize,
+    ) -> Result<String> {
+        match self.entity_expansion.parse_work.as_deref_mut() {
+            Some(work) => work.resolve_xml_base(base, reference, components),
+            None => Ok(super::resolver::resolve_uri_reference(base, reference)),
+        }
     }
 
     /// Return `bytes` admitted for storage that was not kept.
@@ -3196,15 +3229,19 @@ fn project_staged_element<'a>(
         additional_id_attributes,
     } = project_stream_attributes(raw_attributes, &namespaces, &namespace_index, meter)?;
     let inherited_base = copy_base_uri(document, parent, meter)?;
-    let effective_base = if let Some(attribute) = attributes.iter().find(|attribute| {
-        attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
-    }) {
-        Some(super::resolver::resolve_uri_reference(
-            inherited_base.as_deref(),
-            &attribute.value,
-        ))
+    // The parent's frame is the innermost open element, or the root's.
+    let inherited_components = elements.last().map_or(0, |frame| frame.base_components);
+    let (effective_base, base_components) = if let Some(attribute) =
+        attributes.iter().find(|attribute| {
+            attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
+        }) {
+        // At most one per open element, so bounded by the nesting depth.
+        let components = inherited_components + 1;
+        let resolved =
+            meter.resolve_xml_base(inherited_base.as_deref(), &attribute.value, components)?;
+        (Some(resolved), components)
     } else {
-        inherited_base
+        (inherited_base, inherited_components)
     };
     // The staging charge covers the lexical name, so it is freed before that
     // charge settles below.
@@ -3241,6 +3278,7 @@ fn project_staged_element<'a>(
         elements.push(StreamElementFrame {
             node: projected,
             lexical_name,
+            base_components,
         });
     }
     Ok(projected)

@@ -272,7 +272,8 @@ impl Stylesheet {
         let mut meter = match Meter::new(options.budget, source.source_bytes()) {
             Ok(meter) => meter
                 .with_work_ceiling(environment.work_ceiling)
-                .with_parse_work(environment.parse_work_bytes),
+                .with_parse_work(environment.parse_work_bytes)
+                .with_xml_base(environment.xml_base),
             Err(error) => {
                 return Reported {
                     outcome: Err(error),
@@ -5089,7 +5090,19 @@ impl<'a> Execution<'a> {
                             .node(current.target_parent)
                             .and_then(|node| node.base_uri.as_deref())
                     };
-                    let base_uri = copied_node_base_uri(&source.kind, inherited_base);
+                    let base_uri = match own_xml_base(&source.kind) {
+                        Some(reference) => {
+                            // Under the xml:base values of the copy's result ancestors.
+                            let components =
+                                self.result.xml_base_components(current.target_parent) + 1;
+                            Some(self.meter.resolve_xml_base(
+                                inherited_base,
+                                reference,
+                                components,
+                            )?)
+                        }
+                        None => inherited_base.map(str::to_owned),
+                    };
                     let clone_bytes = node_kind_owned_bytes(&source.kind)
                         .saturating_add(base_uri.as_deref().map_or(0, str::len));
                     self.result
@@ -5380,6 +5393,23 @@ impl<'a> Execution<'a> {
         self.add_attribute_with_position(attribute, AttributePosition::Back, true)
     }
 
+    /// The base URI result element `element` takes from its own xml:base
+    /// `reference`, within the execution's XML Base limits.
+    fn resolve_result_xml_base(&mut self, element: NodeId, reference: &str) -> Result<String> {
+        // XSLT 1.0 section 3.2 assigns the result node its creating instruction's base URI;
+        // xml:base refines that preassigned URI, not the result parent's URI.
+        // https://www.w3.org/TR/1999/REC-xslt-19991116#base-uri
+        let node = self.result.node(element);
+        let inherited = node.and_then(|node| node.base_uri.as_deref());
+        // This xml:base is the element's own, replacing any it had, under
+        // those of its ancestors.
+        let ancestors = node
+            .and_then(|node| node.parent)
+            .map_or(0, |parent| self.result.xml_base_components(parent));
+        self.meter
+            .resolve_xml_base(inherited, reference, ancestors + 1)
+    }
+
     fn add_attribute_with_position(
         &mut self,
         mut attribute: Attribute,
@@ -5410,17 +5440,7 @@ impl<'a> Execution<'a> {
             && attribute.name.namespace.as_deref() == Some(XML_NS)
             && attribute.name.local == "base"
         {
-            // XSLT 1.0 section 3.2 assigns the result node its creating instruction's base URI;
-            // xml:base refines that preassigned URI, not the result parent's URI.
-            // https://www.w3.org/TR/1999/REC-xslt-19991116#base-uri
-            let inherited = self
-                .result
-                .node(parent)
-                .and_then(|node| node.base_uri.as_deref());
-            Some(super::resolver::resolve_uri_reference(
-                inherited,
-                &attribute.value,
-            ))
+            Some(self.resolve_result_xml_base(parent, &attribute.value)?)
         } else {
             None
         };
@@ -6845,24 +6865,20 @@ fn normalize_computed_namespace(
     Ok((prefix, namespace))
 }
 
-fn copied_node_base_uri(kind: &NodeKind, inherited: Option<&str>) -> Option<String> {
+/// The `xml:base` an element node declares itself.
+fn own_xml_base(kind: &NodeKind) -> Option<&str> {
     const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
-    let explicit = match kind {
-        NodeKind::Element { attributes, .. } => attributes.iter().find(|attribute| {
-            attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
-        }),
+    match kind {
+        NodeKind::Element { attributes, .. } => attributes
+            .iter()
+            .find(|attribute| {
+                attribute.name.namespace.as_deref() == Some(XML_NS)
+                    && attribute.name.local == "base"
+            })
+            .map(|attribute| attribute.value.as_str()),
         _ => None,
-    };
-    explicit.map_or_else(
-        || inherited.map(str::to_owned),
-        |attribute| {
-            Some(super::resolver::resolve_uri_reference(
-                inherited,
-                &attribute.value,
-            ))
-        },
-    )
+    }
 }
 
 fn static_namespace<'a>(namespaces: &'a [(String, String)], prefix: &str) -> Option<&'a str> {

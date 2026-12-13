@@ -47,6 +47,29 @@ pub enum BudgetKind {
     ParseWorkBytes,
     /// Every kind of execution work together, against the caller's work ceiling.
     AggregateWork,
+    /// `xml:base` values inherited into one resolution.
+    XmlBaseComponents,
+    /// Bytes processed by every `xml:base` resolution together.
+    XmlBaseBytes,
+}
+
+/// Policy-neutral limits for resolving `xml:base` (XML Base section 4): the
+/// values one resolution inherits, and the bytes every resolution of a run
+/// processes together, counting each resolution's input and output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XmlBaseBudget {
+    /// Maximum `xml:base` values inherited into one resolution.
+    pub components: usize,
+    /// Maximum bytes processed by every resolution together.
+    pub bytes: usize,
+}
+
+impl XmlBaseBudget {
+    /// No limit on either.
+    pub const UNBOUNDED: Self = Self {
+        components: usize::MAX,
+        bytes: usize::MAX,
+    };
 }
 
 /// Policy-neutral enforcement limits for parsing one caller-supplied XML document.
@@ -68,6 +91,8 @@ pub struct ParseBudget {
     pub owned_bytes: usize,
     /// Maximum XML text scanned, one charge per parser pass.
     pub parse_work_bytes: usize,
+    /// Limits on resolving the document's `xml:base` values.
+    pub xml_base: XmlBaseBudget,
 }
 
 impl ParseBudget {
@@ -91,7 +116,15 @@ impl ParseBudget {
             namespace_scope_bytes,
             owned_bytes: usize::MAX,
             parse_work_bytes: usize::MAX,
+            xml_base: XmlBaseBudget::UNBOUNDED,
         }
+    }
+
+    /// Bound the document's `xml:base` resolution.
+    #[must_use]
+    pub const fn with_xml_base(mut self, xml_base: XmlBaseBudget) -> Self {
+        self.xml_base = xml_base;
+        self
     }
 
     /// Bound live tree and parser staging bytes.
@@ -127,6 +160,8 @@ pub struct CompileBudget {
     pub owned_bytes: usize,
     /// Maximum stylesheet text scanned, one charge per parser pass.
     pub parse_work_bytes: usize,
+    /// Limits on resolving the `xml:base` values of the stylesheet's documents.
+    pub xml_base: XmlBaseBudget,
 }
 
 impl CompileBudget {
@@ -144,7 +179,15 @@ impl CompileBudget {
             recursion_depth,
             owned_bytes,
             parse_work_bytes: usize::MAX,
+            xml_base: XmlBaseBudget::UNBOUNDED,
         }
+    }
+
+    /// Bound the `xml:base` resolution of the stylesheet's documents.
+    #[must_use]
+    pub const fn with_xml_base(mut self, xml_base: XmlBaseBudget) -> Self {
+        self.xml_base = xml_base;
+        self
     }
 
     /// Bound the stylesheet text scanned by every parser pass together.
@@ -169,18 +212,79 @@ pub struct Reported<T, U> {
 pub struct ParseUsage {
     /// Text bytes charged, one charge per parser pass.
     pub parse_work_bytes: usize,
+    /// Bytes processed resolving `xml:base` values.
+    pub xml_base_bytes: usize,
 }
 
-/// A parser-work meter: each pass is charged before it scans.
+/// A parser-work meter: each pass is charged before it scans. It also meters
+/// the `xml:base` resolution of the documents it parses.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ParseWork {
     limit: usize,
     used: usize,
+    xml_base: XmlBaseBudget,
+    xml_base_used: usize,
 }
 
 impl ParseWork {
     pub(crate) const fn new(limit: usize) -> Self {
-        Self { limit, used: 0 }
+        Self {
+            limit,
+            used: 0,
+            xml_base: XmlBaseBudget::UNBOUNDED,
+            xml_base_used: 0,
+        }
+    }
+
+    /// Bound the `xml:base` resolution of what this meter parses.
+    pub(crate) const fn with_xml_base(mut self, xml_base: XmlBaseBudget) -> Self {
+        self.xml_base = xml_base;
+        self
+    }
+
+    /// The `xml:base` limits still admissible: the components of one
+    /// resolution, and what remains of the bytes.
+    pub(crate) const fn xml_base_remaining(&self) -> XmlBaseBudget {
+        XmlBaseBudget {
+            components: self.xml_base.components,
+            bytes: self.xml_base.bytes - self.xml_base_used,
+        }
+    }
+
+    /// Resolve `reference` against `base` (RFC 3986 section 5), the
+    /// resolution inheriting `components` `xml:base` values in all, charging
+    /// its input and output bytes before they are processed and kept.
+    pub(crate) fn resolve_xml_base(
+        &mut self,
+        base: Option<&str>,
+        reference: &str,
+        components: usize,
+    ) -> Result<String> {
+        ensure(
+            BudgetKind::XmlBaseComponents,
+            self.xml_base.components,
+            components,
+        )?;
+        let input = base
+            .map_or(0, str::len)
+            .checked_add(reference.len())
+            .and_then(|bytes| bytes.checked_add(1))
+            .unwrap_or(usize::MAX);
+        self.charge_xml_base(input)?;
+        let resolved = super::resolver::resolve_uri_reference(base, reference);
+        self.charge_xml_base(resolved.len())?;
+        Ok(resolved)
+    }
+
+    fn charge_xml_base(&mut self, bytes: usize) -> Result<()> {
+        let actual = self.xml_base_used.checked_add(bytes).ok_or(Error::Budget {
+            kind: BudgetKind::XmlBaseBytes,
+            limit: self.xml_base.bytes,
+            actual: usize::MAX,
+        })?;
+        ensure(BudgetKind::XmlBaseBytes, self.xml_base.bytes, actual)?;
+        self.xml_base_used = actual;
+        Ok(())
     }
 
     pub(crate) fn charge(&mut self, bytes: usize) -> Result<()> {
@@ -197,6 +301,7 @@ impl ParseWork {
     pub(crate) const fn usage(&self) -> ParseUsage {
         ParseUsage {
             parse_work_bytes: self.used,
+            xml_base_bytes: self.xml_base_used,
         }
     }
 
@@ -210,7 +315,9 @@ impl ParseWork {
     /// for passing the offered remainder as this counter's own refusal.
     pub(crate) fn charge_reported<T>(&mut self, reported: Reported<T, ParseUsage>) -> Result<T> {
         let offered = self.remaining();
+        let offered_xml_base = self.xml_base_remaining().bytes;
         self.charge(reported.usage.parse_work_bytes)?;
+        self.charge_xml_base(reported.usage.xml_base_bytes)?;
         match reported.outcome {
             Err(Error::Budget {
                 kind: BudgetKind::ParseWorkBytes,
@@ -225,6 +332,17 @@ impl ParseWork {
                         actual: usize::MAX,
                     }))
             }
+            Err(Error::Budget {
+                kind: BudgetKind::XmlBaseBytes,
+                actual,
+                ..
+            }) if actual > offered_xml_base => self
+                .charge_xml_base(self.xml_base_remaining().bytes + (actual - offered_xml_base))
+                .and(Err(Error::Budget {
+                    kind: BudgetKind::XmlBaseBytes,
+                    limit: self.xml_base.bytes,
+                    actual: usize::MAX,
+                })),
             outcome => outcome,
         }
     }
@@ -272,6 +390,9 @@ pub struct ExecutionUsage {
     /// XML text scanned by parser passes over loaded documents, one charge
     /// per pass, of the environment's parse-work bound.
     pub parse_work_bytes: usize,
+    /// Bytes processed resolving `xml:base` values of loaded documents and of
+    /// the result tree, of the environment's XML Base bound.
+    pub xml_base_bytes: usize,
 }
 
 #[derive(Debug)]
@@ -346,13 +467,36 @@ impl Meter {
 
     /// Bound the parser passes over loaded documents to `bytes` of text.
     pub(crate) const fn with_parse_work(mut self, bytes: usize) -> Self {
-        self.parse_work = ParseWork::new(bytes);
+        self.parse_work = ParseWork::new(bytes).with_xml_base(self.parse_work.xml_base);
+        self
+    }
+
+    /// Bound the execution's `xml:base` resolution, of loaded documents and of
+    /// the result tree.
+    pub(crate) const fn with_xml_base(mut self, xml_base: XmlBaseBudget) -> Self {
+        self.parse_work = self.parse_work.with_xml_base(xml_base);
         self
     }
 
     /// Parser work still admissible for a document the execution loads.
     pub(crate) const fn parse_work_remaining(&self) -> usize {
         self.parse_work.remaining()
+    }
+
+    /// The `xml:base` limits still admissible to the execution.
+    pub(crate) const fn xml_base_remaining(&self) -> XmlBaseBudget {
+        self.parse_work.xml_base_remaining()
+    }
+
+    /// [`ParseWork::resolve_xml_base`] for the execution.
+    pub(crate) fn resolve_xml_base(
+        &mut self,
+        base: Option<&str>,
+        reference: &str,
+        components: usize,
+    ) -> Result<String> {
+        self.parse_work
+            .resolve_xml_base(base, reference, components)
     }
 
     /// [`ParseWork::charge_reported`] for a pass over a loaded document.
@@ -531,6 +675,7 @@ impl Meter {
             serialized_bytes: admitted(self.serialized_bytes, limits.serialized_bytes),
             messages: admitted(self.messages, limits.messages),
             parse_work_bytes: self.parse_work.usage().parse_work_bytes,
+            xml_base_bytes: self.parse_work.usage().xml_base_bytes,
         }
     }
 

@@ -104,6 +104,8 @@ impl<R: Resolver> Compiler<R> {
         let outcome = (|| {
             state.charge_owned(decoded_workspace)?;
             self.compile_module(xml, base_uri, None, None, &mut state, 1)?;
+            // The principal's semantic parse resolves its xml:base values within
+            // the compile's XML Base limits, as each module's parse does.
             let principal_document = if let Some(module) = state
                 .module_documents
                 .remove(&StylesheetDocumentId::PRINCIPAL)
@@ -2237,7 +2239,7 @@ impl CompileState {
             owned_bytes: 0,
             xpath_owned_bytes: Cell::new(0),
             xpath_slots: Cell::new(0),
-            parse_work: ParseWork::new(budget.parse_work_bytes),
+            parse_work: ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base),
             precedence: 0,
             order: 0,
         }

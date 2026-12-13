@@ -50,7 +50,17 @@ impl XmlBaseResolutionBudget {
         }
     }
 
-    fn check_components(&self, actual: usize) -> Result<(), XmlBaseResolutionError> {
+    /// The engine-neutral limits still admissible: the components of one
+    /// resolution, and what remains of the bytes.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn remaining(&self) -> crate::xslt::XmlBaseBudget {
+        crate::xslt::XmlBaseBudget {
+            components: self.max_components,
+            bytes: self.remaining_bytes.get(),
+        }
+    }
+
+    pub(crate) fn check_components(&self, actual: usize) -> Result<(), XmlBaseResolutionError> {
         if actual > self.max_components {
             return Err(XmlBaseResolutionError::Components {
                 maximum: self.max_components,
@@ -60,7 +70,7 @@ impl XmlBaseResolutionBudget {
         Ok(())
     }
 
-    fn charge_bytes(&self, bytes: usize) -> Result<(), XmlBaseResolutionError> {
+    pub(crate) fn charge_bytes(&self, bytes: usize) -> Result<(), XmlBaseResolutionError> {
         let remaining = self.remaining_bytes.get();
         let Some(next) = remaining.checked_sub(bytes) else {
             self.remaining_bytes.set(0);

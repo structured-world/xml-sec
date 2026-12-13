@@ -49,6 +49,7 @@ mod xpath;
 
 pub use budget::{
     BudgetKind, CompileBudget, ExecutionBudget, ExecutionUsage, ParseBudget, ParseUsage, Reported,
+    XmlBaseBudget,
 };
 pub use compiler::{Compiler, Stylesheet, UnboundPrefixLists};
 pub use environment::{Clock, ExecutionEnvironment, FixedClock, SystemClock};

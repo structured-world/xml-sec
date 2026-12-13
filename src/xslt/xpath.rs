@@ -6069,7 +6069,8 @@ fn parse_external_document_metered(
         remaining,
         remaining,
     )
-    .with_parse_work_bytes(meter.parse_work_remaining());
+    .with_parse_work_bytes(meter.parse_work_remaining())
+    .with_xml_base(meter.xml_base_remaining());
     // Every pass the parse made is the execution's work, whether it succeeded.
     let reported = Document::parse_with_budget_reported(xml, base_uri, budget);
     let document = match meter.charge_reported_parse_work(reported) {
