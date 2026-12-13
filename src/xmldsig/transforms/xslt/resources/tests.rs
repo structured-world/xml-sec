@@ -508,6 +508,41 @@ fn a_stylesheet_and_its_module_are_each_held_to_the_document_size() {
     );
 }
 
+// Modules that grow when they are decoded are held to the document size each
+// and to the external total by their octets: three ISO-8859-1 modules whose
+// decoded text together passes the document size plus the total, though each
+// fits both, still compile.
+#[test]
+fn transcoded_modules_are_held_to_their_octets_and_document_size() {
+    let padding = "\u{e9}".repeat(1000);
+    let module = |name: &str| -> Vec<u8> {
+        format!(
+            r#"<?xml version="1.0" encoding="ISO-8859-1"?><xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><!--{padding}--><xsl:template name="{name}"/></xsl:stylesheet>"#
+        )
+        .chars()
+        .map(|character| u8::try_from(u32::from(character)).expect("a Latin-1 character"))
+        .collect()
+    };
+    let modules: BTreeMap<String, Vec<u8>> = ["a", "b", "c"]
+        .into_iter()
+        .map(|name| (format!("{name}.xsl"), module(name)))
+        .collect();
+    let octets: usize = modules.values().map(Vec::len).sum();
+    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog {
+        resources: modules,
+        ..Catalog::default()
+    });
+    let principal = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="a.xsl"/><xsl:include href="b.xsl"/><xsl:include href="c.xsl"/><xsl:template match="/"><out/></xsl:template></xsl:stylesheet>"#;
+    let mut policy = granting(EXTERNAL);
+    policy.resources.max_xml_document_bytes = 2 * padding.chars().count() + 400;
+    policy.resources.max_external_resource_total_bytes = octets;
+    let including = Transform::Xslt(XsltStylesheet::new(principal).expect("a valid stylesheet"));
+    let (output, usage) = run(including, &policy, ChainUsage::default(), Some(&source))
+        .expect("each module fits the document size and together the total");
+    assert_eq!(output, serialized("<out/>"));
+    assert_eq!(usage.external_resource_bytes, octets);
+}
+
 /// A document whose internal subset declares the entity `n`.
 const DECLARING: &str = "<!DOCTYPE names [<!ENTITY n 'a'>]><names><name>&n;</name></names>";
 

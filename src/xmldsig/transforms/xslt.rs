@@ -1562,16 +1562,17 @@ fn compile_stylesheet<S: TransformScratch>(
             })
             .compile_reported(text, base)
     }
-    // Each document of the graph is held to the document size on its own (the
-    // stylesheet by its preflight, each module as it is read); together they
-    // are the stylesheet and the module bytes the operation can still read.
-    // A sum past the largest size is no limit at all, which the largest
-    // size expresses: saturating is the intended reading of the two limits.
-    let graph_bytes = access.map_or(allowance.max_document_bytes, |access| {
-        allowance
-            .max_document_bytes
-            .saturating_add(access.remaining())
-    });
+    // Each document of the graph is held to the document size on its own: the
+    // stylesheet by its preflight, each module by its octets when it is read
+    // and by its decoded text when the engine admits it. Together the modules
+    // are held to the external total by their octets, and decoding them to
+    // the workspace and parse work, so the compiler's sum of decoded lengths,
+    // a different measure, adds no limit of its own.
+    let graph_bytes = if access.is_some() {
+        usize::MAX
+    } else {
+        allowance.max_document_bytes
+    };
     let budget = CompileBudget::new(
         graph_bytes,
         external_resources(access),

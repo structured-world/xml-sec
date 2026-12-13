@@ -117,11 +117,6 @@ impl Access {
         }
     }
 
-    /// What the operation can still read of every resource together.
-    pub(crate) fn remaining(&self) -> usize {
-        self.remaining.load(Ordering::Acquire)
-    }
-
     /// The octets the stylesheet's reads took.
     pub(crate) fn taken(&self) -> usize {
         self.taken.load(Ordering::Acquire)
