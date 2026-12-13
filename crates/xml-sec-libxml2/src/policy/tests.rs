@@ -27,6 +27,24 @@ fn own_process() {
 }
 
 #[test]
+fn the_library_selects_the_cores_libxmlsec1_caller_resources() {
+    // The library reads external resources as the core's named selection
+    // grants them, in every direction, and grants nothing of its own.
+    let snapshots = super::snapshots().expect("the library policy compiles");
+    let uris = snapshots.verification.uris;
+    assert_eq!(uris, uris.with_xmlsec1_caller_resources());
+    assert_eq!(
+        uris.retrieval_methods,
+        xml_sec::policy::UriPolicy::default().retrieval_methods
+    );
+    assert_eq!(snapshots.signing.uris.references, uris.references);
+    assert_eq!(
+        snapshots.decryption.uris.stylesheet_resources,
+        uris.stylesheet_resources
+    );
+}
+
+#[test]
 fn a_cipher_reference_resolves_ids_as_a_signature_reference_does() {
     // A CipherReference URI `#123` names an element whose registered ID is
     // not an NCName, as libxmlsec1 accepts it in a signature's reference; the

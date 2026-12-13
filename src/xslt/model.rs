@@ -136,6 +136,9 @@ pub struct Node {
     pub base_uri: Option<String>,
     /// One-based source line when the parser can retain lexical location.
     pub source_line: Option<usize>,
+    /// The `xml:base` values `base_uri` resolved, the node's own included: what
+    /// a resolution under the node inherits.
+    pub(crate) base_components: usize,
 }
 
 impl Node {
@@ -336,9 +339,9 @@ impl Document {
         base_uri: Option<&str>,
         budget: ParseBudget,
     ) -> Reported<Self, ParseUsage> {
-        let mut work = ParseWork::new(budget.parse_work_bytes);
+        let mut work = ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base);
         let outcome = ensure(BudgetKind::SourceBytes, budget.source_bytes, xml.len())
-            .and_then(|()| Self::parse_iterative_bounded(xml, base_uri, budget, &mut work));
+            .and_then(|()| Self::parse_iterative_bounded(xml, (base_uri, 0), budget, &mut work));
         Reported {
             outcome,
             usage: work.usage(),
@@ -385,9 +388,9 @@ impl Document {
         )?;
         Self::parse_iterative_bounded(
             &xml,
-            base_uri,
+            (base_uri, 0),
             budget,
-            &mut ParseWork::new(budget.parse_work_bytes),
+            &mut ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base),
         )
     }
 
@@ -610,7 +613,7 @@ impl Document {
     fn parse_iterative(xml: &str, base_uri: Option<&str>) -> Result<Self> {
         Self::parse_iterative_bounded(
             xml,
-            base_uri,
+            (base_uri, 0),
             ParseBudget::UNBOUNDED,
             &mut ParseWork::new(usize::MAX),
         )
@@ -664,7 +667,7 @@ impl Document {
         source_bytes: usize,
         construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> Result<()>,
     ) -> Reported<Self, ParseUsage> {
-        let mut work = ParseWork::new(budget.parse_work_bytes);
+        let mut work = ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base);
         let outcome = Self::build_bounded(base_uri, budget, source_bytes, &mut work, construct);
         Reported {
             outcome,
@@ -711,14 +714,17 @@ impl Document {
     }
 
     /// Parse within `budget`, charging each pass over the text to `work` first.
+    /// `base_uri` already resolved `base_components` `xml:base` values; the
+    /// document's own continue that count.
     pub(crate) fn parse_iterative_bounded(
         xml: &str,
-        base_uri: Option<&str>,
+        (base_uri, base_components): (Option<&str>, usize),
         budget: ParseBudget,
         work: &mut ParseWork,
     ) -> Result<Self> {
         let (mut document, mut meter, initial_owned) =
             Self::bounded_start(base_uri, budget, xml.len(), work)?;
+        document.set_xml_base_components(document.root, base_components);
         // Entity declarations and their expansion each take a pass over the
         // document only when an internal subset can declare entities.
         let subset = doctype_span(xml)?.is_some_and(|doctype| doctype.internal_subset.is_some());
@@ -830,6 +836,7 @@ impl Document {
                 children: Vec::new(),
                 base_uri,
                 source_line: None,
+                base_components: 0,
             }],
             root: NodeId(0, identity),
             logical_roots: vec![NodeId(0, identity)],
@@ -1401,6 +1408,20 @@ impl Document {
             .map(|(index, node)| (NodeId(index, self.identity), node))
     }
 
+    /// The `xml:base` values `node`'s base URI resolved: what a resolution
+    /// under `node` inherits.
+    pub(crate) fn xml_base_components(&self, node: NodeId) -> usize {
+        self.node(node).map_or(0, |node| node.base_components)
+    }
+
+    /// Records that `node`'s base URI resolved its own `xml:base` under its
+    /// parent's `components`.
+    pub(crate) fn set_xml_base_components(&mut self, node: NodeId, components: usize) {
+        if let Some(node) = self.node_mut(node) {
+            node.base_components = components;
+        }
+    }
+
     pub(crate) fn push(
         &mut self,
         parent: NodeId,
@@ -1408,12 +1429,15 @@ impl Document {
         base_uri: Option<String>,
     ) -> NodeId {
         let id = NodeId(self.nodes.len(), self.identity);
+        // A node inherits its parent's base until its own xml:base replaces it.
+        let base_components = self.xml_base_components(parent);
         self.nodes.push(Node {
             kind,
             parent: Some(parent),
             children: Vec::new(),
             base_uri,
             source_line: None,
+            base_components,
         });
         if let Some(parent) = self.nodes.get_mut(parent.0) {
             parent.children.push(id);
@@ -2861,6 +2885,20 @@ impl StreamParseMeter<'_> {
         Ok(())
     }
 
+    /// Resolve an element's `xml:base` within the parse's XML Base limits; a
+    /// parse without a work meter resolves it unbounded.
+    fn resolve_xml_base(
+        &mut self,
+        base: Option<&str>,
+        reference: &str,
+        components: usize,
+    ) -> Result<String> {
+        match self.entity_expansion.parse_work.as_deref_mut() {
+            Some(work) => work.resolve_xml_base(base, reference, components),
+            None => Ok(super::resolver::resolve_uri_reference(base, reference)),
+        }
+    }
+
     /// Return `bytes` admitted for storage that was not kept.
     fn release_owned(&mut self, bytes: usize) {
         self.owned_bytes = self
@@ -3196,15 +3234,18 @@ fn project_staged_element<'a>(
         additional_id_attributes,
     } = project_stream_attributes(raw_attributes, &namespaces, &namespace_index, meter)?;
     let inherited_base = copy_base_uri(document, parent, meter)?;
-    let effective_base = if let Some(attribute) = attributes.iter().find(|attribute| {
-        attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
-    }) {
-        Some(super::resolver::resolve_uri_reference(
-            inherited_base.as_deref(),
-            &attribute.value,
-        ))
+    let inherited_components = document.xml_base_components(parent);
+    let (effective_base, base_components) = if let Some(attribute) =
+        attributes.iter().find(|attribute| {
+            attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
+        }) {
+        // At most one per open element, so bounded by the nesting depth.
+        let components = inherited_components + 1;
+        let resolved =
+            meter.resolve_xml_base(inherited_base.as_deref(), &attribute.value, components)?;
+        (Some(resolved), components)
     } else {
-        inherited_base
+        (inherited_base, inherited_components)
     };
     // The staging charge covers the lexical name, so it is freed before that
     // charge settles below.
@@ -3228,6 +3269,7 @@ fn project_staged_element<'a>(
     }
     reserve_node_storage(document, parent, meter)?;
     let projected = document.push(parent, kind, effective_base);
+    document.set_xml_base_components(projected, base_components);
     register_stream_id_attributes(
         document,
         projected,

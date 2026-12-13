@@ -261,7 +261,7 @@ impl XmlParseWorkBudget {
 
     /// The allowance of an operation that has `remaining` of its `maximum`
     /// left, so a refusal reports the operation's whole consumption.
-    #[cfg(all(feature = "xmldsig", feature = "owned-tree"))]
+    #[cfg(any(all(feature = "xmldsig", feature = "owned-tree"), feature = "xslt"))]
     pub(crate) fn within(maximum: usize, remaining: usize) -> Self {
         Self {
             remaining: Cell::new(remaining.min(maximum)),
@@ -312,6 +312,12 @@ impl XmlParseWorkBudget {
     #[cfg(feature = "xslt")]
     pub(crate) fn remaining(&self) -> usize {
         self.remaining.get()
+    }
+
+    /// The operation's whole allowance.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn maximum(&self) -> usize {
+        self.maximum
     }
 
     #[cfg(all(test, any(feature = "xmldsig", feature = "xmlenc")))]

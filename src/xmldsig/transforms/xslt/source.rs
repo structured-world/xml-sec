@@ -230,11 +230,12 @@ pub(super) fn build<S: TransformScratch>(
                 workspace,
             )
             .with_owned_bytes(workspace)
-            .with_parse_work_bytes(super::parse_work_limit(xml_parse, scratch)),
+            .with_parse_work_bytes(super::parse_work_limit(xml_parse, scratch))
+            .with_xml_base(budget.xml_base_resolution().remaining()),
             tape.source_bytes,
             |builder| tape.replay(builder),
         ),
-        xml_parse,
+        (xml_parse, budget.xml_base_resolution()),
         scratch,
     )
 }

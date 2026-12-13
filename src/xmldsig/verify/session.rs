@@ -221,6 +221,15 @@ pub struct SelectedSignature<'session, 'view, 'scope, 'inputs, W: Work, Q: Work 
 }
 
 impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W> {
+    /// The transform options of a replay: a stylesheet reads within the
+    /// external-resource budget the verification's references were read in.
+    fn replay_options(&self) -> super::super::transforms::TransformOptions<'_> {
+        let options = self.context.transform_options();
+        #[cfg(feature = "xslt")]
+        let options = options.external_resource_budget(self.resolver.external_resource_budget());
+        options
+    }
+
     /// Original immutable view; identities never cross a second parse/projection.
     pub fn view(&self) -> DocumentView<'view> {
         self.view
@@ -1268,7 +1277,7 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
             data,
             &parsed,
             &super::super::transforms::ReplayExecution {
-                options: self.session.context.transform_options(),
+                options: self.session.replay_options(),
                 budget,
                 work: self.work,
             },
@@ -1359,7 +1368,7 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
             data,
             &transforms,
             &super::super::transforms::ReplayExecution {
-                options: self.session.context.transform_options(),
+                options: self.session.replay_options(),
                 budget,
                 work: self.work,
             },

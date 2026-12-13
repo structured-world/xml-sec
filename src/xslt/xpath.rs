@@ -2933,6 +2933,16 @@ impl Evaluator {
         meter: &mut Meter,
     ) -> Result<AcquiredDocument> {
         let xml = decode_resource_for_xml_parse(&resource, meter)?;
+        // The resolver's XML input rules run within what the execution still
+        // has, and their passes are its parser work.
+        let admitted = self.resolver.admit_xml(
+            &xml.value,
+            super::XmlAdmissionLimits {
+                parse_work_bytes: meter.parse_work_remaining(),
+                owned_bytes: meter.remaining_owned_bytes(),
+            },
+        );
+        meter.charge_reported_parse_work(admitted)?;
         let (document, parsed_reservation) =
             parse_external_document_metered(&xml.value, Some(&resource.canonical_uri), meter)?;
         let (mut document, expanded_reservation) = if self.process_xinclude {
@@ -6058,8 +6068,12 @@ fn parse_external_document_metered(
         usize::MAX,
         remaining,
         remaining,
-    );
-    let document = match Document::parse_with_budget(xml, base_uri, budget) {
+    )
+    .with_parse_work_bytes(meter.parse_work_remaining())
+    .with_xml_base(meter.xml_base_remaining());
+    // Every pass the parse made is the execution's work, whether it succeeded.
+    let reported = Document::parse_with_budget_reported(xml, base_uri, budget);
+    let document = match meter.charge_reported_parse_work(reported) {
         Ok(document) => document,
         Err(error) => {
             meter.release_owned_bytes(workspace_reservation);
