@@ -169,7 +169,13 @@ fn parse_uri(uri: &str) -> Option<(Option<&str>, Option<Vec<u8>>)> {
         Some((scheme, rest)) if is_scheme(scheme) => (Some(scheme), rest),
         _ => (None, uri),
     };
-    let hierarchy = rest.split(['?', '#']).next().unwrap_or_default();
+    // fragment = *( pchar / "/" / "?" ), section 3.5: it ends the reference.
+    let (rest, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    // query = *( pchar / "/" / "?" ), section 3.4.
+    let (hierarchy, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if !query.bytes().chain(fragment.bytes()).all(query_char) {
+        return None;
+    }
     let path = match hierarchy.strip_prefix("//") {
         Some(rest) => {
             let end = rest.find('/').unwrap_or(rest.len());
@@ -180,7 +186,23 @@ fn parse_uri(uri: &str) -> Option<(Option<&str>, Option<Vec<u8>>)> {
         }
         None => hierarchy,
     };
+    // A path is segments of pchar separated by "/", section 3.3.
+    if !path.bytes().all(|byte| pchar(byte) || byte == b'/') {
+        return None;
+    }
     Some((scheme, (!path.is_empty()).then(|| unescape(path))))
+}
+
+/// An octet of `pchar` (`unreserved / pct-encoded / sub-delims / ":" / "@"`),
+/// with the percent escapes already checked, RFC 3986 section 3.3.
+fn pchar(byte: u8) -> bool {
+    reg_name(byte) || byte == b':' || byte == b'@'
+}
+
+/// An octet of a query or a fragment: `pchar / "/" / "?"`, RFC 3986
+/// sections 3.4 and 3.5.
+fn query_char(byte: u8) -> bool {
+    pchar(byte) || byte == b'/' || byte == b'?'
 }
 
 /// `[ userinfo "@" ] host [ ":" port ]`, RFC 3986 section 3.2, with the

@@ -130,6 +130,29 @@ fn a_url_whose_authority_is_malformed_fails() {
     }
 }
 
+// Each component holds only its own characters (RFC 3986 sections 3.3 to
+// 3.5): brackets belong to an IP literal in the authority, and a fragment
+// holds no second `#`. libxml2's xmlParseURI rejects them elsewhere, so
+// xsltCheckRead fails instead of checking a path the URI does not have.
+#[test]
+fn a_url_with_a_character_its_component_does_not_allow_fails() {
+    for url in [
+        "file:///safe[bad.xml",
+        "file:///safe]bad.xml",
+        "https://example.org/a.xml?q[1]",
+        "https://example.org/a.xml#f[1]",
+        "https://example.org/a.xml#f#g",
+    ] {
+        assert_eq!(read_target(url), None, "{url}");
+    }
+    // Their own characters still parse: `:` and `@` in a path, `/` and `?` in
+    // a query and a fragment.
+    assert_eq!(
+        read_target("file:///a:b@c.xml?q=/x?y#f/z?w"),
+        Some((SecurityOption::ReadFile, Some(b"/a:b@c.xml".to_vec())))
+    );
+}
+
 // The values are libxslt's xsltSecurityOption: 1 to 5, nothing else.
 #[test]
 fn option_values_are_libxslts() {
