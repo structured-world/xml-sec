@@ -661,6 +661,75 @@ fn granted_stylesheets_read_the_operations_source_when_signing_and_verifying() {
     );
 }
 
+/// A source holding the module `module.xsl` when `.0` is true.
+struct Module(bool);
+
+impl xml_sec::xmldsig::StylesheetResources for Module {
+    fn read(
+        &self,
+        uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        Ok(if self.0 && uri == "module.xsl" {
+            xml_sec::xmldsig::StylesheetResource::Found(
+                format!(
+                    r#"<xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><imported/></xsl:template></xsl:stylesheet>"#
+                )
+                .into_bytes(),
+            )
+        } else {
+            xml_sec::xmldsig::StylesheetResource::Missing { read: 0 }
+        })
+    }
+}
+
+#[test]
+fn a_missing_stylesheet_module_fails_only_its_reference() {
+    // A module the verifier's source lacks is unavailable to that Reference
+    // alone (XMLDSig 1.1 section 3.2.1 validates each Reference on its own),
+    // as an external Reference without caller bytes is: the verification
+    // completes with the Reference unavailable instead of failing outright.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let local = UriTypeSet::NONE.with_external_locations(true, false);
+    let importing = XsltStylesheet::new(format!(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:import href="module.xsl"/></xsl:stylesheet>"#
+    ))
+    .expect("a valid stylesheet");
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(importing));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let with_module: Arc<dyn StylesheetResources> = Arc::new(Module(true));
+    let without_module: Arc<dyn StylesheetResources> = Arc::new(Module(false));
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = local;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&with_module)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("the module is read when signing")
+        .output;
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = local;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .stylesheet_resources(&without_module)
+        .verify(&signed)
+        .expect("a missing module is the Reference's own outcome");
+    assert_eq!(
+        result.status,
+        DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferenceUnavailable { ref_index: 0 })
+    );
+}
+
 /// A source holding one names document at the absolute URI `.0`.
 struct NamesAt(&'static str);
 

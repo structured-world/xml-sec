@@ -2275,7 +2275,10 @@ impl ReferenceProcessingError {
             | Self::Transform(TransformError::Policy(_)) => {
                 Ok(FailureReason::ReferencePolicyViolation { ref_index })
             }
-            Self::UriDereference(TransformError::ExternalResourceUnavailable(_)) => {
+            // A resource the caller's source lacks, the Reference's own or a
+            // stylesheet module of its transforms, is unavailable to it alone.
+            Self::UriDereference(TransformError::ExternalResourceUnavailable(_))
+            | Self::Transform(TransformError::ExternalResourceUnavailable(_)) => {
                 Ok(FailureReason::ReferenceUnavailable { ref_index })
             }
             Self::MissingUri => Ok(FailureReason::ReferenceProcessingFailure { ref_index }),
@@ -6442,6 +6445,7 @@ fn manifest_reference_failure_reason(
     if matches!(
         error,
         ReferenceProcessingError::UriDereference(TransformError::ExternalResourceUnavailable(_))
+            | ReferenceProcessingError::Transform(TransformError::ExternalResourceUnavailable(_))
     ) {
         return Ok(FailureReason::ReferenceUnavailable { ref_index });
     }
