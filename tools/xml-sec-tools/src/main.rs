@@ -62,6 +62,7 @@ commands:
   pedantic-lints TOOLCHAIN...
   pkcs11-tests MODULE [--workspace] ARGS...
   publish-crate PACKAGE
+  release-package TAG
   security-corpus check|report|import LIBXML2_SOURCE DATA_DIR LIBXSLT_SOURCE
   shared-pkix
   wasm-smoke
@@ -97,6 +98,7 @@ fn main() -> ExitCode {
         Some("pedantic-lints") => pedantic_lints::run(args),
         Some("pkcs11-tests") => pkcs11::run(args),
         Some("publish-crate") => publish_crate::run(args),
+        Some("release-package") => publish_crate::release_package(args),
         Some("security-corpus") => security_corpus::run(args),
         Some("shared-pkix") => shared_pkix::run(args),
         Some("wasm-smoke") => wasm_smoke::run(args),

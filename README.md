@@ -92,7 +92,7 @@ a published dependency. C source and binary ABI compatibility are not delivered.
 | Optional XSLT transform | `xslt`: the XMLDSig XSLT transform on the safe-Rust XSLT 1.0 engine, without external resources and within operation-wide XSLT limits |
 | XML encryption | AES-CBC/GCM, RSA-OAEP, AES Key Wrap, opt-in Camellia-CBC/Key Wrap and experimental ChaCha20/Poly1305 profiles, ECDH/X25519/X448/DH, bounded KDFs, referenced ciphertext, nested recipients, and Element/Content replacement |
 | Optional compatibility algorithms | `legacy-algorithms`: MD5/RIPEMD-160 signatures and digests, AES-192, TripleDES-CBC/CMS wrap, and RSA-1.5 transport; library policy denies these by default |
-| XAdES | `xml-sec-xades`, an in-repository workspace crate: B-B, B-T, B-LT and B-LTA validation of verified signatures, including detached, parallel and countersigned ones, over the document's own timestamps and validation material; caller-supplied anchors, TSA policy accuracy, OCSP responders and status; nothing fetched. With `produce`, B-B creation of enveloped, enveloping, internally detached, detached and parallel signatures and countersignatures, over references the caller composes, named objects, a signed `Manifest` whose entries carry their own transforms or one the caller built, or the signature's own `KeyInfo`, with chosen namespace prefixes and placement, B-T augmentation with a TSA token the caller obtains for the request the crate encodes, B-LT augmentation with the certificates, CRLs and OCSP responses the caller supplies, and B-LTA augmentation and repeated archive renewal with TSA tokens the caller obtains, optionally after a `RenewedDigestsV2` of signed `Manifest` objects under a new digest, the ETSI TS 101 903 levels C, X, XL and A and archive renewal over a B-T signature in the EN 319 132-1 Annex A names, B-B signatures in the TS 101 903 V1.1.1, V1.2.2 and pre-EN vocabularies with their signature timestamp and validation values, the pre-EN one further through C, X, XL and A in the TS 101 903 names, and sealing of a B-LT signature with an ETSI TS 119 132-3 evidence record, or a parallel one, over a TSA token the caller obtains, each verified and assessed before it is published |
+| XAdES | [`xml-sec-xades`](https://crates.io/crates/xml-sec-xades), a separate package: B-B, B-T, B-LT and B-LTA validation of verified signatures, including detached, parallel and countersigned ones, over the document's own timestamps and validation material; caller-supplied anchors, TSA policy accuracy, OCSP responders and status; nothing fetched. With `produce`, B-B creation of enveloped, enveloping, internally detached, detached and parallel signatures and countersignatures, over references the caller composes, named objects, a signed `Manifest` whose entries carry their own transforms or one the caller built, or the signature's own `KeyInfo`, with chosen namespace prefixes and placement, B-T augmentation with a TSA token the caller obtains for the request the crate encodes, B-LT augmentation with the certificates, CRLs and OCSP responses the caller supplies, and B-LTA augmentation and repeated archive renewal with TSA tokens the caller obtains, optionally after a `RenewedDigestsV2` of signed `Manifest` objects under a new digest, the ETSI TS 101 903 levels C, X, XL and A and archive renewal over a B-T signature in the EN 319 132-1 Annex A names, B-B signatures in the TS 101 903 V1.1.1, V1.2.2 and pre-EN vocabularies with their signature timestamp and validation values, the pre-EN one further through C, X, XL and A in the TS 101 903 names, and sealing of a B-LT signature with an ETSI TS 119 132-3 evidence record, or a parallel one, over a TSA token the caller obtains, each verified and assessed before it is published |
 | CMS | `cms`: the selected provider behind RFC 3161 timestamp and CMS signature checks |
 | X.509 | Certificate key extraction, chain validation, complete and delta CRLs, required key authorization by default, and typed trust evidence |
 | Key management | Caller-owned named inventory, usage-restricted keys, xmlsec `keys.xml`, encrypted PKCS#8, and bounded RustCrypto-backed PKCS#12 import |
@@ -248,6 +248,11 @@ EU DSS as XAdES-BASELINE-B in every packaging mode. The lifecycle is also run in
 each implementation creates signatures the other augments to B-LTA and renews, every step validated
 by the side that did not make it, with the remaining differences recorded and explained.
 
+XAdES is opt-in. Depending on `xml-sec` alone does not pull in the adapter,
+even with all core features enabled. Add `xml-sec-xades` for validation or
+enable its `produce` feature for signing, augmentation and renewal. The adapter
+declares the compatible core version and has its own release line.
+
 ## Safe-Rust XSLT
 
 [`xml-sec-xslt`](crates/xml-sec-xslt) is an XML-security-neutral XSLT 1.0 compiler and runtime. It
@@ -259,8 +264,8 @@ request host-clock compatibility.
 Resolver authorization also gates cached documents and retained stylesheet dependencies, with
 typed expiry/revocation failures that cannot be hidden by resource fallback.
 
-The engine remains an in-repository workspace crate rather than a separately published package,
-as does `xml-sec-xades`; `xml-sec` is the only crate published to crates.io. Its optional `xslt` feature compiles the same
+The engine remains an in-repository workspace crate rather than a separately published package.
+The optional `xslt` feature of `xml-sec` compiles the same
 engine sources and executes the XMLDSig XSLT transform with them; see
 [XML Digital Signatures](docs/xmldsig.md#xslt-transform). The shared strict byte-decoding and
 lexical source is compiled into `xml-sec` and reused by the internal XSLT workspace crate.
