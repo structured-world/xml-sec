@@ -329,7 +329,7 @@ impl<R: Resolver> Compiler<R> {
                             Some(fragment),
                             state,
                             |state| {
-                                state.charge_local_module_ir(target, base_uri)?;
+                                state.charge_local_module_ir(target)?;
                                 self.compile_module_root(
                                     target,
                                     source_xml,
@@ -439,7 +439,7 @@ impl<R: Resolver> Compiler<R> {
                             Some(fragment),
                             state,
                             |state| {
-                                state.charge_local_module_ir(target, base_uri)?;
+                                state.charge_local_module_ir(target)?;
                                 match stylesheet_module_kind(target)? {
                                     StylesheetModuleKind::Standard { .. } => self
                                         .compile_effective_declarations(
@@ -527,7 +527,7 @@ impl<R: Resolver> Compiler<R> {
                 "stylesheet module fragment identifier must not be empty".into(),
             ));
         }
-        let effective_base = state.static_base(node, base_uri).map(str::to_owned);
+        let effective_base = state.static_base(node).uri.map(|base| base.to_string());
         if let Some(fragment) = fragment
             && resource_href.is_empty()
             && effective_base.as_deref() == base_uri
@@ -930,7 +930,7 @@ impl<R: Resolver> Compiler<R> {
             "strip-space" | "preserve-space" => {
                 state.add_whitespace_declaration(node, precedence)?;
             }
-            "key" => state.add_key_declaration(node, base_uri)?,
+            "key" => state.add_key_declaration(node)?,
             "decimal-format" => {
                 // XSLT 1.0 section 12.3 defines xsl:decimal-format as EMPTY.
                 // https://www.w3.org/TR/1999/REC-xslt-19991116#format-number
@@ -1118,7 +1118,23 @@ pub(crate) struct Variable {
     pub name: ExpandedName,
     pub select: Option<Expression>,
     pub content: InstructionSequence,
-    pub base_uri: Option<String>,
+    pub base_uri: StaticBase,
+}
+
+/// The static base URI of a creating instruction (XSLT 1.0 section 3.2) and
+/// the number of `xml:base` values it was resolved from, which an `xml:base`
+/// refining it in the result continues.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StaticBase {
+    /// Shared by every instruction under the same declaration, and charged once.
+    pub uri: Option<Arc<str>>,
+    pub components: usize,
+}
+
+impl StaticBase {
+    pub(crate) fn as_deref(&self) -> Option<&str> {
+        self.uri.as_deref()
+    }
 }
 /// The in-scope namespace bindings of an expression, indexed by prefix once
 /// so that evaluating it resolves each prefix by binary search rather than
@@ -1199,7 +1215,7 @@ pub(crate) enum Instruction {
     LiteralElement {
         // XSLT 1.0 section 3.2 assigns a constructed node the base URI of its creating
         // stylesheet instruction: https://www.w3.org/TR/1999/REC-xslt-19991116#base-uri
-        base_uri: Option<String>,
+        base_uri: StaticBase,
         name: ExpandedName,
         prefix: Option<String>,
         attributes: Vec<LiteralAttribute>,
@@ -1237,16 +1253,16 @@ pub(crate) enum Instruction {
     },
     CopyOf {
         select: Expression,
-        base_uri: Option<String>,
+        base_uri: StaticBase,
     },
     Copy {
-        base_uri: Option<String>,
+        base_uri: StaticBase,
         body: InstructionSequence,
         attribute_sets: Vec<ExpandedName>,
     },
     Element {
         // Computed and literal result elements share the same creating-instruction rule.
-        base_uri: Option<String>,
+        base_uri: StaticBase,
         name: AttributeValueTemplate,
         namespace: Option<AttributeValueTemplate>,
         namespaces: Vec<(String, String)>,
@@ -1284,7 +1300,7 @@ pub(crate) enum Instruction {
     FunctionResult {
         select: Option<Expression>,
         content: InstructionSequence,
-        base_uri: Option<String>,
+        base_uri: StaticBase,
     },
 }
 
@@ -2224,17 +2240,11 @@ impl CompileState {
         self.static_bases.last().cloned().unwrap_or_default()
     }
 
-    /// The static base URI of `node`, in the module document being compiled
-    /// under `module_base`.
-    fn static_base<'s>(
-        &'s self,
-        node: roxmltree::Node<'_, '_>,
-        module_base: Option<&'s str>,
-    ) -> Option<&'s str> {
+    /// The static base URI of `node`, in the module document being compiled.
+    fn static_base(&self, node: roxmltree::Node<'_, '_>) -> StaticBase {
         self.static_bases
             .last()
-            .and_then(|bases| bases.declared(node))
-            .map_or(module_base, |base| Some(&**base))
+            .map_or_else(StaticBase::default, |bases| bases.of(node))
     }
     fn workspace(&self) -> CompileWorkspace<'_> {
         CompileWorkspace {
@@ -2318,11 +2328,7 @@ impl CompileState {
         self.prepaid_module_passes.insert(document_id, next);
         Ok(())
     }
-    fn charge_local_module_ir(
-        &mut self,
-        target: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
-    ) -> Result<()> {
+    fn charge_local_module_ir(&mut self, target: roxmltree::Node<'_, '_>) -> Result<()> {
         let document_id = self.current_stylesheet_document();
         let key = (document_id, target.id());
         let previous = self.local_module_uses.get(&key).copied();
@@ -2340,7 +2346,6 @@ impl CompileState {
         {
             self.charge_owned(estimate_compiled_owned_bytes_for_nodes(
                 target.descendants(),
-                base_uri,
             ))?;
         }
         if previous.is_none() {
@@ -2446,11 +2451,7 @@ impl CompileState {
         Ok(())
     }
 
-    fn add_key_declaration(
-        &mut self,
-        node: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
-    ) -> Result<()> {
+    fn add_key_declaration(&mut self, node: roxmltree::Node<'_, '_>) -> Result<()> {
         // XSLT 1.0 section 12.2 defines xsl:key with an EMPTY content model.
         // https://www.w3.org/TR/1999/REC-xslt-19991116#key
         require_empty_instruction(node)?;
@@ -2472,7 +2473,7 @@ impl CompileState {
             use_expression: Expression::new(
                 use_expression,
                 node,
-                self.static_base(node, base_uri).map(Arc::from),
+                self.static_base(node).uri,
                 self.current_stylesheet_document(),
                 self.budget.recursion_depth,
                 self.workspace(),
@@ -2937,16 +2938,12 @@ fn validate_attribute_sets_in_sequence(
     Ok(())
 }
 
-fn estimate_compiled_owned_bytes(
-    document: &roxmltree::Document<'_>,
-    module_base_uri: Option<&str>,
-) -> usize {
-    estimate_compiled_owned_bytes_for_nodes(document.descendants(), module_base_uri)
+fn estimate_compiled_owned_bytes(document: &roxmltree::Document<'_>) -> usize {
+    estimate_compiled_owned_bytes_for_nodes(document.descendants())
 }
 
 fn estimate_compiled_owned_bytes_for_nodes<'nodes, 'input: 'nodes>(
     nodes: impl Iterator<Item = roxmltree::Node<'nodes, 'input>>,
-    module_base_uri: Option<&str>,
 ) -> usize {
     nodes.fold(0usize, |total, node| {
         // Compilation retains both a normalized semantic node and, conservatively, one IR
@@ -2972,39 +2969,14 @@ fn estimate_compiled_owned_bytes_for_nodes<'nodes, 'input: 'nodes>(
                     .saturating_add(namespace.name().map_or(0, str::len))
                     .saturating_add(namespace.uri().len())
             });
-            let expression_count = node.attributes().fold(0usize, |count, attribute| {
-                count.saturating_add(
-                    1usize.saturating_add(
-                        attribute
-                            .value()
-                            .bytes()
-                            .filter(|byte| *byte == b'{')
-                            .count(),
-                    ),
-                )
-            });
             // XPath namespace snapshots are charged at their actual construction sites, not
             // once per element: patterns copy them and expressions may share them through Arc.
-            // One shared Arc<str> is retained by all expressions compiled from this node. URL
-            // serialization may percent-encode every byte, so three times the lexical inputs is
-            // a conservative pre-allocation bound that requires no unmetered URI construction.
-            let expression_base_uri_bytes = if expression_count != 0 {
-                node.ancestors()
-                    .filter(roxmltree::Node::is_element)
-                    .filter_map(|ancestor| {
-                        ancestor.attribute(("http://www.w3.org/XML/1998/namespace", "base"))
-                    })
-                    .map(str::len)
-                    .fold(module_base_uri.map_or(0, str::len), usize::saturating_add)
-                    .saturating_mul(3)
-            } else {
-                0
-            };
+            // Static base URIs are shared too, one string per module and per xml:base
+            // declaration, charged once when the module's static bases are resolved.
             structural_bytes
                 .saturating_add(name_bytes)
                 .saturating_add(attribute_bytes)
                 .saturating_add(namespace_bytes)
-                .saturating_add(expression_base_uri_bytes)
         } else {
             structural_bytes.saturating_add(node.text().map_or(0, str::len))
         };
@@ -3068,7 +3040,7 @@ fn with_compiler_document<T>(
 ) -> Result<T> {
     with_frontend_document(xml, state, |document, state| {
         // A full-document estimate prepays one IR copy for every embedded subtree.
-        state.charge_owned(estimate_compiled_owned_bytes(document, base_uri))?;
+        state.charge_owned(estimate_compiled_owned_bytes(document))?;
         state.record_prepaid_module_pass()?;
         with_static_bases(document, base_uri, state, |state| compile(document, state))
     })
@@ -3499,20 +3471,17 @@ impl<'a> CompileContext<'a> {
         self
     }
 
-    /// The static base URI of `node` (XSLT 1.0 section 12.1).
-    fn static_base(&self, node: roxmltree::Node<'_, '_>) -> Option<Arc<str>> {
-        self.static_bases
-            .declared(node)
-            .or(self.static_base_uri.as_ref())
-            .cloned()
-    }
-
-    /// [`Self::static_base`], copied for an instruction that keeps it.
-    fn owned_static_base(&self, node: roxmltree::Node<'_, '_>) -> Option<String> {
-        self.static_bases
-            .declared(node)
-            .or(self.static_base_uri.as_ref())
-            .map(ToString::to_string)
+    /// The static base URI of `node` (XSLT 1.0 section 12.1), shared with every
+    /// other instruction under the same declaration.
+    fn static_base(&self, node: roxmltree::Node<'_, '_>) -> StaticBase {
+        let base = self.static_bases.of(node);
+        if base.uri.is_some() {
+            return base;
+        }
+        StaticBase {
+            uri: self.static_base_uri.clone(),
+            ..base
+        }
     }
 
     fn expression(&self, source: &str, node: roxmltree::Node<'_, '_>) -> Result<Expression> {
@@ -3536,7 +3505,7 @@ impl<'a> CompileContext<'a> {
         {
             base_uri.clone()
         } else {
-            let base_uri = self.static_base(node);
+            let base_uri = self.static_base(node).uri;
             *base_snapshot = Some((node.id(), base_uri.clone()));
             base_uri
         };
@@ -3648,7 +3617,7 @@ fn parse_semantic_document_metered(
     let projected_bytes = with_frontend_document(xml, state, |parsed, _state| {
         Ok(xml
             .len()
-            .saturating_add(estimate_compiled_owned_bytes(parsed, base_uri))
+            .saturating_add(estimate_compiled_owned_bytes(parsed))
             .saturating_add(
                 base_uri
                     .map_or(0, str::len)
@@ -3808,6 +3777,12 @@ fn parse_stylesheet_version(version: &str) -> Result<f64> {
 #[derive(Debug, Default)]
 struct StaticBases {
     entries: HashMap<roxmltree::NodeId, (Arc<str>, usize)>,
+    /// The module's own base URI, shared by every instruction without a declaration.
+    module_base: Option<Arc<str>>,
+    /// The `xml:base` values the module's own base URI was resolved from.
+    module_components: usize,
+    /// The table's own storage, released when the document's compilation ends;
+    /// the URIs stay charged while the compiled instructions may share them.
     owned_bytes: usize,
 }
 
@@ -3821,7 +3796,13 @@ impl StaticBases {
             .descendants()
             .filter(|node| node.is_element() && node.attribute((XML_NS, "base")).is_some())
             .count();
-        let mut bases = Self::default();
+        state.charge_owned(module_base.map_or(0, str::len))?;
+        // The document's own declarations continue the values its base resolved.
+        let mut bases = Self {
+            module_base: module_base.map(Arc::from),
+            module_components: state.document_base_components(),
+            ..Self::default()
+        };
         if declaring == 0 {
             return Ok(bases);
         }
@@ -3831,8 +3812,6 @@ impl StaticBases {
         bases.entries.try_reserve(declaring).map_err(|error| {
             Error::Static(format!("failed to reserve xml:base storage: {error}"))
         })?;
-        // The document's own declarations continue the values its base resolved.
-        let inherited_by_document = state.document_base_components();
         for element in document.descendants().filter(roxmltree::Node::is_element) {
             let Some(reference) = element.attribute((XML_NS, "base")) else {
                 continue;
@@ -3840,17 +3819,35 @@ impl StaticBases {
             let inherited = element
                 .parent()
                 .and_then(|parent| bases.nearest(parent))
-                .map(|(base, components)| (Arc::clone(base), components));
-            let (base, components) = match &inherited {
-                // At most one per open element, so bounded by the nesting depth.
-                Some((base, components)) => (Some(&**base), *components + 1),
-                None => (module_base, inherited_by_document + 1),
+                .map(|(base, components)| (Arc::clone(base), *components));
+            let (base, inherited_components) = match &inherited {
+                Some((base, components)) => (Some(&**base), *components),
+                None => (module_base, bases.module_components),
             };
-            let resolved = state
+            let components = inherited_components.checked_add(1).ok_or(Error::Budget {
+                kind: BudgetKind::XmlBaseComponents,
+                limit: state.budget.xml_base.components,
+                actual: usize::MAX,
+            })?;
+            // A resolved URI is at most its base and reference joined by one
+            // separator (RFC 3986 section 5.2.3): admit that before building it.
+            let bound = base
+                .map_or(0, str::len)
+                .checked_add(reference.len())
+                .and_then(|bytes| bytes.checked_add(1))
+                .ok_or_else(|| state.workspace().overflow())?;
+            state.charge_owned(bound)?;
+            let resolved = match state
                 .parse_work
-                .resolve_xml_base(base, reference, components)?;
-            state.charge_owned(resolved.len())?;
-            bases.owned_bytes += resolved.len();
+                .resolve_xml_base(base, reference, components)
+            {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    state.release_owned(bound);
+                    return Err(error);
+                }
+            };
+            state.release_owned(bound - resolved.len());
             bases
                 .entries
                 .insert(element.id(), (Arc::from(resolved), components));
@@ -3868,10 +3865,20 @@ impl StaticBases {
             .find_map(|ancestor| self.entries.get(&ancestor.id()))
     }
 
-    /// The base `node`'s own or inherited `xml:base` gives it, if any; without
-    /// one its static base is its module's.
-    fn declared(&self, node: roxmltree::Node<'_, '_>) -> Option<&Arc<str>> {
-        self.nearest(node).map(|(base, _)| base)
+    /// The static base URI of `node` (XSLT 1.0 section 12.1): the one its own
+    /// or inherited `xml:base` gives it, or its module's, with the values it
+    /// was resolved from.
+    fn of(&self, node: roxmltree::Node<'_, '_>) -> StaticBase {
+        match self.nearest(node) {
+            Some((uri, components)) => StaticBase {
+                uri: Some(Arc::clone(uri)),
+                components: *components,
+            },
+            None => StaticBase {
+                uri: self.module_base.clone(),
+                components: self.module_components,
+            },
+        }
     }
 }
 
@@ -3977,7 +3984,7 @@ fn compile_function_result(
         .attribute("select")
         .map(|value| context.expression(value, node))
         .transpose()?;
-    let base_uri = context.owned_static_base(node);
+    let base_uri = context.static_base(node);
     let body = compile_sequence(node.children(), context)?;
     if select.is_some() && !body.is_empty() {
         return Err(Error::Static(
@@ -4203,7 +4210,7 @@ fn compile_element(
     context: &CompileContext<'_>,
 ) -> Result<Instruction> {
     Ok(Instruction::Element {
-        base_uri: context.owned_static_base(node),
+        base_uri: context.static_base(node),
         name: parse_avt(required_attr(node, "name")?, node, context)?,
         namespace: node
             .attribute("namespace")
@@ -4273,11 +4280,11 @@ fn compile_instruction(
             require_empty_instruction(node)?;
             Instruction::CopyOf {
                 select: context.expression(required_attr(node, "select")?, node)?,
-                base_uri: context.owned_static_base(node),
+                base_uri: context.static_base(node),
             }
         }
         "copy" => Instruction::Copy {
-            base_uri: context.owned_static_base(node),
+            base_uri: context.static_base(node),
             body: sequence()?,
             attribute_sets: qname_list_attr(node, "use-attribute-sets")?,
         },
@@ -4639,7 +4646,7 @@ fn compile_literal_element(
         .transpose()?
         .unwrap_or_default();
     Ok(Instruction::LiteralElement {
-        base_uri: context.owned_static_base(node),
+        base_uri: context.static_base(node),
         name: ExpandedName::new(node.tag_name().namespace(), node.tag_name().name()),
         prefix,
         attributes,
@@ -4855,7 +4862,7 @@ fn compile_variable(
         .attribute("select")
         .map(|value| context.expression(value, node))
         .transpose()?;
-    let base_uri = context.owned_static_base(node);
+    let base_uri = context.static_base(node);
     let body = compile_sequence(node.children(), context)?;
     if select.is_some() && !body.is_empty() {
         return Err(Error::Static(

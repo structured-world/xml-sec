@@ -633,6 +633,80 @@ fn a_literal_elements_base_counts_toward_the_limit_beneath_it() {
     );
 }
 
+// An xml:base refining a result element's base continues the values its
+// creating instruction's static base was resolved from, wherever the element
+// sits in the result (XSLT 1.0 section 3.2): under a one-component limit a
+// computed xml:base on an element created under a template's xml:base is the
+// second, while one with nothing inherited is the first.
+#[test]
+fn a_computed_bases_count_continues_its_instructions_base() {
+    let refining = |template_base: &str| {
+        Transform::Xslt(
+            XsltStylesheet::new(format!(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"{template_base}><xsl:element name="out"><xsl:attribute name="xml:base">b/</xsl:attribute></xsl:element></xsl:template></xsl:stylesheet>"#
+            ))
+            .expect("a valid stylesheet"),
+        )
+    };
+    let mut narrow = VerificationPolicy::default();
+    narrow.resources.max_xml_base_components = 1;
+    run(refining(""), &narrow, ChainUsage::default(), None)
+        .expect("a relative base with nothing inherited is one component");
+    let error = run(
+        refining(r#" xml:base="https://example.org/a/""#),
+        &narrow,
+        ChainUsage::default(),
+        None,
+    )
+    .expect_err("the computed xml:base is the second component");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XML_BASE_COMPONENTS,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+}
+
+// A copied element's own xml:base refines the base URI the copy takes, the
+// xsl:copy-of instruction's for a top-level copy: under a one-component limit
+// it is the second component when that instruction's base already has one.
+#[test]
+fn a_copied_bases_count_continues_the_copy_instructions_base() {
+    let copying = |instruction_base: &str| {
+        Transform::Xslt(
+            XsltStylesheet::new(format!(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><xsl:copy-of select="document('')/*/*[local-name() = 'item']"{instruction_base}/></xsl:template><item xmlns="urn:items" xml:base="b/"/></xsl:stylesheet>"#
+            ))
+            .expect("a valid stylesheet"),
+        )
+    };
+    let mut narrow = VerificationPolicy::default();
+    narrow.resources.max_xml_base_components = 1;
+    run(copying(""), &narrow, ChainUsage::default(), None)
+        .expect("the copied xml:base alone is one component");
+    let error = run(
+        copying(r#" xml:base="https://example.org/a/""#),
+        &narrow,
+        ChainUsage::default(),
+        None,
+    )
+    .expect_err("the copied xml:base is the second component");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XML_BASE_COMPONENTS,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+}
+
 /// A document whose internal subset declares the entity `n`.
 const DECLARING: &str = "<!DOCTYPE names [<!ENTITY n 'a'>]><names><name>&n;</name></names>";
 

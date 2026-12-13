@@ -4945,6 +4945,9 @@ fn expand_xinclude_document_in_chain(
         .node(source.root())
         .and_then(|node| node.base_uri.clone());
     let mut output = Document::empty(base_uri);
+    // The copy keeps the root's base URI, and with it the values it was resolved from.
+    let output_root = output.root();
+    output.set_xml_base_components(output_root, source.xml_base_components(source.root()));
     let mut principal_mapping = HashMap::with_capacity(source_nodes);
     principal_mapping.insert(source.root(), output.root());
     let mut pending = Vec::with_capacity(source_nodes.saturating_sub(1));

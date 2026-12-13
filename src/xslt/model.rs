@@ -1517,6 +1517,8 @@ impl Document {
         }
         let target = self.push(parent, source.kind.clone(), source.base_uri.clone());
         self.nodes[target.0].source_line = source.source_line;
+        // The copy keeps the source's base URI, and with it the values it was resolved from.
+        self.nodes[target.0].base_components = source.base_components;
         Some(target)
     }
 
@@ -2885,6 +2887,14 @@ impl StreamParseMeter<'_> {
         Ok(())
     }
 
+    /// The component limit of the parse's XML Base limits; none without a work meter.
+    fn xml_base_component_limit(&self) -> usize {
+        self.entity_expansion
+            .parse_work
+            .as_deref()
+            .map_or(usize::MAX, |work| work.xml_base_remaining().components)
+    }
+
     /// Resolve an element's `xml:base` within the parse's XML Base limits; a
     /// parse without a work meter resolves it unbounded.
     fn resolve_xml_base(
@@ -3239,8 +3249,13 @@ fn project_staged_element<'a>(
         attributes.iter().find(|attribute| {
             attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
         }) {
-        // At most one per open element, so bounded by the nesting depth.
-        let components = inherited_components + 1;
+        // The document's base may carry any count its caller gave; one that
+        // cannot grow is past every component limit.
+        let components = inherited_components.checked_add(1).ok_or(Error::Budget {
+            kind: BudgetKind::XmlBaseComponents,
+            limit: meter.xml_base_component_limit(),
+            actual: usize::MAX,
+        })?;
         let resolved =
             meter.resolve_xml_base(inherited_base.as_deref(), &attribute.value, components)?;
         (Some(resolved), components)

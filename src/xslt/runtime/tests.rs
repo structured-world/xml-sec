@@ -959,7 +959,7 @@ fn output_parent_stack_charges_capacity_growth() {
     );
 
     let previous = execution
-        .enter_result_tree(None, true)
+        .enter_result_tree(&super::StaticBase::default(), true)
         .expect("temporary tree fits");
     let temporary_charge = super::metered_document_owned_bytes(&execution.result)
         + execution.output_stack_reserved_owned_bytes;

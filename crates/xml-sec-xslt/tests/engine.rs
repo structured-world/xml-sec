@@ -324,6 +324,30 @@ fn unparsed_entities_are_charged_to_the_parse() {
 }
 
 #[test]
+fn an_inherited_count_that_cannot_grow_is_refused_as_the_component_limit() {
+    // A caller may pass any inherited count; one the stylesheet's own
+    // xml:base cannot add to is past every component limit, and is refused
+    // as that limit rather than overflowing.
+    let stylesheet = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xml:base="b/"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet>"#;
+    let compiled = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 16, 256, 4 << 20),
+    )
+    .base_components(usize::MAX)
+    .compile(stylesheet, Some("https://example.org/a/"));
+    assert!(
+        matches!(
+            compiled,
+            Err(Error::Budget {
+                kind: BudgetKind::XmlBaseComponents,
+                ..
+            })
+        ),
+        "{compiled:?}"
+    );
+}
+
+#[test]
 fn a_loaded_documents_parse_draws_on_the_work_ceiling() {
     // The caller pays for parsing a document() target from the same remainder as
     // for executing: under a ceiling below their sum the execution is refused
