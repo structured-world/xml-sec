@@ -40,7 +40,9 @@ pub(super) use parameters::{Expression as ExpressionParameter, Filter as FilterP
 use parameters::{Instruction, View as InstructionView};
 pub(crate) use relationship::validate_edition as validate_relationship_chain;
 pub use relationship::{RELATIONSHIP_TRANSFORM_URI, RelationshipSelector};
-pub use stylesheet::{StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources};
+pub use stylesheet::{
+    StylesheetResource, StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
+};
 #[cfg(feature = "xslt")]
 pub use xslt::XsltStylesheet;
 

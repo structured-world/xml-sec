@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::super::stylesheet::{
-    StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
+    StylesheetResource, StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
 };
 use structured_asn1::memory::{Memory, MemoryAccount};
 
@@ -295,16 +295,21 @@ impl Resolver for Access {
         let most = self
             .per_resource
             .min(self.remaining.load(Ordering::Acquire));
-        let bytes = match self.source.read(&uri, purpose, most) {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => return Err(Error::ResourceNotFound { uri }),
+        let (bytes, read) = match self.source.read(&uri, purpose, most) {
+            Ok(StylesheetResource::Found(bytes)) => {
+                let read = bytes.len();
+                (Some(bytes), read)
+            }
+            // The octets a failed read transferred are spent as a found
+            // resource's are, so failing reads stay within the limits.
+            Ok(StylesheetResource::Missing { read }) => (None, read),
             Err(StylesheetResourceRefused) => {
                 self.refuse(CALLER);
                 return Err(denied());
             }
         };
-        if bytes.len() > most {
-            self.oversize.store(bytes.len(), Ordering::Release);
+        if read > most {
+            self.oversize.store(read, Ordering::Release);
             self.refuse(OVERSIZE);
             return Err(Error::Resolver {
                 uri,
@@ -313,8 +318,11 @@ impl Resolver for Access {
         }
         // The engine reads on the calling thread, one resource at a time, so
         // the remainder read above is still the remainder here.
-        self.remaining.fetch_sub(bytes.len(), Ordering::AcqRel);
-        self.taken.fetch_add(bytes.len(), Ordering::AcqRel);
+        self.remaining.fetch_sub(read, Ordering::AcqRel);
+        self.taken.fetch_add(read, Ordering::AcqRel);
+        let Some(bytes) = bytes else {
+            return Err(Error::ResourceNotFound { uri });
+        };
         if let Err(error) = self.check_xml(&bytes) {
             if let Ok(mut held) = self.xml_refusal.lock() {
                 held.get_or_insert(error);

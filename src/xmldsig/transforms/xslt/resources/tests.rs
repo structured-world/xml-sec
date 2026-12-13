@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::policy::{PolicyViolation, VerificationPolicy, resource_name};
 use crate::xmldsig::transforms::{
-    ChainUsage, StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
-    Transform, XsltStylesheet, execute_transforms_resuming,
+    ChainUsage, StylesheetResource, StylesheetResourcePurpose, StylesheetResourceRefused,
+    StylesheetResources, Transform, XsltStylesheet, execute_transforms_resuming,
 };
 use crate::xmldsig::types::TransformData;
 use crate::xmldsig::{ExternalUriLocation, TransformError, UriTypeSet};
@@ -17,6 +17,8 @@ use crate::xmldsig::{ExternalUriLocation, TransformError, UriTypeSet};
 #[derive(Default)]
 struct Catalog {
     resources: BTreeMap<String, Vec<u8>>,
+    /// Resources whose read fails after transferring this many octets.
+    failing: BTreeMap<String, usize>,
     refuse: bool,
     reads: AtomicUsize,
     last: std::sync::Mutex<Option<(String, StylesheetResourcePurpose, usize)>>,
@@ -37,14 +39,20 @@ impl StylesheetResources for Catalog {
         uri: &str,
         purpose: StylesheetResourcePurpose,
         most: usize,
-    ) -> Result<Option<Vec<u8>>, StylesheetResourceRefused> {
+    ) -> Result<StylesheetResource, StylesheetResourceRefused> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         *self.last.lock().expect("the catalog's own record") =
             Some((uri.to_owned(), purpose, most));
         if self.refuse {
             return Err(StylesheetResourceRefused);
         }
-        Ok(self.resources.get(uri).cloned())
+        if let Some(&read) = self.failing.get(uri) {
+            return Ok(StylesheetResource::Missing { read });
+        }
+        Ok(self.resources.get(uri).cloned().map_or(
+            StylesheetResource::Missing { read: 0 },
+            StylesheetResource::Found,
+        ))
     }
 }
 
@@ -390,6 +398,73 @@ fn resources_together_are_held_to_the_total_only() {
         serialized("<out><name>a</name><name>b</name><name>a</name><name>b</name></out>")
     );
     assert_eq!(usage.external_resource_bytes, 2 * NAMES.len());
+}
+
+// Octets a source transferred before its read failed are spent: the missing
+// resource selects nothing, but the octets count against the total, so a
+// later read is offered only what remains and repeated failing reads cannot
+// transfer more than the total.
+#[test]
+fn octets_of_a_failed_read_count_against_the_total() {
+    let partial = 30;
+    let mut catalog = Catalog::with("names.xml", NAMES);
+    catalog.failing.insert("broken.xml".to_owned(), partial);
+    let catalog = Arc::new(catalog);
+    let source: Arc<dyn StylesheetResources> = catalog.clone();
+    let mut policy = granting(EXTERNAL);
+    let total = 4 * NAMES.len();
+    policy.resources.max_external_resource_total_bytes = total;
+    let both = Transform::Xslt(
+        XsltStylesheet::new(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 <xsl:template match="/"><out><xsl:copy-of select="document('broken.xml')//name"/><xsl:copy-of select="document('names.xml')//name"/></out></xsl:template>
+               </xsl:stylesheet>"#,
+        )
+        .expect("a valid stylesheet"),
+    );
+    let (output, usage) =
+        run(both, &policy, ChainUsage::default(), Some(&source)).expect("the chain runs");
+    assert_eq!(
+        output,
+        serialized("<out><name>a</name><name>b</name></out>")
+    );
+    assert_eq!(usage.external_resource_bytes, partial + NAMES.len());
+    assert_eq!(
+        catalog
+            .last
+            .lock()
+            .expect("the catalog's own record")
+            .as_ref()
+            .map(|(_, _, most)| *most),
+        Some(total - partial)
+    );
+
+    // A failed read that went past what the operation could take is the
+    // resource being longer than that: refused by the limit.
+    let mut catalog = Catalog::default();
+    catalog
+        .failing
+        .insert("broken.xml".to_owned(), NAMES.len() + 1);
+    let source: Arc<dyn StylesheetResources> = Arc::new(catalog);
+    let mut policy = granting(EXTERNAL);
+    policy.resources.max_external_resource_bytes = NAMES.len();
+    let error = run(
+        reading("broken.xml"),
+        &policy,
+        ChainUsage::default(),
+        Some(&source),
+    )
+    .expect_err("the failed read went past the limit");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::EXTERNAL_RESOURCE_BYTES,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
 }
 
 /// A document whose internal subset declares the entity `n`.

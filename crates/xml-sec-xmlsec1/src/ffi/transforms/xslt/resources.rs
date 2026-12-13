@@ -11,7 +11,9 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use xml_sec::xmldsig::{StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources};
+use xml_sec::xmldsig::{
+    StylesheetResource, StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
+};
 use xml_sec_libxslt::ffi::check_read;
 use xml_sec_libxslt::security::{ReadDecision, SecurityPrefs};
 
@@ -79,7 +81,7 @@ impl StylesheetResources for CallbackSource {
         uri: &str,
         _purpose: StylesheetResourcePurpose,
         most: usize,
-    ) -> Result<Option<Vec<u8>>, StylesheetResourceRefused> {
+    ) -> Result<StylesheetResource, StylesheetResourceRefused> {
         // SAFETY: the block the preferences were copied from; a caller's
         // check in it is the caller's function.
         match unsafe { check_read(&self.prefs, self.block, uri) } {
@@ -98,9 +100,12 @@ impl StylesheetResources for CallbackSource {
             let end = most
                 .checked_add(1)
                 .map_or(bytes.len(), |room| room.min(bytes.len()));
-            return Ok(Some(bytes[..end].to_vec()));
+            return Ok(StylesheetResource::Found(bytes[..end].to_vec()));
         }
         // SAFETY: an operation runs while the callback list is unchanged.
-        Ok(unsafe { read_bounded(uri, most) })
+        Ok(match unsafe { read_bounded(uri, most) } {
+            Ok(bytes) => StylesheetResource::Found(bytes),
+            Err(read) => StylesheetResource::Missing { read },
+        })
     }
 }

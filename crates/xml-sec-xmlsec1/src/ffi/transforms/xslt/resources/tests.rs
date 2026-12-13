@@ -7,6 +7,7 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use xml_sec::xmldsig::StylesheetResource::{self, Found};
 use xml_sec::xmldsig::{StylesheetResourcePurpose, StylesheetResourceRefused};
 use xml_sec_libxslt::ffi as prefs;
 use xml_sec_libxslt::security::SecurityOption;
@@ -55,6 +56,15 @@ unsafe extern "C" fn failing_read(
     -1
 }
 
+/// Gives the first ten octets of [`NAMES`], then fails.
+unsafe extern "C" fn breaking_read(context: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int {
+    if AT.load(Ordering::Relaxed) >= 10 {
+        return -1;
+    }
+    // SAFETY: as `read`'s contract.
+    unsafe { read(context, buffer, len.min(10)) }
+}
+
 unsafe extern "C" fn close(_context: *mut c_void) -> c_int {
     0
 }
@@ -89,7 +99,7 @@ fn close_library() {
     shutdown();
 }
 
-fn read_through(uri: &str, most: usize) -> Result<Option<Vec<u8>>, StylesheetResourceRefused> {
+fn read_through(uri: &str, most: usize) -> Result<StylesheetResource, StylesheetResourceRefused> {
     // SAFETY: no supplied bytes; the source is used here alone.
     let source = unsafe { source(None) };
     source.read(uri, StylesheetResourcePurpose::Document, most)
@@ -141,10 +151,10 @@ fn an_uninitialized_library_refuses_every_read() {
 fn an_allowed_file_read_goes_through_the_callbacks() {
     library(read);
     allow(SecurityOption::ReadFile);
-    assert_eq!(read_through("names.xml", 1024), Ok(Some(NAMES.to_vec())));
+    assert_eq!(read_through("names.xml", 1024), Ok(Found(NAMES.to_vec())));
     assert_eq!(
         read_through("file:///data/names.xml", 1024),
-        Ok(Some(NAMES.to_vec()))
+        Ok(Found(NAMES.to_vec()))
     );
     assert_eq!(
         read_through("http://example.com/names.xml", 1024),
@@ -160,12 +170,12 @@ fn an_allowed_file_read_goes_through_the_callbacks() {
 fn the_read_stops_one_octet_past_the_allowance() {
     library(read);
     allow(SecurityOption::ReadFile);
-    assert_eq!(read_through("names.xml", 4), Ok(Some(NAMES[..5].to_vec())));
+    assert_eq!(read_through("names.xml", 4), Ok(Found(NAMES[..5].to_vec())));
     assert_eq!(
         read_through("names.xml", NAMES.len()),
-        Ok(Some(NAMES.to_vec()))
+        Ok(Found(NAMES.to_vec()))
     );
-    assert_eq!(read_through("names.xml", 0), Ok(Some(NAMES[..1].to_vec())));
+    assert_eq!(read_through("names.xml", 0), Ok(Found(NAMES[..1].to_vec())));
     close_library();
 }
 
@@ -175,8 +185,25 @@ fn the_read_stops_one_octet_past_the_allowance() {
 fn a_failing_callback_leaves_the_resource_missing() {
     library(failing_read);
     allow(SecurityOption::ReadFile);
-    assert_eq!(read_through("names.xml", 1024), Ok(None));
+    assert_eq!(
+        read_through("names.xml", 1024),
+        Ok(StylesheetResource::Missing { read: 0 })
+    );
     assert_eq!(OPENED.load(Ordering::Relaxed), 1);
+    close_library();
+}
+
+// A callback failing after it gave octets leaves the resource missing, and
+// the source reports the octets it transferred, so the core charges them to
+// the operation's external-resource limits.
+#[test]
+fn a_callback_failing_midway_reports_what_it_transferred() {
+    library(breaking_read);
+    allow(SecurityOption::ReadFile);
+    assert_eq!(
+        read_through("names.xml", 1024),
+        Ok(StylesheetResource::Missing { read: 10 })
+    );
     close_library();
 }
 
@@ -207,7 +234,7 @@ fn a_callers_check_decides_the_read() {
     assert_eq!(set, 0);
     assert_eq!(
         read_through("file:///data/my%20names.xml", 1024),
-        Ok(Some(NAMES.to_vec()))
+        Ok(Found(NAMES.to_vec()))
     );
     assert_eq!(
         read_through("other.xml", 1024),

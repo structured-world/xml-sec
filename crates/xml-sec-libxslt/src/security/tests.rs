@@ -93,6 +93,40 @@ fn a_url_with_a_scheme_separator_that_is_no_uri_fails() {
     }
 }
 
+// The authority must parse as RFC 3986 section 3.2 says before its path is
+// taken: libxml2's xmlParseURI rejects a non-digit port, an unclosed or
+// malformed IP literal and a reg-name holding a gen-delim, so xsltCheckRead
+// fails rather than checking a path the URI does not have.
+#[test]
+fn a_url_whose_authority_is_malformed_fails() {
+    for url in [
+        "file://host:bad/x",
+        "file://host:80x/x",
+        "file://[::1/x",
+        "file://[::1]x/x",
+        "file://ho[st/x",
+        "file://a@b@c/x",
+        "https://example.org:8o/a.xml",
+    ] {
+        assert_eq!(read_target(url), None, "{url}");
+    }
+    // Well-formed authorities still yield their path.
+    for (url, path) in [
+        ("file://host:8080/x", b"/x".as_slice()),
+        ("file://user:pw@host/x", b"/x"),
+        ("file://[::1]:80/x", b"/x"),
+        ("file://[v1.x]/x", b"/x"),
+        ("file://host:/x", b"/x"),
+        ("file://%41host/x", b"/x"),
+    ] {
+        assert_eq!(
+            read_target(url),
+            Some((SecurityOption::ReadFile, Some(path.to_vec()))),
+            "{url}"
+        );
+    }
+}
+
 // The values are libxslt's xsltSecurityOption: 1 to 5, nothing else.
 #[test]
 fn option_values_are_libxslts() {

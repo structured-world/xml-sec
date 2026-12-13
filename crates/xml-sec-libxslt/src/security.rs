@@ -171,10 +171,61 @@ fn parse_uri(uri: &str) -> Option<(Option<&str>, Option<Vec<u8>>)> {
     };
     let hierarchy = rest.split(['?', '#']).next().unwrap_or_default();
     let path = match hierarchy.strip_prefix("//") {
-        Some(authority) => authority.find('/').map_or("", |slash| &authority[slash..]),
+        Some(rest) => {
+            let end = rest.find('/').unwrap_or(rest.len());
+            if !is_authority(&rest[..end]) {
+                return None;
+            }
+            &rest[end..]
+        }
         None => hierarchy,
     };
     Some((scheme, (!path.is_empty()).then(|| unescape(path))))
+}
+
+/// `[ userinfo "@" ] host [ ":" port ]`, RFC 3986 section 3.2, with the
+/// percent escapes already checked: libxml2's `xmlParse3986Authority` refuses
+/// anything else, so the URI has no path to check.
+/// <https://www.rfc-editor.org/rfc/rfc3986#section-3.2>
+fn is_authority(authority: &str) -> bool {
+    // userinfo = *( unreserved / pct-encoded / sub-delims / ":" ), section 3.2.1
+    let host_port = match authority.split_once('@') {
+        Some((userinfo, rest)) if userinfo.bytes().all(|byte| reg_name(byte) || byte == b':') => {
+            rest
+        }
+        Some(_) => return false,
+        None => authority,
+    };
+    // IP-literal = "[" ( IPv6address / IPvFuture ) "]", section 3.2.2; both
+    // forms use only hex digits, unreserved, sub-delims and ":".
+    let port = if let Some(literal) = host_port.strip_prefix('[') {
+        let Some((inside, rest)) = literal.split_once(']') else {
+            return false;
+        };
+        if inside.is_empty() || !inside.bytes().all(|byte| reg_name(byte) || byte == b':') {
+            return false;
+        }
+        match rest.strip_prefix(':') {
+            Some(port) => port,
+            None if rest.is_empty() => "",
+            None => return false,
+        }
+    } else {
+        // reg-name = *( unreserved / pct-encoded / sub-delims ), section 3.2.2
+        let (host, port) = host_port.split_once(':').unwrap_or((host_port, ""));
+        if !host.bytes().all(reg_name) {
+            return false;
+        }
+        port
+    };
+    // port = *DIGIT, section 3.2.3
+    port.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// An octet of `reg-name`: unreserved, sub-delims or part of a
+/// percent escape (`%` and the hex digits after it), RFC 3986 section 3.2.2.
+fn reg_name(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=%".contains(&byte)
 }
 
 /// Whether `byte` may appear unescaped in a URI reference: unreserved,

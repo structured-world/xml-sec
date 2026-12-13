@@ -582,9 +582,10 @@ impl xml_sec::xmldsig::StylesheetResources for Names {
         uri: &str,
         _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
         _most: usize,
-    ) -> Result<Option<Vec<u8>>, xml_sec::xmldsig::StylesheetResourceRefused> {
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok((uri == "names.xml").then(|| b"<names><name>a</name></names>".to_vec()))
+        Ok(names_at(uri, "names.xml"))
     }
 }
 
@@ -669,8 +670,18 @@ impl xml_sec::xmldsig::StylesheetResources for NamesAt {
         uri: &str,
         _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
         _most: usize,
-    ) -> Result<Option<Vec<u8>>, xml_sec::xmldsig::StylesheetResourceRefused> {
-        Ok((uri == self.0).then(|| b"<names><name>a</name></names>".to_vec()))
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        Ok(names_at(uri, self.0))
+    }
+}
+
+/// The names document when `uri` is `at`, otherwise a missing resource.
+fn names_at(uri: &str, at: &str) -> xml_sec::xmldsig::StylesheetResource {
+    if uri == at {
+        xml_sec::xmldsig::StylesheetResource::Found(b"<names><name>a</name></names>".to_vec())
+    } else {
+        xml_sec::xmldsig::StylesheetResource::Missing { read: 0 }
     }
 }
 

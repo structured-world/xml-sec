@@ -41,7 +41,8 @@ pub struct StylesheetResourceRefused;
 ///
 /// ```
 /// use xml_sec::xmldsig::transforms::{
-///     StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
+///     StylesheetResource, StylesheetResourcePurpose, StylesheetResourceRefused,
+///     StylesheetResources,
 /// };
 ///
 /// struct Catalog;
@@ -52,26 +53,29 @@ pub struct StylesheetResourceRefused;
 ///         uri: &str,
 ///         _purpose: StylesheetResourcePurpose,
 ///         _most: usize,
-///     ) -> Result<Option<Vec<u8>>, StylesheetResourceRefused> {
-///         Ok((uri == "names.xml").then(|| b"<names><name>a</name></names>".to_vec()))
+///     ) -> Result<StylesheetResource, StylesheetResourceRefused> {
+///         Ok(if uri == "names.xml" {
+///             StylesheetResource::Found(b"<names><name>a</name></names>".to_vec())
+///         } else {
+///             StylesheetResource::Missing { read: 0 }
+///         })
 ///     }
 /// }
 ///
 /// let catalog = Catalog;
 /// assert_eq!(
 ///     catalog.read("names.xml", StylesheetResourcePurpose::Document, 64),
-///     Ok(Some(b"<names><name>a</name></names>".to_vec()))
+///     Ok(StylesheetResource::Found(b"<names><name>a</name></names>".to_vec()))
 /// );
 /// assert_eq!(
 ///     catalog.read("other.xml", StylesheetResourcePurpose::Document, 64),
-///     Ok(None)
+///     Ok(StylesheetResource::Missing { read: 0 })
 /// );
 /// ```
 pub trait StylesheetResources: Send + Sync {
-    /// The octets of the resource `uri` names, read for `purpose`, of which
-    /// the operation can take `most`; `Ok(None)` when the source has no such
-    /// resource. A `document()` of an unavailable resource is the empty
-    /// node-set (XSLT 1.0 section 12.1); an unavailable module fails the
+    /// The resource `uri` names, read for `purpose`, of which the operation
+    /// can take `most` octets. A `document()` of a missing resource is the
+    /// empty node-set (XSLT 1.0 section 12.1); a missing module fails the
     /// stylesheet.
     ///
     /// # Errors
@@ -81,5 +85,21 @@ pub trait StylesheetResources: Send + Sync {
         uri: &str,
         purpose: StylesheetResourcePurpose,
         most: usize,
-    ) -> Result<Option<Vec<u8>>, StylesheetResourceRefused>;
+    ) -> Result<StylesheetResource, StylesheetResourceRefused>;
+}
+
+/// What a [`StylesheetResources`] read gives the operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StylesheetResource {
+    /// The resource's octets; more than `most` refuses it.
+    Found(Vec<u8>),
+    /// The source has no such resource, or its read failed after
+    /// transferring `read` octets. Those octets count against the
+    /// operation's external-resource limits as a found resource's do, so
+    /// failing reads cannot transfer more than the limits allow; more than
+    /// `most` refuses the resource as too long.
+    Missing {
+        /// Octets transferred before the read failed.
+        read: usize,
+    },
 }

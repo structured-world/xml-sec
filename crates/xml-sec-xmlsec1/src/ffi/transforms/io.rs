@@ -237,26 +237,29 @@ unsafe fn find_callbacks(uri: *const c_char) -> *mut IoCallbacks {
 
 /// The octets of `uri` read through the most recently registered callbacks
 /// that match it, at most `most` and one more, so a longer resource shows as
-/// longer without being read to its end. `None` when no set matches, the
-/// open fails or a read fails, as libxml2's loader then loads nothing.
+/// longer without being read to its end. `Err` with the octets transferred
+/// before it failed when no set matches, the open fails or a read fails, as
+/// libxml2's loader then loads nothing.
 ///
 /// # Safety
 /// Called while the callback list is not changed (libxmlsec1 registers
 /// callbacks only during initialization).
-pub(crate) unsafe fn read_bounded(uri: &str, most: usize) -> Option<Vec<u8>> {
+pub(crate) unsafe fn read_bounded(uri: &str, most: usize) -> Result<Vec<u8>, usize> {
     if !callbacks_live() {
-        return None;
+        return Err(0);
     }
-    let text = std::ffi::CString::new(uri).ok()?;
+    let text = std::ffi::CString::new(uri).map_err(|_| 0usize)?;
     // SAFETY: a NUL-terminated URI; a found set is a registered one, copied
     // so a later change of the list leaves this read alone.
-    let set = *unsafe { find_callbacks(text.as_ptr()).as_ref() }?;
+    let set = *unsafe { find_callbacks(text.as_ptr()).as_ref() }.ok_or(0usize)?;
     // Registration requires every callback.
-    let (open, read, close) = (set.open?, set.read?, set.close?);
+    let (Some(open), Some(read), Some(close)) = (set.open, set.read, set.close) else {
+        return Err(0);
+    };
     // SAFETY: the caller's open callback, given the NUL-terminated URI.
     let context = unsafe { open(text.as_ptr()) };
     if context.is_null() {
-        return None;
+        return Err(0);
     }
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -285,7 +288,10 @@ pub(crate) unsafe fn read_bounded(uri: &str, most: usize) -> Option<Vec<u8>> {
     // SAFETY: the context the open callback returned, closed once. Its
     // failure loses no octet already read.
     unsafe { close(context) };
-    outcome.map(|()| bytes)
+    match outcome {
+        Some(()) => Ok(bytes),
+        None => Err(bytes.len()),
+    }
 }
 
 /// The state of an input-URI transform: its own copy of the callbacks
