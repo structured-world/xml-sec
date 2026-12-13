@@ -13,6 +13,8 @@ release_commits = "^(feat|fix|perf|refactor|docs)(\\([^)]+\\))?!?:"
 
 [[package]]
 name = "xml-sec"
+# Keep public session types on the same release line when the core changes.
+version_group = "xml"
 release = true
 git_release_enable = true
 git_tag_enable = true
@@ -20,6 +22,7 @@ git_tag_name = "v{{ version }}"
 
 [[package]]
 name = "xml-sec-xades"
+version_group = "xml"
 release = true
 git_release_enable = true
 git_release_latest = false
