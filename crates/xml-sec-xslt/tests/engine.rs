@@ -10195,6 +10195,11 @@ fn document_fragments_share_one_physical_resource_cache_entry() {
 /// The text `select` gives over a source document, with `a.xml` and `b.xml`
 /// granted.
 fn value_with_granted_documents(select: &str) -> Result<String, Error> {
+    reads_with_granted_documents(select).0
+}
+
+/// As [`value_with_granted_documents`], with the number of resources read.
+fn reads_with_granted_documents(select: &str) -> (Result<String, Error>, usize) {
     let resolver = Arc::new(CountingResolver::default());
     {
         let mut resources = resolver.resources.lock().expect("resolver mutex");
@@ -10207,7 +10212,7 @@ fn value_with_granted_documents(select: &str) -> Result<String, Error> {
     )
     .compile(
         &format!(
-            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="{select}"/></xsl:template></xsl:stylesheet>"#
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common" xmlns:dyn="http://exslt.org/dynamic"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="{select}"/></xsl:template></xsl:stylesheet>"#
         ),
         Some("memory:main.xsl"),
     )
@@ -10215,14 +10220,42 @@ fn value_with_granted_documents(select: &str) -> Result<String, Error> {
     let result = stylesheet.execute(
         &Document::parse("<source/>", None).expect("source parses"),
         &Parameters::new(),
-        resolver,
+        resolver.clone(),
         ExecutionOptions {
             budget: execution_budget(1024),
             initial_mode: None,
             initial_template: None,
         },
-    )?;
-    Ok(String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"))
+    );
+    let value = result
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+    (value, resolver.calls.load(Ordering::Relaxed))
+}
+
+#[test]
+fn an_extension_argument_in_a_skipped_branch_reads_nothing() {
+    // An extension call's argument is read only when the evaluation reaches
+    // the call: a branch the expression skips asks for no resource.
+    for select in [
+        "true() or count(exsl:node-set(document('a.xml')))",
+        "false() and count(exsl:node-set(document('a.xml')))",
+        "true() or dyn:evaluate(&quot;count(document('a.xml'))&quot;)",
+        "true() or count(exsl:node-set(exsl:node-set(document('a.xml'))))",
+    ] {
+        let (value, reads) = reads_with_granted_documents(select);
+        assert_eq!(reads, 0, "{select}: {value:?}");
+        assert!(value.is_ok(), "{select}: {value:?}");
+    }
+    // A reached call still reads and sees the loaded nodes.
+    for select in [
+        "false() or count(exsl:node-set(document('a.xml'))/a) = 1",
+        "false() or dyn:evaluate(&quot;count(document('a.xml')/a)&quot;) = 1",
+        "false() or count(exsl:node-set(exsl:node-set(document('a.xml')))/a) = 1",
+    ] {
+        let (value, reads) = reads_with_granted_documents(select);
+        assert_eq!(value.ok().as_deref(), Some("true"), "{select}");
+        assert_eq!(reads, 1, "{select}");
+    }
 }
 
 #[test]

@@ -1442,13 +1442,18 @@ impl Expression {
         })
     }
 
+    /// An expression over `source` in this one's context, its function
+    /// library included.
     pub(crate) fn derived(&self, source: impl Into<String>) -> Self {
-        Self::from_parts(
-            source.into(),
-            self.namespaces.clone(),
-            self.static_base_uri.clone(),
-            self.stylesheet_document,
-        )
+        Self {
+            reads_documents: self.reads_documents,
+            ..Self::from_parts(
+                source.into(),
+                self.namespaces.clone(),
+                self.static_base_uri.clone(),
+                self.stylesheet_document,
+            )
+        }
     }
 
     pub(crate) fn generated(source: impl Into<String>, namespaces: Vec<(String, String)>) -> Self {
