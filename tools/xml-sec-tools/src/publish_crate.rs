@@ -40,11 +40,7 @@ fn published(run: &mut impl Run, package: &str, version: &str) -> Result<bool, S
     Ok(run.combined(&query)?.0.success())
 }
 
-pub(crate) fn execute(
-    run: &mut impl Run,
-    package: &str,
-    mut wait: impl FnMut(),
-) -> Result<(), Failure> {
+fn workspace(run: &mut impl Run) -> Result<Value, Failure> {
     let metadata = Step::new(
         "workspace metadata",
         "cargo",
@@ -52,8 +48,49 @@ pub(crate) fn execute(
     );
     let (status, text) = run.stdout(&metadata)?;
     crate::repo::require(status)?;
-    let metadata: Value =
-        serde_json::from_str(&text).map_err(|error| format!("cargo metadata: {error}"))?;
+    Ok(serde_json::from_str(&text).map_err(|error| format!("cargo metadata: {error}"))?)
+}
+
+/// GitHub dispatches one event per tag, in no guaranteed order. Wait before
+/// obtaining the short-lived publishing token, never publish a sibling here.
+fn prepare(run: &mut impl Run, tag: &str, mut wait: impl FnMut()) -> Result<&'static str, Failure> {
+    let metadata = workspace(run)?;
+    let core = version(&metadata, "xml-sec").ok_or("missing xml-sec manifest")?;
+    if tag.strip_prefix('v') == Some(core.as_str()) {
+        return Ok("xml-sec");
+    }
+    let adapter = version(&metadata, "xml-sec-xades").ok_or("missing xml-sec-xades manifest")?;
+    if tag.strip_prefix("xml-sec-xades-v") != Some(adapter.as_str()) {
+        return Err(format!("release tag {tag} does not match a package version").into());
+    }
+    for attempt in 1..=ATTEMPTS {
+        if published(run, "xml-sec", &core)? {
+            return Ok("xml-sec-xades");
+        }
+        if attempt < ATTEMPTS {
+            eprintln!("Waiting for xml-sec {core} on crates.io ({attempt}/{ATTEMPTS})");
+            wait();
+        }
+    }
+    Err(format!("xml-sec {core} is not visible on crates.io").into())
+}
+
+pub(crate) fn release_package(args: impl Iterator<Item = String>) -> Result<(), Failure> {
+    let args: Vec<_> = args.collect();
+    let [tag] = args.as_slice() else {
+        return Err("usage: release-package TAG".into());
+    };
+    let package = prepare(&mut System, tag, || std::thread::sleep(INTERVAL))?;
+    println!("{package}");
+    Ok(())
+}
+
+pub(crate) fn execute(
+    run: &mut impl Run,
+    package: &str,
+    mut wait: impl FnMut(),
+) -> Result<(), Failure> {
+    let metadata = workspace(run)?;
     let version = version(&metadata, package)
         .ok_or_else(|| format!("workspace package {package} was not found"))?;
     if published(run, package, &version)? {
