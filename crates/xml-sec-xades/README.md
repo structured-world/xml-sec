@@ -5,9 +5,8 @@ Validate XAdES baseline signatures from B-B through B-LTA over an
 The adapter uses the authenticated references and signer evidence from
 that session rather than parsing the document a second time.
 
-```toml
-[dependencies]
-xml-sec-xades = "0.1"
+```sh
+cargo add xml-sec-xades
 ```
 
 For verification with `no_std` and `alloc`, disable default features, select

@@ -6,7 +6,7 @@ semver_check = false
 git_release_enable = false
 git_tag_enable = false
 changelog_update = true
-pr_name = "chore(release): xml-sec {{ version }}"
+pr_name = "chore(release): {% if package and version %}{{ package }} {{ version }}{% else %}xml-sec and xml-sec-xades{% endif %}"
 publish = false
 release_always = false
 release_commits = "^(feat|fix|perf|refactor|docs)(\\([^)]+\\))?!?:"
@@ -17,6 +17,14 @@ release = true
 git_release_enable = true
 git_tag_enable = true
 git_tag_name = "v{{ version }}"
+
+[[package]]
+name = "xml-sec-xades"
+release = true
+git_release_enable = true
+git_release_latest = false
+git_tag_enable = true
+git_tag_name = "xml-sec-xades-v{{ version }}"
 
 [changelog]
 commit_parsers = [
