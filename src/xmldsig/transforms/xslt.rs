@@ -78,9 +78,12 @@ pub(super) struct ParsedStylesheet {
     inherited: String,
     /// Offset in `document` just after the stylesheet element's name.
     at: usize,
-    /// The effective `xml:base` of the `<Transform>`, which the specification
-    /// semantics compiles the stylesheet under (XSLT 1.0 section 12.1).
-    base: Option<String>,
+    /// The `xml:base` values of the `<Transform>` and its ancestors, outermost
+    /// first, as written: the specification semantics compiles the
+    /// stylesheet under their effective base (XSLT 1.0 section 12.1),
+    /// resolved within the running operation's XML Base limits; the
+    /// libxmlsec1 semantics never resolve them.
+    bases: Vec<String>,
 }
 
 impl ParsedStylesheet {
@@ -159,7 +162,7 @@ impl<'a> XsltParameter<'a> {
                 source.capacity()
                     + parsed.document.capacity()
                     + parsed.inherited.capacity()
-                    + parsed.base.as_ref().map_or(0, String::capacity)
+                    + parsed.bases_capacity()
             }
             _ => 0,
         }
@@ -180,17 +183,25 @@ impl<'a> XsltParameter<'a> {
             return Ok(None);
         }
         match self {
-            Self::Stylesheet(stylesheet) => Ok(stylesheet
-                .parsed
-                .as_ref()
-                .and_then(|parsed| parsed.base.as_deref())
-                .map(Cow::Borrowed)),
+            Self::Stylesheet(XsltStylesheet {
+                parsed: Some(parsed),
+                ..
+            }) => crate::c14n::xml_base::resolve_xml_base_chain(&parsed.bases, budget),
+            Self::Stylesheet(_) => Ok(None),
             Self::Transform(transform) => {
                 crate::c14n::xml_base::effective_xml_base(transform, budget)
-                    .map(|base| base.map(Cow::Owned))
-                    .map_err(super::super::uri::map_xml_base_resolution_error)
             }
         }
+        .map(|base| base.map(Cow::Owned))
+        .map_err(super::super::uri::map_xml_base_resolution_error)
+    }
+}
+
+impl ParsedStylesheet {
+    /// The bytes the kept `xml:base` values hold.
+    fn bases_capacity(&self) -> usize {
+        self.bases.capacity() * std::mem::size_of::<String>()
+            + self.bases.iter().map(String::capacity).sum::<usize>()
     }
 }
 
@@ -279,16 +290,21 @@ impl XsltStylesheet {
     /// Caller-provided markup is borrowed unchanged. Parsed parameters include
     /// inherited namespace declarations and `xml:space`, so the returned markup
     /// can be passed to [`Self::new`] outside its original signature document.
+    /// The base URI the stylesheet inherited from its `<Transform>` is context
+    /// of where it is placed, not markup: placed elsewhere, its relative
+    /// references resolve against the base of the new place (XML Base
+    /// section 4), and its own `xml:base`, kept as written, against that.
     #[must_use]
     pub fn source(&self) -> std::borrow::Cow<'_, str> {
         self.markup()
     }
 
-    /// Markup that means the same stylesheet in any `<Transform>`.
+    /// Markup that compiles to the same stylesheet in any `<Transform>`.
     ///
     /// A parsed stylesheet may use namespaces declared on its original ancestors and
     /// entities of its original DTD; its serialization carries them, with references
-    /// replaced, so it needs neither.
+    /// replaced, so it needs neither. Its inherited base URI is the placement's,
+    /// as [`Self::source`] says.
     pub(crate) fn markup(&self) -> std::borrow::Cow<'_, str> {
         match &self.parsed {
             Some(parsed) => parsed.text(XsltStylesheetSemantics::Specification),
@@ -846,22 +862,55 @@ impl ParsedStylesheet {
             &crate::c14n::scratch::Native,
         )
         .map_err(|error| error.with_held(inherited.text.capacity()))?;
-        let base = if inheritance == Inheritance::Omit {
-            None
+        let held = inherited.text.capacity() + document.text.capacity();
+        let bases = if inheritance == Inheritance::Omit {
+            Vec::new()
         } else {
-            crate::c14n::xml_base::effective_xml_base(
-                transform,
-                &crate::c14n::xml_base::XmlBaseResolutionBudget::default(),
-            )
-            .map_err(super::super::uri::map_xml_base_resolution_error)?
+            inherited_bases(transform, limit - held, work).map_err(|error| error.with_held(held))?
         };
         Ok(Self {
             document: document.text,
             inherited: inherited.text,
             at,
-            base,
+            bases,
         })
     }
+}
+
+/// The `xml:base` values of `transform` and its ancestors, outermost first,
+/// copied as written within `limit` bytes; `work` pays for each element
+/// before it is read.
+fn inherited_bases<W: FnMut(usize) -> Result<(), TransformError>>(
+    transform: crate::xml::dom::Node<'_, '_>,
+    limit: usize,
+    work: &mut W,
+) -> Result<Vec<String>, Unavailable> {
+    let mut bases = Vec::new();
+    let mut held = 0usize;
+    let mut node = Some(transform);
+    while let Some(element) = node {
+        work(element.attributes().len() + 1)?;
+        if let Some(base) = crate::c14n::xml_base::own_xml_base(element) {
+            let slot = std::mem::size_of::<String>();
+            held = held
+                .checked_add(base.len())
+                .and_then(|held| held.checked_add(slot))
+                .ok_or(usize::MAX)?;
+            if held > limit {
+                return Err(Unavailable::Exceeds(held));
+            }
+            let refused =
+                |_| TransformError::from(structured_asn1::memory::MemoryError::LimitExceeded);
+            bases.try_reserve_exact(1).map_err(refused)?;
+            let mut value = String::new();
+            value.try_reserve_exact(base.len()).map_err(refused)?;
+            value.push_str(base);
+            bases.push(value);
+        }
+        node = element.parent().filter(crate::xml::dom::Node::is_element);
+    }
+    bases.reverse();
+    Ok(bases)
 }
 
 fn serialize_inherited<W: FnMut(usize) -> Result<(), TransformError>, S: TransformScratch>(
@@ -1848,9 +1897,17 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     // subtracted from it.
     let allowance = &budget.xslt;
     let input_storage = input.storage();
+    // The base the stylesheet compiles under is held from here until the
+    // transform ends, beside what the parameter carries.
+    let base = parameter.base(semantics, budget.xml_base_resolution())?;
+    let base_bytes = base.as_ref().map_or(0, |base| match base {
+        std::borrow::Cow::Owned(base) => base.capacity(),
+        std::borrow::Cow::Borrowed(_) => 0,
+    });
     let carried = parameter
         .carried_bytes()
         .checked_add(input_storage)
+        .and_then(|carried| carried.checked_add(base_bytes))
         .ok_or_else(|| allowance.workspace_error(usize::MAX))?;
     let available = allowance
         .max_workspace
@@ -1872,7 +1929,6 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
         .max_workspace
         .checked_sub(carried + decoded)
         .ok_or_else(|| allowance.workspace_error(carried.saturating_add(decoded)))?;
-    let base = parameter.base(semantics, budget.xml_base_resolution())?;
     // Query-owned text and lexical preflight precede the opaque native lease:
     // both allocate and charge through the same current Work, never a new account.
     let stylesheet = parameter

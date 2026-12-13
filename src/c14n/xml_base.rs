@@ -133,6 +133,44 @@ pub(crate) fn effective_xml_base(
         .map_err(|error| native_policy_error(&error))
 }
 
+/// The non-empty `xml:base` `element` declares itself.
+#[cfg(feature = "xslt")]
+pub(crate) fn own_xml_base<'a>(element: Node<'a, '_>) -> Option<&'a str> {
+    xml_base_value(element)
+}
+
+/// The effective base of the `xml:base` values `bases`, outermost first, as
+/// [`effective_xml_base`] resolves the same values read from the tree, with
+/// the same charges to `budget`; `None` when there are none.
+#[cfg(feature = "xslt")]
+pub(crate) fn resolve_xml_base_chain(
+    bases: &[String],
+    budget: &XmlBaseResolutionBudget,
+) -> Result<Option<String>, XmlBaseResolutionError> {
+    let resolve = || -> Result<Option<String>, C14nError> {
+        for (count, base) in bases.iter().rev().enumerate() {
+            budget
+                .check_components(count + 1)
+                .map_err(super::serialize::map_xml_base_error)?;
+            budget
+                .charge_bytes(base.len())
+                .map_err(super::serialize::map_xml_base_error)?;
+        }
+        let Some((first, rest)) = bases.split_first() else {
+            return Ok(None);
+        };
+        budget
+            .charge_bytes(first.len())
+            .map_err(super::serialize::map_xml_base_error)?;
+        let mut effective = first.clone();
+        for relative in rest {
+            effective = resolve_uri_with_budget_in(&effective, relative, budget, &Native)?;
+        }
+        Ok(Some(effective))
+    };
+    resolve().map_err(|error| native_policy_error(&error))
+}
+
 pub(super) fn compute_effective_xml_base_in<S: Scratch, D: DomStorage>(
     start: Node<'_, '_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,

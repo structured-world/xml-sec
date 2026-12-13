@@ -278,6 +278,112 @@ fn parsed_source_round_trips_inherited_namespaces() {
     );
 }
 
+/// An XSLT `<Transform>` under `depth` ancestors that each declare a relative
+/// `xml:base`, below one absolute one.
+fn transform_under_bases(depth: usize) -> String {
+    let mut xml = String::from(r#"<r xml:base="https://example.org/">"#);
+    for _ in 0..depth {
+        xml.push_str(r#"<a xml:base="d/">"#);
+    }
+    write!(
+        xml,
+        r#"<Transforms xmlns="http://www.w3.org/2000/09/xmldsig#"><Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet></Transform></Transforms>"#,
+        super::super::XSLT_TRANSFORM_URI
+    )
+    .expect("writing to a string");
+    for _ in 0..depth {
+        xml.push_str("</a>");
+    }
+    xml.push_str("</r>");
+    xml
+}
+
+fn parsed_under(xml: &str) -> Result<XsltStylesheet, TransformError> {
+    let document = Document::parse(xml).expect("valid markup");
+    let transforms = document
+        .descendants()
+        .find(|node| node.tag_name().name() == "Transforms")
+        .expect("a Transforms element");
+    let Some(Transform::Xslt(parsed)) = super::super::parse_transforms(transforms)?.pop() else {
+        panic!("expected XSLT stylesheet");
+    };
+    Ok(parsed)
+}
+
+#[test]
+fn an_inherited_base_is_resolved_under_the_operations_limits_when_it_is_used() {
+    // Reading the stylesheet does not resolve its inherited XML Base: a chain
+    // past the implementation's component ceiling still parses, since the
+    // libxmlsec1 semantics never use it. Executing under the specification
+    // semantics resolves it within the operation's own XML Base limits.
+    parsed_under(&transform_under_bases(
+        crate::hard_limits::XML_BASE_COMPONENT_CEILING + 1,
+    ))
+    .expect("reading the stylesheet resolves no base");
+
+    let parsed = parsed_under(&transform_under_bases(2)).expect("a short chain parses");
+    run(&TransformExecutionBudget::default(), &parsed, b"<doc/>")
+        .expect("the default limits admit the chain");
+    let resources = ResourcePolicy {
+        max_xml_base_components: 2,
+        ..ResourcePolicy::default()
+    };
+    let error = run(
+        &TransformExecutionBudget::from_resources(&resources),
+        &parsed,
+        b"<doc/>",
+    )
+    .expect_err("three inherited bases are past the operation's limit");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XML_BASE_COMPONENTS,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn the_resolved_base_is_held_in_the_workspace() {
+    // The base a stylesheet compiles under is a copy the transform holds from
+    // its start, beside what the parameter carries: a workspace one byte short
+    // of both refuses the transform before anything else is held, and reports
+    // both.
+    let base = format!("https://example.org/{}", "p".repeat(4096));
+    let xml = format!(
+        r#"<r xml:base="{base}"><Transforms xmlns="http://www.w3.org/2000/09/xmldsig#"><Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet></Transform></Transforms></r>"#,
+        super::super::XSLT_TRANSFORM_URI
+    );
+    let parsed = parsed_under(&xml).expect("the stylesheet parses");
+    let carried = super::XsltParameter::Stylesheet(&parsed).carried_bytes();
+    let resources = ResourcePolicy {
+        max_xslt_workspace_bytes: carried + base.len() - 1,
+        ..ResourcePolicy::default()
+    };
+    let error = run(
+        &TransformExecutionBudget::from_resources(&resources),
+        &parsed,
+        b"<doc/>",
+    )
+    .expect_err("the base does not fit beside what the stylesheet carries");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XSLT_WORKSPACE_BYTES,
+                actual,
+                ..
+            // The copy holds the base, with at most its growth's spare room.
+            }) if actual >= carried + base.len() && actual < carried + 2 * base.len()
+        ),
+        "{error:?} (carried {carried}, base {})",
+        base.len()
+    );
+}
+
 #[test]
 fn implicit_c14n_input_holds_no_octets_in_the_xslt_workspace() {
     use structured_asn1::memory::{Memory, MemoryAccount};
