@@ -349,8 +349,7 @@ fn xpath_compile_workspace_covers_patterns_keys_and_avts() {
             r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">{body}</xsl:stylesheet>"#
         );
         let document = roxmltree::Document::parse(&xml).expect("XML parses");
-        let required =
-            parser_workspace_bytes(&xml) + estimate_compiled_owned_bytes(&document, None);
+        let required = parser_workspace_bytes(&xml) + estimate_compiled_owned_bytes(&document);
         assert!(matches!(
             Compiler::new(
                 Arc::new(crate::NoResolver),
@@ -520,7 +519,7 @@ fn local_binding_index_reserves_and_releases_compile_workspace() {
         false,
         1,
         16,
-        None,
+        (None, Rc::default()),
         StylesheetDocumentId::PRINCIPAL,
         workspace,
         UnboundPrefixLists::Reject,
@@ -545,7 +544,7 @@ fn local_binding_index_reserves_and_releases_compile_workspace() {
         false,
         1,
         16,
-        None,
+        (None, Rc::default()),
         StylesheetDocumentId::PRINCIPAL,
         constrained,
         UnboundPrefixLists::Reject,
@@ -748,8 +747,7 @@ fn embedded_modules_charge_only_additional_ir_copies() {
         .descendants()
         .find(|node| node.attribute("id") == Some("target"))
         .expect("embedded module exists");
-    let additional_ir =
-        estimate_compiled_owned_bytes_for_nodes(embedded.descendants(), Some("memory:main.xsl"));
+    let additional_ir = estimate_compiled_owned_bytes_for_nodes(embedded.descendants());
     assert!(
         min_local - min_baseline < additional_ir / 2,
         "embedded include needs {min_local} owned bytes, unreferenced source needs {min_baseline}, IR estimate {additional_ir}"
@@ -1051,7 +1049,7 @@ fn expressions_on_one_node_share_their_namespace_snapshot() {
         false,
         0,
         8,
-        Some("memory:shared-base/"),
+        (Some("memory:shared-base/"), Rc::default()),
         StylesheetDocumentId::PRINCIPAL,
         CompileWorkspace {
             limit: 16_384,
@@ -1206,7 +1204,7 @@ fn semantic_projection_reserves_the_second_parser_workspace() {
     let parsed = roxmltree::Document::parse(xml).expect("test stylesheet parses");
     let retained = xml
         .len()
-        .saturating_add(estimate_compiled_owned_bytes(&parsed, None));
+        .saturating_add(estimate_compiled_owned_bytes(&parsed));
     let parser_workspace = parser_workspace_bytes(xml);
     let mut state = CompileState::new(
         CompileBudget::new(
@@ -1219,7 +1217,7 @@ fn semantic_projection_reserves_the_second_parser_workspace() {
     );
 
     assert!(matches!(
-        parse_semantic_document_metered(xml, None, &mut state),
+        parse_semantic_document_metered(xml, (None, 0), &mut state),
         Err(Error::Budget {
             kind: BudgetKind::OwnedBytes,
             ..

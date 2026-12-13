@@ -22,5 +22,8 @@ passes back, and keeps the application-wide default block.
   with -1 or null, as libxslt refuses them.
 - The default block is kept in an atomic pointer, so setting it while another
   thread reads it is not a data race.
-- No function calls a check function: the XSLT engine reads no file or URL,
-  so nothing asks a check for a decision.
+- `check_read` is the only caller of a check function. It calls the
+  caller's function from the block it was handed, with the block pointer the
+  caller gives it, a null transformation context and a value it built as a
+  NUL-terminated string (or null) that outlives the call, as libxslt calls
+  it; the function is the caller's (guarantee 3).

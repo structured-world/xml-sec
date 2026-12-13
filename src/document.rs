@@ -245,6 +245,9 @@ pub(crate) struct XmlParseWorkBudget {
     remaining: Cell<usize>,
     #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
     maximum: usize,
+    /// The work charges admitted; a refusal admits nothing, though it ends the allowance.
+    #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+    admitted: Cell<usize>,
     /// Only XML Security operations own a budget; DOM and C14N graphs have none.
     #[cfg(not(any(feature = "xmldsig", feature = "xmlenc")))]
     uninhabited: core::convert::Infallible,
@@ -256,16 +259,18 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(resources.max_xml_parse_work_bytes),
             maximum: resources.max_xml_parse_work_bytes,
+            admitted: Cell::new(0),
         }
     }
 
     /// The allowance of an operation that has `remaining` of its `maximum`
     /// left, so a refusal reports the operation's whole consumption.
-    #[cfg(all(feature = "xmldsig", feature = "owned-tree"))]
+    #[cfg(any(all(feature = "xmldsig", feature = "owned-tree"), feature = "xslt"))]
     pub(crate) fn within(maximum: usize, remaining: usize) -> Self {
         Self {
             remaining: Cell::new(remaining.min(maximum)),
             maximum,
+            admitted: Cell::new(0),
         }
     }
 
@@ -281,7 +286,15 @@ impl XmlParseWorkBudget {
             });
         };
         self.remaining.set(remaining);
+        // Admitted charges are at most the allowance they came from.
+        self.admitted.set(self.admitted.get() + bytes);
         Ok(())
+    }
+
+    /// The parser work this allowance admitted, refusals excluded.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn admitted(&self) -> usize {
+        self.admitted.get()
     }
 
     /// Refuse work the remaining allowance cannot hold, charging nothing: the
@@ -314,11 +327,18 @@ impl XmlParseWorkBudget {
         self.remaining.get()
     }
 
+    /// The operation's whole allowance.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn maximum(&self) -> usize {
+        self.maximum
+    }
+
     #[cfg(all(test, any(feature = "xmldsig", feature = "xmlenc")))]
     fn with_limit(maximum: usize) -> Self {
         Self {
             remaining: Cell::new(maximum),
             maximum,
+            admitted: Cell::new(0),
         }
     }
 
@@ -328,6 +348,7 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(usize::MAX),
             maximum: usize::MAX,
+            admitted: Cell::new(0),
         }
     }
 
@@ -4138,10 +4159,14 @@ impl<S: NameStorage> LimitRun<'_, S> {
             match event {
                 PreflightEvent::DocType(doctype) => {
                     self.counter.markup();
-                    if collect_doctype
-                        && self.settings.allow_dtd
-                        && let Some(doctype) = doctype
-                    {
+                    // A document's own declaration is refused where the input
+                    // policy refuses DTDs, as its parse would refuse it.
+                    if collect_doctype && !self.settings.allow_dtd {
+                        return Err(XmlDocumentError::Parse(
+                            crate::xml::dom::ParseError::DtdDetected,
+                        ));
+                    }
+                    if collect_doctype && let Some(doctype) = doctype {
                         return Ok(Some(doctype));
                     }
                 }

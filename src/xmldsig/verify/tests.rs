@@ -5046,6 +5046,23 @@ fn unavailable_detached_payload_does_not_hide_a_valid_signature() {
 }
 
 #[test]
+fn a_missing_stylesheet_module_of_a_manifest_reference_is_unavailable() {
+    // A module the caller's source lacks makes a Manifest Reference
+    // unavailable, as a SignedInfo Reference without caller bytes is, not a
+    // processing failure of its content.
+    assert_eq!(
+        manifest_reference_failure_reason(
+            ReferenceProcessingError::Transform(TransformError::ExternalResourceUnavailable(
+                "module.xsl".into()
+            )),
+            3
+        )
+        .ok(),
+        Some(FailureReason::ReferenceUnavailable { ref_index: 3 })
+    );
+}
+
+#[test]
 fn an_external_fragment_fails_only_its_own_reference() {
     // A fragment of an external resource is refused, but the refusal belongs
     // to that Reference: verification reports it and processes the others,

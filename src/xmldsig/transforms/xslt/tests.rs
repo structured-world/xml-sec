@@ -1,6 +1,6 @@
 use super::super::{
-    Transform, TransformData, TransformError, TransformExecutionBudget, TransformOptions,
-    execute_transforms_with_options_and_budget,
+    StylesheetBinding, Transform, TransformData, TransformError, TransformExecutionBudget,
+    TransformOptions, execute_transforms_with_options_and_budget,
 };
 use super::XsltStylesheet;
 use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
@@ -34,7 +34,7 @@ fn a_resumed_allowance_keeps_each_kind_apart() {
     // XPath evaluations, the first counter, spent 8 of 10.
     spent.work[0] = 8;
     earlier.resume(&spent).expect("within the limit");
-    let budget = earlier.execution_budget(0);
+    let budget = earlier.execution_budget(0, 0);
     assert_eq!(budget.xpath_evaluations, 2);
     assert_eq!(budget.xpath_operations, 10);
     assert_eq!(earlier.spent(), spent);
@@ -278,6 +278,187 @@ fn parsed_source_round_trips_inherited_namespaces() {
     );
 }
 
+/// An XSLT `<Transform>` under `depth` ancestors that each declare a relative
+/// `xml:base`, below one absolute one.
+fn transform_under_bases(depth: usize) -> String {
+    let mut xml = String::from(r#"<r xml:base="https://example.org/">"#);
+    for _ in 0..depth {
+        xml.push_str(r#"<a xml:base="d/">"#);
+    }
+    write!(
+        xml,
+        r#"<Transforms xmlns="http://www.w3.org/2000/09/xmldsig#"><Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet></Transform></Transforms>"#,
+        super::super::XSLT_TRANSFORM_URI
+    )
+    .expect("writing to a string");
+    for _ in 0..depth {
+        xml.push_str("</a>");
+    }
+    xml.push_str("</r>");
+    xml
+}
+
+fn parsed_under(xml: &str) -> Result<XsltStylesheet, TransformError> {
+    let document = Document::parse(xml).expect("valid markup");
+    let transforms = document
+        .descendants()
+        .find(|node| node.tag_name().name() == "Transforms")
+        .expect("a Transforms element");
+    let Some(Transform::Xslt(parsed)) = super::super::parse_transforms(transforms)?.pop() else {
+        panic!("expected XSLT stylesheet");
+    };
+    Ok(parsed)
+}
+
+#[test]
+fn an_inherited_base_is_resolved_under_the_operations_limits_when_it_is_used() {
+    // Reading the stylesheet does not resolve its inherited XML Base: a chain
+    // past the implementation's component ceiling still parses, since the
+    // libxmlsec1 semantics never use it. Executing under the specification
+    // semantics resolves it within the operation's own XML Base limits.
+    parsed_under(&transform_under_bases(
+        crate::hard_limits::XML_BASE_COMPONENT_CEILING + 1,
+    ))
+    .expect("reading the stylesheet resolves no base");
+
+    let parsed = parsed_under(&transform_under_bases(2)).expect("a short chain parses");
+    run(&TransformExecutionBudget::default(), &parsed, b"<doc/>")
+        .expect("the default limits admit the chain");
+    let resources = ResourcePolicy {
+        max_xml_base_components: 2,
+        ..ResourcePolicy::default()
+    };
+    let error = run(
+        &TransformExecutionBudget::from_resources(&resources),
+        &parsed,
+        b"<doc/>",
+    )
+    .expect_err("three inherited bases are past the operation's limit");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XML_BASE_COMPONENTS,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_stylesheets_own_bases_count_after_those_its_transform_inherits() {
+    // The stylesheet's xml:base continues the chain its Transform inherits:
+    // one inherited value and one on the stylesheet are two components, past a
+    // one-component limit, however the chain is split between them.
+    let xml = |own: &str| {
+        format!(
+            r#"<r xml:base="https://example.org/a/"><Transforms xmlns="{}"><Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"{own}><xsl:template match="/"><out/></xsl:template></xsl:stylesheet></Transform></Transforms></r>"#,
+            super::super::XMLDSIG_NS,
+            super::super::XSLT_TRANSFORM_URI
+        )
+    };
+    let budget = TransformExecutionBudget::from_resources(&ResourcePolicy {
+        max_xml_base_components: 1,
+        ..ResourcePolicy::default()
+    });
+    let inherited = parsed_under(&xml("")).expect("the stylesheet parses");
+    run(&budget, &inherited, b"<doc/>").expect("one component is within the limit");
+    let continued = parsed_under(&xml(r#" xml:base="b/""#)).expect("the stylesheet parses");
+    let error = run(&budget, &continued, b"<doc/>")
+        .expect_err("the stylesheet's xml:base is the second component");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XML_BASE_COMPONENTS,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn copying_the_inherited_bases_is_paid_as_serialization_work() {
+    // Reading a stylesheet copies the xml:base values its Transform
+    // inherits; the copy is work of the serialization like the markup it
+    // writes, so the least XSLT work that reads it grows with the copy.
+    let parse_within = |base: &str, work: usize| {
+        let xml = format!(
+            r#"<r xml:base="https://example.org/{base}"><Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"/></Transform></r>"#,
+            super::super::XSLT_TRANSFORM_URI
+        );
+        let document = Document::parse(&xml).expect("valid markup");
+        let transform = document
+            .root_element()
+            .first_child()
+            .expect("the Transform element");
+        let allowance = super::Allowance::new(&ResourcePolicy {
+            max_xslt_work: work,
+            ..ResourcePolicy::default()
+        });
+        XsltStylesheet::from_parsed(transform, &allowance).is_ok()
+    };
+    let least = |base: &str| {
+        let (mut low, mut high) = (0usize, 1usize << 20);
+        assert!(parse_within(base, high), "ample work reads the stylesheet");
+        while low + 1 < high {
+            let middle = low + (high - low) / 2;
+            if parse_within(base, middle) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        high
+    };
+    let length = 4096;
+    let grown = least(&"p".repeat(length)) - least("");
+    assert!(
+        grown >= length,
+        "a {length}-byte base raised the work by {grown}"
+    );
+}
+
+#[test]
+fn the_resolved_base_is_held_in_the_workspace() {
+    // The base a stylesheet compiles under is a copy the transform holds from
+    // its start, beside what the parameter carries: a workspace one byte short
+    // of both refuses the transform before anything else is held, and reports
+    // both.
+    let base = format!("https://example.org/{}", "p".repeat(4096));
+    let xml = format!(
+        r#"<r xml:base="{base}"><Transforms xmlns="http://www.w3.org/2000/09/xmldsig#"><Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet></Transform></Transforms></r>"#,
+        super::super::XSLT_TRANSFORM_URI
+    );
+    let parsed = parsed_under(&xml).expect("the stylesheet parses");
+    let carried = super::XsltParameter::Stylesheet(&parsed).carried_bytes();
+    let resources = ResourcePolicy {
+        max_xslt_workspace_bytes: carried + base.len() - 1,
+        ..ResourcePolicy::default()
+    };
+    let error = run(
+        &TransformExecutionBudget::from_resources(&resources),
+        &parsed,
+        b"<doc/>",
+    )
+    .expect_err("the base does not fit beside what the stylesheet carries");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XSLT_WORKSPACE_BYTES,
+                actual,
+                ..
+            // The copy holds the base, with at most its growth's spare room.
+            }) if actual >= carried + base.len() && actual < carried + 2 * base.len()
+        ),
+        "{error:?} (carried {carried}, base {})",
+        base.len()
+    );
+}
+
 #[test]
 fn implicit_c14n_input_holds_no_octets_in_the_xslt_workspace() {
     use structured_asn1::memory::{Memory, MemoryAccount};
@@ -343,6 +524,7 @@ fn implicit_c14n_input_holds_no_octets_in_the_xslt_workspace() {
             },
             crate::policy::XsltStylesheetSemantics::Specification,
             false,
+            StylesheetBinding::default(),
             &budget,
             budget.xml_parse_work(),
             &scratch,
@@ -390,6 +572,7 @@ fn a_node_set_converts_in_a_query_account_below_the_workspace() {
         },
         crate::policy::XsltStylesheetSemantics::Specification,
         false,
+        StylesheetBinding::default(),
         &budget,
         budget.xml_parse_work(),
         &crate::c14n::scratch::Accounted(&account),
@@ -462,6 +645,7 @@ fn replay_output_copy_obeys_xslt_workspace_peak() {
             octets(b"<doc/>"),
             crate::policy::XsltStylesheetSemantics::Specification,
             false,
+            StylesheetBinding::default(),
             &budget,
             budget.xml_parse_work(),
             &crate::c14n::scratch::Accounted(&memory),
@@ -533,6 +717,137 @@ fn transcoded_input_refuses_growth_before_consuming_the_document() {
 }
 
 #[test]
+fn resolving_an_inherited_base_stays_within_the_workspace() {
+    // Resolving the base a `<Transform>` inherits copies the outer xml:base
+    // before the inner one replaces its path: a long intermediate for a short
+    // result. A workspace below that copy refuses the transform as its
+    // workspace limit, rather than admitting what the copy already exceeded.
+    let xml = |outer: &str| {
+        format!(
+            r#"<r xml:base="https://example.org/{outer}/"><Transform xml:base="/x/"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet></Transform></r>"#
+        )
+    };
+    let run = |xml: &str, workspace: usize| {
+        let document = Document::parse(xml).expect("fixed XML parses");
+        let transform = document
+            .root_element()
+            .first_child()
+            .expect("the Transform element");
+        let budget = TransformExecutionBudget::from_resources(&ResourcePolicy {
+            max_xslt_workspace_bytes: workspace,
+            ..ResourcePolicy::default()
+        });
+        super::execute::<_, Native, Native>(
+            super::XsltParameter::Transform(transform),
+            octets(b"<doc/>"),
+            crate::policy::XsltStylesheetSemantics::Specification,
+            false,
+            StylesheetBinding::default(),
+            &budget,
+            budget.xml_parse_work(),
+            &crate::c14n::scratch::Native,
+        )
+        .map(drop)
+    };
+    // The least workspace the transform needs when the outer base is short:
+    // the same stylesheet, input and resolved base.
+    let short = xml("p");
+    let (mut low, mut high) = (0usize, 1usize << 22);
+    run(&short, high).expect("an ample workspace runs the transform");
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if run(&short, middle).is_ok() {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    // An outer base longer than that whole workspace: the copy cannot fit even
+    // before anything else is held, while the resolved base stays short.
+    let limit = high + 512;
+    let error = run(&xml(&"p".repeat(limit)), limit).expect_err("the copy exceeds the workspace");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XSLT_WORKSPACE_BYTES,
+                maximum,
+                ..
+            }) if maximum == limit
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn resolving_an_inherited_base_shares_the_workspace_with_the_input() {
+    // Owned input octets stay live while the inherited base is resolved: a
+    // copy that fits the workspace alone but not beside them refuses the
+    // transform, though what it resolves to fits beside them.
+    let xml = |outer: &str| {
+        format!(
+            r#"<r xml:base="https://example.org/{outer}/"><Transform xml:base="/x/"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet></Transform></r>"#
+        )
+    };
+    let held = 64 * 1024;
+    let run = |xml: &str, workspace: usize| {
+        let document = Document::parse(xml).expect("fixed XML parses");
+        let transform = document
+            .root_element()
+            .first_child()
+            .expect("the Transform element");
+        let budget = TransformExecutionBudget::from_resources(&ResourcePolicy {
+            max_xslt_workspace_bytes: workspace,
+            ..ResourcePolicy::default()
+        });
+        super::execute::<_, Native, Native>(
+            super::XsltParameter::Transform(transform),
+            super::Input::Octets {
+                bytes: b"<doc/>",
+                storage: held,
+                base_uri: None,
+            },
+            crate::policy::XsltStylesheetSemantics::Specification,
+            false,
+            StylesheetBinding::default(),
+            &budget,
+            budget.xml_parse_work(),
+            &crate::c14n::scratch::Native,
+        )
+        .map(drop)
+    };
+    // The least workspace the transform needs beside the input when the outer
+    // base is short.
+    let short = xml("p");
+    let (mut low, mut high) = (0usize, 1usize << 22);
+    run(&short, high).expect("an ample workspace runs the transform");
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if run(&short, middle).is_ok() {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    let limit = high + 512;
+    // A copy longer than what the input leaves of the workspace, though far
+    // shorter than the workspace itself.
+    let outer = "p".repeat(limit - held + 1024);
+    let error = run(&xml(&outer), limit).expect_err("the copy does not fit beside the input");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XSLT_WORKSPACE_BYTES,
+                maximum,
+                ..
+            }) if maximum == limit
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn in_place_stylesheet_preserves_document_siblings() {
     // XSLT 1.0 section 12.1: document('') observes the stylesheet document,
     // including accepted top-level processing instructions and comments.
@@ -550,6 +865,7 @@ fn in_place_stylesheet_preserves_document_siblings() {
             octets(b"<doc/>"),
             semantics,
             false,
+            StylesheetBinding::default(),
             &budget,
             budget.xml_parse_work(),
             &crate::c14n::scratch::Native,
@@ -936,6 +1252,7 @@ fn query_run_with(
         octets(input),
         crate::policy::XsltStylesheetSemantics::Specification,
         false,
+        StylesheetBinding::default(),
         &budget,
         budget.xml_parse_work(),
         &scratch,
@@ -950,6 +1267,59 @@ fn query_run_with(
         paid: work.work_used() - before,
         scanned: budget.xml_parse_work().consumed(),
     }
+}
+
+/// A source holding one document under every URI.
+struct Always(Vec<u8>);
+
+impl super::super::StylesheetResources for Always {
+    fn read(
+        &self,
+        _uri: &str,
+        _purpose: super::super::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<super::super::StylesheetResource, super::super::StylesheetResourceRefused> {
+        Ok(super::super::StylesheetResource::Found(self.0.clone()))
+    }
+}
+
+#[test]
+fn a_read_resources_checks_are_paid_by_the_query() {
+    // Admitting a resource the stylesheet reads, and parsing it, are parser
+    // passes of the current query as much as of the operation: the query pays
+    // for every pass the operation is charged.
+    use structured_asn1::memory::{Memory, MemoryAccount};
+    let names = format!("<names>{}</names>", "<name>a</name>".repeat(4000));
+    let source: std::sync::Arc<dyn super::super::StylesheetResources> =
+        std::sync::Arc::new(Always(names.into_bytes()));
+    let sheet = stylesheet(
+        r#"<xsl:template match="/"><out><xsl:value-of select="count(document('names.xml')//name)"/></out></xsl:template>"#,
+    );
+    let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
+    let resources = crate::xmldsig::uri::ExternalResourceBudget::with_limits(1 << 26, 1 << 26);
+    let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 26, 1 << 26)));
+    let before = work.work_used();
+    super::execute::<_, Native, Native>(
+        super::XsltParameter::Stylesheet(&sheet),
+        octets(b"<doc/>"),
+        crate::policy::XsltStylesheetSemantics::Specification,
+        false,
+        StylesheetBinding {
+            source: Some(&source),
+            locations: crate::xmldsig::UriTypeSet::NONE.with_external_locations(true, true),
+            budget: Some(&resources),
+        },
+        &budget,
+        budget.xml_parse_work(),
+        &crate::c14n::scratch::Accounted(&work),
+    )
+    .expect("the stylesheet reads its document");
+    let paid = work.work_used() - before;
+    let scanned = budget.xml_parse_work().consumed();
+    assert!(
+        paid >= scanned,
+        "the query paid {paid} for {scanned} of the operation's parser work"
+    );
 }
 
 /// [`query_run`] with ample memory; returns the outcome, the executed and the paid work.
@@ -1138,6 +1508,7 @@ fn entity_preflight_stops_at_the_current_query_remainder() {
         octets(input.as_bytes()),
         crate::policy::XsltStylesheetSemantics::Specification,
         true,
+        StylesheetBinding::default(),
         &budget,
         budget.xml_parse_work(),
         &scratch,
@@ -1198,6 +1569,7 @@ fn inherited_xml_space_preserves_stylesheet_whitespace() {
             octets(b"<doc/>"),
             semantics,
             false,
+            StylesheetBinding::default(),
             &budget,
             budget.xml_parse_work(),
             &crate::c14n::scratch::Native,
@@ -1305,7 +1677,7 @@ fn the_parsed_input_is_charged_to_the_workspace_once() {
                 &Parameters::new(),
                 ExecutionEnvironment::new(std::sync::Arc::new(NoResolver)),
                 ExecutionOptions {
-                    budget: allowance.execution_budget(owned),
+                    budget: allowance.execution_budget(owned, 0),
                     initial_mode: None,
                     initial_template: None,
                 },

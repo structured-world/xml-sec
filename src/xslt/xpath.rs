@@ -1222,7 +1222,7 @@ impl Evaluator {
             if let Some(custom_calls) = custom_calls {
                 custom_calls.begin_attempt();
             }
-            let prepared = self.prepare_extension_calls(
+            let prepared = match self.prepare_extension_calls(
                 expression,
                 node,
                 position,
@@ -1230,7 +1230,24 @@ impl Evaluator {
                 variables,
                 meter,
                 custom_calls,
-            )?;
+            ) {
+                Ok(prepared) => prepared,
+                // An extension argument stopped at a document() read not loaded
+                // yet: it is loaded and the arguments prepared again.
+                Err(error) => {
+                    let loaded = if self.pending_document_requests.borrow().items.is_empty() {
+                        Err(error)
+                    } else {
+                        self.load_pending_documents(variables, meter)
+                    };
+                    if loaded.is_err() {
+                        *self.pending_document_requests.borrow_mut() =
+                            PendingDocumentRequests::default();
+                    }
+                    loaded?;
+                    continue;
+                }
+            };
             let outcome = (|| {
                 let (prepared_expression, augmented) = prepared.parts();
                 let value = if let Some(name) = variable_reference_name(
@@ -1240,7 +1257,7 @@ impl Evaluator {
                 {
                     XPathValue::StoredExpression(source.clone())
                 } else {
-                    self.evaluate_core(
+                    match self.evaluate_core(
                         prepared_expression,
                         node,
                         position,
@@ -1248,24 +1265,23 @@ impl Evaluator {
                         augmented,
                         meter,
                         custom_calls,
-                    )?
+                    ) {
+                        Ok(value) => value,
+                        // A document() read not loaded yet stopped the
+                        // evaluation; it is loaded below and evaluated again.
+                        // Any other refusal the stopped evaluation hit comes
+                        // back on that evaluation, the meter being monotonic.
+                        Err(_) if !self.pending_document_requests.borrow().items.is_empty() => {
+                            XPathValue::NodeSet(Vec::new())
+                        }
+                        Err(error) => return Err(error),
+                    }
                 };
-                let requested = std::mem::take(&mut *self.pending_document_requests.borrow_mut());
-                if requested.items.is_empty() {
-                    return Ok(Some(value));
+                if self.load_pending_documents(augmented, meter)? {
+                    Ok(None)
+                } else {
+                    Ok(Some(value))
                 }
-                let requested_owned_bytes = requested.retained_owned_bytes();
-                meter.charge(BudgetKind::OwnedBytes, requested_owned_bytes)?;
-                let prepared_count = self.documents.len();
-                let prepared = self.prepare_document_requests(requested.items, augmented, meter);
-                meter.release_owned_bytes(requested_owned_bytes);
-                prepared?;
-                if self.documents.len() == prepared_count {
-                    return Err(Error::Dynamic(
-                        "document() resolution made no progress".into(),
-                    ));
-                }
-                Ok(None)
             })();
             let reserved_owned_bytes = prepared.reserved_owned_bytes();
             drop(prepared);
@@ -1277,6 +1293,31 @@ impl Evaluator {
                 return Ok(value);
             }
         }
+    }
+
+    /// Loads the `document()` reads an evaluation stopped at; whether any was
+    /// pending, so the evaluation runs again with them.
+    fn load_pending_documents(
+        &mut self,
+        variables: &dyn VariableBindings,
+        meter: &mut Meter,
+    ) -> Result<bool> {
+        let requested = std::mem::take(&mut *self.pending_document_requests.borrow_mut());
+        if requested.items.is_empty() {
+            return Ok(false);
+        }
+        let requested_owned_bytes = requested.retained_owned_bytes();
+        meter.charge(BudgetKind::OwnedBytes, requested_owned_bytes)?;
+        let prepared_count = self.documents.len();
+        let prepared = self.prepare_document_requests(requested.items, variables, meter);
+        meter.release_owned_bytes(requested_owned_bytes);
+        prepared?;
+        if self.documents.len() == prepared_count {
+            return Err(Error::Dynamic(
+                "document() resolution made no progress".into(),
+            ));
+        }
+        Ok(true)
     }
 
     pub(crate) fn document_order(&self, mut nodes: Vec<SourceNode>) -> Vec<SourceNode> {
@@ -2608,19 +2649,21 @@ impl Evaluator {
         document_access_error: &'function RefCell<Option<Error>>,
         custom_calls: Option<&'function CustomCallSession>,
     ) {
-        context.set_function(
-            "document",
-            DocumentFunction {
-                paths: self.projected_paths(),
-                resolver: self.resolver.as_ref(),
-                access_error: document_access_error,
-                static_base_uri: expression.static_base_uri.as_deref(),
-                static_document: expression.stylesheet_document,
-                roots: &self.document_roots,
-                pending: &self.pending_document_requests,
-                node_base_uris: &self.node_base_uris,
-            },
-        );
+        if expression.reads_documents {
+            context.set_function(
+                "document",
+                DocumentFunction {
+                    paths: self.projected_paths(),
+                    resolver: self.resolver.as_ref(),
+                    access_error: document_access_error,
+                    static_base_uri: expression.static_base_uri.as_deref(),
+                    static_document: expression.stylesheet_document,
+                    roots: &self.document_roots,
+                    pending: &self.pending_document_requests,
+                    node_base_uris: &self.node_base_uris,
+                },
+            );
+        }
         if let Some(custom_calls) = custom_calls {
             for name in self.stylesheet_functions.iter() {
                 let qname: sxd_xpath_no_unsafe::OwnedQName = name.namespace.as_deref().map_or_else(
@@ -2925,6 +2968,58 @@ impl Evaluator {
         Ok(Some(acquired))
     }
 
+    /// Admits, parses and imports a decoded resource; what parsing reserved is
+    /// returned to the meter whether or not the import succeeds.
+    fn import_decoded_document(
+        &mut self,
+        resource: &ResolvedResource,
+        xml: &str,
+        meter: &mut Meter,
+    ) -> Result<SourceNode> {
+        // The resolver's XML input rules run within what the execution still
+        // has, and their passes are its parser work.
+        let admitted = self.resolver.admit_xml(
+            xml,
+            super::XmlAdmissionLimits {
+                parse_work_bytes: meter.parse_work_remaining(),
+                owned_bytes: meter.remaining_owned_bytes(),
+            },
+        );
+        meter.charge_reported_parse_work(admitted)?;
+        let (document, parsed_reservation) =
+            parse_external_document_metered(xml, Some(&resource.canonical_uri), meter)?;
+        let imported = (|| {
+            let (mut document, expanded_reservation) = if self.process_xinclude {
+                let expanded = expand_xinclude_document(
+                    &document,
+                    &XIncludeDocumentIdentity::External(resource.identity.clone()),
+                    self.resolver.as_ref(),
+                    meter,
+                    &mut self.resource_identities,
+                    1,
+                    None,
+                )?;
+                (expanded.document, expanded.retained_owned_bytes)
+            } else {
+                (document, 0)
+            };
+            let imported = (|| {
+                if let Some((remap, remap_owned_bytes)) =
+                    apply_source_whitespace_rules(&mut document, &self.whitespace, meter)?
+                {
+                    drop(remap);
+                    meter.release_owned_bytes(remap_owned_bytes);
+                }
+                self.import_document(&document, meter)
+            })();
+            drop(document);
+            meter.release_owned_bytes(expanded_reservation);
+            imported
+        })();
+        meter.release_owned_bytes(parsed_reservation);
+        imported
+    }
+
     fn import_resolved_document(
         &mut self,
         resource: ResolvedResource,
@@ -2933,34 +3028,18 @@ impl Evaluator {
         meter: &mut Meter,
     ) -> Result<AcquiredDocument> {
         let xml = decode_resource_for_xml_parse(&resource, meter)?;
-        let (document, parsed_reservation) =
-            parse_external_document_metered(&xml.value, Some(&resource.canonical_uri), meter)?;
-        let (mut document, expanded_reservation) = if self.process_xinclude {
-            let expanded = expand_xinclude_document(
-                &document,
-                &XIncludeDocumentIdentity::External(resource.identity.clone()),
-                self.resolver.as_ref(),
-                meter,
-                &mut self.resource_identities,
-                1,
-                None,
-            )?;
-            (expanded.document, Some(expanded.retained_owned_bytes))
-        } else {
-            (document, None)
-        };
-        if let Some((remap, remap_owned_bytes)) =
-            apply_source_whitespace_rules(&mut document, &self.whitespace, meter)?
-        {
-            drop(remap);
-            meter.release_owned_bytes(remap_owned_bytes);
-        }
-        let root = self.import_document(&document, meter)?;
-        meter.release_owned_bytes(parsed_reservation);
-        if let Some(reservation) = expanded_reservation {
-            meter.release_owned_bytes(reservation);
-        }
+        let imported = self.import_decoded_document(&resource, &xml.value, meter);
+        drop(xml.value);
         meter.release_owned_bytes(xml.temporary_bytes);
+        let root = match imported {
+            Ok(root) => root,
+            Err(error) => {
+                // A rejected or malformed resource can be recovered from (as
+                // dyn:evaluate does), so the bytes it held go back.
+                meter.release_owned_bytes(resource.bytes.capacity());
+                return Err(error);
+            }
+        };
         let resource_identity = if identity_is_new {
             cache_new_resource_identity(&mut self.resource_identities, resource, meter)?
         } else {
@@ -3033,7 +3112,7 @@ impl Evaluator {
             return Ok(());
         };
         let selected = self.evaluate_core(
-            &Expression::generated(expression, Vec::new()),
+            &Expression::fragment_pointer(expression),
             root,
             1,
             1,
@@ -4935,6 +5014,9 @@ fn expand_xinclude_document_in_chain(
         .node(source.root())
         .and_then(|node| node.base_uri.clone());
     let mut output = Document::empty(base_uri);
+    // The copy keeps the root's base URI, and with it the values it was resolved from.
+    let output_root = output.root();
+    output.set_xml_base_components(output_root, source.xml_base_components(source.root()));
     let mut principal_mapping = HashMap::with_capacity(source_nodes);
     principal_mapping.insert(source.root(), output.root());
     let mut pending = Vec::with_capacity(source_nodes.saturating_sub(1));
@@ -6058,8 +6140,12 @@ fn parse_external_document_metered(
         usize::MAX,
         remaining,
         remaining,
-    );
-    let document = match Document::parse_with_budget(xml, base_uri, budget) {
+    )
+    .with_parse_work_bytes(meter.parse_work_remaining())
+    .with_xml_base(meter.xml_base_remaining());
+    // Every pass the parse made is the execution's work, whether it succeeded.
+    let reported = Document::parse_with_budget_reported(xml, base_uri, budget);
+    let document = match meter.charge_reported_parse_work(reported) {
         Ok(document) => document,
         Err(error) => {
             meter.release_owned_bytes(workspace_reservation);
@@ -7380,6 +7466,7 @@ fn prepare_extension_expression(
         static_base_uri: expression.static_base_uri.clone(),
         stylesheet_document: expression.stylesheet_document,
         prepared: None,
+        reads_documents: expression.reads_documents,
     };
     let source = expression.source.clone();
     Ok((prepared_expression, source))
@@ -9618,41 +9705,7 @@ impl<R: Resolver + ?Sized> function::Function for DocumentFunction<'_, R> {
 
         match &args[0] {
             SxdValue::Nodeset(nodes) => {
-                for node in nodes {
-                    let path = self.paths.path(&node, context)?;
-                    let (base_uri, logical_document) = match &base_selection {
-                        DocumentBaseSelection::Explicit {
-                            base_uri,
-                            logical_document,
-                        } => (
-                            clone_metered_optional_string(context, base_uri.as_deref())?,
-                            *logical_document,
-                        ),
-                        DocumentBaseSelection::Omitted => {
-                            let base_uris = self.node_base_uris.borrow();
-                            (
-                                clone_metered_optional_string(
-                                    context,
-                                    node_base_uri_at(&base_uris, &path),
-                                )?,
-                                path.ordinary().get(1).copied(),
-                            )
-                        }
-                    };
-                    let href = node.string_value_with_context(context)?;
-                    context.charge_work(href.len())?;
-                    context.reserve_temporary_allocation(std::mem::size_of::<DocumentRequest>())?;
-                    self.process_request(
-                        context,
-                        &roots,
-                        &mut result,
-                        DocumentRequest::relative_to(
-                            href,
-                            base_uri,
-                            logical_document.map(EmptyDocumentId::Logical),
-                        ),
-                    )?;
-                }
+                self.process_nodeset(context, &roots, &base_selection, nodes, &mut result)?;
             }
             value => {
                 let (base_uri, logical_document) = match &base_selection {
@@ -9674,12 +9727,14 @@ impl<R: Resolver + ?Sized> function::Function for DocumentFunction<'_, R> {
                 let href = value.string();
                 context.charge_work(href.len())?;
                 context.reserve_temporary_allocation(std::mem::size_of::<DocumentRequest>())?;
-                self.process_request(
+                if !self.process_request(
                     context,
                     &roots,
-                    &mut result,
+                    Some(&mut result),
                     DocumentRequest::relative_to(href, base_uri, logical_document),
-                )?;
+                )? {
+                    return Err(document_read_pending());
+                }
             }
         }
         Ok(SxdValue::Nodeset(result))
@@ -9687,13 +9742,70 @@ impl<R: Resolver + ?Sized> function::Function for DocumentFunction<'_, R> {
 }
 
 impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
+    /// Adds the documents a node-set argument names to `result`. Its hrefs are
+    /// already selected, so every unloaded one is queued before the evaluation
+    /// stops.
+    fn process_nodeset<'d>(
+        &self,
+        context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
+        roots: &HashMap<DocumentRequest, CachedDocumentRoots>,
+        base_selection: &DocumentBaseSelection,
+        nodes: &nodeset::Nodeset<'d>,
+        result: &mut nodeset::Nodeset<'d>,
+    ) -> std::result::Result<(), function::Error> {
+        let mut pending = false;
+        for node in nodes {
+            let path = self.paths.path(&node, context)?;
+            let (base_uri, logical_document) = match base_selection {
+                DocumentBaseSelection::Explicit {
+                    base_uri,
+                    logical_document,
+                } => (
+                    clone_metered_optional_string(context, base_uri.as_deref())?,
+                    *logical_document,
+                ),
+                DocumentBaseSelection::Omitted => {
+                    let base_uris = self.node_base_uris.borrow();
+                    (
+                        clone_metered_optional_string(
+                            context,
+                            node_base_uri_at(&base_uris, &path),
+                        )?,
+                        path.ordinary().get(1).copied(),
+                    )
+                }
+            };
+            let href = node.string_value_with_context(context)?;
+            context.charge_work(href.len())?;
+            context.reserve_temporary_allocation(std::mem::size_of::<DocumentRequest>())?;
+            let loaded = self.process_request(
+                context,
+                roots,
+                (!pending).then_some(&mut *result),
+                DocumentRequest::relative_to(
+                    href,
+                    base_uri,
+                    logical_document.map(EmptyDocumentId::Logical),
+                ),
+            )?;
+            pending |= !loaded;
+        }
+        if pending {
+            return Err(document_read_pending());
+        }
+        Ok(())
+    }
+
+    /// Adds the nodes of a loaded request to `result`, or queues an unloaded
+    /// one and answers `false`. With no `result` (a read of this call is
+    /// already pending) loaded requests are skipped.
     fn process_request<'d>(
         &self,
         context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
         roots: &HashMap<DocumentRequest, CachedDocumentRoots>,
-        result: &mut nodeset::Nodeset<'d>,
+        result: Option<&mut nodeset::Nodeset<'d>>,
         request: DocumentRequest,
-    ) -> std::result::Result<(), function::Error> {
+    ) -> std::result::Result<bool, function::Error> {
         let Some(cached) = roots.get(&request) else {
             let mut pending = self.pending.borrow_mut();
             if !pending.items.contains(&request) {
@@ -9715,7 +9827,10 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
                     .saturating_add(request.payload_owned_bytes());
                 pending.items.insert(request);
             }
-            return Ok(());
+            return Ok(false);
+        };
+        let Some(result) = result else {
+            return Ok(true);
         };
         if let Err(error) =
             authorize_document_request(self.resolver, &request, cached.identity.as_deref())
@@ -9733,7 +9848,16 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
             })?;
             result.add_metered(context, node)?;
         }
-        Ok(())
+        Ok(true)
+    }
+}
+
+/// The rest of an evaluation may depend on a `document()` call's result, so it
+/// stops at a call with unloaded reads: they load together and the expression
+/// is evaluated again, and no later read it would skip is asked for.
+fn document_read_pending() -> function::Error {
+    function::Error::Other {
+        what: "document() read pending".into(),
     }
 }
 

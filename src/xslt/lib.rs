@@ -49,6 +49,7 @@ mod xpath;
 
 pub use budget::{
     BudgetKind, CompileBudget, ExecutionBudget, ExecutionUsage, ParseBudget, ParseUsage, Reported,
+    XmlBaseBudget,
 };
 pub use compiler::{Compiler, Stylesheet, UnboundPrefixLists};
 pub use environment::{Clock, ExecutionEnvironment, FixedClock, SystemClock};
@@ -59,8 +60,11 @@ pub use model::{
 };
 pub use resolver::{
     AccessDenialReason, NoResolver, ResolvePurpose, ResolveRequest, ResolvedResource, Resolver,
-    ResourceAccess, ResourceIdentity,
+    ResourceAccess, ResourceIdentity, XmlAdmissionLimits,
 };
+// The embedding resolves a request as the engine does before it checks the URI.
+#[cfg(feature = "embedded")]
+pub(crate) use resolver::resolve_uri_reference;
 #[cfg(feature = "benchmark-internals")]
 #[doc(hidden)]
 pub use runtime::MeasuredTree;
