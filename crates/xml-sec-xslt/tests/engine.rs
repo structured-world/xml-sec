@@ -324,6 +324,47 @@ fn unparsed_entities_are_charged_to_the_parse() {
 }
 
 #[test]
+fn reading_the_prolog_for_a_document_type_is_parser_work() {
+    // Finding whether a document declares a document type reads its prolog
+    // before the scanner reads the text again: a pass of its own, charged for
+    // what it read, so a long prolog is not read for free.
+    // The same comment before the root and after it: the scanner's work is the
+    // same, and only the comment in the prolog is read to find a document type.
+    let comment = format!("<!--{}-->", "c".repeat(4000));
+    let in_prolog = format!("{comment}<root/>");
+    let after_root = format!("<root/>{comment}");
+    let unbounded = ParseBudget::new(
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    );
+    let work = |xml: &str, budget: ParseBudget| {
+        let parsed = Document::parse_with_budget_reported(xml, None, budget);
+        (parsed.outcome, parsed.usage.parse_work_bytes)
+    };
+    let (outcome, scanned_only) = work(&after_root, unbounded);
+    outcome.expect("unbounded parse succeeds");
+    let (outcome, with_prolog) = work(&in_prolog, unbounded);
+    outcome.expect("unbounded parse succeeds");
+    assert_eq!(with_prolog, scanned_only + comment.len());
+    // Work that admits the scanner's pass but not the prolog's before it is refused.
+    let (short, _) = work(&in_prolog, unbounded.with_parse_work_bytes(scanned_only));
+    assert!(
+        matches!(
+            short,
+            Err(Error::Budget {
+                kind: BudgetKind::ParseWorkBytes,
+                ..
+            })
+        ),
+        "the prolog's pass and the scanner's do not both fit"
+    );
+}
+
+#[test]
 fn an_inherited_count_that_cannot_grow_is_refused_as_the_component_limit() {
     // A caller may pass any inherited count; one the stylesheet's own
     // xml:base cannot add to is past every component limit, and is refused

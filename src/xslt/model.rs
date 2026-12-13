@@ -727,7 +727,8 @@ impl Document {
         document.set_xml_base_components(document.root, base_components);
         // Entity declarations and their expansion each take a pass over the
         // document only when an internal subset can declare entities.
-        let subset = doctype_span(xml)?.is_some_and(|doctype| doctype.internal_subset.is_some());
+        let subset = doctype_span_admitted(xml, work)?
+            .is_some_and(|doctype| doctype.internal_subset.is_some());
         if subset {
             work.charge(xml.len())?;
         }
@@ -1872,7 +1873,8 @@ pub(crate) fn prepare_xml_frontend_bounded<'a>(
     entity_expansion.workspace = limit;
     entity_expansion.workspace_maximum = limit;
     // Without an internal subset there are no declarations to read or expand.
-    let subset = doctype_span(xml)?.is_some_and(|doctype| doctype.internal_subset.is_some());
+    let subset =
+        doctype_span_admitted(xml, work)?.is_some_and(|doctype| doctype.internal_subset.is_some());
     if subset {
         work.charge(xml.len())?;
     }
@@ -3256,6 +3258,20 @@ fn project_staged_element<'a>(
             limit: meter.xml_base_component_limit(),
             actual: usize::MAX,
         })?;
+        // A resolved URI is at most its base and reference joined by one
+        // separator (RFC 3986 section 5.2.3); it is staged before it is built,
+        // and settling the payload below returns what it did not take.
+        let bound = inherited_base
+            .as_deref()
+            .map_or(0, str::len)
+            .checked_add(attribute.value.len())
+            .and_then(|bytes| bytes.checked_add(1))
+            .ok_or(Error::Budget {
+                kind: BudgetKind::OwnedBytes,
+                limit: meter.budget.owned_bytes,
+                actual: usize::MAX,
+            })?;
+        meter.charge_owned(bound)?;
         let resolved =
             meter.resolve_xml_base(inherited_base.as_deref(), &attribute.value, components)?;
         (Some(resolved), components)
@@ -5472,6 +5488,40 @@ struct DoctypeSpan {
 }
 
 fn doctype_span(xml: &str) -> Result<Option<DoctypeSpan>> {
+    scan_prolog(xml).map(|(span, _)| span)
+}
+
+/// [`doctype_span`] as a pass of `work`: the scan reads no further than `work`
+/// still admits, and is charged for the prolog it read. A prolog that needs
+/// more than that is refused as the parse work it would take.
+fn doctype_span_admitted(xml: &str, work: &mut ParseWork) -> Result<Option<DoctypeSpan>> {
+    let mut window = xml.len().min(work.remaining());
+    while !xml.is_char_boundary(window) {
+        window -= 1;
+    }
+    let truncated = window < xml.len();
+    let scanned = match scan_prolog(&xml[..window]) {
+        // A prolog cut short by the window cannot tell a document type from
+        // the markup that would follow it.
+        Ok((None, read)) if truncated && window - read < "<!DOCTYPE".len() => None,
+        Ok((span, read)) => Some((span, read)),
+        Err(_) if truncated => None,
+        Err(error) => return Err(error),
+    };
+    let Some((span, read)) = scanned else {
+        // The window ends before the prolog does, so reading it needs more
+        // than the remainder: the whole text is past the work admitted.
+        return Err(work
+            .charge(xml.len())
+            .expect_err("the text is longer than the work still admitted"));
+    };
+    work.charge(read)?;
+    Ok(span)
+}
+
+/// The document type of `xml`'s prolog, if it has one, and the bytes read to
+/// find it: through its end, or to the first markup that ends the prolog.
+fn scan_prolog(xml: &str) -> Result<(Option<DoctypeSpan>, usize)> {
     let mut cursor = usize::from(xml.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     loop {
         skip_xml_whitespace(xml, &mut cursor);
@@ -5491,14 +5541,18 @@ fn doctype_span(xml: &str) -> Result<Option<DoctypeSpan>> {
             continue;
         }
         if !tail.starts_with("<!DOCTYPE") {
-            return Ok(None);
+            return Ok((None, cursor));
         }
         let (length, internal_subset) = scan_doctype_end(tail)?;
-        return Ok(Some(DoctypeSpan {
-            start: cursor,
-            end: cursor + length,
-            internal_subset: internal_subset.map(|(start, end)| (cursor + start, cursor + end)),
-        }));
+        let end = cursor + length;
+        return Ok((
+            Some(DoctypeSpan {
+                start: cursor,
+                end,
+                internal_subset: internal_subset.map(|(start, end)| (cursor + start, cursor + end)),
+            }),
+            end,
+        ));
     }
 }
 
