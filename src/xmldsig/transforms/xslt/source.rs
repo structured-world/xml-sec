@@ -236,7 +236,7 @@ pub(super) fn build<S: TransformScratch>(
             )
             .with_owned_bytes(workspace)
             .with_parse_work_bytes(super::parse_work_limit(xml_parse, scratch))
-            .with_xml_base(budget.xml_base_resolution().remaining()),
+            .with_xml_base(super::xml_base_limit(budget.xml_base_resolution(), scratch)),
             (tape.prolog_bytes, tape.source_bytes),
             |builder| tape.replay(builder),
         ),

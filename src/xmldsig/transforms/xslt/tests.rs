@@ -1338,6 +1338,52 @@ impl super::super::StylesheetResources for Always {
 }
 
 #[test]
+fn xml_base_resolution_is_paid_by_the_query() {
+    // Resolving xml:base is work of the query, as canonicalization's xml:base
+    // fixup is: two stylesheets of the same length that differ only in
+    // whether their nested attributes are xml:base pay at least the bytes
+    // the base resolution took apart.
+    use structured_asn1::memory::{Memory, MemoryAccount};
+    /// What the query paid, and the xml:base bytes resolved, compiling and
+    /// running the stylesheet whose nested attributes are named `name`.
+    fn run(name: &str) -> (usize, usize) {
+        let value = "segment/".repeat(64);
+        let sheet = stylesheet(&format!(
+            r#"<xsl:template match="/"><out xml:{name}="{value}"><a xml:{name}="{value}"><b xml:{name}="{value}"/></a></out></xsl:template>"#
+        ));
+        let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
+        let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 26, 1 << 26)));
+        let before = work.work_used();
+        let base_before = budget.xml_base_resolution().remaining().bytes;
+        super::execute::<_, Native, Native>(
+            super::XsltParameter::Stylesheet(&sheet),
+            octets(b"<doc/>"),
+            crate::policy::XsltStylesheetSemantics::Specification,
+            false,
+            StylesheetBinding::default(),
+            &budget,
+            budget.xml_parse_work(),
+            &crate::c14n::scratch::Accounted(&work),
+        )
+        .expect("the stylesheet runs");
+        (
+            work.work_used() - before,
+            base_before - budget.xml_base_resolution().remaining().bytes,
+        )
+    }
+    let (paid, resolved) = run("base");
+    let (paid_other, resolved_other) = run("bxse");
+    assert_eq!(resolved_other, 0);
+    assert!(resolved > 0);
+    assert!(
+        paid.checked_sub(paid_other)
+            .is_some_and(|more| more >= resolved),
+        "the query paid {paid} with xml:base and {paid_other} without for {resolved} \
+         resolved xml:base bytes"
+    );
+}
+
+#[test]
 fn a_read_resources_checks_are_paid_by_the_query() {
     // Admitting a resource the stylesheet reads, and parsing it, are parser
     // passes of the current query as much as of the operation: the query pays

@@ -1536,9 +1536,22 @@ fn parse_work_limit<S: TransformScratch>(xml_parse: &XmlParseWorkBudget, scratch
     xml_parse.remaining().min(scratch.work_remaining())
 }
 
+/// The `xml:base` resolution an engine pass may do: what the operation's XML Base
+/// budget admits, its bytes within the query's work too, as resolving them is work of
+/// the query like canonicalization's `xml:base` fixup.
+fn xml_base_limit<S: TransformScratch>(
+    xml_base: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> crate::xslt::XmlBaseBudget {
+    let mut limit = xml_base.remaining();
+    limit.bytes = limit.bytes.min(scratch.work_remaining());
+    limit
+}
+
 /// Debit the parser work an engine pass admitted from the operation and the query, and
-/// its `xml:base` resolution from the operation's XML Base budget; a pass refused at the
-/// offered limit is refused by whichever limit set it, with that limit's own refusal.
+/// its `xml:base` resolution from the operation's XML Base budget and the query; a pass
+/// refused at the offered limit is refused by whichever limit set it, with that limit's
+/// own refusal.
 fn charge_parse_work<T, S: TransformScratch>(
     reported: Reported<T, ParseUsage>,
     (xml_parse, xml_base): (&XmlParseWorkBudget, &XmlBaseResolutionBudget),
@@ -1551,6 +1564,7 @@ fn charge_parse_work<T, S: TransformScratch>(
     let resolved = reported.usage.xml_base_bytes;
     let xml_base_error = super::super::uri::map_xml_base_resolution_error;
     xml_base.charge_bytes(resolved).map_err(xml_base_error)?;
+    scratch.charge(resolved)?;
     match reported.outcome {
         // The operation's own XML Base refusals, as its other resolutions report them.
         Err(Error::Budget {
@@ -1566,11 +1580,16 @@ fn charge_parse_work<T, S: TransformScratch>(
             kind: BudgetKind::XmlBaseBytes,
             actual,
             ..
-        }) => Err(xml_base
-            .charge_bytes(actual - resolved)
-            .map_err(xml_base_error)
-            .err()
-            .unwrap_or_else(|| TransformError::Xslt("xml:base resolution exceeded".into()))),
+        }) => {
+            let excess = actual - resolved;
+            let refused = if excess > xml_base.remaining().bytes {
+                xml_base.charge_bytes(excess).map_err(xml_base_error).err()
+            } else {
+                scratch.charge(excess).err().map(TransformError::from)
+            };
+            Err(refused
+                .unwrap_or_else(|| TransformError::Xslt("xml:base resolution exceeded".into())))
+        }
         Err(Error::Budget {
             kind: BudgetKind::ParseWorkBytes,
             actual,
@@ -1684,7 +1703,7 @@ fn compile_stylesheet<S: TransformScratch>(
         workspace,
     )
     .with_parse_work_bytes(parse_work_limit(xml_parse, scratch))
-    .with_xml_base(xml_base.remaining());
+    .with_xml_base(xml_base_limit(xml_base, scratch));
     let reported = match access {
         // A module read while compiling is admitted within what compiling
         // still has, and its checks are reported with the compilation's work.
@@ -1737,7 +1756,7 @@ fn parse_source<S: TransformScratch>(
             )
             .with_owned_bytes(workspace)
             .with_parse_work_bytes(parse_work_limit(xml_parse, scratch))
-            .with_xml_base(xml_base.remaining()),
+            .with_xml_base(xml_base_limit(xml_base, scratch)),
         ),
         (xml_parse, xml_base),
         scratch,
@@ -2187,11 +2206,12 @@ fn run_stylesheet<S: TransformScratch>(
     // stops where the query would refuse it rather than after the policy allows.
     let ceiling = scratch.work_remaining();
     // A document() target's parser passes are the operation's parse work, and
-    // every xml:base the execution resolves is of its XML Base budget.
+    // every xml:base the execution resolves is of its XML Base budget, both
+    // within the query's work.
     let limits = (
         ceiling,
         parse_work_limit(xml_parse, scratch),
-        xml_base.remaining(),
+        xml_base_limit(xml_base, scratch),
     );
     let budget = allowance.execution_budget(execution_workspace, external_resources(access));
     let reported = match access {
