@@ -1194,12 +1194,7 @@ impl<'a> Execution<'a> {
             assigned_base: None,
             result_is_temporary: false,
         };
-        state.evaluator.initialize_xslt(
-            Arc::clone(&stylesheet.decimal_formats),
-            Arc::clone(&stylesheet.function_names),
-            Arc::clone(&stylesheet.keys),
-            Arc::clone(&stylesheet.key_name_indices),
-        );
+        state.evaluator.initialize_xslt(stylesheet);
         let effective_globals = prepared_parameters.effective_globals;
         let SourceParameterRemap {
             mapping,
@@ -2892,6 +2887,12 @@ impl<'a> Execution<'a> {
             ApplyFrame::new(position, size, depth),
             current_precedence,
         )?;
+        if outer_base.is_some() {
+            // The base before the element's own serves the sets alone: an
+            // xml:base its content writes refines the creating instruction's
+            // base (XSLT 1.0 section 3.2), as without the sets.
+            self.release_creating_base(id);
+        }
         for attribute in attributes {
             let value = self.evaluate_avt(&attribute.value, node, position, size)?;
             let (name, prefix) =
@@ -5085,13 +5086,17 @@ impl<'a> Execution<'a> {
     /// Closes the current result node: the creating base kept for it, if
     /// any, is released, as no attribute can be added to it any more.
     fn pop_output_node(&mut self) {
-        let Some(node) = self.output_stack.pop() else {
-            return;
-        };
+        if let Some(node) = self.output_stack.pop() {
+            self.release_creating_base(node);
+        }
+    }
+
+    /// Releases the creating base kept for `element`, if any.
+    fn release_creating_base(&mut self, element: NodeId) {
         if self
             .assigned_base
             .as_ref()
-            .is_some_and(|assigned| assigned.element == node)
+            .is_some_and(|assigned| assigned.element == element)
             && let Some(assigned) = self.assigned_base.take()
         {
             self.meter.release_owned_bytes(assigned.owned_bytes());

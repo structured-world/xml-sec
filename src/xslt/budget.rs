@@ -581,11 +581,12 @@ impl Meter {
         // admitted alone; together they can pass it, which refuses the pass
         // with the ceiling spent.
         let after = self.parse_work.usage();
+        // Each part is held only to its own limit, so their sum can pass the
+        // largest count: that pass is past any ceiling too.
         let spent = (after.parse_work_bytes - before.parse_work_bytes)
-            + (after.xml_base_bytes - before.xml_base_bytes);
-        if let Some(total) = self
-            .work
-            .checked_add(spent)
+            .checked_add(after.xml_base_bytes - before.xml_base_bytes);
+        if let Some(total) = spent
+            .and_then(|spent| self.work.checked_add(spent))
             .filter(|total| *total <= self.work_ceiling)
         {
             self.work = total;
@@ -596,7 +597,7 @@ impl Meter {
             limit: self.work_ceiling,
             // A diagnostic: all spent before and all the pass took, capped at
             // the largest total it can name.
-            actual: self.work.saturating_add(spent),
+            actual: spent.map_or(usize::MAX, |spent| self.work.saturating_add(spent)),
         };
         self.work = self.work_ceiling;
         outcome.and(Err(refused))

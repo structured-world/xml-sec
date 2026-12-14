@@ -10499,7 +10499,7 @@ fn a_deferred_extensions_function_call_keeps_its_place() {
         CompileBudget::new(1 << 20, 8, 256, 1 << 20),
     )
     .compile(
-        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:exsl="http://exslt.org/common" extension-element-prefixes="func"><func:function name="my:one"><xsl:param name="x"/><func:result select="1"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="concat(exsl:object-type(my:one(document('a.xml'))), exsl:object-type(my:one(/)))"/></xsl:template></xsl:stylesheet>"#,
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:exsl="http://exslt.org/common" extension-element-prefixes="func"><func:function name="my:one"><xsl:param name="x"/><func:result select="name($x/*)"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="concat(exsl:node-set(my:one(document('a.xml'))), '|', exsl:node-set(my:one(/)))"/></xsl:template></xsl:stylesheet>"#,
         Some("memory:main.xsl"),
     )
     .expect("stylesheet compiles");
@@ -10515,7 +10515,9 @@ fn a_deferred_extensions_function_call_keeps_its_place() {
             },
         )
         .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
-    assert_eq!(output.as_deref().ok(), Some("numbernumber"), "{output:?}");
+    // Each call's result names its own argument's element, so a call
+    // replayed in the other's place shows.
+    assert_eq!(output.as_deref().ok(), Some("a|source"), "{output:?}");
 }
 
 fn granted_documents() -> Arc<CountingResolver> {
@@ -10576,6 +10578,98 @@ fn a_literal_base_that_wins_over_an_attribute_sets_is_the_elements_base() {
         *resolver.0.lock().expect("the resolver's own record"),
         [Some("https://example.org/literal/".to_owned())]
     );
+}
+
+#[test]
+fn an_attribute_set_leaves_the_base_later_attributes_refine() {
+    // The base an attribute set's xml:base refines is the one before the
+    // element's own; once the sets are applied, an xml:base the element's
+    // content writes refines the element's literal base, as it does without
+    // the sets. An empty set changes nothing.
+    #[derive(Default)]
+    struct Bases(Mutex<Vec<Option<String>>>);
+    impl Resolver for Bases {
+        fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            self.0
+                .lock()
+                .expect("the resolver's own record")
+                .push(request.base_uri.map(str::to_owned));
+            Err(Error::ResourceNotFound {
+                uri: request.uri.into(),
+            })
+        }
+    }
+    let base_with = |sets: &str| {
+        let resolver = Arc::new(Bases::default());
+        let stylesheet = Compiler::new(
+            resolver.clone(),
+            CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+        )
+        .compile(
+            &format!(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common"><xsl:output method="text"/><xsl:attribute-set name="s"/><xsl:variable name="v"><out xml:base="https://example.org/literal/"{sets}><xsl:attribute name="xml:base">child/</xsl:attribute></out></xsl:variable><xsl:template match="/"><xsl:value-of select="count(document('x.xml', exsl:node-set($v)/out))"/></xsl:template></xsl:stylesheet>"#
+            ),
+            Some("memory:main.xsl"),
+        )
+        .expect("stylesheet compiles");
+        // A missing document is the empty node-set.
+        stylesheet
+            .execute(
+                &Document::parse("<source/>", None).expect("source parses"),
+                &Parameters::new(),
+                resolver.clone(),
+                ExecutionOptions {
+                    budget: execution_budget(1024),
+                    initial_mode: None,
+                    initial_template: None,
+                },
+            )
+            .expect("the stylesheet runs");
+        resolver
+            .0
+            .lock()
+            .expect("the resolver's own record")
+            .clone()
+    };
+    // XSLT 1.0 section 3.2: the computed value refines the base of the
+    // creating instruction, which the literal xml:base is part of.
+    let expected = [Some("https://example.org/literal/child/".to_owned())];
+    assert_eq!(base_with(""), expected);
+    assert_eq!(base_with(r#" xsl:use-attribute-sets="s""#), expected);
+}
+
+#[test]
+fn a_read_waits_for_no_variable_bound_nowhere() {
+    // A dynamic evaluation naming a variable bound nowhere fails to its
+    // empty result; nothing can initialize that variable, so a document()
+    // read after it is made, not discarded as provisional.
+    let resolver = granted_documents();
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="concat(string(dyn:evaluate(/source/expr)), count(document('a.xml')))"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let output = stylesheet
+        .execute(
+            &Document::parse("<source><expr>$absent</expr></source>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+    assert_eq!(output.as_deref().ok(), Some("1"), "{output:?}");
+    assert_eq!(resolver.calls.load(Ordering::Relaxed), 1);
 }
 
 #[test]

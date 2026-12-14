@@ -43,41 +43,66 @@ struct CallbackSource {
 pub(crate) struct Room {
     /// The operation's external-resource total.
     total: usize,
-    /// What its earlier reads left of it.
-    left: AtomicUsize,
-    /// Octets the operation's own reads took that the core never charges
-    /// (reads that failed), shared with those reads as they run.
-    uncharged: Arc<AtomicUsize>,
+    ledger: Arc<Ledger>,
+}
+
+/// One operation's account of its external reads, kept by every reader of
+/// the operation: the core charges only what it receives, so octets of a
+/// failed or refused read, and resources read ahead of the core, are known
+/// here alone.
+#[derive(Default)]
+pub(crate) struct Ledger {
+    /// Every octet the operation's reads moved or reserved, the core
+    /// charging them yet or not.
+    moved: AtomicUsize,
+    /// A read refused for a resource limit ends the operation's reads.
+    refused: std::sync::atomic::AtomicBool,
+}
+
+impl Ledger {
+    /// A ledger opened with `moved` octets already spent.
+    pub(crate) fn opened(moved: usize) -> Arc<Self> {
+        Arc::new(Self {
+            moved: AtomicUsize::new(moved),
+            refused: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// The octets moved so far.
+    pub(crate) fn moved(&self) -> usize {
+        self.moved.load(Ordering::Acquire)
+    }
+
+    /// Counts `octets` more moved.
+    pub(crate) fn add(&self, octets: usize) {
+        self.moved.fetch_add(octets, Ordering::AcqRel);
+    }
+
+    /// Whether a read was refused for a resource limit.
+    pub(crate) fn refused(&self) -> bool {
+        self.refused.load(Ordering::Acquire)
+    }
+
+    /// Ends the operation's reads after a refusal for a resource limit.
+    pub(crate) fn refuse(&self) {
+        self.refused.store(true, Ordering::Release);
+    }
+
+    /// What the reads left of `total`; `None` once they went past it.
+    pub(crate) fn left_of(&self, total: usize) -> Option<usize> {
+        total.checked_sub(self.moved())
+    }
 }
 
 impl Room {
     /// The room left of `total` once `spent` octets were read.
     pub(crate) fn after(total: usize, spent: usize) -> Self {
-        Self {
-            total,
-            // Reads past the total were refused, so nothing is left then.
-            left: AtomicUsize::new(total.saturating_sub(spent)),
-            uncharged: Arc::default(),
-        }
+        Self::sharing(total, Ledger::opened(spent))
     }
 
-    /// The room under `total` of an operation whose own reads count in
-    /// `uncharged` the octets the core never charges.
-    pub(crate) fn beside(total: usize, uncharged: Arc<AtomicUsize>) -> Self {
-        Self {
-            total,
-            left: AtomicUsize::new(total),
-            uncharged,
-        }
-    }
-
-    /// What a read offered `most` by the core may take.
-    fn cap(&self, most: usize) -> (usize, usize) {
-        let left = self.left.load(Ordering::Acquire);
-        // The core's `most` leaves out what it never charges; past it nothing
-        // is left.
-        let core = most.saturating_sub(self.uncharged.load(Ordering::Acquire));
-        (left, left.min(core))
+    /// The room under `total` of an operation whose reads keep `ledger`.
+    pub(crate) fn sharing(total: usize, ledger: Arc<Ledger>) -> Self {
+        Self { total, ledger }
     }
 }
 
@@ -146,11 +171,14 @@ impl StylesheetResources for CallbackSource {
         // The core's `most` leaves out resources the operation read before it
         // ran and charges later, and octets of reads it never charges; every
         // read, of added bytes or through the callbacks, stays within what
-        // those reads left too.
-        let (left, cap) = self.room.as_ref().map_or((None, most), |room| {
-            let (left, cap) = room.cap(most);
-            (Some(left), cap)
-        });
+        // those reads left of the total too.
+        let cap = match &self.room {
+            None => most,
+            // A read refused for a limit ended the operation's reads.
+            Some(room) if room.ledger.refused() => return Err(StylesheetResourceRefused),
+            // Past the total nothing is left: a read stops one octet past it.
+            Some(room) => room.ledger.left_of(room.total).unwrap_or(0).min(most),
+        };
         let supplied = self.supplied.and_then(|supplied| {
             // SAFETY: the operation that handed the bytes still holds them.
             unsafe { supplied.map() }.get(uri)
@@ -170,16 +198,16 @@ impl StylesheetResources for CallbackSource {
             Ok(bytes) => bytes.len(),
             Err(read) => *read,
         };
-        if let (Some(room), Some(left)) = (&self.room, left) {
-            // A read stops one octet past the room, which then has nothing left.
-            room.left
-                .store(left.saturating_sub(transferred), Ordering::Release);
+        if let Some(room) = &self.room {
+            // Every octet moved counts, of a refused resource too, which the
+            // core never charges: one past the room leaves nothing for later
+            // reads.
+            room.ledger.add(transferred);
             // Past what the core can take, the core refuses the resource as
-            // longer than it; past the room alone, the refusal is this one.
+            // longer than it; past the room alone, the refusal is this one,
+            // and it ends the operation's reads as the core's would.
             if transferred > cap && cap < most {
-                // The core charges nothing of a refused resource, so its
-                // octets, one past the room, leave none for later reads.
-                room.uncharged.fetch_add(transferred, Ordering::AcqRel);
+                room.ledger.refuse();
                 errors::limit_exceeded(
                     here!("xsltCheckRead"),
                     std::ptr::null(),

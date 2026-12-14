@@ -1040,6 +1040,10 @@ pub(crate) struct Evaluator {
     pending_dynamic_key_request: Rc<RefCell<Option<(usize, usize)>>>,
     unparsed_entity_index: Rc<RefCell<Vec<HashMap<String, String>>>>,
     decimal_formats: Arc<[DecimalFormat]>,
+    /// The stylesheet's global variables and parameters: a dynamic
+    /// evaluation naming one not initialized yet waits for it, while a name
+    /// bound nowhere is an error of that evaluation.
+    globals: Arc<[super::compiler::GlobalVariable]>,
     stylesheet_functions: Arc<HashSet<ExpandedName>>,
     resolver: Arc<dyn Resolver>,
     documents: HashMap<DocumentRequest, Vec<SourceNode>>,
@@ -1223,6 +1227,7 @@ impl Evaluator {
             pending_dynamic_key_request: Rc::new(RefCell::new(None)),
             unparsed_entity_index: Rc::new(RefCell::new(unparsed_entity_index)),
             decimal_formats: Arc::from([]),
+            globals: Arc::from([]),
             stylesheet_functions: Arc::new(HashSet::new()),
             resolver,
             documents,
@@ -1248,17 +1253,13 @@ impl Evaluator {
         })
     }
 
-    pub(crate) fn initialize_xslt(
-        &mut self,
-        decimal_formats: Arc<[DecimalFormat]>,
-        stylesheet_functions: Arc<HashSet<ExpandedName>>,
-        key_declarations: Arc<[KeyDeclaration]>,
-        key_name_indices: Arc<[usize]>,
-    ) {
-        self.decimal_formats = decimal_formats;
-        self.stylesheet_functions = stylesheet_functions;
-        self.key_declarations = key_declarations;
-        self.key_name_indices = key_name_indices;
+    /// Shares the declarations of `stylesheet` the evaluation consults.
+    pub(crate) fn initialize_xslt(&mut self, stylesheet: &super::compiler::Stylesheet) {
+        self.decimal_formats = Arc::clone(&stylesheet.decimal_formats);
+        self.globals = Arc::clone(&stylesheet.globals);
+        self.stylesheet_functions = Arc::clone(&stylesheet.function_names);
+        self.key_declarations = Arc::clone(&stylesheet.keys);
+        self.key_name_indices = Arc::clone(&stylesheet.key_name_indices);
     }
 
     pub(crate) fn key_index_ready(&self, key_slot: usize, logical_root: NodeId) -> bool {
@@ -2393,8 +2394,15 @@ impl Evaluator {
             } else {
                 let dynamic_expression = expression.derived(dynamic_source);
                 for name in dynamic_expression.variable_references.iter() {
+                    // A name bound nowhere is no variable the runtime can
+                    // initialize: the evaluation fails on it, and nothing
+                    // waits for it.
                     if augmented.get(name).is_some()
                         || self.pending_dynamic_variables.contains(name)
+                        || !self
+                            .globals
+                            .iter()
+                            .any(|global| global.variable.name == *name)
                     {
                         continue;
                     }

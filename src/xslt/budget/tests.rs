@@ -26,6 +26,35 @@ fn serialized_bytes_are_admitted_before_output_work() {
     );
 }
 
+#[test]
+fn a_pass_whose_parts_sum_past_any_count_is_refused() {
+    // A reported pass's parser work and xml:base bytes are each held only to
+    // their own limit; their sum past the largest count is past the ceiling,
+    // not a wrapped small total.
+    let mut meter = Meter::new(execution_budget(1024), 0)
+        .expect("empty source fits the budget")
+        .with_work_ceiling(usize::MAX);
+    let refused = meter.charge_reported_parse_work(Reported {
+        outcome: Ok(()),
+        usage: ParseUsage {
+            parse_work_bytes: usize::MAX / 2 + 1,
+            xml_base_bytes: usize::MAX / 2 + 1,
+        },
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                actual: usize::MAX,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(meter.work_remaining(), 0);
+}
+
 fn execution_budget(owned_bytes: usize) -> ExecutionBudget {
     ExecutionBudget {
         source_bytes: 64,
