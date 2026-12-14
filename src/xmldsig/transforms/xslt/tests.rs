@@ -1344,11 +1344,13 @@ fn a_read_resources_checks_are_paid_by_the_query() {
     // for every pass the operation is charged.
     // Against a run whose document is missing, reading it adds at least one
     // parser pass over the resource to the operation, and the query pays for
-    // all that added work: a resource whose passes neither counter saw would
-    // fail the first check.
+    // all that added work beyond the execution's own work and output, which
+    // differ between the runs and would otherwise cover a shortfall: a
+    // resource whose passes neither counter saw fails the first check, one
+    // the query paid less for than the operation the second.
     use structured_asn1::memory::{Memory, MemoryAccount};
-    /// The query's paid work and the operation's parser work of a run over
-    /// `source`.
+    /// What the query paid beyond the execution's own work and output, and
+    /// the operation's parser work, of a run over `source`.
     fn run(source: &std::sync::Arc<dyn super::super::StylesheetResources>) -> (usize, usize) {
         let sheet = stylesheet(
             r#"<xsl:template match="/"><out><xsl:value-of select="count(document('names.xml')//name)"/></out></xsl:template>"#,
@@ -1357,6 +1359,7 @@ fn a_read_resources_checks_are_paid_by_the_query() {
         let resources = crate::xmldsig::uri::ExternalResourceBudget::with_limits(1 << 26, 1 << 26);
         let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 26, 1 << 26)));
         let before = work.work_used();
+        let base_before = budget.xml_base_resolution().remaining().bytes;
         super::execute::<_, Native, Native>(
             super::XsltParameter::Stylesheet(&sheet),
             octets(b"<doc/>"),
@@ -1372,9 +1375,13 @@ fn a_read_resources_checks_are_paid_by_the_query() {
             &crate::c14n::scratch::Accounted(&work),
         )
         .expect("the stylesheet runs");
+        // The execution's work and serialization, which the query pays as one.
+        let executed: usize = budget.xslt.spent().work.iter().sum();
+        // The parser settlement: parse work and the xml:base bytes resolved.
+        let xml_base = base_before - budget.xml_base_resolution().remaining().bytes;
         (
-            work.work_used() - before,
-            budget.xml_parse_work().consumed(),
+            work.work_used() - before - executed,
+            budget.xml_parse_work().consumed() + xml_base,
         )
     }
     /// A source holding nothing.
@@ -1400,9 +1407,10 @@ fn a_read_resources_checks_are_paid_by_the_query() {
         "reading a {length}-octet resource added {added} of the operation's parser work"
     );
     assert!(
-        paid - paid_missing >= added,
-        "the query paid {} for {added} of the operation's added parser work",
-        paid - paid_missing
+        paid.checked_sub(paid_missing)
+            .is_some_and(|more| more >= added),
+        "beyond the execution, the query paid {paid} with the resource and \
+         {paid_missing} without for {added} of the operation's added parser work"
     );
 }
 

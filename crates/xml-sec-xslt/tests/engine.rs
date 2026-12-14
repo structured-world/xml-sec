@@ -10402,6 +10402,118 @@ fn an_extension_result_is_created_once_across_document_reads() {
     assert_eq!(reads, 2);
 }
 
+/// `select` with `a.xml` and `b.xml` granted, under a stylesheet defining
+/// `my:one()` as 1 and reading through `resolver`.
+fn with_my_one<R: Resolver + 'static>(select: &str, resolver: Arc<R>) -> Result<String, Error> {
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        &format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:exsl="http://exslt.org/common" xmlns:dyn="http://exslt.org/dynamic" extension-element-prefixes="func"><func:function name="my:one"><func:result select="1"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="{select}"/></xsl:template></xsl:stylesheet>"#
+        ),
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver,
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"))
+}
+
+fn granted_documents() -> Arc<CountingResolver> {
+    let resolver = Arc::new(CountingResolver::default());
+    {
+        let mut resources = resolver.resources.lock().expect("resolver mutex");
+        resources.insert("a.xml".into(), "<a/>".into());
+        resources.insert("b.xml".into(), "<b/>".into());
+    }
+    resolver
+}
+
+#[test]
+fn a_nested_evaluation_replays_from_where_it_was_entered() {
+    // A dynamic evaluation nested in a preparation that already replayed a
+    // stylesheet function call starts its replay there, not from the start,
+    // so the calls before it are not replayed twice nor miscounted.
+    assert_eq!(
+        with_my_one(
+            "concat(exsl:object-type(my:one()), dyn:evaluate('1'))",
+            granted_documents()
+        )
+        .ok()
+        .as_deref(),
+        Some("number1")
+    );
+}
+
+#[test]
+fn an_extension_result_awaiting_a_stylesheet_function_is_prepared_again() {
+    // dyn:evaluate() gives an empty result while the function it calls is
+    // being computed; a document() read stopping the expression meanwhile
+    // must not keep that provisional result in place of the function's.
+    assert_eq!(
+        with_my_one(
+            "concat(dyn:evaluate('my:one()'), count(document('a.xml')))",
+            granted_documents()
+        )
+        .ok()
+        .as_deref(),
+        Some("11")
+    );
+}
+
+#[test]
+fn an_extension_result_over_a_revoked_document_is_refused() {
+    // A resolver may revoke a resource between reads; an extension result
+    // computed from it is authorized again on the run after the next read,
+    // as a fresh document() call is, not reused.
+    #[derive(Default)]
+    struct Revoking {
+        second_read: std::sync::atomic::AtomicBool,
+    }
+    impl Resolver for Revoking {
+        fn authorize(&self, access: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            let uri = match access {
+                ResourceAccess::Request(request) | ResourceAccess::Retained { request, .. } => {
+                    request.uri.to_owned()
+                }
+                ResourceAccess::Dependency(identity) => identity.0.clone(),
+            };
+            if uri == "a.xml" && self.second_read.load(Ordering::Relaxed) {
+                return Err(access.denied(xml_sec_xslt::AccessDenialReason::NotGranted));
+            }
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            if request.uri == "b.xml" {
+                self.second_read.store(true, Ordering::Relaxed);
+            }
+            Ok(ResolvedResource {
+                canonical_uri: format!("memory:{}", request.uri),
+                identity: ResourceIdentity(request.uri.into()),
+                bytes: b"<r/>".to_vec(),
+                media_type: Some("application/xml".into()),
+                encoding: Some("UTF-8".into()),
+            })
+        }
+    }
+    let result = with_my_one(
+        "concat(count(exsl:node-set(document('a.xml'))), count(document('b.xml')))",
+        Arc::new(Revoking::default()),
+    );
+    assert!(result.is_err(), "{result:?}");
+}
+
 #[test]
 fn a_kept_extension_result_keeps_the_stylesheet_function_calls_in_order() {
     // A stylesheet function called while preparing a kept extension result is

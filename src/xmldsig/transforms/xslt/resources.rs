@@ -314,22 +314,23 @@ impl Resolver for Access {
         // the remainder read above is still the remainder here.
         self.remaining.fetch_sub(read, Ordering::AcqRel);
         self.taken.fetch_add(read, Ordering::AcqRel);
-        let Some(bytes) = bytes else {
-            return Err(Error::ResourceNotFound { uri });
-        };
-        // The document size bounds the octets before the engine decodes them;
+        // The document size bounds the octets before the engine decodes them,
+        // a failed read's as a found one's, as it was offered both;
         // the other XML input rules run on the decoded text ([`Self::admit_xml`]).
         let settings = self.xml;
-        if bytes.len() > settings.max_bytes {
+        if read > settings.max_bytes {
             self.refuse_xml(super::super::map_transform_xml_parse_error(
                 XmlDocumentError::DocumentTooLarge {
                     maximum: settings.max_bytes,
-                    actual: bytes.len(),
+                    actual: read,
                 },
                 settings,
             ));
             return Err(denied());
         }
+        let Some(bytes) = bytes else {
+            return Err(Error::ResourceNotFound { uri });
+        };
         Ok(ResolvedResource {
             canonical_uri: uri.clone(),
             identity: ResourceIdentity(uri),

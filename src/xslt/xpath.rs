@@ -704,10 +704,18 @@ impl DeferredXPathValue {
 }
 
 impl CustomCallSession {
-    fn begin_attempt(&self) {
+    /// Starts an attempt replaying the completed calls from `from`: the start
+    /// for an expression, the position a nested evaluation was entered at
+    /// for one evaluated inside it.
+    fn begin_attempt(&self, from: usize) {
         let mut state = self.state.borrow_mut();
-        state.cursor = 0;
+        state.cursor = from;
         state.pending = None;
+    }
+
+    /// Whether a call of this attempt waits for its result.
+    fn suspended(&self) -> bool {
+        self.state.borrow().pending.is_some()
     }
 
     /// The stylesheet function calls this attempt replayed so far.
@@ -995,6 +1003,10 @@ pub(crate) struct Evaluator {
     document_cache_index_bytes: DocumentCacheIndexBytes,
     document_roots: Rc<RefCell<HashMap<DocumentRequest, CachedDocumentRoots>>>,
     pending_document_requests: Rc<RefCell<PendingDocumentRequests>>,
+    /// The `document()` results authorized so far; a value prepared while it
+    /// grew derives from a resource, and is authorized again by preparing it
+    /// again.
+    document_uses: Cell<usize>,
     pending_dynamic_variables: HashSet<ExpandedName>,
     pending_dynamic_variable_index_bytes: usize,
     pending_dynamic_variable_payload_bytes: usize,
@@ -1174,6 +1186,7 @@ impl Evaluator {
             document_cache_index_bytes,
             document_roots,
             pending_document_requests,
+            document_uses: Cell::new(0),
             pending_dynamic_variables: HashSet::new(),
             pending_dynamic_variable_index_bytes: 0,
             pending_dynamic_variable_payload_bytes: 0,
@@ -1381,9 +1394,15 @@ impl Evaluator {
         custom_calls: Option<&CustomCallSession>,
         (reached, kept): (&mut Vec<usize>, &mut Vec<Option<KeptExtensionValue>>),
     ) -> Result<XPathValue> {
+        // A dynamic evaluation runs inside an attempt of the expression that
+        // called it, so its attempts replay from where it was entered.
+        let entry = match custom_calls {
+            Some(custom_calls) if self.dynamic_evaluation_depth > 0 => custom_calls.replayed(),
+            _ => 0,
+        };
         loop {
             if let Some(custom_calls) = custom_calls {
-                custom_calls.begin_attempt();
+                custom_calls.begin_attempt(entry);
             }
             let prepared = match self.prepare_extension_calls(
                 expression,
@@ -2002,6 +2021,7 @@ impl Evaluator {
         let custom_calls = evaluation.custom_calls;
         let replayed = custom_calls.map_or(0, CustomCallSession::replayed);
         let reserved = *reserved_owned_bytes;
+        let document_uses = self.document_uses.get();
         let value = self.prepare_extension_value(
             kind,
             call,
@@ -2028,12 +2048,18 @@ impl Evaluator {
             }
             Err(error) => return Err(error),
         };
-        // A value holding storage reserved for this attempt, or computed over
-        // a key() index or variable still pending, is prepared again.
+        // A value holding storage reserved for this attempt, computed over a
+        // key() index, variable or stylesheet function still pending, or
+        // derived from a document() resource, is prepared again: a reused
+        // value would skip the resource's authorization for that use.
         let keepable = !matches!(kind, ExtensionCallKind::SaxonExpression)
             && *reserved_owned_bytes == reserved
+            && self.document_uses.get() == document_uses
             && self.pending_dynamic_key_request.borrow().is_none()
-            && self.pending_dynamic_variables.is_empty();
+            && self.pending_dynamic_variables.is_empty()
+            && !custom_calls.is_some_and(CustomCallSession::suspended);
+        // Nested evaluations replay from where they were entered, so the
+        // cursor only advances within this preparation.
         let replayed = custom_calls.map_or(0, CustomCallSession::replayed) - replayed;
         Ok(Some((value, replayed, keepable)))
     }
@@ -2980,6 +3006,7 @@ impl Evaluator {
                     static_document: expression.stylesheet_document,
                     roots: &self.document_roots,
                     pending: &self.pending_document_requests,
+                    uses: &self.document_uses,
                     node_base_uris: &self.node_base_uris,
                 },
             );
@@ -9061,6 +9088,8 @@ struct DocumentFunction<'a, R: Resolver + ?Sized> {
     access_error: &'a RefCell<Option<Error>>,
     roots: &'a RefCell<HashMap<DocumentRequest, CachedDocumentRoots>>,
     pending: &'a RefCell<PendingDocumentRequests>,
+    /// Counts the resources this call's results were authorized for.
+    uses: &'a Cell<usize>,
     node_base_uris: &'a RefCell<HashMap<Vec<usize>, Option<String>>>,
     static_base_uri: Option<&'a str>,
     static_document: StylesheetDocumentId,
@@ -10196,6 +10225,8 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
                 what: "document resource access denied".into(),
             });
         }
+        // Counted per authorized use, far below the address space.
+        self.uses.set(self.uses.get() + 1);
         for path in &cached.paths {
             let node = resolve_node_path(context, path)?.ok_or_else(|| function::Error::Other {
                 what: format!("document resource `{}` is stale", request.href),

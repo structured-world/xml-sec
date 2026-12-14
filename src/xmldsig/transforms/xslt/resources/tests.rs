@@ -172,6 +172,52 @@ fn a_read_is_offered_no_more_than_the_document_size() {
         .as_ref()
         .map(|(_, _, most)| *most);
     assert_eq!(offered, Some(1000), "{error:?}");
+    assert!(document_size_refusal(&error), "{error:?}");
+}
+
+fn document_size_refusal(error: &TransformError) -> bool {
+    matches!(
+        error,
+        TransformError::Policy(PolicyViolation::ResourceLimit {
+            resource: resource_name::XML_DOCUMENT,
+            maximum: 1000,
+            ..
+        })
+    )
+}
+
+// A failed read is held to the document size it was offered as a found one
+// is: past it the resource is refused for its size, not taken as missing;
+// a failed read within it leaves the document missing.
+#[test]
+fn a_failed_read_past_the_document_size_is_refused_for_its_size() {
+    let mut policy = granting(EXTERNAL);
+    policy.resources.max_xml_document_bytes = 1000;
+    policy.resources.max_external_resource_bytes = 4096;
+    policy.resources.max_external_resource_total_bytes = 4096;
+    let failing = |read: usize| -> Arc<dyn StylesheetResources> {
+        Arc::new(Catalog {
+            failing: BTreeMap::from([("names.xml".to_owned(), read)]),
+            ..Catalog::default()
+        })
+    };
+    let error = run(
+        reading("names.xml"),
+        &policy,
+        ChainUsage::default(),
+        Some(&failing(1001)),
+    )
+    .expect_err("the failed read passed the document size");
+    assert!(document_size_refusal(&error), "{error:?}");
+    let (output, usage) = run(
+        reading("names.xml"),
+        &policy,
+        ChainUsage::default(),
+        Some(&failing(1000)),
+    )
+    .expect("a failed read within the document size leaves it missing");
+    assert_eq!(output, serialized("<out/>"));
+    assert_eq!(usage.external_resource_bytes, 1000);
 }
 
 // Without the policy's grant the source is never asked and the transform is
