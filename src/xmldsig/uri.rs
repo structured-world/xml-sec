@@ -499,7 +499,7 @@ impl<'a> ExternalResourceSet<'a> {
 }
 
 /// External resource byte limits: one resource, and all of them together.
-struct ExternalResourceBudget {
+pub(crate) struct ExternalResourceBudget {
     remaining_total: Cell<usize>,
     per_resource: usize,
     total: usize,
@@ -507,6 +507,10 @@ struct ExternalResourceBudget {
     /// actual)`: a refusal ends the operation, so no later resource is
     /// fetched and every later lookup reports it.
     refused: Cell<Option<(&'static str, usize, usize)>>,
+    /// The caller refused a stylesheet's read: no later stylesheet of the
+    /// operation reads again, and each reports that refusal.
+    #[cfg(feature = "xslt")]
+    stylesheet_refused: Cell<bool>,
 }
 
 pub(crate) enum ExternalResourceMapError {
@@ -621,18 +625,57 @@ impl Default for ExternalResourceBudget {
 }
 
 impl ExternalResourceBudget {
-    fn with_limits(max_resource_bytes: usize, max_total_bytes: usize) -> Self {
+    pub(crate) fn with_limits(max_resource_bytes: usize, max_total_bytes: usize) -> Self {
         Self {
             remaining_total: Cell::new(max_total_bytes),
             per_resource: max_resource_bytes,
             total: max_total_bytes,
             refused: Cell::new(None),
+            #[cfg(feature = "xslt")]
+            stylesheet_refused: Cell::new(false),
         }
+    }
+
+    /// Records the caller's refusal of a stylesheet's read for the rest of
+    /// the operation.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn refuse_stylesheet_reads(&self) {
+        self.stylesheet_refused.set(true);
+    }
+
+    /// Whether the caller refused a stylesheet's read earlier in the operation.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn stylesheet_reads_refused(&self) -> bool {
+        self.stylesheet_refused.get()
+    }
+
+    /// The most octets of one resource.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn per_resource(&self) -> usize {
+        self.per_resource
+    }
+
+    /// What remains of the total.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn remaining_total(&self) -> usize {
+        self.remaining_total.get()
+    }
+
+    /// Takes `bytes` an earlier part of the operation read off the total;
+    /// the caller checked that the total holds them.
+    pub(crate) fn charge_total(&self, bytes: usize) {
+        self.remaining_total.set(self.remaining_total.get() - bytes);
+    }
+
+    /// The octets read of the total so far.
+    pub(crate) fn used_total(&self) -> usize {
+        // What remains never exceeds the total it started from.
+        self.total - self.remaining_total.get()
     }
 
     /// Refuses a lookup before its bytes are fetched once a limit refused
     /// one; nothing is measured again, the first refusal is reported.
-    fn admit(&self) -> Result<(), TransformError> {
+    pub(crate) fn admit(&self) -> Result<(), TransformError> {
         if let Some((resource, maximum, actual)) = self.refused.get() {
             return Err(transform_resource_limit(resource, maximum, actual));
         }
@@ -646,7 +689,7 @@ impl ExternalResourceBudget {
 
     /// Records the refusal of a resource of `bytes` octets past the
     /// [`Self::allowance`], which ends the operation's fetching.
-    fn refuse(&self, bytes: usize) -> TransformError {
+    pub(crate) fn refuse(&self, bytes: usize) -> TransformError {
         let refusal = if bytes > self.per_resource {
             (
                 crate::policy::resource_name::EXTERNAL_RESOURCE_BYTES,
@@ -669,7 +712,7 @@ impl ExternalResourceBudget {
         transform_resource_limit(resource, maximum, actual)
     }
 
-    fn charge(&self, bytes: usize) -> Result<(), TransformError> {
+    pub(crate) fn charge(&self, bytes: usize) -> Result<(), TransformError> {
         if bytes > self.allowance() {
             return Err(self.refuse(bytes));
         }
@@ -998,6 +1041,13 @@ impl<'a> UriReferenceResolver<'a> {
             resolved.truncate(at);
         }
         Ok(resolved)
+    }
+
+    /// The operation's external-resource budget, which its references and
+    /// its stylesheets' reads share.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn external_resource_budget(&self) -> &ExternalResourceBudget {
+        &self.external_resource_budget
     }
 
     pub(crate) fn with_external_resource_limits(
