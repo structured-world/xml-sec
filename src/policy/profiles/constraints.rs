@@ -229,6 +229,7 @@ fn uri_contract(uris: UriPolicy, context: PolicyCompileContext) -> Result<(), Po
             uris.references,
             uris.retrieval_methods,
             uris.key_info_references,
+            uris.stylesheet_resources,
         ]
         .into_iter()
         .any(|set| {

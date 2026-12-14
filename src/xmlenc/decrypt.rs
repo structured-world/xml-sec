@@ -715,6 +715,7 @@ pub struct DecryptContext<'a> {
     external_resources: Option<&'a std::collections::BTreeMap<String, Vec<u8>>>,
     default_encryption_method: Option<DataEncryptionAlgorithm>,
     caller_transforms: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
+    stylesheet_resources: Option<&'a Arc<dyn crate::xmldsig::StylesheetResources>>,
 }
 
 /// One decryption operation, sharing its policy snapshot.
@@ -874,6 +875,7 @@ impl<'a> DecryptContext<'a> {
             external_resources: None,
             default_encryption_method: None,
             caller_transforms: None,
+            stylesheet_resources: None,
         }
     }
 
@@ -887,6 +889,20 @@ impl<'a> DecryptContext<'a> {
         callers: &'a dyn crate::xmldsig::caller::CallerTransforms,
     ) -> Self {
         self.caller_transforms = Some(callers);
+        self
+    }
+
+    /// Let the stylesheets of the operation's `CipherReference` XSLT
+    /// transforms read from `source` (`xsl:import`, `xsl:include`,
+    /// `document()`), at the external locations the policy's
+    /// [`UriPolicy::stylesheet_resources`](crate::policy::UriPolicy::stylesheet_resources)
+    /// admits, within the operation's external-resource limits.
+    #[must_use]
+    pub fn stylesheet_resources(
+        mut self,
+        source: &'a Arc<dyn crate::xmldsig::StylesheetResources>,
+    ) -> Self {
+        self.stylesheet_resources = Some(source);
         self
     }
 
@@ -1246,7 +1262,8 @@ impl<'a> DecryptContext<'a> {
         )?
         .with_operation(gate)
         .declining_recipients(recipients == Recipients::Skipped)
-        .with_callers(self.caller_transforms))
+        .with_callers(self.caller_transforms)
+        .with_stylesheet_resources(self.stylesheet_resources))
     }
 
     fn process_decryption_input<T>(

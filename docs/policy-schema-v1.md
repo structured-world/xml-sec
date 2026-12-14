@@ -83,6 +83,15 @@ not create a resolver, resource map or network access. In the `encryption`
 table, `references` bounds a resource an encryption reads by URI and the other
 two bound the key references of its key.
 
+`uris.stylesheet_resources` bounds what an XSLT stylesheet may read through
+`xsl:import`, `xsl:include` and `document()`. It accepts only `"local"`,
+`"remote"` and `"external"`, since a stylesheet reads only external resources.
+Every base profile leaves it `[]`, so a stylesheet reads nothing, and a layer
+only narrows it: the grant comes from a policy built in code, as the libxmlsec1
+library's own policy grants both locations. A granted read still needs a
+resource source in the request and is charged to the operation's
+external-resource budgets.
+
 | `transforms` field | Value |
 | --- | --- |
 | `allowed_algorithms` | Exact transform-URI array or `"default"` (every implemented and caller transform) |

@@ -8,15 +8,20 @@ use std::sync::Arc;
 use super::{ExecutionData, TransformError, TransformExecutionBudget, TransformScratch};
 use crate::c14n::scratch::Bytes as _;
 use crate::c14n::scratch::List as _;
+use crate::c14n::xml_base::XmlBaseResolutionBudget;
 use crate::document::{DocumentParseSettings, XmlDocumentError, XmlParseWorkBudget};
 use crate::policy::{PolicyViolation, ResourcePolicy, XsltStylesheetSemantics, resource_name};
 use crate::xml::dom::storage::Storage as DomStorage;
+use crate::xmldsig::ExternalUriLocation;
+use crate::xmldsig::uri::ExternalResourceBudget;
 use crate::xslt::{
     BudgetKind, CompileBudget, Compiler, Document, Error, ExecutionBudget, ExecutionEnvironment,
     ExecutionOptions, ExecutionUsage, NoResolver, Parameters, ParseBudget, ParseUsage, Reported,
-    UnboundPrefixLists,
+    Resolver, UnboundPrefixLists,
 };
+use resources::{Access, Refusal, XmlInput};
 
+pub(crate) mod resources;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -74,6 +79,12 @@ pub(super) struct ParsedStylesheet {
     inherited: String,
     /// Offset in `document` just after the stylesheet element's name.
     at: usize,
+    /// The `xml:base` values of the `<Transform>` and its ancestors, outermost
+    /// first, as written: the specification semantics compiles the
+    /// stylesheet under their effective base (XSLT 1.0 section 12.1),
+    /// resolved within the running operation's XML Base limits; the
+    /// libxmlsec1 semantics never resolve them.
+    bases: Vec<String>,
 }
 
 impl ParsedStylesheet {
@@ -148,9 +159,140 @@ impl XsltParameter<'_> {
             Self::Stylesheet(XsltStylesheet {
                 source,
                 parsed: Some(parsed),
-            }) => source.capacity() + parsed.document.capacity() + parsed.inherited.capacity(),
+            }) => {
+                source.capacity()
+                    + parsed.document.capacity()
+                    + parsed.inherited.capacity()
+                    + parsed.bases_capacity()
+            }
             _ => 0,
         }
+    }
+
+    /// The base URI the stylesheet is compiled under: under the
+    /// specification semantics the effective `xml:base` of its
+    /// `<Transform>`, against which `document()`, `xsl:import` and
+    /// `xsl:include` resolve relative references (XSLT 1.0 sections 12.1 and
+    /// 2.6); none under libxmlsec1's, which compiles the content alone. With
+    /// it, the number of `xml:base` values it was resolved from.
+    fn base<S: crate::c14n::scratch::Scratch>(
+        self,
+        budget: &crate::c14n::xml_base::XmlBaseResolutionBudget,
+        scratch: &S,
+    ) -> Result<Option<(S::Text, usize)>, crate::c14n::C14nError> {
+        match self {
+            Self::Stylesheet(XsltStylesheet {
+                parsed: Some(parsed),
+                ..
+            }) => crate::c14n::xml_base::resolve_xml_base_chain_in(&parsed.bases, budget, scratch),
+            Self::Stylesheet(_) => Ok(None),
+            Self::Transform(transform) => {
+                crate::c14n::xml_base::effective_xml_base_in(transform, budget, scratch)
+            }
+        }
+    }
+
+    /// [`Self::base`] resolved within what the workspace still admits beside
+    /// what the parameter carries and the `live` bytes the transform's input
+    /// holds, with the bytes the parameter, the input and the kept base hold
+    /// together.
+    ///
+    /// The resolution copies inherited values before later ones replace them,
+    /// so its storage is a private account limited to that room, reserved from
+    /// the query's memory while it runs; its work is the query's. The base it
+    /// keeps stays reserved from the query until the transform ends.
+    fn held_base<S: TransformScratch>(
+        self,
+        semantics: XsltStylesheetSemantics,
+        budget: &crate::c14n::xml_base::XmlBaseResolutionBudget,
+        (allowance, live): (&Allowance, usize),
+        scratch: &S,
+    ) -> Result<(Option<HeldBase<S>>, usize), TransformError> {
+        use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
+        let occupied = self
+            .carried_bytes()
+            .checked_add(live)
+            .ok_or_else(|| allowance.workspace_error(usize::MAX))?;
+        if semantics != XsltStylesheetSemantics::Specification {
+            return Ok((None, occupied));
+        }
+        let room = allowance
+            .max_workspace
+            .checked_sub(occupied)
+            .ok_or_else(|| allowance.workspace_error(occupied))?;
+        let (reservation, granted) = scratch.reserve_workspace(room)?;
+        let storage = Memory::new(std::sync::Arc::new(MemoryAccount::new(
+            granted,
+            scratch.work_remaining(),
+        )));
+        let resolved = self.base(budget, &crate::c14n::scratch::Accounted(&storage));
+        // The private account admitted at most the query's remainder.
+        scratch.charge(storage.work_used())?;
+        drop(reservation);
+        let text = match resolved {
+            Ok(text) => text,
+            Err(error) => {
+                return Err(match error {
+                    // The room was the workspace's: past it is past the workspace.
+                    crate::c14n::C14nError::SharedExecution(MemoryError::LimitExceeded)
+                        if granted == room =>
+                    {
+                        // The workspace limit stays within its hard ceiling, far below
+                        // `usize::MAX`; the copy needed more than all of it.
+                        allowance.workspace_error(allowance.max_workspace + 1)
+                    }
+                    error => crate::c14n::xml_base::xml_base_policy_error(&error).map_or_else(
+                        || TransformError::from(error),
+                        super::super::uri::map_xml_base_resolution_error,
+                    ),
+                });
+            }
+        };
+        // What the private account still holds is the kept base alone.
+        let kept = storage.used();
+        let Some((text, components)) = text else {
+            return Ok((None, occupied));
+        };
+        let (reservation, admitted) = scratch.reserve_workspace(kept)?;
+        if admitted < kept {
+            return Err(crate::c14n::C14nError::SharedExecution(MemoryError::LimitExceeded).into());
+        }
+        // The kept base fit the room the workspace left beside `occupied`.
+        Ok((
+            Some(HeldBase {
+                text,
+                components,
+                held: kept,
+                _reservation: reservation,
+            }),
+            occupied + kept,
+        ))
+    }
+}
+
+/// The base URI a stylesheet compiles under, with the query memory it holds.
+struct HeldBase<S: TransformScratch> {
+    text: structured_asn1::memory::OwnedText<structured_asn1::memory::Memory>,
+    /// The `xml:base` values the base was resolved from, which the
+    /// stylesheet's own declarations continue.
+    components: usize,
+    /// The query memory the base holds, reserved apart from the engine's lease.
+    held: usize,
+    _reservation: S::Reservation,
+}
+
+impl<S: TransformScratch> HeldBase<S> {
+    /// The base and the values it was resolved from, as compiling takes them.
+    fn compile_base(&self) -> (&str, usize) {
+        (self.text.as_str(), self.components)
+    }
+}
+
+impl ParsedStylesheet {
+    /// The bytes the kept `xml:base` values hold.
+    fn bases_capacity(&self) -> usize {
+        self.bases.capacity() * std::mem::size_of::<String>()
+            + self.bases.iter().map(String::capacity).sum::<usize>()
     }
 }
 
@@ -239,16 +381,21 @@ impl XsltStylesheet {
     /// Caller-provided markup is borrowed unchanged. Parsed parameters include
     /// inherited namespace declarations and `xml:space`, so the returned markup
     /// can be passed to [`Self::new`] outside its original signature document.
+    /// The base URI the stylesheet inherited from its `<Transform>` is context
+    /// of where it is placed, not markup: placed elsewhere, its relative
+    /// references resolve against the base of the new place (XML Base
+    /// section 4), and its own `xml:base`, kept as written, against that.
     #[must_use]
     pub fn source(&self) -> std::borrow::Cow<'_, str> {
         self.markup()
     }
 
-    /// Markup that means the same stylesheet in any `<Transform>`.
+    /// Markup that compiles to the same stylesheet in any `<Transform>`.
     ///
     /// A parsed stylesheet may use namespaces declared on its original ancestors and
     /// entities of its original DTD; its serialization carries them, with references
-    /// replaced, so it needs neither.
+    /// replaced, so it needs neither. Its inherited base URI is the placement's,
+    /// as [`Self::source`] says.
     pub(crate) fn markup(&self) -> std::borrow::Cow<'_, str> {
         match &self.parsed {
             Some(parsed) => parsed.text(XsltStylesheetSemantics::Specification),
@@ -806,12 +953,57 @@ impl ParsedStylesheet {
             &crate::c14n::scratch::Native,
         )
         .map_err(|error| error.with_held(inherited.text.capacity()))?;
+        let held = inherited.text.capacity() + document.text.capacity();
+        let bases = if inheritance == Inheritance::Omit {
+            Vec::new()
+        } else {
+            inherited_bases(transform, limit - held, work).map_err(|error| error.with_held(held))?
+        };
         Ok(Self {
             document: document.text,
             inherited: inherited.text,
             at,
+            bases,
         })
     }
+}
+
+/// The `xml:base` values of `transform` and its ancestors, outermost first,
+/// copied as written within `limit` bytes; `work` pays for each element
+/// before it is read.
+fn inherited_bases<W: FnMut(usize) -> Result<(), TransformError>>(
+    transform: crate::xml::dom::Node<'_, '_>,
+    limit: usize,
+    work: &mut W,
+) -> Result<Vec<String>, Unavailable> {
+    let mut bases = Vec::new();
+    let mut held = 0usize;
+    let mut node = Some(transform);
+    while let Some(element) = node {
+        work(element.attributes().len() + 1)?;
+        if let Some(base) = crate::c14n::xml_base::own_xml_base(element) {
+            let slot = std::mem::size_of::<String>();
+            held = held
+                .checked_add(base.len())
+                .and_then(|held| held.checked_add(slot))
+                .ok_or(usize::MAX)?;
+            if held > limit {
+                return Err(Unavailable::Exceeds(held));
+            }
+            // The copy is work of the serialization, as the markup it writes is.
+            work(base.len())?;
+            let refused =
+                |_| TransformError::from(structured_asn1::memory::MemoryError::LimitExceeded);
+            bases.try_reserve_exact(1).map_err(refused)?;
+            let mut value = String::new();
+            value.try_reserve_exact(base.len()).map_err(refused)?;
+            value.push_str(base);
+            bases.push(value);
+        }
+        node = element.parent().filter(crate::xml::dom::Node::is_element);
+    }
+    bases.reverse();
+    Ok(bases)
 }
 
 fn serialize_inherited<W: FnMut(usize) -> Result<(), TransformError>, S: TransformScratch>(
@@ -1180,13 +1372,12 @@ impl Allowance {
             .map_or(0, |index| self.work_used[index].get())
     }
 
-    fn execution_budget(&self, workspace: usize) -> ExecutionBudget {
+    fn execution_budget(&self, workspace: usize, external_documents: usize) -> ExecutionBudget {
         // Each admitted amount was at most the remainder offered, so `used <= max` holds.
         let remaining = |kind| self.max_work - self.work_used(kind);
         ExecutionBudget {
             source_bytes: self.max_document_bytes,
-            // Stylesheets cannot resolve resources: `document()` has no capability to use.
-            external_documents: 0,
+            external_documents,
             recursion_depth: self.max_recursion,
             xpath_evaluations: remaining(BudgetKind::XPathEvaluations),
             xpath_operations: remaining(BudgetKind::XPathOperations),
@@ -1291,8 +1482,11 @@ fn map_error<S: TransformScratch>(
                 actual,
             }),
         },
+        // A module the caller's source does not have; a `document()` of one
+        // selects nothing instead.
+        Error::ResourceNotFound { uri } => TransformError::ExternalResourceUnavailable(uri),
+        // A refusal of a granted read is reported by the grant it refused.
         Error::StaleResource { .. }
-        | Error::ResourceNotFound { .. }
         | Error::Resolver { .. }
         | Error::ResourceAccessDenied { .. } => uri_refusal(),
         error => scratch.xslt_error(&error),
@@ -1313,22 +1507,28 @@ fn reject_document_type<S: TransformScratch>(
         return Ok(());
     }
     scratch.charge(xml.len())?;
+    if declares_document_type(xml) {
+        return Err(super::map_transform_xml_parse_error(
+            XmlDocumentError::Parse(crate::xml::dom::ParseError::DtdDetected),
+            settings,
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `xml` declares a document type before its root element. A
+/// lexical error is reported by the engine's own parse of the same text.
+fn declares_document_type(xml: &str) -> bool {
     let mut scanner = crate::xml_input_shared::lexical::Scanner::new(xml);
-    // A lexical error is reported by the engine's own parse of the same text.
     while let Ok(Some(event)) = scanner.next_event() {
         match event {
-            crate::xml_input_shared::lexical::Event::DocType { .. } => {
-                return Err(super::map_transform_xml_parse_error(
-                    XmlDocumentError::Parse(crate::xml::dom::ParseError::DtdDetected),
-                    settings,
-                ));
-            }
+            crate::xml_input_shared::lexical::Event::DocType { .. } => return true,
             crate::xml_input_shared::lexical::Event::Start(_)
-            | crate::xml_input_shared::lexical::Event::Empty(_) => return Ok(()),
+            | crate::xml_input_shared::lexical::Event::Empty(_) => return false,
             _ => {}
         }
     }
-    Ok(())
+    false
 }
 
 /// The parser work an engine pass may do: what both the operation and the query admit.
@@ -1336,17 +1536,41 @@ fn parse_work_limit<S: TransformScratch>(xml_parse: &XmlParseWorkBudget, scratch
     xml_parse.remaining().min(scratch.work_remaining())
 }
 
-/// Debit the parser work an engine pass admitted from the operation and the query; a
-/// pass refused at the offered limit is refused by whichever of the two set it.
+/// Debit the parser work an engine pass admitted from the operation and the query, and
+/// its `xml:base` resolution from the operation's XML Base budget; a pass refused at the
+/// offered limit is refused by whichever limit set it, with that limit's own refusal.
 fn charge_parse_work<T, S: TransformScratch>(
     reported: Reported<T, ParseUsage>,
-    xml_parse: &XmlParseWorkBudget,
+    (xml_parse, xml_base): (&XmlParseWorkBudget, &XmlBaseResolutionBudget),
     scratch: &S,
 ) -> Result<Result<T, Error>, TransformError> {
     // The engine was offered the smaller remainder, so what it admitted fits both.
     let used = reported.usage.parse_work_bytes;
     debit_parse_work(used, xml_parse, scratch)?;
+    // The engine was offered what remains of the bytes, so what it used fits.
+    let resolved = reported.usage.xml_base_bytes;
+    let xml_base_error = super::super::uri::map_xml_base_resolution_error;
+    xml_base.charge_bytes(resolved).map_err(xml_base_error)?;
     match reported.outcome {
+        // The operation's own XML Base refusals, as its other resolutions report them.
+        Err(Error::Budget {
+            kind: BudgetKind::XmlBaseComponents,
+            actual,
+            ..
+        }) => Err(xml_base
+            .check_components(actual)
+            .map_err(xml_base_error)
+            .err()
+            .unwrap_or_else(|| TransformError::Xslt("xml:base components exceeded".into()))),
+        Err(Error::Budget {
+            kind: BudgetKind::XmlBaseBytes,
+            actual,
+            ..
+        }) => Err(xml_base
+            .charge_bytes(actual - resolved)
+            .map_err(xml_base_error)
+            .err()
+            .unwrap_or_else(|| TransformError::Xslt("xml:base resolution exceeded".into()))),
         Err(Error::Budget {
             kind: BudgetKind::ParseWorkBytes,
             actual,
@@ -1412,34 +1636,70 @@ fn preflight_stylesheet<S: TransformScratch>(
         .map_err(|error| super::map_transform_xml_parse_error(error, settings))
 }
 
-/// Compile assembled stylesheet text within `workspace` owned bytes.
+/// Compile assembled stylesheet text, of base URI `base`, within `workspace`
+/// owned bytes; its imports and includes are read through `access`, or
+/// refused without it.
 fn compile_stylesheet<S: TransformScratch>(
-    text: &str,
+    (text, base): (&str, Option<(&str, usize)>),
     semantics: XsltStylesheetSemantics,
     workspace: usize,
     allowance: &Allowance,
-    xml_parse: &XmlParseWorkBudget,
+    access: Option<&Arc<Access>>,
+    (xml_parse, xml_base): (&XmlParseWorkBudget, &XmlBaseResolutionBudget),
     scratch: &S,
 ) -> Result<Result<crate::xslt::Stylesheet, Error>, TransformError> {
-    charge_parse_work(
-        Compiler::new(
-            Arc::new(NoResolver),
-            CompileBudget::new(
-                allowance.max_document_bytes,
-                0,
-                allowance.max_recursion,
-                workspace,
-            )
-            .with_parse_work_bytes(parse_work_limit(xml_parse, scratch)),
-        )
-        .unbound_prefix_lists(match semantics {
-            XsltStylesheetSemantics::Specification => UnboundPrefixLists::Reject,
-            XsltStylesheetSemantics::Libxmlsec1 => UnboundPrefixLists::Ignore,
-        })
-        .compile_reported(text, None),
-        xml_parse,
-        scratch,
+    fn compile<R: Resolver>(
+        resolver: Arc<R>,
+        budget: CompileBudget,
+        semantics: XsltStylesheetSemantics,
+        (text, base): (&str, Option<(&str, usize)>),
+    ) -> Reported<crate::xslt::Stylesheet, ParseUsage> {
+        // The stylesheet's own xml:base values continue the chain its base
+        // was resolved from (XML Base section 4.2).
+        let (base, components) =
+            base.map_or((None, 0), |(base, components)| (Some(base), components));
+        Compiler::new(resolver, budget)
+            .unbound_prefix_lists(match semantics {
+                XsltStylesheetSemantics::Specification => UnboundPrefixLists::Reject,
+                XsltStylesheetSemantics::Libxmlsec1 => UnboundPrefixLists::Ignore,
+            })
+            .base_components(components)
+            .compile_reported(text, base)
+    }
+    // Each document of the graph is held to the document size on its own: the
+    // stylesheet by its preflight, each module by its octets when it is read
+    // and by its decoded text when the engine admits it. Together the modules
+    // are held to the external total by their octets, and decoding them to
+    // the workspace and parse work, so the compiler's sum of decoded lengths,
+    // a different measure, adds no limit of its own.
+    let graph_bytes = if access.is_some() {
+        usize::MAX
+    } else {
+        allowance.max_document_bytes
+    };
+    let budget = CompileBudget::new(
+        graph_bytes,
+        external_resources(access),
+        allowance.max_recursion,
+        workspace,
     )
+    .with_parse_work_bytes(parse_work_limit(xml_parse, scratch))
+    .with_xml_base(xml_base.remaining());
+    let reported = match access {
+        // A module read while compiling is admitted within what compiling
+        // still has, and its checks are reported with the compilation's work.
+        Some(access) => compile(Arc::clone(access), budget, semantics, (text, base)),
+        None => compile(Arc::new(NoResolver), budget, semantics, (text, base)),
+    };
+    charge_parse_work(reported, (xml_parse, xml_base), scratch)
+}
+
+/// How many modules or documents a stylesheet may read: none without a
+/// grant. With one their count needs no limit of its own: each read's bytes
+/// are charged to the operation's external-resource limits and each
+/// `document()` call to its XSLT work.
+fn external_resources(access: Option<&Arc<Access>>) -> usize {
+    if access.is_some() { usize::MAX } else { 0 }
 }
 
 /// Parse decoded transform input within `workspace` owned bytes.
@@ -1449,7 +1709,7 @@ fn parse_source<S: TransformScratch>(
     allow_dtd: bool,
     workspace: usize,
     allowance: &Allowance,
-    xml_parse: &XmlParseWorkBudget,
+    (xml_parse, xml_base): (&XmlParseWorkBudget, &XmlBaseResolutionBudget),
     scratch: &S,
 ) -> Result<Result<Document, Error>, TransformError> {
     let (entity_references, entity_expansion_bytes) = if allow_dtd {
@@ -1476,9 +1736,10 @@ fn parse_source<S: TransformScratch>(
                 workspace,
             )
             .with_owned_bytes(workspace)
-            .with_parse_work_bytes(parse_work_limit(xml_parse, scratch)),
+            .with_parse_work_bytes(parse_work_limit(xml_parse, scratch))
+            .with_xml_base(xml_base.remaining()),
         ),
-        xml_parse,
+        (xml_parse, xml_base),
         scratch,
     )
 }
@@ -1611,7 +1872,7 @@ impl<T: AsRef<str>, S: TransformScratch> Source<'_, T, source::Tape<'_, S>> {
                 settings.allow_dtd,
                 workspace,
                 &budget.xslt,
-                xml_parse,
+                (xml_parse, budget.xml_base_resolution()),
                 scratch,
             ),
             Self::Nodes(tape) => source::build(&tape, workspace, budget, xml_parse, scratch),
@@ -1619,27 +1880,141 @@ impl<T: AsRef<str>, S: TransformScratch> Source<'_, T, source::Tape<'_, S>> {
     }
 }
 
-/// Apply the stylesheet of `parameter` to `input` and return the serialized result.
-///
-/// Octets are decoded first, into the query's own account; compilation, the
-/// source document and execution then share one workspace from what remains:
-/// each stage receives what the earlier ones still hold subtracted from it.
+/// Apply the stylesheet of `parameter` to `input` and return the serialized
+/// result; the stylesheet reads what `stylesheets` lets it read.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     parameter: XsltParameter<'_>,
     input: Input<'_, '_, N>,
     semantics: XsltStylesheetSemantics,
     allow_dtd: bool,
+    stylesheets: super::StylesheetBinding<'_>,
     budget: &TransformExecutionBudget,
     xml_parse: &XmlParseWorkBudget,
     scratch: &S,
 ) -> Result<ExecutionData<'d, S, D>, TransformError> {
+    let settings = DocumentParseSettings {
+        allow_dtd,
+        ..budget.xml_parse_settings
+    };
+    let grant = Grant::of(stylesheets, settings, xml_parse);
+    let outcome = transform(
+        parameter,
+        input,
+        (semantics, allow_dtd),
+        grant.as_ref().map(|grant| &grant.access),
+        budget,
+        xml_parse,
+        scratch,
+    );
+    match grant {
+        Some(grant) => grant.settle(outcome),
+        None => outcome,
+    }
+}
+
+/// A stylesheet's reading for one transform: the resolver over the caller's
+/// source and the operation's external-resource budget it settles into.
+struct Grant<'b> {
+    access: Arc<Access>,
+    budget: &'b ExternalResourceBudget,
+}
+
+impl<'b> Grant<'b> {
+    /// The reading `binding` grants: none without a source, a budget, or an
+    /// external location the policy admits. Each resource read is XML input
+    /// of the operation under `settings`, admitted by the engine within the
+    /// parser work and workspace it still has.
+    fn of(
+        binding: super::StylesheetBinding<'b>,
+        settings: DocumentParseSettings,
+        xml_parse: &XmlParseWorkBudget,
+    ) -> Option<Self> {
+        let (Some(source), Some(budget)) = (binding.source, binding.budget) else {
+            return None;
+        };
+        let locations = binding.locations;
+        if !locations.allows_location(ExternalUriLocation::Local)
+            && !locations.allows_location(ExternalUriLocation::Remote)
+        {
+            return None;
+        }
+        let xml = XmlInput {
+            settings,
+            maximum: xml_parse.maximum(),
+        };
+        let access = if budget.admit().is_ok() && !budget.stylesheet_reads_refused() {
+            Access::new(
+                Arc::clone(source),
+                locations,
+                (budget.per_resource(), budget.remaining_total()),
+                xml,
+            )
+        } else {
+            // An earlier refusal ended the operation's reading.
+            Access::closed(Arc::clone(source), xml)
+        };
+        Some(Self {
+            access: Arc::new(access),
+            budget,
+        })
+    }
+
+    /// Charges what the reads took to the operation's budgets, and makes a
+    /// refused read the transform's failure: a refusal never becomes a
+    /// `document()` that selects nothing.
+    fn settle<T>(self, outcome: Result<T, TransformError>) -> Result<T, TransformError> {
+        // Each read was held to the per-resource limit and to what remained
+        // of the total when it was read, so together they fit the total;
+        // their sum is no single resource. Their parse work the engine
+        // reported with its own.
+        self.budget.charge_total(self.access.taken());
+        let refusal = |reason| -> TransformError {
+            PolicyViolation::Uri {
+                operation: "XSLT transform",
+                reason,
+            }
+            .into()
+        };
+        let caller = || refusal("the caller refused the stylesheet resource");
+        match self.access.refusal() {
+            None => outcome,
+            Some(Refusal::Location) => Err(refusal(
+                "the stylesheet resource's location is not permitted",
+            )),
+            Some(Refusal::Caller) => {
+                self.budget.refuse_stylesheet_reads();
+                Err(caller())
+            }
+            Some(Refusal::Oversize(bytes)) => Err(self.budget.refuse(bytes)),
+            Some(Refusal::Closed) if self.budget.stylesheet_reads_refused() => Err(caller()),
+            Some(Refusal::Closed) => self.budget.admit().and(outcome),
+            Some(Refusal::Xml(error)) => Err(error),
+        }
+    }
+}
+
+/// [`execute`] reading through `access`.
+fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
+    parameter: XsltParameter<'_>,
+    input: Input<'_, '_, N>,
+    (semantics, allow_dtd): (XsltStylesheetSemantics, bool),
+    access: Option<&Arc<Access>>,
+    budget: &TransformExecutionBudget,
+    xml_parse: &XmlParseWorkBudget,
+    scratch: &S,
+) -> Result<ExecutionData<'d, S, D>, TransformError> {
+    // Octets are decoded first, into the query's own account; compilation,
+    // the source document and execution then share one workspace from what
+    // remains: each stage receives what the earlier ones still hold
+    // subtracted from it.
     let allowance = &budget.xslt;
     let input_storage = input.storage();
-    let carried = parameter
-        .carried_bytes()
-        .checked_add(input_storage)
-        .ok_or_else(|| allowance.workspace_error(usize::MAX))?;
+    // The base the stylesheet compiles under is held from here until the
+    // transform ends, beside what the parameter carries and the input holds.
+    let live = (&**allowance, input_storage);
+    let (base, carried) =
+        parameter.held_base(semantics, budget.xml_base_resolution(), live, scratch)?;
     let available = allowance
         .max_workspace
         .checked_sub(carried)
@@ -1677,17 +2052,20 @@ pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     preflight_stylesheet(stylesheet_text, budget, xml_parse, scratch)?;
     // Text assembled with inherited declarations lives in the workspace until compiled.
     let assembled = stylesheet.capacity();
+    // The kept base holds its own reservation from the query, as accounted
+    // input owns its allocation: the opaque engine lease excludes both, while
+    // every peak calculation includes them, so each is counted once.
+    let base_held = base.as_ref().map_or(0, |base| base.held);
     let maximum = allowance
         .max_workspace
         .checked_sub(assembled + decoded)
-        .and_then(|remaining| remaining.checked_sub(input_storage))
+        .and_then(|remaining| remaining.checked_sub(input_storage + base_held))
         .ok_or_else(|| {
             allowance.workspace_error(carried.saturating_add(assembled).saturating_add(decoded))
         })?;
     let (reservation, reserved) = scratch.reserve_workspace(maximum)?;
-    // Accounted input already owns its allocation in the current query. The
-    // opaque engine lease excludes it, while every peak calculation includes it.
-    let reserved = reserved + input_storage;
+    // Both fit the workspace beside the lease, so the sum cannot overflow.
+    let reserved = reserved + input_storage + base_held;
     let workspace = reserved + assembled + decoded;
     let fail = |error, phase, held| map_error(error, phase, held, allowance, workspace, scratch);
     let exhausted = |needed: usize| Error::Budget {
@@ -1699,11 +2077,12 @@ pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
         .checked_sub(carried)
         .ok_or_else(|| fail(exhausted(carried), Phase::Stylesheet, 0))?;
     let compiled = compile_stylesheet(
-        stylesheet_text,
+        (stylesheet_text, base.as_ref().map(HeldBase::compile_base)),
         semantics,
         compile_workspace,
         allowance,
-        xml_parse,
+        access,
+        (xml_parse, budget.xml_base_resolution()),
         scratch,
     )?
     .map_err(|error| fail(error, Phase::Stylesheet, carried + assembled + decoded))?;
@@ -1735,7 +2114,14 @@ pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
         .checked_add(source.retained_bytes())
         .ok_or_else(|| fail(exhausted(usize::MAX), Phase::Input, 0))?;
 
-    let output = run_stylesheet(compiled, source, workspace, held, allowance, scratch)?;
+    let output = run_stylesheet(
+        compiled,
+        source,
+        (workspace, held),
+        allowance,
+        (access, xml_parse, budget.xml_base_resolution()),
+        scratch,
+    )?;
     // The native output sits inside the workspace reservations. An accounted
     // query moves its charge to a reservation of its own before copying.
     drop(input_reservation);
@@ -1749,11 +2135,36 @@ pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
 fn run_stylesheet<S: TransformScratch>(
     compiled: crate::xslt::Stylesheet,
     source: Document,
-    workspace: usize,
-    held: usize,
+    (workspace, held): (usize, usize),
     allowance: &Allowance,
+    (access, xml_parse, xml_base): (
+        Option<&Arc<Access>>,
+        &XmlParseWorkBudget,
+        &XmlBaseResolutionBudget,
+    ),
     scratch: &S,
 ) -> Result<Vec<u8>, TransformError> {
+    fn run<R: Resolver + 'static>(
+        compiled: &crate::xslt::Stylesheet,
+        source: Document,
+        resolver: Arc<R>,
+        (work_ceiling, parse_work, xml_base): (usize, usize, crate::xslt::XmlBaseBudget),
+        budget: ExecutionBudget,
+    ) -> Reported<crate::xslt::TransformResult, ExecutionUsage> {
+        compiled.execute_owned_reported(
+            source,
+            &Parameters::new(),
+            ExecutionEnvironment::new(resolver)
+                .with_work_ceiling(work_ceiling)
+                .with_parse_work_bytes(parse_work)
+                .with_xml_base(xml_base),
+            ExecutionOptions {
+                budget,
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+    }
     let fail = |error, phase, held| map_error(error, phase, held, allowance, workspace, scratch);
     // The engine opens its owned-byte count with the source's text length, which the
     // tree held above already covers; that opening charge is granted on top.
@@ -1772,18 +2183,21 @@ fn run_stylesheet<S: TransformScratch>(
                 0,
             )
         })?;
-    let reported = compiled.execute_owned_reported(
-        source,
-        &Parameters::new(),
-        // The query's remainder bounds the work of every kind together, so the engine
-        // stops where the query would refuse it rather than after the policy allows.
-        ExecutionEnvironment::new(Arc::new(NoResolver)).with_work_ceiling(scratch.work_remaining()),
-        ExecutionOptions {
-            budget: allowance.execution_budget(execution_workspace),
-            initial_mode: None,
-            initial_template: None,
-        },
+    // The query's remainder bounds the work of every kind together, so the engine
+    // stops where the query would refuse it rather than after the policy allows.
+    let ceiling = scratch.work_remaining();
+    // A document() target's parser passes are the operation's parse work, and
+    // every xml:base the execution resolves is of its XML Base budget.
+    let limits = (
+        ceiling,
+        parse_work_limit(xml_parse, scratch),
+        xml_base.remaining(),
     );
+    let budget = allowance.execution_budget(execution_workspace, external_resources(access));
+    let reported = match access {
+        Some(access) => run(&compiled, source, Arc::clone(access), limits, budget),
+        None => run(&compiled, source, Arc::new(NoResolver), limits, budget),
+    };
     drop(compiled);
     // A failed execution spends its work too, and later references and signatures
     // of the operation draw on the same allowance. The error reports the totals
@@ -1795,32 +2209,46 @@ fn run_stylesheet<S: TransformScratch>(
             total.checked_add(admitted(&usage, kind))
         })
         .expect("each kind is bounded by the policy work ceiling");
-    let outcome = match reported.outcome {
-        Err(Error::Budget {
-            kind: BudgetKind::AggregateWork,
-            actual,
-            ..
-        }) => Err(scratch.charge(actual).err().map_or_else(
-            // The query's remainder was the ceiling, so charging the total the
-            // engine asked for is refused like any other step of the query.
-            || TransformError::Xslt("XSLT work exceeded the query's remainder".into()),
-            TransformError::from,
-        )),
-        // The engine's owned-byte total includes the opening charge `held` already counts.
-        Err(Error::Budget {
-            kind: BudgetKind::OwnedBytes,
-            limit,
-            actual,
-        }) if actual != usize::MAX => Err(fail(
-            Error::Budget {
+    let parsed = charge_parse_work(
+        Reported {
+            outcome: reported.outcome,
+            usage: ParseUsage {
+                parse_work_bytes: usage.parse_work_bytes,
+                xml_base_bytes: usage.xml_base_bytes,
+            },
+        },
+        (xml_parse, xml_base),
+        scratch,
+    );
+    let outcome = match parsed {
+        Err(error) => Err(error),
+        Ok(outcome) => match outcome {
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                actual,
+                ..
+            }) => Err(scratch.charge(actual).err().map_or_else(
+                // The query's remainder was the ceiling, so charging the total the
+                // engine asked for is refused like any other step of the query.
+                || TransformError::Xslt("XSLT work exceeded the query's remainder".into()),
+                TransformError::from,
+            )),
+            // The engine's owned-byte total includes the opening charge `held` already counts.
+            Err(Error::Budget {
                 kind: BudgetKind::OwnedBytes,
                 limit,
-                actual: actual - opening,
-            },
-            Phase::Execution,
-            held,
-        )),
-        outcome => outcome.map_err(|error| fail(error, Phase::Execution, held)),
+                actual,
+            }) if actual != usize::MAX => Err(fail(
+                Error::Budget {
+                    kind: BudgetKind::OwnedBytes,
+                    limit,
+                    actual: actual - opening,
+                },
+                Phase::Execution,
+                held,
+            )),
+            outcome => outcome.map_err(|error| fail(error, Phase::Execution, held)),
+        },
     };
     allowance.admit(&usage);
     // The ceiling admitted at most the remainder, so this fits.

@@ -291,8 +291,26 @@ fn apt_after(
 }
 
 /// [`apt_after`] on a runner whose mirror list holds `mirrors`, or has none;
-/// also returns the mirror list the action left.
+/// also returns the mirror list the action left. The runner's sources are
+/// deb822 ones.
 fn apt_run(
+    elapsed: u32,
+    packages: &str,
+    recommends: &str,
+    refreshed: bool,
+    exits: &[u8],
+    mirrors: Option<&str>,
+) -> (bool, Vec<String>, String, Option<String>) {
+    apt_on(
+        true, elapsed, packages, recommends, refreshed, exits, mirrors,
+    )
+}
+
+/// [`apt_run`] on a runner whose distribution sources are a deb822 file when
+/// `deb822`, else a one-line list. Paths under the runner's directories read
+/// `$DIR` in the calls returned.
+fn apt_on(
+    deb822: bool,
     elapsed: u32,
     packages: &str,
     recommends: &str,
@@ -303,6 +321,14 @@ fn apt_run(
     let action = read(".github/actions/apt-packages/action.yml");
     let script = literal_block(&action, "      run: |\n", 8);
     let directory = tempfile::tempdir().unwrap();
+    let etc = directory.path().join("etc");
+    std::fs::create_dir_all(etc.join("sources.list.d")).unwrap();
+    std::fs::write(etc.join("sources.list"), "").unwrap();
+    // An image's third-party source, which the action must not read.
+    std::fs::write(etc.join("sources.list.d/vendor.list"), "").unwrap();
+    if deb822 {
+        std::fs::write(etc.join("sources.list.d/ubuntu.sources"), "").unwrap();
+    }
     let stub = |name: &str, body: String| {
         let path = directory.path().join(name);
         std::fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
@@ -344,6 +370,8 @@ fn apt_run(
             ),
         )
         .env("GITHUB_ENV", &environment)
+        .env("APT_ETC", &etc)
+        .env("RUNNER_TEMP", directory.path())
         .env("PACKAGES", packages)
         .env("RECOMMENDS", recommends)
         .env("SECONDS", elapsed.to_string())
@@ -353,9 +381,13 @@ fn apt_run(
     }
     let status = command.status().unwrap();
     let calls = std::fs::read_to_string(calls).unwrap_or_default();
+    let root = directory.path().display().to_string();
     (
         status.success(),
-        calls.lines().map(str::to_owned).collect(),
+        calls
+            .lines()
+            .map(|call| call.replace(&root, "$DIR"))
+            .collect(),
         std::fs::read_to_string(environment).unwrap_or_default(),
         std::fs::read_to_string(list).ok(),
     )
@@ -412,8 +444,37 @@ fn a_retry_leaves_the_mirror_the_failed_attempt_used() {
     assert_eq!(mirrors, None);
 }
 
-const APT: &str =
-    "-q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30";
+const APT: &str = "-q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+    -o Acquire::https::Timeout=30 \
+    -o Dir::Etc::SourceList=$DIR/etc/sources.list.d/ubuntu.sources \
+    -o Dir::Etc::SourceParts=$DIR/apt-no-source-parts";
+
+#[test]
+fn apt_reads_only_the_distributions_sources() {
+    // A third-party repository on the runner image answered 403 and failed
+    // every index refresh. The action reads the distribution's sources (the
+    // deb822 file, or the one-line list on an image without one) and no
+    // source parts, so packages come from the distribution's archive only.
+    let (success, calls, _, _) = apt_on(true, 0, "mold", "true", false, &[], None);
+    assert!(success);
+    assert_eq!(
+        calls,
+        [
+            format!("120 {APT} update"),
+            format!("300 {APT} install --yes mold"),
+        ]
+    );
+    let (success, calls, _, _) = apt_on(false, 0, "mold", "true", false, &[], None);
+    assert!(success);
+    let list = APT.replace("sources.list.d/ubuntu.sources", "sources.list");
+    assert_eq!(
+        calls,
+        [
+            format!("120 {list} update"),
+            format!("300 {list} install --yes mold"),
+        ]
+    );
+}
 
 #[test]
 fn a_stalled_apt_attempt_is_cut_off_and_retried_with_a_fresh_index() {
