@@ -139,9 +139,39 @@ fn a_granted_document_reads_through_the_source() {
             StylesheetResourcePurpose::Document,
             resources
                 .max_external_resource_bytes
-                .min(resources.max_external_resource_total_bytes),
+                .min(resources.max_external_resource_total_bytes)
+                .min(resources.max_xml_document_bytes),
         ))
     );
+}
+
+// A resource is XML input, so the source is offered no more than the
+// document size admits even when the external limits admit more: a longer
+// resource is not transferred whole, and is refused for its size.
+#[test]
+fn a_read_is_offered_no_more_than_the_document_size() {
+    let long = format!("<names>{}</names>", "<name>a</name>".repeat(140));
+    let catalog = Arc::new(Catalog::with("names.xml", &long));
+    let source: Arc<dyn StylesheetResources> = catalog.clone();
+    let mut policy = granting(EXTERNAL);
+    policy.resources.max_xml_document_bytes = 1000;
+    policy.resources.max_external_resource_bytes = 4096;
+    policy.resources.max_external_resource_total_bytes = 4096;
+    assert!(long.len() > 1000);
+    let error = run(
+        reading("names.xml"),
+        &policy,
+        ChainUsage::default(),
+        Some(&source),
+    )
+    .expect_err("the resource is longer than a document can be");
+    let offered = catalog
+        .last
+        .lock()
+        .expect("the catalog's own record")
+        .as_ref()
+        .map(|(_, _, most)| *most);
+    assert_eq!(offered, Some(1000), "{error:?}");
 }
 
 // Without the policy's grant the source is never asked and the transform is
@@ -640,6 +670,24 @@ fn a_literal_elements_base_counts_toward_the_limit_beneath_it() {
 // sits in the result (XSLT 1.0 section 3.2): under a one-component limit a
 // computed xml:base on an element created under a template's xml:base is the
 // second, while one with nothing inherited is the first.
+// A second xml:base attribute on one element replaces the first: it refines
+// the base the creating instruction gave the element, as the first did, so it
+// is one component again, not one more than the value it replaces.
+#[test]
+fn a_replaced_computed_base_refines_the_instructions_base() {
+    let transform = Transform::Xslt(
+        XsltStylesheet::new(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><xsl:element name="out"><xsl:attribute name="xml:base">a/</xsl:attribute><xsl:attribute name="xml:base">b/</xsl:attribute></xsl:element></xsl:template></xsl:stylesheet>"#,
+        )
+        .expect("a valid stylesheet"),
+    );
+    let mut narrow = VerificationPolicy::default();
+    narrow.resources.max_xml_base_components = 1;
+    let (output, _) = run(transform, &narrow, ChainUsage::default(), None)
+        .expect("each xml:base is one component over nothing inherited");
+    assert_eq!(output, serialized(r#"<out xml:base="b/"/>"#));
+}
+
 #[test]
 fn a_computed_bases_count_continues_its_instructions_base() {
     let refining = |template_base: &str| {

@@ -184,8 +184,18 @@ fn building_charges_the_prolog_read_its_parse_charges() {
         builder.start_element((None, "r"), [], [], 2)?;
         builder.end_element()
     };
-    for (text, prolog, construct) in [("\n<r/>", 1, element), ("<?p v?>\n<r/>", 8, instruction)] {
-        for work in [text.len(), text.len() + prolog] {
+    // A work limit ending inside a multibyte character: the parse cannot
+    // scan a window cut there, and must still decide as the builder does.
+    let multibyte: Constructs = |builder| {
+        builder.start_element((None, "a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"), [], [], 2)?;
+        builder.end_element()
+    };
+    for (text, prolog, construct) in [
+        ("\n<r/>", 1, element),
+        ("<?p v?>\n<r/>", 8, instruction),
+        ("\n<a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}/>", 1, multibyte),
+    ] {
+        for work in 0..=text.len() + prolog + 1 {
             let budget = BUDGET.with_parse_work_bytes(work);
             let parsed = Document::parse_with_budget_reported(text, None, budget);
             let built =
@@ -198,6 +208,29 @@ fn building_charges_the_prolog_read_its_parse_charges() {
             );
         }
     }
+}
+
+#[test]
+fn a_prolog_scan_refused_past_its_window_reports_the_window_it_read() {
+    // A prolog longer than the work still admitted is read up to that limit
+    // before it is refused: the read is reported, and the refusal still names
+    // the whole text's work.
+    let text = format!("<!--{}", "c".repeat(4000));
+    let reported =
+        Document::parse_with_budget_reported(&text, None, BUDGET.with_parse_work_bytes(1000));
+    assert_eq!(reported.usage.parse_work_bytes, 1000);
+    assert!(
+        matches!(
+            reported.outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::ParseWorkBytes,
+                limit: 1000,
+                actual: 4004,
+            })
+        ),
+        "{:?}",
+        reported.outcome.map(drop)
+    );
 }
 
 #[test]

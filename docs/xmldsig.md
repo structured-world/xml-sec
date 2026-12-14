@@ -805,13 +805,18 @@ application's callbacks, the value the C library selects). The request must also
 `VerifyContext::stylesheet_resources`, `SignContext::stylesheet_resources` or
 `DecryptContext::stylesheet_resources` (the trait's documentation shows a source).
 
-Under `Specification` semantics a relative reference resolves against the effective `xml:base`
-of the stylesheet's `<Transform>` (XSLT 1.0 section 12.1), resolved when the stylesheet runs
-under the operation's XML Base limits; `Libxmlsec1` compiles the content alone, without a base,
-as libxmlsec1 does. That base is the placement's, not the stylesheet's: `XsltStylesheet::source`
-returns markup whose relative references resolve against the base of the `<Transform>` it is
-placed in. The core calls the source with the resolved URI, the purpose of the read and the most
-bytes the operation can still take, and charges what it returns, and the octets a failed read
+Under `Specification` semantics the effective `xml:base` of the stylesheet's `<Transform>`,
+resolved when the stylesheet runs under the operation's XML Base limits, is the base the
+stylesheet inherits; `xml:base` attributes of the stylesheet element and of the elements inside
+it refine it, and a relative reference resolves against the base of the element it appears on
+(XSLT 1.0 sections 3.2 and 12.1). With the `<Transform>` base `https://example.org/root/` and
+`xml:base="sub/"` on the stylesheet, an include of `part.xsl` reads
+`https://example.org/root/sub/part.xsl`. `Libxmlsec1` compiles the content alone, without an
+inherited base, as libxmlsec1 does. The inherited base is the placement's, not the stylesheet's:
+`XsltStylesheet::source` returns markup whose relative references resolve against the base of the
+`<Transform>` it is placed in. The core calls the source with the resolved URI, the purpose of the
+read and the most bytes the operation can still take and a document can hold, and charges what it
+returns, and the octets a failed read
 transferred, to the same per-resource and aggregate external-resource limits as external
 References: each resource to the per-resource limit, all of them together to the total. A
 stylesheet and its modules are each held to the document size; together they are bounded by it

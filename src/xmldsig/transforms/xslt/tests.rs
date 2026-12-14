@@ -1342,37 +1342,67 @@ fn a_read_resources_checks_are_paid_by_the_query() {
     // Admitting a resource the stylesheet reads, and parsing it, are parser
     // passes of the current query as much as of the operation: the query pays
     // for every pass the operation is charged.
+    // Against a run whose document is missing, reading it adds at least one
+    // parser pass over the resource to the operation, and the query pays for
+    // all that added work: a resource whose passes neither counter saw would
+    // fail the first check.
     use structured_asn1::memory::{Memory, MemoryAccount};
+    /// The query's paid work and the operation's parser work of a run over
+    /// `source`.
+    fn run(source: &std::sync::Arc<dyn super::super::StylesheetResources>) -> (usize, usize) {
+        let sheet = stylesheet(
+            r#"<xsl:template match="/"><out><xsl:value-of select="count(document('names.xml')//name)"/></out></xsl:template>"#,
+        );
+        let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
+        let resources = crate::xmldsig::uri::ExternalResourceBudget::with_limits(1 << 26, 1 << 26);
+        let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 26, 1 << 26)));
+        let before = work.work_used();
+        super::execute::<_, Native, Native>(
+            super::XsltParameter::Stylesheet(&sheet),
+            octets(b"<doc/>"),
+            crate::policy::XsltStylesheetSemantics::Specification,
+            false,
+            StylesheetBinding {
+                source: Some(source),
+                locations: crate::xmldsig::UriTypeSet::NONE.with_external_locations(true, true),
+                budget: Some(&resources),
+            },
+            &budget,
+            budget.xml_parse_work(),
+            &crate::c14n::scratch::Accounted(&work),
+        )
+        .expect("the stylesheet runs");
+        (
+            work.work_used() - before,
+            budget.xml_parse_work().consumed(),
+        )
+    }
+    /// A source holding nothing.
+    struct Nothing;
+    impl super::super::StylesheetResources for Nothing {
+        fn read(
+            &self,
+            _uri: &str,
+            _purpose: super::super::StylesheetResourcePurpose,
+            _most: usize,
+        ) -> Result<super::super::StylesheetResource, super::super::StylesheetResourceRefused>
+        {
+            Ok(super::super::StylesheetResource::Missing { read: 0 })
+        }
+    }
     let names = format!("<names>{}</names>", "<name>a</name>".repeat(4000));
-    let source: std::sync::Arc<dyn super::super::StylesheetResources> =
-        std::sync::Arc::new(Always(names.into_bytes()));
-    let sheet = stylesheet(
-        r#"<xsl:template match="/"><out><xsl:value-of select="count(document('names.xml')//name)"/></out></xsl:template>"#,
-    );
-    let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
-    let resources = crate::xmldsig::uri::ExternalResourceBudget::with_limits(1 << 26, 1 << 26);
-    let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 26, 1 << 26)));
-    let before = work.work_used();
-    super::execute::<_, Native, Native>(
-        super::XsltParameter::Stylesheet(&sheet),
-        octets(b"<doc/>"),
-        crate::policy::XsltStylesheetSemantics::Specification,
-        false,
-        StylesheetBinding {
-            source: Some(&source),
-            locations: crate::xmldsig::UriTypeSet::NONE.with_external_locations(true, true),
-            budget: Some(&resources),
-        },
-        &budget,
-        budget.xml_parse_work(),
-        &crate::c14n::scratch::Accounted(&work),
-    )
-    .expect("the stylesheet reads its document");
-    let paid = work.work_used() - before;
-    let scanned = budget.xml_parse_work().consumed();
+    let length = names.len();
+    let (paid, scanned) = run(&(std::sync::Arc::new(Always(names.into_bytes())) as _));
+    let (paid_missing, scanned_missing) = run(&(std::sync::Arc::new(Nothing) as _));
+    let added = scanned - scanned_missing;
     assert!(
-        paid >= scanned,
-        "the query paid {paid} for {scanned} of the operation's parser work"
+        added >= length,
+        "reading a {length}-octet resource added {added} of the operation's parser work"
+    );
+    assert!(
+        paid - paid_missing >= added,
+        "the query paid {} for {added} of the operation's added parser work",
+        paid - paid_missing
     );
 }
 

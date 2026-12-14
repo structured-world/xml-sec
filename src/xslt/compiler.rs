@@ -3816,7 +3816,7 @@ struct StaticBases {
     /// The `xml:base` values the module's own base URI was resolved from.
     module_components: usize,
     /// The table's own storage, released when the document's compilation ends;
-    /// the URIs stay charged while the compiled instructions may share them.
+    /// a URI stays charged then only when a compiled instruction kept it.
     owned_bytes: usize,
 }
 
@@ -3933,7 +3933,24 @@ fn with_static_bases<T>(
         .pop()
         .expect("the document's static bases were pushed before compilation");
     // Every context sharing the table ends with the compilation that made it.
-    state.release_owned(bases.owned_bytes);
+    let mut released = bases.owned_bytes;
+    if let Ok(bases) = Rc::try_unwrap(bases) {
+        // A URI no compiled instruction kept is freed with the table.
+        let unkept = |uri: &Arc<str>| {
+            if Arc::strong_count(uri) == 1 {
+                uri.len()
+            } else {
+                0
+            }
+        };
+        released += bases.module_base.as_ref().map_or(0, unkept);
+        released += bases
+            .entries
+            .values()
+            .map(|(uri, _)| unkept(uri))
+            .sum::<usize>();
+    }
+    state.release_owned(released);
     result
 }
 

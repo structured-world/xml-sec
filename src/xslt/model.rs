@@ -5499,12 +5499,16 @@ fn doctype_span(xml: &str) -> Result<Option<DoctypeSpan>> {
 /// still admits, and is charged for the prolog it read. A prolog that needs
 /// more than that is refused as the parse work it would take.
 fn doctype_span_admitted(xml: &str, work: &mut ParseWork) -> Result<Option<DoctypeSpan>> {
-    let mut window = xml.len().min(work.remaining());
-    while !xml.is_char_boundary(window) {
-        window -= 1;
-    }
+    let window = xml.len().min(work.remaining());
     let truncated = window < xml.len();
-    let scanned = match scan_prolog(&xml[..window]) {
+    // The scan reads whole characters; the octets of one cut by the window
+    // cannot begin `<!DOCTYPE`, so the decisions below use the window itself,
+    // as a builder that has no text does.
+    let mut scanned = window;
+    while !xml.is_char_boundary(scanned) {
+        scanned -= 1;
+    }
+    let prolog = match scan_prolog(&xml[..scanned]) {
         // A prolog cut short by the window cannot tell a document type from
         // the markup that would follow it.
         Ok((None, read)) if truncated && window - read < "<!DOCTYPE".len() => None,
@@ -5517,21 +5521,30 @@ fn doctype_span_admitted(xml: &str, work: &mut ParseWork) -> Result<Option<Docty
             return Err(error);
         }
     };
-    let Some((span, read)) = scanned else {
-        // The window ends before the prolog does, so reading it needs more
-        // than the remainder: the whole text is past the work admitted.
-        return Err(work
-            .charge(xml.len())
-            .expect_err("the text is longer than the work still admitted"));
+    let Some((span, read)) = prolog else {
+        return Err(refuse_prolog_window(window, xml.len(), work));
     };
     work.charge(read)?;
     Ok(span)
 }
 
+/// The refusal of a prolog the work still admitted ends before: the window
+/// was read, and the whole text's work is what the refusal names.
+fn refuse_prolog_window(window: usize, len: usize, work: &mut ParseWork) -> Error {
+    let refusal = work
+        .charge(len)
+        .expect_err("the text is longer than the work still admitted");
+    match work.charge(window) {
+        Ok(()) => refusal,
+        Err(error) => error,
+    }
+}
+
 /// The charge [`doctype_span_admitted`] makes for text of `len` bytes without
 /// a document type whose prolog is `prolog` bytes long: the prolog it read
 /// when the work still admitted reaches past it far enough to show no
-/// document type follows, otherwise the whole text's work, which is refused.
+/// document type follows, otherwise the window read and a refusal for the
+/// whole text's work.
 fn prolog_read_admitted(prolog: usize, len: usize, work: &mut ParseWork) -> Result<()> {
     let window = len.min(work.remaining());
     if window < len
@@ -5539,9 +5552,7 @@ fn prolog_read_admitted(prolog: usize, len: usize, work: &mut ParseWork) -> Resu
             .checked_sub(prolog)
             .is_none_or(|rest| rest < "<!DOCTYPE".len())
     {
-        return Err(work
-            .charge(len)
-            .expect_err("the text is longer than the work still admitted"));
+        return Err(refuse_prolog_window(window, len, work));
     }
     work.charge(prolog)
 }

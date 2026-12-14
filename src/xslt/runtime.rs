@@ -599,7 +599,26 @@ struct Execution<'a> {
     building_key_index_bytes: usize,
     attribute_insert_position: Option<usize>,
     attribute_protected_names: Option<ProtectedAttributeNames>,
+    /// The base the current result element had before an `xml:base`
+    /// attribute refined it, which a replacing `xml:base` refines in turn.
+    assigned_base: Option<AssignedBase>,
     result_is_temporary: bool,
+}
+
+/// A result element's base URI from its creating instruction (XSLT 1.0
+/// section 3.2), kept once an `xml:base` attribute replaced it: only the
+/// element receiving attributes can get another, so one is enough.
+struct AssignedBase {
+    element: NodeId,
+    creating: Option<String>,
+    /// The `xml:base` values `creating` was resolved from.
+    components: usize,
+}
+
+impl AssignedBase {
+    fn owned_bytes(&self) -> usize {
+        self.creating.as_ref().map_or(0, String::len)
+    }
 }
 
 struct ProtectedAttributeNames {
@@ -904,6 +923,7 @@ struct ResultTreeState {
     output_stack_reserved_owned_bytes: usize,
     attribute_insert_position: Option<usize>,
     attribute_protected_names: Option<ProtectedAttributeNames>,
+    assigned_base: Option<AssignedBase>,
     was_temporary: bool,
 }
 
@@ -1171,6 +1191,7 @@ impl<'a> Execution<'a> {
             building_key_index_bytes: 0,
             attribute_insert_position: None,
             attribute_protected_names: None,
+            assigned_base: None,
             result_is_temporary: false,
         };
         state.evaluator.initialize_xslt(
@@ -1179,14 +1200,11 @@ impl<'a> Execution<'a> {
             Arc::clone(&stylesheet.keys),
             Arc::clone(&stylesheet.key_name_indices),
         );
-        let PreparedParameters {
-            effective_globals,
-            source_remap:
-                SourceParameterRemap {
-                    mapping,
-                    owned_bytes,
-                },
-        } = prepared_parameters;
+        let effective_globals = prepared_parameters.effective_globals;
+        let SourceParameterRemap {
+            mapping,
+            owned_bytes,
+        } = prepared_parameters.source_remap;
         let initialized = state.initialize_globals(parameters, mapping.as_ref(), effective_globals);
         drop(mapping);
         state.meter.release_owned_bytes(owned_bytes);
@@ -4984,6 +5002,7 @@ impl<'a> Execution<'a> {
             ),
             attribute_insert_position: self.attribute_insert_position.take(),
             attribute_protected_names: self.attribute_protected_names.take(),
+            assigned_base: self.assigned_base.take(),
             was_temporary: std::mem::replace(&mut self.result_is_temporary, is_temporary),
         })
     }
@@ -4996,6 +5015,9 @@ impl<'a> Execution<'a> {
         self.output_stack_reserved_owned_bytes = previous.output_stack_reserved_owned_bytes;
         self.attribute_insert_position = previous.attribute_insert_position;
         self.attribute_protected_names = previous.attribute_protected_names;
+        if let Some(captured) = std::mem::replace(&mut self.assigned_base, previous.assigned_base) {
+            self.meter.release_owned_bytes(captured.owned_bytes());
+        }
         self.result_is_temporary = previous.was_temporary;
         captured
     }
@@ -5419,18 +5441,40 @@ impl<'a> Execution<'a> {
         // XSLT 1.0 section 3.2 assigns the result node its creating instruction's base URI;
         // xml:base refines that preassigned URI, not the result parent's URI.
         // https://www.w3.org/TR/1999/REC-xslt-19991116#base-uri
-        let inherited = self
-            .result
-            .node(element)
-            .and_then(|node| node.base_uri.as_deref());
+        if self
+            .assigned_base
+            .as_ref()
+            .is_none_or(|assigned| assigned.element != element)
+        {
+            // The first xml:base of the element: its base is still the
+            // creating instruction's, kept for an xml:base replacing this one.
+            let creating = self
+                .result
+                .node(element)
+                .and_then(|node| node.base_uri.clone());
+            let assigned = AssignedBase {
+                element,
+                creating,
+                components: self.result.xml_base_components(element),
+            };
+            self.meter
+                .charge(BudgetKind::OwnedBytes, assigned.owned_bytes())?;
+            if let Some(previous) = self.assigned_base.replace(assigned) {
+                self.meter.release_owned_bytes(previous.owned_bytes());
+            }
+        }
+        let assigned = self
+            .assigned_base
+            .as_ref()
+            .expect("the element's creating base was kept above");
         // One more than the values the refined URI was resolved from.
         let components = ParseWork::refined_xml_base_components(
-            self.result.xml_base_components(element),
+            assigned.components,
             self.meter.xml_base_remaining().components,
         )?;
-        let resolved = self
-            .meter
-            .resolve_xml_base(inherited, reference, components)?;
+        let resolved =
+            self.meter
+                .resolve_xml_base(assigned.creating.as_deref(), reference, components)?;
         self.result.set_xml_base_components(element, components);
         Ok(Some(resolved))
     }

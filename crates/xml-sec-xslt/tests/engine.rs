@@ -10236,6 +10236,69 @@ fn document_fragments_share_one_physical_resource_cache_entry() {
 }
 
 #[test]
+fn a_module_base_nothing_compiled_keeps_is_released() {
+    // Each inclusion of a module resolves the module's base URI for its
+    // compilation. An empty module compiles to nothing that keeps that URI,
+    // so the storage it held is released with the module, and including it
+    // again costs no more than the inclusion itself, not the URI once more.
+    /// Serves an empty module under a long canonical URI.
+    struct LongBase(String);
+    impl Resolver for LongBase {
+        fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            Ok(())
+        }
+        fn resolve(&self, _: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            Ok(ResolvedResource {
+                canonical_uri: self.0.clone(),
+                identity: ResourceIdentity("e.xsl".into()),
+                bytes: br#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#
+                    .to_vec(),
+                media_type: Some("application/xml".into()),
+                encoding: Some("UTF-8".into()),
+            })
+        }
+    }
+    let least_owned = |includes: usize, long: &str| {
+        let principal = format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">{}<xsl:template match="/"/></xsl:stylesheet>"#,
+            r#"<xsl:include href="e.xsl"/>"#.repeat(includes)
+        );
+        let compiles = |owned: usize| {
+            Compiler::new(
+                Arc::new(LongBase(long.to_owned())),
+                CompileBudget::new(1 << 20, 8, 256, owned),
+            )
+            .compile(&principal, Some("memory:main.xsl"))
+            .map(drop)
+        };
+        let (mut refused, mut admitted) = (0, 8 << 20);
+        if let Err(error) = compiles(admitted) {
+            panic!("{includes} inclusions do not compile: {error}");
+        }
+        while admitted - refused > 1 {
+            let middle = refused + (admitted - refused) / 2;
+            if compiles(middle).is_ok() {
+                admitted = middle;
+            } else {
+                refused = middle;
+            }
+        }
+        admitted
+    };
+    let more = |base: &str| least_owned(32, base) - least_owned(1, base);
+    let short = "memory:p/e.xsl";
+    let long = format!("memory:{}/e.xsl", "p".repeat(16 * 1024));
+    let (with_short, with_long) = (more(short), more(&long));
+    assert!(
+        with_long.abs_diff(with_short) < long.len(),
+        "31 more inclusions need {with_long} more owned bytes under a {}-byte base \
+         and {with_short} under a {}-byte one",
+        long.len(),
+        short.len()
+    );
+}
+
+#[test]
 fn copies_of_an_inherited_base_count_against_the_compile_budget() {
     // Each node of the stylesheet's semantic document keeps its own copy of
     // the base URI it inherits. Under one long xml:base those copies are
@@ -10283,6 +10346,11 @@ fn value_with_granted_documents(select: &str) -> Result<String, Error> {
 
 /// As [`value_with_granted_documents`], with the number of resources read.
 fn reads_with_granted_documents(select: &str) -> (Result<String, Error>, usize) {
+    reads_within(select, execution_budget(1024))
+}
+
+/// As [`reads_with_granted_documents`], under `budget`.
+fn reads_within(select: &str, budget: ExecutionBudget) -> (Result<String, Error>, usize) {
     let resolver = Arc::new(CountingResolver::default());
     {
         let mut resources = resolver.resources.lock().expect("resolver mutex");
@@ -10305,7 +10373,7 @@ fn reads_with_granted_documents(select: &str) -> (Result<String, Error>, usize) 
         &Parameters::new(),
         resolver.clone(),
         ExecutionOptions {
-            budget: execution_budget(1024),
+            budget,
             initial_mode: None,
             initial_template: None,
         },
@@ -10313,6 +10381,61 @@ fn reads_with_granted_documents(select: &str) -> (Result<String, Error>, usize) 
     let value = result
         .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
     (value, resolver.calls.load(Ordering::Relaxed))
+}
+
+#[test]
+fn an_extension_result_is_created_once_across_document_reads() {
+    // Each document() read the expression reaches stops it and runs it again;
+    // the str:split() it already completed keeps its token nodes rather than
+    // creating and charging them on every run. Its one token (two result
+    // nodes) and the output text fit three result nodes only when the split
+    // runs once, whatever the number of reads.
+    let select = "concat(str:split('a', ' '), document('a.xml'), document('b.xml'))";
+    let (value, reads) = reads_within(
+        select,
+        ExecutionBudget {
+            result_nodes: 3,
+            ..execution_budget(1024)
+        },
+    );
+    assert_eq!(value.ok().as_deref(), Some("a"), "{select}");
+    assert_eq!(reads, 2);
+}
+
+#[test]
+fn a_kept_extension_result_keeps_the_stylesheet_function_calls_in_order() {
+    // A stylesheet function called while preparing a kept extension result is
+    // not called again on the later runs, which pass over its recorded result
+    // so the function called after it still matches its own.
+    let resolver = Arc::new(CountingResolver::default());
+    {
+        let mut resources = resolver.resources.lock().expect("resolver mutex");
+        resources.insert("a.xml".into(), "<a/>".into());
+        resources.insert("b.xml".into(), "<b/>".into());
+    }
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:str="http://exslt.org/strings" extension-element-prefixes="func"><func:function name="my:words"><func:result select="'a b'"/></func:function><func:function name="my:tail"><func:result select="'!'"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="concat(count(str:split(my:words(), ' ')), count(document('a.xml')), count(document('b.xml')), my:tail())"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let result = stylesheet.execute(
+        &Document::parse("<source/>", None).expect("source parses"),
+        &Parameters::new(),
+        resolver.clone(),
+        ExecutionOptions {
+            budget: execution_budget(1024),
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    let value = result
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+    assert_eq!(value.ok().as_deref(), Some("211!"));
+    assert_eq!(resolver.calls.load(Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -10339,6 +10462,48 @@ fn an_extension_argument_in_a_skipped_branch_reads_nothing() {
         assert_eq!(value.ok().as_deref(), Some("true"), "{select}");
         assert_eq!(reads, 1, "{select}");
     }
+}
+
+#[test]
+fn a_refused_document_call_reads_none_of_its_members() {
+    // document() over a node-set asks for its first member's resource, then
+    // a later member's href is past the work admitted. That refusal is the
+    // evaluation's outcome: the member asked for before it is not read.
+    let resolver = Arc::new(CountingResolver::default());
+    resolver
+        .resources
+        .lock()
+        .expect("resolver mutex")
+        .insert("a.xml".into(), "<a/>".into());
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(document(/r/h))"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let source = format!("<r><h>a.xml</h><h>{}</h></r>", "x".repeat(100_000));
+    let result = stylesheet.execute(
+        &Document::parse(&source, None).expect("source parses"),
+        &Parameters::new(),
+        resolver.clone(),
+        ExecutionOptions {
+            budget: ExecutionBudget {
+                xpath_operations: 50_000,
+                ..execution_budget(1 << 20)
+            },
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    assert!(
+        matches!(result, Err(Error::Budget { .. })),
+        "{:?}",
+        result.map(drop)
+    );
+    assert_eq!(resolver.calls.load(Ordering::Relaxed), 0);
 }
 
 #[test]

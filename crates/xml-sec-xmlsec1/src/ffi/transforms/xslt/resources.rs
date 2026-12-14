@@ -33,12 +33,13 @@ struct CallbackSource {
     block: *mut SecurityPrefs,
     /// The bytes the caller added to the operation's context.
     supplied: Option<SuppliedBytes>,
-    /// What the operation's callbacks may still transfer, when it read
+    /// What the operation's stylesheet reads may still take, when it read
     /// resources the core has not charged yet.
     room: Option<Room>,
 }
 
-/// The octets an operation's callbacks may still transfer under its total.
+/// The octets an operation's stylesheet reads, of added bytes or through the
+/// callbacks, may still take under its total.
 pub(crate) struct Room {
     /// The operation's external-resource total.
     total: usize,
@@ -67,8 +68,8 @@ unsafe impl Send for CallbackSource {}
 unsafe impl Sync for CallbackSource {}
 
 /// The source of an operation that reads the bytes `supplied` the caller
-/// added to its context, or none, and transfers through the callbacks within
-/// `room` when the operation read resources the core charges later.
+/// added to its context, or none, and reads within `room` when the operation
+/// read resources the core charges later.
 ///
 /// # Safety
 /// The source is used only during the operation that holds the reading of
@@ -119,28 +120,29 @@ impl StylesheetResources for CallbackSource {
                 return Err(StylesheetResourceRefused);
             }
         }
-        let supplied = self.supplied.and_then(|supplied| {
-            // SAFETY: the operation that handed the bytes still holds them.
-            unsafe { supplied.map() }.get(uri)
-        });
-        if let Some(bytes) = supplied {
-            // One octet past what the operation can take is enough to refuse
-            // the resource; the rest is not copied.
-            let end = most
-                .checked_add(1)
-                .map_or(bytes.len(), |room| room.min(bytes.len()));
-            return Ok(StylesheetResource::Found(bytes[..end].to_vec()));
-        }
         // The core's `most` leaves out resources the operation read before it
-        // ran and charges later; the callbacks read within what those reads
-        // left too.
+        // ran and charges later; every read, of added bytes or through the
+        // callbacks, stays within what those reads left too.
         let left = self
             .room
             .as_ref()
             .map(|room| room.left.load(Ordering::Acquire));
         let cap = left.map_or(most, |left| left.min(most));
-        // SAFETY: an operation runs while the callback list is unchanged.
-        let read = unsafe { read_bounded(uri, cap) };
+        let supplied = self.supplied.and_then(|supplied| {
+            // SAFETY: the operation that handed the bytes still holds them.
+            unsafe { supplied.map() }.get(uri)
+        });
+        let read = if let Some(bytes) = supplied {
+            // One octet past what the operation can take is enough to refuse
+            // the resource; the rest is not copied.
+            let end = cap
+                .checked_add(1)
+                .map_or(bytes.len(), |past| past.min(bytes.len()));
+            Ok(bytes[..end].to_vec())
+        } else {
+            // SAFETY: an operation runs while the callback list is unchanged.
+            unsafe { read_bounded(uri, cap) }
+        };
         let transferred = match &read {
             Ok(bytes) => bytes.len(),
             Err(read) => *read,

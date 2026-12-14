@@ -285,7 +285,11 @@ impl Resolver for Access {
         let most = self
             .per_resource
             .min(self.remaining.load(Ordering::Acquire));
-        let (bytes, read) = match self.source.read(&uri, purpose, most) {
+        // A resource is XML input, so the source is offered no more than the
+        // document size admits either; a longer one is refused for its size
+        // below, with the octets it transferred spent.
+        let offered = most.min(self.xml.max_bytes);
+        let (bytes, read) = match self.source.read(&uri, purpose, offered) {
             Ok(StylesheetResource::Found(bytes)) => {
                 let read = bytes.len();
                 (Some(bytes), read)

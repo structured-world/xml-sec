@@ -207,6 +207,47 @@ fn a_callback_failing_midway_reports_what_it_transferred() {
     close_library();
 }
 
+// Signing reads its References before the core charges them, so the room
+// they leave bounds every stylesheet read, the added bytes as well as the
+// callbacks: added bytes spend the room, a callback read after them stops one
+// octet past what is left, and added bytes past the room are refused.
+#[test]
+fn added_bytes_spend_the_room_a_callback_read_is_held_to() {
+    library(read);
+    allow(SecurityOption::ReadFile);
+    let supplied = crate::ffi::resources::Supplied::from([
+        ("added.xml".to_owned(), b"<added>15</added>"[..15].to_vec()),
+        ("large.xml".to_owned(), vec![b'x'; 25]),
+    ]);
+    // SAFETY: `supplied` outlives the sources, used here alone.
+    let fresh = || unsafe {
+        source(
+            Some(crate::ffi::resources::SuppliedBytes::of_map(&supplied)),
+            Some(super::Room::after(40, 20)),
+        )
+    };
+    let purpose = StylesheetResourcePurpose::Document;
+    let reading = fresh();
+    assert_eq!(
+        reading.read("added.xml", purpose, 1024),
+        Ok(Found(supplied["added.xml"].clone()))
+    );
+    assert_eq!(
+        reading.read("names.xml", purpose, 1024),
+        Err(StylesheetResourceRefused)
+    );
+    assert_eq!(
+        AT.load(Ordering::Relaxed),
+        6,
+        "the callback read stops one octet past the 5 the added bytes left"
+    );
+    assert_eq!(
+        fresh().read("large.xml", purpose, 1024),
+        Err(StylesheetResourceRefused)
+    );
+    close_library();
+}
+
 // A caller's check refusing the URL refuses the read; it receives the
 // unescaped path of a `file` URL, as libxslt passes it.
 #[test]
