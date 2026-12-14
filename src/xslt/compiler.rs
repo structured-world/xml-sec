@@ -210,8 +210,7 @@ impl<R: Resolver> Compiler<R> {
     ) -> Result<()> {
         let StylesheetModuleKind::Standard { forward } = stylesheet_module_kind(root)? else {
             let precedence = inherited_precedence.unwrap_or_else(|| state.next_precedence());
-            return self
-                .compile_literal_result_stylesheet(root, base_uri, precedence, state, depth);
+            return self.compile_literal_result_stylesheet(root, precedence, state, depth);
         };
         validate_standard_stylesheet_content(root)?;
         validate_top_level_declaration_attributes(root, forward)?;
@@ -453,7 +452,6 @@ impl<R: Resolver> Compiler<R> {
                                     StylesheetModuleKind::Simplified => self
                                         .compile_literal_result_stylesheet(
                                             target,
-                                            base_uri,
                                             precedence,
                                             state,
                                             depth + 1,
@@ -486,7 +484,6 @@ impl<R: Resolver> Compiler<R> {
                                         StylesheetModuleKind::Simplified => self
                                             .compile_literal_result_stylesheet(
                                                 included_root,
-                                                module_base,
                                                 precedence,
                                                 state,
                                                 depth + 1,
@@ -499,7 +496,7 @@ impl<R: Resolver> Compiler<R> {
                 }
                 continue;
             }
-            self.compile_top_level(child, base_uri, precedence, forward, state, depth)?;
+            self.compile_top_level(child, precedence, forward, state, depth)?;
         }
         Ok(())
     }
@@ -711,7 +708,6 @@ impl<R: Resolver> Compiler<R> {
     fn compile_literal_result_stylesheet(
         &self,
         root: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
         precedence: usize,
         state: &mut CompileState,
         depth: usize,
@@ -726,7 +722,7 @@ impl<R: Resolver> Compiler<R> {
             forward,
             depth,
             state.budget.recursion_depth,
-            (base_uri, state.static_bases()),
+            state.static_bases(),
             state.current_stylesheet_document(),
             state.workspace(),
             self.prefix_lists,
@@ -748,7 +744,6 @@ impl<R: Resolver> Compiler<R> {
     fn compile_exslt_function(
         &self,
         node: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
         precedence: usize,
         forward: bool,
         state: &mut CompileState,
@@ -759,7 +754,7 @@ impl<R: Resolver> Compiler<R> {
             forward,
             depth,
             state.budget.recursion_depth,
-            (base_uri, state.static_bases()),
+            state.static_bases(),
             state.current_stylesheet_document(),
             state.workspace(),
             self.prefix_lists,
@@ -789,7 +784,6 @@ impl<R: Resolver> Compiler<R> {
     fn compile_template(
         &self,
         node: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
         precedence: usize,
         forward: bool,
         state: &mut CompileState,
@@ -829,7 +823,7 @@ impl<R: Resolver> Compiler<R> {
             forward,
             depth,
             state.budget.recursion_depth,
-            (base_uri, state.static_bases()),
+            state.static_bases(),
             state.current_stylesheet_document(),
             state.workspace(),
             self.prefix_lists,
@@ -874,14 +868,13 @@ impl<R: Resolver> Compiler<R> {
     fn compile_top_level(
         &self,
         node: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
         precedence: usize,
         forward: bool,
         state: &mut CompileState,
         depth: usize,
     ) -> Result<()> {
         if is_exslt_function_declaration(node, self.prefix_lists)? {
-            return self.compile_exslt_function(node, base_uri, precedence, forward, state, depth);
+            return self.compile_exslt_function(node, precedence, forward, state, depth);
         }
         if node.tag_name().namespace() != Some(XSLT_NS) {
             if node.tag_name().namespace().is_some() || forward {
@@ -897,7 +890,7 @@ impl<R: Resolver> Compiler<R> {
         }
         match node.tag_name().name() {
             "template" => {
-                self.compile_template(node, base_uri, precedence, forward, state, depth)?;
+                self.compile_template(node, precedence, forward, state, depth)?;
             }
             "variable" | "param" => {
                 let variable = compile_variable(
@@ -906,7 +899,7 @@ impl<R: Resolver> Compiler<R> {
                         forward,
                         depth,
                         state.budget.recursion_depth,
-                        (base_uri, state.static_bases()),
+                        state.static_bases(),
                         state.current_stylesheet_document(),
                         state.workspace(),
                         self.prefix_lists,
@@ -968,7 +961,7 @@ impl<R: Resolver> Compiler<R> {
                     forward,
                     depth,
                     state.budget.recursion_depth,
-                    (base_uri, state.static_bases()),
+                    state.static_bases(),
                     state.current_stylesheet_document(),
                     state.workspace(),
                     self.prefix_lists,
@@ -3300,8 +3293,8 @@ struct CompileContext<'a> {
     max_depth: usize,
     workspace: CompileWorkspace<'a>,
     inside_function: bool,
-    static_base_uri: Option<Arc<str>>,
-    /// The `xml:base` declarations of the module document, already resolved.
+    /// The module document's base URI and its `xml:base` declarations,
+    /// already resolved: the only copy of each URI the compile holds.
     static_bases: Rc<StaticBases>,
     stylesheet_document: StylesheetDocumentId,
     namespace_snapshot: NamespaceSnapshot,
@@ -3457,7 +3450,7 @@ impl<'a> CompileContext<'a> {
         forward: bool,
         depth: usize,
         max_depth: usize,
-        (static_base_uri, static_bases): (Option<&str>, Rc<StaticBases>),
+        static_bases: Rc<StaticBases>,
         stylesheet_document: StylesheetDocumentId,
         workspace: CompileWorkspace<'a>,
         prefix_lists: UnboundPrefixLists,
@@ -3470,7 +3463,6 @@ impl<'a> CompileContext<'a> {
             max_depth,
             workspace,
             inside_function: false,
-            static_base_uri: static_base_uri.map(Arc::from),
             static_bases,
             stylesheet_document,
             namespace_snapshot: Rc::new(RefCell::new(None)),
@@ -3495,14 +3487,7 @@ impl<'a> CompileContext<'a> {
     /// The static base URI of `node` (XSLT 1.0 section 12.1), shared with every
     /// other instruction under the same declaration.
     fn static_base(&self, node: roxmltree::Node<'_, '_>) -> StaticBase {
-        let base = self.static_bases.of(node);
-        if base.uri.is_some() {
-            return base;
-        }
-        StaticBase {
-            uri: self.static_base_uri.clone(),
-            ..base
-        }
+        self.static_bases.of(node)
     }
 
     fn expression(&self, source: &str, node: roxmltree::Node<'_, '_>) -> Result<Expression> {
@@ -3648,14 +3633,42 @@ fn parse_semantic_document_metered(
     state.charge_owned(projected_bytes)?;
     let parser_workspace = parser_workspace_bytes(xml);
     state.charge_owned(parser_workspace)?;
+    // The tree may grow past its projection into what the compile has left,
+    // as the copy of an inherited base URI each node keeps can. All three were
+    // admitted by the compile's limit, so their sum fits it.
+    let limit = projected_bytes + parser_workspace + state.remaining_owned_bytes();
     let document = Document::parse_iterative_bounded(
         xml,
         (base_uri, base_components),
-        ParseBudget::UNBOUNDED,
+        ParseBudget::UNBOUNDED.with_owned_bytes(limit),
         &mut state.parse_work,
     );
     state.release_owned(parser_workspace);
-    document
+    // What the tree holds past its projection is the compile's to hold; a
+    // tree past the limit is refused as the compile's own charge refuses it.
+    match document {
+        Ok(document) => {
+            if let Some(excess) = document.retained_bytes().checked_sub(projected_bytes) {
+                state.charge_owned(excess)?;
+            }
+            Ok(document)
+        }
+        Err(Error::Budget {
+            kind: BudgetKind::OwnedBytes,
+            actual,
+            limit: refused,
+        }) => {
+            // A refusal is past the limit, which holds the projection.
+            state.charge_owned(actual - projected_bytes)?;
+            // The charge fit, so the refusal was the parser's own storage.
+            Err(Error::Budget {
+                kind: BudgetKind::OwnedBytes,
+                limit: refused,
+                actual,
+            })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 enum StylesheetModuleKind {

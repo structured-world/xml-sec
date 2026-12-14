@@ -35,9 +35,12 @@ option, is the default, as with libxmlsec1 master.
 `xmlSecTransformXsltSetDefaultSecurityPrefs` takes the read checks as set
 (forbid, allow, or a check function of the program). A stylesheet then reads
 `xsl:import`, `xsl:include` and `document()` resources when the check allows
-them, decided in libxslt's order: a URL with a scheme other than `file` meets
-`XSLT_SECPREF_READ_NETWORK`, any other the `XSLT_SECPREF_READ_FILE` check with
-its path. One departure: libxmlsec1 leaves the read to libxslt, which loads
+them, decided in libxslt's order. A URL without `://` meets the
+`XSLT_SECPREF_READ_FILE` check with the URL itself as its path, whatever comes
+before a `:` (so `urn:doc` is a file read). A URL with `://` is parsed as a URI
+reference: a scheme other than `file` meets `XSLT_SECPREF_READ_NETWORK`, no
+scheme or `file` the `XSLT_SECPREF_READ_FILE` check with its unescaped path,
+and a URL that is no URI reference is refused. One departure: libxmlsec1 leaves the read to libxslt, which loads
 through libxml2's input callbacks and the file system, while this library
 reads the bytes added to the operation's context (`xsDSigCtxAddResource`,
 `xsEncCtxAddResource`) and then the callbacks registered with

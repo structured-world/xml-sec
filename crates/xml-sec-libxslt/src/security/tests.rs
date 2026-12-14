@@ -153,6 +153,25 @@ fn a_url_with_a_character_its_component_does_not_allow_fails() {
     );
 }
 
+// Without a scheme the reference is relative, and its first segment holds no
+// `:` (RFC 3986 section 4.2, path-noscheme): libxml2's xmlParseURI rejects
+// `1x://host/x`, whose `1x` is no scheme, so xsltCheckRead fails. A `:` in a
+// later segment is a relative path's own character.
+#[test]
+fn a_relative_reference_with_a_colon_in_its_first_segment_fails() {
+    for url in ["1x://host/x", "a_b://host/x", "x y:/a://b"] {
+        assert_eq!(read_target(url), None, "{url}");
+    }
+    assert_eq!(
+        read_target("dir/x://y"),
+        Some((SecurityOption::ReadFile, Some(b"dir/x://y".to_vec())))
+    );
+    assert_eq!(
+        read_target("/dir/x://y"),
+        Some((SecurityOption::ReadFile, Some(b"/dir/x://y".to_vec())))
+    );
+}
+
 // The values are libxslt's xsltSecurityOption: 1 to 5, nothing else.
 #[test]
 fn option_values_are_libxslts() {

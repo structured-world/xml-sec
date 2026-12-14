@@ -101,7 +101,7 @@ fn close_library() {
 
 fn read_through(uri: &str, most: usize) -> Result<StylesheetResource, StylesheetResourceRefused> {
     // SAFETY: no supplied bytes; the source is used here alone.
-    let source = unsafe { source(None) };
+    let source = unsafe { source(None, None) };
     source.read(uri, StylesheetResourcePurpose::Document, most)
 }
 

@@ -1403,6 +1403,14 @@ impl Evaluator {
         if call.is_none() && !reads {
             return Ok(false);
         }
+        // A key() whose index is not built yet gave an empty result in its
+        // place, so what this attempt reached after it is provisional: nothing
+        // it asked for is read. The runtime builds the index and evaluates the
+        // expression again, which asks for what it actually reaches.
+        if self.pending_dynamic_key_request.borrow().is_some() {
+            *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
+            return Ok(false);
+        }
         if self.extension_deferral.unreached.get() > 0 {
             *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
             self.extension_deferral.stopped.set(true);
@@ -2048,9 +2056,11 @@ impl Evaluator {
                 .evaluate(self, &expression.derived(call.arguments[0].clone()), meter)?
                 .into_temporary_string(self, meter)?;
             let delimiter = if let Some(argument) = call.arguments.get(1) {
+                // The delimiter's evaluation may stop at a read and resume:
+                // either way the input's storage is given back on failure.
                 match evaluation
-                    .evaluate(self, &expression.derived(argument.clone()), meter)?
-                    .into_temporary_string(self, meter)
+                    .evaluate(self, &expression.derived(argument.clone()), meter)
+                    .and_then(|value| value.into_temporary_string(self, meter))
                 {
                     Ok((value, reserved)) => (Cow::Owned(value), reserved),
                     Err(error) => {
@@ -2242,10 +2252,15 @@ impl Evaluator {
             if call.arguments.len() != 1 {
                 return Err(Error::Dynamic("saxon:eval() requires one argument".into()));
             }
-            let Some(name) = variable_reference_name(
-                trim_xml_whitespace(&call.arguments[0]),
-                &expression.namespaces,
-            ) else {
+            let argument = trim_xml_whitespace(&call.arguments[0]);
+            let Some(name) = variable_reference_name(argument, &expression.namespaces) else {
+                // A stored expression whose preparation stopped at a read was
+                // deferred; saxon:eval needs it, so the evaluation reaches it
+                // here and prepares it before this call runs again.
+                if let Some(index) = deferred_call_index(argument, &expression.namespaces) {
+                    self.extension_deferral.reached.set(Some(index));
+                    return Err(Error::Dynamic("deferred extension call reached".into()));
+                }
                 return Err(Error::Dynamic(
                     "saxon:eval() requires a stored expression".into(),
                 ));
@@ -7744,6 +7759,23 @@ fn variable_reference_name(source: &str, namespaces: &[(String, String)]) -> Opt
     } else {
         Some(ExpandedName::new(None::<String>, lexical))
     }
+}
+
+/// The index of the deferred extension call `source` is, as extension
+/// preparation writes it under its generated namespace, the last binding.
+fn deferred_call_index(source: &str, namespaces: &[(String, String)]) -> Option<usize> {
+    let (prefix, namespace) = namespaces.last()?;
+    if !namespace.starts_with(EXTENSION_CONTEXT_NS) {
+        return None;
+    }
+    source
+        .strip_prefix(prefix.as_str())?
+        .strip_prefix(':')?
+        .strip_prefix(DEFERRED_EXTENSION_CALL)?
+        .strip_prefix("('")?
+        .strip_suffix("')")?
+        .parse()
+        .ok()
 }
 
 fn validate_dynamic_expression(source: &str, namespaces: &[(String, String)]) -> Result<()> {

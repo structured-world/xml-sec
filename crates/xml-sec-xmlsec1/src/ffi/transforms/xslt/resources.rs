@@ -9,7 +9,7 @@
 //! many octets the operation can still take of it.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xml_sec::xmldsig::{
     StylesheetResource, StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
@@ -17,6 +17,7 @@ use xml_sec::xmldsig::{
 use xml_sec_libxslt::ffi::check_read;
 use xml_sec_libxslt::security::{ReadDecision, SecurityPrefs};
 
+use super::super::super::errors::{self, here};
 use super::super::super::resources::SuppliedBytes;
 use super::super::io::read_bounded;
 use super::LIBRARY_PREFS;
@@ -32,6 +33,28 @@ struct CallbackSource {
     block: *mut SecurityPrefs,
     /// The bytes the caller added to the operation's context.
     supplied: Option<SuppliedBytes>,
+    /// What the operation's callbacks may still transfer, when it read
+    /// resources the core has not charged yet.
+    room: Option<Room>,
+}
+
+/// The octets an operation's callbacks may still transfer under its total.
+pub(crate) struct Room {
+    /// The operation's external-resource total.
+    total: usize,
+    /// What its earlier reads left of it.
+    left: AtomicUsize,
+}
+
+impl Room {
+    /// The room left of `total` once `spent` octets were read.
+    pub(crate) fn after(total: usize, spent: usize) -> Self {
+        Self {
+            total,
+            // Reads past the total were refused, so nothing is left then.
+            left: AtomicUsize::new(total.saturating_sub(spent)),
+        }
+    }
 }
 
 // SAFETY: the core reads a stylesheet resource synchronously, on the thread
@@ -44,12 +67,16 @@ unsafe impl Send for CallbackSource {}
 unsafe impl Sync for CallbackSource {}
 
 /// The source of an operation that reads the bytes `supplied` the caller
-/// added to its context, or none.
+/// added to its context, or none, and transfers through the callbacks within
+/// `room` when the operation read resources the core charges later.
 ///
 /// # Safety
 /// The source is used only during the operation that holds the reading of
 /// `supplied`, on its thread.
-pub(crate) unsafe fn source(supplied: Option<SuppliedBytes>) -> Arc<dyn StylesheetResources> {
+pub(crate) unsafe fn source(
+    supplied: Option<SuppliedBytes>,
+    room: Option<Room>,
+) -> Arc<dyn StylesheetResources> {
     let block = LIBRARY_PREFS.load(Ordering::Acquire);
     // SAFETY: null or the library's own live block. Without one the library
     // is not initialized, and nothing may be read.
@@ -60,19 +87,21 @@ pub(crate) unsafe fn source(supplied: Option<SuppliedBytes>) -> Arc<dyn Styleshe
         prefs,
         block,
         supplied,
+        room,
     })
 }
 
 /// The source of an operation holding `reading` of its context's added
-/// bytes, or none.
+/// bytes, or none, within `room` as [`source`] takes it.
 ///
 /// # Safety
 /// The source is used only during that operation, while it holds `reading`.
 pub(crate) unsafe fn source_reading(
     reading: Option<&super::super::super::resources::Reading>,
+    room: Option<Room>,
 ) -> Arc<dyn StylesheetResources> {
     // SAFETY: by the caller's contract.
-    unsafe { source(reading.map(SuppliedBytes::of)) }
+    unsafe { source(reading.map(SuppliedBytes::of), room) }
 }
 
 impl StylesheetResources for CallbackSource {
@@ -102,8 +131,37 @@ impl StylesheetResources for CallbackSource {
                 .map_or(bytes.len(), |room| room.min(bytes.len()));
             return Ok(StylesheetResource::Found(bytes[..end].to_vec()));
         }
+        // The core's `most` leaves out resources the operation read before it
+        // ran and charges later; the callbacks read within what those reads
+        // left too.
+        let left = self
+            .room
+            .as_ref()
+            .map(|room| room.left.load(Ordering::Acquire));
+        let cap = left.map_or(most, |left| left.min(most));
         // SAFETY: an operation runs while the callback list is unchanged.
-        Ok(match unsafe { read_bounded(uri, most) } {
+        let read = unsafe { read_bounded(uri, cap) };
+        let transferred = match &read {
+            Ok(bytes) => bytes.len(),
+            Err(read) => *read,
+        };
+        if let (Some(room), Some(left)) = (&self.room, left) {
+            // A read stops one octet past the room, which then has nothing left.
+            room.left
+                .store(left.saturating_sub(transferred), Ordering::Release);
+            // Past what the core can take, the core refuses the resource as
+            // longer than it; past the room alone, the refusal is this one.
+            if transferred > cap && cap < most {
+                errors::limit_exceeded(
+                    here!("xsltCheckRead"),
+                    std::ptr::null(),
+                    "max_external_resource_total_bytes",
+                    room.total,
+                );
+                return Err(StylesheetResourceRefused);
+            }
+        }
+        Ok(match read {
             Ok(bytes) => StylesheetResource::Found(bytes),
             Err(read) => StylesheetResource::Missing { read },
         })

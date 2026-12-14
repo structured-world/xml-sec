@@ -434,7 +434,17 @@ unsafe fn run_operation(
                     );
                     return -1;
                 };
-                run_signing(ctx, node, &policy, (resources, reading.as_ref()))
+                // The core charges each Reference read here only when it
+                // digests it, after the stylesheets of earlier References
+                // run: those read within what these reads left.
+                let room = crate::ffi::transforms::xslt::resources::Room::after(
+                    pinned
+                        .of(Side::Sign)
+                        .resources()
+                        .max_external_resource_total_bytes,
+                    scope.spent.external_resources,
+                );
+                run_signing(ctx, node, &policy, (resources, reading.as_ref(), room))
             }
             // Verification reads a resource only when the core dereferences
             // it, after the SignatureValue verified.
@@ -1565,7 +1575,10 @@ unsafe fn verify_with(
     // SAFETY: the context's own reference contexts, read from this tree.
     let callers = unsafe { KlassTransforms::reading(reference_chains(ctx)) };
     // SAFETY: used by this verification alone, which holds `reading`.
-    let stylesheets = unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading) };
+    // Verification reads each Reference when the core dereferences it, within
+    // the core's own remainder, so the core's `most` bounds the stylesheet's.
+    let stylesheets =
+        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading, None) };
     let mut context = VerifyContext::new()
         .shared_policy(policy)
         .key(key)
@@ -1971,11 +1984,16 @@ unsafe fn run_signing(
     ctx: &mut XmlSecDSigCtx,
     node: *mut XmlNode,
     policy: &Arc<SigningPolicy>,
-    (resources, reading): (ReadResources, Option<&super::super::resources::Reading>),
+    (resources, reading, room): (
+        ReadResources,
+        Option<&super::super::resources::Reading>,
+        crate::ffi::transforms::xslt::resources::Room,
+    ),
 ) -> c_int {
     let supplied = reading.map(super::super::resources::Reading::map);
     // SAFETY: used by this signing alone, which holds `reading`.
-    let stylesheets = unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading) };
+    let stylesheets =
+        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading, Some(room)) };
     let here = here!("xmlSecDSigCtxSign");
     // SAFETY: the method was read.
     let Some(algorithm) = (unsafe { algorithm(ctx) }) else {

@@ -74,6 +74,8 @@ pub(super) struct Tape<'n, S: Scratch> {
     computed_bytes: usize,
     /// The length of the canonical octets.
     source_bytes: usize,
+    /// The octets a parse's prolog scan reads of them.
+    prolog_bytes: usize,
 }
 
 impl<'n, S: Scratch> Tape<'n, S> {
@@ -86,6 +88,7 @@ impl<'n, S: Scratch> Tape<'n, S> {
             computed: scratch.values(),
             computed_bytes: 0,
             source_bytes: 0,
+            prolog_bytes: 0,
         }
     }
 
@@ -170,13 +173,14 @@ pub(super) fn record<'n, S: TransformScratch, D: DomStorage>(
     let algorithm = crate::c14n::C14nAlgorithm::from_uri(super::super::DEFAULT_IMPLICIT_C14N_URI)
         .expect("constant C14N URI");
     let mut recorder = Recorder::new(scratch, &counters, settings, limit);
+    let mut prolog = Prolog::default();
     let walked = crate::c14n::canonicalize_visible_observed_in(
         document,
         visibility,
         &algorithm,
         budget.c14n.remaining(),
         budget.xml_base_resolution(),
-        &mut CanonicalCount(&counters),
+        &mut CanonicalCount(&counters, &mut prolog),
         scratch,
         &mut Settled(&mut recorder),
     );
@@ -203,6 +207,7 @@ pub(super) fn record<'n, S: TransformScratch, D: DomStorage>(
         return Err(error);
     }
     recorder.tape.source_bytes = written;
+    recorder.tape.prolog_bytes = prolog.bytes;
     Ok(recorder.tape)
 }
 
@@ -232,7 +237,7 @@ pub(super) fn build<S: TransformScratch>(
             .with_owned_bytes(workspace)
             .with_parse_work_bytes(super::parse_work_limit(xml_parse, scratch))
             .with_xml_base(budget.xml_base_resolution().remaining()),
-            tape.source_bytes,
+            (tape.prolog_bytes, tape.source_bytes),
             |builder| tape.replay(builder),
         ),
         (xml_parse, budget.xml_base_resolution()),
@@ -240,9 +245,9 @@ pub(super) fn build<S: TransformScratch>(
     )
 }
 
-/// The canonical octets' length and line breaks, counted as they are
+/// The canonical octets' length, line breaks and prolog, counted as they are
 /// written and never stored.
-struct CanonicalCount<'c>(&'c (Cell<usize>, Cell<usize>));
+struct CanonicalCount<'c>(&'c (Cell<usize>, Cell<usize>), &'c mut Prolog);
 
 impl ByteSink for CanonicalCount<'_> {
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), C14nError> {
@@ -251,7 +256,73 @@ impl ByteSink for CanonicalCount<'_> {
         // below the address space, so neither count can overflow.
         written.set(written.get() + bytes.len());
         line_breaks.set(line_breaks.get() + memchr::memchr_iter(b'\n', bytes).count());
+        self.1.read(bytes);
         Ok(())
+    }
+}
+
+/// What a parse's prolog scan reads of the canonical octets: white space,
+/// comments and instructions, up to the first other markup, read with the
+/// scan's own delimiter search. Canonical form has no byte order mark and no
+/// document type, and its serializer writes each opening delimiter in one
+/// piece, so the scan's choice is made on the octets each write starts with.
+#[derive(Default)]
+struct Prolog {
+    state: PrologState,
+    /// The octets the scan read.
+    bytes: usize,
+}
+
+#[derive(Default)]
+enum PrologState {
+    #[default]
+    Between,
+    /// In a comment, with the dashes just read; the scan searches for `-->`
+    /// from the comment's start, so the opening dashes count.
+    Comment(u8),
+    /// In an instruction, after a `?`; the opening one counts likewise.
+    Instruction(bool),
+    /// The prolog ended.
+    Done,
+}
+
+impl Prolog {
+    fn read(&mut self, bytes: &[u8]) {
+        let mut index = 0;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            match &mut self.state {
+                PrologState::Done => return,
+                PrologState::Between if matches!(byte, b' ' | b'\t' | b'\n' | b'\r') => {}
+                PrologState::Between => {
+                    let rest = &bytes[index..];
+                    let (opened, length) = if rest.starts_with(b"<!--") {
+                        (PrologState::Comment(2), 4)
+                    } else if rest.starts_with(b"<?") {
+                        (PrologState::Instruction(true), 2)
+                    } else {
+                        self.state = PrologState::Done;
+                        return;
+                    };
+                    self.state = opened;
+                    self.bytes += length;
+                    index += length;
+                    continue;
+                }
+                PrologState::Comment(dashes) => match byte {
+                    b'-' => *dashes = (*dashes + 1).min(2),
+                    b'>' if *dashes == 2 => self.state = PrologState::Between,
+                    _ => *dashes = 0,
+                },
+                PrologState::Instruction(question) => match byte {
+                    b'?' => *question = true,
+                    b'>' if *question => self.state = PrologState::Between,
+                    _ => *question = false,
+                },
+            }
+            self.bytes += 1;
+            index += 1;
+        }
     }
 }
 

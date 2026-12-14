@@ -184,6 +184,16 @@ fn parse_uri(uri: &str) -> Option<(Option<&str>, Option<Vec<u8>>)> {
             }
             &rest[end..]
         }
+        // A relative reference's first segment holds no ":" (path-noscheme,
+        // section 4.2): `1x://host/x` has no scheme and is no reference.
+        None if scheme.is_none()
+            && hierarchy
+                .split('/')
+                .next()
+                .is_some_and(|segment| segment.contains(':')) =>
+        {
+            return None;
+        }
         None => hierarchy,
     };
     // A path is segments of pchar separated by "/", section 3.3.

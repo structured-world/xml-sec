@@ -18,7 +18,7 @@ fn chain() -> [Transform; 1] {
 fn the_library_policy_runs_a_stylesheet_over_the_input() {
     let policy = crate::ffi::policy::verification().expect("the library policy compiles");
     // SAFETY: no supplied bytes.
-    let source = unsafe { resources::source(None) };
+    let source = unsafe { resources::source(None, None) };
     let (output, _) = run(
         &chain(),
         b"<in v=\"42\"/>",
@@ -43,7 +43,7 @@ fn a_policy_without_xslt_refuses_it_with_the_typed_violation() {
             .collect();
     policy.transforms.allowed_algorithms = Some(admitted);
     // SAFETY: no supplied bytes.
-    let source = unsafe { resources::source(None) };
+    let source = unsafe { resources::source(None, None) };
     let error = run(
         &chain(),
         b"<in v=\"1\"/>",

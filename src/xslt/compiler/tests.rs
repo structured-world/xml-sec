@@ -519,7 +519,7 @@ fn local_binding_index_reserves_and_releases_compile_workspace() {
         false,
         1,
         16,
-        (None, Rc::default()),
+        Rc::default(),
         StylesheetDocumentId::PRINCIPAL,
         workspace,
         UnboundPrefixLists::Reject,
@@ -544,7 +544,7 @@ fn local_binding_index_reserves_and_releases_compile_workspace() {
         false,
         1,
         16,
-        (None, Rc::default()),
+        Rc::default(),
         StylesheetDocumentId::PRINCIPAL,
         constrained,
         UnboundPrefixLists::Reject,
@@ -1049,7 +1049,10 @@ fn expressions_on_one_node_share_their_namespace_snapshot() {
         false,
         0,
         8,
-        (Some("memory:shared-base/"), Rc::default()),
+        Rc::new(StaticBases {
+            module_base: Some(Arc::from("memory:shared-base/")),
+            ..StaticBases::default()
+        }),
         StylesheetDocumentId::PRINCIPAL,
         CompileWorkspace {
             limit: 16_384,

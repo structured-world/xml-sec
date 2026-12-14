@@ -460,6 +460,60 @@ fn the_resolved_base_is_held_in_the_workspace() {
 }
 
 #[test]
+fn a_query_account_holds_the_resolved_base_once() {
+    // The kept base is reserved from the query before the engine's lease, so
+    // the lease is granted without it. Where the query's memory, not the
+    // workspace limit, bounds the transform, the base must cost the query what
+    // it costs the workspace, not that again on top.
+    let parsed_with = |length: usize| {
+        let base = format!("https://example.org/{}", "p".repeat(length));
+        parsed_under(&format!(
+            r#"<r xml:base="{base}"><Transforms xmlns="http://www.w3.org/2000/09/xmldsig#"><Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet></Transform></Transforms></r>"#,
+            super::super::XSLT_TRANSFORM_URI
+        ))
+        .expect("the stylesheet parses")
+    };
+    let least = |fits: &dyn Fn(usize) -> bool| {
+        let (mut refused, mut admitted) = (0usize, 1usize << 24);
+        assert!(fits(admitted), "ample room runs the transform");
+        while admitted - refused > 1 {
+            let middle = refused + (admitted - refused) / 2;
+            if fits(middle) {
+                admitted = middle;
+            } else {
+                refused = middle;
+            }
+        }
+        admitted
+    };
+    let workspace = |parsed: &XsltStylesheet| {
+        least(&|bytes| {
+            let resources = ResourcePolicy {
+                max_xslt_workspace_bytes: bytes,
+                ..ResourcePolicy::default()
+            };
+            run(
+                &TransformExecutionBudget::from_resources(&resources),
+                parsed,
+                b"<doc/>",
+            )
+            .is_ok()
+        })
+    };
+    let memory = |parsed: &XsltStylesheet| {
+        least(&|bytes| query_run(parsed, b"<doc/>", 1 << 26, bytes).outcome.is_ok())
+    };
+    let length = 64 * 1024;
+    let (short, long) = (parsed_with(1), parsed_with(length));
+    let workspace_growth = workspace(&long) - workspace(&short);
+    let memory_growth = memory(&long) - memory(&short);
+    assert!(
+        memory_growth < workspace_growth + length / 2,
+        "a {length}-byte base raised the workspace by {workspace_growth} and the query by {memory_growth}"
+    );
+}
+
+#[test]
 fn implicit_c14n_input_holds_no_octets_in_the_xslt_workspace() {
     use structured_asn1::memory::{Memory, MemoryAccount};
     // The engine receives a node-set's canonical structure, not its octets, so

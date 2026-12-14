@@ -654,8 +654,10 @@ impl Document {
     }
 
     /// Build the document another reader has read from text of `source_bytes`
-    /// bytes at `base_uri`, describing its constructs to `construct`, within
-    /// `budget`; also reports the parser work admitted.
+    /// bytes at `base_uri`, whose prolog (what precedes the first construct
+    /// that is no comment, instruction or white space) is `prolog_bytes` long,
+    /// describing its constructs to `construct`, within `budget`; also reports
+    /// the parser work admitted.
     ///
     /// The checks and charges are those of [`Self::parse_with_budget_reported`]
     /// for that text, which has no document type declaration, in the same
@@ -664,11 +666,17 @@ impl Document {
     pub fn build_with_budget_reported(
         base_uri: Option<&str>,
         budget: ParseBudget,
-        source_bytes: usize,
+        (prolog_bytes, source_bytes): (usize, usize),
         construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> Result<()>,
     ) -> Reported<Self, ParseUsage> {
         let mut work = ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base);
-        let outcome = Self::build_bounded(base_uri, budget, source_bytes, &mut work, construct);
+        let outcome = Self::build_bounded(
+            base_uri,
+            budget,
+            (prolog_bytes, source_bytes),
+            &mut work,
+            construct,
+        );
         Reported {
             outcome,
             usage: work.usage(),
@@ -678,12 +686,13 @@ impl Document {
     fn build_bounded(
         base_uri: Option<&str>,
         budget: ParseBudget,
-        source_bytes: usize,
+        (prolog_bytes, source_bytes): (usize, usize),
         work: &mut ParseWork,
         construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> Result<()>,
     ) -> Result<Self> {
         let (mut document, mut meter, _) =
             Self::bounded_start(base_uri, budget, source_bytes, work)?;
+        prolog_read_admitted(prolog_bytes, source_bytes, work)?;
         meter.entity_expansion.parse_work = Some(work);
         meter.entity_expansion.workspace = budget.owned_bytes;
         // The one parser pass over text without a document type declaration.
@@ -2691,7 +2700,8 @@ fn finished(open: usize, phase: DocumentPhase) -> Result<()> {
 /// again.
 ///
 /// Obtained from [`Document::build_with_budget_reported`], which applies the
-/// checks and charges a parse makes before reading text of the stated size.
+/// checks and charges a parse makes before reading text of the stated size
+/// and prolog.
 /// Each call then describes the next construct of that text in document
 /// order, with the line it starts on: character data as each maximal run a
 /// parse reads between references (given as consecutive pieces), each
@@ -2707,7 +2717,8 @@ fn finished(open: usize, phase: DocumentPhase) -> Result<()> {
 ///
 /// let budget = ParseBudget::new(1024, 16, 8, 0, 0, 64 * 1024);
 /// let text = r#"<doc a="1">x &amp; y</doc>"#;
-/// let built = Document::build_with_budget_reported(None, budget, text.len(), |builder| {
+/// // The text starts with its document element: its prolog is empty.
+/// let built = Document::build_with_budget_reported(None, budget, (0, text.len()), |builder| {
 ///     builder.start_element((None, "doc"), [], [(None, "a", "1")], 1)?;
 ///     builder.text(&["x "], 1)?;
 ///     builder.character_reference('&', 1)?;
@@ -5499,7 +5510,12 @@ fn doctype_span_admitted(xml: &str, work: &mut ParseWork) -> Result<Option<Docty
         Ok((None, read)) if truncated && window - read < "<!DOCTYPE".len() => None,
         Ok((span, read)) => Some((span, read)),
         Err(_) if truncated => None,
-        Err(error) => return Err(error),
+        // Every unterminated construct is found at the end of the text, so the
+        // scan read all of it: the work is charged before its error returns.
+        Err(error) => {
+            work.charge(window)?;
+            return Err(error);
+        }
     };
     let Some((span, read)) = scanned else {
         // The window ends before the prolog does, so reading it needs more
@@ -5510,6 +5526,30 @@ fn doctype_span_admitted(xml: &str, work: &mut ParseWork) -> Result<Option<Docty
     };
     work.charge(read)?;
     Ok(span)
+}
+
+/// The charge [`doctype_span_admitted`] makes for text of `len` bytes without
+/// a document type whose prolog is `prolog` bytes long: the prolog it read
+/// when the work still admitted reaches past it far enough to show no
+/// document type follows, otherwise the whole text's work, which is refused.
+fn prolog_read_admitted(prolog: usize, len: usize, work: &mut ParseWork) -> Result<()> {
+    let window = len.min(work.remaining());
+    if window < len
+        && window
+            .checked_sub(prolog)
+            .is_none_or(|rest| rest < "<!DOCTYPE".len())
+    {
+        return Err(work
+            .charge(len)
+            .expect_err("the text is longer than the work still admitted"));
+    }
+    work.charge(prolog)
+}
+
+/// The bytes a parse's prolog scan reads of `xml`, `None` when it fails.
+#[cfg(all(test, feature = "embedded"))]
+pub(crate) fn prolog_read(xml: &str) -> Option<usize> {
+    scan_prolog(xml).ok().map(|(_, read)| read)
 }
 
 /// The document type of `xml`'s prolog, if it has one, and the bytes read to

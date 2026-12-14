@@ -249,6 +249,58 @@ fn the_built_source_is_the_parsed_canonical_form() {
 }
 
 #[test]
+fn the_tape_holds_the_prolog_a_parse_of_the_canonical_form_reads() {
+    // The built source is charged the prolog read a parse makes before its
+    // scanner pass, so the tape must hold exactly what that read would cover
+    // of the canonical octets, whatever the selection puts first.
+    let document = Dom::parse(SOURCE).expect("source parses");
+    let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
+    let algorithm = C14nAlgorithm::from_uri(super::super::super::DEFAULT_IMPLICIT_C14N_URI)
+        .expect("constant URI");
+    let (mut compared, mut with_prolog) = (0, 0);
+    let sampled: Vec<Sampled> = (0..256).map(Sampled).collect();
+    let visibilities = std::iter::once(&Everything as &dyn NodeVisibility).chain(
+        sampled
+            .iter()
+            .map(|visibility| visibility as &dyn NodeVisibility),
+    );
+    for visibility in visibilities {
+        let mut octets = Vec::new();
+        crate::c14n::canonicalize_visible_to_writer_in(
+            &document,
+            visibility,
+            (&algorithm, None),
+            usize::MAX,
+            budget.xml_base_resolution(),
+            &mut octets,
+            &Native,
+        )
+        .expect("the selection canonicalizes");
+        let text = std::str::from_utf8(&octets).expect("canonical form is UTF-8");
+        let Ok(tape) = super::record(
+            (&document, visibility),
+            settings(&budget),
+            &budget,
+            &Native,
+            (budget.xslt.max_workspace, 0),
+        ) else {
+            continue;
+        };
+        assert_eq!(
+            Some(tape.prolog_bytes),
+            crate::xslt::prolog_read(text),
+            "{text:?}"
+        );
+        compared += 1;
+        with_prolog += usize::from(tape.prolog_bytes > 0);
+    }
+    assert!(
+        compared > 32 && with_prolog > 8,
+        "{compared} selections compared, {with_prolog} with a prolog"
+    );
+}
+
+#[test]
 fn the_built_source_obeys_each_xml_input_limit_as_its_parse_does() {
     // Every structural limit of the XML input policy refuses the built tree at
     // the value that refuses the parse of its canonical octets, and admits it

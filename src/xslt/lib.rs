@@ -65,6 +65,9 @@ pub use resolver::{
 // The embedding resolves a request as the engine does before it checks the URI.
 #[cfg(feature = "embedded")]
 pub(crate) use resolver::resolve_uri_reference;
+// The node-set source's tests compare its prolog with the parse's.
+#[cfg(all(test, feature = "embedded"))]
+pub(crate) use model::prolog_read;
 #[cfg(feature = "benchmark-internals")]
 #[doc(hidden)]
 pub use runtime::MeasuredTree;

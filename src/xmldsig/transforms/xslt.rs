@@ -262,6 +262,7 @@ impl XsltParameter<'_> {
             Some(HeldBase {
                 text,
                 components,
+                held: kept,
                 _reservation: reservation,
             }),
             occupied + kept,
@@ -275,6 +276,8 @@ struct HeldBase<S: TransformScratch> {
     /// The `xml:base` values the base was resolved from, which the
     /// stylesheet's own declarations continue.
     components: usize,
+    /// The query memory the base holds, reserved apart from the engine's lease.
+    held: usize,
     _reservation: S::Reservation,
 }
 
@@ -2049,17 +2052,20 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     preflight_stylesheet(stylesheet_text, budget, xml_parse, scratch)?;
     // Text assembled with inherited declarations lives in the workspace until compiled.
     let assembled = stylesheet.capacity();
+    // The kept base holds its own reservation from the query, as accounted
+    // input owns its allocation: the opaque engine lease excludes both, while
+    // every peak calculation includes them, so each is counted once.
+    let base_held = base.as_ref().map_or(0, |base| base.held);
     let maximum = allowance
         .max_workspace
         .checked_sub(assembled + decoded)
-        .and_then(|remaining| remaining.checked_sub(input_storage))
+        .and_then(|remaining| remaining.checked_sub(input_storage + base_held))
         .ok_or_else(|| {
             allowance.workspace_error(carried.saturating_add(assembled).saturating_add(decoded))
         })?;
     let (reservation, reserved) = scratch.reserve_workspace(maximum)?;
-    // Accounted input already owns its allocation in the current query. The
-    // opaque engine lease excludes it, while every peak calculation includes it.
-    let reserved = reserved + input_storage;
+    // Both fit the workspace beside the lease, so the sum cannot overflow.
+    let reserved = reserved + input_storage + base_held;
     let workspace = reserved + assembled + decoded;
     let fail = |error, phase, held| map_error(error, phase, held, allowance, workspace, scratch);
     let exhausted = |needed: usize| Error::Budget {

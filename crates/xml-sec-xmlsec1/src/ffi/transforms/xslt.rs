@@ -226,7 +226,9 @@ unsafe fn process(
         external_resource_bytes: run_spent.external_resources,
     };
     // SAFETY: the run's supplied bytes are its operation's, held while it runs.
-    let source = unsafe { resources::source(run_spent.supplied) };
+    // The run's external reads are already in `spent`, so the core's remainder
+    // bounds the stylesheet's.
+    let source = unsafe { resources::source(run_spent.supplied, None) };
     let output = match pinned.of(side) {
         policy::OperationPolicy::Verify(policy) => run(chain, input, policy, spent, &source),
         policy::OperationPolicy::Sign(policy) => run(chain, input, policy, spent, &source),

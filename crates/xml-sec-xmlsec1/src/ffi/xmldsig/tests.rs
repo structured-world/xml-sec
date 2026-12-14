@@ -2381,6 +2381,92 @@ fn a_reference_callback_reads_no_more_than_the_core_can_take() {
 }
 
 #[test]
+fn a_signing_stylesheet_reads_no_more_than_the_references_read_first_leave() {
+    // Signing reads every external Reference before the core runs, and the
+    // core charges those octets only when it digests each one. A stylesheet
+    // of an earlier Reference runs before that, so its callbacks read at most
+    // one octet past what those reads left of the total, not up to the whole
+    // total before the core refuses.
+    own_process();
+    let template = concat!(
+        "<root><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"\"><Transforms>",
+        "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>",
+        "<Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+        "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">",
+        "<xsl:output method=\"text\"/><xsl:template match=\"/\">",
+        "<xsl:value-of select=\"count(document('test:names'))\"/>",
+        "</xsl:template></xsl:stylesheet></Transform></Transforms>",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>",
+        "<Reference URI=\"test:payload\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"
+    );
+    // What the Reference read first leaves of the total.
+    let left = 10;
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        serve_constant();
+        let block = xml_sec_libxslt::ffi::xsGetDefaultSecurityPrefs();
+        assert_eq!(
+            xml_sec_libxslt::ffi::xsSetSecurityPrefs(
+                block,
+                xml_sec_libxslt::security::SecurityOption::ReadFile as i32,
+                Some(xml_sec_libxslt::ffi::xsSecurityAllow),
+            ),
+            0
+        );
+        crate::ffi::policy::republish(
+            |_| {},
+            |signing| {
+                signing.resources.max_external_resource_total_bytes = CONSTANT.len() + left;
+            },
+        )
+        .expect("the library policy compiles");
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let root = xmlSecFindNode(
+            xsDocGetRootElement(doc),
+            c"Signature".as_ptr().cast(),
+            c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+        );
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        assert_eq!(xmlSecDSigCtxSign(ctx, root), -1);
+        assert_eq!(
+            *CONSTANT_OPENED.lock().expect("opened URIs"),
+            ["test:payload", "test:names"],
+            "the Reference is read first, the stylesheet's resource after it"
+        );
+        assert!(
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed) <= left + 1,
+            "the stylesheet's callbacks served {} octets with {left} left",
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
 fn a_reference_callback_after_a_key_read_reads_no_more_than_the_core_can_take() {
     // Octets the KeyInfo read spent narrow the core's policy, while the
     // callbacks are bounded by the operation's own ceiling: a Reference read

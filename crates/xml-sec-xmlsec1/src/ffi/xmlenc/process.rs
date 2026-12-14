@@ -2238,9 +2238,11 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     // tree, which stays readable.
     // SAFETY: the context's own transform context, read from this tree.
     let callers = unsafe { KlassTransforms::reading(std::iter::once(&raw mut ctx.transform_ctx)) };
-    // SAFETY: used by this decryption alone, which holds `reading`.
+    // SAFETY: used by this decryption alone, which holds `reading`. The core
+    // charges the CipherReference read above when it dereferences it, before
+    // the stylesheets of its transforms run, so its `most` bounds them.
     let stylesheets =
-        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading.as_ref()) };
+        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading.as_ref(), None) };
     let mut context = DecryptContext::new(&resolver)
         .shared_policy(policy)
         .external_resources(&resources)
