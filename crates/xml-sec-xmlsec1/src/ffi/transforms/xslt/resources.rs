@@ -45,6 +45,9 @@ pub(crate) struct Room {
     total: usize,
     /// What its earlier reads left of it.
     left: AtomicUsize,
+    /// Octets the operation's own reads took that the core never charges
+    /// (reads that failed), shared with those reads as they run.
+    uncharged: Arc<AtomicUsize>,
 }
 
 impl Room {
@@ -54,7 +57,27 @@ impl Room {
             total,
             // Reads past the total were refused, so nothing is left then.
             left: AtomicUsize::new(total.saturating_sub(spent)),
+            uncharged: Arc::default(),
         }
+    }
+
+    /// The room under `total` of an operation whose own reads count in
+    /// `uncharged` the octets the core never charges.
+    pub(crate) fn beside(total: usize, uncharged: Arc<AtomicUsize>) -> Self {
+        Self {
+            total,
+            left: AtomicUsize::new(total),
+            uncharged,
+        }
+    }
+
+    /// What a read offered `most` by the core may take.
+    fn cap(&self, most: usize) -> (usize, usize) {
+        let left = self.left.load(Ordering::Acquire);
+        // The core's `most` leaves out what it never charges; past it nothing
+        // is left.
+        let core = most.saturating_sub(self.uncharged.load(Ordering::Acquire));
+        (left, left.min(core))
     }
 }
 
@@ -121,13 +144,13 @@ impl StylesheetResources for CallbackSource {
             }
         }
         // The core's `most` leaves out resources the operation read before it
-        // ran and charges later; every read, of added bytes or through the
-        // callbacks, stays within what those reads left too.
-        let left = self
-            .room
-            .as_ref()
-            .map(|room| room.left.load(Ordering::Acquire));
-        let cap = left.map_or(most, |left| left.min(most));
+        // ran and charges later, and octets of reads it never charges; every
+        // read, of added bytes or through the callbacks, stays within what
+        // those reads left too.
+        let (left, cap) = self.room.as_ref().map_or((None, most), |room| {
+            let (left, cap) = room.cap(most);
+            (Some(left), cap)
+        });
         let supplied = self.supplied.and_then(|supplied| {
             // SAFETY: the operation that handed the bytes still holds them.
             unsafe { supplied.map() }.get(uri)
@@ -154,6 +177,9 @@ impl StylesheetResources for CallbackSource {
             // Past what the core can take, the core refuses the resource as
             // longer than it; past the room alone, the refusal is this one.
             if transferred > cap && cap < most {
+                // The core charges nothing of a refused resource, so its
+                // octets, one past the room, leave none for later reads.
+                room.uncharged.fetch_add(transferred, Ordering::AcqRel);
                 errors::limit_exceeded(
                     here!("xsltCheckRead"),
                     std::ptr::null(),

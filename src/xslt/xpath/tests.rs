@@ -271,6 +271,7 @@ fn completed_custom_calls_account_for_vector_storage() {
         call,
         result: DeferredXPathValue::Boolean(true),
         fragment: None,
+        retained: 0,
     };
     let budget = ExecutionBudget {
         source_bytes: usize::MAX,
@@ -2128,6 +2129,7 @@ fn restored_function_results_obey_evaluation_budgets() {
                     call: Rc::new(call),
                     result,
                     fragment: None,
+                    retained: 0,
                 }],
                 ..CustomCallState::default()
             }),

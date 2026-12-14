@@ -163,20 +163,8 @@ impl<'context: 'doc, 'doc> BoundCipherReferenceContext<'context, 'doc> {
         transforms: &[crate::xmldsig::transforms::Transform],
         xml_parse: &crate::document::XmlParseWorkBudget,
     ) -> Result<Vec<u8>, XmlEncError> {
-        self.context.validate_reference_policy(uri, transforms)?;
-        if !core::ptr::eq(node.document(), self.document) {
-            return Err(XmlEncError::OperationPlan(
-                "foreign CipherReference origin".into(),
-            ));
-        }
-        let bytes = self.context.resolve_with_resolver(
-            node,
-            uri,
-            transforms,
-            xml_parse,
-            self.resolver(),
-            self.document_base,
-        )?;
+        let bytes =
+            self.resolve_reading(node, uri, transforms, ReferenceReading::Read(xml_parse))?;
         // Every CipherReference of a decryption, of its content or of any
         // EncryptedKey however it was reached, is resolved here.
         if let Some(operation) = self.context.operation {
@@ -184,6 +172,52 @@ impl<'context: 'doc, 'doc> BoundCipherReferenceContext<'context, 'doc> {
         }
         Ok(bytes)
     }
+
+    /// Checks a ciphertext reference a listing discards the ciphertext of,
+    /// as [`Self::resolve_parsed`] does before reading, and lists its
+    /// resource when the caller has not supplied it. Its transforms are not
+    /// run: the listing names what the operation reads, and a stylesheet in
+    /// them reads nothing it lists.
+    pub(super) fn check_parsed(
+        &self,
+        node: Node<'_, '_>,
+        uri: &str,
+        transforms: &[crate::xmldsig::transforms::Transform],
+    ) -> Result<(), XmlEncError> {
+        self.resolve_reading(node, uri, transforms, ReferenceReading::Checked)
+            .map(drop)
+    }
+
+    fn resolve_reading(
+        &self,
+        node: Node<'_, '_>,
+        uri: &str,
+        transforms: &[crate::xmldsig::transforms::Transform],
+        reading: ReferenceReading<'_>,
+    ) -> Result<Vec<u8>, XmlEncError> {
+        self.context.validate_reference_policy(uri, transforms)?;
+        if !core::ptr::eq(node.document(), self.document) {
+            return Err(XmlEncError::OperationPlan(
+                "foreign CipherReference origin".into(),
+            ));
+        }
+        self.context.resolve_with_resolver(
+            node,
+            uri,
+            transforms,
+            reading,
+            self.resolver(),
+            self.document_base,
+        )
+    }
+}
+
+/// Whether a ciphertext reference is read, through its transforms, or only
+/// checked for a listing that discards the ciphertext.
+#[derive(Clone, Copy)]
+enum ReferenceReading<'a> {
+    Read(&'a crate::document::XmlParseWorkBudget),
+    Checked,
 }
 
 impl<'a> CipherReferenceContext<'a> {
@@ -557,12 +591,17 @@ impl<'a> CipherReferenceContext<'a> {
         node: Node<'_, '_>,
         uri: &str,
         transforms: &[crate::xmldsig::transforms::Transform],
-        xml_parse: &crate::document::XmlParseWorkBudget,
+        reading: ReferenceReading<'_>,
         resolver: &crate::xmldsig::uri::UriReferenceResolver<'_>,
         document_base: Option<&str>,
     ) -> Result<Vec<u8>, XmlEncError> {
         if uri.is_empty() || uri.starts_with('#') {
-            self.execute_resolved_reference(node, uri, transforms, xml_parse, resolver)
+            match reading {
+                ReferenceReading::Read(xml_parse) => {
+                    self.execute_resolved_reference(node, uri, transforms, xml_parse, resolver)
+                }
+                ReferenceReading::Checked => Ok(Vec::new()),
+            }
         } else {
             let absolute =
                 crate::c14n::xml_base::resolve_uri_from_node_with_document_base_with_budget(
@@ -608,7 +647,11 @@ impl<'a> CipherReferenceContext<'a> {
             ) {
                 return Ok(Vec::new());
             }
-            self.execute_resolved_reference(node, &absolute, transforms, xml_parse, resolver)
+            match reading {
+                ReferenceReading::Read(xml_parse) => self
+                    .execute_resolved_reference(node, &absolute, transforms, xml_parse, resolver),
+                ReferenceReading::Checked => Ok(Vec::new()),
+            }
         }
     }
 

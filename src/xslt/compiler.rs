@@ -1212,6 +1212,10 @@ pub(crate) enum Instruction {
         // XSLT 1.0 section 3.2 assigns a constructed node the base URI of its creating
         // stylesheet instruction: https://www.w3.org/TR/1999/REC-xslt-19991116#base-uri
         base_uri: StaticBase,
+        /// The base before the element's own `xml:base`, which an attribute
+        /// set writing `xml:base` refines; kept only when the element both
+        /// declares `xml:base` and uses attribute sets.
+        outer_base: Option<StaticBase>,
         name: ExpandedName,
         prefix: Option<String>,
         attributes: Vec<LiteralAttribute>,
@@ -4688,7 +4692,7 @@ fn compile_literal_element(
             uri: n.uri().to_owned(),
         })
         .collect();
-    let attribute_sets = node
+    let attribute_sets: Vec<ExpandedName> = node
         .attribute((XSLT_NS, "use-attribute-sets"))
         .map(|v| {
             v.split_ascii_whitespace()
@@ -4697,8 +4701,14 @@ fn compile_literal_element(
         })
         .transpose()?
         .unwrap_or_default();
+    // An attribute set's xml:base and the element's own write one attribute,
+    // so the set's refines the base the element is created under.
+    let outer_base = (node.attribute((XML_NS, "base")).is_some() && !attribute_sets.is_empty())
+        .then(|| node.parent().map(|parent| context.static_base(parent)))
+        .flatten();
     Ok(Instruction::LiteralElement {
         base_uri: context.static_base(node),
+        outer_base,
         name: ExpandedName::new(node.tag_name().namespace(), node.tag_name().name()),
         prefix,
         attributes,

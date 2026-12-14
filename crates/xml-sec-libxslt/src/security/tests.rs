@@ -140,7 +140,6 @@ fn a_url_with_a_character_its_component_does_not_allow_fails() {
         "file:///safe[bad.xml",
         "file:///safe]bad.xml",
         "https://example.org/a.xml?q[1]",
-        "https://example.org/a.xml#f[1]",
         "https://example.org/a.xml#f#g",
     ] {
         assert_eq!(read_target(url), None, "{url}");
@@ -151,6 +150,32 @@ fn a_url_with_a_character_its_component_does_not_allow_fails() {
         read_target("file:///a:b@c.xml?q=/x?y#f/z?w"),
         Some((SecurityOption::ReadFile, Some(b"/a:b@c.xml".to_vec())))
     );
+}
+
+// libxml2 departs from RFC 3986 in two places xsltCheckRead sees: a fragment
+// may hold "[" and "]", which XPointer scheme selection uses, and an IP
+// literal is whatever lies between "[" and "]", empty or not. Such a URL is
+// checked, as libxslt checks it, rather than failing.
+#[test]
+fn a_url_libxml2_reads_past_rfc_3986_is_checked() {
+    for url in [
+        "https://example.org/a.xml#f[1]",
+        "http://[]/x",
+        "http://[a/b#c]/x",
+    ] {
+        assert_eq!(
+            read_target(url),
+            Some((SecurityOption::ReadNetwork, Some(url.as_bytes().to_vec()))),
+            "{url}"
+        );
+    }
+    for url in ["file://[]/x", "file://[a/b?c]/x", "file://u@[ ]:1/x#[y]"] {
+        assert_eq!(
+            read_target(url),
+            Some((SecurityOption::ReadFile, Some(b"/x".to_vec()))),
+            "{url}"
+        );
+    }
 }
 
 // Without a scheme the reference is relative, and its first segment holds no

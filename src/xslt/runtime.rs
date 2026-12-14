@@ -1740,7 +1740,7 @@ impl<'a> Execution<'a> {
                     self.pop_mode();
                 }
                 TemplateTask::PopOutput => {
-                    self.output_stack.pop();
+                    self.pop_output_node();
                 }
                 TemplateTask::PushScope => self.push_scope()?,
                 TemplateTask::PopScope => {
@@ -2841,6 +2841,7 @@ impl<'a> Execution<'a> {
     ) -> Result<()> {
         let Instruction::LiteralElement {
             base_uri,
+            outer_base,
             name,
             prefix,
             attributes,
@@ -2880,6 +2881,11 @@ impl<'a> Execution<'a> {
             (base_uri.as_deref().map(str::to_owned), base_uri.components),
         )?;
         self.push_output_node(id)?;
+        if let Some(outer) = outer_base {
+            // An attribute set writing xml:base refines the base the element
+            // is created under, as its own xml:base does.
+            self.keep_creating_base(id, outer)?;
+        }
         self.apply_attribute_sets(
             attribute_sets,
             node,
@@ -2897,6 +2903,50 @@ impl<'a> Execution<'a> {
                 value,
             })?;
         }
+        if outer_base.is_some() {
+            // The literal xml:base replaced the set's: the element's base is
+            // the one compiled with it again.
+            self.restore_static_base(id, base_uri)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps `base` as the creating base an `xml:base` written on `element`
+    /// refines.
+    fn keep_creating_base(&mut self, element: NodeId, base: &StaticBase) -> Result<()> {
+        let assigned = AssignedBase {
+            element,
+            creating: base.as_deref().map(str::to_owned),
+            components: base.components,
+        };
+        self.meter
+            .charge(BudgetKind::OwnedBytes, assigned.owned_bytes())?;
+        if let Some(previous) = self.assigned_base.replace(assigned) {
+            self.meter.release_owned_bytes(previous.owned_bytes());
+        }
+        Ok(())
+    }
+
+    /// Gives `element` the base URI `base` and the components it was
+    /// resolved from, replacing what an earlier write gave it.
+    fn restore_static_base(&mut self, element: NodeId, base: &StaticBase) -> Result<()> {
+        let unchanged = self
+            .result
+            .node(element)
+            .is_some_and(|node| node.base_uri.as_deref() == base.as_deref());
+        if !unchanged {
+            let uri = base.as_deref().map(str::to_owned);
+            self.meter
+                .charge(BudgetKind::OwnedBytes, uri.as_ref().map_or(0, String::len))?;
+            let replaced = self
+                .result
+                .node_mut(element)
+                .and_then(|node| std::mem::replace(&mut node.base_uri, uri));
+            self.meter
+                .release_owned_bytes(replaced.as_ref().map_or(0, String::len));
+        }
+        self.result
+            .set_xml_base_components(element, base.components);
         Ok(())
     }
 
@@ -2925,7 +2975,7 @@ impl<'a> Execution<'a> {
             depth + 1,
             current_precedence,
         );
-        self.output_stack.pop();
+        self.pop_output_node();
         result
     }
 
@@ -3261,7 +3311,7 @@ impl<'a> Execution<'a> {
                                 depth + 1,
                                 current_precedence,
                             );
-                            self.output_stack.pop();
+                            self.pop_output_node();
                             result?;
                         }
                         NodeKind::Text { value, .. } => self.append_text(&value, false)?,
@@ -3319,7 +3369,7 @@ impl<'a> Execution<'a> {
         )?;
         let result =
             self.execute_scoped_sequence(body, node, position, size, depth + 1, current_precedence);
-        self.output_stack.pop();
+        self.pop_output_node();
         result
     }
 
@@ -5031,6 +5081,23 @@ impl<'a> Execution<'a> {
         self.output_stack.push(node);
         Ok(())
     }
+
+    /// Closes the current result node: the creating base kept for it, if
+    /// any, is released, as no attribute can be added to it any more.
+    fn pop_output_node(&mut self) {
+        let Some(node) = self.output_stack.pop() else {
+            return;
+        };
+        if self
+            .assigned_base
+            .as_ref()
+            .is_some_and(|assigned| assigned.element == node)
+            && let Some(assigned) = self.assigned_base.take()
+        {
+            self.meter.release_owned_bytes(assigned.owned_bytes());
+        }
+    }
+
     fn copy_document(
         &mut self,
         document: &Document,

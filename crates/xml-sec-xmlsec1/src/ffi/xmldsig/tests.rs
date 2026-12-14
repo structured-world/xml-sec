@@ -2536,6 +2536,165 @@ fn a_reference_callback_after_a_key_read_reads_no_more_than_the_core_can_take() 
     }
 }
 
+/// Whether a resource opened under `test:broken` fails after its bytes.
+static BROKEN_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Octets the faulty callbacks served, over every open.
+static FAULTY_SERVED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Octets of [`CONSTANT`] the current open of the faulty callbacks served.
+static FAULTY_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// What the faulty callbacks serve under `test:names`, as long as [`CONSTANT`].
+const FAULTY_NAMES: &[u8] = b"<names>one two three</names>";
+
+/// Serves [`FAULTY_NAMES`] under `test:names` and [`CONSTANT`] under every
+/// other URI; `test:broken` fails after its bytes while [`BROKEN_FAILS`] is
+/// set. The context says which.
+unsafe extern "C" fn faulty_open(uri: *const std::ffi::c_char) -> *mut std::ffi::c_void {
+    // SAFETY: the transform passes a NUL-terminated URI.
+    let uri = unsafe { std::ffi::CStr::from_ptr(uri) };
+    FAULTY_SENT.store(0, std::sync::atomic::Ordering::Relaxed);
+    let breaks = uri == c"test:broken" && BROKEN_FAILS.load(std::sync::atomic::Ordering::Relaxed);
+    if uri == c"test:names" {
+        FAULTY_NAMES.as_ptr().cast_mut().cast()
+    } else if breaks {
+        DETACHED_LATER.as_ptr().cast_mut().cast()
+    } else {
+        CONSTANT.as_ptr().cast_mut().cast()
+    }
+}
+
+/// Reads what [`faulty_open`] chose, then fails when the open was a breaking
+/// one.
+unsafe extern "C" fn faulty_read(
+    context: *mut std::ffi::c_void,
+    buffer: *mut std::ffi::c_char,
+    len: std::ffi::c_int,
+) -> std::ffi::c_int {
+    let served = if context.cast_const() == FAULTY_NAMES.as_ptr().cast() {
+        FAULTY_NAMES
+    } else {
+        CONSTANT
+    };
+    let sent = FAULTY_SENT.load(std::sync::atomic::Ordering::Relaxed);
+    let rest = &served[sent..];
+    if rest.is_empty() && context.cast_const() == DETACHED_LATER.as_ptr().cast() {
+        return -1;
+    }
+    let count = rest
+        .len()
+        .min(usize::try_from(len).expect("a non-negative length"));
+    // SAFETY: the transform passes `len` writable bytes.
+    unsafe { std::ptr::copy_nonoverlapping(rest.as_ptr(), buffer.cast(), count) };
+    FAULTY_SENT.store(sent + count, std::sync::atomic::Ordering::Relaxed);
+    FAULTY_SERVED.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    std::ffi::c_int::try_from(count).expect("at most `len` octets")
+}
+
+#[test]
+fn a_failed_references_octets_and_a_stylesheets_reads_share_the_total() {
+    // A Reference whose callbacks fail after serving octets leaves them
+    // spent though the core charged nothing, and a stylesheet's reads are
+    // charged by the core alone. A later Reference reads within what both
+    // left of the total, not within the larger of the two.
+    own_process();
+    let template = concat!(
+        "<root><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"test:broken\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>",
+        "<Reference URI=\"\"><Transforms>",
+        "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>",
+        "<Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+        "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">",
+        "<xsl:output method=\"text\"/><xsl:template match=\"/\">",
+        "<xsl:value-of select=\"count(document('test:names'))\"/>",
+        "</xsl:template></xsl:stylesheet></Transform></Transforms>",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>",
+        "<Reference URI=\"test:payload\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"
+    );
+    // What the failed Reference and the stylesheet leave of the total.
+    let left = 10;
+    assert_eq!(FAULTY_NAMES.len(), CONSTANT.len());
+    let total = 2 * CONSTANT.len() + left;
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        assert_eq!(
+            crate::ffi::transforms::io::xmlSecIORegisterCallbacks(
+                Some(detached_matches),
+                Some(faulty_open),
+                Some(faulty_read),
+                Some(detached_close),
+            ),
+            0
+        );
+        let block = xml_sec_libxslt::ffi::xsGetDefaultSecurityPrefs();
+        assert_eq!(
+            xml_sec_libxslt::ffi::xsSetSecurityPrefs(
+                block,
+                xml_sec_libxslt::security::SecurityOption::ReadFile as i32,
+                Some(xml_sec_libxslt::ffi::xsSecurityAllow),
+            ),
+            0
+        );
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let root = xmlSecFindNode(
+            xsDocGetRootElement(doc),
+            c"Signature".as_ptr().cast(),
+            c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+        );
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        assert_eq!(xmlSecDSigCtxSign(ctx, root), 0);
+        xmlSecDSigCtxDestroy(ctx);
+        BROKEN_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Under the larger total the last Reference's read is held to what
+        // both left; under the smaller, the stylesheet's is.
+        for total in [total, CONSTANT.len() + left] {
+            crate::ffi::policy::republish(
+                |verification| verification.resources.max_external_resource_total_bytes = total,
+                |_| {},
+            )
+            .expect("the library policy compiles");
+            FAULTY_SERVED.store(0, std::sync::atomic::Ordering::Relaxed);
+            let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+            (*ctx).sign_key = hmac_key(ctx);
+            (*ctx).enabled_reference_uris = 0xFFFF;
+            // The failed Reference fails the verification, whatever the rest
+            // read.
+            xmlSecDSigCtxVerify(ctx, root);
+            assert_ne!((*ctx).status, STATUS_SUCCEEDED);
+            assert!(
+                FAULTY_SERVED.load(std::sync::atomic::Ordering::Relaxed) <= total + 1,
+                "the callbacks served {} octets under a total of {total}",
+                FAULTY_SERVED.load(std::sync::atomic::Ordering::Relaxed)
+            );
+            xmlSecDSigCtxDestroy(ctx);
+        }
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
 /// A key manager's lookup that republishes snapshots refusing any
 /// canonicalization longer than sixteen octets while it answers, then hands
 /// back the HMAC key of [`TAMPERED`].

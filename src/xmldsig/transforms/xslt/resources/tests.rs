@@ -734,6 +734,25 @@ fn a_replaced_computed_base_refines_the_instructions_base() {
     assert_eq!(output, serialized(r#"<out xml:base="b/"/>"#));
 }
 
+// An attribute set and a literal element writing xml:base write the same
+// attribute: the set's value refines the base the element is created under,
+// not the element's own declaration, and the literal value replaces it. One
+// component suffices for both.
+#[test]
+fn an_attribute_sets_base_refines_the_base_before_the_literal_one() {
+    let transform = Transform::Xslt(
+        XsltStylesheet::new(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:attribute-set name="s"><xsl:attribute name="xml:base">set/</xsl:attribute></xsl:attribute-set><xsl:template match="/"><out xml:base="sub/" xsl:use-attribute-sets="s"/></xsl:template></xsl:stylesheet>"#,
+        )
+        .expect("a valid stylesheet"),
+    );
+    let mut narrow = VerificationPolicy::default();
+    narrow.resources.max_xml_base_components = 1;
+    let (output, _) = run(transform, &narrow, ChainUsage::default(), None)
+        .expect("each xml:base is one component over nothing inherited");
+    assert_eq!(output, serialized(r#"<out xml:base="sub/"/>"#));
+}
+
 #[test]
 fn a_computed_bases_count_continues_its_instructions_base() {
     let refining = |template_base: &str| {

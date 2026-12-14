@@ -635,9 +635,38 @@ struct CustomCallState {
     last_requested: Option<Rc<DeferredCustomCall>>,
     completed: Vec<CompletedCustomCall>,
     retained_bytes: usize,
+    /// The earliest place an extension call was deferred at since the calls
+    /// were last recorded again from there: a call prepared later took the
+    /// places after it, which the deferred call replays in once prepared.
+    deferred_from: Option<usize>,
+    /// Bytes of completed calls recorded again, released at the next call.
+    discarded_bytes: usize,
 }
 
 impl CustomCallState {
+    /// Records the calls from the cursor again when a deferred extension
+    /// call, prepared now, meets the calls one prepared after it recorded in
+    /// its places. Stylesheet functions see one clock and one input per
+    /// operation, so a call differs from the one recorded only by that
+    /// order, and the calls after it run again in their own.
+    fn rewinds(&mut self) -> bool {
+        if self
+            .deferred_from
+            .is_none_or(|deferred| self.cursor < deferred)
+        {
+            return false;
+        }
+        self.deferred_from = None;
+        let discarded: usize = self.completed[self.cursor..]
+            .iter()
+            .map(|completed| completed.retained)
+            .sum();
+        self.completed.truncate(self.cursor);
+        self.retained_bytes -= discarded;
+        self.discarded_bytes += discarded;
+        true
+    }
+
     fn reserve_completed_slot(&mut self, meter: &mut Meter) -> Result<()> {
         let old_capacity = self.completed.capacity();
         reserve_retained_vec_slot(&mut self.completed, meter)?;
@@ -664,6 +693,8 @@ struct CompletedCustomCall {
     call: Rc<DeferredCustomCall>,
     result: DeferredXPathValue,
     fragment: Option<Arc<Document>>,
+    /// Owned bytes charged for the call and its result.
+    retained: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -729,6 +760,13 @@ impl CustomCallSession {
         let mut state = self.state.borrow_mut();
         // Within the completed calls recorded, a count far below the space.
         state.cursor += calls;
+    }
+
+    /// Notes an extension call deferred after replaying from `at`: calls
+    /// prepared after it take the places from there.
+    fn deferred_at(&self, at: usize) {
+        let mut state = self.state.borrow_mut();
+        state.deferred_from = Some(state.deferred_from.map_or(at, |from| from.min(at)));
     }
 
     fn fragment(&self, identity: u64) -> Option<Arc<Document>> {
@@ -800,15 +838,20 @@ impl function::Function for DeferredStylesheetFunction<'_> {
         };
         let mut state = self.session.borrow_mut();
         let cursor = state.cursor;
-        state.cursor = state.cursor.saturating_add(1);
         if let Some(completed) = state.completed.get(cursor) {
-            if *completed.call != call {
+            if *completed.call == call {
+                let restored = restore_sxd_value(&completed.result, context);
+                state.cursor = cursor + 1;
+                return restored;
+            }
+            if !state.rewinds() {
                 return Err(function::Error::Other {
                     what: "stylesheet function continuation diverged".into(),
                 });
             }
-            return restore_sxd_value(&completed.result, context);
         }
+        // Within the completed calls recorded, a count far below the space.
+        state.cursor = cursor + 1;
         if state.pending.is_some() {
             return Err(function::Error::Other {
                 what: "multiple pending stylesheet function calls".into(),
@@ -1496,11 +1539,15 @@ impl Evaluator {
         if call.is_none() && !reads {
             return Ok(false);
         }
-        // A key() whose index is not built yet gave an empty result in its
-        // place, so what this attempt reached after it is provisional: nothing
-        // it asked for is read. The runtime builds the index and evaluates the
-        // expression again, which asks for what it actually reaches.
-        if self.pending_dynamic_key_request.borrow().is_some() {
+        // A key() whose index is not built yet, or a variable a dynamic
+        // evaluation named before it is initialized, gave an empty result in
+        // its place, so what this attempt reached after it is provisional:
+        // nothing it asked for is read. The runtime builds the index or
+        // initializes the variable and evaluates the expression again, which
+        // asks for what it actually reaches.
+        if self.pending_dynamic_key_request.borrow().is_some()
+            || !self.pending_dynamic_variables.is_empty()
+        {
             *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
             return Ok(false);
         }
@@ -1572,6 +1619,7 @@ impl Evaluator {
     ) -> Result<Option<CustomFunctionCall>> {
         let pending = {
             let mut state = session.state.borrow_mut();
+            meter.release_owned_bytes(std::mem::take(&mut state.discarded_bytes));
             let pending = state.pending.take();
             if let Some(pending) = pending.as_ref() {
                 let retained = pending.owned_bytes();
@@ -1630,10 +1678,13 @@ impl Evaluator {
             return Err(error);
         }
         state.retained_bytes = state.retained_bytes.saturating_add(retained);
+        // The call's own bytes were charged as it was taken.
+        let retained = retained + call.owned_bytes();
         state.completed.push(CompletedCustomCall {
             call,
             result,
             fragment,
+            retained,
         });
         Ok(())
     }
@@ -1948,6 +1999,7 @@ impl Evaluator {
                         variables: &augmented,
                         custom_calls,
                     };
+                    let start = custom_calls.map(CustomCallSession::replayed);
                     match self.prepare_extension_call(
                         (kind, &call),
                         &evaluation,
@@ -1956,8 +2008,12 @@ impl Evaluator {
                         !reached.contains(&index),
                     ) {
                         Ok(Some(prepared)) => prepared,
-                        // Deferred until the evaluation reaches it.
+                        // Deferred until the evaluation reaches it; the calls
+                        // prepared after it take its places meanwhile.
                         Ok(None) => {
+                            if let (Some(custom_calls), Some(start)) = (custom_calls, start) {
+                                custom_calls.deferred_at(start);
+                            }
                             source.replace_range(
                                 call.start..call.end,
                                 &format!("{extension_prefix}:{DEFERRED_EXTENSION_CALL}('{index}')"),

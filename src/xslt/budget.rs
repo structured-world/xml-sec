@@ -499,20 +499,49 @@ impl Meter {
         if parse < aggregate { parse } else { aggregate }
     }
 
-    /// The `xml:base` limits still admissible to the execution.
+    /// The `xml:base` limits still admissible to the execution, its bytes
+    /// within the ceiling over all its work too.
     pub(crate) const fn xml_base_remaining(&self) -> XmlBaseBudget {
-        self.parse_work.xml_base_remaining()
+        let mut remaining = self.parse_work.xml_base_remaining();
+        let aggregate = self.work_remaining();
+        if aggregate < remaining.bytes {
+            remaining.bytes = aggregate;
+        }
+        remaining
     }
 
-    /// [`ParseWork::resolve_xml_base`] for the execution.
+    /// [`ParseWork::resolve_xml_base`] for the execution: its work is also
+    /// work under the ceiling, which admits the most it can take before it
+    /// runs.
     pub(crate) fn resolve_xml_base(
         &mut self,
         base: Option<&str>,
         reference: &str,
         components: usize,
     ) -> Result<String> {
-        self.parse_work
-            .resolve_xml_base(base, reference, components)
+        // The input read and the most the resolved URI can be.
+        let most = base
+            .map_or(0, str::len)
+            .checked_add(reference.len())
+            .and_then(|input| input.checked_add(1))
+            .zip(super::resolver::resolved_uri_bound(base, reference))
+            .and_then(|(input, output)| input.checked_add(output));
+        if most.is_none_or(|most| most > self.work_remaining()) {
+            return Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: self.work_ceiling,
+                // A diagnostic: all spent before and all the resolution
+                // could take, capped at the largest total it can name.
+                actual: self.work.saturating_add(most.unwrap_or(usize::MAX)),
+            });
+        }
+        let before = self.parse_work.usage().xml_base_bytes;
+        let resolved = self
+            .parse_work
+            .resolve_xml_base(base, reference, components);
+        // Within `most`, which the ceiling admitted, whether or not it failed.
+        self.work += self.parse_work.usage().xml_base_bytes - before;
+        resolved
     }
 
     /// [`ParseWork::charge_reported`] for a pass over a loaded document that
@@ -525,7 +554,7 @@ impl Meter {
     ) -> Result<T> {
         let offered = self.parse_work_remaining();
         let ceiling_set_it = self.work_remaining() < self.parse_work.remaining();
-        let before = self.parse_work.usage().parse_work_bytes;
+        let before = self.parse_work.usage();
         let Reported { outcome, usage } = reported;
         let outcome = match outcome {
             Err(Error::Budget {
@@ -547,9 +576,30 @@ impl Meter {
             }
             outcome => self.parse_work.charge_reported(Reported { outcome, usage }),
         };
-        // The pass ran within the offer, which the ceiling admitted.
-        self.work += self.parse_work.usage().parse_work_bytes - before;
-        outcome
+        // The pass's parsing and its xml:base resolution are both work under
+        // the ceiling. Each ran within its own offer, which the ceiling
+        // admitted alone; together they can pass it, which refuses the pass
+        // with the ceiling spent.
+        let after = self.parse_work.usage();
+        let spent = (after.parse_work_bytes - before.parse_work_bytes)
+            + (after.xml_base_bytes - before.xml_base_bytes);
+        if let Some(total) = self
+            .work
+            .checked_add(spent)
+            .filter(|total| *total <= self.work_ceiling)
+        {
+            self.work = total;
+            return outcome;
+        }
+        let refused = Error::Budget {
+            kind: BudgetKind::AggregateWork,
+            limit: self.work_ceiling,
+            // A diagnostic: all spent before and all the pass took, capped at
+            // the largest total it can name.
+            actual: self.work.saturating_add(spent),
+        };
+        self.work = self.work_ceiling;
+        outcome.and(Err(refused))
     }
 
     /// Work the ceiling still admits, across every kind it bounds.

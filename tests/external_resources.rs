@@ -494,7 +494,7 @@ mod decryption {
 
     /// The merlin vector whose `CipherReference` selects ciphertext of its
     /// own document through transforms needs nothing from outside: the
-    /// listing runs that reference as decryption does and lists none.
+    /// listing checks that reference as decryption does and lists none.
     #[cfg(feature = "legacy-algorithms")]
     #[test]
     fn the_merlin_same_document_cipher_reference_needs_nothing() {
