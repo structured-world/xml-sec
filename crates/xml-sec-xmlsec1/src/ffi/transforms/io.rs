@@ -235,6 +235,65 @@ unsafe fn find_callbacks(uri: *const c_char) -> *mut IoCallbacks {
     std::ptr::null_mut()
 }
 
+/// The octets of `uri` read through the most recently registered callbacks
+/// that match it, at most `most` and one more, so a longer resource shows as
+/// longer without being read to its end. `Err` with the octets transferred
+/// before it failed when no set matches, the open fails or a read fails, as
+/// libxml2's loader then loads nothing.
+///
+/// # Safety
+/// Called while the callback list is not changed (libxmlsec1 registers
+/// callbacks only during initialization).
+pub(crate) unsafe fn read_bounded(uri: &str, most: usize) -> Result<Vec<u8>, usize> {
+    if !callbacks_live() {
+        return Err(0);
+    }
+    let text = std::ffi::CString::new(uri).map_err(|_| 0usize)?;
+    // SAFETY: a NUL-terminated URI; a found set is a registered one, copied
+    // so a later change of the list leaves this read alone.
+    let set = *unsafe { find_callbacks(text.as_ptr()).as_ref() }.ok_or(0usize)?;
+    // Registration requires every callback.
+    let (Some(open), Some(read), Some(close)) = (set.open, set.read, set.close) else {
+        return Err(0);
+    };
+    // SAFETY: the caller's open callback, given the NUL-terminated URI.
+    let context = unsafe { open(text.as_ptr()) };
+    if context.is_null() {
+        return Err(0);
+    }
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let outcome = loop {
+        if bytes.len() > most {
+            break Some(());
+        }
+        // `bytes.len() <= most`, so the sum is at most `most + 1` octets
+        // still wanted and at most the chunk, without overflow.
+        let wanted = (most - bytes.len()).min(chunk.len() - 1) + 1;
+        // At most the chunk's 4096 octets.
+        let Ok(len) = c_int::try_from(wanted) else {
+            break None;
+        };
+        // SAFETY: the caller's read callback with its context and `wanted`
+        // writable octets.
+        let got = unsafe { read(context, chunk.as_mut_ptr().cast(), len) };
+        match usize::try_from(got) {
+            Ok(0) => break Some(()),
+            Ok(got) if got <= wanted => bytes.extend_from_slice(&chunk[..got]),
+            // A negative count is the callback's failure; a count past what
+            // was asked for is a broken one.
+            _ => break None,
+        }
+    };
+    // SAFETY: the context the open callback returned, closed once. Its
+    // failure loses no octet already read.
+    unsafe { close(context) };
+    match outcome {
+        Some(()) => Ok(bytes),
+        None => Err(bytes.len()),
+    }
+}
+
 /// The state of an input-URI transform: its own copy of the callbacks
 /// reading its resource (the registered set may be removed while it is
 /// open), their context, and the octets read from it so far.

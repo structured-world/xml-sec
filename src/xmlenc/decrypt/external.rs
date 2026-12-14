@@ -4,7 +4,7 @@
 use super::{
     DecryptContext, DecryptionInput, DecryptionOperationBudgets, DecryptionReferenceGate,
     OperationExecutionContext, Recipients, XMLENC_NS, XmlDocument, XmlEncError,
-    cipher_reference_node, compile_decryption_plan, resolve_key_cipher_references,
+    check_key_cipher_references, cipher_reference_node, compile_decryption_plan,
 };
 use crate::xmldsig::external::ExternalResource;
 
@@ -87,7 +87,7 @@ impl DecryptContext<'_> {
                 .listing();
             operation.run(plan.document, || Ok::<_, XmlEncError>(()))?;
             operation.run(plan.ciphertext, || {
-                let (mut encrypted, origins) = self.parse_decryption_metadata(
+                let (encrypted, origins) = self.parse_decryption_metadata(
                     DecryptionInput::Document {
                         document: source,
                         node: node.id(),
@@ -100,19 +100,19 @@ impl DecryptContext<'_> {
                 // refused here: nothing is offered for fetching in vain.
                 self.validate_decryption_metadata(&encrypted, operation.policy())?;
                 let bound = references.bind_document(source);
-                let parse = &operation.budgets().xml_parse;
+                // The listing discards every ciphertext, so each reference to
+                // one is checked and listed, not read.
                 if let super::super::CipherData::Reference { uri, transforms } =
                     &encrypted.cipher_data
                 {
-                    bound.resolve_parsed(cipher_reference_node(node)?, uri, transforms, parse)?;
+                    bound.check_parsed(cipher_reference_node(node)?, uri, transforms)?;
                 }
                 if recipients == Recipients::Consulted {
-                    resolve_key_cipher_references(
-                        &mut encrypted.to_mut().encrypted_keys,
+                    check_key_cipher_references(
+                        &encrypted.encrypted_keys,
                         source,
                         &origins,
                         &bound,
-                        parse,
                     )?;
                 }
                 Ok::<_, XmlEncError>(())

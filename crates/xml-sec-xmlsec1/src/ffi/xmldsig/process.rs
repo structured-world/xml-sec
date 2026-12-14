@@ -35,7 +35,7 @@ use super::super::keyinfo::xmlSecKeyInfoNodeWrite;
 use super::super::keys::{XmlSecKey, xmlSecKeyGetValue, xmlSecKeyMatch};
 use super::super::keysdata::xmlSecKeyDataBinaryValueGetBuffer;
 use super::super::list::{xmlSecPtrListAdd, xmlSecPtrListGetItem, xmlSecPtrListGetSize};
-use super::super::policy::{Pinned, Side, SlotPin};
+use super::super::policy::{Pinned, Side, SlotPin, Spent};
 use super::super::strings;
 use super::super::transforms::builtin::{
     xmlSecTransformBase64GetKlass, xmlSecTransformMemBufGetBuffer, xmlSecTransformMemBufGetKlass,
@@ -48,6 +48,7 @@ use super::super::transforms::ctx::{
     xmlSecTransformCtxNodeRead, xmlSecTransformCtxNodesListRead, xmlSecTransformCtxSetUri,
 };
 use super::super::transforms::signatures::{private_pkcs8, signing_key};
+use super::super::transforms::xslt::resources::{Ledger, Room};
 use super::super::transforms::{
     OPERATION_ENCODE, OPERATION_SIGN, OPERATION_VERIFY, STATUS_OK, USAGE_C14N_METHOD,
     USAGE_DIGEST_METHOD, USAGE_DSIG_TRANSFORM, USAGE_SIGNATURE_METHOD, xmlSecTransformSetKey,
@@ -424,7 +425,7 @@ unsafe fn run_operation(
                 else {
                     return -1;
                 };
-                let Some(resources) =
+                let Some((resources, reserved)) =
                     read_all(pending, keys, supplied, xsNodeGetDoc(node), &mut scope)
                 else {
                     errors::internal(
@@ -434,7 +435,19 @@ unsafe fn run_operation(
                     );
                     return -1;
                 };
-                run_signing(ctx, node, &policy, (resources, supplied))
+                // The core charges each Reference, read here or supplied,
+                // only when it digests it, after the stylesheets of earlier
+                // References run: those read within what all of them leave,
+                // each counted once. A count past the largest value is past
+                // any total, which leaves nothing, so it may stop there.
+                let room = Room::after(
+                    pinned
+                        .of(Side::Sign)
+                        .resources()
+                        .max_external_resource_total_bytes,
+                    scope.spent.external_resources.saturating_add(reserved),
+                );
+                run_signing(ctx, node, &policy, (resources, reading.as_ref(), room))
             }
             // Verification reads a resource only when the core dereferences
             // it, after the SignatureValue verified.
@@ -731,10 +744,11 @@ fn shared_resource_keys(
 }
 
 /// Every resource of `pending` read under the operation `scope`, one
-/// allowance across them all, as signing digests each of them; `None` after
-/// a report. With `keys`, the key each resolves to, a resource two
-/// references name is read and charged once, for the first of them, and a
-/// resource whose key the caller `supplied` bytes for is not read.
+/// allowance across them all, as signing digests each of them, and the
+/// octets of the supplied resources they name; `None` after a report. With
+/// `keys`, the key each resolves to, a resource two references name is read
+/// and charged once, for the first of them, and a resource whose key the
+/// caller `supplied` bytes for is not read but counted once.
 ///
 /// # Safety
 /// As for [`read_pending`].
@@ -744,21 +758,29 @@ unsafe fn read_all(
     supplied: Option<&super::super::resources::Supplied>,
     doc: *mut XmlDoc,
     scope: &mut ResourceScope<'_>,
-) -> Option<ReadResources> {
+) -> Option<(ReadResources, usize)> {
     let mut resources = ReadResources::default();
     let mut read = std::collections::BTreeSet::new();
+    let mut reserved = 0usize;
     let mut keys = keys.map(Vec::into_iter);
     for resource in pending {
-        if let Some(key) = keys.as_mut().and_then(Iterator::next)
-            && (supplied.is_some_and(|supplied| supplied.contains_key(&key)) || !read.insert(key))
-        {
-            continue;
+        if let Some(key) = keys.as_mut().and_then(Iterator::next) {
+            if let Some(bytes) = supplied.and_then(|supplied| supplied.get(&key)) {
+                if read.insert(key) {
+                    // A count past the largest value is past any total.
+                    reserved = reserved.saturating_add(bytes.len());
+                }
+                continue;
+            }
+            if !read.insert(key) {
+                continue;
+            }
         }
         // SAFETY: by the caller's contract.
         let bytes = unsafe { read_pending(&resource, doc, scope) }?;
         resources.push(resource.origin, resource.uri, bytes);
     }
-    Some(resources)
+    Some((resources, reserved))
 }
 
 /// libxmlsec1's `xmlSecDSigCtxProcessSignedInfoNode`: the canonicalization
@@ -1451,68 +1473,43 @@ unsafe fn run_verification(
             return -1;
         }
     };
-    // SAFETY: a live node.
-    let doc = unsafe { xsNodeGetDoc(node) };
-    // Every read of the operation shares one allowance, the key's included.
-    // SAFETY: the context's own transform context.
-    let spent = std::cell::Cell::new(unsafe { external_spent(&raw mut ctx.transform_ctx) });
-    // A read a resource limit refused ends the operation, as the core ends
-    // it for an exhausted budget; the lookup can only answer that the
-    // resource is missing, so the refusal is kept here and nothing more is
-    // read after it.
-    let exhausted = std::cell::Cell::new(false);
     // Read for the whole verification: a callback adding bytes to the
     // context is refused until it ends.
     // SAFETY: the context's own supplied slot.
     let reading = unsafe { super::super::resources::supplied(ctx.reserved1) };
-    // The read stops at the same policy's limits chunk by chunk, so the most
-    // the core can take needs no separate bound here.
-    let fetch = |key: &str, _most: usize| {
+    // Every read of the operation shares one allowance, the key's included.
+    // SAFETY: the context's own transform context.
+    let spent = unsafe { external_spent(&raw mut ctx.transform_ctx) };
+    let reads = ReferenceReads {
+        // SAFETY: a live node.
+        doc: unsafe { xsNodeGetDoc(node) },
+        pinned,
+        pending,
+        keys: &keys,
+        // The ceiling the read's scope enforces: the pinned operation's, not
+        // the core's policy, which the KeyInfo read's octets already narrowed.
+        total: pinned
+            .of(Side::Verify)
+            .resources()
+            .max_external_resource_total_bytes,
+        ledger: Ledger::opened(spent.external_resources),
+        spent: std::cell::Cell::new(spent),
+    };
+    let fetch = |key: &str, most: usize| {
         // Bytes the caller supplied stand in for the input callbacks; the
         // core charges them as it charges every external resource.
         if let Some(bytes) = reading.as_ref().and_then(|reading| reading.map().get(key)) {
-            return Some(bytes.clone());
+            return reads.supplied(bytes, most);
         }
-        if exhausted.get() {
-            return None;
-        }
-        let (resource, _) = pending
-            .iter()
-            .zip(&keys)
-            .find(|(_, resource_key)| *resource_key == key)?;
-        let mut scope = ResourceScope::new(pinned, Side::Verify, spent.get());
         // SAFETY: by the contract of `run_verification`.
-        let bytes = unsafe { read_pending(resource, doc, &mut scope) };
-        spent.set(scope.spent);
-        exhausted.set(scope.refused_by.is_some());
-        bytes
+        unsafe { reads.fetch(key, most) }
     };
     let resources = LazyExternalResources::new(keys.iter().cloned(), &fetch);
-    let kept = flagged_inputs(ctx.flags);
-    // A key the KeyInfo read decapsulated is offered for its own
-    // encapsulation alone.
-    // SAFETY: the context's own read context and key.
-    let established = unsafe { take_encapsulation(&raw mut ctx.key_info_read_ctx, ctx.sign_key) };
-    // The snapshot leaves the tree readable, so each run of a caller klass
-    // reads a fresh object from its element.
-    // SAFETY: the context's own reference contexts, read from this tree.
-    let callers = unsafe { KlassTransforms::reading(reference_chains(ctx)) };
-    let mut context = VerifyContext::new()
-        .shared_policy(policy)
-        .key(key.as_ref())
-        .signature(signature)
-        .lazy_external_resources(&resources)
-        .keep_inputs(kept);
-    if !callers.is_empty() {
-        context = context.caller_transforms(&callers);
-    }
-    if let Some((algorithm, ciphertext)) = &established {
-        context = context.established_encapsulation(EstablishedEncapsulation {
-            algorithm: *algorithm,
-            ciphertext,
-        });
-    }
-    let outcome = context.verify_document(&document);
+    let request = (key.as_ref(), signature, &resources);
+    let room = Room::sharing(reads.total, Arc::clone(&reads.ledger));
+    // SAFETY: the context's own state, read from this tree; the verification
+    // holds `reading` while it runs.
+    let outcome = unsafe { verify_with(ctx, &document, policy, request, (reading.as_ref(), room)) };
     let result = match outcome {
         Ok(result) => result,
         Err(error) => {
@@ -1526,12 +1523,176 @@ unsafe fn run_verification(
             return -1;
         }
     };
-    if exhausted.get() {
+    // A read refused for a limit, a Reference's or a stylesheet's, ends the
+    // operation as the core ends it for an exhausted budget.
+    if reads.ledger.refused() {
         errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxUriExecute");
         return -1;
     }
     // SAFETY: the context's lists and buffers.
     unsafe { report_verification(ctx, &document, &result) }
+}
+
+/// The verification's reads of its pending References through the input
+/// callbacks, within the operation's one allowance.
+struct ReferenceReads<'a> {
+    doc: *mut XmlDoc,
+    pinned: &'a Pinned,
+    pending: &'a [PendingResource],
+    keys: &'a [String],
+    /// The pinned operation's external-resource total.
+    total: usize,
+    spent: std::cell::Cell<Spent>,
+    /// Every octet the operation's reads moved under the pinned total, the
+    /// core charging them or not (a failed read, a refused stylesheet
+    /// resource), and whether a read was refused for a limit, which ends the
+    /// operation's reads: the lookup can only answer that a resource is
+    /// missing, so the refusal is kept here. Shared with the stylesheets'
+    /// reads.
+    ledger: Arc<Ledger>,
+}
+
+impl ReferenceReads<'_> {
+    /// What the operation can still take of one resource the core offers
+    /// `most` octets: `None` once a read went past the total or was refused.
+    fn allowance(&self, most: usize) -> Option<usize> {
+        if self.ledger.refused() {
+            return None;
+        }
+        let Some(left) = self.ledger.left_of(self.total) else {
+            // A read went past the total: that ends the reads as a refusal.
+            self.ledger.refuse();
+            return None;
+        };
+        Some(left.min(most))
+    }
+
+    /// The bytes the caller supplied for a Reference the core offers `most`
+    /// octets, within what the operation's other reads left of the total.
+    fn supplied(&self, bytes: &[u8], most: usize) -> Option<Vec<u8>> {
+        let allowance = self.allowance(most)?;
+        if bytes.len() > allowance {
+            // Within the core's `most`, the core would accept them; past what
+            // the reads it never charged left, they are refused here.
+            if bytes.len() <= most {
+                self.ledger.refuse();
+                errors::limit_exceeded(
+                    here!("xmlSecTransformCtxUriExecute"),
+                    std::ptr::null(),
+                    "max_external_resource_total_bytes",
+                    self.total,
+                );
+                return None;
+            }
+            // Past `most`, the core refuses them itself; their octets are not
+            // copied, as the core reads only their length.
+            return Some(bytes[..=most].to_vec());
+        }
+        self.ledger.add(bytes.len());
+        Some(bytes.to_vec())
+    }
+
+    /// Reads the pending resource `key` when the core offers it `most`
+    /// octets.
+    ///
+    /// The core's `most` already holds the per-resource and document limits
+    /// and the core's own remainder of the total; the read also stays within
+    /// what every octet the operation moved left of the total, the octets
+    /// the core never charges included. It starts as if the rest of the
+    /// total were spent, then the counter keeps only what it took.
+    ///
+    /// # Safety
+    /// As `run_verification`.
+    unsafe fn fetch(&self, key: &str, most: usize) -> Option<Vec<u8>> {
+        if self.ledger.refused() {
+            return None;
+        }
+        let (resource, _) = self
+            .pending
+            .iter()
+            .zip(self.keys)
+            .find(|(_, resource_key)| *resource_key == key)?;
+        let counted = self.spent.get();
+        // At least what this counter counted, which the ledger holds.
+        let start = self.total - self.allowance(most)?;
+        let mut scope = ResourceScope::new(
+            self.pinned,
+            Side::Verify,
+            Spent {
+                external_resources: start,
+                ..counted
+            },
+        );
+        // SAFETY: by the contract of `run_verification`.
+        let bytes = unsafe { read_pending(resource, self.doc, &mut scope) };
+        // The read only adds to the counter it started from.
+        let read = scope.spent.external_resources - start;
+        self.ledger.add(read);
+        self.spent.set(Spent {
+            external_resources: counted.external_resources + read,
+            ..scope.spent
+        });
+        if scope.refused_by.is_some() {
+            self.ledger.refuse();
+        }
+        bytes
+    }
+}
+
+/// Runs the core verification of `document` under `policy` with the key,
+/// Signature and external resources of `request`, and the context's kept
+/// inputs, caller klasses, decapsulated key and stylesheet resources, read
+/// within `room`.
+///
+/// # Safety
+/// The context's reference contexts were read from `document`'s tree, which
+/// stays readable; `reading` is held until the verification ends.
+unsafe fn verify_with(
+    ctx: &mut XmlSecDSigCtx,
+    document: &XmlDocument,
+    policy: Arc<VerificationPolicy>,
+    (key, signature, resources): (
+        &dyn VerifyingKey,
+        xml_sec::NodeIdentity,
+        &LazyExternalResources<'_>,
+    ),
+    (reading, room): (
+        Option<&super::super::resources::Reading>,
+        crate::ffi::transforms::xslt::resources::Room,
+    ),
+) -> Result<VerifyResult, xml_sec::xmldsig::DsigError> {
+    let kept = flagged_inputs(ctx.flags);
+    // A key the KeyInfo read decapsulated is offered for its own
+    // encapsulation alone.
+    // SAFETY: the context's own read context and key.
+    let established = unsafe { take_encapsulation(&raw mut ctx.key_info_read_ctx, ctx.sign_key) };
+    // The snapshot leaves the tree readable, so each run of a caller klass
+    // reads a fresh object from its element.
+    // SAFETY: the context's own reference contexts, read from this tree.
+    let callers = unsafe { KlassTransforms::reading(reference_chains(ctx)) };
+    // SAFETY: used by this verification alone, which holds `reading`.
+    // Verification reads each Reference when the core dereferences it, within
+    // the core's own remainder, so the core's `most` bounds the stylesheet's,
+    // less what the Reference reads that failed took.
+    let stylesheets =
+        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading, Some(room)) };
+    let mut context = VerifyContext::new()
+        .shared_policy(policy)
+        .key(key)
+        .signature(signature)
+        .lazy_external_resources(resources)
+        .stylesheet_resources(&stylesheets)
+        .keep_inputs(kept);
+    if !callers.is_empty() {
+        context = context.caller_transforms(&callers);
+    }
+    if let Some((algorithm, ciphertext)) = &established {
+        context = context.established_encapsulation(EstablishedEncapsulation {
+            algorithm: *algorithm,
+            ciphertext,
+        });
+    }
+    context.verify_document(document)
 }
 
 /// The inputs a verification keeps for the context's storage `flags`: each
@@ -1920,8 +2081,16 @@ unsafe fn run_signing(
     ctx: &mut XmlSecDSigCtx,
     node: *mut XmlNode,
     policy: &Arc<SigningPolicy>,
-    (resources, supplied): (ReadResources, Option<&super::super::resources::Supplied>),
+    (resources, reading, room): (
+        ReadResources,
+        Option<&super::super::resources::Reading>,
+        crate::ffi::transforms::xslt::resources::Room,
+    ),
 ) -> c_int {
+    let supplied = reading.map(super::super::resources::Reading::map);
+    // SAFETY: used by this signing alone, which holds `reading`.
+    let stylesheets =
+        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading, Some(room)) };
     let here = here!("xmlSecDSigCtxSign");
     // SAFETY: the method was read.
     let Some(algorithm) = (unsafe { algorithm(ctx) }) else {
@@ -1966,6 +2135,7 @@ unsafe fn run_signing(
         let mut context = SignContext::new(key.as_ref())
             .shared_policy(Arc::clone(policy))
             .external_resources(&resources)
+            .stylesheet_resources(&stylesheets)
             // libxmlsec1 writes the values through Base64 transforms of the
             // default line size.
             .base64_line_size(line_size)

@@ -271,6 +271,7 @@ fn completed_custom_calls_account_for_vector_storage() {
         call,
         result: DeferredXPathValue::Boolean(true),
         fragment: None,
+        retained: 0,
     };
     let budget = ExecutionBudget {
         source_bytes: usize::MAX,
@@ -519,6 +520,7 @@ fn request_base_uri_is_rejected_before_clone_when_budget_is_exhausted() {
         access_error: &RefCell::new(None),
         roots: &RefCell::new(HashMap::new()),
         pending: &RefCell::new(PendingDocumentRequests::default()),
+        uses: &Cell::new(0),
         node_base_uris: &RefCell::new(HashMap::new()),
         static_base_uri: Some("memory:principal.xsl"),
         static_document: StylesheetDocumentId::PRINCIPAL,
@@ -2127,6 +2129,7 @@ fn restored_function_results_obey_evaluation_budgets() {
                     call: Rc::new(call),
                     result,
                     fragment: None,
+                    retained: 0,
                 }],
                 ..CustomCallState::default()
             }),
@@ -2305,6 +2308,7 @@ fn key_and_document_nodeset_arguments_obey_the_allocation_budget() {
         access_error: &RefCell::new(None),
         roots: &RefCell::new(HashMap::new()),
         pending: &RefCell::new(PendingDocumentRequests::default()),
+        uses: &Cell::new(0),
         node_base_uris: &RefCell::new(HashMap::new()),
         static_base_uri: None,
         static_document: StylesheetDocumentId::PRINCIPAL,
@@ -2335,6 +2339,7 @@ fn document_scalar_uri_obeys_the_xpath_work_budget() {
         access_error: &RefCell::new(None),
         roots: &RefCell::new(HashMap::new()),
         pending: &RefCell::new(PendingDocumentRequests::default()),
+        uses: &Cell::new(0),
         node_base_uris: &RefCell::new(HashMap::new()),
         static_base_uri: None,
         static_document: StylesheetDocumentId::PRINCIPAL,
@@ -3039,6 +3044,7 @@ fn document_function_reserves_explicit_base_selection_before_cloning() {
         access_error: &RefCell::new(None),
         roots: &RefCell::new(HashMap::new()),
         pending: &RefCell::new(PendingDocumentRequests::default()),
+        uses: &Cell::new(0),
         node_base_uris: &RefCell::new(HashMap::from([(
             path.ordinary().to_vec(),
             Some(base_uri.clone()),

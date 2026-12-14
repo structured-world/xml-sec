@@ -9,7 +9,9 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-use crate::security::{CheckFunction, SecurityCheck, SecurityOption, SecurityPrefs};
+use crate::security::{
+    CheckFunction, ReadDecision, SecurityCheck, SecurityOption, SecurityPrefs, read_target,
+};
 
 #[cfg(test)]
 mod tests;
@@ -135,6 +137,48 @@ pub unsafe extern "C" fn xsSetDefaultSecurityPrefs(sec: *mut SecurityPrefs) {
 #[must_use]
 pub extern "C" fn xsGetDefaultSecurityPrefs() -> *mut SecurityPrefs {
     DEFAULT.load(Ordering::Acquire)
+}
+
+/// libxslt's `xsltCheckRead` for reading `url` under `prefs`: the check of
+/// the option [`read_target`] names decides, and an option without a check
+/// allows. A caller's function receives `sec` as the block, no transformation
+/// context, and the value as a C string cut at its first NUL, as C code sees
+/// it; only its 0 refuses, as libxslt counts any other answer as allowing.
+///
+/// # Safety
+/// `sec` is the block `prefs` was read from, or null; a caller's function in
+/// `prefs` is callable with it.
+#[must_use]
+pub unsafe fn check_read(
+    prefs: &SecurityPrefs,
+    sec: *mut SecurityPrefs,
+    url: &str,
+) -> ReadDecision {
+    let Some((option, value)) = read_target(url) else {
+        return ReadDecision::Failed;
+    };
+    match prefs.get(option) {
+        None | Some(SecurityCheck::Allow) => ReadDecision::Allowed,
+        Some(SecurityCheck::Forbid) => ReadDecision::Refused(option),
+        Some(SecurityCheck::Custom(function)) => {
+            let text = value.map(|mut bytes| {
+                if let Some(nul) = bytes.iter().position(|byte| *byte == 0) {
+                    bytes.truncate(nul);
+                }
+                bytes.push(0);
+                bytes
+            });
+            let pointer = text
+                .as_ref()
+                .map_or(std::ptr::null(), |bytes| bytes.as_ptr().cast::<c_char>());
+            // SAFETY: the caller's check with its block, no context and a
+            // NUL-terminated value (or null) that outlives the call.
+            match unsafe { function(sec.cast(), std::ptr::null_mut(), pointer) } {
+                0 => ReadDecision::Refused(option),
+                _ => ReadDecision::Allowed,
+            }
+        }
+    }
 }
 
 /// `xsSecurityAllow` (`xsltSecurityAllow`): the check that allows every

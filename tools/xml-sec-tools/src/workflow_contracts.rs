@@ -266,13 +266,14 @@ fn runner_image_identity_is_read_at_runtime_rather_than_an_empty_env_context() {
 /// Runs the apt-packages action's script with recording `sudo`, `timeout` and
 /// `apt-get` stubs; `apt-get` call number N exits with `exits[N]` (0 past the
 /// end). Returns whether the action succeeded, each apt-get call prefixed by
-/// its time limit, and what the action exported to later steps.
+/// its time limit, and what the action exported to later steps; `Err` when
+/// the stubs or the script cannot be set up or run.
 fn apt(
     packages: &str,
     recommends: &str,
     refreshed: bool,
     exits: &[u8],
-) -> (bool, Vec<String>, String) {
+) -> std::io::Result<(bool, Vec<String>, String)> {
     apt_after(0, packages, recommends, refreshed, exits)
 }
 
@@ -284,14 +285,15 @@ fn apt_after(
     recommends: &str,
     refreshed: bool,
     exits: &[u8],
-) -> (bool, Vec<String>, String) {
+) -> std::io::Result<(bool, Vec<String>, String)> {
     let (success, calls, environment, _) =
-        apt_run(elapsed, packages, recommends, refreshed, exits, None);
-    (success, calls, environment)
+        apt_run(elapsed, packages, recommends, refreshed, exits, None)?;
+    Ok((success, calls, environment))
 }
 
 /// [`apt_after`] on a runner whose mirror list holds `mirrors`, or has none;
-/// also returns the mirror list the action left.
+/// also returns the mirror list the action left. The runner's sources are
+/// deb822 ones.
 fn apt_run(
     elapsed: u32,
     packages: &str,
@@ -299,21 +301,46 @@ fn apt_run(
     refreshed: bool,
     exits: &[u8],
     mirrors: Option<&str>,
-) -> (bool, Vec<String>, String, Option<String>) {
+) -> std::io::Result<(bool, Vec<String>, String, Option<String>)> {
+    apt_on(
+        true, elapsed, packages, recommends, refreshed, exits, mirrors,
+    )
+}
+
+/// [`apt_run`] on a runner whose distribution sources are a deb822 file when
+/// `deb822`, else a one-line list. Paths under the runner's directories read
+/// `$DIR` in the calls returned.
+fn apt_on(
+    deb822: bool,
+    elapsed: u32,
+    packages: &str,
+    recommends: &str,
+    refreshed: bool,
+    exits: &[u8],
+    mirrors: Option<&str>,
+) -> std::io::Result<(bool, Vec<String>, String, Option<String>)> {
     let action = read(".github/actions/apt-packages/action.yml");
     let script = literal_block(&action, "      run: |\n", 8);
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir()?;
+    let etc = directory.path().join("etc");
+    std::fs::create_dir_all(etc.join("sources.list.d"))?;
+    std::fs::write(etc.join("sources.list"), "")?;
+    // An image's third-party source, which the action must not read.
+    std::fs::write(etc.join("sources.list.d/vendor.list"), "")?;
+    if deb822 {
+        std::fs::write(etc.join("sources.list.d/ubuntu.sources"), "")?;
+    }
     let stub = |name: &str, body: String| {
         let path = directory.path().join(name);
-        std::fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&path, format!("#!/bin/bash\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
     };
     let calls = directory.path().join("calls");
-    stub("sudo", "exec \"$@\"".into());
+    stub("sudo", "exec \"$@\"".into())?;
     stub(
         "timeout",
         "[ \"$1\" = --kill-after=30 ] || exit 125\nLIMIT=$2 exec \"${@:3}\"".into(),
-    );
+    )?;
     let codes: Vec<String> = exits.iter().map(u8::to_string).collect();
     stub(
         "apt-get",
@@ -325,11 +352,11 @@ fn apt_run(
             dir = directory.path().display(),
             calls = calls.display(),
         ),
-    );
+    )?;
     let environment = directory.path().join("environment");
     let list = directory.path().join("apt-mirrors.txt");
     if let Some(mirrors) = mirrors {
-        std::fs::write(&list, mirrors).unwrap();
+        std::fs::write(&list, mirrors)?;
     }
     let mut command = Command::new("bash");
     command
@@ -344,6 +371,8 @@ fn apt_run(
             ),
         )
         .env("GITHUB_ENV", &environment)
+        .env("APT_ETC", &etc)
+        .env("RUNNER_TEMP", directory.path())
         .env("PACKAGES", packages)
         .env("RECOMMENDS", recommends)
         .env("SECONDS", elapsed.to_string())
@@ -351,18 +380,22 @@ fn apt_run(
     if refreshed {
         command.env("APT_INDEX_REFRESHED", "1");
     }
-    let status = command.status().unwrap();
+    let status = command.status()?;
     let calls = std::fs::read_to_string(calls).unwrap_or_default();
-    (
+    let root = directory.path().display().to_string();
+    Ok((
         status.success(),
-        calls.lines().map(str::to_owned).collect(),
+        calls
+            .lines()
+            .map(|call| call.replace(&root, "$DIR"))
+            .collect(),
         std::fs::read_to_string(environment).unwrap_or_default(),
         std::fs::read_to_string(list).ok(),
-    )
+    ))
 }
 
 #[test]
-fn a_retry_leaves_the_mirror_the_failed_attempt_used() {
+fn a_retry_leaves_the_mirror_the_failed_attempt_used() -> std::io::Result<()> {
     // An Azure mirror sent valgrind at about 50 KB/s: apt's timeouts never
     // fire on a slow transfer, and the hosted runner's mirror list chose the
     // same mirror for every retry until the budget ran out. Each failed
@@ -371,7 +404,7 @@ fn a_retry_leaves_the_mirror_the_failed_attempt_used() {
                  https://archive.ubuntu.com/ubuntu/\tpriority:2\n\
                  https://security.ubuntu.com/ubuntu/\tpriority:3\n";
     let (success, calls, _, mirrors) =
-        apt_run(0, "valgrind", "true", false, &[0, 124], Some(azure));
+        apt_run(0, "valgrind", "true", false, &[0, 124], Some(azure))?;
     assert!(success);
     assert_eq!(
         calls,
@@ -397,7 +430,7 @@ fn a_retry_leaves_the_mirror_the_failed_attempt_used() {
         false,
         &[124, 124, 0],
         Some("https://archive.ubuntu.com/ubuntu/\tpriority:2\n"),
-    );
+    )?;
     assert!(success);
     assert_eq!(
         mirrors.as_deref(),
@@ -405,22 +438,53 @@ fn a_retry_leaves_the_mirror_the_failed_attempt_used() {
     );
     // A first attempt that succeeds keeps the runner's own list, and a runner
     // without a mirror list does not get one.
-    let (_, _, _, mirrors) = apt_run(0, "valgrind", "true", false, &[], Some(azure));
+    let (_, _, _, mirrors) = apt_run(0, "valgrind", "true", false, &[], Some(azure))?;
     assert_eq!(mirrors.as_deref(), Some(azure));
-    let (success, _, _, mirrors) = apt_run(0, "valgrind", "true", false, &[0, 124], None);
+    let (success, _, _, mirrors) = apt_run(0, "valgrind", "true", false, &[0, 124], None)?;
     assert!(success);
     assert_eq!(mirrors, None);
+    Ok(())
 }
 
-const APT: &str =
-    "-q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30";
+const APT: &str = "-q -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+    -o Acquire::https::Timeout=30 \
+    -o Dir::Etc::SourceList=$DIR/etc/sources.list.d/ubuntu.sources \
+    -o Dir::Etc::SourceParts=$DIR/apt-no-source-parts";
 
 #[test]
-fn a_stalled_apt_attempt_is_cut_off_and_retried_with_a_fresh_index() {
+fn apt_reads_only_the_distributions_sources() -> std::io::Result<()> {
+    // A third-party repository on the runner image answered 403 and failed
+    // every index refresh. The action reads the distribution's sources (the
+    // deb822 file, or the one-line list on an image without one) and no
+    // source parts, so packages come from the distribution's archive only.
+    let (success, calls, _, _) = apt_on(true, 0, "mold", "true", false, &[], None)?;
+    assert!(success);
+    assert_eq!(
+        calls,
+        [
+            format!("120 {APT} update"),
+            format!("300 {APT} install --yes mold"),
+        ]
+    );
+    let (success, calls, _, _) = apt_on(false, 0, "mold", "true", false, &[], None)?;
+    assert!(success);
+    let list = APT.replace("sources.list.d/ubuntu.sources", "sources.list");
+    assert_eq!(
+        calls,
+        [
+            format!("120 {list} update"),
+            format!("300 {list} install --yes mold"),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_stalled_apt_attempt_is_cut_off_and_retried_with_a_fresh_index() -> std::io::Result<()> {
     // A mirror that stops answering held a fuzz job until its 35-minute limit:
     // every apt-get runs under a time limit (exit 124 when it fires), and the
     // index refresh that stalled is attempted again.
-    let (success, calls, environment) = apt("softhsm2 valgrind", "true", false, &[124]);
+    let (success, calls, environment) = apt("softhsm2 valgrind", "true", false, &[124])?;
     assert!(success);
     assert_eq!(
         calls,
@@ -431,16 +495,17 @@ fn a_stalled_apt_attempt_is_cut_off_and_retried_with_a_fresh_index() {
         ]
     );
     assert_eq!(environment, "APT_INDEX_REFRESHED=1\n");
+    Ok(())
 }
 
 #[test]
-fn apt_retries_fit_one_budget_that_leaves_the_job_time() {
+fn apt_retries_fit_one_budget_that_leaves_the_job_time() -> std::io::Result<()> {
     // Per-attempt limits alone let three stalled installs outlast the 35-minute
     // fuzz job before the last retry starts; the whole action has a 600-second
     // budget, every attempt is cut to what remains of it, and none starts once
     // it is spent.
     let started = std::time::Instant::now();
-    let (success, calls, _) = apt_after(550, "softhsm2", "true", false, &[]);
+    let (success, calls, _) = apt_after(550, "softhsm2", "true", false, &[])?;
     assert!(success);
     // Bash advances SECONDS on whole wall-clock seconds, so every second
     // boundary the run crosses (more than one on a loaded machine) leaves a
@@ -469,17 +534,18 @@ fn apt_retries_fit_one_budget_that_leaves_the_job_time() {
             .all(|&(limit, _)| limit <= 50 && limit + crossed >= 50),
         "{limits:?} after {crossed} second boundaries"
     );
-    let (success, calls, environment) = apt_after(600, "softhsm2", "true", false, &[]);
+    let (success, calls, environment) = apt_after(600, "softhsm2", "true", false, &[])?;
     assert!(!success);
     assert!(calls.is_empty(), "{calls:?}");
     assert_eq!(environment, "");
+    Ok(())
 }
 
 #[test]
-fn the_package_index_is_refreshed_once_per_job_unless_an_install_fails() {
+fn the_package_index_is_refreshed_once_per_job_unless_an_install_fails() -> std::io::Result<()> {
     // A later step installs from the index an earlier step refreshed; a failed
     // install refreshes it again, since the mirror may have changed under it.
-    let (success, calls, _) = apt("mold", "false", true, &[]);
+    let (success, calls, _) = apt("mold", "false", true, &[])?;
     assert!(success);
     assert_eq!(
         calls,
@@ -487,7 +553,7 @@ fn the_package_index_is_refreshed_once_per_job_unless_an_install_fails() {
             "300 {APT} install --yes --no-install-recommends mold"
         )]
     );
-    let (success, calls, _) = apt("mold", "true", true, &[100]);
+    let (success, calls, _) = apt("mold", "true", true, &[100])?;
     assert!(success);
     assert_eq!(
         calls,
@@ -497,16 +563,18 @@ fn the_package_index_is_refreshed_once_per_job_unless_an_install_fails() {
             format!("300 {APT} install --yes mold"),
         ]
     );
+    Ok(())
 }
 
 #[test]
-fn apt_fails_the_step_after_three_attempts() {
+fn apt_fails_the_step_after_three_attempts() -> std::io::Result<()> {
     // Retries are bounded: a mirror that never answers fails the job, it does
     // not let it continue without its packages.
-    let (success, calls, environment) = apt("softhsm2", "true", false, &[124, 124, 124, 0]);
+    let (success, calls, environment) = apt("softhsm2", "true", false, &[124, 124, 124, 0])?;
     assert!(!success);
     assert_eq!(calls, vec![format!("120 {APT} update"); 3]);
     assert_eq!(environment, "");
+    Ok(())
 }
 
 #[test]
