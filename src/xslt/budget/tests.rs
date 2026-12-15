@@ -125,6 +125,72 @@ fn a_loaded_documents_xml_base_past_the_ceiling_is_the_ceilings() {
     assert_eq!(meter.work_remaining(), 0);
 }
 
+#[test]
+fn parsing_and_xml_base_spend_one_work_ceiling() {
+    // Each kind fits its own limit, but the ceiling holds them together: after
+    // 40 bytes of parsing, a 57-byte resolution passes a ceiling of 90 and is
+    // refused before it is kept, and what is left shrinks for both kinds.
+    let mut work = ParseWork::of(
+        80,
+        XmlBaseBudget {
+            components: 8,
+            bytes: 80,
+        },
+        90,
+    );
+    work.charge(40).expect("parsing fits both limits");
+    assert_eq!(work.remaining(), 40);
+    assert_eq!(work.xml_base_remaining().bytes, 50);
+    let refused = work.resolve_xml_base(Some("https://example.org/a/"), "child/", 1);
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: 90,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    // The input was admitted, the output was not.
+    assert_eq!(work.usage().xml_base_bytes, 29);
+    assert_eq!(work.remaining(), 21);
+}
+
+#[test]
+fn a_loaded_documents_shared_refusal_is_the_ceilings() {
+    // A document() parse offered the ceiling's remainder as the bound of its
+    // parsing and xml:base together refuses at that bound; the execution
+    // reports the refusal as its ceiling's, with the ceiling spent.
+    let mut meter = Meter::new(execution_budget(1024), 0)
+        .expect("empty source fits the budget")
+        .with_work_ceiling(10);
+    let refused = meter.charge_reported_parse_work(Reported::<(), _> {
+        outcome: Err(Error::Budget {
+            kind: BudgetKind::AggregateWork,
+            limit: 10,
+            actual: 12,
+        }),
+        usage: ParseUsage {
+            parse_work_bytes: 6,
+            xml_base_bytes: 4,
+        },
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: 10,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(meter.work_remaining(), 0);
+}
+
 fn execution_budget(owned_bytes: usize) -> ExecutionBudget {
     ExecutionBudget {
         source_bytes: 64,

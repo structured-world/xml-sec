@@ -339,7 +339,7 @@ impl Document {
         base_uri: Option<&str>,
         budget: ParseBudget,
     ) -> Reported<Self, ParseUsage> {
-        let mut work = ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base);
+        let mut work = ParseWork::of(budget.parse_work_bytes, budget.xml_base, budget.work_bytes);
         let outcome = ensure(BudgetKind::SourceBytes, budget.source_bytes, xml.len())
             .and_then(|()| Self::parse_iterative_bounded(xml, (base_uri, 0), budget, &mut work));
         Reported {
@@ -390,7 +390,7 @@ impl Document {
             &xml,
             (base_uri, 0),
             budget,
-            &mut ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base),
+            &mut ParseWork::of(budget.parse_work_bytes, budget.xml_base, budget.work_bytes),
         )
     }
 
@@ -669,7 +669,7 @@ impl Document {
         (prolog_bytes, source_bytes): (usize, usize),
         construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> Result<()>,
     ) -> Reported<Self, ParseUsage> {
-        let mut work = ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base);
+        let mut work = ParseWork::of(budget.parse_work_bytes, budget.xml_base, budget.work_bytes);
         let outcome = Self::build_bounded(
             base_uri,
             budget,

@@ -2342,7 +2342,7 @@ impl CompileState {
             owned_bytes: 0,
             xpath_owned_bytes: Cell::new(0),
             xpath_slots: Cell::new(0),
-            parse_work: ParseWork::new(budget.parse_work_bytes).with_xml_base(budget.xml_base),
+            parse_work: ParseWork::of(budget.parse_work_bytes, budget.xml_base, budget.work_bytes),
             static_bases: Vec::new(),
             principal_base_components: 0,
             precedence: 0,

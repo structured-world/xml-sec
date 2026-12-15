@@ -1613,6 +1613,29 @@ fn charge_parse_work<T, S: TransformScratch>(
     }
 }
 
+/// [`charge_parse_work`] for a parse or compilation whose parsing and
+/// `xml:base` resolution shared the query's remainder as one work ceiling: a
+/// refusal at that ceiling is the query's own refusal.
+fn charge_pass_work<T, S: TransformScratch>(
+    reported: Reported<T, ParseUsage>,
+    budgets: (&XmlParseWorkBudget, &XmlBaseResolutionBudget),
+    scratch: &S,
+) -> Result<Result<T, Error>, TransformError> {
+    match charge_parse_work(reported, budgets, scratch)? {
+        Err(Error::Budget {
+            kind: BudgetKind::AggregateWork,
+            actual,
+            ..
+        }) => Err(scratch.charge(actual).err().map_or_else(
+            // The total passed the remainder the pass was given, so the query
+            // refuses it like any other step.
+            || TransformError::Xslt("XSLT parser work exceeded the query's remainder".into()),
+            TransformError::from,
+        )),
+        outcome => Ok(outcome),
+    }
+}
+
 /// Debit `used` bytes of admitted parser work from the operation and the query.
 fn debit_parse_work<S: TransformScratch>(
     used: usize,
@@ -1704,14 +1727,15 @@ fn compile_stylesheet<S: TransformScratch>(
         workspace,
     )
     .with_parse_work_bytes(parse_work_limit(xml_parse, scratch))
-    .with_xml_base(xml_base_limit(xml_base, scratch));
+    .with_xml_base(xml_base_limit(xml_base, scratch))
+    .with_work_bytes(scratch.work_remaining());
     let reported = match access {
         // A module read while compiling is admitted within what compiling
         // still has, and its checks are reported with the compilation's work.
         Some(access) => compile(Arc::clone(access), budget, semantics, (text, base)),
         None => compile(Arc::new(NoResolver), budget, semantics, (text, base)),
     };
-    charge_parse_work(reported, (xml_parse, xml_base), scratch)
+    charge_pass_work(reported, (xml_parse, xml_base), scratch)
 }
 
 /// How many modules or documents a stylesheet may read: none without a
@@ -1740,7 +1764,7 @@ fn parse_source<S: TransformScratch>(
     } else {
         (0, 0)
     };
-    charge_parse_work(
+    charge_pass_work(
         Document::parse_with_budget_reported(
             xml,
             // XSLT 1.0 sections 3.3 and 12.4 require relative NDATA system IDs
@@ -1757,7 +1781,8 @@ fn parse_source<S: TransformScratch>(
             )
             .with_owned_bytes(workspace)
             .with_parse_work_bytes(parse_work_limit(xml_parse, scratch))
-            .with_xml_base(xml_base_limit(xml_base, scratch)),
+            .with_xml_base(xml_base_limit(xml_base, scratch))
+            .with_work_bytes(scratch.work_remaining()),
         ),
         (xml_parse, xml_base),
         scratch,

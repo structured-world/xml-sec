@@ -221,7 +221,7 @@ pub(super) fn build<S: TransformScratch>(
     scratch: &S,
 ) -> Result<Result<Document, Error>, TransformError> {
     let allowance = &budget.xslt;
-    super::charge_parse_work(
+    super::charge_pass_work(
         Document::build_with_budget_reported(
             None,
             // Canonical form has no document type declaration, so it can
@@ -236,7 +236,8 @@ pub(super) fn build<S: TransformScratch>(
             )
             .with_owned_bytes(workspace)
             .with_parse_work_bytes(super::parse_work_limit(xml_parse, scratch))
-            .with_xml_base(super::xml_base_limit(budget.xml_base_resolution(), scratch)),
+            .with_xml_base(super::xml_base_limit(budget.xml_base_resolution(), scratch))
+            .with_work_bytes(scratch.work_remaining()),
             (tape.prolog_bytes, tape.source_bytes),
             |builder| tape.replay(builder),
         ),

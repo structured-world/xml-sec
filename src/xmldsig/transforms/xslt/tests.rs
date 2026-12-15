@@ -1780,6 +1780,84 @@ fn query_work_bounds_the_engine_while_it_runs() {
 }
 
 #[test]
+fn parsing_and_xml_base_share_the_query_remainder() {
+    // Parsing a stylesheet and resolving its xml:base are both work of the
+    // query and draw on one remainder. The least remainder that lets a
+    // stylesheet without xml:base reach its module is spent by parsing it, so
+    // the same stylesheet resolving an xml:base is refused before it reads
+    // the module, not after it fetched it with work the query cannot pay.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use structured_asn1::memory::{Memory, MemoryAccount};
+    /// A source that counts its reads and holds one empty module.
+    struct Counting(AtomicUsize);
+    impl super::super::StylesheetResources for Counting {
+        fn read(
+            &self,
+            _uri: &str,
+            _purpose: super::super::StylesheetResourcePurpose,
+            _most: usize,
+        ) -> Result<super::super::StylesheetResource, super::super::StylesheetResourceRefused>
+        {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(super::super::StylesheetResource::Found(
+                format!(r#"<xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"/>"#).into_bytes(),
+            ))
+        }
+    }
+    /// Whether a run with `remaining` query work read the module, for the
+    /// stylesheet whose root attribute is named `name`.
+    fn reads(name: &str, remaining: usize) -> bool {
+        // Parsing the padding costs more than resolving the base, so either
+        // alone fits a remainder that admits the parse.
+        let sheet = XsltStylesheet::new(format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="{XSL}" xml:{name}="https://example.org/{}"><!--{}--><xsl:include href="https://example.org/module.xsl"/><xsl:template match="/"><out/></xsl:template></xsl:stylesheet>"#,
+            "segment/".repeat(64),
+            "x".repeat(4096),
+        ))
+        .expect("test stylesheet is valid markup");
+        let counting = std::sync::Arc::new(Counting(AtomicUsize::new(0)));
+        let source: std::sync::Arc<dyn super::super::StylesheetResources> = counting.clone();
+        let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
+        let resources = crate::xmldsig::uri::ExternalResourceBudget::with_limits(1 << 26, 1 << 26);
+        let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 26, 1 << 26)));
+        work.charge_work((work.work_remaining() - remaining) as u64)
+            .expect("leave the remainder");
+        // Refused or not, only whether the module was read matters here.
+        let _outcome = super::execute::<_, Native, Native>(
+            super::XsltParameter::Stylesheet(&sheet),
+            octets(b"<doc/>"),
+            crate::policy::XsltStylesheetSemantics::Specification,
+            false,
+            StylesheetBinding {
+                source: Some(&source),
+                locations: crate::xmldsig::UriTypeSet::NONE.with_external_locations(true, true),
+                budget: Some(&resources),
+            },
+            &budget,
+            budget.xml_parse_work(),
+            &crate::c14n::scratch::Accounted(&work),
+        );
+        counting.0.load(Ordering::Relaxed) > 0
+    }
+    let ample = 1 << 24;
+    assert!(reads("bxse", ample) && reads("base", ample));
+    // The least remainder at which the stylesheet without xml:base reads.
+    let (mut short, mut enough) = (0, ample);
+    while enough - short > 1 {
+        let middle = short + (enough - short) / 2;
+        if reads("bxse", middle) {
+            enough = middle;
+        } else {
+            short = middle;
+        }
+    }
+    assert!(
+        !reads("base", enough),
+        "a remainder of {enough} paid parsing and resolving xml:base before the module was read"
+    );
+}
+
+#[test]
 fn the_parsed_input_is_charged_to_the_workspace_once() {
     // The adapter holds the compiled stylesheet and the parsed input, counted in the
     // workspace. The engine opens its owned-byte count with the input's text length,

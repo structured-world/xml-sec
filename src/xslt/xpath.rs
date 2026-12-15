@@ -6628,7 +6628,10 @@ fn parse_external_document_metered(
         remaining,
     )
     .with_parse_work_bytes(meter.parse_work_remaining())
-    .with_xml_base(meter.xml_base_remaining());
+    .with_xml_base(meter.xml_base_remaining())
+    // Parsing and its xml:base resolution are both work under the execution's
+    // ceiling, so they share what it leaves.
+    .with_work_bytes(meter.work_remaining());
     // Every pass the parse made is the execution's work, whether it succeeded.
     let reported = Document::parse_with_budget_reported(xml, base_uri, budget);
     let document = match meter.charge_reported_parse_work(reported) {

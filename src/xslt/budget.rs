@@ -93,11 +93,14 @@ pub struct ParseBudget {
     pub parse_work_bytes: usize,
     /// Limits on resolving the document's `xml:base` values.
     pub xml_base: XmlBaseBudget,
+    /// Maximum parser work and `xml:base` bytes together, for a caller that
+    /// pays both from one allowance.
+    pub work_bytes: usize,
 }
 
 impl ParseBudget {
-    /// Limits without a tree-size or parser-work ceiling; see [`Self::with_owned_bytes`]
-    /// and [`Self::with_parse_work_bytes`].
+    /// Limits without a tree-size or parser-work ceiling; see [`Self::with_owned_bytes`],
+    /// [`Self::with_parse_work_bytes`] and [`Self::with_work_bytes`].
     #[must_use]
     pub const fn new(
         source_bytes: usize,
@@ -117,7 +120,15 @@ impl ParseBudget {
             owned_bytes: usize::MAX,
             parse_work_bytes: usize::MAX,
             xml_base: XmlBaseBudget::UNBOUNDED,
+            work_bytes: usize::MAX,
         }
+    }
+
+    /// Bound parser work and `xml:base` bytes together.
+    #[must_use]
+    pub const fn with_work_bytes(mut self, work_bytes: usize) -> Self {
+        self.work_bytes = work_bytes;
+        self
     }
 
     /// Bound the document's `xml:base` resolution.
@@ -162,10 +173,14 @@ pub struct CompileBudget {
     pub parse_work_bytes: usize,
     /// Limits on resolving the `xml:base` values of the stylesheet's documents.
     pub xml_base: XmlBaseBudget,
+    /// Maximum parser work and `xml:base` bytes together, for a caller that
+    /// pays both from one allowance.
+    pub work_bytes: usize,
 }
 
 impl CompileBudget {
-    /// Limits without a parser-work ceiling; see [`Self::with_parse_work_bytes`].
+    /// Limits without a parser-work ceiling; see [`Self::with_parse_work_bytes`]
+    /// and [`Self::with_work_bytes`].
     #[must_use]
     pub const fn new(
         stylesheet_bytes: usize,
@@ -180,7 +195,15 @@ impl CompileBudget {
             owned_bytes,
             parse_work_bytes: usize::MAX,
             xml_base: XmlBaseBudget::UNBOUNDED,
+            work_bytes: usize::MAX,
         }
+    }
+
+    /// Bound parser work and `xml:base` bytes together.
+    #[must_use]
+    pub const fn with_work_bytes(mut self, work_bytes: usize) -> Self {
+        self.work_bytes = work_bytes;
+        self
     }
 
     /// Bound the `xml:base` resolution of the stylesheet's documents.
@@ -217,13 +240,15 @@ pub struct ParseUsage {
 }
 
 /// A parser-work meter: each pass is charged before it scans. It also meters
-/// the `xml:base` resolution of the documents it parses.
+/// the `xml:base` resolution of the documents it parses, and both together
+/// against one work ceiling.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ParseWork {
     limit: usize,
     used: usize,
     xml_base: XmlBaseBudget,
     xml_base_used: usize,
+    work: usize,
 }
 
 impl ParseWork {
@@ -233,7 +258,15 @@ impl ParseWork {
             used: 0,
             xml_base: XmlBaseBudget::UNBOUNDED,
             xml_base_used: 0,
+            work: usize::MAX,
         }
+    }
+
+    /// The meter a parse or compile `budget` sets.
+    pub(crate) const fn of(parse_work_bytes: usize, xml_base: XmlBaseBudget, work: usize) -> Self {
+        let mut meter = Self::new(parse_work_bytes).with_xml_base(xml_base);
+        meter.work = work;
+        meter
     }
 
     /// Bound the `xml:base` resolution of what this meter parses.
@@ -242,13 +275,33 @@ impl ParseWork {
         self
     }
 
+    /// What the work ceiling still admits of parsing and `xml:base` together.
+    const fn work_remaining(&self) -> usize {
+        // Each charge kept the sum within the ceiling.
+        self.work - (self.used + self.xml_base_used)
+    }
+
     /// The `xml:base` limits still admissible: the components of one
-    /// resolution, and what remains of the bytes.
+    /// resolution, and what remains of the bytes and of the work ceiling.
     pub(crate) const fn xml_base_remaining(&self) -> XmlBaseBudget {
+        let bytes = self.xml_base.bytes - self.xml_base_used;
+        let work = self.work_remaining();
         XmlBaseBudget {
             components: self.xml_base.components,
-            bytes: self.xml_base.bytes - self.xml_base_used,
+            bytes: if work < bytes { work } else { bytes },
         }
+    }
+
+    /// Admits `bytes` more of either kind under the work ceiling.
+    fn admit_work(&self, bytes: usize) -> Result<()> {
+        let actual = (self.used + self.xml_base_used)
+            .checked_add(bytes)
+            .ok_or(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: self.work,
+                actual: usize::MAX,
+            })?;
+        ensure(BudgetKind::AggregateWork, self.work, actual)
     }
 
     /// Resolve `reference` against `base` (RFC 3986 section 5), the
@@ -318,6 +371,7 @@ impl ParseWork {
             actual: usize::MAX,
         })?;
         ensure(BudgetKind::XmlBaseBytes, limit, actual)?;
+        self.admit_work(bytes)?;
         self.xml_base_used = actual;
         Ok(())
     }
@@ -329,6 +383,7 @@ impl ParseWork {
             actual: usize::MAX,
         })?;
         ensure(BudgetKind::ParseWorkBytes, self.limit, actual)?;
+        self.admit_work(bytes)?;
         self.used = actual;
         Ok(())
     }
@@ -340,9 +395,11 @@ impl ParseWork {
         }
     }
 
-    /// What the limit still admits; a charge never passes it.
+    /// What the limit and the work ceiling still admit; a charge never passes either.
     pub(crate) const fn remaining(&self) -> usize {
-        self.limit - self.used
+        let parse = self.limit - self.used;
+        let work = self.work_remaining();
+        if work < parse { work } else { parse }
     }
 
     /// Charges a pass that ran within what this counter offered it
@@ -594,33 +651,47 @@ impl Meter {
                 actual,
                 ..
             }) if ceiling_set_xml_base && *actual > offered_xml_base => Some(*actual),
+            // The pass was offered what the ceiling leaves as the bound of
+            // its parsing and xml:base together, which it passed.
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                actual,
+                ..
+            }) => Some(*actual),
             _ => None,
         };
-        let outcome = match ceilings {
-            Some(actual) => {
-                self.parse_work.charge_reported(Reported {
-                    outcome: Ok(()),
-                    usage,
-                })?;
-                Err(Error::Budget {
-                    kind: BudgetKind::AggregateWork,
-                    limit: self.work_ceiling,
-                    // A diagnostic: all spent before the pass and all the pass
-                    // needed, capped at the largest total it can name.
-                    actual: self.work.saturating_add(actual),
-                })
-            }
-            None => self.parse_work.charge_reported(Reported { outcome, usage }),
+        let (outcome, past_every_count) = if let Some(actual) = ceilings {
+            let refused = Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: self.work_ceiling,
+                // A diagnostic: all spent before the pass and all the pass
+                // needed, capped at the largest total it can name.
+                actual: self.work.saturating_add(actual),
+            };
+            let charged = self.parse_work.charge_reported(Reported {
+                outcome: Ok(()),
+                usage,
+            });
+            let past = is_sum_refusal(&charged);
+            (charged.and(Err(refused)), past)
+        } else {
+            // A pass's own refusal is never the sum's: that one went to the
+            // ceiling above.
+            let charged = self.parse_work.charge_reported(Reported { outcome, usage });
+            let past = is_sum_refusal(&charged);
+            (charged, past)
         };
         // The pass's parsing and its xml:base resolution are both work under
-        // the ceiling. Each ran within its own offer, which the ceiling
-        // admitted alone; together they can pass it, which refuses the pass
-        // with the ceiling spent.
+        // the ceiling. A pass offered what the ceiling leaves as its own work
+        // bound keeps them together within it; one offered only the separate
+        // remainders can pass it together, which refuses the pass with the
+        // ceiling spent.
         let after = self.parse_work.usage();
         // Each part is held only to its own limit, so their sum can pass the
         // largest count: that pass is past any ceiling too.
         let spent = (after.parse_work_bytes - before.parse_work_bytes)
-            .checked_add(after.xml_base_bytes - before.xml_base_bytes);
+            .checked_add(after.xml_base_bytes - before.xml_base_bytes)
+            .filter(|_| !past_every_count);
         if let Some(total) = spent
             .and_then(|spent| self.work.checked_add(spent))
             .filter(|total| *total <= self.work_ceiling)
@@ -636,6 +707,9 @@ impl Meter {
             actual: spent.map_or(usize::MAX, |spent| self.work.saturating_add(spent)),
         };
         self.work = self.work_ceiling;
+        if past_every_count {
+            return Err(refused);
+        }
         outcome.and(Err(refused))
     }
 
@@ -1010,6 +1084,18 @@ where
         .saturating_add(actual_bytes);
     meter.release_owned_bytes(old_bytes);
     Ok(())
+}
+
+/// Whether a charge to the execution's parse meter, which bounds no sum of
+/// its own, was refused for its parts passing the largest count together.
+const fn is_sum_refusal<T>(charged: &Result<T>) -> bool {
+    matches!(
+        charged,
+        Err(Error::Budget {
+            kind: BudgetKind::AggregateWork,
+            ..
+        })
+    )
 }
 
 pub(crate) fn ensure(kind: BudgetKind, limit: usize, actual: usize) -> Result<()> {
