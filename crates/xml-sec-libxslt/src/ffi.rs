@@ -171,6 +171,9 @@ pub unsafe fn check_read(
             let pointer = text
                 .as_ref()
                 .map_or(std::ptr::null(), |bytes| bytes.as_ptr().cast::<c_char>());
+            // No transformation context exists to pass, for a module load or
+            // a runtime document() read alike: the header documents that a
+            // check cannot tell the two apart by it.
             // SAFETY: the caller's check with its block, no context and a
             // NUL-terminated value (or null) that outlives the call.
             match unsafe { function(sec.cast(), std::ptr::null_mut(), pointer) } {
