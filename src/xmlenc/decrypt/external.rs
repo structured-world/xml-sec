@@ -100,19 +100,22 @@ impl DecryptContext<'_> {
                 // refused here: nothing is offered for fetching in vain.
                 self.validate_decryption_metadata(&encrypted, operation.policy())?;
                 let bound = references.bind_document(source);
-                let parse = &operation.budgets().xml_parse;
+                // The listing discards every ciphertext, so each reference to
+                // one is checked and listed, not read.
                 if let super::super::CipherData::Reference { uri, transforms } =
                     &encrypted.cipher_data
                 {
-                    bound.resolve_parsed(cipher_reference_node(node)?, uri, transforms, parse)?;
+                    bound.check_parsed(cipher_reference_node(node)?, uri, transforms)?;
                 }
                 if recipients == Recipients::Consulted {
+                    // A listing context checks the keys' references; it reads
+                    // none of their ciphertext.
                     resolve_key_cipher_references(
                         &mut encrypted.to_mut().encrypted_keys,
                         source,
                         &origins,
                         &bound,
-                        parse,
+                        &operation.budgets().xml_parse,
                     )?;
                 }
                 Ok::<_, XmlEncError>(())

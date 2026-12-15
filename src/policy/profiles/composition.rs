@@ -257,6 +257,7 @@ fn uris(a: UriPolicy, b: UriPolicy) -> UriPolicy {
         references: uri_set(a.references, b.references),
         retrieval_methods: uri_set(a.retrieval_methods, b.retrieval_methods),
         key_info_references: uri_set(a.key_info_references, b.key_info_references),
+        stylesheet_resources: uri_set(a.stylesheet_resources, b.stylesheet_resources),
     }
 }
 fn transforms(

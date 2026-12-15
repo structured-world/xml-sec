@@ -221,7 +221,7 @@ fn complete_surface_categories_are_stable() {
             ("cli-command", 24),
             ("cli-exit-status", 3),
             ("cli-option", 82),
-            ("deprecated-api", 37),
+            ("deprecated-api", 40),
             ("enum", 15),
             ("export-function", 634),
             ("export-variable", 426),
@@ -294,7 +294,11 @@ fn a_followed_release_declaration_is_declared_by_the_library_headers() {
             && !from_backend_header(item)
     }) {
         let divergence = &ledger.divergences[item.divergence.as_deref().expect("a divergence")];
-        let expected = divergence.followed || master_names.contains(item.name.as_str());
+        // A function the library does not offer is declared in neither form:
+        // its headers carry a note in its place.
+        let offered = item.classification != "not-offered-c-surface";
+        let expected =
+            offered && (divergence.followed || master_names.contains(item.name.as_str()));
         assert_eq!(
             declared.contains(item.name.as_str()),
             expected,
@@ -305,7 +309,7 @@ fn a_followed_release_declaration_is_declared_by_the_library_headers() {
         // A name master keeps: the shipped declaration is the release's when
         // the divergence follows it, and master's when it does not (but for
         // formatting, parameter names and the deprecation marker master added).
-        if master_names.contains(item.name.as_str()) {
+        if offered && master_names.contains(item.name.as_str()) {
             let shipped = header_declaration(&headers, &item.name)
                 .unwrap_or_else(|| panic!("{} is declared", item.name));
             let expected = if divergence.followed {
@@ -747,7 +751,7 @@ fn c_library_classifications_follow_its_exports() {
         }
     }
     assert!(implemented > 0);
-    assert_eq!(missing, 87);
+    assert_eq!(missing, 93);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
@@ -1459,7 +1463,8 @@ fn c_layer_exclusions_are_explicit() {
         .iter()
         .filter(|item| item.classification == "not-offered-c-surface")
         .collect();
-    assert_eq!(not_offered.len(), 8);
+    // Eight functions, three of them also in master's deprecated form.
+    assert_eq!(not_offered.len(), 11);
     for item in not_offered {
         assert_eq!(
             classification(&ledger, item).outcome,
@@ -1966,8 +1971,9 @@ fn assert_cli_option_outcomes(
 #[test]
 fn deprecated_surface_is_explicitly_classified() {
     // Deprecated generic functions are declared like the rest of the generic
-    // surface, which claims no C tier; deprecated backend functions share the
-    // backend's classification.
+    // surface, which claims no C tier, unless the library offers the function
+    // in no form; deprecated backend functions share the backend's
+    // classification.
     let ledger = ledger();
     let headers = compatible_headers();
     let deprecated: Vec<_> = ledger
@@ -1975,9 +1981,15 @@ fn deprecated_surface_is_explicitly_classified() {
         .iter()
         .filter(|item| item.kind == "deprecated-api")
         .collect();
-    assert_eq!(deprecated.len(), 37);
+    assert_eq!(deprecated.len(), 40);
     for item in deprecated {
-        if from_backend_header(item) {
+        if item.classification == "not-offered-c-surface" {
+            assert!(
+                !headers.iter().any(|(_, text)| declares(text, &item.name)),
+                "{} is declared",
+                item.name
+            );
+        } else if from_backend_header(item) {
             assert_eq!(item.classification, "backend-specific-surface");
             assert_eq!(
                 classification(&ledger, item).outcome,

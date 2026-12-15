@@ -176,7 +176,7 @@
       "kinds": ["algorithm-uri"],
       "name_regex": "^xmlSecHrefXslt$",
       "outcome": "compatibility-profile-only",
-      "rationale": "The optional xslt feature executes XSLT 1.0 stylesheets without external resources and within the operation's XSLT resource limits. Secure profiles exclude it from their transform allowlists; the default and libxmlsec1-compatible policies permit it when built. Stylesheets are read as elements of the signed document by default, with every namespace in scope; the libxmlsec1-compatible profile and the CLI compile the Transform content alone and skip unbound prefix-list entries, as libxmlsec1 and libxslt do.",
+      "rationale": "The optional xslt feature executes XSLT 1.0 stylesheets within the operation's XSLT resource limits; a stylesheet reads an external resource only at a location the policy's stylesheet_resources grant admits, from a source the request supplies, within the operation's external-resource limits, and no profile grants one. Secure profiles exclude it from their transform allowlists; the default and libxmlsec1-compatible policies permit it when built. Stylesheets are read as elements of the signed document by default, with every namespace in scope; the libxmlsec1-compatible profile and the CLI compile the Transform content alone and skip unbound prefix-list entries, as libxmlsec1 and libxslt do.",
       "evidence": "xslt-transform-tests"
     },
     {
@@ -204,20 +204,20 @@
       "evidence": "backend-tier"
     },
     {
+      "id": "not-offered-c-surface",
+      "kinds": ["export-function", "deprecated-api"],
+      "name_regex": "^(?:xmlSecBufferReadFile|xmlSecKeyReadBinaryFile|xmlSecParseFile|xmlSecParsePrepareCtxt|xmlSecSetExternalEntityLoader|xmlSecSimpleKeysStoreLoad|xmlSecSimpleKeysStoreLoad_ex|xmlSecSimpleKeysStoreSave)$",
+      "outcome": "intentionally-unsupported",
+      "rationale": "The library reads and writes no file and loads no external entity, and has no libxml2 parser context: the libxmlsec1-compatible headers replace this declaration by a note, so a program using it fails to compile. The caller reads the bytes and passes them to the memory counterpart; a key store has none, so the caller reads each key from its bytes and adopts it into the store, and writes the store's keys itself.",
+      "evidence": "c-layer-exclusions"
+    },
+    {
       "id": "deprecated-generic-surface",
       "kinds": ["deprecated-api"],
       "source_regex": "^include/xmlsec/[^/]+\\.h$",
       "outcome": "binary-abi-incompatible",
       "rationale": "The libxmlsec1-compatible headers declare this deprecated function with libxmlsec1's behavior, like the rest of the generic C surface, for which no C tier is claimed yet.",
       "evidence": "deprecated-surface"
-    },
-    {
-      "id": "not-offered-c-surface",
-      "kinds": ["export-function"],
-      "name_regex": "^(?:xmlSecBufferReadFile|xmlSecKeyReadBinaryFile|xmlSecParseFile|xmlSecParsePrepareCtxt|xmlSecSetExternalEntityLoader|xmlSecSimpleKeysStoreLoad|xmlSecSimpleKeysStoreLoad_ex|xmlSecSimpleKeysStoreSave)$",
-      "outcome": "intentionally-unsupported",
-      "rationale": "The library reads and writes no file and loads no external entity, and has no libxml2 parser context: the libxmlsec1-compatible headers replace this declaration by a note, so a program using it fails to compile, and the caller reads the bytes and passes them to the memory counterpart.",
-      "evidence": "c-layer-exclusions"
     },
     {
       "id": "internal-crypto-export",
@@ -408,6 +408,14 @@
       "name_regex": "^xmlSec(?:AddIDs|GetQName|QName2(?:BitMask|Integer)[A-Za-z]+|TransformVisa3DHack(?:GetKlass|SetID))$",
       "followed": true,
       "rationale": "The same function and signature as on master, which only marks it deprecated; a release program calling it compiles against the library's header with a deprecation warning."
+    },
+    {
+      "id": "release-undeprecated-not-offered",
+      "only_in": "release",
+      "kinds": ["export-function"],
+      "name_regex": "^xmlSecSimpleKeysStore(?:Load(?:_ex)?|Save)$",
+      "followed": false,
+      "rationale": "Master only marks this function deprecated; the library offers neither form, as it reads and writes no key file."
     },
     {
       "id": "release-reformatted-declarations",

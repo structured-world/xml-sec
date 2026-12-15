@@ -221,6 +221,15 @@ pub struct SelectedSignature<'session, 'view, 'scope, 'inputs, W: Work, Q: Work 
 }
 
 impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W> {
+    /// The transform options of a replay: a stylesheet reads within the
+    /// external-resource budget the verification's references were read in.
+    fn replay_options(&self) -> super::super::transforms::TransformOptions<'_> {
+        let options = self.context.transform_options();
+        #[cfg(feature = "xslt")]
+        let options = options.external_resource_budget(self.resolver.external_resource_budget());
+        options
+    }
+
     /// Original immutable view; identities never cross a second parse/projection.
     pub fn view(&self) -> DocumentView<'view> {
         self.view
@@ -832,6 +841,24 @@ fn replay_parse_failure<E>(error: super::super::parse::ParseError) -> ReplayErro
     }
 }
 
+/// The outcome of replaying the transforms of `reference`: a stylesheet module
+/// the caller's source lacks leaves it unavailable, as verification reports
+/// it; any other failure stands.
+fn replayed<E>(
+    result: Result<(), ReplayError<E>>,
+    reference: NodeIdentity,
+) -> Result<ReplayOutcome, ReplayError<E>> {
+    match result {
+        Ok(()) => Ok(ReplayOutcome::Complete),
+        Err(ReplayError::Processing(DsigError::Reference(
+            ReferenceProcessingError::Transform(TransformError::ExternalResourceUnavailable(_)),
+        ))) => Ok(ReplayOutcome::Unavailable(ExternalResourceUnavailable {
+            reference,
+        })),
+        Err(error) => Err(error),
+    }
+}
+
 impl<E> From<TransformError> for ReplayError<E> {
     fn from(error: TransformError) -> Self {
         Self::Processing(match error {
@@ -1262,24 +1289,26 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
         // Cleared on every exit, a panicking receiver's included, so a caller
         // that catches the panic can replay again.
         let _active = ActiveReplay::start(&self.session.replay_active);
-        super::super::transforms::replay_reference_transforms(
-            node,
-            enveloped_signature,
-            data,
-            &parsed,
-            &super::super::transforms::ReplayExecution {
-                options: self.session.context.transform_options(),
-                budget,
-                work: self.work,
-            },
-            ReplayTerminal {
-                work: self.work,
-                receiver,
-                timestamp: None,
-                error: core::marker::PhantomData,
-            },
-        )?;
-        Ok(ReplayOutcome::Complete)
+        replayed(
+            super::super::transforms::replay_reference_transforms(
+                node,
+                enveloped_signature,
+                data,
+                &parsed,
+                &super::super::transforms::ReplayExecution {
+                    options: self.session.replay_options(),
+                    budget,
+                    work: self.work,
+                },
+                ReplayTerminal {
+                    work: self.work,
+                    receiver,
+                    timestamp: None,
+                    error: core::marker::PhantomData,
+                },
+            ),
+            owner,
+        )
     }
 
     fn replay_instruction<E>(
@@ -1353,23 +1382,25 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
                     .charge_work(1)
                     .map_err(|error| processing(error.into()))
             })?;
-        super::super::transforms::replay_reference_transforms(
-            node,
-            enveloped_signature,
-            data,
-            &transforms,
-            &super::super::transforms::ReplayExecution {
-                options: self.session.context.transform_options(),
-                budget,
-                work: self.work,
-            },
-            ReplayTerminal {
-                work: self.work,
-                receiver,
-                timestamp,
-                error: core::marker::PhantomData,
-            },
-        )?;
-        Ok(ReplayOutcome::Complete)
+        replayed(
+            super::super::transforms::replay_reference_transforms(
+                node,
+                enveloped_signature,
+                data,
+                &transforms,
+                &super::super::transforms::ReplayExecution {
+                    options: self.session.replay_options(),
+                    budget,
+                    work: self.work,
+                },
+                ReplayTerminal {
+                    work: self.work,
+                    receiver,
+                    timestamp,
+                    error: core::marker::PhantomData,
+                },
+            ),
+            descriptor.identity,
+        )
     }
 }

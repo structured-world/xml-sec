@@ -819,6 +819,15 @@ impl ParserError {
 #[derive(Debug, Snafu, Clone, PartialEq)]
 pub struct ExecutionError(expression::Error);
 
+impl ExecutionError {
+    /// Whether the evaluation stopped at a function result waiting for a
+    /// resource the embedding loads, rather than failing.
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.0.is_pending()
+    }
+}
+
 /// The failure modes of executing an `XPath`.
 #[derive(Debug, Snafu, Clone, PartialEq)]
 #[snafu(context(suffix(false)))]

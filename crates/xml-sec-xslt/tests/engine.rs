@@ -324,6 +324,369 @@ fn unparsed_entities_are_charged_to_the_parse() {
 }
 
 #[test]
+fn reading_the_prolog_for_a_document_type_is_parser_work() {
+    // Finding whether a document declares a document type reads its prolog
+    // before the scanner reads the text again: a pass of its own, charged for
+    // what it read, so a long prolog is not read for free.
+    // The same comment before the root and after it: the scanner's work is the
+    // same, and only the comment in the prolog is read to find a document type.
+    let comment = format!("<!--{}-->", "c".repeat(4000));
+    let in_prolog = format!("{comment}<root/>");
+    let after_root = format!("<root/>{comment}");
+    let unbounded = ParseBudget::new(
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    );
+    let work = |xml: &str, budget: ParseBudget| {
+        let parsed = Document::parse_with_budget_reported(xml, None, budget);
+        (parsed.outcome, parsed.usage.parse_work_bytes)
+    };
+    let (outcome, scanned_only) = work(&after_root, unbounded);
+    outcome.expect("unbounded parse succeeds");
+    let (outcome, with_prolog) = work(&in_prolog, unbounded);
+    outcome.expect("unbounded parse succeeds");
+    assert_eq!(with_prolog, scanned_only + comment.len());
+    // Work that admits the scanner's pass but not the prolog's before it is refused.
+    let (short, _) = work(&in_prolog, unbounded.with_parse_work_bytes(scanned_only));
+    assert!(
+        matches!(
+            short,
+            Err(Error::Budget {
+                kind: BudgetKind::ParseWorkBytes,
+                ..
+            })
+        ),
+        "the prolog's pass and the scanner's do not both fit"
+    );
+}
+
+#[test]
+fn a_prolog_read_that_finds_malformed_markup_is_parser_work() {
+    // A prolog scan that reads to the end before it finds a comment, an
+    // instruction or a document type unterminated has done that pass: its
+    // XML error reports the work, so a caller that recovers from it and reads
+    // again pays for every read.
+    let unbounded = ParseBudget::new(
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    );
+    for xml in [
+        format!("<!--{}", "c".repeat(4000)),
+        format!("<?pi {}", "c".repeat(4000)),
+        format!("<!DOCTYPE r [{}", "c".repeat(4000)),
+    ] {
+        let parsed = Document::parse_with_budget_reported(&xml, None, unbounded);
+        assert!(matches!(parsed.outcome, Err(Error::Xml(_))), "{xml:.16}");
+        assert!(
+            parsed.usage.parse_work_bytes >= xml.len(),
+            "{xml:.16}: {} of {}",
+            parsed.usage.parse_work_bytes,
+            xml.len()
+        );
+        // Work that does not admit that read refuses it as parser work.
+        let short =
+            Document::parse_with_budget(&xml, None, unbounded.with_parse_work_bytes(xml.len() - 1));
+        assert!(
+            matches!(
+                short,
+                Err(Error::Budget {
+                    kind: BudgetKind::ParseWorkBytes,
+                    ..
+                })
+            ),
+            "{xml:.16}: {short:?}"
+        );
+    }
+}
+
+#[test]
+fn an_inherited_count_that_cannot_grow_is_refused_as_the_component_limit() {
+    // A caller may pass any inherited count; one the stylesheet's own
+    // xml:base cannot add to is past every component limit, and is refused
+    // as that limit rather than overflowing.
+    let stylesheet = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xml:base="b/"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet>"#;
+    let compiled = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 16, 256, 4 << 20),
+    )
+    .base_components(usize::MAX)
+    .compile(stylesheet, Some("https://example.org/a/"));
+    assert!(
+        matches!(
+            compiled,
+            Err(Error::Budget {
+                kind: BudgetKind::XmlBaseComponents,
+                ..
+            })
+        ),
+        "{compiled:?}"
+    );
+}
+
+#[test]
+fn a_static_base_the_uri_serializer_lengthens_compiles() {
+    // Resolution serializes a URI with each non-ASCII byte percent-encoded
+    // (RFC 3986 section 2.1), so the resolved base is longer than its base and
+    // reference together; compiling it is admitted, not a broken accounting.
+    let stylesheet = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xml:base="éé/"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet>"#;
+    let compiled = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 16, 256, 4 << 20),
+    )
+    .compile(stylesheet, Some("https://example.org/a/"));
+    assert!(compiled.is_ok(), "{:?}", compiled.err());
+}
+
+/// Runs `stylesheet`, compiled under an inherited `xml:base` count no
+/// refinement can add to, over `source`.
+fn run_under_an_exhausted_base_count(stylesheet: &str, source: &str) -> Result<(), Error> {
+    let compiled = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 16, 256, 4 << 20),
+    )
+    .base_components(usize::MAX)
+    .compile(stylesheet, Some("https://example.org/a/"))
+    .expect("a stylesheet without its own xml:base compiles under any count");
+    let document = Document::parse(source, None).expect("source parses");
+    compiled
+        .execute_reported(
+            &document,
+            &Parameters::new(),
+            ExecutionEnvironment::new(Arc::new(NoResolver)),
+            ExecutionOptions {
+                budget: execution_budget(source.len()),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .outcome
+        .map(drop)
+}
+
+#[test]
+fn a_computed_base_whose_count_cannot_grow_is_refused_as_the_component_limit() {
+    // The instruction's base carries the caller's count; an xml:base the
+    // execution adds to its result element cannot add one to it, and is
+    // refused as the component limit rather than overflowing.
+    let outcome = run_under_an_exhausted_base_count(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><xsl:element name="out"><xsl:attribute name="xml:base">c/</xsl:attribute></xsl:element></xsl:template></xsl:stylesheet>"#,
+        "<doc/>",
+    );
+    assert!(
+        matches!(
+            outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::XmlBaseComponents,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_copied_base_whose_count_cannot_grow_is_refused_as_the_component_limit() {
+    // A top-level copy's xml:base continues the copy instruction's count; one
+    // that cannot grow is refused as the component limit.
+    let outcome = run_under_an_exhausted_base_count(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><xsl:copy-of select="/doc"/></xsl:template></xsl:stylesheet>"#,
+        r#"<doc xml:base="s/"/>"#,
+    );
+    assert!(
+        matches!(
+            outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::XmlBaseComponents,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+/// The `XPath` operations a filter over `items` linked documents spends.
+fn linked_documents_filter_operations(items: usize) -> usize {
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(/doc/item[document(string(@href))/*])"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let resolver = Arc::new(MemoryResolver::default());
+    let mut source = String::from("<doc>");
+    for item in 0..items {
+        resolver
+            .resources
+            .lock()
+            .expect("test resolver mutex is not poisoned")
+            .insert(format!("d{item}.xml"), "<d/>".into());
+        write!(source, "<item href='d{item}.xml'/>").expect("a String takes writes");
+    }
+    source.push_str("</doc>");
+    let mut budget = execution_budget(source.len());
+    budget.external_documents = items;
+    let reported = stylesheet.execute_reported(
+        &Document::parse(&source, None).expect("source parses"),
+        &Parameters::new(),
+        ExecutionEnvironment::new(resolver),
+        ExecutionOptions {
+            budget,
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    let result = reported.outcome.expect("the filter runs");
+    assert_eq!(result.serialized.bytes, items.to_string().into_bytes());
+    reported.usage.xpath_operations
+}
+
+#[test]
+fn a_filter_reads_its_items_documents_in_one_pass() {
+    // Every candidate of a predicate is evaluated, so the reads all of them
+    // wait for are queued in one pass: doubling the items doubles the work,
+    // where evaluating the filter again from its start at each read
+    // quadrupled it.
+    let hundred = linked_documents_filter_operations(100);
+    let two_hundred = linked_documents_filter_operations(200);
+    assert!(
+        two_hundred < 3 * hundred,
+        "100 items: {hundred} operations, 200 items: {two_hundred}"
+    );
+}
+
+#[test]
+fn a_candidates_refusal_is_not_lost_to_anothers_pending_read() {
+    // One candidate of a predicate waits for an unloaded document, the next
+    // uses a loaded one the resolver refuses this time: the refusal ends the
+    // evaluation, rather than the queued read loading and the expression
+    // running again, where the resolver would allow the use.
+    struct RefusesOnce {
+        documents: CountingResolver,
+        retained_uses: AtomicUsize,
+    }
+    impl Resolver for RefusesOnce {
+        fn authorize(&self, access: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            // The variable's load and use take the first two uses; the
+            // third is the predicate's, made beside good.xml's pending read.
+            if let ResourceAccess::Retained { request, .. } = access
+                && request.uri == "deny.xml"
+                && self.retained_uses.fetch_add(1, Ordering::Relaxed) == 2
+            {
+                return Err(access.denied(AccessDenialReason::Revoked));
+            }
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            self.documents.resolve(request)
+        }
+    }
+    let resolver = Arc::new(RefusesOnce {
+        documents: CountingResolver::default(),
+        retained_uses: AtomicUsize::new(0),
+    });
+    for name in ["good.xml", "deny.xml"] {
+        resolver
+            .documents
+            .resources
+            .lock()
+            .expect("test resolver mutex is not poisoned")
+            .insert(name.into(), "<d/>".into());
+    }
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:variable name="loaded" select="document('deny.xml')"/><xsl:value-of select="count($loaded)"/>|<xsl:value-of select="count(/doc/item[document(string(@href))])"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let source = "<doc><item href='good.xml'/><item href='deny.xml'/></doc>";
+    let outcome = stylesheet.execute(
+        &Document::parse(source, None).expect("source parses"),
+        &Parameters::new(),
+        resolver.clone(),
+        ExecutionOptions {
+            budget: execution_budget(source.len()),
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    assert!(
+        matches!(
+            outcome,
+            Err(Error::ResourceAccessDenied {
+                reason: AccessDenialReason::Revoked,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_loaded_documents_parse_draws_on_the_work_ceiling() {
+    // The caller pays for parsing a document() target from the same remainder as
+    // for executing: under a ceiling below their sum the execution is refused
+    // before it has done all of its own work, not admitted in full beside the parse.
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:template match="/"><out><xsl:for-each select="document('names.xml')//name"><n/></xsl:for-each></out></xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    let names = format!("<names>{}</names>", "<name>a</name>".repeat(2000));
+    let resolver = Arc::new(MemoryResolver::default());
+    resolver
+        .resources
+        .lock()
+        .expect("test resolver mutex is not poisoned")
+        .insert("names.xml".into(), names);
+    let source = Document::parse("<doc/>", None).expect("source parses");
+    let run = |ceiling: usize| {
+        stylesheet.execute_reported(
+            &source,
+            &Parameters::new(),
+            ExecutionEnvironment::new(Arc::clone(&resolver)).with_work_ceiling(ceiling),
+            ExecutionOptions {
+                budget: execution_budget("<doc/>".len()),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+    };
+    let unbounded = run(usize::MAX);
+    assert!(unbounded.outcome.is_ok(), "{:?}", unbounded.outcome);
+    let usage = unbounded.usage;
+    let execution = usage.xpath_evaluations
+        + usage.xpath_operations
+        + usage.extension_operations
+        + usage.pattern_evaluations
+        + usage.template_applications
+        + usage.sort_comparisons
+        + usage.key_entries
+        + usage.result_nodes
+        + usage.messages
+        + usage.serialized_bytes;
+    let parse = usage.parse_work_bytes;
+    assert!(parse > 0, "the target was parsed");
+    assert!(
+        run(execution + parse).outcome.is_ok(),
+        "the exact total fits"
+    );
+    // Enough for either the execution or the parse, not for both.
+    let refused = run(execution.max(parse) + execution.min(parse) / 2);
+    assert!(
+        matches!(
+            refused.outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                ..
+            })
+        ),
+        "the ceiling below execution and parse together admitted the run"
+    );
+}
+
+#[test]
 fn the_work_ceiling_stops_an_xpath_evaluation_while_it_runs() {
     // One XPath expression can scan the whole source. Under a small ceiling it is
     // refused as it crosses it, not after the whole scan has run.
@@ -421,6 +784,64 @@ fn the_work_ceiling_bounds_every_kind_together() {
             + admitted.messages
             + admitted.serialized_bytes
             < total
+    );
+}
+
+#[test]
+fn the_work_ceiling_bounds_xml_base_resolution_too() {
+    // Resolving xml:base is work the caller pays for from the same remainder
+    // as executing: an execution whose other work alone fits the ceiling is
+    // refused when its xml:base resolution takes it past, and fits exactly
+    // with that resolution counted.
+    let stylesheet = compile(&format!(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:template match="/"><out><xsl:for-each select="//i"><xsl:element name="e"><xsl:attribute name="xml:base">{}</xsl:attribute></xsl:element></xsl:for-each></out></xsl:template>
+           </xsl:stylesheet>"#,
+        "segment/".repeat(25)
+    ));
+    let xml = format!("<root>{}</root>", "<i/>".repeat(20));
+    let source = Document::parse(&xml, None).expect("source parses");
+    let run = |ceiling: usize| {
+        stylesheet.execute_reported(
+            &source,
+            &Parameters::new(),
+            ExecutionEnvironment::new(Arc::new(NoResolver)).with_work_ceiling(ceiling),
+            ExecutionOptions {
+                budget: execution_budget(xml.len()),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+    };
+    let unbounded = run(usize::MAX);
+    assert!(unbounded.outcome.is_ok());
+    let usage = unbounded.usage;
+    let other = usage.xpath_evaluations
+        + usage.xpath_operations
+        + usage.extension_operations
+        + usage.pattern_evaluations
+        + usage.template_applications
+        + usage.sort_comparisons
+        + usage.key_entries
+        + usage.result_nodes
+        + usage.messages
+        + usage.serialized_bytes
+        + usage.parse_work_bytes;
+    assert!(usage.xml_base_bytes > 0);
+    assert!(
+        run(other + usage.xml_base_bytes).outcome.is_ok(),
+        "the exact total fits"
+    );
+    assert!(
+        matches!(
+            run(other).outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                ..
+            })
+        ),
+        "{other} units of other work leave no room for {} of xml:base",
+        usage.xml_base_bytes
     );
 }
 
@@ -9981,6 +10402,1064 @@ fn document_fragments_share_one_physical_resource_cache_entry() {
         .expect("document views resolve");
     assert_eq!(result.serialized.bytes, b"1");
     assert_eq!(resolver.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_module_base_nothing_compiled_keeps_is_released() {
+    // Each inclusion of a module resolves the module's base URI for its
+    // compilation. An empty module compiles to nothing that keeps that URI,
+    // so the storage it held is released with the module, and including it
+    // again costs no more than the inclusion itself, not the URI once more.
+    /// Serves an empty module under a long canonical URI.
+    struct LongBase(String);
+    impl Resolver for LongBase {
+        fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            Ok(())
+        }
+        fn resolve(&self, _: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            Ok(ResolvedResource {
+                canonical_uri: self.0.clone(),
+                identity: ResourceIdentity("e.xsl".into()),
+                bytes: br#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#
+                    .to_vec(),
+                media_type: Some("application/xml".into()),
+                encoding: Some("UTF-8".into()),
+            })
+        }
+    }
+    let least_owned = |includes: usize, long: &str| {
+        let principal = format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">{}<xsl:template match="/"/></xsl:stylesheet>"#,
+            r#"<xsl:include href="e.xsl"/>"#.repeat(includes)
+        );
+        let compiles = |owned: usize| {
+            Compiler::new(
+                Arc::new(LongBase(long.to_owned())),
+                CompileBudget::new(1 << 20, 8, 256, owned),
+            )
+            .compile(&principal, Some("memory:main.xsl"))
+            .map(drop)
+        };
+        let (mut refused, mut admitted) = (0, 8 << 20);
+        if let Err(error) = compiles(admitted) {
+            panic!("{includes} inclusions do not compile: {error}");
+        }
+        while admitted - refused > 1 {
+            let middle = refused + (admitted - refused) / 2;
+            if compiles(middle).is_ok() {
+                admitted = middle;
+            } else {
+                refused = middle;
+            }
+        }
+        admitted
+    };
+    let more = |base: &str| least_owned(32, base) - least_owned(1, base);
+    let short = "memory:p/e.xsl";
+    let long = format!("memory:{}/e.xsl", "p".repeat(16 * 1024));
+    let (with_short, with_long) = (more(short), more(&long));
+    assert!(
+        with_long.abs_diff(with_short) < long.len(),
+        "31 more inclusions need {with_long} more owned bytes under a {}-byte base \
+         and {with_short} under a {}-byte one",
+        long.len(),
+        short.len()
+    );
+}
+
+#[test]
+fn copies_of_an_inherited_base_count_against_the_compile_budget() {
+    // Each node of the stylesheet's semantic document keeps its own copy of
+    // the base URI it inherits. Under one long xml:base those copies are
+    // storage the compile holds, so its owned-byte limit refuses them rather
+    // than letting them grow past it.
+    let stylesheet = |base: &str| {
+        let mut templates = String::new();
+        for index in 0..256 {
+            templates.push_str(r#"<xsl:template name="t"#);
+            templates.push_str(&index.to_string());
+            templates.push_str(r#""/>"#);
+        }
+        format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xml:base="{base}">{templates}</xsl:stylesheet>"#
+        )
+    };
+    let compile = |base: &str| {
+        Compiler::new(
+            Arc::new(CountingResolver::default()),
+            CompileBudget::new(1 << 20, 8, 256, 4 << 20),
+        )
+        .compile(&stylesheet(base), Some("memory:main.xsl"))
+    };
+    compile("https://example.org/short/").expect("short bases fit the compile");
+    let long = format!("https://example.org/{}/", "p".repeat(64 * 1024));
+    let refused = compile(&long);
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::OwnedBytes,
+                ..
+            })
+        ),
+        "{:?}",
+        refused.err()
+    );
+}
+
+/// The text `select` gives over a source document, with `a.xml` and `b.xml`
+/// granted.
+fn value_with_granted_documents(select: &str) -> Result<String, Error> {
+    reads_with_granted_documents(select).0
+}
+
+/// As [`value_with_granted_documents`], with the number of resources read.
+fn reads_with_granted_documents(select: &str) -> (Result<String, Error>, usize) {
+    reads_within(select, execution_budget(1024))
+}
+
+/// As [`reads_with_granted_documents`], under `budget`.
+fn reads_within(select: &str, budget: ExecutionBudget) -> (Result<String, Error>, usize) {
+    let resolver = Arc::new(CountingResolver::default());
+    {
+        let mut resources = resolver.resources.lock().expect("resolver mutex");
+        resources.insert("a.xml".into(), "<a/>".into());
+        resources.insert("b.xml".into(), "<b/>".into());
+    }
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        &format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common" xmlns:dyn="http://exslt.org/dynamic" xmlns:saxon="http://icl.com/saxon" xmlns:str="http://exslt.org/strings"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="{select}"/></xsl:template></xsl:stylesheet>"#
+        ),
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let result = stylesheet.execute(
+        &Document::parse("<source/>", None).expect("source parses"),
+        &Parameters::new(),
+        resolver.clone(),
+        ExecutionOptions {
+            budget,
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    let value = result
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+    (value, resolver.calls.load(Ordering::Relaxed))
+}
+
+#[test]
+fn an_extension_result_is_created_once_across_document_reads() {
+    // Each document() read the expression reaches stops it and runs it again;
+    // the str:split() it already completed keeps its token nodes rather than
+    // creating and charging them on every run. Its one token (two result
+    // nodes) and the output text fit three result nodes only when the split
+    // runs once, whatever the number of reads.
+    let select = "concat(str:split('a', ' '), document('a.xml'), document('b.xml'))";
+    let (value, reads) = reads_within(
+        select,
+        ExecutionBudget {
+            result_nodes: 3,
+            ..execution_budget(1024)
+        },
+    );
+    assert_eq!(value.ok().as_deref(), Some("a"), "{select}");
+    assert_eq!(reads, 2);
+}
+
+/// `select` with `a.xml` and `b.xml` granted, under a stylesheet defining
+/// `my:one()` as 1 and reading through `resolver`.
+fn with_my_one<R: Resolver + 'static>(select: &str, resolver: Arc<R>) -> Result<String, Error> {
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        &format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:exsl="http://exslt.org/common" xmlns:dyn="http://exslt.org/dynamic" extension-element-prefixes="func"><func:function name="my:one"><func:result select="1"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="{select}"/></xsl:template></xsl:stylesheet>"#
+        ),
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver,
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"))
+}
+
+#[test]
+fn a_deferred_extensions_function_call_keeps_its_place() {
+    // An extension deferred until a document() read is prepared again after
+    // it; a later extension's stylesheet-function call prepared meanwhile
+    // does not take the place the deferred one's call replays in.
+    let resolver = granted_documents();
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:exsl="http://exslt.org/common" extension-element-prefixes="func"><func:function name="my:one"><xsl:param name="x"/><func:result select="name($x/*)"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="concat(exsl:node-set(my:one(document('a.xml'))), '|', exsl:node-set(my:one(/)))"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let output = stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver,
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+    // Each call's result names its own argument's element, so a call
+    // replayed in the other's place shows.
+    assert_eq!(output.as_deref().ok(), Some("a|source"), "{output:?}");
+}
+
+/// The output and messages of `select` under a stylesheet defining `my:one`
+/// (the name of its argument's element), `my:said` (a message, then "said")
+/// and `my:read` (a message, then a count of `b.xml`), with `a.xml` and
+/// `b.xml` granted through `resolver`.
+fn with_functions(
+    select: &str,
+    resolver: Arc<CountingResolver>,
+) -> Result<(String, Vec<String>), Error> {
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        &format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:exsl="http://exslt.org/common" extension-element-prefixes="func"><func:function name="my:one"><xsl:param name="x"/><func:result select="name($x/*)"/></func:function><func:function name="my:said"><xsl:param name="x"/><xsl:message>said</xsl:message><func:result select="'said'"/></func:function><func:function name="my:read"><xsl:param name="x"/><xsl:message>read</xsl:message><func:result select="count(document('b.xml'))"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="{select}"/></xsl:template></xsl:stylesheet>"#
+        ),
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver,
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .map(|result| {
+            (
+                String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"),
+                result
+                    .messages
+                    .into_iter()
+                    .map(|message| message.content)
+                    .collect(),
+            )
+        })
+}
+
+#[test]
+fn a_stylesheet_function_runs_once_across_a_deferred_extension() {
+    // An extension deferred until a document() read, and another extension
+    // calling a function that emits a message: each function call runs once,
+    // whichever call completes first, so the message is emitted once.
+    let (output, messages) = with_functions(
+        "concat(exsl:node-set(my:one(document('a.xml'))), '|', exsl:node-set(my:said(/)))",
+        granted_documents(),
+    )
+    .expect("the expression evaluates");
+    assert_eq!(output, "a|said");
+    assert_eq!(messages, ["said"]);
+}
+
+#[test]
+fn an_unreached_extensions_function_is_not_called() {
+    // The right operand of `true() or ...` is never evaluated: a function
+    // its extension argument calls does not run, so the document() in its
+    // body is not read and its message is not emitted.
+    let resolver = granted_documents();
+    let (output, messages) = with_functions(
+        "true() or boolean(exsl:node-set(my:read(/)))",
+        resolver.clone(),
+    )
+    .expect("the expression evaluates");
+    assert_eq!(output, "true");
+    assert_eq!(messages, Vec::<String>::new());
+    assert_eq!(resolver.calls.load(Ordering::Relaxed), 0);
+}
+
+fn granted_documents() -> Arc<CountingResolver> {
+    let resolver = Arc::new(CountingResolver::default());
+    {
+        let mut resources = resolver.resources.lock().expect("resolver mutex");
+        resources.insert("a.xml".into(), "<a/>".into());
+        resources.insert("b.xml".into(), "<b/>".into());
+    }
+    resolver
+}
+
+#[test]
+fn a_literal_base_that_wins_over_an_attribute_sets_is_the_elements_base() {
+    // A literal element's own xml:base replaces the one its attribute set
+    // wrote, so the element's base URI is the literal one: a document()
+    // relative to it resolves against /literal/, not the set's /set/.
+    #[derive(Default)]
+    struct Bases(Mutex<Vec<Option<String>>>);
+    impl Resolver for Bases {
+        fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            self.0
+                .lock()
+                .expect("the resolver's own record")
+                .push(request.base_uri.map(str::to_owned));
+            Err(Error::ResourceNotFound {
+                uri: request.uri.into(),
+            })
+        }
+    }
+    let resolver = Arc::new(Bases::default());
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common"><xsl:output method="text"/><xsl:attribute-set name="s"><xsl:attribute name="xml:base">https://example.org/set/</xsl:attribute></xsl:attribute-set><xsl:variable name="v"><out xml:base="https://example.org/literal/" xsl:use-attribute-sets="s"/></xsl:variable><xsl:template match="/"><xsl:value-of select="count(document('x.xml', exsl:node-set($v)/out))"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    // A missing document is the empty node-set.
+    stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the stylesheet runs");
+    assert_eq!(
+        *resolver.0.lock().expect("the resolver's own record"),
+        [Some("https://example.org/literal/".to_owned())]
+    );
+}
+
+#[test]
+fn an_attribute_set_leaves_the_base_later_attributes_refine() {
+    // The base an attribute set's xml:base refines is the one before the
+    // element's own; once the sets are applied, an xml:base the element's
+    // content writes refines the element's literal base, as it does without
+    // the sets. An empty set changes nothing.
+    #[derive(Default)]
+    struct Bases(Mutex<Vec<Option<String>>>);
+    impl Resolver for Bases {
+        fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            self.0
+                .lock()
+                .expect("the resolver's own record")
+                .push(request.base_uri.map(str::to_owned));
+            Err(Error::ResourceNotFound {
+                uri: request.uri.into(),
+            })
+        }
+    }
+    let base_with = |sets: &str| {
+        let resolver = Arc::new(Bases::default());
+        let stylesheet = Compiler::new(
+            resolver.clone(),
+            CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+        )
+        .compile(
+            &format!(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common"><xsl:output method="text"/><xsl:attribute-set name="s"/><xsl:variable name="v"><out xml:base="https://example.org/literal/"{sets}><xsl:attribute name="xml:base">child/</xsl:attribute></out></xsl:variable><xsl:template match="/"><xsl:value-of select="count(document('x.xml', exsl:node-set($v)/out))"/></xsl:template></xsl:stylesheet>"#
+            ),
+            Some("memory:main.xsl"),
+        )
+        .expect("stylesheet compiles");
+        // A missing document is the empty node-set.
+        stylesheet
+            .execute(
+                &Document::parse("<source/>", None).expect("source parses"),
+                &Parameters::new(),
+                resolver.clone(),
+                ExecutionOptions {
+                    budget: execution_budget(1024),
+                    initial_mode: None,
+                    initial_template: None,
+                },
+            )
+            .expect("the stylesheet runs");
+        resolver
+            .0
+            .lock()
+            .expect("the resolver's own record")
+            .clone()
+    };
+    // XSLT 1.0 section 3.2: the computed value refines the base of the
+    // creating instruction, which the literal xml:base is part of.
+    let expected = [Some("https://example.org/literal/child/".to_owned())];
+    assert_eq!(base_with(""), expected);
+    assert_eq!(base_with(r#" xsl:use-attribute-sets="s""#), expected);
+}
+
+#[test]
+fn a_match_pattern_reads_relative_to_its_stylesheet() {
+    // A document() in a match pattern's predicate resolves against the
+    // pattern's stylesheet, as the same call in a select does (XSLT 1.0
+    // section 12.1); two modules with the same pattern text each read
+    // relative to their own.
+    #[derive(Default)]
+    struct Bases(Mutex<Vec<(String, Option<String>)>>);
+    impl Resolver for Bases {
+        fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            if request.uri == "module.xsl" {
+                return Ok(ResolvedResource {
+                    canonical_uri: "memory:dir/module.xsl".into(),
+                    identity: ResourceIdentity("module.xsl".into()),
+                    bytes: br#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="item[document('lookup.xml')]" mode="m">module</xsl:template></xsl:stylesheet>"#.to_vec(),
+                    media_type: Some("application/xml".into()),
+                    encoding: Some("UTF-8".into()),
+                });
+            }
+            self.0
+                .lock()
+                .expect("the resolver's own record")
+                .push((request.uri.to_owned(), request.base_uri.map(str::to_owned)));
+            Err(Error::ResourceNotFound {
+                uri: request.uri.into(),
+            })
+        }
+    }
+    let resolver = Arc::new(Bases::default());
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:import href="module.xsl"/><xsl:output method="text"/><xsl:template match="item[document('lookup.xml')]">main</xsl:template><xsl:template match="/"><xsl:apply-templates select="//item"/><xsl:apply-templates select="//item" mode="m"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    // A missing document is the empty node-set, so neither template matches.
+    stylesheet
+        .execute(
+            &Document::parse("<doc><item/></doc>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the stylesheet runs");
+    let bases: std::collections::BTreeSet<_> = resolver
+        .0
+        .lock()
+        .expect("the resolver's own record")
+        .iter()
+        .map(|(_, base)| base.clone())
+        .collect();
+    assert_eq!(
+        bases,
+        std::collections::BTreeSet::from([
+            Some("memory:main.xsl".to_owned()),
+            Some("memory:dir/module.xsl".to_owned()),
+        ])
+    );
+}
+
+#[test]
+fn a_read_waits_for_no_variable_bound_nowhere() {
+    // A dynamic evaluation naming a variable bound nowhere fails to its
+    // empty result; nothing can initialize that variable, so a document()
+    // read after it is made, not discarded as provisional.
+    let resolver = granted_documents();
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="concat(string(dyn:evaluate(/source/expr)), count(document('a.xml')))"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let output = stylesheet
+        .execute(
+            &Document::parse("<source><expr>$absent</expr></source>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+    assert_eq!(output.as_deref().ok(), Some("1"), "{output:?}");
+    assert_eq!(resolver.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_read_waits_for_the_variables_a_dynamic_evaluation_asked_for() {
+    // A dynamic evaluation naming a global not initialized yet gives an empty
+    // result in its place, so what the attempt reached after it is
+    // provisional: the variable is initialized and the expression evaluated
+    // again before any document it asked for is read.
+    let resolver = granted_documents();
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic"><xsl:output method="text"/><xsl:variable name="early" select="not(dyn:evaluate('$later')) and boolean(document('a.xml'))"/><xsl:variable name="later" select="'ready'"/><xsl:template match="/"><xsl:value-of select="$early"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let value = stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+    assert_eq!(value.ok().as_deref(), Some("false"));
+    assert_eq!(resolver.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_nested_evaluation_replays_from_where_it_was_entered() {
+    // A dynamic evaluation nested in a preparation that already replayed a
+    // stylesheet function call starts its replay there, not from the start,
+    // so the calls before it are not replayed twice nor miscounted.
+    assert_eq!(
+        with_my_one(
+            "concat(exsl:object-type(my:one()), dyn:evaluate('1'))",
+            granted_documents()
+        )
+        .ok()
+        .as_deref(),
+        Some("number1")
+    );
+}
+
+#[test]
+fn an_extension_result_awaiting_a_stylesheet_function_is_prepared_again() {
+    // dyn:evaluate() gives an empty result while the function it calls is
+    // being computed; a document() read stopping the expression meanwhile
+    // must not keep that provisional result in place of the function's.
+    assert_eq!(
+        with_my_one(
+            "concat(dyn:evaluate('my:one()'), count(document('a.xml')))",
+            granted_documents()
+        )
+        .ok()
+        .as_deref(),
+        Some("11")
+    );
+}
+
+#[test]
+fn an_extension_result_over_a_revoked_document_is_refused() {
+    // A resolver may revoke a resource between reads; an extension result
+    // computed from it is authorized again on the run after the next read,
+    // as a fresh document() call is, not reused.
+    #[derive(Default)]
+    struct Revoking {
+        /// Whether reading b.xml revokes a.xml; without it the resolver is
+        /// the control the same expression succeeds under.
+        revokes: bool,
+        second_read: std::sync::atomic::AtomicBool,
+    }
+    impl Resolver for Revoking {
+        fn authorize(&self, access: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            let uri = match access {
+                ResourceAccess::Request(request) | ResourceAccess::Retained { request, .. } => {
+                    request.uri.to_owned()
+                }
+                ResourceAccess::Dependency(identity) => identity.0.clone(),
+            };
+            if self.revokes && uri == "a.xml" && self.second_read.load(Ordering::Relaxed) {
+                return Err(access.denied(xml_sec_xslt::AccessDenialReason::Revoked));
+            }
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            if request.uri == "b.xml" {
+                self.second_read.store(true, Ordering::Relaxed);
+            }
+            Ok(ResolvedResource {
+                canonical_uri: format!("memory:{}", request.uri),
+                identity: ResourceIdentity(request.uri.into()),
+                bytes: b"<r/>".to_vec(),
+                media_type: Some("application/xml".into()),
+                encoding: Some("UTF-8".into()),
+            })
+        }
+    }
+    let select = "concat(count(exsl:node-set(document('a.xml'))), count(document('b.xml')))";
+    assert_eq!(
+        with_my_one(select, Arc::new(Revoking::default()))
+            .ok()
+            .as_deref(),
+        Some("11")
+    );
+    let result = with_my_one(
+        select,
+        Arc::new(Revoking {
+            revokes: true,
+            ..Revoking::default()
+        }),
+    );
+    assert!(
+        matches!(
+            &result,
+            Err(Error::ResourceAccessDenied {
+                resource,
+                reason: xml_sec_xslt::AccessDenialReason::Revoked,
+            }) if resource == "a.xml"
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn an_extension_result_over_the_stylesheet_document_is_kept() {
+    // document('') reads the stylesheet itself, which no resolver authorizes,
+    // so an extension result over it is kept across a later read as one over
+    // the source is: its one token (two result nodes) and the output text fit
+    // three result nodes only when the split runs once.
+    let select =
+        "concat(str:split(string(document('')/*/@version), ' '), count(document('a.xml')))";
+    let (value, reads) = reads_within(
+        select,
+        ExecutionBudget {
+            result_nodes: 3,
+            ..execution_budget(1024)
+        },
+    );
+    assert_eq!(value.ok().as_deref(), Some("1.01"), "{select}");
+    assert_eq!(reads, 1);
+}
+
+#[test]
+fn a_kept_extension_result_keeps_the_stylesheet_function_calls_in_order() {
+    // A stylesheet function called while preparing a kept extension result is
+    // not called again on the later runs, which pass over its recorded result
+    // so the function called after it still matches its own.
+    let resolver = Arc::new(CountingResolver::default());
+    {
+        let mut resources = resolver.resources.lock().expect("resolver mutex");
+        resources.insert("a.xml".into(), "<a/>".into());
+        resources.insert("b.xml".into(), "<b/>".into());
+    }
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:str="http://exslt.org/strings" extension-element-prefixes="func"><func:function name="my:words"><func:result select="'a b'"/></func:function><func:function name="my:tail"><func:result select="'!'"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="concat(count(str:split(my:words(), ' ')), count(document('a.xml')), count(document('b.xml')), my:tail())"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let result = stylesheet.execute(
+        &Document::parse("<source/>", None).expect("source parses"),
+        &Parameters::new(),
+        resolver.clone(),
+        ExecutionOptions {
+            budget: execution_budget(1024),
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    let value = result
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+    assert_eq!(value.ok().as_deref(), Some("211!"));
+    assert_eq!(resolver.calls.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn an_extension_argument_in_a_skipped_branch_reads_nothing() {
+    // An extension call's argument is read only when the evaluation reaches
+    // the call: a branch the expression skips asks for no resource.
+    for select in [
+        "true() or count(exsl:node-set(document('a.xml')))",
+        "false() and count(exsl:node-set(document('a.xml')))",
+        "true() or dyn:evaluate(&quot;count(document('a.xml'))&quot;)",
+        "true() or count(exsl:node-set(exsl:node-set(document('a.xml'))))",
+    ] {
+        let (value, reads) = reads_with_granted_documents(select);
+        assert_eq!(reads, 0, "{select}: {value:?}");
+        assert!(value.is_ok(), "{select}: {value:?}");
+    }
+    // A reached call still reads and sees the loaded nodes.
+    for select in [
+        "false() or count(exsl:node-set(document('a.xml'))/a) = 1",
+        "false() or dyn:evaluate(&quot;count(document('a.xml')/a)&quot;) = 1",
+        "false() or count(exsl:node-set(exsl:node-set(document('a.xml')))/a) = 1",
+    ] {
+        let (value, reads) = reads_with_granted_documents(select);
+        assert_eq!(value.ok().as_deref(), Some("true"), "{select}");
+        assert_eq!(reads, 1, "{select}");
+    }
+}
+
+#[test]
+fn a_refused_document_call_reads_none_of_its_members() {
+    // document() over a node-set asks for its first member's resource, then
+    // a later member's href is past the work admitted. That refusal is the
+    // evaluation's outcome: the member asked for before it is not read.
+    let resolver = Arc::new(CountingResolver::default());
+    resolver
+        .resources
+        .lock()
+        .expect("resolver mutex")
+        .insert("a.xml".into(), "<a/>".into());
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(document(/r/h))"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let source = format!("<r><h>a.xml</h><h>{}</h></r>", "x".repeat(100_000));
+    let result = stylesheet.execute(
+        &Document::parse(&source, None).expect("source parses"),
+        &Parameters::new(),
+        resolver.clone(),
+        ExecutionOptions {
+            budget: ExecutionBudget {
+                xpath_operations: 50_000,
+                ..execution_budget(1 << 20)
+            },
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    assert!(
+        matches!(result, Err(Error::Budget { .. })),
+        "{:?}",
+        result.map(drop)
+    );
+    assert_eq!(resolver.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_key_on_a_loaded_document_is_ready_before_a_later_read() {
+    // key() on a document the expression has just loaded has no index yet; the
+    // empty result it gives meanwhile must not decide which documents are
+    // read: the index is built first, and the branch the key satisfies reads
+    // nothing more.
+    let resolver = Arc::new(CountingResolver::default());
+    {
+        let mut resources = resolver.resources.lock().expect("resolver mutex");
+        resources.insert("a.xml".into(), r#"<r><item id="x"/></r>"#.into());
+        resources.insert("b.xml".into(), "<b/>".into());
+    }
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:key name="k" match="item" use="@id"/><xsl:template match="/"><xsl:value-of select="count(document('a.xml')/r/item[key('k', 'x') or document('b.xml')])"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let result = stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the key selects the item");
+    assert_eq!(result.serialized.bytes, b"1");
+    assert_eq!(
+        resolver.calls.load(Ordering::Relaxed),
+        1,
+        "b.xml is not read"
+    );
+}
+
+#[test]
+fn a_stored_expression_that_reads_a_document_is_evaluated() {
+    // saxon:eval takes the stored expression saxon:expression prepares. When
+    // preparing it stops at a document() read, saxon:eval stops there too and
+    // runs once the expression is prepared, instead of refusing the call.
+    let (value, reads) = reads_with_granted_documents(
+        "string(saxon:eval(saxon:expression(concat('1 + ', count(document('a.xml')/a)))))",
+    );
+    assert_eq!(value.ok().as_deref(), Some("2"));
+    assert_eq!(reads, 1);
+    // In a branch the expression skips, neither is prepared and nothing is read.
+    let (value, reads) = reads_with_granted_documents(
+        "true() or saxon:eval(saxon:expression(concat('1 + ', count(document('a.xml')/a))))",
+    );
+    assert_eq!(value.ok().as_deref(), Some("true"));
+    assert_eq!(reads, 0);
+}
+
+#[test]
+fn a_tokenized_input_stopped_at_a_read_returns_its_storage() {
+    // str:split converts its input before its delimiter. A delimiter that stops
+    // at a document() read not loaded yet must give that conversion back: a
+    // run whose documents load during the calls needs no more memory than one
+    // that loaded them first.
+    let documents = 16;
+    let resolver = Arc::new(CountingResolver::default());
+    {
+        let mut resources = resolver.resources.lock().expect("resolver mutex");
+        for index in 0..documents {
+            resources.insert(format!("d{index}.xml"), "<d>,</d>".into());
+        }
+    }
+    let mut source_xml = format!("<root><t>{}</t>", "x".repeat(64 * 1024));
+    for index in 0..documents {
+        source_xml.push_str("<u>d");
+        source_xml.push_str(&index.to_string());
+        source_xml.push_str(".xml</u>");
+    }
+    source_xml.push_str("</root>");
+    let source = Document::parse(&source_xml, None).expect("source parses");
+    let minimum = |preload: &str| {
+        let stylesheet = Compiler::new(
+            resolver.clone(),
+            CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+        )
+        .compile(
+            &format!(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:str="http://exslt.org/strings"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="{preload}"/><xsl:for-each select="/root/u"><xsl:value-of select="count(str:split(/root/t, string(document(.)/d)))"/></xsl:for-each></xsl:template></xsl:stylesheet>"#
+            ),
+            Some("memory:main.xsl"),
+        )
+        .expect("stylesheet compiles");
+        let succeeds = |owned_bytes| {
+            let mut budget = execution_budget(source_xml.len());
+            budget.external_documents = documents;
+            budget.owned_bytes = owned_bytes;
+            stylesheet
+                .execute(
+                    &source,
+                    &Parameters::new(),
+                    resolver.clone(),
+                    ExecutionOptions {
+                        budget,
+                        initial_mode: None,
+                        initial_template: None,
+                    },
+                )
+                .is_ok()
+        };
+        let (mut rejected, mut accepted) = (0, 1 << 26);
+        assert!(succeeds(accepted), "ample memory runs the transform");
+        while rejected + 1 < accepted {
+            let candidate = rejected + (accepted - rejected) / 2;
+            if succeeds(candidate) {
+                accepted = candidate;
+            } else {
+                rejected = candidate;
+            }
+        }
+        accepted
+    };
+    let preloaded = minimum("count(document(/root/u))");
+    let loaded_in_calls = minimum("''");
+    assert!(
+        loaded_in_calls < preloaded + 64 * 1024,
+        "preloaded {preloaded}, loaded in the calls {loaded_in_calls}"
+    );
+}
+
+#[test]
+fn an_extension_argument_loads_the_document_it_reads() {
+    // Extension arguments are evaluated before the call; a document() read in
+    // one is loaded and the argument evaluated with it, as anywhere else. The
+    // loaded nodes reach the extension's result, not an empty node-set.
+    assert_eq!(
+        value_with_granted_documents("exsl:object-type(document('a.xml'))")
+            .expect("the granted document loads"),
+        "node-set"
+    );
+    assert_eq!(
+        value_with_granted_documents("count(exsl:node-set(document('a.xml'))/a)")
+            .expect("the granted document loads"),
+        "1"
+    );
+}
+
+/// The fewest `XPath` operations `count(document(/root/u))` needs over a source
+/// naming `documents` distinct resources.
+fn minimum_xpath_operations_for_documents(documents: usize) -> usize {
+    let resolver = Arc::new(CountingResolver::default());
+    {
+        let mut resources = resolver.resources.lock().expect("resolver mutex");
+        for index in 0..documents {
+            resources.insert(format!("d{index}.xml"), "<d/>".into());
+        }
+    }
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(document(/root/u))"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let mut source_xml = String::from("<root>");
+    for index in 0..documents {
+        source_xml.push_str("<u>d");
+        source_xml.push_str(&index.to_string());
+        source_xml.push_str(".xml</u>");
+    }
+    source_xml.push_str("</root>");
+    let source = Document::parse(&source_xml, None).expect("source parses");
+    // Whether `operations` suffice: the expected count when they do, a refusal
+    // of the XPath operations budget when they do not, nothing else.
+    let succeeds = |operations| {
+        let mut budget = execution_budget(source_xml.len());
+        budget.external_documents = documents;
+        budget.xpath_operations = operations;
+        match stylesheet.execute(
+            &source,
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget,
+                initial_mode: None,
+                initial_template: None,
+            },
+        ) {
+            Ok(result) => {
+                assert_eq!(
+                    result.serialized.bytes,
+                    documents.to_string().into_bytes(),
+                    "{operations} operations"
+                );
+                true
+            }
+            Err(Error::Budget {
+                kind: BudgetKind::XPathOperations,
+                ..
+            }) => false,
+            Err(error) => panic!("{operations} operations: {error:?}"),
+        }
+    };
+    // A bound far above what either size needs: the search stays below it.
+    let mut accepted = 1 << 24;
+    assert!(succeeds(accepted), "the bound suffices");
+    let mut rejected = 0;
+    while rejected + 1 < accepted {
+        let candidate = rejected + (accepted - rejected) / 2;
+        if succeeds(candidate) {
+            accepted = candidate;
+        } else {
+            rejected = candidate;
+        }
+    }
+    accepted
+}
+
+#[test]
+fn one_document_call_loads_every_resource_its_argument_names() {
+    // The resources one document() call names are known once its argument is
+    // evaluated, so they load together: the work grows with their number, not
+    // with its square.
+    let few = minimum_xpath_operations_for_documents(8);
+    let many = minimum_xpath_operations_for_documents(64);
+    assert!(many < few * 16, "8 documents: {few}, 64 documents: {many}");
+}
+
+#[test]
+fn a_rejected_document_read_returns_its_bytes_to_the_budget() {
+    // dyn:evaluate recovers from a malformed external document. Each such read
+    // must return the resource and decoded bytes it held, so a run that
+    // repeats the read stays within a budget one read fits in.
+    let resolver = Arc::new(CountingResolver::default());
+    resolver
+        .resources
+        .lock()
+        .expect("resolver mutex")
+        .insert("bad.xml".into(), format!("<a>{}", "x".repeat(64 * 1024)));
+    let reads =
+        r#"<xsl:value-of select="dyn:evaluate(&quot;document('bad.xml')&quot;)"/>"#.repeat(16);
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        &format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic"><xsl:output method="text"/><xsl:template match="/">{reads}</xsl:template></xsl:stylesheet>"#
+        ),
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let mut budget = execution_budget(1024);
+    budget.external_documents = 64;
+    budget.owned_bytes = 2 << 20;
+    let result = stylesheet.execute(
+        &Document::parse("<source/>", None).expect("source parses"),
+        &Parameters::new(),
+        resolver.clone(),
+        ExecutionOptions {
+            budget,
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert_eq!(resolver.calls.load(Ordering::Relaxed), 16);
+}
+
+#[test]
+fn a_fragment_pointer_has_no_document_function() {
+    // The xpointer() scheme's function library is XPath's: a pointer selects
+    // within the document it was read from. It is refused as an unknown
+    // function even when the document it names is already loaded.
+    let refused = value_with_granted_documents(
+        "count(document('b.xml') | document('a.xml#xpointer(document(&quot;b.xml&quot;)/b)'))",
+    );
+    assert!(
+        matches!(&refused, Err(Error::Dynamic(message))
+            if message.contains("document") && !message.contains("read pending")),
+        "{refused:?}"
+    );
 }
 
 #[test]

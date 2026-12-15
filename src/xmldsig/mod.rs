@@ -158,6 +158,9 @@ pub use transforms::{
     XSLT_TRANSFORM_URI, XsltUsage, execute_transforms, execute_transforms_resuming,
     execute_transforms_with_policy, is_xslt_stylesheet_name, parse_transforms,
 };
+pub use transforms::{
+    StylesheetResource, StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
+};
 pub use trust::{KeyTrustEvidence, ResolvedVerificationKey, TrustedPublicKey, X509TrustEvidence};
 pub use types::{KeptInputs, NodeSet, TransformData, TransformError};
 pub use utc_facts::{LeapSecondsError, LeapSecondsList};

@@ -715,6 +715,7 @@ pub struct DecryptContext<'a> {
     external_resources: Option<&'a std::collections::BTreeMap<String, Vec<u8>>>,
     default_encryption_method: Option<DataEncryptionAlgorithm>,
     caller_transforms: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
+    stylesheet_resources: Option<&'a Arc<dyn crate::xmldsig::StylesheetResources>>,
 }
 
 /// One decryption operation, sharing its policy snapshot.
@@ -874,6 +875,7 @@ impl<'a> DecryptContext<'a> {
             external_resources: None,
             default_encryption_method: None,
             caller_transforms: None,
+            stylesheet_resources: None,
         }
     }
 
@@ -887,6 +889,20 @@ impl<'a> DecryptContext<'a> {
         callers: &'a dyn crate::xmldsig::caller::CallerTransforms,
     ) -> Self {
         self.caller_transforms = Some(callers);
+        self
+    }
+
+    /// Let the stylesheets of the operation's `CipherReference` XSLT
+    /// transforms read from `source` (`xsl:import`, `xsl:include`,
+    /// `document()`), at the external locations the policy's
+    /// [`UriPolicy::stylesheet_resources`](crate::policy::UriPolicy::stylesheet_resources)
+    /// admits, within the operation's external-resource limits.
+    #[must_use]
+    pub fn stylesheet_resources(
+        mut self,
+        source: &'a Arc<dyn crate::xmldsig::StylesheetResources>,
+    ) -> Self {
+        self.stylesheet_resources = Some(source);
         self
     }
 
@@ -1246,7 +1262,8 @@ impl<'a> DecryptContext<'a> {
         )?
         .with_operation(gate)
         .declining_recipients(recipients == Recipients::Skipped)
-        .with_callers(self.caller_transforms))
+        .with_callers(self.caller_transforms)
+        .with_stylesheet_resources(self.stylesheet_resources))
     }
 
     fn process_decryption_input<T>(
@@ -2482,12 +2499,16 @@ pub(super) fn resolve_nested_cipher_references<'a>(
             let node = origin.and_then(|id| document.get_node(id)).ok_or_else(|| {
                 XmlEncError::OperationPlan("unresolved foreign encrypted key origin".into())
             })?;
-            key.cipher_data = super::CipherData::Bytes(context.resolve_parsed(
-                cipher_reference_node(node)?,
-                uri,
-                transforms,
-                parse,
-            )?);
+            let node = cipher_reference_node(node)?;
+            // A listing discards the ciphertext: its reference is checked and
+            // listed, its transforms are not run, and it stands empty, as a
+            // missing resource does, so no later pass takes it up again.
+            key.cipher_data = super::CipherData::Bytes(if context.lists() {
+                context.check_parsed(node, uri, transforms)?;
+                Vec::new()
+            } else {
+                context.resolve_parsed(node, uri, transforms, parse)?
+            });
         }
         resolve_nested_cipher_references(
             &mut key.sources.encrypted_keys,

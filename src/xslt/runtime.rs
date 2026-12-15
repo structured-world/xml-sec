@@ -10,13 +10,14 @@ use icu_collator::{Collator, CollatorBorrowed, CollatorPreferences, options::Col
 use icu_locale::Locale;
 
 use super::budget::{
-    EXECUTION_RECURSION_DEPTH_CEILING, Meter, append_metered_string, reconcile_replacement_growth,
-    reserve_metered_string, reserve_retained_hash_map_slot, reserve_retained_hash_set_slot,
-    reserve_retained_vec_slot, reserve_temporary_vec_slot,
+    EXECUTION_RECURSION_DEPTH_CEILING, Meter, ParseWork, append_metered_string,
+    reconcile_replacement_growth, reserve_metered_string, reserve_retained_hash_map_slot,
+    reserve_retained_hash_set_slot, reserve_retained_vec_slot, reserve_temporary_vec_slot,
 };
 use super::compiler::{
     AttributeSet, AttributeValueTemplate, AvtPart, Expression, ExsltFunction, Instruction,
-    InstructionSequence, NameTest, NamespaceAlias, Sort, Stylesheet, Template, Variable,
+    InstructionSequence, NameTest, NamespaceAlias, Sort, StaticBase, Stylesheet, Template,
+    Variable,
 };
 use super::lexical::{
     is_ncname, is_xml_whitespace, trim_xml_whitespace, unicode_decimal_value, xpath_string_literal,
@@ -270,7 +271,10 @@ impl Stylesheet {
         options: &ExecutionOptions,
     ) -> Reported<Execution<'_>, ExecutionUsage> {
         let mut meter = match Meter::new(options.budget, source.source_bytes()) {
-            Ok(meter) => meter.with_work_ceiling(environment.work_ceiling),
+            Ok(meter) => meter
+                .with_work_ceiling(environment.work_ceiling)
+                .with_parse_work(environment.parse_work_bytes)
+                .with_xml_base(environment.xml_base),
             Err(error) => {
                 return Reported {
                     outcome: Err(error),
@@ -595,7 +599,26 @@ struct Execution<'a> {
     building_key_index_bytes: usize,
     attribute_insert_position: Option<usize>,
     attribute_protected_names: Option<ProtectedAttributeNames>,
+    /// The base the current result element had before an `xml:base`
+    /// attribute refined it, which a replacing `xml:base` refines in turn.
+    assigned_base: Option<AssignedBase>,
     result_is_temporary: bool,
+}
+
+/// A result element's base URI from its creating instruction (XSLT 1.0
+/// section 3.2), kept once an `xml:base` attribute replaced it: only the
+/// element receiving attributes can get another, so one is enough.
+struct AssignedBase {
+    element: NodeId,
+    creating: Option<String>,
+    /// The `xml:base` values `creating` was resolved from.
+    components: usize,
+}
+
+impl AssignedBase {
+    fn owned_bytes(&self) -> usize {
+        self.creating.as_ref().map_or(0, String::len)
+    }
 }
 
 struct ProtectedAttributeNames {
@@ -900,6 +923,7 @@ struct ResultTreeState {
     output_stack_reserved_owned_bytes: usize,
     attribute_insert_position: Option<usize>,
     attribute_protected_names: Option<ProtectedAttributeNames>,
+    assigned_base: Option<AssignedBase>,
     was_temporary: bool,
 }
 
@@ -1167,22 +1191,15 @@ impl<'a> Execution<'a> {
             building_key_index_bytes: 0,
             attribute_insert_position: None,
             attribute_protected_names: None,
+            assigned_base: None,
             result_is_temporary: false,
         };
-        state.evaluator.initialize_xslt(
-            Arc::clone(&stylesheet.decimal_formats),
-            Arc::clone(&stylesheet.function_names),
-            Arc::clone(&stylesheet.keys),
-            Arc::clone(&stylesheet.key_name_indices),
-        );
-        let PreparedParameters {
-            effective_globals,
-            source_remap:
-                SourceParameterRemap {
-                    mapping,
-                    owned_bytes,
-                },
-        } = prepared_parameters;
+        state.evaluator.initialize_xslt(stylesheet);
+        let effective_globals = prepared_parameters.effective_globals;
+        let SourceParameterRemap {
+            mapping,
+            owned_bytes,
+        } = prepared_parameters.source_remap;
         let initialized = state.initialize_globals(parameters, mapping.as_ref(), effective_globals);
         drop(mapping);
         state.meter.release_owned_bytes(owned_bytes);
@@ -1718,7 +1735,7 @@ impl<'a> Execution<'a> {
                     self.pop_mode();
                 }
                 TemplateTask::PopOutput => {
-                    self.output_stack.pop();
+                    self.pop_output_node();
                 }
                 TemplateTask::PushScope => self.push_scope()?,
                 TemplateTask::PopScope => {
@@ -2149,12 +2166,8 @@ impl<'a> Execution<'a> {
                         namespaces,
                         ..
                     } => {
-                        let target = self.push_xsl_copy_element(
-                            name,
-                            prefix,
-                            namespaces,
-                            base_uri.as_deref(),
-                        )?;
+                        let target =
+                            self.push_xsl_copy_element(name, prefix, namespaces, base_uri)?;
                         self.push_output_node(target)?;
                         self.apply_attribute_sets(
                             attribute_sets,
@@ -2685,7 +2698,10 @@ impl<'a> Execution<'a> {
                 namespaces: namespaces.into(),
                 attributes: vec![],
             },
-            base_uri.clone(),
+            (
+                base_uri.uri.as_deref().map(str::to_owned),
+                base_uri.components,
+            ),
         );
         self.meter
             .release_owned_bytes(namespace_reservation.saturating_add(namespace_clone_reservation));
@@ -2820,6 +2836,7 @@ impl<'a> Execution<'a> {
     ) -> Result<()> {
         let Instruction::LiteralElement {
             base_uri,
+            outer_base,
             name,
             prefix,
             attributes,
@@ -2856,15 +2873,26 @@ impl<'a> Execution<'a> {
                 attributes: vec![],
                 namespaces: result_namespaces.into(),
             },
-            base_uri.clone(),
+            (base_uri.as_deref().map(str::to_owned), base_uri.components),
         )?;
         self.push_output_node(id)?;
+        if let Some(outer) = outer_base {
+            // An attribute set writing xml:base refines the base the element
+            // is created under, as its own xml:base does.
+            self.keep_creating_base(id, outer)?;
+        }
         self.apply_attribute_sets(
             attribute_sets,
             node,
             ApplyFrame::new(position, size, depth),
             current_precedence,
         )?;
+        if outer_base.is_some() {
+            // The base before the element's own serves the sets alone: an
+            // xml:base its content writes refines the creating instruction's
+            // base (XSLT 1.0 section 3.2), as without the sets.
+            self.release_creating_base(id);
+        }
         for attribute in attributes {
             let value = self.evaluate_avt(&attribute.value, node, position, size)?;
             let (name, prefix) =
@@ -2876,6 +2904,50 @@ impl<'a> Execution<'a> {
                 value,
             })?;
         }
+        if outer_base.is_some() {
+            // The literal xml:base replaced the set's: the element's base is
+            // the one compiled with it again.
+            self.restore_static_base(id, base_uri)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps `base` as the creating base an `xml:base` written on `element`
+    /// refines.
+    fn keep_creating_base(&mut self, element: NodeId, base: &StaticBase) -> Result<()> {
+        let assigned = AssignedBase {
+            element,
+            creating: base.as_deref().map(str::to_owned),
+            components: base.components,
+        };
+        self.meter
+            .charge(BudgetKind::OwnedBytes, assigned.owned_bytes())?;
+        if let Some(previous) = self.assigned_base.replace(assigned) {
+            self.meter.release_owned_bytes(previous.owned_bytes());
+        }
+        Ok(())
+    }
+
+    /// Gives `element` the base URI `base` and the components it was
+    /// resolved from, replacing what an earlier write gave it.
+    fn restore_static_base(&mut self, element: NodeId, base: &StaticBase) -> Result<()> {
+        let unchanged = self
+            .result
+            .node(element)
+            .is_some_and(|node| node.base_uri.as_deref() == base.as_deref());
+        if !unchanged {
+            let uri = base.as_deref().map(str::to_owned);
+            self.meter
+                .charge(BudgetKind::OwnedBytes, uri.as_ref().map_or(0, String::len))?;
+            let replaced = self
+                .result
+                .node_mut(element)
+                .and_then(|node| std::mem::replace(&mut node.base_uri, uri));
+            self.meter
+                .release_owned_bytes(replaced.as_ref().map_or(0, String::len));
+        }
+        self.result
+            .set_xml_base_components(element, base.components);
         Ok(())
     }
 
@@ -2904,7 +2976,7 @@ impl<'a> Execution<'a> {
             depth + 1,
             current_precedence,
         );
-        self.output_stack.pop();
+        self.pop_output_node();
         result
     }
 
@@ -3174,7 +3246,7 @@ impl<'a> Execution<'a> {
         match self.evaluate(select, node, position, size)? {
             XPathValue::NodeSet(nodes) => {
                 for selected in nodes {
-                    self.copy_source(&selected, self.parent(), depth + 1, base_uri.as_deref())?;
+                    self.copy_source(&selected, self.parent(), depth + 1, base_uri)?;
                 }
             }
             XPathValue::ResultTreeFragment(fragment) => {
@@ -3183,7 +3255,7 @@ impl<'a> Execution<'a> {
                     fragment.root(),
                     self.parent(),
                     depth + 1,
-                    base_uri.as_deref(),
+                    base_uri,
                 )?;
             }
             value => self.append_xpath_text(value, false)?,
@@ -3223,12 +3295,8 @@ impl<'a> Execution<'a> {
                             attributes: _,
                             namespaces,
                         } => {
-                            let target = self.push_xsl_copy_element(
-                                name,
-                                prefix,
-                                namespaces,
-                                base_uri.as_deref(),
-                            )?;
+                            let target =
+                                self.push_xsl_copy_element(name, prefix, namespaces, base_uri)?;
                             self.push_output_node(target)?;
                             self.apply_attribute_sets(
                                 attribute_sets,
@@ -3244,7 +3312,7 @@ impl<'a> Execution<'a> {
                                 depth + 1,
                                 current_precedence,
                             );
-                            self.output_stack.pop();
+                            self.pop_output_node();
                             result?;
                         }
                         NodeKind::Text { value, .. } => self.append_text(&value, false)?,
@@ -3302,7 +3370,7 @@ impl<'a> Execution<'a> {
         )?;
         let result =
             self.execute_scoped_sequence(body, node, position, size, depth + 1, current_precedence);
-        self.output_stack.pop();
+        self.pop_output_node();
         result
     }
 
@@ -3576,7 +3644,7 @@ impl<'a> Execution<'a> {
             node,
             ApplyFrame::new(position, size, depth),
             current_precedence,
-            None,
+            &StaticBase::default(),
         )?;
         let content = self.consume_temporary_fragment(fragment, serialize_fragment)?;
         if *terminate {
@@ -3650,7 +3718,7 @@ impl<'a> Execution<'a> {
                 node,
                 ApplyFrame::new(position, size, depth + 1),
                 current_precedence,
-                None,
+                &StaticBase::default(),
             )?;
             let serialized = self.consume_temporary_fragment(fragment, |fragment, meter| {
                 serialize(fragment, &definition, meter)
@@ -3723,7 +3791,7 @@ impl<'a> Execution<'a> {
                 node,
                 ApplyFrame::new(position, size, depth + 1),
                 current_precedence,
-                base_uri.as_deref(),
+                base_uri,
             )?))
         };
         self.ensure_function_result_is_pending()?;
@@ -4422,7 +4490,7 @@ impl<'a> Execution<'a> {
             self.exslt_calls.leave(binds_defaults, &mut self.meter);
             return Err(error);
         }
-        let previous_result = match self.enter_result_tree(None, true) {
+        let previous_result = match self.enter_result_tree(&StaticBase::default(), true) {
             Ok(previous) => previous,
             Err(error) => {
                 self.restore_caller_scopes(caller_scopes);
@@ -4547,7 +4615,7 @@ impl<'a> Execution<'a> {
                 node,
                 ApplyFrame::new(position, size, depth),
                 current_rule_precedence,
-                variable.base_uri.as_deref(),
+                &variable.base_uri,
             )?))
         };
         // Selected XPath values become owned by a persistent lexical scope. Result-tree
@@ -4842,7 +4910,7 @@ impl<'a> Execution<'a> {
         depth: usize,
         precedence: Option<usize>,
     ) -> Result<MeteredString> {
-        let previous = self.enter_result_tree(None, true)?;
+        let previous = self.enter_result_tree(&StaticBase::default(), true)?;
         let result =
             self.execute_scoped_sequence(body, node, position, size, depth + 1, precedence);
         let captured = result.and_then(|()| {
@@ -4898,7 +4966,7 @@ impl<'a> Execution<'a> {
         node: &SourceNode,
         frame: ApplyFrame,
         precedence: Option<usize>,
-        base_uri: Option<&str>,
+        base_uri: &StaticBase,
     ) -> Result<Document> {
         self.capture_result_tree(body, node, frame, precedence, base_uri, true)
     }
@@ -4909,7 +4977,7 @@ impl<'a> Execution<'a> {
         node: &SourceNode,
         frame: ApplyFrame,
         precedence: Option<usize>,
-        base_uri: Option<&str>,
+        base_uri: &StaticBase,
     ) -> Result<Document> {
         self.capture_result_tree(body, node, frame, precedence, base_uri, false)
     }
@@ -4920,7 +4988,7 @@ impl<'a> Execution<'a> {
         node: &SourceNode,
         frame: ApplyFrame,
         precedence: Option<usize>,
-        base_uri: Option<&str>,
+        base_uri: &StaticBase,
         is_temporary: bool,
     ) -> Result<Document> {
         let previous = self.enter_result_tree(base_uri, is_temporary)?;
@@ -4944,8 +5012,12 @@ impl<'a> Execution<'a> {
         }
     }
 
-    fn empty_metered_result(&mut self, base_uri: Option<&str>) -> Result<Document> {
-        let document = Document::empty(base_uri.map(str::to_owned));
+    /// An empty result document under `base_uri`, whose root continues the
+    /// `xml:base` values that URI was resolved from.
+    fn empty_metered_result(&mut self, base_uri: &StaticBase) -> Result<Document> {
+        let mut document = Document::empty(base_uri.as_deref().map(str::to_owned));
+        let root = document.root();
+        document.set_xml_base_components(root, base_uri.components);
         self.meter.charge(
             BudgetKind::OwnedBytes,
             metered_document_owned_bytes(&document),
@@ -4955,7 +5027,7 @@ impl<'a> Execution<'a> {
 
     fn enter_result_tree(
         &mut self,
-        base_uri: Option<&str>,
+        base_uri: &StaticBase,
         is_temporary: bool,
     ) -> Result<ResultTreeState> {
         let temporary = self.empty_metered_result(base_uri)?;
@@ -4981,6 +5053,7 @@ impl<'a> Execution<'a> {
             ),
             attribute_insert_position: self.attribute_insert_position.take(),
             attribute_protected_names: self.attribute_protected_names.take(),
+            assigned_base: self.assigned_base.take(),
             was_temporary: std::mem::replace(&mut self.result_is_temporary, is_temporary),
         })
     }
@@ -4993,6 +5066,9 @@ impl<'a> Execution<'a> {
         self.output_stack_reserved_owned_bytes = previous.output_stack_reserved_owned_bytes;
         self.attribute_insert_position = previous.attribute_insert_position;
         self.attribute_protected_names = previous.attribute_protected_names;
+        if let Some(captured) = std::mem::replace(&mut self.assigned_base, previous.assigned_base) {
+            self.meter.release_owned_bytes(captured.owned_bytes());
+        }
         self.result_is_temporary = previous.was_temporary;
         captured
     }
@@ -5006,20 +5082,41 @@ impl<'a> Execution<'a> {
         self.output_stack.push(node);
         Ok(())
     }
+
+    /// Closes the current result node: the creating base kept for it, if
+    /// any, is released, as no attribute can be added to it any more.
+    fn pop_output_node(&mut self) {
+        if let Some(node) = self.output_stack.pop() {
+            self.release_creating_base(node);
+        }
+    }
+
+    /// Releases the creating base kept for `element`, if any.
+    fn release_creating_base(&mut self, element: NodeId) {
+        if self
+            .assigned_base
+            .as_ref()
+            .is_some_and(|assigned| assigned.element == element)
+            && let Some(assigned) = self.assigned_base.take()
+        {
+            self.meter.release_owned_bytes(assigned.owned_bytes());
+        }
+    }
+
     fn copy_document(
         &mut self,
         document: &Document,
         source_id: NodeId,
         parent: NodeId,
         depth: usize,
-        instruction_base_uri: Option<&str>,
+        instruction_base: &StaticBase,
     ) -> Result<()> {
         self.copy_node_subtree(
             CopyDocument::Fragment(document),
             source_id,
             parent,
             depth,
-            instruction_base_uri,
+            instruction_base,
         )
     }
     fn copy_source(
@@ -5027,17 +5124,11 @@ impl<'a> Execution<'a> {
         node: &SourceNode,
         parent: NodeId,
         depth: usize,
-        instruction_base_uri: Option<&str>,
+        instruction_base: &StaticBase,
     ) -> Result<()> {
         match node {
             SourceNode::Node(id) => {
-                self.copy_node_subtree(
-                    CopyDocument::Source,
-                    *id,
-                    parent,
-                    depth,
-                    instruction_base_uri,
-                )?;
+                self.copy_node_subtree(CopyDocument::Source, *id, parent, depth, instruction_base)?;
             }
             SourceNode::Attribute { owner, index } => {
                 self.copy_source_attribute(*owner, *index)?;
@@ -5055,7 +5146,7 @@ impl<'a> Execution<'a> {
         source_id: NodeId,
         parent: NodeId,
         depth: usize,
-        instruction_base_uri: Option<&str>,
+        instruction_base: &StaticBase,
     ) -> Result<()> {
         let mut pending = Vec::new();
         let mut pending_reservation = 0usize;
@@ -5080,14 +5171,34 @@ impl<'a> Execution<'a> {
                 let target_parent = if matches!(source.kind, NodeKind::Root) {
                     current.target_parent
                 } else {
-                    let inherited_base = if current.use_instruction_base {
-                        instruction_base_uri
+                    // The URI a copy's xml:base refines, and the values it was
+                    // resolved from: the instruction's for a top-level copy, else
+                    // its copied parent's.
+                    let (inherited_base, inherited_components) = if current.use_instruction_base {
+                        (instruction_base.as_deref(), instruction_base.components)
                     } else {
-                        self.result
-                            .node(current.target_parent)
-                            .and_then(|node| node.base_uri.as_deref())
+                        (
+                            self.result
+                                .node(current.target_parent)
+                                .and_then(|node| node.base_uri.as_deref()),
+                            self.result.xml_base_components(current.target_parent),
+                        )
                     };
-                    let base_uri = copied_node_base_uri(&source.kind, inherited_base);
+                    let (base_uri, components) = match own_xml_base(&source.kind) {
+                        Some(reference) => {
+                            let components = ParseWork::refined_xml_base_components(
+                                inherited_components,
+                                self.meter.xml_base_remaining().components,
+                            )?;
+                            let resolved = self.meter.resolve_xml_base(
+                                inherited_base,
+                                reference,
+                                components,
+                            )?;
+                            (Some(resolved), components)
+                        }
+                        None => (inherited_base.map(str::to_owned), inherited_components),
+                    };
                     let clone_bytes = node_kind_owned_bytes(&source.kind)
                         .saturating_add(base_uri.as_deref().map_or(0, str::len));
                     self.result
@@ -5099,7 +5210,7 @@ impl<'a> Execution<'a> {
                     self.meter
                         .check_additional(BudgetKind::OwnedBytes, clone_bytes)?;
                     let kind = source.kind.clone();
-                    self.push_node_with_base(current.target_parent, kind, base_uri)?
+                    self.push_node_with_base(current.target_parent, kind, (base_uri, components))?
                 };
                 for index in (0..child_count).rev() {
                     let child = match document {
@@ -5261,11 +5372,13 @@ impl<'a> Execution<'a> {
         push_result_node(&mut self.result, &mut self.meter, parent, kind)
     }
 
+    /// Push a node whose base URI is `base_uri`, resolved from `components`
+    /// `xml:base` values, which an `xml:base` refining it continues.
     fn push_node_with_base(
         &mut self,
         parent: NodeId,
         kind: NodeKind,
-        base_uri: Option<String>,
+        (base_uri, components): (Option<String>, usize),
     ) -> Result<NodeId> {
         self.result
             .reserve_metered_push_containers(parent, &mut self.meter)?;
@@ -5279,7 +5392,9 @@ impl<'a> Execution<'a> {
             BudgetKind::ResultNodes,
             1usize.saturating_add(node_kind_embedded_nodes(&kind)),
         )?;
-        Ok(self.result.push(parent, kind, base_uri))
+        let id = self.result.push(parent, kind, base_uri);
+        self.result.set_xml_base_components(id, components);
+        Ok(id)
     }
 
     fn push_xsl_copy_element(
@@ -5287,8 +5402,9 @@ impl<'a> Execution<'a> {
         name: ExpandedName,
         prefix: Option<String>,
         namespaces: Arc<Vec<Namespace>>,
-        base_uri: Option<&str>,
+        static_base: &StaticBase,
     ) -> Result<NodeId> {
+        let base_uri = static_base.as_deref();
         // XSLT 1.0 section 3.2 assigns a copied element the base URI of the xsl:copy
         // instruction that created it: https://www.w3.org/TR/1999/REC-xslt-19991116#base-uri
         let parent = self.parent();
@@ -5308,7 +5424,7 @@ impl<'a> Execution<'a> {
             BudgetKind::ResultNodes,
             1usize.saturating_add(namespaces.len()),
         )?;
-        Ok(self.result.push(
+        let id = self.result.push(
             parent,
             NodeKind::Element {
                 name,
@@ -5317,7 +5433,10 @@ impl<'a> Execution<'a> {
                 namespaces,
             },
             base_uri.map(str::to_owned),
-        ))
+        );
+        self.result
+            .set_xml_base_components(id, static_base.components);
+        Ok(id)
     }
     fn append_text(&mut self, value: &str, disable: bool) -> Result<()> {
         self.append_text_value(Cow::Borrowed(value), disable)
@@ -5378,6 +5497,60 @@ impl<'a> Execution<'a> {
         self.add_attribute_with_position(attribute, AttributePosition::Back, true)
     }
 
+    /// The base URI result element `element` takes from its own xml:base
+    /// `reference`, within the execution's XML Base limits; none when its base
+    /// already includes it, as a literal element's static base does, counted
+    /// when the stylesheet was compiled.
+    fn result_xml_base(
+        &mut self,
+        element: NodeId,
+        reference: &str,
+        already_resolved: bool,
+    ) -> Result<Option<String>> {
+        if already_resolved {
+            return Ok(None);
+        }
+        // XSLT 1.0 section 3.2 assigns the result node its creating instruction's base URI;
+        // xml:base refines that preassigned URI, not the result parent's URI.
+        // https://www.w3.org/TR/1999/REC-xslt-19991116#base-uri
+        if self
+            .assigned_base
+            .as_ref()
+            .is_none_or(|assigned| assigned.element != element)
+        {
+            // The first xml:base of the element: its base is still the
+            // creating instruction's, kept for an xml:base replacing this one.
+            let creating = self
+                .result
+                .node(element)
+                .and_then(|node| node.base_uri.clone());
+            let assigned = AssignedBase {
+                element,
+                creating,
+                components: self.result.xml_base_components(element),
+            };
+            self.meter
+                .charge(BudgetKind::OwnedBytes, assigned.owned_bytes())?;
+            if let Some(previous) = self.assigned_base.replace(assigned) {
+                self.meter.release_owned_bytes(previous.owned_bytes());
+            }
+        }
+        let assigned = self
+            .assigned_base
+            .as_ref()
+            .expect("the element's creating base was kept above");
+        // One more than the values the refined URI was resolved from.
+        let components = ParseWork::refined_xml_base_components(
+            assigned.components,
+            self.meter.xml_base_remaining().components,
+        )?;
+        let resolved =
+            self.meter
+                .resolve_xml_base(assigned.creating.as_deref(), reference, components)?;
+        self.result.set_xml_base_components(element, components);
+        Ok(Some(resolved))
+    }
+
     fn add_attribute_with_position(
         &mut self,
         mut attribute: Attribute,
@@ -5404,21 +5577,10 @@ impl<'a> Execution<'a> {
         if protected {
             return Ok(());
         }
-        let effective_base = if !element_base_includes_attribute
-            && attribute.name.namespace.as_deref() == Some(XML_NS)
+        let effective_base = if attribute.name.namespace.as_deref() == Some(XML_NS)
             && attribute.name.local == "base"
         {
-            // XSLT 1.0 section 3.2 assigns the result node its creating instruction's base URI;
-            // xml:base refines that preassigned URI, not the result parent's URI.
-            // https://www.w3.org/TR/1999/REC-xslt-19991116#base-uri
-            let inherited = self
-                .result
-                .node(parent)
-                .and_then(|node| node.base_uri.as_deref());
-            Some(super::resolver::resolve_uri_reference(
-                inherited,
-                &attribute.value,
-            ))
+            self.result_xml_base(parent, &attribute.value, element_base_includes_attribute)?
         } else {
             None
         };
@@ -6843,24 +7005,20 @@ fn normalize_computed_namespace(
     Ok((prefix, namespace))
 }
 
-fn copied_node_base_uri(kind: &NodeKind, inherited: Option<&str>) -> Option<String> {
+/// The `xml:base` an element node declares itself.
+fn own_xml_base(kind: &NodeKind) -> Option<&str> {
     const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
-    let explicit = match kind {
-        NodeKind::Element { attributes, .. } => attributes.iter().find(|attribute| {
-            attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
-        }),
+    match kind {
+        NodeKind::Element { attributes, .. } => attributes
+            .iter()
+            .find(|attribute| {
+                attribute.name.namespace.as_deref() == Some(XML_NS)
+                    && attribute.name.local == "base"
+            })
+            .map(|attribute| attribute.value.as_str()),
         _ => None,
-    };
-    explicit.map_or_else(
-        || inherited.map(str::to_owned),
-        |attribute| {
-            Some(super::resolver::resolve_uri_reference(
-                inherited,
-                &attribute.value,
-            ))
-        },
-    )
+    }
 }
 
 fn static_namespace<'a>(namespaces: &'a [(String, String)], prefix: &str) -> Option<&'a str> {
