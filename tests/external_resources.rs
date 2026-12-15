@@ -492,6 +492,51 @@ mod decryption {
         assert_eq!(listed[0].uri, None);
     }
 
+    /// A retrieved recipient's `CipherReference` is checked, not read, by the
+    /// listing, which discards its ciphertext: a stylesheet in its
+    /// transforms that includes a module, which no source serves here, fails
+    /// nothing.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn a_retrieved_recipients_ciphertext_transforms_are_not_run_by_the_listing() {
+        let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+            .direct_key([0x31; 16])
+            .encrypt_binary(b"retrieved recipient")
+            .expect("encryption succeeds");
+        let xml = encrypted.encrypted_data_xml.replacen(
+            "<xenc:CipherData>",
+            &format!(
+                "<ds:KeyInfo xmlns:ds='{DS}'><ds:RetrievalMethod URI='urn:recipient' \
+                 Type='{ENC}EncryptedKey'/></ds:KeyInfo><xenc:CipherData>"
+            ),
+            1,
+        );
+        let document = XmlDocument::parse(xml).expect("the document parses");
+        let resources = BTreeMap::from([
+            (
+                "urn:recipient".to_owned(),
+                format!(
+                    "<xenc:EncryptedKey xmlns:xenc='{ENC}' xmlns:ds='{DS}'>\
+                     <xenc:EncryptionMethod Algorithm='{ENC}kw-aes128'/><xenc:CipherData>\
+                     <xenc:CipherReference URI='urn:wrapped'><xenc:Transforms>\
+                     <ds:Transform Algorithm='http://www.w3.org/TR/1999/REC-xslt-19991116'>\
+                     <xsl:stylesheet xmlns:xsl='http://www.w3.org/1999/XSL/Transform' \
+                     version='1.0'><xsl:include href='module.xsl'/></xsl:stylesheet>\
+                     </ds:Transform></xenc:Transforms></xenc:CipherReference>\
+                     </xenc:CipherData></xenc:EncryptedKey>"
+                )
+                .into_bytes(),
+            ),
+            ("urn:wrapped".to_owned(), b"<wrapped/>".to_vec()),
+        ]);
+        let listed = DecryptContext::new(&KekDecryptor::new(KEK))
+            .policy(policy())
+            .external_resources(&resources)
+            .needed_resources(&document, root(&document))
+            .expect("the listing completes");
+        assert!(listed.is_empty(), "{listed:?}");
+    }
+
     /// The merlin vector whose `CipherReference` selects ciphertext of its
     /// own document through transforms needs nothing from outside: the
     /// listing checks that reference as decryption does and lists none.

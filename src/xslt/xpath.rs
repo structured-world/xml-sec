@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
@@ -124,15 +125,16 @@ impl<'a> VariableOverlay<'a> {
 /// keep their identity, and nothing is created or charged again for it.
 struct KeptExtensionValue {
     value: Value,
-    /// The stylesheet function calls its preparation replayed.
-    custom_calls: usize,
+    /// The stylesheet function calls its preparation replayed, as a range of
+    /// the session's kept replays.
+    custom_calls: Range<usize>,
 }
 
 /// A prepared value an attempt may keep, under the variable it is bound to.
 struct KeptCall {
     index: usize,
     name: ExpandedName,
-    custom_calls: usize,
+    custom_calls: Range<usize>,
 }
 
 impl VariableBindings for VariableOverlay<'_> {
@@ -381,7 +383,16 @@ fn source_base_uri(source: &Document, node: &SourceNode) -> Option<String> {
         .and_then(|node| node.base_uri.clone())
 }
 
-type PatternCacheKey = (String, Vec<(String, String)>, NodeId);
+/// A pattern branch's expression, namespaces and logical root, and the
+/// static base and stylesheet document a `document()` in it reads relative
+/// to: the same text in another module selects other nodes.
+type PatternCacheKey = (
+    String,
+    Vec<(String, String)>,
+    NodeId,
+    Option<Arc<str>>,
+    super::compiler::StylesheetDocumentId,
+);
 
 fn pattern_cache_key_owned_bytes(key: &PatternCacheKey) -> usize {
     let namespace_bytes = key.1.iter().fold(0usize, |total, (prefix, uri)| {
@@ -401,10 +412,11 @@ fn pattern_cache_key_owned_bytes(key: &PatternCacheKey) -> usize {
 
 fn clone_pattern_cache_key(
     expression: &str,
-    namespaces: &[(String, String)],
+    pattern: &Pattern,
     logical_root: NodeId,
     meter: &mut Meter,
 ) -> Result<(PatternCacheKey, usize)> {
+    let namespaces = pattern.namespaces.as_slice();
     let requested = expression.len().saturating_add(
         namespaces
             .len()
@@ -414,7 +426,14 @@ fn clone_pattern_cache_key(
             })),
     );
     meter.charge(BudgetKind::OwnedBytes, requested)?;
-    let key = (expression.to_owned(), namespaces.to_vec(), logical_root);
+    // The base is shared with the pattern, so the key adds no copy of it.
+    let key = (
+        expression.to_owned(),
+        namespaces.to_vec(),
+        logical_root,
+        pattern.static_base_uri.clone(),
+        pattern.stylesheet_document,
+    );
     let actual = pattern_cache_key_owned_bytes(&key);
     if actual > requested {
         if let Err(error) = meter.charge(BudgetKind::OwnedBytes, actual - requested) {
@@ -630,41 +649,59 @@ pub(crate) struct CustomCallSession {
 
 #[derive(Default)]
 struct CustomCallState {
+    /// The completed call tried first: the one after the last replayed, as
+    /// an attempt usually makes its calls in the order they completed.
     cursor: usize,
+    /// The calls this attempt replayed so far.
+    replays: usize,
     pending: Option<Rc<DeferredCustomCall>>,
     last_requested: Option<Rc<DeferredCustomCall>>,
     completed: Vec<CompletedCustomCall>,
+    /// The completed calls kept extension values replayed, by the ranges
+    /// their [`KeptExtensionValue::custom_calls`] name.
+    kept_replays: Vec<usize>,
     retained_bytes: usize,
-    /// The earliest place an extension call was deferred at since the calls
-    /// were last recorded again from there: a call prepared later took the
-    /// places after it, which the deferred call replays in once prepared.
-    deferred_from: Option<usize>,
-    /// Bytes of completed calls recorded again, released at the next call.
-    discarded_bytes: usize,
 }
 
 impl CustomCallState {
-    /// Records the calls from the cursor again when a deferred extension
-    /// call, prepared now, meets the calls one prepared after it recorded in
-    /// its places. Stylesheet functions see one clock and one input per
-    /// operation, so a call differs from the one recorded only by that
-    /// order, and the calls after it run again in their own.
-    fn rewinds(&mut self) -> bool {
-        if self
-            .deferred_from
-            .is_none_or(|deferred| self.cursor < deferred)
-        {
-            return false;
+    /// Replays the completed `call` not replayed yet in this attempt: every
+    /// call runs once, whichever order the attempts make their calls in (a
+    /// call an extension deferred is made after those that completed while
+    /// it waited). Equal calls give equal results, as stylesheet functions
+    /// see one clock and one input per operation; the occurrences of a call
+    /// replay one record each, so a repeated call still runs each time.
+    fn replay(&mut self, call: &DeferredCustomCall) -> Option<usize> {
+        let unreplayed = |completed: &CompletedCustomCall| {
+            completed.replayed.is_none() && *completed.call == *call
+        };
+        let index = if self.completed.get(self.cursor).is_some_and(unreplayed) {
+            self.cursor
+        } else {
+            self.completed.iter().position(unreplayed)?
+        };
+        self.mark_replayed(index);
+        Some(index)
+    }
+
+    fn mark_replayed(&mut self, index: usize) {
+        self.completed[index].replayed = Some(self.replays);
+        // Within the completed calls recorded, a count far below the space.
+        self.replays += 1;
+        self.cursor = index + 1;
+    }
+
+    /// Takes back the replays from the `from`th on: their calls are made
+    /// again by the attempt starting there.
+    fn release_replays(&mut self, from: usize) {
+        self.replays = from;
+        self.cursor = 0;
+        for (index, completed) in self.completed.iter_mut().enumerate() {
+            match completed.replayed {
+                Some(order) if order >= from => completed.replayed = None,
+                Some(order) if order + 1 == from => self.cursor = index + 1,
+                _ => {}
+            }
         }
-        self.deferred_from = None;
-        let discarded: usize = self.completed[self.cursor..]
-            .iter()
-            .map(|completed| completed.retained)
-            .sum();
-        self.completed.truncate(self.cursor);
-        self.retained_bytes -= discarded;
-        self.discarded_bytes += discarded;
-        true
     }
 
     fn reserve_completed_slot(&mut self, meter: &mut Meter) -> Result<()> {
@@ -693,8 +730,9 @@ struct CompletedCustomCall {
     call: Rc<DeferredCustomCall>,
     result: DeferredXPathValue,
     fragment: Option<Arc<Document>>,
-    /// Owned bytes charged for the call and its result.
-    retained: usize,
+    /// The place among the current attempt's replays this call was replayed
+    /// at, if it was.
+    replayed: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -740,7 +778,7 @@ impl CustomCallSession {
     /// for one evaluated inside it.
     fn begin_attempt(&self, from: usize) {
         let mut state = self.state.borrow_mut();
-        state.cursor = from;
+        state.release_replays(from);
         state.pending = None;
     }
 
@@ -751,22 +789,53 @@ impl CustomCallSession {
 
     /// The stylesheet function calls this attempt replayed so far.
     fn replayed(&self) -> usize {
-        self.state.borrow().cursor
+        self.state.borrow().replays
     }
 
-    /// Passes over `calls` completed calls a kept value's preparation
-    /// replayed, as the attempt does not prepare it again.
-    fn pass_over(&self, calls: usize) {
+    /// Takes back what an extension call deferred after replaying `from`
+    /// calls did: its replays, and the call it waits for, which runs when
+    /// the evaluation reaches it.
+    fn defer_from(&self, from: usize) {
         let mut state = self.state.borrow_mut();
-        // Within the completed calls recorded, a count far below the space.
-        state.cursor += calls;
+        state.release_replays(from);
+        state.pending = None;
     }
 
-    /// Notes an extension call deferred after replaying from `at`: calls
-    /// prepared after it take the places from there.
-    fn deferred_at(&self, at: usize) {
+    /// Records the calls replayed from the `from`th on for a kept value,
+    /// which a later attempt passes over instead of preparing it again.
+    fn keep_replays(&self, from: usize, meter: &mut Meter) -> Result<Range<usize>> {
         let mut state = self.state.borrow_mut();
-        state.deferred_from = Some(state.deferred_from.map_or(at, |from| from.min(at)));
+        let start = state.kept_replays.len();
+        for index in 0..state.completed.len() {
+            if state.completed[index]
+                .replayed
+                .is_some_and(|order| order >= from)
+            {
+                let old_capacity = state.kept_replays.capacity();
+                reserve_retained_vec_slot(&mut state.kept_replays, meter)?;
+                let growth =
+                    (state.kept_replays.capacity() - old_capacity) * std::mem::size_of::<usize>();
+                state.retained_bytes += growth;
+                state.kept_replays.push(index);
+            }
+        }
+        Ok(start..state.kept_replays.len())
+    }
+
+    /// Passes over the calls a kept value's preparation replayed, as the
+    /// attempt does not prepare it again; a call another one replayed first
+    /// takes an equal one in its place.
+    fn pass_over(&self, calls: Range<usize>) {
+        let mut state = self.state.borrow_mut();
+        for kept in calls {
+            let index = state.kept_replays[kept];
+            if state.completed[index].replayed.is_none() {
+                state.mark_replayed(index);
+            } else {
+                let call = Rc::clone(&state.completed[index].call);
+                state.replay(&call);
+            }
+        }
     }
 
     fn fragment(&self, identity: u64) -> Option<Arc<Document>> {
@@ -837,21 +906,9 @@ impl function::Function for DeferredStylesheetFunction<'_> {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
         };
         let mut state = self.session.borrow_mut();
-        let cursor = state.cursor;
-        if let Some(completed) = state.completed.get(cursor) {
-            if *completed.call == call {
-                let restored = restore_sxd_value(&completed.result, context);
-                state.cursor = cursor + 1;
-                return restored;
-            }
-            if !state.rewinds() {
-                return Err(function::Error::Other {
-                    what: "stylesheet function continuation diverged".into(),
-                });
-            }
+        if let Some(index) = state.replay(&call) {
+            return restore_sxd_value(&state.completed[index].result, context);
         }
-        // Within the completed calls recorded, a count far below the space.
-        state.cursor = cursor + 1;
         if state.pending.is_some() {
             return Err(function::Error::Other {
                 what: "multiple pending stylesheet function calls".into(),
@@ -1620,7 +1677,6 @@ impl Evaluator {
     ) -> Result<Option<CustomFunctionCall>> {
         let pending = {
             let mut state = session.state.borrow_mut();
-            meter.release_owned_bytes(std::mem::take(&mut state.discarded_bytes));
             let pending = state.pending.take();
             if let Some(pending) = pending.as_ref() {
                 let retained = pending.owned_bytes();
@@ -1679,13 +1735,11 @@ impl Evaluator {
             return Err(error);
         }
         state.retained_bytes = state.retained_bytes.saturating_add(retained);
-        // The call's own bytes were charged as it was taken.
-        let retained = retained + call.owned_bytes();
         state.completed.push(CompletedCustomCall {
             call,
             result,
             fragment,
-            retained,
+            replayed: None,
         });
         Ok(())
     }
@@ -1988,7 +2042,7 @@ impl Evaluator {
             let (value, custom_replayed, keepable) =
                 if let Some(reused) = kept.get_mut(index).and_then(Option::take) {
                     if let Some(custom_calls) = custom_calls {
-                        custom_calls.pass_over(reused.custom_calls);
+                        custom_calls.pass_over(reused.custom_calls.clone());
                     }
                     (reused.value, reused.custom_calls, true)
                 } else {
@@ -2009,11 +2063,11 @@ impl Evaluator {
                         !reached.contains(&index),
                     ) {
                         Ok(Some(prepared)) => prepared,
-                        // Deferred until the evaluation reaches it; the calls
-                        // prepared after it take its places meanwhile.
+                        // Deferred until the evaluation reaches it, which
+                        // makes its calls then.
                         Ok(None) => {
                             if let (Some(custom_calls), Some(start)) = (custom_calls, start) {
-                                custom_calls.deferred_at(start);
+                                custom_calls.defer_from(start);
                             }
                             source.replace_range(
                                 call.start..call.end,
@@ -2069,7 +2123,7 @@ impl Evaluator {
         stored_expressions: &HashSet<ExpandedName>,
         (meter, reserved_owned_bytes): (&mut Meter, &mut usize),
         unreached: bool,
-    ) -> Result<Option<(Value, usize, bool)>> {
+    ) -> Result<Option<(Value, Range<usize>, bool)>> {
         if unreached {
             self.extension_deferral
                 .unreached
@@ -2094,12 +2148,15 @@ impl Evaluator {
         }
         let value = match value {
             Ok(value) => value,
-            // A stop at a read the evaluation may never need defers the call.
+            // A stop at a read, or at a stylesheet function call, the
+            // evaluation may never need defers the call: it reads and calls
+            // nothing until the evaluation reaches it.
             Err(_)
                 if unreached
-                    && self
+                    && (self
                         .extension_deferral
-                        .take_stop(&self.pending_document_requests) =>
+                        .take_stop(&self.pending_document_requests)
+                        || custom_calls.is_some_and(CustomCallSession::suspended)) =>
             {
                 return Ok(None);
             }
@@ -2115,10 +2172,11 @@ impl Evaluator {
             && self.pending_dynamic_key_request.borrow().is_none()
             && self.pending_dynamic_variables.is_empty()
             && !custom_calls.is_some_and(CustomCallSession::suspended);
-        // Nested evaluations replay from where they were entered, so the
-        // cursor only advances within this preparation.
-        let replayed = custom_calls.map_or(0, CustomCallSession::replayed) - replayed;
-        Ok(Some((value, replayed, keepable)))
+        let replays = match custom_calls {
+            Some(custom_calls) if keepable => custom_calls.keep_replays(replayed, meter)?,
+            _ => 0..0,
+        };
+        Ok(Some((value, replays, keepable)))
     }
 
     fn prepare_extension_value(
@@ -3622,7 +3680,7 @@ impl Evaluator {
         let cache_key = if !branch.contains('$') && !uses_current {
             Some(clone_pattern_cache_key(
                 &expression,
-                &pattern.namespaces,
+                pattern,
                 logical_root,
                 meter,
             )?)
@@ -3649,7 +3707,7 @@ impl Evaluator {
             return Err(error);
         }
         let value = match self.evaluate(
-            &Expression::generated(expression, pattern.namespaces.clone()),
+            &pattern.branch_expression(expression),
             evaluation_node,
             1,
             1,
@@ -10312,10 +10370,12 @@ fn document_read_stopped() -> Error {
 
 /// The rest of an evaluation may depend on a `document()` call's result, so it
 /// stops at a call with unloaded reads: they load together and the expression
-/// is evaluated again, and no later read it would skip is asked for.
+/// is evaluated again, and no later read it would skip is asked for. Only the
+/// other candidates of the same predicate, which the evaluation reaches
+/// whatever this call returns, go on to queue their reads in the same pass.
 fn document_read_pending() -> function::Error {
-    function::Error::Other {
-        what: "document() read pending".into(),
+    function::Error::Pending {
+        what: "document() read",
     }
 }
 

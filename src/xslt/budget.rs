@@ -260,19 +260,36 @@ impl ParseWork {
         reference: &str,
         components: usize,
     ) -> Result<String> {
+        self.resolve_xml_base_within(base, reference, components, usize::MAX)
+    }
+
+    /// [`Self::resolve_xml_base`] spending at most `most` more bytes: a
+    /// resolution past them is refused as past the limit they leave.
+    pub(crate) fn resolve_xml_base_within(
+        &mut self,
+        base: Option<&str>,
+        reference: &str,
+        components: usize,
+        most: usize,
+    ) -> Result<String> {
         ensure(
             BudgetKind::XmlBaseComponents,
             self.xml_base.components,
             components,
         )?;
+        // An offer past the largest count is past the limit, which holds.
+        let limit = self
+            .xml_base_used
+            .saturating_add(most)
+            .min(self.xml_base.bytes);
         let input = base
             .map_or(0, str::len)
             .checked_add(reference.len())
             .and_then(|bytes| bytes.checked_add(1))
             .unwrap_or(usize::MAX);
-        self.charge_xml_base(input)?;
+        self.charge_xml_base_to(input, limit)?;
         let resolved = super::resolver::resolve_uri_reference(base, reference);
-        self.charge_xml_base(resolved.len())?;
+        self.charge_xml_base_to(resolved.len(), limit)?;
         Ok(resolved)
     }
 
@@ -289,12 +306,18 @@ impl ParseWork {
     }
 
     fn charge_xml_base(&mut self, bytes: usize) -> Result<()> {
+        self.charge_xml_base_to(bytes, self.xml_base.bytes)
+    }
+
+    /// Charges `bytes` of `xml:base` resolution within `limit`, at most the
+    /// XML Base limit.
+    fn charge_xml_base_to(&mut self, bytes: usize, limit: usize) -> Result<()> {
         let actual = self.xml_base_used.checked_add(bytes).ok_or(Error::Budget {
             kind: BudgetKind::XmlBaseBytes,
-            limit: self.xml_base.bytes,
+            limit,
             actual: usize::MAX,
         })?;
-        ensure(BudgetKind::XmlBaseBytes, self.xml_base.bytes, actual)?;
+        ensure(BudgetKind::XmlBaseBytes, limit, actual)?;
         self.xml_base_used = actual;
         Ok(())
     }
@@ -511,37 +534,36 @@ impl Meter {
     }
 
     /// [`ParseWork::resolve_xml_base`] for the execution: its work is also
-    /// work under the ceiling, which admits the most it can take before it
-    /// runs.
+    /// work under the ceiling, so it spends at most what the ceiling leaves,
+    /// and a refusal past that is the ceiling's when the ceiling set it.
     pub(crate) fn resolve_xml_base(
         &mut self,
         base: Option<&str>,
         reference: &str,
         components: usize,
     ) -> Result<String> {
-        // The input read and the most the resolved URI can be.
-        let most = base
-            .map_or(0, str::len)
-            .checked_add(reference.len())
-            .and_then(|input| input.checked_add(1))
-            .zip(super::resolver::resolved_uri_bound(base, reference))
-            .and_then(|(input, output)| input.checked_add(output));
-        if most.is_none_or(|most| most > self.work_remaining()) {
-            return Err(Error::Budget {
-                kind: BudgetKind::AggregateWork,
-                limit: self.work_ceiling,
-                // A diagnostic: all spent before and all the resolution
-                // could take, capped at the largest total it can name.
-                actual: self.work.saturating_add(most.unwrap_or(usize::MAX)),
-            });
-        }
+        let left = self.work_remaining();
+        let ceiling_set_it = left < self.parse_work.xml_base_remaining().bytes;
         let before = self.parse_work.usage().xml_base_bytes;
         let resolved = self
             .parse_work
-            .resolve_xml_base(base, reference, components);
-        // Within `most`, which the ceiling admitted, whether or not it failed.
+            .resolve_xml_base_within(base, reference, components, left);
+        // Within what the ceiling left, whether or not it failed.
         self.work += self.parse_work.usage().xml_base_bytes - before;
-        resolved
+        match resolved {
+            Err(Error::Budget {
+                kind: BudgetKind::XmlBaseBytes,
+                actual,
+                ..
+            }) if ceiling_set_it => Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: self.work_ceiling,
+                // A diagnostic: what the XML Base count reached past the
+                // remainder, on top of the work spent before it.
+                actual: (self.work_ceiling - left).saturating_add(actual - before),
+            }),
+            resolved => resolved,
+        }
     }
 
     /// [`ParseWork::charge_reported`] for a pass over a loaded document that
@@ -554,14 +576,28 @@ impl Meter {
     ) -> Result<T> {
         let offered = self.parse_work_remaining();
         let ceiling_set_it = self.work_remaining() < self.parse_work.remaining();
+        // The pass's xml:base was offered the smaller of the XML Base and the
+        // ceiling's remainders too.
+        let offered_xml_base = self.xml_base_remaining().bytes;
+        let ceiling_set_xml_base =
+            self.work_remaining() < self.parse_work.xml_base_remaining().bytes;
         let before = self.parse_work.usage();
         let Reported { outcome, usage } = reported;
-        let outcome = match outcome {
+        let ceilings = match &outcome {
             Err(Error::Budget {
                 kind: BudgetKind::ParseWorkBytes,
                 actual,
                 ..
-            }) if ceiling_set_it && actual > offered => {
+            }) if ceiling_set_it && *actual > offered => Some(*actual),
+            Err(Error::Budget {
+                kind: BudgetKind::XmlBaseBytes,
+                actual,
+                ..
+            }) if ceiling_set_xml_base && *actual > offered_xml_base => Some(*actual),
+            _ => None,
+        };
+        let outcome = match ceilings {
+            Some(actual) => {
                 self.parse_work.charge_reported(Reported {
                     outcome: Ok(()),
                     usage,
@@ -574,7 +610,7 @@ impl Meter {
                     actual: self.work.saturating_add(actual),
                 })
             }
-            outcome => self.parse_work.charge_reported(Reported { outcome, usage }),
+            None => self.parse_work.charge_reported(Reported { outcome, usage }),
         };
         // The pass's parsing and its xml:base resolution are both work under
         // the ceiling. Each ran within its own offer, which the ceiling

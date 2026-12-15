@@ -69,6 +69,18 @@ pub enum Error {
     FunctionEvaluation { source: function::Error },
 }
 
+impl Error {
+    /// Whether a function's result waits for a resource the embedding loads.
+    pub(crate) fn is_pending(&self) -> bool {
+        matches!(
+            self,
+            Self::FunctionEvaluation {
+                source: function::Error::Pending { .. }
+            }
+        )
+    }
+}
+
 impl From<function::Error> for Error {
     fn from(source: function::Error) -> Self {
         Self::FunctionEvaluation { source }
@@ -973,6 +985,11 @@ impl<E: Expression> Predicate<E> {
         use crate::runtime::List;
         let size = nodes.len();
         let mut kept = 0;
+        // XPath 1.0 section 2.4 evaluates a predicate for every candidate, each
+        // with its own context, so a candidate waiting for a resource leaves the
+        // others reached: they run on to find their own waits, and the pass ends
+        // with the first wait once every candidate was tried or one failed.
+        let mut pending = None;
         for index in 0..size {
             // Move the candidate into its context instead of cloning namespace
             // strings. The root handle only initializes the vacated slot and
@@ -982,10 +999,22 @@ impl<E: Expression> Predicate<E> {
             let mut child = context.new_context_for(node);
             child.position = index + 1;
             child.size = size;
-            if self.matches(&child)? {
-                nodes[kept] = child.node;
-                kept += 1;
+            match self.matches(&child) {
+                Ok(true) if pending.is_none() => {
+                    nodes[kept] = child.node;
+                    kept += 1;
+                }
+                Ok(_) => {}
+                Err(error) if error.is_pending() => {
+                    pending.get_or_insert(error);
+                }
+                // A later failure is reached only past the loads, which the
+                // first wait asks for.
+                Err(error) => return Err(pending.unwrap_or(error)),
             }
+        }
+        if let Some(error) = pending {
+            return Err(error);
         }
         nodes.truncate(kept);
         Ok(nodes)

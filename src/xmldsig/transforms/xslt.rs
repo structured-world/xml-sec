@@ -390,12 +390,13 @@ impl XsltStylesheet {
         self.markup()
     }
 
-    /// Markup that compiles to the same stylesheet in any `<Transform>`.
+    /// Markup that parses as the same stylesheet in any `<Transform>`.
     ///
     /// A parsed stylesheet may use namespaces declared on its original ancestors and
     /// entities of its original DTD; its serialization carries them, with references
     /// replaced, so it needs neither. Its inherited base URI is the placement's,
-    /// as [`Self::source`] says.
+    /// as [`Self::source`] says, so its relative references resolve at the new
+    /// placement.
     pub(crate) fn markup(&self) -> std::borrow::Cow<'_, str> {
         match &self.parsed {
             Some(parsed) => parsed.text(XsltStylesheetSemantics::Specification),

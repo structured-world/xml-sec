@@ -2499,12 +2499,16 @@ pub(super) fn resolve_nested_cipher_references<'a>(
             let node = origin.and_then(|id| document.get_node(id)).ok_or_else(|| {
                 XmlEncError::OperationPlan("unresolved foreign encrypted key origin".into())
             })?;
-            key.cipher_data = super::CipherData::Bytes(context.resolve_parsed(
-                cipher_reference_node(node)?,
-                uri,
-                transforms,
-                parse,
-            )?);
+            let node = cipher_reference_node(node)?;
+            // A listing discards the ciphertext: its reference is checked and
+            // listed, its transforms are not run, and it stands empty, as a
+            // missing resource does, so no later pass takes it up again.
+            key.cipher_data = super::CipherData::Bytes(if context.lists() {
+                context.check_parsed(node, uri, transforms)?;
+                Vec::new()
+            } else {
+                context.resolve_parsed(node, uri, transforms, parse)?
+            });
         }
         resolve_nested_cipher_references(
             &mut key.sources.encrypted_keys,
@@ -2513,44 +2517,6 @@ pub(super) fn resolve_nested_cipher_references<'a>(
             context,
             parse,
         )?;
-    }
-    Ok(())
-}
-
-/// Checks every nested `CipherReference` of a key tree for a listing, which
-/// discards their ciphertext, consuming exactly the tree's recorded origins.
-pub(super) fn check_key_cipher_references<'a>(
-    keys: &[EncryptedKey],
-    document: &crate::XmlDomDocument<'_>,
-    origins: &[Option<crate::NodeId>],
-    context: &super::cipher_reference::BoundCipherReferenceContext<'a, 'a>,
-) -> Result<(), XmlEncError> {
-    fn check<'a>(
-        keys: &[EncryptedKey],
-        document: &crate::XmlDomDocument<'_>,
-        origins: &mut core::slice::Iter<'_, Option<crate::NodeId>>,
-        context: &super::cipher_reference::BoundCipherReferenceContext<'a, 'a>,
-    ) -> Result<(), XmlEncError> {
-        for key in keys {
-            let origin = origins
-                .next()
-                .ok_or_else(|| XmlEncError::OperationPlan("missing encrypted key origin".into()))?;
-            if let super::CipherData::Reference { uri, transforms } = &key.cipher_data {
-                let node = origin.and_then(|id| document.get_node(id)).ok_or_else(|| {
-                    XmlEncError::OperationPlan("unresolved foreign encrypted key origin".into())
-                })?;
-                context.check_parsed(cipher_reference_node(node)?, uri, transforms)?;
-            }
-            check(&key.sources.encrypted_keys, document, origins, context)?;
-        }
-        Ok(())
-    }
-    let mut origins = origins.iter();
-    check(keys, document, &mut origins, context)?;
-    if origins.next().is_some() {
-        return Err(XmlEncError::OperationPlan(
-            "unused encrypted key origin".into(),
-        ));
     }
     Ok(())
 }

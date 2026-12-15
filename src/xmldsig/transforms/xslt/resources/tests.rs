@@ -33,6 +33,14 @@ impl Catalog {
             ..Self::default()
         }
     }
+
+    /// The record of the last read. Only the catalog's own reads take the
+    /// lock, and none panics while holding it, so it is never poisoned.
+    fn last(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<(String, StylesheetResourcePurpose, usize)>> {
+        self.last.lock().expect("the catalog's own record")
+    }
 }
 
 impl StylesheetResources for Catalog {
@@ -43,8 +51,7 @@ impl StylesheetResources for Catalog {
         most: usize,
     ) -> Result<StylesheetResource, StylesheetResourceRefused> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        *self.last.lock().expect("the catalog's own record") =
-            Some((uri.to_owned(), purpose, most));
+        *self.last() = Some((uri.to_owned(), purpose, most));
         if self.refuse || self.refused.as_deref() == Some(uri) {
             return Err(StylesheetResourceRefused);
         }
@@ -133,7 +140,7 @@ fn a_granted_document_reads_through_the_source() {
     assert_eq!(usage.external_resource_bytes, NAMES.len());
     let resources = &policy.resources;
     assert_eq!(
-        *catalog.last.lock().expect("the catalog's own record"),
+        *catalog.last(),
         Some((
             "names.xml".to_owned(),
             StylesheetResourcePurpose::Document,
@@ -165,12 +172,7 @@ fn a_read_is_offered_no_more_than_the_document_size() {
         Some(&source),
     )
     .expect_err("the resource is longer than a document can be");
-    let offered = catalog
-        .last
-        .lock()
-        .expect("the catalog's own record")
-        .as_ref()
-        .map(|(_, _, most)| *most);
+    let offered = catalog.last().as_ref().map(|(_, _, most)| *most);
     assert_eq!(offered, Some(1000), "{error:?}");
     assert!(document_size_refusal(&error), "{error:?}");
 }
@@ -364,12 +366,7 @@ fn an_imported_module_is_read_through_the_source() {
     assert_eq!(output, serialized("<imported/>"));
     assert_eq!(usage.external_resource_bytes, module.len());
     assert_eq!(
-        catalog
-            .last
-            .lock()
-            .expect("the catalog's own record")
-            .as_ref()
-            .map(|(_, purpose, _)| *purpose),
+        catalog.last().as_ref().map(|(_, purpose, _)| *purpose),
         Some(StylesheetResourcePurpose::Import)
     );
 }
@@ -508,12 +505,7 @@ fn octets_of_a_failed_read_count_against_the_total() {
     );
     assert_eq!(usage.external_resource_bytes, partial + NAMES.len());
     assert_eq!(
-        catalog
-            .last
-            .lock()
-            .expect("the catalog's own record")
-            .as_ref()
-            .map(|(_, _, most)| *most),
+        catalog.last().as_ref().map(|(_, _, most)| *most),
         Some(total - partial)
     );
 

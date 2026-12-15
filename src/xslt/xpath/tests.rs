@@ -271,7 +271,7 @@ fn completed_custom_calls_account_for_vector_storage() {
         call,
         result: DeferredXPathValue::Boolean(true),
         fragment: None,
-        retained: 0,
+        replayed: None,
     };
     let budget = ExecutionBudget {
         source_bytes: usize::MAX,
@@ -2129,7 +2129,7 @@ fn restored_function_results_obey_evaluation_budgets() {
                     call: Rc::new(call),
                     result,
                     fragment: None,
-                    retained: 0,
+                    replayed: None,
                 }],
                 ..CustomCallState::default()
             }),
@@ -2515,6 +2515,8 @@ fn clear_pattern_cache_releases_owned_bytes() {
         "item[@kind='retained']".into(),
         vec![("p".into(), "urn:retained".into())],
         NodeId::test(0),
+        None,
+        super::super::compiler::StylesheetDocumentId::PRINCIPAL,
     );
     let nodes = HashSet::from([
         SourceNode::Node(NodeId::test(1)),
@@ -2570,7 +2572,12 @@ fn clear_pattern_cache_releases_owned_bytes() {
         meter.usage(BudgetKind::OwnedBytes).expect("valid kind").0,
         0
     );
+}
 
+#[test]
+fn a_pattern_cache_key_past_the_owned_bytes_is_refused_and_releases_its_charge() {
+    // A key whose copy does not fit is refused before it is retained, and the
+    // part of the reservation it took is returned.
     let namespaces = [("p".repeat(64), "urn:retained".repeat(64))];
     let required = "//p:item".len()
         + namespaces.len() * std::mem::size_of::<(String, String)>()
@@ -2598,8 +2605,15 @@ fn clear_pattern_cache_releases_owned_bytes() {
         0,
     )
     .expect("empty source fits the test budget");
+    let pattern = Pattern {
+        source: "p:item".into(),
+        namespaces: namespaces.to_vec(),
+        matches_attributes: false,
+        static_base_uri: None,
+        stylesheet_document: super::super::compiler::StylesheetDocumentId::PRINCIPAL,
+    };
     assert!(matches!(
-        clone_pattern_cache_key("//p:item", &namespaces, NodeId::test(0), &mut constrained),
+        clone_pattern_cache_key("//p:item", &pattern, NodeId::test(0), &mut constrained),
         Err(Error::Budget {
             kind: BudgetKind::OwnedBytes,
             ..

@@ -40,7 +40,10 @@ them, decided in libxslt's order. A URL without `://` meets the
 before a `:` (so `urn:doc` is a file read). A URL with `://` is parsed as a URI
 reference: a scheme other than `file` meets `XSLT_SECPREF_READ_NETWORK`, no
 scheme or `file` the `XSLT_SECPREF_READ_FILE` check with its unescaped path,
-and a URL that is no URI reference is refused. One departure: libxmlsec1 leaves the read to libxslt, which loads
+and a URL that is no URI reference is refused. A check function receives a
+NULL transformation context for every read, where libxslt passes the running
+transformation's for a `document()` read: a check that allows runtime reads by
+testing its context refuses them here. One departure: libxmlsec1 leaves the read to libxslt, which loads
 through libxml2's input callbacks and the file system, while this library
 reads the bytes added to the operation's context (`xsDSigCtxAddResource`,
 `xsEncCtxAddResource`) and then the callbacks registered with

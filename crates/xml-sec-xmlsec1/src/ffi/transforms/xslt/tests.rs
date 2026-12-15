@@ -236,8 +236,6 @@ fn reading_a_stylesheet_leaves_the_chain_side_open() {
 // forbids, so an allowing one leaves the block's forbid in place.
 #[test]
 fn read_checks_are_taken_into_the_library_block_as_set() {
-    const READ_FILE: c_int = SecurityOption::ReadFile as c_int;
-    const WRITE_FILE: c_int = SecurityOption::WriteFile as c_int;
     assert_eq!(initialize(), 0);
     let block = prefs::xsGetDefaultSecurityPrefs();
     let requested = prefs::xsNewSecurityPrefs();
@@ -248,14 +246,9 @@ fn read_checks_are_taken_into_the_library_block_as_set() {
     // SAFETY: the library's live block and a block created and released here.
     unsafe {
         assert_eq!(check(SecurityOption::ReadFile), Some(SecurityCheck::Forbid));
-        assert_eq!(
-            prefs::xsSetSecurityPrefs(requested, READ_FILE, Some(prefs::xsSecurityAllow)),
-            0
-        );
-        assert_eq!(
-            prefs::xsSetSecurityPrefs(requested, WRITE_FILE, Some(prefs::xsSecurityAllow)),
-            0
-        );
+        let request = requested.as_mut().expect("a new block");
+        request.set(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
+        request.set(SecurityOption::WriteFile, Some(SecurityCheck::Allow));
         xmlSecTransformXsltSetDefaultSecurityPrefs(requested);
         assert_eq!(check(SecurityOption::ReadFile), Some(SecurityCheck::Allow));
         assert_eq!(

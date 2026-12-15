@@ -173,6 +173,12 @@ impl<'context: 'doc, 'doc> BoundCipherReferenceContext<'context, 'doc> {
         Ok(bytes)
     }
 
+    /// Whether this context lists the operation's resources, which discards
+    /// every ciphertext.
+    pub(super) fn lists(&self) -> bool {
+        self.context.listing.is_some()
+    }
+
     /// Checks a ciphertext reference a listing discards the ciphertext of,
     /// as [`Self::resolve_parsed`] does before reading, and lists its
     /// resource when the caller has not supplied it. Its transforms are not

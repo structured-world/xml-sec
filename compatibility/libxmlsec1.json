@@ -204,7 +204,7 @@
     },
     "not-offered-c-surface": {
       "outcome": "intentionally-unsupported",
-      "rationale": "The library reads and writes no file and loads no external entity, and has no libxml2 parser context: the libxmlsec1-compatible headers replace this declaration by a note, so a program using it fails to compile, and the caller reads the bytes and passes them to the memory counterpart.",
+      "rationale": "The library reads and writes no file and loads no external entity, and has no libxml2 parser context: the libxmlsec1-compatible headers replace this declaration by a note, so a program using it fails to compile. The caller reads the bytes and passes them to the memory counterpart; a key store has none, so the caller reads each key from its bytes and adopts it into the store, and writes the store's keys itself.",
       "evidence": "c-layer-exclusions"
     },
     "opc-relationship-uri": {

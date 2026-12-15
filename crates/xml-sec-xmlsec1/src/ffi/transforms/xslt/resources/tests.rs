@@ -9,8 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xml_sec::xmldsig::StylesheetResource::{self, Found};
 use xml_sec::xmldsig::{StylesheetResourcePurpose, StylesheetResourceRefused};
-use xml_sec_libxslt::ffi as prefs;
-use xml_sec_libxslt::security::SecurityOption;
+use xml_sec_libxslt::security::{SecurityCheck, SecurityOption};
 
 use super::source;
 use crate::ffi::tests::own_process;
@@ -71,11 +70,7 @@ unsafe extern "C" fn close(_context: *mut c_void) -> c_int {
 
 /// Sets `option` of the library's block to allow.
 fn allow(option: SecurityOption) {
-    let block = prefs::xsGetDefaultSecurityPrefs();
-    // SAFETY: the library's live block.
-    let set =
-        unsafe { prefs::xsSetSecurityPrefs(block, option as c_int, Some(prefs::xsSecurityAllow)) };
-    assert_eq!(set, 0);
+    crate::ffi::tests::set_default_check(option, Some(SecurityCheck::Allow));
 }
 
 /// Initializes the library's block and the callback list with the test's
@@ -267,12 +262,10 @@ fn a_callers_check_decides_the_read() {
         admitted
     }
     library(read);
-    let block = prefs::xsGetDefaultSecurityPrefs();
-    // SAFETY: the library's live block.
-    let set = unsafe {
-        prefs::xsSetSecurityPrefs(block, SecurityOption::ReadFile as c_int, Some(only_names))
-    };
-    assert_eq!(set, 0);
+    crate::ffi::tests::set_default_check(
+        SecurityOption::ReadFile,
+        Some(SecurityCheck::Custom(only_names)),
+    );
     assert_eq!(
         read_through("file:///data/my%20names.xml", 1024),
         Ok(Found(NAMES.to_vec()))

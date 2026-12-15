@@ -141,8 +141,10 @@ fn xpath_namespace_copies_and_reference_conversion_are_charged() {
             .expect("namespace copy size fits the workspace"),
         copy_bytes
     );
-    let first = Pattern::new("p:a", node, workspace).expect("first pattern and namespace copy fit");
-    let second = Pattern::new("p:b", node, workspace)
+    let context = (None, StylesheetDocumentId::PRINCIPAL);
+    let first = Pattern::new("p:a", node, context.clone(), workspace)
+        .expect("first pattern and namespace copy fit");
+    let second = Pattern::new("p:b", node, context, workspace)
         .expect("second pattern and namespace copy fit alongside the first");
     assert_eq!(
         retained.get(),

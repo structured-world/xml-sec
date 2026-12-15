@@ -105,6 +105,12 @@ pub enum Error {
     /// A fixed diagnostic has no allocation to admit or retain.
     #[snafu(display("could not evaluate function: {}", what))]
     Static { what: &'static str },
+    /// The result waits for a resource the embedding loads before it evaluates
+    /// the expression again. A predicate goes on to its other candidates, whose
+    /// evaluation does not depend on this one, so their waits are found in the
+    /// same pass.
+    #[snafu(display("function result pending: {}", what))]
+    Pending { what: &'static str },
 }
 
 impl Error {

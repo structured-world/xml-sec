@@ -717,7 +717,13 @@ impl<R: Resolver> Compiler<R> {
         })?;
         let forward = stylesheet_version_is_forward_compatible(version)?;
         let order = state.next_order();
-        let pattern = Pattern::new("/", root, state.workspace())?;
+        // "/" calls no document(), so it needs no base.
+        let pattern = Pattern::new(
+            "/",
+            root,
+            (None, state.current_stylesheet_document()),
+            state.workspace(),
+        )?;
         let context = CompileContext::new(
             forward,
             depth,
@@ -792,7 +798,17 @@ impl<R: Resolver> Compiler<R> {
         let name = optional_qname_attr(node, "name")?;
         let patterns = node
             .attribute("match")
-            .map(|value| Pattern::template_branches(value, node, state.workspace()))
+            .map(|value| {
+                Pattern::template_branches(
+                    value,
+                    node,
+                    &(
+                        state.static_base(node).uri,
+                        state.current_stylesheet_document(),
+                    ),
+                    state.workspace(),
+                )
+            })
             .transpose()?
             .unwrap_or_default();
         if name.is_none() && patterns.is_empty() {
@@ -1189,6 +1205,12 @@ pub(crate) struct Pattern {
     pub source: String,
     pub namespaces: Vec<(String, String)>,
     pub matches_attributes: bool,
+    /// Static base of the element declaring the pattern, which a
+    /// `document()` in its predicates resolves against (XSLT 1.0 section
+    /// 12.1).
+    pub static_base_uri: Option<Arc<str>>,
+    /// The stylesheet document declaring the pattern.
+    pub(crate) stylesheet_document: StylesheetDocumentId,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Sort {
@@ -1604,9 +1626,21 @@ fn is_lexical_qname(value: &str) -> bool {
     is_ncname(first) && parts.next().is_none_or(is_ncname) && parts.next().is_none()
 }
 impl Pattern {
+    /// The expression of one of this pattern's branches, in the pattern's
+    /// context: its namespaces, static base and stylesheet document.
+    pub(crate) fn branch_expression(&self, source: String) -> Expression {
+        Expression::from_parts(
+            source,
+            Arc::new(NamespaceBindings::new(self.namespaces.clone())),
+            self.static_base_uri.clone(),
+            self.stylesheet_document,
+        )
+    }
+
     fn new(
         source: &str,
         node: roxmltree::Node<'_, '_>,
+        (static_base_uri, stylesheet_document): (Option<Arc<str>>, StylesheetDocumentId),
         workspace: CompileWorkspace<'_>,
     ) -> Result<Self> {
         let validation_workspace = workspace.pending_source(source, node);
@@ -1642,12 +1676,15 @@ impl Pattern {
             source: source.to_owned(),
             namespaces,
             matches_attributes,
+            static_base_uri,
+            stylesheet_document,
         })
     }
 
     fn template_branches(
         source: &str,
         node: roxmltree::Node<'_, '_>,
+        context: &(Option<Arc<str>>, StylesheetDocumentId),
         workspace: CompileWorkspace<'_>,
     ) -> Result<Vec<Self>> {
         let count = split_pattern_branches(source).count();
@@ -1658,7 +1695,12 @@ impl Pattern {
         workspace.retain(bytes)?;
         let mut patterns = Vec::with_capacity(count);
         for branch in split_pattern_branches(source) {
-            patterns.push(Self::new(trim_xml_whitespace(branch), node, workspace)?);
+            patterns.push(Self::new(
+                trim_xml_whitespace(branch),
+                node,
+                context.clone(),
+                workspace,
+            )?);
         }
         Ok(patterns)
     }
@@ -2487,7 +2529,15 @@ impl CompileState {
         )?;
         self.keys.push(KeyDeclaration {
             name: required_qname_attr(node, "name")?,
-            match_pattern: Pattern::new(match_pattern, node, self.workspace())?,
+            match_pattern: Pattern::new(
+                match_pattern,
+                node,
+                (
+                    self.static_base(node).uri,
+                    self.current_stylesheet_document(),
+                ),
+                self.workspace(),
+            )?,
             use_expression: Expression::new(
                 use_expression,
                 node,
@@ -3492,6 +3542,15 @@ impl<'a> CompileContext<'a> {
     /// other instruction under the same declaration.
     fn static_base(&self, node: roxmltree::Node<'_, '_>) -> StaticBase {
         self.static_bases.of(node)
+    }
+
+    /// The context a pattern of `node` evaluates its predicates in: the
+    /// node's static base and its stylesheet document.
+    fn pattern_context(
+        &self,
+        node: roxmltree::Node<'_, '_>,
+    ) -> (Option<Arc<str>>, StylesheetDocumentId) {
+        (self.static_base(node).uri, self.stylesheet_document)
     }
 
     fn expression(&self, source: &str, node: roxmltree::Node<'_, '_>) -> Result<Expression> {
@@ -4989,11 +5048,11 @@ fn compile_number(
             .transpose()?,
         count: node
             .attribute("count")
-            .map(|v| Pattern::new(v, node, context.workspace))
+            .map(|v| Pattern::new(v, node, context.pattern_context(node), context.workspace))
             .transpose()?,
         from: node
             .attribute("from")
-            .map(|v| Pattern::new(v, node, context.workspace))
+            .map(|v| Pattern::new(v, node, context.pattern_context(node), context.workspace))
             .transpose()?,
         level: level.into(),
         format: parse_avt(node.attribute("format").unwrap_or("1"), node, context)?,

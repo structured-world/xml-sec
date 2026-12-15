@@ -4,7 +4,7 @@
 use super::{
     DecryptContext, DecryptionInput, DecryptionOperationBudgets, DecryptionReferenceGate,
     OperationExecutionContext, Recipients, XMLENC_NS, XmlDocument, XmlEncError,
-    check_key_cipher_references, cipher_reference_node, compile_decryption_plan,
+    cipher_reference_node, compile_decryption_plan, resolve_key_cipher_references,
 };
 use crate::xmldsig::external::ExternalResource;
 
@@ -87,7 +87,7 @@ impl DecryptContext<'_> {
                 .listing();
             operation.run(plan.document, || Ok::<_, XmlEncError>(()))?;
             operation.run(plan.ciphertext, || {
-                let (encrypted, origins) = self.parse_decryption_metadata(
+                let (mut encrypted, origins) = self.parse_decryption_metadata(
                     DecryptionInput::Document {
                         document: source,
                         node: node.id(),
@@ -108,11 +108,14 @@ impl DecryptContext<'_> {
                     bound.check_parsed(cipher_reference_node(node)?, uri, transforms)?;
                 }
                 if recipients == Recipients::Consulted {
-                    check_key_cipher_references(
-                        &encrypted.encrypted_keys,
+                    // A listing context checks the keys' references; it reads
+                    // none of their ciphertext.
+                    resolve_key_cipher_references(
+                        &mut encrypted.to_mut().encrypted_keys,
                         source,
                         &origins,
                         &bound,
+                        &operation.budgets().xml_parse,
                     )?;
                 }
                 Ok::<_, XmlEncError>(())

@@ -1582,15 +1582,7 @@ fn a_stylesheet_reads_the_bytes_added_to_the_context() {
         assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
         assert_eq!(xmlSecCryptoInit(), 0);
         serve_constant();
-        let block = xml_sec_libxslt::ffi::xsGetDefaultSecurityPrefs();
-        assert_eq!(
-            xml_sec_libxslt::ffi::xsSetSecurityPrefs(
-                block,
-                xml_sec_libxslt::security::SecurityOption::ReadFile as i32,
-                Some(xml_sec_libxslt::ffi::xsSecurityAllow),
-            ),
-            0
-        );
+        allow_stylesheet_file_reads();
         let doc = xsReadMemory(
             template.as_ptr().cast(),
             i32::try_from(template.len()).expect("a short document"),
@@ -1631,13 +1623,9 @@ fn a_stylesheet_reads_the_bytes_added_to_the_context() {
             "other bytes are not the ones signed"
         );
         // The read check decides before the added bytes are looked at.
-        assert_eq!(
-            xml_sec_libxslt::ffi::xsSetSecurityPrefs(
-                block,
-                xml_sec_libxslt::security::SecurityOption::ReadFile as i32,
-                Some(xml_sec_libxslt::ffi::xsSecurityForbid),
-            ),
-            0
+        crate::ffi::tests::set_default_check(
+            xml_sec_libxslt::security::SecurityOption::ReadFile,
+            Some(xml_sec_libxslt::security::SecurityCheck::Forbid),
         );
         let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
         (*ctx).sign_key = hmac_key(ctx);
@@ -2417,15 +2405,7 @@ fn a_signing_stylesheet_reads_no_more_than_the_references_read_first_leave() {
         assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
         assert_eq!(xmlSecCryptoInit(), 0);
         serve_constant();
-        let block = xml_sec_libxslt::ffi::xsGetDefaultSecurityPrefs();
-        assert_eq!(
-            xml_sec_libxslt::ffi::xsSetSecurityPrefs(
-                block,
-                xml_sec_libxslt::security::SecurityOption::ReadFile as i32,
-                Some(xml_sec_libxslt::ffi::xsSecurityAllow),
-            ),
-            0
-        );
+        allow_stylesheet_file_reads();
         crate::ffi::policy::republish(
             |_| {},
             |signing| {
@@ -2536,6 +2516,15 @@ fn a_reference_callback_after_a_key_read_reads_no_more_than_the_core_can_take() 
         assert_eq!(xmlSecCryptoAppShutdown(), 0);
         assert_eq!(xmlSecShutdown(), 0);
     }
+}
+
+/// Lets a stylesheet read local files: the library's default block allows
+/// its `ReadFile` check.
+fn allow_stylesheet_file_reads() {
+    crate::ffi::tests::set_default_check(
+        xml_sec_libxslt::security::SecurityOption::ReadFile,
+        Some(xml_sec_libxslt::security::SecurityCheck::Allow),
+    );
 }
 
 /// Whether a resource opened under `test:broken` fails after its bytes.
@@ -2682,15 +2671,7 @@ unsafe fn faulty_template(references: &str) -> (*mut Doc, *mut XmlNode) {
             ),
             0
         );
-        let block = xml_sec_libxslt::ffi::xsGetDefaultSecurityPrefs();
-        assert_eq!(
-            xml_sec_libxslt::ffi::xsSetSecurityPrefs(
-                block,
-                xml_sec_libxslt::security::SecurityOption::ReadFile as i32,
-                Some(xml_sec_libxslt::ffi::xsSecurityAllow),
-            ),
-            0
-        );
+        allow_stylesheet_file_reads();
         let doc = xsReadMemory(
             template.as_ptr().cast(),
             i32::try_from(template.len()).expect("a short document"),
@@ -2710,8 +2691,8 @@ unsafe fn faulty_template(references: &str) -> (*mut Doc, *mut XmlNode) {
 
 /// Runs `operation` on the Signature `root` with `supplied` bytes added,
 /// under `limits` on `side`, a per-resource limit and a total, or the
-/// default ones: its return value and the octets the faulty callbacks
-/// served.
+/// default ones: its return value with the context's status and failure
+/// reason, and the octets the faulty callbacks served.
 ///
 /// # Safety
 /// The library is set up as [`faulty_template`] does and `root` is live.
@@ -2723,7 +2704,7 @@ unsafe fn faulty_run(
     root: *mut XmlNode,
     supplied: Option<(&std::ffi::CStr, &[u8])>,
     limits: Option<(usize, usize)>,
-) -> (std::ffi::c_int, Served) {
+) -> ((std::ffi::c_int, std::ffi::c_int, std::ffi::c_int), Served) {
     let limit = |resources: &mut xml_sec::policy::ResourcePolicy| {
         if let Some((each, total)) = limits {
             resources.max_external_resource_bytes = each;
@@ -2752,9 +2733,10 @@ unsafe fn faulty_run(
         if let Some((uri, bytes)) = supplied {
             add_resource(ctx, uri, bytes);
         }
-        let status = operation(ctx, root);
+        let returned = operation(ctx, root);
+        let outcome = (returned, (*ctx).status, (*ctx).failure_reason);
         xmlSecDSigCtxDestroy(ctx);
-        (status, faulty_served())
+        (outcome, faulty_served())
     }
 }
 
@@ -2794,14 +2776,14 @@ fn a_failed_references_octets_and_a_stylesheets_reads_share_the_total() {
     unsafe {
         let (doc, root) = faulty_template(&references);
         let sign = (xmlSecDSigCtxSign as _, Side::Sign);
-        assert_eq!(faulty_run(sign, root, None, None).0, 0);
+        assert_eq!(faulty_run(sign, root, None, None).0.0, 0);
         BROKEN_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
         // The failed octets leave the per-resource limit whole: under a
         // total far above all three reads, each later read takes its whole
         // resource though the limit on one, the 32-octet key's, is below
         // twice its length. The failed Reference fails the verification.
-        let (status, served) = faulty_run(verify, root, None, Some((32, 10 * len)));
-        assert_eq!(status, 0);
+        let (outcome, served) = faulty_run(verify, root, None, Some((32, 10 * len)));
+        assert_eq!(outcome, (0, STATUS_INVALID, FAILURE_REFERENCE));
         let whole = Served {
             broken: len,
             names: len,
@@ -2811,13 +2793,13 @@ fn a_failed_references_octets_and_a_stylesheets_reads_share_the_total() {
         // Ten octets left for the stylesheet: it reads one past them, and
         // that refusal, the last read, fails the operation.
         let total = 2 * len + 10;
-        let (status, served) = faulty_run(verify, root, None, Some((total, total)));
+        let ((status, ..), served) = faulty_run(verify, root, None, Some((total, total)));
         assert_eq!((status, served.names), (-1, 11), "{served:?}");
         assert_eq!(served.total(), 2 * len + 11);
         // Ten octets left for the payload: it reads one past them, and the
         // stylesheet after that refusal reads nothing.
         let total = len + 10;
-        let (status, served) = faulty_run(verify, root, None, Some((total, total)));
+        let ((status, ..), served) = faulty_run(verify, root, None, Some((total, total)));
         assert_eq!(
             (status, served),
             (
@@ -2852,17 +2834,17 @@ fn supplied_bytes_fit_what_a_failed_reads_octets_leave() {
         let (doc, root) = faulty_template(&references);
         let added = Some((c"test:supplied", supplied.as_slice()));
         let sign = (xmlSecDSigCtxSign as _, Side::Sign);
-        assert_eq!(faulty_run(sign, root, added, None).0, 0);
+        assert_eq!(faulty_run(sign, root, added, None).0.0, 0);
         BROKEN_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
         let verify = (xmlSecDSigCtxVerify as _, Side::Verify);
         // The supplied bytes fit the total alone, not beside the failed
         // read's octets.
         let total = CONSTANT.len() + supplied.len() - 1;
-        let (status, served) = faulty_run(verify, root, added, Some((total, total)));
+        let ((status, ..), served) = faulty_run(verify, root, added, Some((total, total)));
         assert_eq!((status, served.broken), (-1, CONSTANT.len()));
         // With room for both, the failed Reference alone fails it.
-        let (status, _) = faulty_run(verify, root, added, Some((total + 1, total + 1)));
-        assert_eq!(status, 0);
+        let (outcome, _) = faulty_run(verify, root, added, Some((total + 1, total + 1)));
+        assert_eq!(outcome, (0, STATUS_INVALID, FAILURE_REFERENCE));
         faulty_teardown(doc);
     }
 }
@@ -2888,7 +2870,7 @@ fn a_signing_stylesheet_reads_within_the_supplied_and_read_references() {
         let added = Some((c"test:supplied", supplied.as_slice()));
         let sign = (xmlSecDSigCtxSign as _, Side::Sign);
         let total = supplied.len() + CONSTANT.len() + left;
-        let (status, served) = faulty_run(sign, root, added, Some((total, total)));
+        let ((status, ..), served) = faulty_run(sign, root, added, Some((total, total)));
         assert_eq!(status, -1);
         assert_eq!(
             served,
