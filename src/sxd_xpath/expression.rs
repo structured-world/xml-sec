@@ -988,7 +988,9 @@ impl<E: Expression> Predicate<E> {
         // XPath 1.0 section 2.4 evaluates a predicate for every candidate, each
         // with its own context, so a candidate waiting for a resource leaves the
         // others reached: they run on to find their own waits, and the pass ends
-        // with the first wait once every candidate was tried or one failed.
+        // with the first wait once every candidate was tried. A candidate that
+        // fails ends it with its own error, which the evaluation would reach
+        // past the loads too: the waits found so far are not loaded for it.
         let mut pending = None;
         for index in 0..size {
             // Move the candidate into its context instead of cloning namespace
@@ -1008,9 +1010,7 @@ impl<E: Expression> Predicate<E> {
                 Err(error) if error.is_pending() => {
                     pending.get_or_insert(error);
                 }
-                // A later failure is reached only past the loads, which the
-                // first wait asks for.
-                Err(error) => return Err(pending.unwrap_or(error)),
+                Err(error) => return Err(error),
             }
         }
         if let Some(error) = pending {

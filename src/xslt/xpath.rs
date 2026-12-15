@@ -2940,6 +2940,12 @@ impl Evaluator {
         let xpath = &expressions.forms[input.form];
         let generated_id_bytes_before = self.generated_ids.borrow().owned_bytes;
         let evaluation = xpath.evaluate(context, input.context_node);
+        // A failure ends the evaluation even where a predicate's other
+        // candidate queued reads before it: they are not loaded for a retry
+        // that would replace the failure.
+        if evaluation.as_ref().is_err_and(|error| !error.is_pending()) {
+            *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
+        }
         settle_xpath_work(
             context,
             meter,

@@ -560,6 +560,70 @@ fn a_filter_reads_its_items_documents_in_one_pass() {
 }
 
 #[test]
+fn a_candidates_refusal_is_not_lost_to_anothers_pending_read() {
+    // One candidate of a predicate waits for an unloaded document, the next
+    // uses a loaded one the resolver refuses this time: the refusal ends the
+    // evaluation, rather than the queued read loading and the expression
+    // running again, where the resolver would allow the use.
+    struct RefusesOnce {
+        documents: CountingResolver,
+        retained_uses: AtomicUsize,
+    }
+    impl Resolver for RefusesOnce {
+        fn authorize(&self, access: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            // The variable's load and use take the first two uses; the
+            // third is the predicate's, made beside good.xml's pending read.
+            if let ResourceAccess::Retained { request, .. } = access
+                && request.uri == "deny.xml"
+                && self.retained_uses.fetch_add(1, Ordering::Relaxed) == 2
+            {
+                return Err(access.denied(AccessDenialReason::Revoked));
+            }
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            self.documents.resolve(request)
+        }
+    }
+    let resolver = Arc::new(RefusesOnce {
+        documents: CountingResolver::default(),
+        retained_uses: AtomicUsize::new(0),
+    });
+    for name in ["good.xml", "deny.xml"] {
+        resolver
+            .documents
+            .resources
+            .lock()
+            .expect("test resolver mutex is not poisoned")
+            .insert(name.into(), "<d/>".into());
+    }
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:variable name="loaded" select="document('deny.xml')"/><xsl:value-of select="count($loaded)"/>|<xsl:value-of select="count(/doc/item[document(string(@href))])"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let source = "<doc><item href='good.xml'/><item href='deny.xml'/></doc>";
+    let outcome = stylesheet.execute(
+        &Document::parse(source, None).expect("source parses"),
+        &Parameters::new(),
+        resolver.clone(),
+        ExecutionOptions {
+            budget: execution_budget(source.len()),
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    assert!(
+        matches!(
+            outcome,
+            Err(Error::ResourceAccessDenied {
+                reason: AccessDenialReason::Revoked,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[test]
 fn a_loaded_documents_parse_draws_on_the_work_ceiling() {
     // The caller pays for parsing a document() target from the same remainder as
     // for executing: under a ceiling below their sum the execution is refused
