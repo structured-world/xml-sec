@@ -1512,6 +1512,10 @@ fn xmlsec_compatibility_verification_policy(invocation: &Invocation) -> Verifica
             // material. Keep metadata URI permissions independent of them.
             retrieval_methods: UriTypeSet::SAME_DOCUMENT,
             key_info_references: UriTypeSet::SAME_DOCUMENT,
+            // libxmlsec1's command keeps its library's XSLT security
+            // preferences, which forbid every read, and offers no option
+            // that would allow one.
+            stylesheet_resources: UriTypeSet::NONE,
         },
         transforms: TransformPolicy {
             xpath_here_semantics: XMLSEC_COMPATIBILITY_HERE_SEMANTICS,

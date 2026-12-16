@@ -200,39 +200,117 @@ pub(crate) unsafe extern "C" fn xmlSecIORegisterCallbacks(
     })
 }
 
-/// The most recently registered set whose match callback accepts `uri`.
+/// The registered sets whose match callback accepts `uri`, the most recently
+/// registered first; `None` ends the walk on a broken list, as
+/// `xmlSecIOCallbackPtrListFind` reports it.
 ///
 /// # Safety
-/// `uri` is NUL-terminated; the list is initialized.
-unsafe fn find_callbacks(uri: *const c_char) -> *mut IoCallbacks {
+/// `uri` is NUL-terminated; the list is initialized and not changed while
+/// the walk runs.
+unsafe fn matching_callbacks(uri: *const c_char) -> impl Iterator<Item = *mut IoCallbacks> {
     let here = here!("xmlSecIOCallbackPtrListFind");
     // SAFETY: the list has a fixed address.
     let list = unsafe { &*IO_CALLBACKS.get() };
-    if !std::ptr::eq(list.id, &raw const IO_CALLBACK_LIST) {
+    let items: &[*mut IoCallbacks] = if !std::ptr::eq(list.id, &raw const IO_CALLBACK_LIST) {
         errors::assertion(
             here,
             c"xmlSecPtrListCheckId(list, xmlSecIOCallbackPtrListId)",
         );
-        return std::ptr::null_mut();
-    }
-    let items: &[*mut IoCallbacks] = if list.used == 0 || list.data.is_null() {
+        &[]
+    } else if list.used == 0 || list.data.is_null() {
         &[]
     } else {
         // SAFETY: a list's first `used` items are its entries.
         unsafe { std::slice::from_raw_parts(list.data.cast(), list.used) }
     };
-    for &item in items.iter().rev() {
-        // SAFETY: the list holds the sets `xmlSecIORegisterCallbacks` made.
-        let Some(callbacks) = (unsafe { item.as_ref() }) else {
-            errors::assertion(here, c"callbacks != NULL");
-            return std::ptr::null_mut();
-        };
-        // SAFETY: the caller's match callback, given a NUL-terminated URI.
-        if unsafe { (callbacks.matches)(uri) } != 0 {
-            return item;
-        }
+    items
+        .iter()
+        .rev()
+        .map_while(move |&item| {
+            // SAFETY: the list holds the sets `xmlSecIORegisterCallbacks` made.
+            if unsafe { item.as_ref() }.is_none() {
+                errors::assertion(here, c"callbacks != NULL");
+                return None;
+            }
+            Some(item)
+        })
+        // SAFETY: a non-null set of the list; the caller's match callback,
+        // given a NUL-terminated URI.
+        .filter(move |&item| unsafe { ((*item).matches)(uri) } != 0)
+}
+
+/// The most recently registered set whose match callback accepts `uri`.
+///
+/// # Safety
+/// `uri` is NUL-terminated; the list is initialized.
+unsafe fn find_callbacks(uri: *const c_char) -> *mut IoCallbacks {
+    // SAFETY: by the caller's contract.
+    unsafe { matching_callbacks(uri) }
+        .next()
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// The octets of `uri` read through the most recently registered callbacks
+/// that match and open it, at most `most` and one more, so a longer resource
+/// shows as longer without being read to its end. A matching set whose open
+/// fails yields to the next one, as libxml2's loader (which libxslt reads
+/// through) tries them; `Err` with the octets transferred before it failed
+/// when none opens or a read fails, as that loader then loads nothing.
+///
+/// # Safety
+/// Called while the callback list is not changed (libxmlsec1 registers
+/// callbacks only during initialization).
+pub(crate) unsafe fn read_bounded(uri: &str, most: usize) -> Result<Vec<u8>, usize> {
+    if !callbacks_live() {
+        return Err(0);
     }
-    std::ptr::null_mut()
+    let text = std::ffi::CString::new(uri).map_err(|_| 0usize)?;
+    // SAFETY: a NUL-terminated URI over the unchanged list. An opened set is
+    // a registered one, copied so a later change of the list leaves this
+    // read alone; registration requires every callback.
+    let (read, close, context) = unsafe { matching_callbacks(text.as_ptr()) }
+        .find_map(|item| {
+            // SAFETY: a non-null set of the list.
+            let set = unsafe { *item };
+            let (Some(open), Some(read), Some(close)) = (set.open, set.read, set.close) else {
+                return None;
+            };
+            // SAFETY: the caller's open callback, given the NUL-terminated URI.
+            let context = unsafe { open(text.as_ptr()) };
+            (!context.is_null()).then_some((read, close, context))
+        })
+        .ok_or(0usize)?;
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let outcome = loop {
+        if bytes.len() > most {
+            break Some(());
+        }
+        // `bytes.len() <= most`, so the sum is at most `most + 1` octets
+        // still wanted and at most the chunk, without overflow.
+        let wanted = (most - bytes.len()).min(chunk.len() - 1) + 1;
+        // At most the chunk's 4096 octets.
+        let Ok(len) = c_int::try_from(wanted) else {
+            break None;
+        };
+        // SAFETY: the caller's read callback with its context and `wanted`
+        // writable octets.
+        let got = unsafe { read(context, chunk.as_mut_ptr().cast(), len) };
+        match usize::try_from(got) {
+            Ok(0) => break Some(()),
+            Ok(got) if got <= wanted => bytes.extend_from_slice(&chunk[..got]),
+            // A negative count is the callback's failure; a count past what
+            // was asked for is a broken one.
+            _ => break None,
+        }
+    };
+    // SAFETY: the context the open callback returned, closed once. Its
+    // failure loses no octet already read.
+    unsafe { close(context) };
+    match outcome {
+        Some(()) => Ok(bytes),
+        None => Err(bytes.len()),
+    }
 }
 
 /// The state of an input-URI transform: its own copy of the callbacks

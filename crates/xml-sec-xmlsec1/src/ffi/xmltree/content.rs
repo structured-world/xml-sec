@@ -159,7 +159,7 @@ impl NotSize {
         match self {
             Self::Sign => "can't parse node content as size (invalid sign)",
             Self::OutOfRange => "can't parse node content as size (value out of range)",
-            Self::Extra => "can't parse node content as size (extra characters at the end)",
+            Self::Extra => "can't parse node content as size (invalid or extra characters)",
         }
     }
 }

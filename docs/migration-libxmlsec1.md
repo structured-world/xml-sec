@@ -22,19 +22,40 @@ rather than `LPCTSTR` and `LPTSTR`, so a program built without `UNICODE` passes
 wide strings to them or fails to compile, instead of handing narrow ones to a
 UTF-16 reader.
 
-The XSLT transform (`xmlSecTransformXsltId`) runs the core's XSLT 1.0 engine,
-which reads and writes no file, URL or directory: a stylesheet that asks for
-one fails. libxslt's security preferences, which programs set to forbid that
-access, are our own functions shaped like libxslt's (`xs_xslt.h`, linking no
-libxslt): rename `xsltNewSecurityPrefs`, `xsltSetSecurityPrefs`,
-`xsltSecurityForbid`, `xsltSetDefaultSecurityPrefs` and
-`xsltFreeSecurityPrefs` to `xsNewSecurityPrefs` and so on, keep the
-`xsltSecurityPrefsPtr` type and `XSLT_SECPREF_*` names, and leave out
-`xsltCleanupGlobals`, which has nothing to clean. While the library is
-initialized its own block, forbidding every option, is the default, as with
-libxmlsec1 master; `xmlSecTransformXsltSetDefaultSecurityPrefs` takes a
-forbidding check and reports any other (allow, or a check function of the
-program) as not offered, since nothing would honor it.
+The XSLT transform (`xmlSecTransformXsltId`) runs the core's XSLT 1.0 engine.
+libxslt's security preferences are our own functions shaped like libxslt's
+(`xs_xslt.h`, linking no libxslt): rename `xsltNewSecurityPrefs`,
+`xsltSetSecurityPrefs`, `xsltSecurityAllow`, `xsltSecurityForbid`,
+`xsltSetDefaultSecurityPrefs` and `xsltFreeSecurityPrefs` to
+`xsNewSecurityPrefs` and so on, keep the `xsltSecurityPrefsPtr` type and
+`XSLT_SECPREF_*` names, and leave out `xsltCleanupGlobals`, which has nothing
+to clean. While the library is initialized its own block, forbidding every
+option, is the default, as with libxmlsec1 master.
+
+`xmlSecTransformXsltSetDefaultSecurityPrefs` takes the read checks as set
+(forbid, allow, or a check function of the program). A stylesheet then reads
+`xsl:import`, `xsl:include` and `document()` resources when the check allows
+them, decided in libxslt's order. A URL without `://` meets the
+`XSLT_SECPREF_READ_FILE` check with the URL itself as its path, whatever comes
+before a `:` (so `urn:doc` is a file read). A URL with `://` is parsed as a URI
+reference: a scheme other than `file` meets `XSLT_SECPREF_READ_NETWORK`, no
+scheme or `file` the `XSLT_SECPREF_READ_FILE` check with its unescaped path,
+and a URL that is no URI reference is refused. A check function receives a
+NULL transformation context for every read, where libxslt passes the running
+transformation's for a `document()` read: a check that allows runtime reads by
+testing its context refuses them here. Only a check's `0` refuses: any other
+value allows the read, as in libxslt, so a check that fails on the NULL
+context and returns `-1` lets the read through, and one that must refuse on an
+error returns `0`. One departure: libxmlsec1 leaves the read to libxslt, which loads
+through libxml2's input callbacks and the file system, while this library
+reads the bytes added to the operation's context (`xsDSigCtxAddResource`,
+`xsEncCtxAddResource`) and then the callbacks registered with
+`xmlSecIORegisterCallbacks`, never the file system. A program that served
+these resources through `xmlRegisterInputCallbacks` registers the same
+functions with `xmlSecIORegisterCallbacks`. The reads count against the
+operation's external-resource limits. The library writes no file, URL or
+directory for a stylesheet, so a write check other than forbid is reported as
+not offered.
 
 The library runs every operation under its libxmlsec1-compatible policy. A C
 deployment narrows it with `xsPolicyRestrict` (`xmlsec/xs_policy.h`), passing
