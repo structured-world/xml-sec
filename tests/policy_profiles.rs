@@ -40,6 +40,123 @@ fn seconds_later(time: Instant, seconds: i64) -> Instant {
 }
 
 #[test]
+fn a_stylesheet_resource_grant_needs_the_callers_resource_contract() {
+    // Granting a stylesheet any external location is a caller resource
+    // contract: it compiles only where the context admits external
+    // resources, every named profile leaves it empty, and a layer narrows it.
+    use xml_sec::xmldsig::UriTypeSet;
+    let local = UriTypeSet::NONE.with_external_locations(true, false);
+    for profile in [PolicyProfile::Modern, PolicyProfile::XmlSecCompatible] {
+        let named = compiler(profile).compile(&context()).unwrap();
+        assert_eq!(
+            named.verification().unwrap().uris.stylesheet_resources,
+            UriTypeSet::NONE,
+            "{profile:?}"
+        );
+    }
+    let mut granted = compiler(PolicyProfile::XmlSecCompatible).policies().clone();
+    granted
+        .verification
+        .as_mut()
+        .unwrap()
+        .uris
+        .stylesheet_resources = local;
+    let ceiling = || {
+        PolicyCompiler::from_policies(
+            PolicyProfile::XmlSecCompatible,
+            &RustCryptoProvider,
+            granted.clone(),
+        )
+    };
+    assert!(matches!(
+        ceiling().compile(&context()),
+        Err(PolicyViolation::Configuration { reason })
+            if reason.contains("caller-provided resource contract")
+    ));
+    let external = PolicyCompileContext {
+        external_resources: true,
+        target_evidence: true,
+    };
+    let compiled = ceiling().compile(&external).unwrap();
+    assert_eq!(
+        compiled.verification().unwrap().uris.stylesheet_resources,
+        local
+    );
+    let mut narrowing = granted.clone();
+    narrowing
+        .verification
+        .as_mut()
+        .unwrap()
+        .uris
+        .stylesheet_resources = UriTypeSet::NONE.with_external_locations(false, true);
+    let narrowed = ceiling()
+        .restrict(&narrowing)
+        .unwrap()
+        .compile(&external)
+        .unwrap();
+    assert_eq!(
+        narrowed.verification().unwrap().uris.stylesheet_resources,
+        UriTypeSet::NONE
+    );
+}
+
+#[test]
+fn the_libxmlsec1_caller_resources_are_a_named_selection() {
+    // What libxmlsec1 reads through its application's callbacks is one named
+    // value any caller selects, the C library included: it compiles under the
+    // caller's resource contract, the contract alone grants nothing, and key
+    // retrieval keeps the profile's classes.
+    use xml_sec::policy::UriPolicy;
+    use xml_sec::xmldsig::UriTypeSet;
+    let external = PolicyCompileContext {
+        external_resources: true,
+        target_evidence: false,
+    };
+    let contract_only = compiler(PolicyProfile::XmlSecCompatible)
+        .compile(&external)
+        .unwrap();
+    let uris = contract_only.verification().unwrap().uris;
+    assert_eq!(uris.references, UriTypeSet::SAME_DOCUMENT);
+    assert_eq!(uris.stylesheet_resources, UriTypeSet::NONE);
+
+    let mut policies = compiler(PolicyProfile::XmlSecCompatible).policies().clone();
+    let verification = policies.verification.as_mut().unwrap();
+    verification.uris = verification.uris.with_xmlsec1_caller_resources();
+    let selected = || {
+        PolicyCompiler::from_policies(
+            PolicyProfile::XmlSecCompatible,
+            &RustCryptoProvider,
+            policies.clone(),
+        )
+    };
+    assert!(matches!(
+        selected().compile(&context()),
+        Err(PolicyViolation::Configuration { reason })
+            if reason.contains("caller-provided resource contract")
+    ));
+    let uris = selected()
+        .compile(&external)
+        .unwrap()
+        .verification()
+        .unwrap()
+        .uris;
+    assert_eq!(uris, uris.with_xmlsec1_caller_resources());
+    assert_eq!(uris.references, UriTypeSet::ALL);
+    assert_eq!(
+        uris.stylesheet_resources,
+        UriTypeSet::NONE.with_external_locations(true, true)
+    );
+    assert_eq!(
+        uris.retrieval_methods,
+        UriPolicy::default().retrieval_methods
+    );
+    assert_eq!(
+        uris.key_info_references,
+        UriPolicy::default().key_info_references
+    );
+}
+
+#[test]
 fn a_request_selects_only_what_its_policy_lists() {
     // A caller's compatibility option never reaches a mode the deployment did
     // not admit: the libxmlsec1 profile lists libxmlsec1's selections, the

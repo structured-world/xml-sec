@@ -134,7 +134,7 @@
     },
     "feature-gated-xslt-uri": {
       "outcome": "compatibility-profile-only",
-      "rationale": "The optional xslt feature executes XSLT 1.0 stylesheets without external resources and within the operation's XSLT resource limits. Secure profiles exclude it from their transform allowlists; the default and libxmlsec1-compatible policies permit it when built. Stylesheets are read as elements of the signed document by default, with every namespace in scope; the libxmlsec1-compatible profile and the CLI compile the Transform content alone and skip unbound prefix-list entries, as libxmlsec1 and libxslt do.",
+      "rationale": "The optional xslt feature executes XSLT 1.0 stylesheets within the operation's XSLT resource limits; a stylesheet reads an external resource only at a location the policy's stylesheet_resources grant admits, from a source the request supplies, within the operation's external-resource limits. No PolicyProfile preset grants one; the C library selects UriPolicy::with_xmlsec1_caller_resources, which admits local and remote locations, and its reads still come only from the caller's input callbacks. Secure profiles exclude it from their transform allowlists; the default and libxmlsec1-compatible policies permit it when built. Stylesheets are read as elements of the signed document by default, with every namespace in scope; the libxmlsec1-compatible profile and the CLI compile the Transform content alone and skip unbound prefix-list entries, as libxmlsec1 and libxslt do.",
       "evidence": "xslt-transform-tests"
     },
     "internal-crypto-export": {
@@ -204,7 +204,7 @@
     },
     "not-offered-c-surface": {
       "outcome": "intentionally-unsupported",
-      "rationale": "The library reads and writes no file and loads no external entity, and has no libxml2 parser context: the libxmlsec1-compatible headers replace this declaration by a note, so a program using it fails to compile, and the caller reads the bytes and passes them to the memory counterpart.",
+      "rationale": "The library reads and writes no file and loads no external entity, and has no libxml2 parser context: the libxmlsec1-compatible headers replace this declaration by a note, so a program using it fails to compile. The caller reads the bytes and passes them to the memory counterpart; a key store has none, so the caller reads each key from its bytes and adopts it into the store, and writes the store's keys itself.",
       "evidence": "c-layer-exclusions"
     },
     "opc-relationship-uri": {
@@ -348,6 +348,11 @@
       "only_in": "release",
       "followed": true,
       "rationale": "The same function and signature as on master, which only marks it deprecated; a release program calling it compiles against the library's header with a deprecation warning."
+    },
+    "release-undeprecated-not-offered": {
+      "only_in": "release",
+      "followed": false,
+      "rationale": "Master only marks this function deprecated; the library offers neither form, as it reads and writes no key file."
     },
     "release-wire-strings": {
       "only_in": "release",
@@ -26301,6 +26306,42 @@
     },
     {
       "kind": "deprecated-api",
+      "name": "xmlSecSimpleKeysStoreLoad",
+      "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreLoad (xmlSecKeyStorePtr store, const char *uri, xmlSecKeysMngrPtr keysMngr);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecSimpleKeysStoreLoad_ex",
+      "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreLoad_ex (xmlSecKeyStorePtr store, const char *uri, xmlSecKeysMngrPtr keysMngr, xmlSecSimpleKeysStoreAdoptKeyFunc adoptKeyFunc);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecSimpleKeysStoreSave",
+      "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreSave (xmlSecKeyStorePtr store, const char *filename, xmlSecKeyDataType type);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "deprecated-api",
       "name": "xmlSecTransformVisa3DHackGetKlass",
       "source": "include/xmlsec/transforms.h",
       "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlSecTransformId xmlSecTransformVisa3DHackGetKlass (void);",
@@ -30771,11 +30812,37 @@
       "kind": "export-function",
       "name": "xmlSecSimpleKeysStoreLoad",
       "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreLoad (xmlSecKeyStorePtr store, const char *uri, xmlSecKeysMngrPtr keysMngr);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecSimpleKeysStoreLoad",
+      "source": "include/xmlsec/keysmngr.h",
       "detail": "XMLSEC_EXPORT int xmlSecSimpleKeysStoreLoad (xmlSecKeyStorePtr store, const char *uri, xmlSecKeysMngrPtr keysMngr);",
       "conditions": [
         "#ifndef XMLSEC_KEYSMNGR_H"
       ],
-      "classification": "not-offered-c-surface"
+      "only_in": "release",
+      "classification": "not-offered-c-surface",
+      "divergence": "release-undeprecated-not-offered"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecSimpleKeysStoreLoad_ex",
+      "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreLoad_ex (xmlSecKeyStorePtr store, const char *uri, xmlSecKeysMngrPtr keysMngr, xmlSecSimpleKeysStoreAdoptKeyFunc adoptKeyFunc);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
     },
     {
       "kind": "export-function",
@@ -30785,7 +30852,21 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSMNGR_H"
       ],
-      "classification": "not-offered-c-surface"
+      "only_in": "release",
+      "classification": "not-offered-c-surface",
+      "divergence": "release-undeprecated-not-offered"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecSimpleKeysStoreSave",
+      "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreSave (xmlSecKeyStorePtr store, const char *filename, xmlSecKeyDataType type);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
     },
     {
       "kind": "export-function",
@@ -30795,7 +30876,9 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSMNGR_H"
       ],
-      "classification": "not-offered-c-surface"
+      "only_in": "release",
+      "classification": "not-offered-c-surface",
+      "divergence": "release-undeprecated-not-offered"
     },
     {
       "kind": "export-function",

@@ -1,7 +1,7 @@
 #[cfg(feature = "embedded")]
 use crate::xml_input_shared as xml_sec_xml_input;
 
-use super::Result;
+use super::{ParseUsage, Reported, Result};
 
 /// Stable caller-defined identity for resolved bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -113,13 +113,53 @@ pub trait Resolver: Send + Sync {
 
     /// Resolve one URI reference and return stable provenance with its bytes.
     ///
-    /// Path-like fallback resolution preserves lexical `..` segments. A resolver
-    /// that maps the result onto a filesystem must canonicalize it and enforce its
-    /// configured root boundary before reading any bytes.
+    /// Path-like fallback resolution removes `.` and `..` segments (RFC 3986
+    /// section 5.2.4), except the `..` segments a relative result keeps above its
+    /// start. A resolver that maps the result onto a filesystem must still
+    /// canonicalize it and enforce its configured root boundary before reading any
+    /// bytes.
     ///
     /// # Errors
     /// Returns acquisition or access failures without substituting another resource.
     fn resolve(&self, request: ResolveRequest<'_>) -> Result<ResolvedResource>;
+
+    /// Admit the decoded text of a resource this resolver returned before the
+    /// engine parses it as XML (a `document()` target or a stylesheet module),
+    /// within `limits`, what the run still has of its parser work and of its
+    /// live workspace. Reports the parser work the check did, whether or not it
+    /// admitted the text; the engine charges it to the run. A resolver that
+    /// applies no XML input rules of its own keeps the default, which admits
+    /// every text at no cost.
+    fn admit_xml(&self, xml: &str, limits: XmlAdmissionLimits) -> Reported<(), ParseUsage> {
+        let _ = (xml, limits);
+        Reported {
+            outcome: Ok(()),
+            usage: ParseUsage::default(),
+        }
+    }
+}
+
+/// What a run still has when a resolver admits a resource's text
+/// ([`Resolver::admit_xml`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XmlAdmissionLimits {
+    /// Parser work, one charge per pass over a text.
+    pub parse_work_bytes: usize,
+    /// Live workspace the check may hold while it runs.
+    pub owned_bytes: usize,
+}
+
+/// The bytes to admit before [`resolve_uri_reference`] builds its result: the
+/// base and reference joined by one separator (RFC 3986 section 5.2.3), each
+/// byte percent-encoded at most once into three (section 2.1). Host
+/// normalization can still lengthen a short host (an IPv4 number, an IDNA
+/// label), so the caller settles the actual length against this in both
+/// directions.
+pub(crate) fn resolved_uri_bound(base: Option<&str>, reference: &str) -> Option<usize> {
+    base.map_or(0, str::len)
+        .checked_add(reference.len())?
+        .checked_add(1)?
+        .checked_mul(3)
 }
 
 pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> String {
@@ -152,14 +192,52 @@ pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> Stri
             return format!("{document}{reference}");
         }
         if reference.starts_with('/') {
-            return reference.to_owned();
+            return without_dot_segments(reference);
         }
         let base_path = base.split(['?', '#']).next().unwrap_or(base);
         if let Some((directory, _)) = base_path.rsplit_once('/') {
-            return format!("{directory}/{reference}");
+            return without_dot_segments(&format!("{directory}/{reference}"));
         }
     }
     reference.to_owned()
+}
+
+/// `uri` with the `.` and `..` segments of its path removed (RFC 3986
+/// section 5.2.4), its query and fragment kept as they are. A relative path
+/// keeps the `..` segments that climb above its start, which nothing can
+/// remove without a base, as libxml2's `xmlNormalizeURIPath` keeps them.
+fn without_dot_segments(uri: &str) -> String {
+    let split = uri.find(['?', '#']).unwrap_or(uri.len());
+    let (path, rest) = uri.split_at(split);
+    let absolute = path.starts_with('/');
+    let body = if absolute { &path[1..] } else { path };
+    let mut kept: Vec<&str> = Vec::new();
+    // A path ending in a dot segment names a directory, so it keeps its slash.
+    let mut directory = false;
+    for segment in body.split('/') {
+        directory = matches!(segment, "." | "..");
+        match segment {
+            "." => {}
+            ".." => {
+                if kept.last().is_some_and(|last| *last != "..") {
+                    kept.pop();
+                } else if !absolute {
+                    kept.push("..");
+                }
+            }
+            segment => kept.push(segment),
+        }
+    }
+    let mut normalized = String::with_capacity(uri.len());
+    if absolute {
+        normalized.push('/');
+    }
+    normalized.push_str(&kept.join("/"));
+    if directory && !kept.is_empty() {
+        normalized.push('/');
+    }
+    normalized.push_str(rest);
+    normalized
 }
 
 fn resolve_rootless_absolute_uri(base: &url::Url, reference: &str) -> Option<String> {

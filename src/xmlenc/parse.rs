@@ -93,6 +93,10 @@ impl<'a> SharedKeySourceParseBudget<'a> {
                 None => crate::xmldsig::transforms::XPathSignatureParseBudget::from_resources(
                     resources,
                     *policy.xml,
+                    policy
+                        .transforms
+                        .map(|transforms| transforms.xslt_stylesheet_semantics)
+                        .unwrap_or_default(),
                 ),
             },
             key_info: crate::xmldsig::parse::KeyInfoParsingSession::new(resources)
@@ -2457,6 +2461,7 @@ fn normalize_base64(value: &str) -> Result<String, XmlEncError> {
     let mut budget = crate::xmldsig::transforms::XPathSignatureParseBudget::from_resources(
         &policy.resources,
         policy.xml,
+        policy.transforms.xslt_stylesheet_semantics,
     );
     let CipherData::Value { value } = parse_cipher_data(
         document.root_element(),

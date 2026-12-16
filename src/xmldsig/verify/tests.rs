@@ -3989,7 +3989,11 @@ fn raw_certificate_retrieval_retains_spent_operation_work() {
         .memory()
         .charge_work(1)
         .expect("spend allowance");
-    let mut xpath = XPathSignatureParseBudget::from_resources(&policy.resources, policy.xml);
+    let mut xpath = XPathSignatureParseBudget::from_resources(
+        &policy.resources,
+        policy.xml,
+        policy.transforms.xslt_stylesheet_semantics,
+    );
     let execution = TransformExecutionBudget::from_resources(&policy.resources);
     let mut budgets = RetrievalMaterializationBudgets {
         key_info_parse: &usage,
@@ -5042,6 +5046,23 @@ fn unavailable_detached_payload_does_not_hide_a_valid_signature() {
     assert_eq!(
         result.signed_info_references[1].status,
         DsigStatus::Invalid(FailureReason::ReferenceUnavailable { ref_index: 1 })
+    );
+}
+
+#[test]
+fn a_missing_stylesheet_module_of_a_manifest_reference_is_unavailable() {
+    // A module the caller's source lacks makes a Manifest Reference
+    // unavailable, as a SignedInfo Reference without caller bytes is, not a
+    // processing failure of its content.
+    assert_eq!(
+        manifest_reference_failure_reason(
+            ReferenceProcessingError::Transform(TransformError::ExternalResourceUnavailable(
+                "module.xsl".into()
+            )),
+            3
+        )
+        .ok(),
+        Some(FailureReason::ReferenceUnavailable { ref_index: 3 })
     );
 }
 
