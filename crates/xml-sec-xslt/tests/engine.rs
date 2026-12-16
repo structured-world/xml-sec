@@ -10706,6 +10706,21 @@ fn an_unreached_extensions_function_is_not_called() {
     assert_eq!(resolver.calls.load(Ordering::Relaxed), 0);
 }
 
+#[test]
+fn an_unreached_extension_leaves_a_reached_calls_record_to_it() {
+    // The reached my:said(/) completes on the first attempt; the unreached
+    // extension's argument is the same call. Prepared on the next attempt,
+    // it must not take the reached call's record, or the reached call runs
+    // its body again and the message is emitted twice.
+    let (output, messages) = with_functions(
+        "concat(my:said(/), true() or boolean(exsl:node-set(my:said(/))))",
+        granted_documents(),
+    )
+    .expect("the expression evaluates");
+    assert_eq!(output, "saidtrue");
+    assert_eq!(messages, ["said"]);
+}
+
 fn granted_documents() -> Arc<CountingResolver> {
     let resolver = Arc::new(CountingResolver::default());
     {
@@ -10763,6 +10778,56 @@ fn a_literal_base_that_wins_over_an_attribute_sets_is_the_elements_base() {
     assert_eq!(
         *resolver.0.lock().expect("the resolver's own record"),
         [Some("https://example.org/literal/".to_owned())]
+    );
+}
+
+#[test]
+fn an_aliased_literal_base_leaves_the_sets_base() {
+    // A namespace alias moves the literal xml:base out of the XML namespace,
+    // so it is an ordinary attribute and the set's xml:base stays the
+    // element's base: a document() relative to it resolves against /set/.
+    #[derive(Default)]
+    struct Bases(Mutex<Vec<Option<String>>>);
+    impl Resolver for Bases {
+        fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            self.0
+                .lock()
+                .expect("the resolver's own record")
+                .push(request.base_uri.map(str::to_owned));
+            Err(Error::ResourceNotFound {
+                uri: request.uri.into(),
+            })
+        }
+    }
+    let resolver = Arc::new(Bases::default());
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common" xmlns:p="urn:p"><xsl:namespace-alias stylesheet-prefix="xml" result-prefix="p"/><xsl:output method="text"/><xsl:attribute-set name="s"><xsl:attribute name="xml:base">https://example.org/set/</xsl:attribute></xsl:attribute-set><xsl:variable name="v"><out xml:base="literal/" xsl:use-attribute-sets="s"/></xsl:variable><xsl:template match="/"><xsl:value-of select="count(document('x.xml', exsl:node-set($v)/out))"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    // A missing document is the empty node-set.
+    stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the stylesheet runs");
+    assert_eq!(
+        *resolver.0.lock().expect("the resolver's own record"),
+        [Some("https://example.org/set/".to_owned())]
     );
 }
 
@@ -11053,6 +11118,86 @@ fn an_extension_result_over_a_revoked_document_is_refused() {
             }) if resource == "a.xml"
         ),
         "{result:?}"
+    );
+}
+
+#[test]
+fn a_revoked_cached_member_is_refused_before_a_later_member_is_read() {
+    // document() over [c.xml, a.xml]: c.xml is not loaded yet, a.xml is
+    // cached but was revoked by the read of b.xml. The revocation is
+    // reported before c.xml is read, as it is for every cached hit.
+    #[derive(Default)]
+    struct Revoking {
+        read: Mutex<Vec<String>>,
+    }
+    impl Resolver for Revoking {
+        fn authorize(&self, access: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            let uri = match access {
+                ResourceAccess::Request(request) | ResourceAccess::Retained { request, .. } => {
+                    request.uri.to_owned()
+                }
+                ResourceAccess::Dependency(identity) => identity.0.clone(),
+            };
+            let revoked = uri == "a.xml"
+                && self
+                    .read
+                    .lock()
+                    .expect("the resolver's own record")
+                    .iter()
+                    .any(|read| read == "b.xml");
+            if revoked {
+                return Err(access.denied(xml_sec_xslt::AccessDenialReason::Revoked));
+            }
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            self.read
+                .lock()
+                .expect("the resolver's own record")
+                .push(request.uri.into());
+            Ok(ResolvedResource {
+                canonical_uri: format!("memory:{}", request.uri),
+                identity: ResourceIdentity(request.uri.into()),
+                bytes: b"<r/>".to_vec(),
+                media_type: Some("application/xml".into()),
+                encoding: Some("UTF-8".into()),
+            })
+        }
+    }
+    let resolver = Arc::new(Revoking::default());
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(document(/source/h[2]))"/><xsl:value-of select="count(document('b.xml'))"/><xsl:value-of select="count(document(/source/h))"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let result = stylesheet.execute(
+        &Document::parse("<source><h>c.xml</h><h>a.xml</h></source>", None).expect("source parses"),
+        &Parameters::new(),
+        resolver.clone(),
+        ExecutionOptions {
+            budget: execution_budget(1024),
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    assert!(
+        matches!(
+            &result,
+            Err(Error::ResourceAccessDenied {
+                resource,
+                reason: xml_sec_xslt::AccessDenialReason::Revoked,
+            }) if resource == "a.xml"
+        ),
+        "{:?}",
+        result.map(|_| ())
+    );
+    assert_eq!(
+        *resolver.read.lock().expect("the resolver's own record"),
+        ["a.xml", "b.xml"]
     );
 }
 

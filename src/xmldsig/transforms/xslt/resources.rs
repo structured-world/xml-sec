@@ -1,5 +1,6 @@
 //! The engine's resolver over a caller's [`StylesheetResources`].
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -64,8 +65,17 @@ pub(crate) struct Access {
     source: Arc<dyn StylesheetResources>,
     locations: UriTypeSet,
     per_resource: usize,
-    /// What the operation can still take of every resource together.
+    /// What remains of the operation's total.
     remaining: AtomicUsize,
+    /// The octets supplied up front that the operation has not read yet,
+    /// which the total holds for them.
+    reserved: AtomicUsize,
+    /// Those resources by key, with their length; a read of one releases it.
+    // no-std: the xslt feature requires std; a spin::Mutex would do.
+    pending: Mutex<BTreeMap<String, usize>>,
+    /// The supplied resources the stylesheet's reads released, for the
+    /// operation's budget when it settles.
+    released: Mutex<Vec<String>>,
     /// The octets taken, settled into the operation's budget.
     taken: AtomicUsize,
     /// The first refusal: one of the constants above.
@@ -85,12 +95,14 @@ pub(crate) struct Access {
 
 impl Access {
     /// A resolver reading from `source` at `locations`, for an operation
-    /// that can take `per_resource` octets of one resource and `remaining`
-    /// of all of them, and reads each as XML input as `xml` says.
+    /// that can take `per_resource` octets of one resource and has
+    /// `remaining` of its total, of which `pending` resources supplied up
+    /// front hold their length, and reads each as XML input as `xml` says.
     pub(crate) fn new(
         source: Arc<dyn StylesheetResources>,
         locations: UriTypeSet,
         (per_resource, remaining): (usize, usize),
+        (reserved, pending): (usize, BTreeMap<String, usize>),
         xml: XmlInput,
     ) -> Self {
         Self {
@@ -98,6 +110,9 @@ impl Access {
             locations,
             per_resource,
             remaining: AtomicUsize::new(remaining),
+            reserved: AtomicUsize::new(reserved),
+            pending: Mutex::new(pending),
+            released: Mutex::new(Vec::new()),
             taken: AtomicUsize::new(0),
             refusal: AtomicU8::new(NONE),
             oversize: AtomicUsize::new(0),
@@ -113,13 +128,42 @@ impl Access {
     pub(crate) fn closed(source: Arc<dyn StylesheetResources>, xml: XmlInput) -> Self {
         Self {
             closed: true,
-            ..Self::new(source, UriTypeSet::NONE, (0, 0), xml)
+            ..Self::new(source, UriTypeSet::NONE, (0, 0), (0, BTreeMap::new()), xml)
         }
     }
 
     /// The octets the stylesheet's reads took.
     pub(crate) fn taken(&self) -> usize {
         self.taken.load(Ordering::Acquire)
+    }
+
+    /// The supplied resources the stylesheet's reads released.
+    pub(crate) fn released(&self) -> Vec<String> {
+        self.released
+            .lock()
+            .map(|mut released| std::mem::take(&mut *released))
+            .unwrap_or_default()
+    }
+
+    /// Releases the reservation of the supplied resource `uri` for its read,
+    /// the first time it is read.
+    fn release(&self, uri: &str) {
+        let length = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.remove(uri));
+        if let Some(length) = length {
+            // The reservation holds each pending resource once; it stops at
+            // the largest value as the operation's does. The engine reads on
+            // the calling thread, one resource at a time.
+            let held = self.reserved.load(Ordering::Acquire);
+            self.reserved
+                .store(held.saturating_sub(length), Ordering::Release);
+            if let Ok(mut released) = self.released.lock() {
+                released.push(uri.to_owned());
+            }
+        }
     }
 
     /// The first refusal of a read, if any; an XML refusal is taken, so it is
@@ -202,38 +246,25 @@ impl Resolver for Access {
     fn admit_xml(&self, xml: &str, limits: XmlAdmissionLimits) -> Reported<(), ParseUsage> {
         // The engine offers at most what the operation still has.
         let offered = limits.parse_work_bytes.min(self.parse_maximum);
-        let budget = XmlParseWorkBudget::within(self.parse_maximum, offered);
-        // The check's storage passes over the text are parser work too. The
-        // parser charge comes first and takes the text's length, so the passes
-        // get what that leaves; a text longer than the offer is refused by
-        // that charge before any pass runs, so nothing left is the bound.
-        let passes = offered.saturating_sub(xml.len());
-        let memory = Memory::new(Arc::new(MemoryAccount::new(limits.owned_bytes, passes)));
+        // The check's storage passes over the text are parser work too: the
+        // parser's charges and the passes take one count of the offer, so
+        // each is refused before it runs past what the other left.
+        let memory = Memory::new(Arc::new(MemoryAccount::new(limits.owned_bytes, offered)));
+        let budget = XmlParseWorkBudget::within_shared(self.parse_maximum, offered, memory.clone());
         let checked = self.check_xml(xml, &budget, &memory);
-        // Only admitted work is spent: a refused charge ends the local
-        // allowance but takes nothing. The lexical check resolves no xml:base;
-        // the engine's parse does. A sum past the largest count stops there,
-        // which is past any remainder and refused as such.
-        let spent = budget.admitted().saturating_add(memory.work_used());
+        // Only admitted work is spent: a refused charge takes nothing. The
+        // lexical check resolves no xml:base; the engine's parse does.
         let usage = ParseUsage {
-            parse_work_bytes: spent.min(offered),
+            parse_work_bytes: memory.work_used(),
             xml_base_bytes: 0,
         };
-        // Parser charges made while the passes ran can take the sum past the
-        // offer, as can a pass refused for what the charge left it.
+        // A refused charge is past the offer by at least one.
         let past = || Error::Budget {
             kind: crate::xslt::BudgetKind::ParseWorkBytes,
             limit: offered,
-            // At least one past the offer, the most a count can say at the top.
-            actual: spent.max(offered.saturating_add(1)),
+            actual: offered.saturating_add(1),
         };
         let checked = match checked {
-            Ok(()) if spent > offered => {
-                return Reported {
-                    outcome: Err(past()),
-                    usage,
-                };
-            }
             Err(TransformError::C14n(crate::c14n::C14nError::SharedExecution(
                 structured_asn1::memory::MemoryError::WorkExceeded,
             ))) => {
@@ -256,8 +287,9 @@ impl Resolver for Access {
                 kind: crate::xslt::BudgetKind::ParseWorkBytes,
                 limit: offered,
                 // `within` counts the operation's earlier work, which is
-                // what its maximum exceeds the offered remainder by.
-                actual: actual - (self.parse_maximum - offered),
+                // what its maximum exceeds the offered remainder by; a
+                // charge the passes' share refused is past the offer too.
+                actual: (actual - (self.parse_maximum - offered)).max(offered.saturating_add(1)),
             },
             error => {
                 self.refuse_xml(error);
@@ -314,9 +346,30 @@ impl Resolver for Access {
                 return Err(denied());
             }
         };
-        let most = self
-            .per_resource
-            .min(self.remaining.load(Ordering::Acquire));
+        // The total holds the octets supplied up front for their reads, so a
+        // read gets what they leave, and the resource itself when it is one
+        // of them: its octets are charged once, whoever reads them first.
+        let own = self
+            .pending
+            .lock()
+            .ok()
+            .and_then(|pending| pending.get(&uri).copied())
+            .unwrap_or(0);
+        // The reservation holds this resource unless it stopped at the
+        // largest value, for a map no total admits.
+        let held = self.reserved.load(Ordering::Acquire).saturating_sub(own);
+        let remaining = self.remaining.load(Ordering::Acquire).saturating_sub(held);
+        if remaining == 0 {
+            // Nothing remains of the total: the source is not asked, and the
+            // resource is refused for the total as one more octet would be.
+            self.oversize.store(1, Ordering::Release);
+            self.refuse(OVERSIZE);
+            return Err(Error::Resolver {
+                uri,
+                message: "the resource is longer than the operation can take".into(),
+            });
+        }
+        let most = self.per_resource.min(remaining);
         // A resource is XML input, so the source is offered no more than the
         // document size admits either; a longer one is refused for its size
         // below, with the octets it transferred spent.
@@ -349,6 +402,9 @@ impl Resolver for Access {
         // the remainder read above is still the remainder here.
         self.remaining.fetch_sub(read, Ordering::AcqRel);
         self.taken.fetch_add(read, Ordering::AcqRel);
+        if bytes.is_some() {
+            self.release(&uri);
+        }
         // The document size bounds the octets before the engine decodes them,
         // a failed read's as a found one's, as it was offered both;
         // the other XML input rules run on the decoded text ([`Self::admit_xml`]).

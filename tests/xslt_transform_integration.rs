@@ -661,6 +661,38 @@ fn granted_stylesheets_read_the_operations_source_when_signing_and_verifying() {
     );
 }
 
+#[test]
+fn a_supplied_resource_a_stylesheet_reads_is_counted_once() {
+    // The operation's supplied resources and its stylesheet source hold the
+    // same names.xml, as the C library's added bytes do. The total admits it
+    // once: the stylesheet's read takes the room its reservation held rather
+    // than finding that room set aside for it.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, StylesheetResources, UriTypeSet};
+    const NAMES: &[u8] = b"<names><name>a</name></names>";
+    let names: Arc<dyn StylesheetResources> =
+        Arc::new(Names(std::sync::atomic::AtomicUsize::new(0)));
+    let supplied = std::collections::BTreeMap::from([("names.xml".to_owned(), NAMES.to_vec())]);
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(stylesheet(
+            r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+        )));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = UriTypeSet::NONE.with_external_locations(true, false);
+    signing.resources.max_external_resource_total_bytes = NAMES.len();
+    SignContext::new(&signing_key)
+        .policy(signing)
+        .external_resources(&supplied)
+        .stylesheet_resources(&names)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("the supplied resource fits the total once");
+}
+
 /// A source refusing every read, counting them.
 struct Refusing(std::sync::atomic::AtomicUsize);
 

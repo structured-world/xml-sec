@@ -87,6 +87,51 @@ fn path_like_resolution_removes_dot_segments() {
 }
 
 #[test]
+fn a_slashless_base_still_removes_dot_segments() {
+    // RFC 3986 section 5.2.3: a base path without a slash merges to the
+    // reference alone, whose dot segments section 5.2.4 then removes.
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "./part.xsl"),
+        "part.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "sub/../part.xsl"),
+        "part.xsl"
+    );
+    assert_eq!(resolve_uri_reference(Some("main.xsl"), "sub/.."), "");
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "../part.xsl"),
+        "../part.xsl"
+    );
+}
+
+#[test]
+fn a_network_path_keeps_its_authority() {
+    // RFC 3986 sections 5.2.2 and 5.2.4: the authority of a scheme-less base
+    // or reference is no path segment; only the path loses its dot segments.
+    assert_eq!(
+        resolve_uri_reference(Some("styles/main.xsl"), "//server/../common.xsl"),
+        "//server/common.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("//catalog.example/parts/"), "/names.xml"),
+        "//catalog.example/names.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("//catalog.example/parts/"), "../../names.xml"),
+        "//catalog.example/names.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("//catalog.example/parts/"), "//other.example/x.xml"),
+        "//other.example/x.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("//catalog.example"), "names.xml"),
+        "//catalog.example/names.xml"
+    );
+}
+
+#[test]
 fn path_like_resolution_preserves_document_for_same_document_references() {
     // Fragment- and query-only references address the current document. Directory fallback
     // must not replace its filename when the base is not parseable as an absolute URL.

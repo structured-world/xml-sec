@@ -441,6 +441,111 @@ fn a_fragments_nodes_keep_their_resources_base() {
     );
 }
 
+// A whole external resource parsed into a node set for an XPath transform
+// keeps its URI as its base: the stylesheet after it resolves a document()
+// relative to one of its nodes beside the resource, as it does over the
+// resource's octets.
+#[test]
+fn a_resource_parsed_for_xpath_keeps_its_base() {
+    let catalog = Arc::new(Catalog::with(
+        "https://example.test/payload/side.xml",
+        NAMES,
+    ));
+    let source: Arc<dyn StylesheetResources> = catalog.clone();
+    let resources = BTreeMap::from([(
+        "https://example.test/payload/doc.xml".to_owned(),
+        b"<doc/>".to_vec(),
+    )]);
+    let host = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
+    let resolver =
+        crate::xmldsig::uri::UriReferenceResolver::new(&host).with_external_resources(&resources);
+    let data = resolver
+        .dereference("https://example.test/payload/doc.xml")
+        .expect("the resource");
+    let stylesheet = Transform::Xslt(
+        XsltStylesheet::new(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><out><xsl:copy-of select="document('side.xml', /*)//name"/></out></xsl:template></xsl:stylesheet>"#,
+        )
+        .expect("a valid stylesheet"),
+    );
+    let mut policy = granting(UriTypeSet::NONE.with_external_locations(false, true));
+    policy.uris.references = UriTypeSet::ALL;
+    let output = execute_transforms_resuming(
+        host.root(),
+        data,
+        &[
+            Transform::XPath(crate::xmldsig::XPathExpression::new("true()")),
+            stylesheet,
+        ],
+        &policy,
+        &mut ChainUsage::default(),
+        Some(&source),
+    )
+    .expect("side.xml is read beside doc.xml");
+    assert_eq!(
+        String::from_utf8(output).expect("UTF-8 output"),
+        serialized("<out><name>a</name><name>b</name></out>")
+    );
+}
+
+// A chain over a dereferenced input starts from the resolver's usage, so the
+// input and the stylesheet's reads share the aggregate total: one octet short
+// of both refuses the stylesheet's read.
+#[test]
+fn a_dereferenced_input_counts_toward_the_stylesheets_total() {
+    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog::with("names.xml", NAMES));
+    let input = b"<doc/>".to_vec();
+    let resources = BTreeMap::from([("doc.xml".to_owned(), input.clone())]);
+    let host = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
+    let resolver =
+        crate::xmldsig::uri::UriReferenceResolver::new(&host).with_external_resources(&resources);
+    let data = resolver.dereference("doc.xml").expect("the resource");
+    let mut spent = resolver.chain_usage();
+    assert_eq!(spent.external_resource_bytes, input.len());
+    let mut policy = granting(EXTERNAL);
+    policy.uris.references = UriTypeSet::ALL;
+    policy.resources.max_external_resource_total_bytes = input.len() + NAMES.len() - 1;
+    let error = execute_transforms_resuming(
+        host.root(),
+        data,
+        &[reading("names.xml")],
+        &policy,
+        &mut spent,
+        Some(&source),
+    )
+    .expect_err("the input and the read exceed the total");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::AGGREGATE_EXTERNAL_RESOURCE_BYTES,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+}
+
+// The resource check's parser and its storage passes take one count of the
+// offered work: a parser charge the passes left no room for is refused before
+// it runs, and takes nothing, rather than refused only once both have run.
+#[test]
+fn the_checks_parser_and_passes_share_one_count() {
+    use structured_asn1::memory::{Memory, MemoryAccount};
+    let memory = Memory::new(Arc::new(MemoryAccount::new(usize::MAX, 10)));
+    let budget = crate::document::XmlParseWorkBudget::within_shared(100, 10, memory.clone());
+    memory.charge_work(6).expect("a pass within the offer");
+    assert!(budget.charge(5).is_err(), "six and five are past ten");
+    assert_eq!(memory.work_used(), 6);
+    let memory = Memory::new(Arc::new(MemoryAccount::new(usize::MAX, 10)));
+    let budget = crate::document::XmlParseWorkBudget::within_shared(100, 10, memory.clone());
+    budget.charge(4).expect("a parser charge within the offer");
+    assert!(
+        memory.charge_work(7).is_err(),
+        "four and seven are past ten"
+    );
+}
+
 // A document() of a resource the source does not have selects nothing (XSLT
 // 1.0 section 12.1 lets the processor recover with the empty node-set, as
 // libxslt does); an imported module the source lacks fails the stylesheet.
@@ -610,6 +715,42 @@ fn resources_together_are_held_to_the_total_only() {
         serialized("<out><name>a</name><name>b</name><name>a</name><name>b</name></out>")
     );
     assert_eq!(usage.external_resource_bytes, 2 * NAMES.len());
+}
+
+// A read that fills the total exactly is taken; the next resource is refused
+// for the total before the source is asked for it, since nothing remains for
+// it to give.
+#[test]
+fn nothing_is_asked_for_once_the_total_is_spent() {
+    let mut catalog = Catalog::with("a.xml", NAMES);
+    catalog
+        .resources
+        .insert("b.xml".to_owned(), NAMES.as_bytes().to_vec());
+    let catalog = Arc::new(catalog);
+    let source: Arc<dyn StylesheetResources> = catalog.clone();
+    let mut policy = granting(EXTERNAL);
+    policy.resources.max_external_resource_total_bytes = NAMES.len();
+    let both = Transform::Xslt(
+        XsltStylesheet::new(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 <xsl:template match="/"><out><xsl:copy-of select="document('a.xml')//name"/><xsl:copy-of select="document('b.xml')//name"/></out></xsl:template>
+               </xsl:stylesheet>"#,
+        )
+        .expect("a valid stylesheet"),
+    );
+    let error = run(both, &policy, ChainUsage::default(), Some(&source))
+        .expect_err("the second resource is past the total");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::AGGREGATE_EXTERNAL_RESOURCE_BYTES,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(catalog.reads.load(Ordering::SeqCst), 1);
 }
 
 // Octets a source transferred before its read failed are spent: the missing
@@ -867,35 +1008,44 @@ fn a_split_chain_carries_its_xml_base_bytes() {
 
 // A part that fails after its stylesheet read and parsed a document leaves
 // what it spent in `spent`, so the operation's later parts count it: a
-// failed part does not hand its allowance back.
+// failed part does not hand its allowance back. The same stylesheet over a
+// missing resource stops at the same point, so the difference in parse work
+// is the read resource's alone, not the stylesheet's own parse.
 #[test]
 fn a_failed_part_reports_what_it_spent() {
-    let source: Arc<dyn StylesheetResources> =
-        Arc::new(Catalog::with("https://example.org/names.xml", NAMES));
-    let stopping = Transform::Xslt(
-        XsltStylesheet::new(
-            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><xsl:if test="document('https://example.org/names.xml')//name"><xsl:message terminate="yes">stop</xsl:message></xsl:if></xsl:template></xsl:stylesheet>"#,
+    let stopped = |source: Catalog| {
+        let source: Arc<dyn StylesheetResources> = Arc::new(source);
+        let stopping = Transform::Xslt(
+            XsltStylesheet::new(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><xsl:if test="count(document('https://example.org/names.xml')//name) >= 0"><xsl:message terminate="yes">stop</xsl:message></xsl:if></xsl:template></xsl:stylesheet>"#,
+            )
+            .expect("a valid stylesheet"),
+        );
+        let document =
+            crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
+        let mut spent = ChainUsage::default();
+        execute_transforms_resuming(
+            document.root(),
+            TransformData::BorrowedBinary(b"<doc/>"),
+            &[stopping],
+            &granting(EXTERNAL),
+            &mut spent,
+            Some(&source),
         )
-        .expect("a valid stylesheet"),
-    );
-    let document = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
-    let mut spent = ChainUsage::default();
-    execute_transforms_resuming(
-        document.root(),
-        TransformData::BorrowedBinary(b"<doc/>"),
-        &[stopping],
-        &granting(EXTERNAL),
-        &mut spent,
-        Some(&source),
-    )
-    .expect_err("the stylesheet stops");
-    assert_eq!(spent.external_resource_bytes, NAMES.len());
+        .expect_err("the stylesheet stops");
+        spent
+    };
+    let found = stopped(Catalog::with("https://example.org/names.xml", NAMES));
+    let missing = stopped(Catalog::default());
+    assert_eq!(found.external_resource_bytes, NAMES.len());
+    assert_eq!(missing.external_resource_bytes, 0);
     assert!(
-        spent.xml_parse_work_bytes >= NAMES.len(),
-        "{}",
-        spent.xml_parse_work_bytes
+        found.xml_parse_work_bytes >= missing.xml_parse_work_bytes + NAMES.len(),
+        "{} against {}",
+        found.xml_parse_work_bytes,
+        missing.xml_parse_work_bytes
     );
-    assert!(spent.xslt.work() > 0, "{}", spent.xslt.work());
+    assert!(found.xslt.work() > 0, "{}", found.xslt.work());
 }
 
 // A literal result element's own xml:base is a component of every base
@@ -1145,6 +1295,7 @@ fn a_resource_check_holds_its_storage_in_the_engines_free_workspace() {
         Arc::new(Catalog::default()),
         EXTERNAL,
         (usize::MAX, usize::MAX),
+        (0, BTreeMap::new()),
         super::XmlInput {
             settings: crate::document::DocumentParseSettings::default(),
             maximum: usize::MAX,
@@ -1219,6 +1370,7 @@ fn admitted_with(
         Arc::new(Catalog::default()),
         EXTERNAL,
         (usize::MAX, usize::MAX),
+        (0, BTreeMap::new()),
         super::XmlInput {
             settings,
             maximum: usize::MAX,

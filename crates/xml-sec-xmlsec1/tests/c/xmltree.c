@@ -31,6 +31,19 @@ static void record(const char *file, int line, const char *func, const char *obj
            msg != NULL ? msg : "(null)", diagnostic != NULL ? "xml error: <parser diagnostic>" : "");
 }
 
+/* `record` for a report whose wording after "; reason=" differs between
+ * libxmlsec1 versions: everything before it is printed and compared. */
+static void record_unworded(const char *file, int line, const char *func, const char *object,
+                            const char *subject, int reason, const char *msg) {
+    const char *wording = msg != NULL ? strstr(msg, "; reason=") : NULL;
+    (void)file;
+    (void)line;
+    printf("  report: func=%s obj=%s subj=%s reason=%d msg=[%.*s%s]\n", func,
+           object != NULL ? object : "(null)", subject != NULL ? subject : "(null)", reason,
+           wording != NULL ? (int)(wording - msg) : (int)strlen(msg != NULL ? msg : "(null)"),
+           msg != NULL ? msg : "(null)", wording != NULL ? "; reason=<wording>" : "");
+}
+
 static void dump(const char *label, xmlDocPtr doc) {
     xmlChar *text = NULL;
     int size = 0;
@@ -224,22 +237,21 @@ static void content(void) {
      * the output it writes are never printed in one statement. */
     for (node = first; node != NULL; node = xsNodeGetNext(node)) {
         /* master reports content that is no size as "invalid or extra
-         * characters", the release as "extra characters at the end". */
+         * characters", the release as "extra characters at the end": the
+         * report is compared without that wording, the call's result and
+         * size as they are. */
         int reworded = strcmp(name_of(node), "h") == 0 || strcmp(name_of(node), "g") == 0;
 
-        if (reworded && !XS_MASTER_BEHAVIOR) {
-            continue;
-        }
-        if (reworded) {
-            XS_MASTER_BEGIN();
-        }
         printf("  %s: empty=%d", name_of(node), xmlSecIsEmptyNode(node));
         size = 99;
-        ret = xmlSecGetNodeContentAsSize(node, 7, &size);
-        printf(" size=%d/%llu\n", ret, (unsigned long long)size);
         if (reworded) {
-            XS_MASTER_END();
+            xmlSecErrorsSetCallback(record_unworded);
         }
+        ret = xmlSecGetNodeContentAsSize(node, 7, &size);
+        if (reworded) {
+            xmlSecErrorsSetCallback(record);
+        }
+        printf(" size=%d/%llu\n", ret, (unsigned long long)size);
     }
     ret = xmlSecGetNodeContentAsHex(first, &buffer);
     printf("  hex read: %d size=%d\n", ret, (int)xmlSecBufferGetSize(&buffer));

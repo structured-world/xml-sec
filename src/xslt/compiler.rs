@@ -2191,6 +2191,11 @@ fn alias_namespace(node: roxmltree::Node<'_, '_>, prefix: &str) -> Result<Option
     if prefix == "#default" {
         return Ok(node.lookup_namespace_uri(None).map(str::to_owned));
     }
+    // Namespaces in XML 1.0 section 3: the prefix xml is bound by
+    // definition, with no declaration the parser would report.
+    if prefix == "xml" {
+        return Ok(Some("http://www.w3.org/XML/1998/namespace".to_owned()));
+    }
     node.lookup_namespace_uri(Some(prefix))
         .map(|uri| Some(uri.to_owned()))
         .ok_or_else(|| Error::Static(format!("namespace-alias prefix {prefix} is not bound")))

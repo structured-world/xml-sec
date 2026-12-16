@@ -245,9 +245,11 @@ pub(crate) struct XmlParseWorkBudget {
     remaining: Cell<usize>,
     #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
     maximum: usize,
-    /// The work charges admitted; a refusal admits nothing, though it ends the allowance.
-    #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
-    admitted: Cell<usize>,
+    /// Work the parser shares with other passes over the same text, which
+    /// every charge also takes, so together they stop at its limit before
+    /// any of them runs past it.
+    #[cfg(feature = "xslt")]
+    shared: Option<structured_asn1::memory::Memory>,
     /// Only XML Security operations own a budget; DOM and C14N graphs have none.
     #[cfg(not(any(feature = "xmldsig", feature = "xmlenc")))]
     uninhabited: core::convert::Infallible,
@@ -259,7 +261,8 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(resources.max_xml_parse_work_bytes),
             maximum: resources.max_xml_parse_work_bytes,
-            admitted: Cell::new(0),
+            #[cfg(feature = "xslt")]
+            shared: None,
         }
     }
 
@@ -270,31 +273,49 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(remaining.min(maximum)),
             maximum,
-            admitted: Cell::new(0),
+            #[cfg(feature = "xslt")]
+            shared: None,
+        }
+    }
+
+    /// [`Self::within`] for a parser whose work `shared` also meters with
+    /// other passes over the same text: each charge takes both, so the
+    /// passes and the parser together stop at `shared`'s work limit.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn within_shared(
+        maximum: usize,
+        remaining: usize,
+        shared: structured_asn1::memory::Memory,
+    ) -> Self {
+        Self {
+            shared: Some(shared),
+            ..Self::within(maximum, remaining)
         }
     }
 
     #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
     pub(crate) fn charge_policy(&self, bytes: usize) -> Result<(), crate::policy::PolicyViolation> {
         let consumed = self.maximum.saturating_sub(self.remaining.get());
+        let refused = || crate::policy::PolicyViolation::ResourceLimit {
+            resource: crate::policy::resource_name::XML_PARSE_WORK_BYTES,
+            maximum: self.maximum,
+            actual: consumed.saturating_add(bytes),
+        };
         let Some(remaining) = self.remaining.get().checked_sub(bytes) else {
             self.remaining.set(0);
-            return Err(crate::policy::PolicyViolation::ResourceLimit {
-                resource: crate::policy::resource_name::XML_PARSE_WORK_BYTES,
-                maximum: self.maximum,
-                actual: consumed.saturating_add(bytes),
-            });
+            return Err(refused());
         };
+        #[cfg(feature = "xslt")]
+        if let Some(shared) = &self.shared {
+            // A count past `u64` is past any work limit.
+            let charged = u64::try_from(bytes).is_ok_and(|work| shared.charge_work(work).is_ok());
+            if !charged {
+                self.remaining.set(0);
+                return Err(refused());
+            }
+        }
         self.remaining.set(remaining);
-        // Admitted charges are at most the allowance they came from.
-        self.admitted.set(self.admitted.get() + bytes);
         Ok(())
-    }
-
-    /// The parser work this allowance admitted, refusals excluded.
-    #[cfg(feature = "xslt")]
-    pub(crate) fn admitted(&self) -> usize {
-        self.admitted.get()
     }
 
     /// Refuse work the remaining allowance cannot hold, charging nothing: the
@@ -338,7 +359,8 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(maximum),
             maximum,
-            admitted: Cell::new(0),
+            #[cfg(feature = "xslt")]
+            shared: None,
         }
     }
 
@@ -348,7 +370,8 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(usize::MAX),
             maximum: usize::MAX,
-            admitted: Cell::new(0),
+            #[cfg(feature = "xslt")]
+            shared: None,
         }
     }
 

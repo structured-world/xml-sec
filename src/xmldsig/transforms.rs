@@ -888,6 +888,28 @@ struct TransformExecutionContext<'a, S: Scratch = Native> {
     resource_base: Option<(usize, &'a str)>,
 }
 
+impl<S: Scratch> TransformExecutionContext<'_, S> {
+    /// This context for the chain over `document`, a parse of the external
+    /// resource `uri`, whose nodes have that URI as their base (XML Base
+    /// section 4.2); a parse of octets a transform produced has none.
+    fn over_parse<'b, D>(
+        &'b self,
+        document: &D,
+        uri: Option<&'b str>,
+    ) -> TransformExecutionContext<'b, S> {
+        TransformExecutionContext {
+            document: self.document,
+            scratch: self.scratch,
+            options: self.options,
+            budget: self.budget,
+            state: self.state,
+            xml_parse: self.xml_parse,
+            source_has_signature: self.source_has_signature,
+            resource_base: uri.map(|uri| (core::ptr::from_ref(document).addr(), uri)),
+        }
+    }
+}
+
 /// An `XPath` 1.0 expression and the namespace bindings in scope where it was declared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XPathExpression {
@@ -2036,7 +2058,11 @@ impl XsltUsage {
 /// count what a failed one spent. The chain's stylesheets read from
 /// `stylesheets` at the locations the policy's
 /// [`UriPolicy::stylesheet_resources`](crate::policy::UriPolicy::stylesheet_resources)
-/// admits, within what remains of the external-resource limits.
+/// admits, within what remains of the external-resource limits. An input a
+/// [`UriReferenceResolver`](super::uri::UriReferenceResolver) dereferenced was
+/// read by that resolver: the operation's first part starts from its
+/// [`chain_usage`](super::uri::UriReferenceResolver::chain_usage), so the input
+/// counts toward the aggregate limit with the stylesheets' reads.
 ///
 /// # Errors
 ///
@@ -2611,6 +2637,14 @@ impl<'a, S: TransformScratch, D: DomStorage> ExecutionData<'a, S, D> {
             Self::Accounted(bytes) | Self::Canonical(bytes) => Some(bytes),
             // Its octets are not what the fragment selects.
             Self::Nodes(_) | Self::ResourceFragment { .. } => None,
+        }
+    }
+    /// The URI of the external resource these octets are, as read.
+    fn resource_uri(&self) -> Option<&'a str> {
+        match self {
+            #[cfg(feature = "xslt")]
+            Self::Resource { uri, .. } => Some(uri),
+            _ => None,
         }
     }
     fn into_nodes(self) -> Result<Projection<'a, S::NodeKeys, D>, TransformError> {
@@ -3847,18 +3881,7 @@ where
         tracking.active_nodes.clear();
         tracking.dormant_indexes.clear();
     }
-    // The parsed resource's nodes have its URI as their base, as its octets
-    // would (XML Base section 4.2).
-    let context = TransformExecutionContext {
-        document: context.document,
-        scratch: context.scratch,
-        options: context.options,
-        budget: context.budget,
-        state: context.state,
-        xml_parse: context.xml_parse,
-        source_has_signature: context.source_has_signature,
-        resource_base: Some((core::ptr::from_ref(&document).addr(), uri)),
-    };
+    let context = context.over_parse(&document, Some(uri));
     run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
         source_signature,
         ChainStep::untracked(None, ExecutionData::Nodes(nodes)),
@@ -3943,9 +3966,10 @@ where
             transforms,
             dependency_tracking,
             // The chain left the caller's tree for a parse of its octets,
-            // whose nodes no caller node set names.
+            // whose nodes no caller node set names; a parsed resource's nodes
+            // keep its URI as their base.
             None,
-            context,
+            &context.over_parse(&document, data.resource_uri()),
             finalize,
         );
     }

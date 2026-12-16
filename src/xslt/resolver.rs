@@ -191,15 +191,37 @@ pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> Stri
             let document = base.split(['?', '#']).next().unwrap_or(base);
             return format!("{document}{reference}");
         }
-        if reference.starts_with('/') {
-            return without_dot_segments(reference);
+        // RFC 3986 section 5.2.2: a network-path reference brings its own
+        // authority, which is no path segment for dot-segment removal.
+        if reference.starts_with("//") {
+            let (authority, path) = split_authority(reference);
+            return format!("{authority}{}", without_dot_segments(path));
         }
         let base_path = base.split(['?', '#']).next().unwrap_or(base);
-        if let Some((directory, _)) = base_path.rsplit_once('/') {
-            return without_dot_segments(&format!("{directory}/{reference}"));
+        let (authority, base_path) = split_authority(base_path);
+        if reference.starts_with('/') {
+            return format!("{authority}{}", without_dot_segments(reference));
         }
+        // Section 5.2.3: the reference replaces the base's last segment; a
+        // base with an authority and an empty path merges to `/reference`,
+        // and a base path without a slash to the reference alone.
+        let merged = match base_path.rsplit_once('/') {
+            Some((directory, _)) => format!("{directory}/{reference}"),
+            None if !authority.is_empty() => format!("/{reference}"),
+            None => reference.to_owned(),
+        };
+        return format!("{authority}{}", without_dot_segments(&merged));
     }
     reference.to_owned()
+}
+
+/// `uri` split into its `//authority` (empty without one) and the rest.
+fn split_authority(uri: &str) -> (&str, &str) {
+    let Some(after) = uri.strip_prefix("//") else {
+        return ("", uri);
+    };
+    let end = after.find(['/', '?', '#']).map_or(uri.len(), |at| at + 2);
+    uri.split_at(end)
 }
 
 /// `uri` with the `.` and `..` segments of its path removed (RFC 3986

@@ -425,6 +425,46 @@ fn verification_reads_stylesheets_under_the_policys_semantics() {
         .expect("the stylesheet alone fits the work");
 }
 
+#[test]
+fn a_stylesheet_read_without_its_base_does_not_run_under_the_specification() {
+    // Read under the libxmlsec1 semantics, the stylesheet keeps no inherited
+    // xml:base; run under the specification's, it would resolve its include
+    // against no base at all. It is refused instead; without an inherited
+    // base, the same reading runs under either semantics.
+    let signed_info = |base: &str| {
+        format!(
+            r#"<ds:SignedInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#"{base}><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI=""><ds:Transforms><ds:Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><r/></xsl:template></xsl:stylesheet></ds:Transform></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</ds:DigestValue></ds:Reference></ds:SignedInfo>"#,
+            super::super::XSLT_TRANSFORM_URI
+        )
+    };
+    let run = |base: &str| {
+        let xml = signed_info(base);
+        let document = Document::parse(&xml).expect("valid markup");
+        let mut reading = crate::policy::VerificationPolicy::default();
+        reading.transforms.xslt_stylesheet_semantics = XsltStylesheetSemantics::Libxmlsec1;
+        let parsed =
+            crate::xmldsig::parse::parse_signed_info_with_policy(document.root_element(), &reading)
+                .expect("the SignedInfo parses");
+        let mut running = crate::policy::VerificationPolicy::default();
+        running.transforms.xslt_stylesheet_semantics = XsltStylesheetSemantics::Specification;
+        super::super::execute_transforms_resuming(
+            document.root_element(),
+            crate::xmldsig::types::TransformData::BorrowedBinary(b"<doc/>"),
+            &parsed.references[0].transforms,
+            &running,
+            &mut super::super::ChainUsage::default(),
+            None,
+        )
+    };
+    let refused = run(r#" xml:base="https://example.org/styles/""#)
+        .expect_err("the stylesheet's base was not kept");
+    assert!(
+        matches!(refused, TransformError::UnsupportedTransform(_)),
+        "{refused:?}"
+    );
+    run("").expect("a stylesheet without an inherited base runs");
+}
+
 /// Whether the stylesheet of a Transform under an ancestor `xml:base` ending
 /// in `base` is read under `semantics` within `work` XSLT work.
 fn parse_under(semantics: XsltStylesheetSemantics, base: &str, work: usize) -> bool {

@@ -2160,6 +2160,13 @@ impl Evaluator {
                 .set(self.extension_deferral.unreached.get() - 1);
         }
         let value = match value {
+            // An unreached call that replayed a completed stylesheet function
+            // call took a record a reached occurrence may need: it is deferred,
+            // and its caller releases those replays, so each reached call
+            // finds its own record and runs its body once.
+            Ok(_) if unreached && custom_calls.is_some_and(|calls| calls.replayed() > replayed) => {
+                return Ok(None);
+            }
             Ok(value) => value,
             // A stop at a read, or at a stylesheet function call, the
             // evaluation may never need defers the call: it reads and calls
@@ -10365,9 +10372,8 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
             }
             return Ok(false);
         };
-        let Some(result) = result else {
-            return Ok(true);
-        };
+        // Every cached hit is authorized, a pending read in the same call or
+        // not, so a revocation is reported before any later read.
         if let Err(error) =
             authorize_document_request(self.resolver, &request, cached.identity.as_deref())
         {
@@ -10378,6 +10384,9 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
                 what: "document resource access denied".into(),
             });
         }
+        let Some(result) = result else {
+            return Ok(true);
+        };
         // A use of a resolver resource, which a later use must authorize again;
         // the stylesheet's own document is no such resource. Counted per use,
         // far below the address space.

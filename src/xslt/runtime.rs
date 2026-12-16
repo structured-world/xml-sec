@@ -2845,6 +2845,7 @@ impl<'a> Execution<'a> {
         frame: ApplyFrame,
         current_precedence: Option<usize>,
     ) -> Result<()> {
+        const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
         let Instruction::LiteralElement {
             base_uri,
             outer_base,
@@ -2904,10 +2905,13 @@ impl<'a> Execution<'a> {
             // base (XSLT 1.0 section 3.2), as without the sets.
             self.release_creating_base(id);
         }
+        // Whether a literal attribute, once aliased, is the element's xml:base.
+        let mut writes_base = false;
         for attribute in attributes {
             let value = self.evaluate_avt(&attribute.value, node, position, size)?;
             let (name, prefix) =
                 self.alias_attribute_name(&attribute.name, attribute.prefix.as_deref());
+            writes_base |= name.namespace.as_deref() == Some(XML_NAMESPACE) && name.local == "base";
             let value = value.transfer(&mut self.meter);
             self.add_literal_attribute(Attribute {
                 name,
@@ -2915,9 +2919,10 @@ impl<'a> Execution<'a> {
                 value,
             })?;
         }
-        if outer_base.is_some() {
+        if outer_base.is_some() && writes_base {
             // The literal xml:base replaced the set's: the element's base is
-            // the one compiled with it again.
+            // the one compiled with it again. An alias that moved the literal
+            // out of the XML namespace left the set's in place.
             self.restore_static_base(id, base_uri)?;
         }
         Ok(())

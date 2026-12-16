@@ -85,6 +85,10 @@ pub(super) struct ParsedStylesheet {
     /// resolved within the running operation's XML Base limits; the
     /// libxmlsec1 semantics never resolve them.
     bases: Vec<String>,
+    /// The `<Transform>` or an ancestor has an `xml:base` the reading did not
+    /// copy, as libxmlsec1's does not: the stylesheet cannot run under the
+    /// specification semantics, which compile under it.
+    uncopied_base: bool,
 }
 
 impl ParsedStylesheet {
@@ -238,6 +242,19 @@ impl XsltParameter<'_> {
         if semantics != XsltStylesheetSemantics::Specification {
             return Ok((None, occupied));
         }
+        if let Self::Stylesheet(XsltStylesheet {
+            parsed: Some(parsed),
+            ..
+        }) = self
+            && parsed.uncopied_base
+        {
+            // Read without its inherited base, it would resolve its relative
+            // references against a base the specification does not give it.
+            return Err(TransformError::UnsupportedTransform(
+                "an XSLT stylesheet read under the libxmlsec1 semantics runs under them only"
+                    .into(),
+            ));
+        }
         let room = allowance
             .max_workspace
             .checked_sub(occupied)
@@ -380,7 +397,8 @@ impl XsltStylesheet {
     /// The stylesheet of a parsed `<Transform>`, whose markup is already
     /// element content, read for `semantics`: the inherited `xml:base` values
     /// are copied only under the specification semantics, the one that
-    /// compiles under them.
+    /// compiles under them; read under libxmlsec1's, the stylesheet records
+    /// that it had some, and refuses to run under the specification's.
     pub(super) fn from_parsed(
         transform: crate::xml::dom::Node<'_, '_>,
         allowance: &Allowance,
@@ -990,18 +1008,40 @@ impl ParsedStylesheet {
         )
         .map_err(|error| error.with_held(inherited.text.capacity()))?;
         let held = inherited.text.capacity() + document.text.capacity();
-        let bases = if inheritance == Inheritance::Omit || !bases {
-            Vec::new()
+        let (bases, uncopied_base) = if inheritance == Inheritance::Omit {
+            (Vec::new(), false)
+        } else if bases {
+            let bases = inherited_bases(transform, limit - held, work)
+                .map_err(|error| error.with_held(held))?;
+            (bases, false)
         } else {
-            inherited_bases(transform, limit - held, work).map_err(|error| error.with_held(held))?
+            (Vec::new(), has_inherited_base(transform, work)?)
         };
         Ok(Self {
             document: document.text,
             inherited: inherited.text,
             at,
             bases,
+            uncopied_base,
         })
     }
+}
+
+/// Whether `transform` or an ancestor has an `xml:base`; `work` pays for
+/// each element before it is read, as [`inherited_bases`] does.
+fn has_inherited_base<W: FnMut(usize) -> Result<(), TransformError>>(
+    transform: crate::xml::dom::Node<'_, '_>,
+    work: &mut W,
+) -> Result<bool, Unavailable> {
+    let mut node = Some(transform);
+    while let Some(element) = node {
+        work(element.attributes().len() + 1)?;
+        if crate::c14n::xml_base::own_xml_base(element).is_some() {
+            return Ok(true);
+        }
+        node = element.parent().filter(crate::xml::dom::Node::is_element);
+    }
+    Ok(false)
 }
 
 /// The `xml:base` values of `transform` and its ancestors, outermost first,
@@ -2034,7 +2074,8 @@ impl<'b> Grant<'b> {
             Access::new(
                 Arc::clone(source),
                 locations,
-                (budget.per_resource(), budget.stylesheet_room()),
+                (budget.per_resource(), budget.remaining_total()),
+                (budget.reserved(), budget.pending()),
                 xml,
             )
         } else {
@@ -2056,6 +2097,11 @@ impl<'b> Grant<'b> {
         // their sum is no single resource. Their parse work the engine
         // reported with its own.
         self.budget.charge_total(self.access.taken());
+        // The supplied resources the reads took leave the reservation, so a
+        // refusal below counts only what is still held for others.
+        for key in self.access.released() {
+            self.budget.release(&key);
+        }
         let refusal = |reason| -> TransformError {
             PolicyViolation::Uri {
                 operation: "XSLT transform",
