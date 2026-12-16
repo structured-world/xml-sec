@@ -531,14 +531,53 @@ pub(crate) struct ExternalResourceBudget {
     /// operation reads again, and each reports that refusal.
     #[cfg(feature = "xslt")]
     stylesheet_refused: Cell<bool>,
-    /// Octets supplied up front that the operation has not charged yet:
-    /// they are its input from the start, so a stylesheet reads within
-    /// what they leave of the total.
-    reserved: Cell<usize>,
+    /// The supplied resources the operation has not read yet. A stylesheet's
+    /// reads share it: the engine's resolver releases what they read in
+    /// place, so no transform copies the keys.
+    #[cfg(feature = "xslt")]
+    reservation: SharedReservation,
+    #[cfg(not(feature = "xslt"))]
+    reservation: core::cell::RefCell<Reservation>,
+}
+
+/// The [`Reservation`] an operation shares with the resolvers of its
+/// stylesheets, which the XSLT engine requires to be shareable.
+#[cfg(feature = "xslt")]
+pub(crate) type SharedReservation = alloc::sync::Arc<std::sync::Mutex<Reservation>>;
+
+/// Octets supplied up front that the operation has not charged yet: they are
+/// its input from the start, so a stylesheet reads within what they leave of
+/// the total.
+#[derive(Default)]
+pub(crate) struct Reservation {
+    /// The octets of the pending resources.
+    reserved: usize,
     /// The supplied resources still reserved, by key, with their length: the
     /// first read of one, by a reference or a stylesheet, releases it, and a
     /// resource read again releases nothing more.
-    pending: core::cell::RefCell<BTreeMap<String, usize>>,
+    pending: BTreeMap<String, usize>,
+}
+
+impl Reservation {
+    /// Moves the supplied resource `key`, now read, out of the reservation,
+    /// the first time only.
+    pub(crate) fn release(&mut self, key: &str) {
+        if let Some(length) = self.pending.remove(key) {
+            // The reservation holds every pending resource once, but stops at
+            // the largest value for a map no total admits, which is refused
+            // before it is read; there the remainder only shrinks toward zero.
+            self.reserved = self.reserved.saturating_sub(length);
+        }
+    }
+
+    /// The reserved octets held for resources other than `key`.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn held_beside(&self, key: &str) -> usize {
+        let own = self.pending.get(key).copied().unwrap_or(0);
+        // The reservation holds `key` unless it stopped at the largest value,
+        // for a map no total admits.
+        self.reserved.saturating_sub(own)
+    }
 }
 
 pub(crate) enum ExternalResourceMapError {
@@ -668,9 +707,31 @@ impl ExternalResourceBudget {
             refused: Cell::new(None),
             #[cfg(feature = "xslt")]
             stylesheet_refused: Cell::new(false),
-            reserved: Cell::new(0),
-            pending: core::cell::RefCell::default(),
+            #[cfg(feature = "xslt")]
+            reservation: SharedReservation::default(),
+            #[cfg(not(feature = "xslt"))]
+            reservation: core::cell::RefCell::default(),
         }
+    }
+
+    /// Runs `f` over the operation's reservation.
+    fn with_reservation<R>(&self, f: impl FnOnce(&mut Reservation) -> R) -> R {
+        // A poisoned lock only follows a panic, which the reservation's
+        // updates never leave half done.
+        #[cfg(feature = "xslt")]
+        let mut reservation = self
+            .reservation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(not(feature = "xslt"))]
+        let mut reservation = self.reservation.borrow_mut();
+        f(&mut reservation)
+    }
+
+    /// The reservation the operation's stylesheet reads share.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn reservation(&self) -> SharedReservation {
+        alloc::sync::Arc::clone(&self.reservation)
     }
 
     /// Reserves the octets of `resources`, supplied up front, from the
@@ -681,37 +742,30 @@ impl ExternalResourceBudget {
         let supplied = resources
             .values()
             .fold(0_usize, |sum, bytes| sum.saturating_add(bytes.len()));
-        self.reserved.set(supplied);
         // The keys are copied once per operation: the budget is shared across
         // the resolvers of the operation and borrows no map.
-        *self.pending.borrow_mut() = resources
+        let pending = resources
             .iter()
             .map(|(key, bytes)| (key.clone(), bytes.len()))
             .collect();
+        self.with_reservation(|reservation| {
+            *reservation = Reservation {
+                reserved: supplied,
+                pending,
+            };
+        });
     }
 
     /// Moves the supplied resource `key`, now read, out of the reservation,
     /// the first time only.
     pub(crate) fn release(&self, key: &str) {
-        if let Some(length) = self.pending.borrow_mut().remove(key) {
-            // The reservation holds every pending resource once, but stops at
-            // the largest value for a map no total admits, which is refused
-            // before it is read; there the remainder only shrinks toward zero.
-            self.reserved
-                .set(self.reserved.get().saturating_sub(length));
-        }
-    }
-
-    /// The supplied resources still reserved, by key, with their length.
-    #[cfg(feature = "xslt")]
-    pub(crate) fn pending(&self) -> BTreeMap<String, usize> {
-        self.pending.borrow().clone()
+        self.with_reservation(|reservation| reservation.release(key));
     }
 
     /// The octets supplied up front and not read yet.
     #[cfg(feature = "xslt")]
-    pub(crate) fn reserved(&self) -> usize {
-        self.reserved.get()
+    fn reserved(&self) -> usize {
+        self.with_reservation(|reservation| reservation.reserved)
     }
 
     /// What remains of the total.
@@ -765,9 +819,7 @@ impl ExternalResourceBudget {
     #[cfg(all(test, feature = "xslt"))]
     pub(crate) fn stylesheet_room(&self) -> usize {
         // Reserved octets past the remainder leave no room.
-        self.remaining_total
-            .get()
-            .saturating_sub(self.reserved.get())
+        self.remaining_total.get().saturating_sub(self.reserved())
     }
 
     /// Takes `bytes` an earlier part of the operation read off the total;
@@ -802,7 +854,7 @@ impl ExternalResourceBudget {
     #[cfg(feature = "xslt")]
     pub(crate) fn refuse_stylesheet_resource(&self, bytes: usize) -> TransformError {
         // The room left the reserved octets aside, so they join the overrun.
-        self.refuse_beside(bytes, self.reserved.get())
+        self.refuse_beside(bytes, self.reserved())
     }
 
     /// Records the refusal of a resource of `bytes` octets past the

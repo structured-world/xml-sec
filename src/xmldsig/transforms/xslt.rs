@@ -2075,7 +2075,7 @@ impl<'b> Grant<'b> {
                 Arc::clone(source),
                 locations,
                 (budget.per_resource(), budget.remaining_total()),
-                (budget.reserved(), budget.pending()),
+                budget.reservation(),
                 xml,
             )
         } else {
@@ -2097,11 +2097,9 @@ impl<'b> Grant<'b> {
         // their sum is no single resource. Their parse work the engine
         // reported with its own.
         self.budget.charge_total(self.access.taken());
-        // The supplied resources the reads took leave the reservation, so a
-        // refusal below counts only what is still held for others.
-        for key in self.access.released() {
-            self.budget.release(&key);
-        }
+        // The supplied resources the reads took left the operation's
+        // reservation as they were read, so a refusal below counts only what
+        // is still held for others.
         let refusal = |reason| -> TransformError {
             PolicyViolation::Uri {
                 operation: "XSLT transform",

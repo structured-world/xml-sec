@@ -1,6 +1,5 @@
 //! The engine's resolver over a caller's [`StylesheetResources`].
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -10,6 +9,7 @@ use super::super::stylesheet::{
 use structured_asn1::memory::{Memory, MemoryAccount};
 
 use crate::document::{DocumentParseSettings, XmlDocumentError, XmlParseWorkBudget};
+use crate::xmldsig::uri::{Reservation, SharedReservation};
 use crate::xmldsig::{ExternalUriLocation, TransformError, UriClass, UriTypeSet};
 use crate::xslt::{
     AccessDenialReason, Error, ParseUsage, Reported, ResolvePurpose, ResolveRequest,
@@ -67,15 +67,10 @@ pub(crate) struct Access {
     per_resource: usize,
     /// What remains of the operation's total.
     remaining: AtomicUsize,
-    /// The octets supplied up front that the operation has not read yet,
-    /// which the total holds for them.
-    reserved: AtomicUsize,
-    /// Those resources by key, with their length; a read of one releases it.
-    // no-std: the xslt feature requires std; a spin::Mutex would do.
-    pending: Mutex<BTreeMap<String, usize>>,
-    /// The supplied resources the stylesheet's reads released, for the
-    /// operation's budget when it settles.
-    released: Mutex<Vec<String>>,
+    /// The resources supplied up front that the operation has not read yet,
+    /// which the total holds for them: the operation's own, so a read here
+    /// releases one for the whole operation.
+    reservation: SharedReservation,
     /// The octets taken, settled into the operation's budget.
     taken: AtomicUsize,
     /// The first refusal: one of the constants above.
@@ -96,13 +91,13 @@ pub(crate) struct Access {
 impl Access {
     /// A resolver reading from `source` at `locations`, for an operation
     /// that can take `per_resource` octets of one resource and has
-    /// `remaining` of its total, of which `pending` resources supplied up
-    /// front hold their length, and reads each as XML input as `xml` says.
+    /// `remaining` of its total, of which its `reservation` holds the
+    /// resources supplied up front, and reads each as XML input as `xml` says.
     pub(crate) fn new(
         source: Arc<dyn StylesheetResources>,
         locations: UriTypeSet,
         (per_resource, remaining): (usize, usize),
-        (reserved, pending): (usize, BTreeMap<String, usize>),
+        reservation: SharedReservation,
         xml: XmlInput,
     ) -> Self {
         Self {
@@ -110,9 +105,7 @@ impl Access {
             locations,
             per_resource,
             remaining: AtomicUsize::new(remaining),
-            reserved: AtomicUsize::new(reserved),
-            pending: Mutex::new(pending),
-            released: Mutex::new(Vec::new()),
+            reservation,
             taken: AtomicUsize::new(0),
             refusal: AtomicU8::new(NONE),
             oversize: AtomicUsize::new(0),
@@ -128,7 +121,8 @@ impl Access {
     pub(crate) fn closed(source: Arc<dyn StylesheetResources>, xml: XmlInput) -> Self {
         Self {
             closed: true,
-            ..Self::new(source, UriTypeSet::NONE, (0, 0), (0, BTreeMap::new()), xml)
+            // It reads nothing, so it holds no reservation of the operation.
+            ..Self::new(source, UriTypeSet::NONE, (0, 0), Arc::default(), xml)
         }
     }
 
@@ -137,33 +131,20 @@ impl Access {
         self.taken.load(Ordering::Acquire)
     }
 
-    /// The supplied resources the stylesheet's reads released.
-    pub(crate) fn released(&self) -> Vec<String> {
-        self.released
+    /// Runs `f` over the operation's reservation.
+    fn with_reservation<R>(&self, f: impl FnOnce(&mut Reservation) -> R) -> R {
+        // A poisoned lock only follows a panic, which the reservation's
+        // updates never leave half done.
+        f(&mut self
+            .reservation
             .lock()
-            .map(|mut released| std::mem::take(&mut *released))
-            .unwrap_or_default()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// Releases the reservation of the supplied resource `uri` for its read,
     /// the first time it is read.
     fn release(&self, uri: &str) {
-        let length = self
-            .pending
-            .lock()
-            .ok()
-            .and_then(|mut pending| pending.remove(uri));
-        if let Some(length) = length {
-            // The reservation holds each pending resource once; it stops at
-            // the largest value as the operation's does. The engine reads on
-            // the calling thread, one resource at a time.
-            let held = self.reserved.load(Ordering::Acquire);
-            self.reserved
-                .store(held.saturating_sub(length), Ordering::Release);
-            if let Ok(mut released) = self.released.lock() {
-                released.push(uri.to_owned());
-            }
-        }
+        self.with_reservation(|reservation| reservation.release(uri));
     }
 
     /// The first refusal of a read, if any; an XML refusal is taken, so it is
@@ -349,15 +330,7 @@ impl Resolver for Access {
         // The total holds the octets supplied up front for their reads, so a
         // read gets what they leave, and the resource itself when it is one
         // of them: its octets are charged once, whoever reads them first.
-        let own = self
-            .pending
-            .lock()
-            .ok()
-            .and_then(|pending| pending.get(&uri).copied())
-            .unwrap_or(0);
-        // The reservation holds this resource unless it stopped at the
-        // largest value, for a map no total admits.
-        let held = self.reserved.load(Ordering::Acquire).saturating_sub(own);
+        let held = self.with_reservation(|reservation| reservation.held_beside(&uri));
         let remaining = self.remaining.load(Ordering::Acquire).saturating_sub(held);
         if remaining == 0 {
             // Nothing remains of the total: the source is not asked, and the

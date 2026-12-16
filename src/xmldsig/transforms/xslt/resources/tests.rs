@@ -1295,7 +1295,7 @@ fn a_resource_check_holds_its_storage_in_the_engines_free_workspace() {
         Arc::new(Catalog::default()),
         EXTERNAL,
         (usize::MAX, usize::MAX),
-        (0, BTreeMap::new()),
+        Arc::default(),
         super::XmlInput {
             settings: crate::document::DocumentParseSettings::default(),
             maximum: usize::MAX,
@@ -1370,7 +1370,7 @@ fn admitted_with(
         Arc::new(Catalog::default()),
         EXTERNAL,
         (usize::MAX, usize::MAX),
-        (0, BTreeMap::new()),
+        Arc::default(),
         super::XmlInput {
             settings,
             maximum: usize::MAX,
