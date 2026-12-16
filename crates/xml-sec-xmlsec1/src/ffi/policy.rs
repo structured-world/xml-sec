@@ -212,6 +212,8 @@ pub(crate) struct Spent {
     /// Octets the operation's stylesheets resolved `xml:base` values into,
     /// of `max_xml_base_resolution_bytes`.
     pub(crate) xml_base: usize,
+    /// How the core ended the operation's external reads.
+    pub(crate) reads_ended: xml_sec::xmldsig::ReadsEnded,
     /// `XPath` expressions evaluated, of `max_xpath_expressions`.
     pub(crate) xpath_expressions: usize,
     /// What the operation's stylesheets spent of `max_xslt_work` and

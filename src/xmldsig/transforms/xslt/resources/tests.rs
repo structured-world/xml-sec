@@ -305,6 +305,142 @@ fn the_callers_refusal_fails_the_transform() {
     );
 }
 
+/// The chain `transform` over `<doc/>` under `policy` for an operation that
+/// has spent `spent`, which becomes the total whether the part succeeds or not.
+fn resume(
+    transform: Transform,
+    policy: &VerificationPolicy,
+    spent: &mut ChainUsage,
+    source: &Arc<dyn StylesheetResources>,
+) -> Result<Vec<u8>, TransformError> {
+    let document = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
+    execute_transforms_resuming(
+        document.root(),
+        TransformData::BorrowedBinary(b"<doc/>"),
+        &[transform],
+        policy,
+        spent,
+        Some(source),
+    )
+}
+
+// A caller's refusal ends the operation's stylesheet reads across the parts
+// it runs in: a part resumed after it reports the same refusal and does not
+// ask the source again, as one call running both stylesheets would.
+#[test]
+fn a_refusal_carries_into_a_resumed_part() {
+    let catalog = Arc::new(Catalog {
+        refuse: true,
+        ..Catalog::with("names.xml", NAMES)
+    });
+    let source: Arc<dyn StylesheetResources> = catalog.clone();
+    let policy = granting(EXTERNAL);
+    let mut spent = ChainUsage::default();
+    resume(reading("names.xml"), &policy, &mut spent, &source).expect_err("the read is refused");
+    let error = resume(reading("names.xml"), &policy, &mut spent, &source)
+        .expect_err("the resumed part is refused too");
+    assert_eq!(
+        uri_refusal(&error),
+        Some("the caller refused the stylesheet resource")
+    );
+    assert_eq!(catalog.reads.load(Ordering::SeqCst), 1);
+}
+
+// A resource-limit refusal ends the operation's reads across its parts too:
+// the resumed part reports the first refusal without reading.
+#[test]
+fn a_limit_refusal_carries_into_a_resumed_part() {
+    let catalog = Arc::new(Catalog::with("names.xml", NAMES));
+    let source: Arc<dyn StylesheetResources> = catalog.clone();
+    let mut policy = granting(EXTERNAL);
+    policy.resources.max_external_resource_bytes = NAMES.len() - 1;
+    let mut spent = ChainUsage::default();
+    let first = resume(reading("names.xml"), &policy, &mut spent, &source)
+        .expect_err("the resource is past the limit");
+    let resumed = resume(reading("names.xml"), &policy, &mut spent, &source)
+        .expect_err("the resumed part is refused too");
+    assert_eq!(resumed.to_string(), first.to_string());
+    assert_eq!(catalog.reads.load(Ordering::SeqCst), 1);
+}
+
+// The octets a read transferred past what the operation could take are spent:
+// the refusal ends the operation's reads and spends the rest of its total,
+// which holds them, and the refusal stays the per-resource one.
+#[test]
+fn an_oversized_reads_octets_are_spent() {
+    let limit = 16;
+    let catalog = Arc::new(Catalog {
+        failing: BTreeMap::from([("names.xml".to_owned(), limit + 1)]),
+        ..Catalog::default()
+    });
+    let source: Arc<dyn StylesheetResources> = catalog;
+    let mut policy = granting(EXTERNAL);
+    policy.resources.max_external_resource_bytes = limit;
+    let mut spent = ChainUsage::default();
+    let error = resume(reading("names.xml"), &policy, &mut spent, &source)
+        .expect_err("the read is past the limit");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::EXTERNAL_RESOURCE_BYTES,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        spent.external_resource_bytes,
+        policy.resources.max_external_resource_total_bytes
+    );
+    assert!(spent.external_resource_bytes > limit);
+}
+
+// The nodes a fragment selects in an external resource keep the resource's
+// URI as their base (XML Base section 4.2): a document() relative to one of
+// them resolves beside the resource, as it does for the whole resource's
+// octets, so a grant of remote locations alone admits the read.
+#[test]
+fn a_fragments_nodes_keep_their_resources_base() {
+    let catalog = Arc::new(Catalog::with(
+        "https://example.test/payload/side.xml",
+        NAMES,
+    ));
+    let source: Arc<dyn StylesheetResources> = catalog.clone();
+    let resources = BTreeMap::from([(
+        "https://example.test/payload/doc.xml".to_owned(),
+        br#"<doc><selected xml:id="id"/></doc>"#.to_vec(),
+    )]);
+    let host = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
+    let resolver = crate::xmldsig::uri::UriReferenceResolver::new(&host)
+        .with_external_resources(&resources)
+        .with_external_resource_fragments(crate::policy::ExternalResourceFragments::Dereference);
+    let data = resolver
+        .dereference("https://example.test/payload/doc.xml#id")
+        .expect("the fragment of the resource");
+    let stylesheet = Transform::Xslt(
+        XsltStylesheet::new(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><out><xsl:copy-of select="document('side.xml', /*)//name"/></out></xsl:template></xsl:stylesheet>"#,
+        )
+        .expect("a valid stylesheet"),
+    );
+    let mut policy = granting(UriTypeSet::NONE.with_external_locations(false, true));
+    policy.uris.references = UriTypeSet::ALL;
+    let output = execute_transforms_resuming(
+        host.root(),
+        data,
+        &[stylesheet],
+        &policy,
+        &mut ChainUsage::default(),
+        Some(&source),
+    )
+    .expect("side.xml is read beside doc.xml");
+    assert_eq!(
+        String::from_utf8(output).expect("UTF-8 output"),
+        serialized("<out><name>a</name><name>b</name></out>")
+    );
+}
+
 // A document() of a resource the source does not have selects nothing (XSLT
 // 1.0 section 12.1 lets the processor recover with the empty node-set, as
 // libxslt does); an imported module the source lacks fails the stylesheet.

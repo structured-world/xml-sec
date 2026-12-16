@@ -3721,8 +3721,12 @@ fn parse_semantic_document_metered(
             actual,
             limit: refused,
         }) => {
-            // A refusal is past the limit, which holds the projection.
-            state.charge_owned(actual - projected_bytes)?;
+            // A refusal past the projection is charged as the compile's own;
+            // one that reports less (a buffer the parser could not grow
+            // reports the capacity it asked for) is the parser's error as is.
+            if let Some(excess) = actual.checked_sub(projected_bytes) {
+                state.charge_owned(excess)?;
+            }
             // The charge fit, so the refusal was the parser's own storage.
             Err(Error::Budget {
                 kind: BudgetKind::OwnedBytes,

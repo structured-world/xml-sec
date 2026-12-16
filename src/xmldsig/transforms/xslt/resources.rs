@@ -335,6 +335,9 @@ impl Resolver for Access {
             }
         };
         if read > most {
+            // Not taken here: `settle` refuses the resource for its size,
+            // and the refusal spends the rest of the operation's total,
+            // which holds the octets it transferred.
             self.oversize.store(read, Ordering::Release);
             self.refuse(OVERSIZE);
             return Err(Error::Resolver {

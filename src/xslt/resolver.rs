@@ -211,29 +211,45 @@ fn without_dot_segments(uri: &str) -> String {
     let (path, rest) = uri.split_at(split);
     let absolute = path.starts_with('/');
     let body = if absolute { &path[1..] } else { path };
-    let mut kept: Vec<&str> = Vec::new();
-    // A path ending in a dot segment names a directory, so it keeps its slash.
-    let mut directory = false;
-    for segment in body.split('/') {
-        directory = matches!(segment, "." | "..");
-        match segment {
-            "." => {}
-            ".." => {
-                if kept.last().is_some_and(|last| *last != "..") {
-                    kept.pop();
-                } else if !absolute {
-                    kept.push("..");
-                }
-            }
-            segment => kept.push(segment),
-        }
-    }
+    // The kept segments are written in place, joined by slashes, so the
+    // result never holds more than `uri`, which its resolution was charged.
     let mut normalized = String::with_capacity(uri.len());
     if absolute {
         normalized.push('/');
     }
-    normalized.push_str(&kept.join("/"));
-    if directory && !kept.is_empty() {
+    let start = normalized.len();
+    // Segments kept, and how many of them are leading `..` segments.
+    let (mut kept, mut climbs) = (0usize, 0usize);
+    // A path ending in a dot segment names a directory, so it keeps its slash.
+    let mut directory = false;
+    for segment in body.split('/') {
+        directory = matches!(segment, "." | "..");
+        let push = match segment {
+            "." => false,
+            // A `..` removes the last kept segment that is not one itself.
+            ".." if kept > climbs => {
+                let cut = normalized[start..]
+                    .rfind('/')
+                    .map_or(start, |slash| start + slash);
+                normalized.truncate(cut);
+                kept -= 1;
+                false
+            }
+            ".." => {
+                climbs += usize::from(!absolute);
+                !absolute
+            }
+            _ => true,
+        };
+        if push {
+            if kept > 0 {
+                normalized.push('/');
+            }
+            normalized.push_str(segment);
+            kept += 1;
+        }
+    }
+    if directory && kept > 0 {
         normalized.push('/');
     }
     normalized.push_str(rest);

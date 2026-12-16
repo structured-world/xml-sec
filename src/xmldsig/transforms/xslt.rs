@@ -1878,6 +1878,9 @@ pub(super) enum Input<'i, 'n, D: DomStorage> {
     Nodes {
         document: &'i crate::xml::dom::Document<'n, D>,
         visibility: &'i dyn crate::c14n::NodeVisibility<D>,
+        /// The URI of the resource the nodes were parsed from, when they
+        /// were: their base.
+        base_uri: Option<&'i str>,
     },
 }
 
@@ -1911,6 +1914,7 @@ impl<'i, D: DomStorage> Input<'i, '_, D> {
             Self::Nodes {
                 document,
                 visibility,
+                base_uri,
             } => {
                 let tape = source::record(
                     (document, visibility),
@@ -1920,16 +1924,17 @@ impl<'i, D: DomStorage> Input<'i, '_, D> {
                     (storage.limit, storage.held),
                 )?;
                 let held = tape.held_bytes();
-                (Source::Nodes(tape), held)
+                (Source::Nodes { tape, base_uri }, held)
             }
         })
     }
 }
 
-/// [`Input`] ready for the engine: decoded text, or a node-set's tape.
+/// [`Input`] ready for the engine: decoded text, or a node-set's tape, with
+/// the base URI of the resource it came from.
 enum Source<'i, T, P> {
     Text { xml: T, base_uri: Option<&'i str> },
-    Nodes(P),
+    Nodes { tape: P, base_uri: Option<&'i str> },
 }
 
 /// [`Source`] in the storage of the query's scratch `S`.
@@ -1955,7 +1960,9 @@ impl<T: AsRef<str>, S: TransformScratch> Source<'_, T, source::Tape<'_, S>> {
                 (xml_parse, budget.xml_base_resolution()),
                 scratch,
             ),
-            Self::Nodes(tape) => source::build(&tape, workspace, budget, xml_parse, scratch),
+            Self::Nodes { tape, base_uri } => {
+                source::build(&tape, base_uri, workspace, budget, xml_parse, scratch)
+            }
         }
     }
 }
@@ -2027,7 +2034,7 @@ impl<'b> Grant<'b> {
             Access::new(
                 Arc::clone(source),
                 locations,
-                (budget.per_resource(), budget.remaining_total()),
+                (budget.per_resource(), budget.stylesheet_room()),
                 xml,
             )
         } else {

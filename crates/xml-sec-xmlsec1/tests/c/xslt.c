@@ -57,7 +57,7 @@ static const char document[] =
     "<g6>" TRANSFORM
     "<xsl:stylesheet version='1.0' xmlns:xsl='" XSL "'>"
     "<xsl:output method='text'/>"
-    "<xsl:template match='/'>[<xsl:value-of select=\"count(document('missing.xml'))\"/>]"
+    "<xsl:template match='/'>[<xsl:value-of select=\"count(document('no-such-dir/missing.xml'))\"/>]"
     "</xsl:template></xsl:stylesheet></ds:Transform></g6>"
     "<g7>" TRANSFORM
     "<xsl:stylesheet version='1.0' xmlns:xsl='" XSL "'>"

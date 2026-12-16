@@ -218,29 +218,17 @@ unsafe fn process(
     // SAFETY: by the caller's contract.
     let run_spent = unsafe { run_budget(ctx) };
     // Every stylesheet of the operation spends one allowance: this one starts
-    // from what the run's earlier ones (and its parser) spent, and reads
-    // within what the run's external reads left.
+    // from what the run's earlier ones (its parser and external reads
+    // included) spent, and the core bounds and charges its reads.
     let mut spent = ChainUsage {
         xml_parse_work_bytes: run_spent.xml_parse,
         xslt: run_spent.xslt,
         external_resource_bytes: run_spent.external_resources,
         xml_base_bytes: run_spent.xml_base,
+        reads_ended: run_spent.reads_ended,
     };
-    // The run's external reads are already in `spent`, so the core's remainder
-    // bounds the stylesheet's. The core counts the octets it admits; the
-    // ledger keeps every octet moved, those of a read the core then refused
-    // included, so the run is charged all of them, which a key lookup may go
-    // on with after a failure.
-    let ledger = resources::Ledger::opened(run_spent.external_resources);
-    let room = resources::Room::sharing(
-        pinned
-            .of(side)
-            .resources()
-            .max_external_resource_total_bytes,
-        std::sync::Arc::clone(&ledger),
-    );
     // SAFETY: the run's supplied bytes are its operation's, held while it runs.
-    let source = unsafe { resources::source(run_spent.supplied, Some(room)) };
+    let source = unsafe { resources::source(run_spent.supplied) };
     let output = match pinned.of(side) {
         policy::OperationPolicy::Verify(policy) => run(chain, input, policy, &mut spent, &source),
         policy::OperationPolicy::Sign(policy) => run(chain, input, policy, &mut spent, &source),
@@ -261,7 +249,16 @@ unsafe fn process(
     run_spent.xml_parse = spent.xml_parse_work_bytes;
     run_spent.xslt = spent.xslt;
     run_spent.xml_base = spent.xml_base_bytes;
-    run_spent.external_resources = spent.external_resource_bytes.max(ledger.moved());
+    run_spent.external_resources = spent.external_resource_bytes;
+    run_spent.reads_ended = spent.reads_ended;
+    // A limit the core refused a read for ends the operation wherever its
+    // parts hand it back, a key lookup's fallback included.
+    if let Some((resource, maximum)) = spent.reads_ended.limit() {
+        run_spent.refused_by = run_spent.refused_by.or(Some(super::ctx::Limit {
+            name: resource,
+            max: maximum,
+        }));
+    }
     output
         .map_err(|error| {
             // The core runs the stylesheet where libxmlsec1 calls libxslt;

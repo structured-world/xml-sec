@@ -186,7 +186,7 @@ fn lazy_external_resources_are_fetched_only_after_the_signature_value_verifies()
     let fetched = core::cell::Cell::new(0_usize);
     let fetch = |uri: &str, _: usize| {
         fetched.set(fetched.get() + 1);
-        (uri == "urn:payload").then(|| b"payload".to_vec())
+        (uri == "urn:payload").then(|| b"payload".to_vec()).ok_or(0)
     };
 
     let resources =
@@ -217,7 +217,7 @@ fn lazy_external_resources_are_fetched_only_after_the_signature_value_verifies()
 
     // A listed resource its source does not supply is unavailable, and no
     // bytes are claimed resident for it.
-    let nothing = |_: &str, _: usize| None;
+    let nothing = |_: &str, _: usize| Err(0);
     let resources =
         super::super::uri::LazyExternalResources::new(["urn:payload".to_owned()], &nothing);
     let unavailable = VerifyContext::new()
@@ -1989,7 +1989,7 @@ fn lazy_resources_are_fetched_one_by_one_within_the_aggregate_allowance() {
     let fetched = core::cell::RefCell::new(Vec::new());
     let fetch = |uri: &str, _: usize| {
         fetched.borrow_mut().push(uri.to_owned());
-        Some(payload.to_vec())
+        Ok(payload.to_vec())
     };
     let resources = super::super::uri::LazyExternalResources::new(
         ["urn:one", "urn:two", "urn:three"].map(str::to_owned),
@@ -2051,7 +2051,7 @@ fn a_lazy_resource_past_its_limit_is_neither_kept_nor_followed_by_more_work() {
     let asked = core::cell::RefCell::new(Vec::new());
     let fetch = |uri: &str, most: usize| {
         asked.borrow_mut().push((uri.to_owned(), most));
-        Some(payload.to_vec())
+        Ok(payload.to_vec())
     };
     let resources = super::super::uri::LazyExternalResources::new(
         ["urn:one", "urn:two"].map(str::to_owned),
@@ -2116,7 +2116,7 @@ fn a_key_info_reference_never_fetches_from_lazy_resources() {
     let fetched = core::cell::Cell::new(0_usize);
     let fetch = |_: &str, _: usize| {
         fetched.set(fetched.get() + 1);
-        Some(key_info.clone().into_bytes())
+        Ok(key_info.clone().into_bytes())
     };
     let resources = super::super::uri::LazyExternalResources::new(["urn:key".to_owned()], &fetch);
     let mut policy = crate::policy::VerificationPolicy::default();
@@ -2979,7 +2979,7 @@ fn only_a_reference_that_obtained_its_bytes_has_resident_evidence() {
             1,
         )
     });
-    let fetch = |_: &str, _: usize| Some(payload.to_vec());
+    let fetch = |_: &str, _: usize| Ok(payload.to_vec());
     let resources = super::super::uri::LazyExternalResources::new(["urn:one".to_owned()], &fetch);
     let result = VerifyContext::new()
         .key(&AcceptingKey)

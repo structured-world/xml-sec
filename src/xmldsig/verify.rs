@@ -883,7 +883,7 @@ impl<'a> VerifyContext<'a> {
     /// use xml_sec::xmldsig::VerifyContext;
     /// use xml_sec::xmldsig::uri::LazyExternalResources;
     ///
-    /// let fetch = |_: &str, _: usize| None;
+    /// let fetch = |_: &str, _: usize| Err(0);
     /// let resources = LazyExternalResources::new(["urn:payload".to_owned()], &fetch);
     /// let _context = VerifyContext::new().lazy_external_resources(&resources);
     /// ```

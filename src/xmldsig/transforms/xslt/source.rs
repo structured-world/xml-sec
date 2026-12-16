@@ -212,9 +212,11 @@ pub(super) fn record<'n, S: TransformScratch, D: DomStorage>(
 }
 
 /// Build the engine's source document from `tape` within `workspace` owned
-/// bytes.
+/// bytes, with `base_uri`, the URI of the resource the nodes came from, as
+/// its base.
 pub(super) fn build<S: TransformScratch>(
     tape: &Tape<'_, S>,
+    base_uri: Option<&str>,
     workspace: usize,
     budget: &TransformExecutionBudget,
     xml_parse: &XmlParseWorkBudget,
@@ -223,7 +225,7 @@ pub(super) fn build<S: TransformScratch>(
     let allowance = &budget.xslt;
     super::charge_pass_work(
         Document::build_with_budget_reported(
-            None,
+            base_uri,
             // Canonical form has no document type declaration, so it can
             // neither reference nor expand an entity.
             ParseBudget::new(

@@ -1429,8 +1429,19 @@ impl<'a> Execution<'a> {
         if xpath_calls_key(&pattern.source) {
             self.ensure_key_index(&pattern.source, &pattern.namespaces, node)?;
         }
-        self.evaluator
-            .matches(pattern, node, variables, &mut self.meter)
+        loop {
+            let matched = self
+                .evaluator
+                .matches(pattern, node, variables, &mut self.meter)?;
+            // A key() on a document the pattern loaded asked for its index:
+            // the attempt was provisional, so the index is built and the
+            // pattern matched again, each attempt paid as an evaluation.
+            let Some((key_slot, logical_root)) = self.evaluator.take_dynamic_key_request() else {
+                return Ok(matched);
+            };
+            self.build_key_slot(key_slot, logical_root)?;
+            self.meter.charge(BudgetKind::PatternEvaluations, 1)?;
+        }
     }
 
     fn initialize_globals(
@@ -2915,13 +2926,15 @@ impl<'a> Execution<'a> {
     /// Keeps `base` as the creating base an `xml:base` written on `element`
     /// refines.
     fn keep_creating_base(&mut self, element: NodeId, base: &StaticBase) -> Result<()> {
+        // The copy is charged before it is made: one past the allowance is
+        // refused without being allocated.
+        self.meter
+            .charge(BudgetKind::OwnedBytes, base.as_deref().map_or(0, str::len))?;
         let assigned = AssignedBase {
             element,
             creating: base.as_deref().map(str::to_owned),
             components: base.components,
         };
-        self.meter
-            .charge(BudgetKind::OwnedBytes, assigned.owned_bytes())?;
         if let Some(previous) = self.assigned_base.replace(assigned) {
             self.meter.release_owned_bytes(previous.owned_bytes());
         }
@@ -2936,9 +2949,10 @@ impl<'a> Execution<'a> {
             .node(element)
             .is_some_and(|node| node.base_uri.as_deref() == base.as_deref());
         if !unchanged {
-            let uri = base.as_deref().map(str::to_owned);
+            // Charged before the copy is made.
             self.meter
-                .charge(BudgetKind::OwnedBytes, uri.as_ref().map_or(0, String::len))?;
+                .charge(BudgetKind::OwnedBytes, base.as_deref().map_or(0, str::len))?;
+            let uri = base.as_deref().map(str::to_owned);
             let replaced = self
                 .result
                 .node_mut(element)
@@ -5520,6 +5534,14 @@ impl<'a> Execution<'a> {
         {
             // The first xml:base of the element: its base is still the
             // creating instruction's, kept for an xml:base replacing this one.
+            // The copy is charged before it is made.
+            self.meter.charge(
+                BudgetKind::OwnedBytes,
+                self.result
+                    .node(element)
+                    .and_then(|node| node.base_uri.as_deref())
+                    .map_or(0, str::len),
+            )?;
             let creating = self
                 .result
                 .node(element)
@@ -5529,8 +5551,6 @@ impl<'a> Execution<'a> {
                 creating,
                 components: self.result.xml_base_components(element),
             };
-            self.meter
-                .charge(BudgetKind::OwnedBytes, assigned.owned_bytes())?;
             if let Some(previous) = self.assigned_base.replace(assigned) {
                 self.meter.release_owned_bytes(previous.owned_bytes());
             }

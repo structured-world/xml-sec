@@ -170,7 +170,10 @@ pub(super) fn with_verification_resources<R>(
         return verify(VerificationResources::Mapped(mapped));
     }
     let left = std::cell::Cell::new(remaining);
-    let fetch = |key: &str, most: usize| fetch_with_budget((mapped, &left, uri_most), key, most);
+    // A local file that cannot be read transfers nothing the core could
+    // charge.
+    let fetch =
+        |key: &str, most: usize| fetch_with_budget((mapped, &left, uri_most), key, most).ok_or(0);
     let lazy = LazyExternalResources::new(mapped.keys().cloned().chain(local_keys), &fetch);
     verify(VerificationResources::Lazy(&lazy))
 }

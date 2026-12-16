@@ -613,6 +613,7 @@ fn implicit_c14n_input_holds_no_octets_in_the_xslt_workspace() {
             super::Input::Nodes {
                 document: &document,
                 visibility: &nodes.projection,
+                base_uri: None,
             },
             crate::policy::XsltStylesheetSemantics::Specification,
             false,
@@ -661,6 +662,7 @@ fn a_node_set_converts_in_a_query_account_below_the_workspace() {
         super::Input::Nodes {
             document: &document,
             visibility: &nodes.projection,
+            base_uri: None,
         },
         crate::policy::XsltStylesheetSemantics::Specification,
         false,

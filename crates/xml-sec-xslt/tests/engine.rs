@@ -621,6 +621,9 @@ fn a_candidates_refusal_is_not_lost_to_anothers_pending_read() {
         ),
         "{outcome:?}"
     );
+    // The refusal came before good.xml was acquired: only the earlier load
+    // of deny.xml reached the resolver.
+    assert_eq!(resolver.documents.calls.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -11256,6 +11259,41 @@ fn a_key_on_a_loaded_document_is_ready_before_a_later_read() {
         1,
         "b.xml is not read"
     );
+}
+
+#[test]
+fn a_pattern_waits_for_a_key_on_the_document_it_loads() {
+    // A match pattern that loads a document and calls key() in it has no
+    // index for that document on its first attempt: the empty result it gets
+    // meanwhile is no answer, the index is built and the pattern matched
+    // again, so the template applies.
+    let resolver = Arc::new(CountingResolver::default());
+    resolver.resources.lock().expect("resolver mutex").insert(
+        "lookup.xml".into(),
+        r#"<lookup><item id="yes"/></lookup>"#.into(),
+    );
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:key name="k" match="item" use="@id"/><xsl:template match="/"><xsl:apply-templates select="//item"/></xsl:template><xsl:template match="item[document('lookup.xml')/lookup[key('k','yes')]]">matched</xsl:template><xsl:template match="item">skipped</xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let result = stylesheet
+        .execute(
+            &Document::parse("<source><item/></source>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget: execution_budget(1 << 16),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the transformation runs");
+    assert_eq!(result.serialized.bytes, b"matched");
 }
 
 #[test]

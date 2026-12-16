@@ -877,6 +877,14 @@ struct TransformExecutionContext<'a, S: Scratch = Native> {
     // Original XML context survives loss/remapping of the Signature in a
     // later parsed transform result; absence in those two trees is not equal.
     source_has_signature: bool,
+    /// The external resource whose parse a fragment chain runs on, as the
+    /// address of that parsed document and the resource's URI: its nodes
+    /// have that URI as their base (XML Base section 4.2).
+    #[cfg_attr(
+        not(feature = "xslt"),
+        expect(dead_code, reason = "only an XSLT step reads a node set's base")
+    )]
+    resource_base: Option<(usize, &'a str)>,
 }
 
 /// An `XPath` 1.0 expression and the namespace bindings in scope where it was declared.
@@ -1143,6 +1151,7 @@ fn apply_transform_with_options_and_state<'s, 'd>(
         state,
         xml_parse,
         source_has_signature: true,
+        resource_base: None,
     };
     apply_transform_with_context(signature_node, transform, input.into(), None, &context)
         .map(ExecutionData::into_native)
@@ -1290,6 +1299,12 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
         ExecutionData::Nodes(nodes) => xslt::Input::Nodes {
             document: nodes.document(),
             visibility: nodes,
+            // The nodes of a parsed external resource have its URI as their
+            // base; any other node set is the operation's own document's.
+            base_uri: context
+                .resource_base
+                .filter(|(document, _)| *document == core::ptr::from_ref(nodes.document()).addr())
+                .map(|(_, uri)| uri),
         },
     };
     xslt::execute(
@@ -1957,6 +1972,31 @@ pub struct ChainUsage {
     /// Octets the operation's `xml:base` resolutions produced, of
     /// `max_xml_base_resolution_bytes`.
     pub xml_base_bytes: usize,
+    /// How the operation's external reads ended: a refusal in one part ends
+    /// the reads of every later part, as it would in one call.
+    pub reads_ended: ReadsEnded,
+}
+
+/// Whether an operation's external reads ended, and why: a resource limit
+/// refused one, or the caller refused a stylesheet's read. Opaque: an
+/// operation hands it from one part to the next in [`ChainUsage`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadsEnded {
+    /// The limit that refused a read, as `(resource, maximum, actual)`.
+    pub(crate) limit: Option<(&'static str, usize, usize)>,
+    /// The caller refused a stylesheet's read.
+    #[cfg(feature = "xslt")]
+    pub(crate) stylesheets: bool,
+}
+
+impl ReadsEnded {
+    /// The limit that refused one of the operation's reads, as the resource
+    /// its [`PolicyViolation::ResourceLimit`](crate::policy::PolicyViolation::ResourceLimit)
+    /// names and its maximum; `None` when no limit did.
+    #[must_use]
+    pub fn limit(&self) -> Option<(&'static str, usize)> {
+        self.limit.map(|(resource, maximum, _)| (resource, maximum))
+    }
 }
 
 /// What an operation's stylesheets spent: each kind of XSLT work, which
@@ -2055,6 +2095,7 @@ pub fn execute_transforms_resuming<'a>(
         ));
     }
     external.charge_total(spent.external_resource_bytes);
+    external.resume_ended(spent.reads_ended);
     let options = TransformOptions::default()
         .opc_relationship_edition(permissions.opc_relationship_edition)
         .relationship_target_mode_semantics(permissions.relationship_target_mode_semantics)
@@ -2094,6 +2135,7 @@ pub fn execute_transforms_resuming<'a>(
         xslt: spent.xslt,
         external_resource_bytes: external.used_total(),
         xml_base_bytes: budget.xml_base_resolution.consumed(),
+        reads_ended: external.ended(),
     };
     output
 }
@@ -2138,6 +2180,7 @@ pub(crate) fn execute_reference_transforms_with_budget<'a>(
         state: &budget.state,
         xml_parse,
         source_has_signature: enveloped_signature.is_some(),
+        resource_base: None,
     };
     execute_transform_chain::<false, _, _, _, _, _, _>(
         source_node,
@@ -2200,8 +2243,14 @@ where
             ExecutionData::from_resource(bytes, uri)
         }
         super::uri::ReferenceInput::Fragment {
-            bytes, selection, ..
-        } => ExecutionData::ResourceFragment { bytes, selection },
+            bytes,
+            uri,
+            selection,
+        } => ExecutionData::ResourceFragment {
+            bytes,
+            uri,
+            selection,
+        },
     };
     let context = TransformExecutionContext {
         document: Some(source.document()),
@@ -2211,6 +2260,7 @@ where
         state: &budget.state,
         xml_parse: budget.xml_parse_work(),
         source_has_signature: signature.is_some(),
+        resource_base: None,
     };
     execute_transform_chain::<true, _, _, _, _, _, _>(
         source,
@@ -2509,6 +2559,8 @@ pub(crate) enum ExecutionData<'a, S: TransformScratch, D: DomStorage = NativeDom
     /// transform or terminal ever receives this.
     ResourceFragment {
         bytes: &'a [u8],
+        /// The resource's URI without the fragment, the base of its nodes.
+        uri: &'a str,
         selection: super::uri::ResourceSelection,
     },
 }
@@ -2521,8 +2573,14 @@ impl<'a> From<TransformData<'a>> for ExecutionData<'a, Native> {
             TransformData::BorrowedBinary(bytes) => Self::BorrowedBinary(bytes),
             TransformData::Resource { bytes, uri } => Self::from_resource(bytes, uri),
             TransformData::ResourceFragment {
-                bytes, selection, ..
-            } => Self::ResourceFragment { bytes, selection },
+                bytes,
+                uri,
+                selection,
+            } => Self::ResourceFragment {
+                bytes,
+                uri,
+                selection,
+            },
         }
     }
 }
@@ -2997,6 +3055,7 @@ pub(crate) fn digest_reference_transforms_with_budget<'a>(
         state: &budget.state,
         xml_parse,
         source_has_signature: enveloped_signature.is_some(),
+        resource_base: None,
     };
     execute_transform_chain::<true, _, _, _, _, _, _>(
         source_node,
@@ -3362,6 +3421,7 @@ pub(crate) fn execute_transforms_with_dependency_nodes<'a>(
         state: &budget.state,
         xml_parse: budget.xml_parse_work(),
         source_has_signature: true,
+        resource_base: None,
     };
     let output = execute_transform_chain::<true, _, _, _, _, _, _>(
         signature_node,
@@ -3665,11 +3725,13 @@ where
     } = step;
     let data = match data {
         ExecutionData::ResourceFragment {
-            bytes, selection, ..
+            bytes,
+            uri,
+            selection,
         } => {
             return resource_fragment_chain::<STREAM_FINAL_C14N, _, _, _, _, _>(
                 source_signature,
-                bytes,
+                (bytes, uri),
                 &selection,
                 transforms,
                 dependency_tracking,
@@ -3733,7 +3795,7 @@ fn resource_fragment_chain<
     I: Instruction,
 >(
     source_signature: Node<'_, '_>,
-    bytes: &[u8],
+    (bytes, uri): (&[u8], &str),
     selection: &super::uri::ResourceSelection,
     transforms: &[I],
     mut dependency_tracking: Option<DependencyTracking>,
@@ -3784,6 +3846,18 @@ where
         tracking.active_nodes.clear();
         tracking.dormant_indexes.clear();
     }
+    // The parsed resource's nodes have its URI as their base, as its octets
+    // would (XML Base section 4.2).
+    let context = TransformExecutionContext {
+        document: context.document,
+        scratch: context.scratch,
+        options: context.options,
+        budget: context.budget,
+        state: context.state,
+        xml_parse: context.xml_parse,
+        source_has_signature: context.source_has_signature,
+        resource_base: Some((core::ptr::from_ref(&document).addr(), uri)),
+    };
     run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
         source_signature,
         ChainStep::untracked(None, ExecutionData::Nodes(nodes)),
@@ -3791,7 +3865,7 @@ where
         dependency_tracking,
         // A parse of external octets holds no node of a caller's tree.
         None,
-        context,
+        &context,
         finalize,
     )
 }
@@ -5425,6 +5499,7 @@ mod tests {
             state: &budget.state,
             xml_parse: budget.xml_parse_work(),
             source_has_signature: false,
+            resource_base: None,
         };
         let result = apply_transform_with_context(
             document.root_element(),
@@ -5498,6 +5573,7 @@ mod tests {
             state: &budget.state,
             xml_parse: budget.xml_parse_work(),
             source_has_signature: true,
+            resource_base: None,
         };
         let algorithm = C14nAlgorithm::new(C14nMode::Exclusive1_0, false);
         let result: Result<TransformChainOutput<()>, TerminalError> =

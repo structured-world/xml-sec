@@ -18,7 +18,7 @@ fn chain() -> [Transform; 1] {
 fn the_library_policy_runs_a_stylesheet_over_the_input() {
     let policy = crate::ffi::policy::verification().expect("the library policy compiles");
     // SAFETY: no supplied bytes.
-    let source = unsafe { resources::source(None, None) };
+    let source = unsafe { resources::source(None) };
     let output = run(
         &chain(),
         b"<in v=\"42\"/>",
@@ -43,7 +43,7 @@ fn a_policy_without_xslt_refuses_it_with_the_typed_violation() {
             .collect();
     policy.transforms.allowed_algorithms = Some(admitted);
     // SAFETY: no supplied bytes.
-    let source = unsafe { resources::source(None, None) };
+    let source = unsafe { resources::source(None) };
     let error = run(
         &chain(),
         b"<in v=\"1\"/>",
@@ -368,17 +368,21 @@ fn a_failed_stylesheet_keeps_its_reads_charged_to_the_run() {
         0
     }
     crate::ffi::tests::own_process();
-    let chain = [Transform::Xslt(
-        XsltStylesheet::new(
-            "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
-             <xsl:template match=\"/\"><xsl:if test=\"document('names.xml')//name\">\
-             <xsl:message terminate=\"yes\">stop</xsl:message></xsl:if></xsl:template>\
-             </xsl:stylesheet>",
-        )
-        .expect("a stylesheet"),
-    )];
+    // A stylesheet that reads `names.xml` when `test` holds, then stops; the
+    // two tests below are the same length, so the stylesheets parse alike.
+    let stopping = |test: &str| {
+        [Transform::Xslt(
+            XsltStylesheet::new(format!(
+                "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
+                 <xsl:template match=\"/\"><xsl:if test=\"{test} and document('names.xml')//name\"/>\
+                 <xsl:message terminate=\"yes\">stop</xsl:message></xsl:template>\
+                 </xsl:stylesheet>"
+            ))
+            .expect("a stylesheet"),
+        )]
+    };
     let pinned = policy::Pinned::current(here!("test")).expect("the library policy compiles");
-    // SAFETY: the callback list and a context, used and released here.
+    // SAFETY: the callback list and contexts, used and released here.
     unsafe {
         assert_eq!(xmlSecIOInit(), 0);
         assert_eq!(
@@ -388,17 +392,38 @@ fn a_failed_stylesheet_keeps_its_reads_charged_to_the_run() {
         assert_eq!(super::super::xmlSecTransformIdsInit(), 0);
         assert_eq!(initialize(), 0);
         crate::ffi::tests::set_default_check(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
+        let spent = |test: &str| {
+            let ctx = xmlSecTransformCtxCreate();
+            pin_run(ctx, &pinned);
+            assert_eq!(process(&stopping(test), b"<in/>", ctx), None);
+            let run = run_budget(ctx);
+            let spent = (run.external_resources, run.xml_parse, run.xslt.work());
+            xmlSecTransformCtxDestroy(ctx);
+            spent
+        };
+        let (charged, parsed, worked) = spent("1=1");
+        // The control stops without reading.
+        let (_, control, _) = spent("1=0");
+        // A read the core refused for a limit ends the operation: the run
+        // keeps the refusal, so a key lookup's fallback cannot go on.
+        let mut narrow = pinned.clone();
+        std::sync::Arc::make_mut(&mut narrow.verification)
+            .resources
+            .max_external_resource_bytes = NAMES.len() - 1;
         let ctx = xmlSecTransformCtxCreate();
-        pin_run(ctx, &pinned);
-        assert_eq!(process(&chain, b"<in/>", ctx), None);
-        let run = run_budget(ctx);
-        let (charged, parsed, worked) = (run.external_resources, run.xml_parse, run.xslt.work());
+        pin_run(ctx, &narrow);
+        assert_eq!(process(&stopping("1=1"), b"<in/>", ctx), None);
+        let refused = run_budget(ctx).refused_by.map(|limit| limit.name);
         xmlSecTransformCtxDestroy(ctx);
         xmlSecIOShutdown();
+        assert_eq!(refused, Some("external resource bytes"));
         assert_eq!(charged, NAMES.len());
-        // The stylesheet, its input and the read document were parsed, and
-        // the stylesheet ran before it stopped.
-        assert!(parsed >= NAMES.len(), "parse work charged: {parsed}");
+        // The read document's parse is charged beside the stylesheet's and
+        // the input's, and the stylesheet ran before it stopped.
+        assert!(
+            parsed >= control + NAMES.len(),
+            "parse work charged: {parsed}, without the read: {control}"
+        );
         assert!(worked > 0, "XSLT work charged: {worked}");
     }
     shutdown();

@@ -155,6 +155,7 @@ fn built(
     .map_err(|error| error.to_string())?;
     super::build(
         &tape,
+        None,
         budget.xslt.max_workspace,
         &budget,
         budget.xml_parse_work(),

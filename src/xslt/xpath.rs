@@ -806,6 +806,11 @@ impl CustomCallSession {
     fn keep_replays(&self, from: usize, meter: &mut Meter) -> Result<Range<usize>> {
         let mut state = self.state.borrow_mut();
         let start = state.kept_replays.len();
+        // A preparation that replayed no call keeps none: the completed
+        // calls are not scanned for it.
+        if from >= state.replays {
+            return Ok(start..start);
+        }
         for index in 0..state.completed.len() {
             if state.completed[index]
                 .replayed
@@ -3737,6 +3742,15 @@ impl Evaluator {
                 return Err(error);
             }
         };
+        // A key() whose index is not built yet gave an empty result in its
+        // place: the selection is provisional, neither an answer nor cached.
+        // The runtime builds the index and matches the pattern again.
+        if self.pending_dynamic_key_request.borrow().is_some() {
+            if let Some((_, key_owned_bytes)) = cache_key {
+                meter.release_owned_bytes(key_owned_bytes);
+            }
+            return Ok(false);
+        }
         if let XPathValue::NodeSet(nodes) = value {
             let matches = nodes.contains(node);
             if let Some((cache_key, key_owned_bytes)) = cache_key {

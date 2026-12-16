@@ -2242,7 +2242,7 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     // charges the CipherReference read above when it dereferences it, before
     // the stylesheets of its transforms run, so its `most` bounds them.
     let stylesheets =
-        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading.as_ref(), None) };
+        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading.as_ref()) };
     let mut context = DecryptContext::new(&resolver)
         .shared_policy(policy)
         .external_resources(&resources)

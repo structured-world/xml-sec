@@ -2575,9 +2575,11 @@ fn clear_pattern_cache_releases_owned_bytes() {
 }
 
 #[test]
-fn a_pattern_cache_key_past_the_owned_bytes_is_refused_and_releases_its_charge() {
-    // A key whose copy does not fit is refused before it is retained, and the
-    // part of the reservation it took is returned.
+fn a_pattern_cache_key_past_the_owned_bytes_is_refused_before_it_is_charged() {
+    // A key whose copy does not fit is refused by its first reservation,
+    // before anything is copied or retained, so nothing stays charged. (The
+    // reconciliation after the copy charges only what an allocator rounded
+    // up; clones sized to their lengths leave nothing to reconcile.)
     let namespaces = [("p".repeat(64), "urn:retained".repeat(64))];
     let required = "//p:item".len()
         + namespaces.len() * std::mem::size_of::<(String, String)>()

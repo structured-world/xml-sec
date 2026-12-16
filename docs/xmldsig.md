@@ -619,7 +619,10 @@ performs network or filesystem I/O. A verifier that fetches payloads itself can 
 `VerifyContext::lazy_external_resources` a `LazyExternalResources` instead: the core asks its
 source for a listed URI only when it dereferences that resource, after the `SignatureValue`
 verified, so a forged signature makes the caller fetch nothing. Resources are fetched one at a
-time as their references are digested, each within what the aggregate limit leaves. Key material
+time as their references are digested, each within what the aggregate limit leaves; a fetch that
+fails reports the octets it transferred, which the limits count as a found resource's. Bytes
+supplied up front are reserved from the aggregate limit from the operation's start, so a
+stylesheet reads within what they leave. Key material
 an external `KeyInfoReference` or `RetrievalMethod` names is read before the signature is
 checked, so it never comes from that source. The two sources are alternatives, and the one set
 last replaces the other: a verifier that needs external key material supplies every resource,

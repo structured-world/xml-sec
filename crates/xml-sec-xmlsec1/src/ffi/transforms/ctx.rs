@@ -106,6 +106,8 @@ pub(crate) struct RunBudget {
     /// Octets the run's stylesheets resolved `xml:base` values into, of
     /// `max_xml_base_resolution_bytes`.
     pub(crate) xml_base: usize,
+    /// How the core ended the run's external reads, handed to its next part.
+    pub(crate) reads_ended: xml_sec::xmldsig::ReadsEnded,
     /// `XPath` expressions evaluated, of `max_xpath_expressions`.
     pub(crate) xpath_expressions: usize,
     /// What the run's stylesheets spent of `max_xslt_work`, kind by kind,
@@ -320,6 +322,7 @@ pub(crate) unsafe fn run_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spent {
             external_resources: run.external_resources,
             xml_parse: run.xml_parse,
             xml_base: run.xml_base,
+            reads_ended: run.reads_ended,
             xpath_expressions: run.xpath_expressions,
             xslt: run.xslt,
             key_establishment: run.key_establishment,
@@ -511,6 +514,7 @@ pub(crate) unsafe fn take_spent(ctx: *mut XmlSecTransformCtx, spent: policy::Spe
     run.external_resources = spent.external_resources;
     run.xml_parse = spent.xml_parse;
     run.xml_base = spent.xml_base;
+    run.reads_ended = spent.reads_ended;
     run.xpath_expressions = spent.xpath_expressions;
     run.xslt = spent.xslt;
     run.key_establishment = spent.key_establishment;
@@ -534,6 +538,7 @@ pub(crate) unsafe fn external_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spe
         external_resources: spent.external_resources,
         // A limit that refused work already ends every later read.
         refused_by: spent.refused_by,
+        reads_ended: spent.reads_ended,
         ..policy::Spent::default()
     }
 }

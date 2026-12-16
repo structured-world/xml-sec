@@ -20,11 +20,31 @@ const NAMES: &[u8] = b"<names><name>a</name></names>";
 
 /// How many times a callback opened a resource.
 static OPENED: AtomicUsize = AtomicUsize::new(0);
+/// How many times a callback set was asked whether it matches a URI.
+static MATCHED: AtomicUsize = AtomicUsize::new(0);
 /// How far into [`NAMES`] the open resource was read.
 static AT: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" fn matches(_uri: *const c_char) -> c_int {
+    MATCHED.fetch_add(1, Ordering::Relaxed);
     1
+}
+
+/// Asserts that `read` refuses `uri` without asking any callback set.
+fn refused_unseen(uri: &str) {
+    let before = (
+        MATCHED.load(Ordering::Relaxed),
+        OPENED.load(Ordering::Relaxed),
+    );
+    assert_eq!(read_through(uri, 1024), Err(StylesheetResourceRefused));
+    assert_eq!(
+        (
+            MATCHED.load(Ordering::Relaxed),
+            OPENED.load(Ordering::Relaxed)
+        ),
+        before,
+        "a refused read of {uri} reached the callbacks"
+    );
 }
 
 unsafe extern "C" fn open(_uri: *const c_char) -> *mut c_void {
@@ -96,24 +116,17 @@ fn close_library() {
 
 fn read_through(uri: &str, most: usize) -> Result<StylesheetResource, StylesheetResourceRefused> {
     // SAFETY: no supplied bytes; the source is used here alone.
-    let source = unsafe { source(None, None) };
+    let source = unsafe { source(None) };
     source.read(uri, StylesheetResourcePurpose::Document, most)
 }
 
 // The library's default block forbids every read, as libxmlsec1's does: a
-// stylesheet reads nothing, and no callback is even opened.
+// stylesheet reads nothing, and no callback is even asked.
 #[test]
 fn the_default_block_refuses_every_read() {
     library(read);
-    assert_eq!(
-        read_through("names.xml", 1024),
-        Err(StylesheetResourceRefused)
-    );
-    assert_eq!(
-        read_through("http://example.com/names.xml", 1024),
-        Err(StylesheetResourceRefused)
-    );
-    assert_eq!(OPENED.load(Ordering::Relaxed), 0);
+    refused_unseen("names.xml");
+    refused_unseen("http://example.com/names.xml");
     close_library();
 }
 
@@ -130,11 +143,7 @@ fn an_uninitialized_library_refuses_every_read() {
             0
         );
     }
-    assert_eq!(
-        read_through("names.xml", 1024),
-        Err(StylesheetResourceRefused)
-    );
-    assert_eq!(OPENED.load(Ordering::Relaxed), 0);
+    refused_unseen("names.xml");
     // SAFETY: as above.
     unsafe { xmlSecIOShutdown() };
 }
@@ -151,10 +160,7 @@ fn an_allowed_file_read_goes_through_the_callbacks() {
         read_through("file:///data/names.xml", 1024),
         Ok(Found(NAMES.to_vec()))
     );
-    assert_eq!(
-        read_through("http://example.com/names.xml", 1024),
-        Err(StylesheetResourceRefused)
-    );
+    refused_unseen("http://example.com/names.xml");
     assert_eq!(OPENED.load(Ordering::Relaxed), 2);
     close_library();
 }
@@ -216,16 +222,18 @@ fn each_read_consults_the_block_as_it_is_then() {
         Some(SecurityCheck::Custom(once)),
     );
     // SAFETY: no supplied bytes; the source is used here alone.
-    let source = unsafe { source(None, None) };
+    let source = unsafe { source(None) };
     let purpose = StylesheetResourcePurpose::Document;
     assert_eq!(
         source.read("names.xml", purpose, 1024),
         Ok(Found(NAMES.to_vec()))
     );
+    let matched = MATCHED.load(Ordering::Relaxed);
     assert_eq!(
         source.read("names.xml", purpose, 1024),
         Err(StylesheetResourceRefused)
     );
+    assert_eq!(MATCHED.load(Ordering::Relaxed), matched);
     assert_eq!(CHECKS.load(Ordering::Relaxed), 1);
     close_library();
 }
@@ -235,12 +243,26 @@ fn each_read_consults_the_block_as_it_is_then() {
 // matching sets in turn until one opens.
 #[test]
 fn a_set_that_cannot_open_yields_to_an_older_one() {
+    /// The sets asked to open, newest first when the order is right.
+    static TRIED: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
     unsafe extern "C" fn not_opening(_uri: *const c_char) -> *mut c_void {
+        TRIED.lock().expect("the test's own list").push("newer");
         std::ptr::null_mut()
+    }
+    unsafe extern "C" fn opening(uri: *const c_char) -> *mut c_void {
+        TRIED.lock().expect("the test's own list").push("older");
+        // SAFETY: as `open`'s contract.
+        unsafe { open(uri) }
     }
     library(read);
     // SAFETY: the callback list is used by this test alone.
     unsafe {
+        xmlSecIOShutdown();
+        assert_eq!(xmlSecIOInit(), 0);
+        assert_eq!(
+            xmlSecIORegisterCallbacks(Some(matches), Some(opening), Some(read), Some(close)),
+            0
+        );
         assert_eq!(
             xmlSecIORegisterCallbacks(Some(matches), Some(not_opening), Some(read), Some(close)),
             0
@@ -248,7 +270,10 @@ fn a_set_that_cannot_open_yields_to_an_older_one() {
     }
     allow(SecurityOption::ReadFile);
     assert_eq!(read_through("names.xml", 1024), Ok(Found(NAMES.to_vec())));
-    assert_eq!(OPENED.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        *TRIED.lock().expect("the test's own list"),
+        ["newer", "older"]
+    );
     close_library();
 }
 
@@ -266,44 +291,31 @@ fn a_callback_failing_midway_reports_what_it_transferred() {
     close_library();
 }
 
-// Signing reads its References before the core charges them, so the room
-// they leave bounds every stylesheet read, the added bytes as well as the
-// callbacks: added bytes spend the room, a callback read after them stops one
-// octet past what is left, and added bytes past the room are refused.
+// Added bytes are read within what the core offers, as a callback read is:
+// one octet past it is enough for the core to refuse the resource, so the
+// rest is not copied, and an exact fit is read whole.
 #[test]
-fn added_bytes_spend_the_room_a_callback_read_is_held_to() {
+fn added_bytes_stop_one_octet_past_the_offer() {
     library(read);
     allow(SecurityOption::ReadFile);
-    let supplied = crate::ffi::resources::Supplied::from([
-        ("added.xml".to_owned(), b"<added>15</added>"[..15].to_vec()),
-        ("large.xml".to_owned(), vec![b'x'; 25]),
-    ]);
-    // SAFETY: `supplied` outlives the sources, used here alone.
-    let fresh = || unsafe {
-        source(
-            Some(crate::ffi::resources::SuppliedBytes::of_map(&supplied)),
-            Some(super::Room::after(40, 20)),
-        )
+    let supplied =
+        crate::ffi::resources::Supplied::from([("large.xml".to_owned(), vec![b'x'; 25])]);
+    // SAFETY: `supplied` outlives the source, used here alone.
+    let reading = unsafe {
+        source(Some(crate::ffi::resources::SuppliedBytes::of_map(
+            &supplied,
+        )))
     };
     let purpose = StylesheetResourcePurpose::Document;
-    let reading = fresh();
     assert_eq!(
-        reading.read("added.xml", purpose, 1024),
-        Ok(Found(supplied["added.xml"].clone()))
+        reading.read("large.xml", purpose, 10),
+        Ok(Found(vec![b'x'; 11]))
     );
     assert_eq!(
-        reading.read("names.xml", purpose, 1024),
-        Err(StylesheetResourceRefused)
+        reading.read("large.xml", purpose, 25),
+        Ok(Found(vec![b'x'; 25]))
     );
-    assert_eq!(
-        AT.load(Ordering::Relaxed),
-        6,
-        "the callback read stops one octet past the 5 the added bytes left"
-    );
-    assert_eq!(
-        fresh().read("large.xml", purpose, 1024),
-        Err(StylesheetResourceRefused)
-    );
+    assert_eq!(OPENED.load(Ordering::Relaxed), 0);
     close_library();
 }
 
@@ -334,10 +346,7 @@ fn a_callers_check_decides_the_read() {
         read_through("file:///data/my%20names.xml", 1024),
         Ok(Found(NAMES.to_vec()))
     );
-    assert_eq!(
-        read_through("other.xml", 1024),
-        Err(StylesheetResourceRefused)
-    );
+    refused_unseen("other.xml");
     assert_eq!(
         *SEEN.lock().expect("the test's own list"),
         ["/data/my names.xml", "other.xml"]
