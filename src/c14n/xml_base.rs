@@ -60,6 +60,13 @@ impl XmlBaseResolutionBudget {
         }
     }
 
+    /// The bytes charged so far, of the maximum.
+    #[cfg(feature = "xmldsig")]
+    pub(crate) fn consumed(&self) -> usize {
+        // The remainder only shrinks from the maximum.
+        self.max_bytes - self.remaining_bytes.get()
+    }
+
     pub(crate) fn check_components(&self, actual: usize) -> Result<(), XmlBaseResolutionError> {
         if actual > self.max_components {
             return Err(XmlBaseResolutionError::Components {
@@ -179,6 +186,28 @@ pub(crate) fn resolve_xml_base_chain_in<S: Scratch>(
         effective = resolve_uri_with_budget_in(effective.view()?, relative, budget, scratch)?;
     }
     Ok(Some((effective, bases.len())))
+}
+
+/// `effective`, a base resolved from `xml:base` values, under
+/// `document_base`, the base URI of the document they were read from (XML
+/// Base section 4.2): resolved against it, or the document's base itself
+/// when the values give none. The document's base is no `xml:base` value, so
+/// the count stays the values'.
+#[cfg(feature = "xslt")]
+pub(crate) fn under_document_base_in<S: Scratch>(
+    effective: Option<(S::Text, usize)>,
+    document_base: &str,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<(S::Text, usize)>, C14nError> {
+    if let Some((text, count)) = effective {
+        let resolved = resolve_uri_with_budget_in(document_base, text.view()?, budget, scratch)?;
+        return Ok(Some((resolved, count)));
+    }
+    budget
+        .charge_bytes(document_base.len())
+        .map_err(super::serialize::map_xml_base_error)?;
+    Ok(Some((scratch.text(&[document_base])?, 0)))
 }
 
 /// The policy refusal an XML Base resolution reported, if it was one.

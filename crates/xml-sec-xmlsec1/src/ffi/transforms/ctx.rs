@@ -103,6 +103,9 @@ pub(crate) struct RunBudget {
     pub(crate) key_candidates: policy::KeyCandidates,
     /// Octets handed to the XML parser, of `max_xml_parse_work_bytes`.
     pub(crate) xml_parse: usize,
+    /// Octets the run's stylesheets resolved `xml:base` values into, of
+    /// `max_xml_base_resolution_bytes`.
+    pub(crate) xml_base: usize,
     /// `XPath` expressions evaluated, of `max_xpath_expressions`.
     pub(crate) xpath_expressions: usize,
     /// What the run's stylesheets spent of `max_xslt_work`, kind by kind,

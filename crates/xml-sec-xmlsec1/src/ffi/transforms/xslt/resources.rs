@@ -27,9 +27,10 @@ mod tests;
 
 /// The stylesheet resources of one operation.
 struct CallbackSource {
-    /// The library's preference block as the operation found it.
-    prefs: SecurityPrefs,
-    /// That block, handed to a caller's check as libxslt hands its own.
+    /// The library's preference block as the operation found it, null when
+    /// the library is not initialized. Each read consults it as it is then,
+    /// as libxslt consults the block its transformation holds, and hands it
+    /// to a caller's check.
     block: *mut SecurityPrefs,
     /// The bytes the caller added to the operation's context.
     supplied: Option<SuppliedBytes>,
@@ -126,15 +127,8 @@ pub(crate) unsafe fn source(
     supplied: Option<SuppliedBytes>,
     room: Option<Room>,
 ) -> Arc<dyn StylesheetResources> {
-    let block = LIBRARY_PREFS.load(Ordering::Acquire);
-    // SAFETY: null or the library's own live block. Without one the library
-    // is not initialized, and nothing may be read.
-    let prefs = unsafe { block.as_ref() }
-        .copied()
-        .unwrap_or_else(SecurityPrefs::forbid_all);
     Arc::new(CallbackSource {
-        prefs,
-        block,
+        block: LIBRARY_PREFS.load(Ordering::Acquire),
         supplied,
         room,
     })
@@ -160,9 +154,17 @@ impl StylesheetResources for CallbackSource {
         _purpose: StylesheetResourcePurpose,
         most: usize,
     ) -> Result<StylesheetResource, StylesheetResourceRefused> {
+        // A copy of the block as it is now, so a caller's check may change
+        // the block while it runs; without a block the library is not
+        // initialized, and nothing may be read.
+        // SAFETY: null or the library's own block, live while the library
+        // is initialized, which libxmlsec1 requires around every operation.
+        let prefs = unsafe { self.block.as_ref() }
+            .copied()
+            .unwrap_or_else(SecurityPrefs::forbid_all);
         // SAFETY: the block the preferences were copied from; a caller's
         // check in it is the caller's function.
-        match unsafe { check_read(&self.prefs, self.block, uri) } {
+        match unsafe { check_read(&prefs, self.block, uri) } {
             ReadDecision::Allowed => {}
             ReadDecision::Refused(_) | ReadDecision::Failed => {
                 return Err(StylesheetResourceRefused);

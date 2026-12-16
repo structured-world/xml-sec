@@ -824,18 +824,25 @@ impl CustomCallSession {
 
     /// Passes over the calls a kept value's preparation replayed, as the
     /// attempt does not prepare it again; a call another one replayed first
-    /// takes an equal one in its place.
-    fn pass_over(&self, calls: Range<usize>) {
+    /// takes an equal one in its place. Without an equal one left, an
+    /// occurrence of the call has no run of its own: nothing is passed over,
+    /// and `false` tells the attempt to prepare the value again.
+    fn pass_over(&self, calls: Range<usize>) -> bool {
         let mut state = self.state.borrow_mut();
+        let from = state.replays;
         for kept in calls {
             let index = state.kept_replays[kept];
             if state.completed[index].replayed.is_none() {
                 state.mark_replayed(index);
-            } else {
-                let call = Rc::clone(&state.completed[index].call);
-                state.replay(&call);
+                continue;
+            }
+            let call = Rc::clone(&state.completed[index].call);
+            if state.replay(&call).is_none() {
+                state.release_replays(from);
+                return false;
             }
         }
+        true
     }
 
     fn fragment(&self, identity: u64) -> Option<Arc<Document>> {
@@ -2039,50 +2046,51 @@ impl Evaluator {
             // Calls are numbered in preparation order, which every attempt
             // over the same expression repeats, so an earlier attempt's
             // completed value is this call's.
-            let (value, custom_replayed, keepable) =
-                if let Some(reused) = kept.get_mut(index).and_then(Option::take) {
-                    if let Some(custom_calls) = custom_calls {
-                        custom_calls.pass_over(reused.custom_calls.clone());
-                    }
-                    (reused.value, reused.custom_calls, true)
-                } else {
-                    let evaluation = ExtensionEvaluation {
-                        expression,
-                        node,
-                        position,
-                        size,
-                        variables: &augmented,
-                        custom_calls,
-                    };
-                    let start = custom_calls.map(CustomCallSession::replayed);
-                    match self.prepare_extension_call(
-                        (kind, &call),
-                        &evaluation,
-                        &stored_expressions,
-                        (meter, reserved_owned_bytes),
-                        !reached.contains(&index),
-                    ) {
-                        Ok(Some(prepared)) => prepared,
-                        // Deferred until the evaluation reaches it, which
-                        // makes its calls then.
-                        Ok(None) => {
-                            if let (Some(custom_calls), Some(start)) = (custom_calls, start) {
-                                custom_calls.defer_from(start);
-                            }
-                            source.replace_range(
-                                call.start..call.end,
-                                &format!("{extension_prefix}:{DEFERRED_EXTENSION_CALL}('{index}')"),
-                            );
-                            continue;
-                        }
-                        // The values completed before the stop are kept for
-                        // the attempt after the read.
-                        Err(error) => {
-                            augmented.keep(attempt_kept, kept);
-                            return Err(error);
-                        }
-                    }
+            // A kept value whose stylesheet function calls another occurrence
+            // already replayed is prepared again, so each occurrence runs.
+            let reused = kept.get_mut(index).and_then(Option::take).filter(|reused| {
+                custom_calls.is_none_or(|calls| calls.pass_over(reused.custom_calls.clone()))
+            });
+            let (value, custom_replayed, keepable) = if let Some(reused) = reused {
+                (reused.value, reused.custom_calls, true)
+            } else {
+                let evaluation = ExtensionEvaluation {
+                    expression,
+                    node,
+                    position,
+                    size,
+                    variables: &augmented,
+                    custom_calls,
                 };
+                let start = custom_calls.map(CustomCallSession::replayed);
+                match self.prepare_extension_call(
+                    (kind, &call),
+                    &evaluation,
+                    &stored_expressions,
+                    (meter, reserved_owned_bytes),
+                    !reached.contains(&index),
+                ) {
+                    Ok(Some(prepared)) => prepared,
+                    // Deferred until the evaluation reaches it, which
+                    // makes its calls then.
+                    Ok(None) => {
+                        if let (Some(custom_calls), Some(start)) = (custom_calls, start) {
+                            custom_calls.defer_from(start);
+                        }
+                        source.replace_range(
+                            call.start..call.end,
+                            &format!("{extension_prefix}:{DEFERRED_EXTENSION_CALL}('{index}')"),
+                        );
+                        continue;
+                    }
+                    // The values completed before the stop are kept for
+                    // the attempt after the read.
+                    Err(error) => {
+                        augmented.keep(attempt_kept, kept);
+                        return Err(error);
+                    }
+                }
+            };
             if keepable {
                 while kept.len() <= index {
                     reserve_retained_vec_slot(kept, meter)?;

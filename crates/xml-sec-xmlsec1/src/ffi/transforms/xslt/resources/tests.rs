@@ -188,6 +188,70 @@ fn a_failing_callback_leaves_the_resource_missing() {
     close_library();
 }
 
+// Each read consults the block as it is then, as libxslt consults the block
+// its transformation holds: a check that forbids further reads through its
+// block refuses the next read of the same operation.
+#[test]
+fn each_read_consults_the_block_as_it_is_then() {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn once(
+        sec: *mut c_void,
+        _ctxt: *mut c_void,
+        _value: *const c_char,
+    ) -> c_int {
+        CHECKS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: libxslt's contract: `sec` is the live block being consulted.
+        let forbidden = unsafe {
+            xml_sec_libxslt::ffi::xsSetSecurityPrefs(
+                sec.cast(),
+                SecurityOption::ReadFile as c_int,
+                Some(xml_sec_libxslt::ffi::xsSecurityForbid),
+            )
+        };
+        c_int::from(forbidden == 0)
+    }
+    library(read);
+    crate::ffi::tests::set_default_check(
+        SecurityOption::ReadFile,
+        Some(SecurityCheck::Custom(once)),
+    );
+    // SAFETY: no supplied bytes; the source is used here alone.
+    let source = unsafe { source(None, None) };
+    let purpose = StylesheetResourcePurpose::Document;
+    assert_eq!(
+        source.read("names.xml", purpose, 1024),
+        Ok(Found(NAMES.to_vec()))
+    );
+    assert_eq!(
+        source.read("names.xml", purpose, 1024),
+        Err(StylesheetResourceRefused)
+    );
+    assert_eq!(CHECKS.load(Ordering::Relaxed), 1);
+    close_library();
+}
+
+// A newer set that matches the URI but cannot open it yields to an older
+// matching set, as libxml2's loader (which libxslt reads through) tries the
+// matching sets in turn until one opens.
+#[test]
+fn a_set_that_cannot_open_yields_to_an_older_one() {
+    unsafe extern "C" fn not_opening(_uri: *const c_char) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    library(read);
+    // SAFETY: the callback list is used by this test alone.
+    unsafe {
+        assert_eq!(
+            xmlSecIORegisterCallbacks(Some(matches), Some(not_opening), Some(read), Some(close)),
+            0
+        );
+    }
+    allow(SecurityOption::ReadFile);
+    assert_eq!(read_through("names.xml", 1024), Ok(Found(NAMES.to_vec())));
+    assert_eq!(OPENED.load(Ordering::Relaxed), 1);
+    close_library();
+}
+
 // A callback failing after it gave octets leaves the resource missing, and
 // the source reports the octets it transferred, so the core charges them to
 // the operation's external-resource limits.

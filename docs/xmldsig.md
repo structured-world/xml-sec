@@ -811,8 +811,12 @@ stylesheet inherits; `xml:base` attributes of the stylesheet element and of the 
 it refine it, and a relative reference resolves against the base of the element it appears on
 (XSLT 1.0 sections 3.2 and 12.1). With the `<Transform>` base `https://example.org/root/` and
 `xml:base="sub/"` on the stylesheet, an include of `part.xsl` reads
-`https://example.org/root/sub/part.xsl`. `Libxmlsec1` compiles the content alone, without an
-inherited base, as libxmlsec1 does. The inherited base is the placement's, not the stylesheet's:
+`https://example.org/root/sub/part.xsl`. A `<Transform>` in a document a decryption retrieved
+(a `RetrievalMethod` or `KeyInfoReference` target) inherits that document's URI under its
+`xml:base` values, as its reference URI does (XML Base section 4.2). A resolved path has its `.`
+and `..` segments removed (RFC 3986 section 5.2.4), so `../common.xsl` under `/styles/` reads
+`/common.xsl`. `Libxmlsec1` compiles the content alone, without an inherited base, as libxmlsec1
+does. The inherited base is the placement's, not the stylesheet's:
 `XsltStylesheet::source` returns markup whose relative references resolve against the base of the
 `<Transform>` it is placed in. The core calls the source with the resolved URI, the purpose of the
 read and the most bytes the operation can still take and a document can hold, and charges what it
@@ -829,8 +833,10 @@ no source, a source's refusal or an exhausted limit fails with `PolicyViolation:
 `PolicyViolation::ResourceLimit`, and a refusal by the source ends the operation's stylesheet
 reads; a `document()` resource the source reports missing is an empty node-set (XSLT 1.0 section
 12.1), and a missing imported or included module makes its Reference `ReferenceUnavailable`
-(`TransformError::ExternalResourceUnavailable` from a standalone chain). Invalid stylesheets or
-execution failures are `TransformError::Xslt`. None of them is a digest mismatch.
+(`TransformError::ExternalResourceUnavailable` from a standalone chain). A read resource that
+fails XML admission (for example a document type declaration while `xml.allow_internal_dtd` is
+off) is `TransformError::XmlParse`; invalid stylesheets or execution failures are
+`TransformError::Xslt`. None of them is a digest mismatch.
 
 ## Current Scope
 

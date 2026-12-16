@@ -537,6 +537,61 @@ mod decryption {
         assert!(listed.is_empty(), "{listed:?}");
     }
 
+    /// The listing checks a recipient's `CipherReference` as decryption does
+    /// before it runs the transforms: a same-document target that does not
+    /// exist and supplied ciphertext past the per-resource limit fail the
+    /// listing, as they fail decryption, instead of listing nothing.
+    #[test]
+    fn the_listing_refuses_what_decryption_refuses_before_the_transforms() {
+        let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+            .direct_key([0x31; 16])
+            .encrypt_binary(b"retrieved recipient")
+            .expect("encryption succeeds");
+        let xml = encrypted.encrypted_data_xml.replacen(
+            "<xenc:CipherData>",
+            &format!(
+                "<ds:KeyInfo xmlns:ds='{DS}'><ds:RetrievalMethod URI='urn:recipient' \
+                 Type='{ENC}EncryptedKey'/></ds:KeyInfo><xenc:CipherData>"
+            ),
+            1,
+        );
+        let document = XmlDocument::parse(xml).expect("the document parses");
+        let recipient = |uri: &str| {
+            format!(
+                "<xenc:EncryptedKey xmlns:xenc='{ENC}'><xenc:EncryptionMethod \
+                 Algorithm='{ENC}kw-aes128'/><xenc:CipherData><xenc:CipherReference \
+                 URI='{uri}'/></xenc:CipherData></xenc:EncryptedKey>"
+            )
+            .into_bytes()
+        };
+        let resolver = KekDecryptor::new(KEK);
+
+        let missing = BTreeMap::from([("urn:recipient".to_owned(), recipient("#missing"))]);
+        DecryptContext::new(&resolver)
+            .policy(policy())
+            .external_resources(&missing)
+            .needed_resources(&document, root(&document))
+            .expect_err("the same-document target does not exist");
+
+        // The recipient fits the per-resource limit exactly; the ciphertext
+        // is one octet past it.
+        let wrapping = recipient("urn:wrapped");
+        let limit = wrapping.len();
+        let long = BTreeMap::from([
+            ("urn:recipient".to_owned(), wrapping),
+            ("urn:wrapped".to_owned(), vec![b'x'; limit + 1]),
+        ]);
+        let mut limited = policy();
+        limited.resources.max_external_resource_bytes = limit;
+        limited.resources.max_external_resource_total_bytes = 1 << 20;
+        let error = DecryptContext::new(&resolver)
+            .policy(limited)
+            .external_resources(&long)
+            .needed_resources(&document, root(&document))
+            .expect_err("the ciphertext is past the per-resource limit");
+        assert!(format!("{error:?}").contains("ResourceLimit"), "{error:?}");
+    }
+
     /// The merlin vector whose `CipherReference` selects ciphertext of its
     /// own document through transforms needs nothing from outside: the
     /// listing checks that reference as decryption does and lists none.

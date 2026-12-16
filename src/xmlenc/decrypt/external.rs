@@ -22,6 +22,12 @@ impl DecryptContext<'_> {
     /// call. A resolver that supplies the content key itself consults no
     /// `EncryptedKey`, so none of theirs is listed.
     ///
+    /// The listing discards ciphertext and runs no `CipherReference`
+    /// transform, so the modules and `document()` resources a stylesheet in
+    /// those transforms reads are not listed: the caller supplies them through
+    /// [`Self::stylesheet_resources`], and a module that source lacks still
+    /// fails the decryption after an empty listing.
+    ///
     /// # Errors
     /// The refusal decryption would report before reading ciphertext: an
     /// identity of another document or generation, a node that is no

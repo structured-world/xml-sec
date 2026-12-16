@@ -203,14 +203,46 @@ impl Resolver for Access {
         // The engine offers at most what the operation still has.
         let offered = limits.parse_work_bytes.min(self.parse_maximum);
         let budget = XmlParseWorkBudget::within(self.parse_maximum, offered);
-        let memory = Memory::new(Arc::new(MemoryAccount::new(limits.owned_bytes, usize::MAX)));
+        // The check's storage passes over the text are parser work too. The
+        // parser charge comes first and takes the text's length, so the passes
+        // get what that leaves; a text longer than the offer is refused by
+        // that charge before any pass runs, so nothing left is the bound.
+        let passes = offered.saturating_sub(xml.len());
+        let memory = Memory::new(Arc::new(MemoryAccount::new(limits.owned_bytes, passes)));
         let checked = self.check_xml(xml, &budget, &memory);
         // Only admitted work is spent: a refused charge ends the local
         // allowance but takes nothing. The lexical check resolves no xml:base;
-        // the engine's parse does.
+        // the engine's parse does. A sum past the largest count stops there,
+        // which is past any remainder and refused as such.
+        let spent = budget.admitted().saturating_add(memory.work_used());
         let usage = ParseUsage {
-            parse_work_bytes: budget.admitted(),
+            parse_work_bytes: spent.min(offered),
             xml_base_bytes: 0,
+        };
+        // Parser charges made while the passes ran can take the sum past the
+        // offer, as can a pass refused for what the charge left it.
+        let past = || Error::Budget {
+            kind: crate::xslt::BudgetKind::ParseWorkBytes,
+            limit: offered,
+            // At least one past the offer, the most a count can say at the top.
+            actual: spent.max(offered.saturating_add(1)),
+        };
+        let checked = match checked {
+            Ok(()) if spent > offered => {
+                return Reported {
+                    outcome: Err(past()),
+                    usage,
+                };
+            }
+            Err(TransformError::C14n(crate::c14n::C14nError::SharedExecution(
+                structured_asn1::memory::MemoryError::WorkExceeded,
+            ))) => {
+                return Reported {
+                    outcome: Err(past()),
+                    usage,
+                };
+            }
+            checked => checked,
         };
         let outcome = checked.map_err(|error| match error {
             // Parser work past what was offered is the engine's refusal, as its

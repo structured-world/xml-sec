@@ -811,14 +811,18 @@ pub enum ReplayMode {
 pub enum ReplayOutcome {
     /// The receiver obtained the entire output.
     Complete,
-    /// The request did not supply this admitted external resource.
+    /// The request did not supply an admitted external resource the
+    /// Reference needs: its own input from the captured caller map, or a
+    /// stylesheet module its transforms import or include that the stylesheet
+    /// source lacks.
     Unavailable(ExternalResourceUnavailable),
 }
 
-/// The admitted external lookup was absent from the captured caller map.
+/// An admitted external resource of a Reference was absent: its input from
+/// the captured caller map, or a stylesheet module from the stylesheet source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExternalResourceUnavailable {
-    /// Original authenticated Reference whose lookup was absent.
+    /// Original authenticated Reference whose resource was absent.
     pub reference: NodeIdentity,
 }
 

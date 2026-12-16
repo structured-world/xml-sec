@@ -173,22 +173,35 @@ impl XsltParameter<'_> {
     /// specification semantics the effective `xml:base` of its
     /// `<Transform>`, against which `document()`, `xsl:import` and
     /// `xsl:include` resolve relative references (XSLT 1.0 sections 12.1 and
-    /// 2.6); none under libxmlsec1's, which compiles the content alone. With
+    /// 2.6); none under libxmlsec1's, which compiles the content alone. The
+    /// `xml:base` values resolve under `document_base`, the base URI of the
+    /// document the `<Transform>` was retrieved in, when there is one. With
     /// it, the number of `xml:base` values it was resolved from.
     fn base<S: crate::c14n::scratch::Scratch>(
         self,
+        document_base: Option<&str>,
         budget: &crate::c14n::xml_base::XmlBaseResolutionBudget,
         scratch: &S,
     ) -> Result<Option<(S::Text, usize)>, crate::c14n::C14nError> {
-        match self {
+        let effective = match self {
             Self::Stylesheet(XsltStylesheet {
                 parsed: Some(parsed),
                 ..
-            }) => crate::c14n::xml_base::resolve_xml_base_chain_in(&parsed.bases, budget, scratch),
-            Self::Stylesheet(_) => Ok(None),
+            }) => crate::c14n::xml_base::resolve_xml_base_chain_in(&parsed.bases, budget, scratch)?,
+            // Markup built with `XsltStylesheet::new` has no placement: it runs
+            // so only in a standalone chain. Signing never digests it this way,
+            // as it reads every `<Transform>` back from the template it is
+            // placed in (`from_parsed`), with the bases verification sees.
+            Self::Stylesheet(_) => None,
             Self::Transform(transform) => {
-                crate::c14n::xml_base::effective_xml_base_in(transform, budget, scratch)
+                crate::c14n::xml_base::effective_xml_base_in(transform, budget, scratch)?
             }
+        };
+        match document_base {
+            Some(document) => {
+                crate::c14n::xml_base::under_document_base_in(effective, document, budget, scratch)
+            }
+            None => Ok(effective),
         }
     }
 
@@ -203,12 +216,14 @@ impl XsltParameter<'_> {
     /// keeps stays reserved from the query until the transform ends.
     fn held_base<S: TransformScratch>(
         self,
-        semantics: XsltStylesheetSemantics,
-        budget: &crate::c14n::xml_base::XmlBaseResolutionBudget,
-        (allowance, live): (&Allowance, usize),
+        (semantics, document_base): (XsltStylesheetSemantics, Option<&str>),
+        operation: &super::TransformExecutionBudget,
+        live: usize,
         scratch: &S,
     ) -> Result<(Option<HeldBase<S>>, usize), TransformError> {
         use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
+        let allowance = &*operation.xslt;
+        let budget = operation.xml_base_resolution();
         let occupied = self
             .carried_bytes()
             .checked_add(live)
@@ -225,7 +240,11 @@ impl XsltParameter<'_> {
             granted,
             scratch.work_remaining(),
         )));
-        let resolved = self.base(budget, &crate::c14n::scratch::Accounted(&storage));
+        let resolved = self.base(
+            document_base,
+            budget,
+            &crate::c14n::scratch::Accounted(&storage),
+        );
         // The private account admitted at most the query's remainder.
         scratch.charge(storage.work_used())?;
         drop(reservation);
@@ -351,16 +370,23 @@ impl XsltStylesheet {
         })
     }
 
-    /// The stylesheet of a parsed `<Transform>`, whose markup is already element content.
+    /// The stylesheet of a parsed `<Transform>`, whose markup is already
+    /// element content, read for `semantics`: the inherited `xml:base` values
+    /// are copied only under the specification semantics, the one that
+    /// compiles under them.
     pub(super) fn from_parsed(
         transform: crate::xml::dom::Node<'_, '_>,
         allowance: &Allowance,
+        semantics: XsltStylesheetSemantics,
     ) -> Result<Self, TransformError> {
         let limit = allowance.max_workspace;
         let parsed = ParsedStylesheet::from_transform(
             transform,
             limit,
-            Inheritance::Separate,
+            (
+                Inheritance::Separate,
+                semantics == XsltStylesheetSemantics::Specification,
+            ),
             &mut |units| allowance.serialize(units),
         )
         .map_err(|error| match error {
@@ -921,11 +947,13 @@ enum Inheritance {
 impl ParsedStylesheet {
     /// Serialize the stylesheet element of `transform` from the parsed tree, refusing
     /// before the text would take more than `limit` bytes; `work` pays for each step
-    /// before it runs.
+    /// before it runs. The inherited `xml:base` values are kept with what
+    /// `inheritance` keeps when `bases` asks for them: only the specification
+    /// semantics compile under them.
     fn from_transform<W: FnMut(usize) -> Result<(), TransformError>>(
         transform: crate::xml::dom::Node<'_, '_>,
         limit: usize,
-        inheritance: Inheritance,
+        (inheritance, bases): (Inheritance, bool),
         work: &mut W,
     ) -> Result<Self, Unavailable> {
         let root = transform
@@ -955,7 +983,7 @@ impl ParsedStylesheet {
         )
         .map_err(|error| error.with_held(inherited.text.capacity()))?;
         let held = inherited.text.capacity() + document.text.capacity();
-        let bases = if inheritance == Inheritance::Omit {
+        let bases = if inheritance == Inheritance::Omit || !bases {
             Vec::new()
         } else {
             inherited_bases(transform, limit - held, work).map_err(|error| error.with_held(held))?
@@ -1946,7 +1974,7 @@ pub(super) fn execute<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     let outcome = transform(
         parameter,
         input,
-        (semantics, allow_dtd),
+        (semantics, allow_dtd, stylesheets.document_base),
         grant.as_ref().map(|grant| &grant.access),
         budget,
         xml_parse,
@@ -2043,7 +2071,7 @@ impl<'b> Grant<'b> {
 fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     parameter: XsltParameter<'_>,
     input: Input<'_, '_, N>,
-    (semantics, allow_dtd): (XsltStylesheetSemantics, bool),
+    (semantics, allow_dtd, document_base): (XsltStylesheetSemantics, bool, Option<&str>),
     access: Option<&Arc<Access>>,
     budget: &TransformExecutionBudget,
     xml_parse: &XmlParseWorkBudget,
@@ -2054,12 +2082,11 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     // remains: each stage receives what the earlier ones still hold
     // subtracted from it.
     let allowance = &budget.xslt;
-    let input_storage = input.storage();
     // The base the stylesheet compiles under is held from here until the
     // transform ends, beside what the parameter carries and the input holds.
-    let live = (&**allowance, input_storage);
+    let input_storage = input.storage();
     let (base, carried) =
-        parameter.held_base(semantics, budget.xml_base_resolution(), live, scratch)?;
+        parameter.held_base((semantics, document_base), budget, input_storage, scratch)?;
     let available = allowance
         .max_workspace
         .checked_sub(carried)

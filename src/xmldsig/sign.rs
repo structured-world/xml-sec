@@ -2098,6 +2098,10 @@ impl<'a> SignContext<'a> {
                 .xpath_parse
                 .admit_callers(super::transforms::AdmittedCallers::read(callers));
         }
+        #[cfg(feature = "xslt")]
+        budgets
+            .xpath_parse
+            .read_stylesheets_for(self.policy.transforms.xslt_stylesheet_semantics);
         budgets
     }
 

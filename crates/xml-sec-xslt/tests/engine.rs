@@ -11109,6 +11109,47 @@ fn a_kept_extension_result_keeps_the_stylesheet_function_calls_in_order() {
 }
 
 #[test]
+fn each_occurrence_of_a_repeated_stylesheet_function_runs_its_body() {
+    // Two equal calls of a stylesheet function run its body twice, whatever
+    // order the attempts make them in: the first occurrence waits for a
+    // document() read while the second completes and is kept, and the first
+    // must not take the second's recorded call, which would leave one
+    // occurrence without a run of its own.
+    let resolver = Arc::new(CountingResolver::default());
+    resolver
+        .resources
+        .lock()
+        .expect("resolver mutex")
+        .insert("a.xml".into(), "<a d=' '/>".into());
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:str="http://exslt.org/strings" extension-element-prefixes="func"><func:function name="my:words"><xsl:message>ran</xsl:message><func:result select="'a b'"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="concat(count(str:split(my:words(), string(document('a.xml')/a/@d))), count(str:split(my:words(), ' ')))"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let result = stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the stylesheet runs");
+    assert_eq!(
+        String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"),
+        "22"
+    );
+    assert_eq!(result.messages.len(), 2);
+}
+
+#[test]
 fn an_extension_argument_in_a_skipped_branch_reads_nothing() {
     // An extension call's argument is read only when the evaluation reaches
     // the call: a branch the expression skips asks for no resource.

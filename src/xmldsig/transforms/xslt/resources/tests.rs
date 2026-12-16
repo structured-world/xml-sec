@@ -648,12 +648,15 @@ fn xml_bases_inside_xslt_documents_follow_the_operations_limits() {
     let error = run(including(), &narrow, ChainUsage::default(), Some(&source))
         .expect_err("two components are past the limit");
     assert!(components(&error), "{error:?}");
-    // The module's base is refused before the module is asked for: a source
-    // without it does not turn the refusal into an unavailable module.
-    let empty: Arc<dyn StylesheetResources> = Arc::new(Catalog::with("other.xsl", module));
+    // The module's base is refused before the module is asked for: the source
+    // is never called, so one without the module does not turn the refusal
+    // into an unavailable module.
+    let catalog = Arc::new(Catalog::with("other.xsl", module));
+    let empty: Arc<dyn StylesheetResources> = catalog.clone();
     let error = run(including(), &narrow, ChainUsage::default(), Some(&empty))
         .expect_err("two components are past the limit");
     assert!(components(&error), "{error:?}");
+    assert_eq!(catalog.reads.load(Ordering::SeqCst), 0);
 
     // The transform input's own xml:base values follow the same limit.
     let document = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
@@ -669,6 +672,60 @@ fn xml_bases_inside_xslt_documents_follow_the_operations_limits() {
     )
     .expect_err("the input nests two components");
     assert!(components(&error), "{error:?}");
+}
+
+// The XML Base bytes a chain resolved come back with its usage, so a chain
+// split into two calls is refused where the same chain in one call is: under
+// a byte limit one stylesheet's resolution fits and two do not.
+#[test]
+fn a_split_chain_carries_its_xml_base_bytes() {
+    let module = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><imported/></xsl:template></xsl:stylesheet>"#;
+    let source: Arc<dyn StylesheetResources> =
+        Arc::new(Catalog::with("https://example.org/a/b/module.xsl", module));
+    let including = || {
+        Transform::Xslt(
+            XsltStylesheet::new(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xml:base="https://example.org/a/"><xsl:include xml:base="b/" href="module.xsl"/></xsl:stylesheet>"#,
+            )
+            .expect("a valid stylesheet"),
+        )
+    };
+    let (_, once) = run(
+        including(),
+        &granting(EXTERNAL),
+        ChainUsage::default(),
+        Some(&source),
+    )
+    .expect("the default limits admit the resolution");
+    let resolved = once.xml_base_bytes;
+    assert!(resolved > 0, "the stylesheet resolves xml:base");
+    let mut narrow = granting(EXTERNAL);
+    narrow.resources.max_xml_base_resolution_bytes = resolved + resolved / 2;
+    let bytes = |error: &TransformError| {
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::XML_BASE_RESOLUTION_BYTES,
+                ..
+            })
+        )
+    };
+    let document = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
+    let whole = crate::xmldsig::transforms::execute_transforms_resuming(
+        document.root(),
+        crate::xmldsig::types::TransformData::BorrowedBinary(b"<in/>"),
+        &[including(), including()],
+        &narrow,
+        ChainUsage::default(),
+        Some(&source),
+    )
+    .expect_err("two resolutions are past the limit in one call");
+    assert!(bytes(&whole), "{whole:?}");
+    let (_, first) = run(including(), &narrow, ChainUsage::default(), Some(&source))
+        .expect("one resolution fits");
+    let split = run(including(), &narrow, first, Some(&source))
+        .expect_err("two resolutions are past the limit across two calls");
+    assert!(bytes(&split), "{split:?}");
 }
 
 // A literal result element's own xml:base is a component of every base
@@ -1004,6 +1061,36 @@ fn admitted_with(
             owned_bytes: 1 << 24,
         },
     )
+}
+
+// Every pass of the check over the text is parser work of the run: the
+// storage passes are reported with the parser charge, and together they stay
+// within what the engine offered, so a text the parser charge alone fits can
+// still be refused for its passes.
+#[test]
+fn a_resource_checks_storage_passes_are_reported_parser_work() {
+    let xml = "<names><name>a</name></names>";
+    let settings = crate::document::DocumentParseSettings::default();
+    let roomy = admitted_with(xml, settings, usize::MAX);
+    assert!(roomy.outcome.is_ok(), "{:?}", roomy.outcome);
+    assert!(
+        roomy.usage.parse_work_bytes >= 4 * xml.len(),
+        "the parser charge and three storage passes: {}",
+        roomy.usage.parse_work_bytes
+    );
+    let tight = admitted_with(xml, settings, 2 * xml.len());
+    assert!(
+        matches!(
+            tight.outcome,
+            Err(crate::xslt::Error::Budget {
+                kind: crate::xslt::BudgetKind::ParseWorkBytes,
+                ..
+            })
+        ),
+        "{:?}",
+        tight.outcome
+    );
+    assert!(tight.usage.parse_work_bytes <= 2 * xml.len());
 }
 
 // Refused parser work is not spent: a check refused at its first pass

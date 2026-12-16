@@ -43,7 +43,10 @@ scheme or `file` the `XSLT_SECPREF_READ_FILE` check with its unescaped path,
 and a URL that is no URI reference is refused. A check function receives a
 NULL transformation context for every read, where libxslt passes the running
 transformation's for a `document()` read: a check that allows runtime reads by
-testing its context refuses them here. One departure: libxmlsec1 leaves the read to libxslt, which loads
+testing its context refuses them here. Only a check's `0` refuses: any other
+value allows the read, as in libxslt, so a check that fails on the NULL
+context and returns `-1` lets the read through, and one that must refuse on an
+error returns `0`. One departure: libxmlsec1 leaves the read to libxslt, which loads
 through libxml2's input callbacks and the file system, while this library
 reads the bytes added to the operation's context (`xsDSigCtxAddResource`,
 `xsEncCtxAddResource`) and then the callbacks registered with

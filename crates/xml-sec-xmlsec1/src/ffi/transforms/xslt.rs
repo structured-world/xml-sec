@@ -224,11 +224,23 @@ unsafe fn process(
         xml_parse_work_bytes: run_spent.xml_parse,
         xslt: run_spent.xslt,
         external_resource_bytes: run_spent.external_resources,
+        xml_base_bytes: run_spent.xml_base,
     };
-    // SAFETY: the run's supplied bytes are its operation's, held while it runs.
     // The run's external reads are already in `spent`, so the core's remainder
-    // bounds the stylesheet's.
-    let source = unsafe { resources::source(run_spent.supplied, None) };
+    // bounds the stylesheet's. The core reports what the stylesheet read only
+    // when it succeeds; the ledger keeps every octet moved, so a failed
+    // stylesheet's reads stay charged to the run, which a key lookup may go
+    // on with after the failure.
+    let ledger = resources::Ledger::opened(run_spent.external_resources);
+    let room = resources::Room::sharing(
+        pinned
+            .of(side)
+            .resources()
+            .max_external_resource_total_bytes,
+        std::sync::Arc::clone(&ledger),
+    );
+    // SAFETY: the run's supplied bytes are its operation's, held while it runs.
+    let source = unsafe { resources::source(run_spent.supplied, Some(room)) };
     let output = match pinned.of(side) {
         policy::OperationPolicy::Verify(policy) => run(chain, input, policy, spent, &source),
         policy::OperationPolicy::Sign(policy) => run(chain, input, policy, spent, &source),
@@ -250,9 +262,11 @@ unsafe fn process(
             run_spent.xml_parse = usage.xml_parse_work_bytes;
             run_spent.xslt = usage.xslt;
             run_spent.external_resources = usage.external_resource_bytes;
+            run_spent.xml_base = usage.xml_base_bytes;
             output
         })
         .map_err(|error| {
+            run_spent.external_resources = ledger.moved();
             // The core runs the stylesheet where libxmlsec1 calls libxslt;
             // its error, a policy refusal included, is the cause.
             errors::xslt_failed(

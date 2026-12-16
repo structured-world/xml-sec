@@ -300,3 +300,69 @@ fn only_widening_write_checks_are_refused() {
         [SecurityOption::WriteFile, SecurityOption::CreateDirectory]
     );
 }
+
+// The octets a stylesheet read stay charged to the run when the stylesheet
+// then fails: a key lookup may go on after a failed transform, and later
+// reads must see what this one spent of the operation's external total.
+#[test]
+fn a_failed_stylesheet_keeps_its_reads_charged_to_the_run() {
+    use super::super::ctx::{pin_run, xmlSecTransformCtxCreate, xmlSecTransformCtxDestroy};
+    use super::super::io::{xmlSecIOInit, xmlSecIORegisterCallbacks, xmlSecIOShutdown};
+    use std::ffi::c_void;
+    const NAMES: &[u8] = b"<names><name>a</name></names>";
+    static AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe extern "C" fn matches(_uri: *const c_char) -> c_int {
+        1
+    }
+    unsafe extern "C" fn open(_uri: *const c_char) -> *mut c_void {
+        AT.store(0, std::sync::atomic::Ordering::Relaxed);
+        std::ptr::NonNull::<u8>::dangling().as_ptr().cast()
+    }
+    unsafe extern "C" fn read(_context: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int {
+        let at = AT.load(std::sync::atomic::Ordering::Relaxed);
+        let count = usize::try_from(len)
+            .expect("a non-negative length")
+            .min(NAMES.len() - at);
+        // SAFETY: the reader passes `len` writable bytes.
+        unsafe {
+            buffer
+                .cast::<u8>()
+                .copy_from_nonoverlapping(NAMES[at..].as_ptr(), count);
+        }
+        AT.store(at + count, std::sync::atomic::Ordering::Relaxed);
+        c_int::try_from(count).expect("at most `len` octets")
+    }
+    unsafe extern "C" fn close(_context: *mut c_void) -> c_int {
+        0
+    }
+    crate::ffi::tests::own_process();
+    let chain = [Transform::Xslt(
+        XsltStylesheet::new(
+            "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
+             <xsl:template match=\"/\"><xsl:if test=\"document('names.xml')//name\">\
+             <xsl:message terminate=\"yes\">stop</xsl:message></xsl:if></xsl:template>\
+             </xsl:stylesheet>",
+        )
+        .expect("a stylesheet"),
+    )];
+    let pinned = policy::Pinned::current(here!("test")).expect("the library policy compiles");
+    // SAFETY: the callback list and a context, used and released here.
+    unsafe {
+        assert_eq!(xmlSecIOInit(), 0);
+        assert_eq!(
+            xmlSecIORegisterCallbacks(Some(matches), Some(open), Some(read), Some(close)),
+            0
+        );
+        assert_eq!(super::super::xmlSecTransformIdsInit(), 0);
+        assert_eq!(initialize(), 0);
+        crate::ffi::tests::set_default_check(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
+        let ctx = xmlSecTransformCtxCreate();
+        pin_run(ctx, &pinned);
+        assert_eq!(process(&chain, b"<in/>", ctx), None);
+        let charged = run_budget(ctx).external_resources;
+        xmlSecTransformCtxDestroy(ctx);
+        xmlSecIOShutdown();
+        assert_eq!(charged, NAMES.len());
+    }
+    shutdown();
+}

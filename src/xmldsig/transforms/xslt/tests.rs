@@ -3,7 +3,7 @@ use super::super::{
     TransformOptions, execute_transforms_with_options_and_budget,
 };
 use super::XsltStylesheet;
-use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
+use crate::policy::{PolicyViolation, ResourcePolicy, XsltStylesheetSemantics, resource_name};
 use crate::xml::dom::Document;
 use std::fmt::Write as _;
 
@@ -384,41 +384,57 @@ fn copying_the_inherited_bases_is_paid_as_serialization_work() {
     // Reading a stylesheet copies the xml:base values its Transform
     // inherits; the copy is work of the serialization like the markup it
     // writes, so the least XSLT work that reads it grows with the copy.
-    let parse_within = |base: &str, work: usize| {
-        let xml = format!(
-            r#"<r xml:base="https://example.org/{base}"><Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"/></Transform></r>"#,
-            super::super::XSLT_TRANSFORM_URI
-        );
-        let document = Document::parse(&xml).expect("valid markup");
-        let transform = document
-            .root_element()
-            .first_child()
-            .expect("the Transform element");
-        let allowance = super::Allowance::new(&ResourcePolicy {
-            max_xslt_work: work,
-            ..ResourcePolicy::default()
-        });
-        XsltStylesheet::from_parsed(transform, &allowance).is_ok()
-    };
-    let least = |base: &str| {
-        let (mut low, mut high) = (0usize, 1usize << 20);
-        assert!(parse_within(base, high), "ample work reads the stylesheet");
-        while low + 1 < high {
-            let middle = low + (high - low) / 2;
-            if parse_within(base, middle) {
-                high = middle;
-            } else {
-                low = middle;
-            }
-        }
-        high
-    };
+    let parse_within =
+        |base: &str, work: usize| parse_under(XsltStylesheetSemantics::Specification, base, work);
+    let least = |base: &str| least_work(&parse_within, base);
     let length = 4096;
     let grown = least(&"p".repeat(length)) - least("");
-    assert!(
-        grown >= length,
-        "a {length}-byte base raised the work by {grown}"
+    assert!(grown >= length, "the copied base grew the work by {grown}");
+}
+
+#[test]
+fn libxmlsec1_semantics_copy_no_inherited_base() {
+    // libxmlsec1 compiles the content alone, without an inherited base, so
+    // reading a stylesheet for it copies none and pays nothing for one: an
+    // ancestor's long xml:base cannot make a self-contained stylesheet fail.
+    let parse_within =
+        |base: &str, work: usize| parse_under(XsltStylesheetSemantics::Libxmlsec1, base, work);
+    let least = |base: &str| least_work(&parse_within, base);
+    assert_eq!(least(&"p".repeat(4096)), least(""));
+}
+
+/// Whether the stylesheet of a Transform under an ancestor `xml:base` ending
+/// in `base` is read under `semantics` within `work` XSLT work.
+fn parse_under(semantics: XsltStylesheetSemantics, base: &str, work: usize) -> bool {
+    let xml = format!(
+        r#"<r xml:base="https://example.org/{base}"><Transform Algorithm="{}"><xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"/></Transform></r>"#,
+        super::super::XSLT_TRANSFORM_URI
     );
+    let document = Document::parse(&xml).expect("valid markup");
+    let transform = document
+        .root_element()
+        .first_child()
+        .expect("the Transform element");
+    let allowance = super::Allowance::new(&ResourcePolicy {
+        max_xslt_work: work,
+        ..ResourcePolicy::default()
+    });
+    XsltStylesheet::from_parsed(transform, &allowance, semantics).is_ok()
+}
+
+/// The least work `parse_within` reads the stylesheet under `base` with.
+fn least_work(parse_within: &impl Fn(&str, usize) -> bool, base: &str) -> usize {
+    let (mut low, mut high) = (0usize, 1usize << 20);
+    assert!(parse_within(base, high), "ample work reads the stylesheet");
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if parse_within(base, middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    high
 }
 
 #[test]
@@ -958,7 +974,7 @@ fn entity_child_does_not_hide_repeated_namespace_declarations() {
             let parsed = super::ParsedStylesheet::from_transform(
                 document.root_element(),
                 usize::MAX,
-                super::Inheritance::Omit,
+                (super::Inheritance::Omit, false),
                 &mut unmetered(),
             )
             .expect("stylesheet serializes");
@@ -1017,7 +1033,7 @@ fn stylesheets_are_serialized_from_the_parsed_tree() {
     let parsed = super::ParsedStylesheet::from_transform(
         transform,
         usize::MAX,
-        super::Inheritance::Separate,
+        (super::Inheritance::Separate, true),
         &mut unmetered(),
     )
     .expect("a stylesheet");
@@ -1060,7 +1076,7 @@ fn stylesheet_serialization_stays_within_the_workspace() {
         super::ParsedStylesheet::from_transform(
             transform,
             limit,
-            super::Inheritance::Inline,
+            (super::Inheritance::Inline, true),
             &mut unmetered(),
         )
     };
@@ -1415,6 +1431,7 @@ fn a_read_resources_checks_are_paid_by_the_query() {
                 source: Some(source),
                 locations: crate::xmldsig::UriTypeSet::NONE.with_external_locations(true, true),
                 budget: Some(&resources),
+                document_base: None,
             },
             &budget,
             budget.xml_parse_work(),
@@ -1832,6 +1849,7 @@ fn parsing_and_xml_base_share_the_query_remainder() {
                 source: Some(&source),
                 locations: crate::xmldsig::UriTypeSet::NONE.with_external_locations(true, true),
                 budget: Some(&resources),
+                document_base: None,
             },
             &budget,
             budget.xml_parse_work(),
@@ -1998,7 +2016,12 @@ fn compatibility_serialization_holds_no_inherited_declarations() {
         .first_child()
         .expect("the Transform element");
     let serialize = |limit, inheritance| {
-        super::ParsedStylesheet::from_transform(transform, limit, inheritance, &mut unmetered())
+        super::ParsedStylesheet::from_transform(
+            transform,
+            limit,
+            (inheritance, true),
+            &mut unmetered(),
+        )
     };
     let own = serialize(usize::MAX, super::Inheritance::Omit)
         .expect("a stylesheet")

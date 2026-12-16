@@ -72,7 +72,8 @@ impl TryFrom<c_int> for SecurityOption {
 
 /// A caller's check function, libxslt's `xsltSecurityCheck`: it receives the
 /// preference block, the transformation context and the path or URL, and
-/// returns 1 to allow, 0 to forbid and -1 on error.
+/// returns 0 to forbid. Any other value allows, as in libxslt, so a check
+/// that must refuse on an error returns 0 rather than -1.
 pub type CheckFunction =
     unsafe extern "C" fn(sec: *mut c_void, ctxt: *mut c_void, value: *const c_char) -> c_int;
 

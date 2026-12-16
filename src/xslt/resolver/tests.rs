@@ -56,6 +56,37 @@ fn path_like_resolution_preserves_root_absolute_references() {
 }
 
 #[test]
+fn path_like_resolution_removes_dot_segments() {
+    // RFC 3986 section 5.2.4: a parent-relative reference names the same resource as a direct
+    // one, so a source keyed by the resolved URI finds it under either. A relative base keeps
+    // the `..` segments that climb above it, as libxml2's path normalization does.
+    assert_eq!(
+        resolve_uri_reference(Some("/styles/main.xsl"), "../common.xsl"),
+        resolve_uri_reference(Some("/styles/main.xsl"), "/common.xsl"),
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("/styles/"), "./sub/../common.xsl"),
+        "/styles/common.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("/styles/"), "../../common.xsl"),
+        "/common.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("/styles/"), "/a/./b/../c.xsl"),
+        "/a/c.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("styles/main.xsl"), "../../common.xsl"),
+        "../common.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("styles/main.xsl"), "sub/..?q=../x#../y"),
+        "styles/?q=../x#../y"
+    );
+}
+
+#[test]
 fn path_like_resolution_preserves_document_for_same_document_references() {
     // Fragment- and query-only references address the current document. Directory fallback
     // must not replace its filename when the base is not parseable as an absolute URL.
