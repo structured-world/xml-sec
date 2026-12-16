@@ -1132,7 +1132,15 @@ unsafe extern "C" fn visa3d_execute(
         // The tree's own ID table, which its builder filled.
         let element = c_text(id).map_or(std::ptr::null_mut(), |id| nodes::element_by_id(doc, id));
         if element.is_null() {
-            errors::xml_failed_with(here, name, c"xmlGetID", &detail());
+            // An unregistered ID is the common case, reported as a missing
+            // node rather than an XML API failure, as libxmlsec1 master does.
+            errors::report(
+                here,
+                name,
+                std::ptr::null(),
+                errors::R_INVALID_NODE,
+                &format!("{} not found in the document", detail()),
+            );
             return -1;
         }
         let set = nodes::node_set(element);

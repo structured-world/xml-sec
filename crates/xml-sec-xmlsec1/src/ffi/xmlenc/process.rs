@@ -2238,9 +2238,19 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     // tree, which stays readable.
     // SAFETY: the context's own transform context, read from this tree.
     let callers = unsafe { KlassTransforms::reading(std::iter::once(&raw mut ctx.transform_ctx)) };
+    // SAFETY: used by this decryption alone, which holds `reading`. The core
+    // charges the CipherReference read above when it dereferences it, before
+    // the stylesheets of its transforms run, so its `most` bounds them.
+    let stylesheets =
+        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading.as_ref()) };
+    // How the operation's nested key reads ended its reads carries on here.
+    // SAFETY: the context's own transform context.
+    let ended = unsafe { external_spent(&raw mut ctx.transform_ctx) }.reads_ended;
     let mut context = DecryptContext::new(&resolver)
         .shared_policy(policy)
-        .external_resources(&resources);
+        .external_resources(&resources)
+        .stylesheet_resources(&stylesheets)
+        .reads_ended(ended);
     if !callers.is_empty() {
         context = context.caller_transforms(&callers);
     }
@@ -2260,8 +2270,21 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
             return std::ptr::null_mut();
         }
     };
-    // The method's output buffer holds the plaintext, owned by the chain as
-    // libxmlsec1's result is owned by the chain's last transform.
+    // SAFETY: the context's method is set.
+    unsafe { publish_plaintext(ctx, &plaintext, here) }
+}
+
+/// Makes `plaintext` the context's result: the method's output buffer holds
+/// it, owned by the chain as libxmlsec1's result is owned by the chain's last
+/// transform. Null when the buffer cannot take it.
+///
+/// # Safety
+/// The context's method is set.
+unsafe fn publish_plaintext(
+    ctx: &mut XmlSecEncCtx,
+    plaintext: &[u8],
+    here: errors::Here,
+) -> *mut XmlSecBuffer {
     // SAFETY: the context's method.
     unsafe {
         let buffer = &raw mut (*ctx.enc_method).out_buf;

@@ -135,6 +135,20 @@ pub(super) fn own_process() {
     );
 }
 
+/// Sets the check of `option` in the libxslt-compatible default preference
+/// block, which the library's XSLT transform reads; `None` leaves the option
+/// unrestricted. The block is set up by the library's initialization.
+pub(super) fn set_default_check(
+    option: xml_sec_libxslt::security::SecurityOption,
+    check: Option<xml_sec_libxslt::security::SecurityCheck>,
+) {
+    let block = xml_sec_libxslt::ffi::xsGetDefaultSecurityPrefs();
+    // SAFETY: null or the library's live default block, which only the
+    // calling test's process changes.
+    let prefs = unsafe { block.as_mut() }.expect("the library is initialized");
+    prefs.set(option, check);
+}
+
 /// Publishes the verification and signing snapshots under an authorization
 /// that ends a moment later, and returns once it has ended. A published
 /// revision is compiled, and compilation refuses an authorization already

@@ -96,6 +96,8 @@ pub struct CipherReferenceContext<'a> {
     callers: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
     /// What `callers` implements, read once for the operation.
     admitted: Option<crate::xmldsig::transforms::AdmittedCallers>,
+    /// The source the stylesheets of `CipherReference` chains read from.
+    stylesheets: Option<&'a alloc::sync::Arc<dyn crate::xmldsig::StylesheetResources>>,
     /// Present while the operation lists what it needs instead of running:
     /// a resource the caller did not supply is recorded and read as absent.
     listing: Option<std::cell::RefCell<ResourceListing>>,
@@ -161,20 +163,8 @@ impl<'context: 'doc, 'doc> BoundCipherReferenceContext<'context, 'doc> {
         transforms: &[crate::xmldsig::transforms::Transform],
         xml_parse: &crate::document::XmlParseWorkBudget,
     ) -> Result<Vec<u8>, XmlEncError> {
-        self.context.validate_reference_policy(uri, transforms)?;
-        if !core::ptr::eq(node.document(), self.document) {
-            return Err(XmlEncError::OperationPlan(
-                "foreign CipherReference origin".into(),
-            ));
-        }
-        let bytes = self.context.resolve_with_resolver(
-            node,
-            uri,
-            transforms,
-            xml_parse,
-            self.resolver(),
-            self.document_base,
-        )?;
+        let bytes =
+            self.resolve_reading(node, uri, transforms, ReferenceReading::Read(xml_parse))?;
         // Every CipherReference of a decryption, of its content or of any
         // EncryptedKey however it was reached, is resolved here.
         if let Some(operation) = self.context.operation {
@@ -182,6 +172,58 @@ impl<'context: 'doc, 'doc> BoundCipherReferenceContext<'context, 'doc> {
         }
         Ok(bytes)
     }
+
+    /// Whether this context lists the operation's resources, which discards
+    /// every ciphertext.
+    pub(super) fn lists(&self) -> bool {
+        self.context.listing.is_some()
+    }
+
+    /// Checks a ciphertext reference a listing discards the ciphertext of,
+    /// as [`Self::resolve_parsed`] does before reading, and lists its
+    /// resource when the caller has not supplied it. Its transforms are not
+    /// run: the listing names what the operation reads, and a stylesheet in
+    /// them reads nothing it lists.
+    pub(super) fn check_parsed(
+        &self,
+        node: Node<'_, '_>,
+        uri: &str,
+        transforms: &[crate::xmldsig::transforms::Transform],
+    ) -> Result<(), XmlEncError> {
+        self.resolve_reading(node, uri, transforms, ReferenceReading::Checked)
+            .map(drop)
+    }
+
+    fn resolve_reading(
+        &self,
+        node: Node<'_, '_>,
+        uri: &str,
+        transforms: &[crate::xmldsig::transforms::Transform],
+        reading: ReferenceReading<'_>,
+    ) -> Result<Vec<u8>, XmlEncError> {
+        self.context.validate_reference_policy(uri, transforms)?;
+        if !core::ptr::eq(node.document(), self.document) {
+            return Err(XmlEncError::OperationPlan(
+                "foreign CipherReference origin".into(),
+            ));
+        }
+        self.context.resolve_with_resolver(
+            node,
+            uri,
+            transforms,
+            reading,
+            self.resolver(),
+            self.document_base,
+        )
+    }
+}
+
+/// Whether a ciphertext reference is read, through its transforms, or only
+/// checked for a listing that discards the ciphertext.
+#[derive(Clone, Copy)]
+enum ReferenceReading<'a> {
+    Read(&'a crate::document::XmlParseWorkBudget),
+    Checked,
 }
 
 impl<'a> CipherReferenceContext<'a> {
@@ -191,6 +233,7 @@ impl<'a> CipherReferenceContext<'a> {
         let mut budget = XPathSignatureParseBudget::for_execution(
             &self.policy.resources,
             self.policy.xml,
+            self.policy.transforms.xslt_stylesheet_semantics,
             &self.transforms,
         );
         if let Some(admitted) = &self.admitted {
@@ -341,7 +384,7 @@ impl<'a> CipherReferenceContext<'a> {
                 uri
             },
             transforms,
-            xml_parse,
+            (xml_parse, document_base),
             &uri_resolver,
         )?;
         Ok(Some((bytes, resolved)))
@@ -382,8 +425,12 @@ impl<'a> CipherReferenceContext<'a> {
         policy.validate()?;
         let transforms =
             TransformExecutionBudget::from_resources(&policy.resources).with_xml_backend(backend);
-        let parse =
-            XPathSignatureParseBudget::for_execution(&policy.resources, policy.xml, &transforms);
+        let parse = XPathSignatureParseBudget::for_execution(
+            &policy.resources,
+            policy.xml,
+            policy.transforms.xslt_stylesheet_semantics,
+            &transforms,
+        );
         Ok(Self {
             policy,
             external: ExternalResourceContext::new(
@@ -399,8 +446,25 @@ impl<'a> CipherReferenceContext<'a> {
             recipients_declined: false,
             callers: None,
             admitted: None,
+            stylesheets: None,
             listing: None,
         })
+    }
+
+    /// Lets the stylesheets of the operation's `CipherReference` chains read
+    /// from `source`, at the locations the policy admits.
+    pub(super) fn with_stylesheet_resources(
+        mut self,
+        source: Option<&'a alloc::sync::Arc<dyn crate::xmldsig::StylesheetResources>>,
+    ) -> Self {
+        self.stylesheets = source;
+        self
+    }
+
+    /// Continues an operation whose earlier part ended its reads as `ended`.
+    pub(super) fn with_reads_ended(mut self, ended: crate::xmldsig::ReadsEnded) -> Self {
+        self.external = self.external.with_reads_ended(ended);
+        self
     }
 
     /// Lists the external resources the operation needs rather than failing
@@ -544,12 +608,27 @@ impl<'a> CipherReferenceContext<'a> {
         node: Node<'_, '_>,
         uri: &str,
         transforms: &[crate::xmldsig::transforms::Transform],
-        xml_parse: &crate::document::XmlParseWorkBudget,
+        reading: ReferenceReading<'_>,
         resolver: &crate::xmldsig::uri::UriReferenceResolver<'_>,
         document_base: Option<&str>,
     ) -> Result<Vec<u8>, XmlEncError> {
         if uri.is_empty() || uri.starts_with('#') {
-            self.execute_resolved_reference(node, uri, transforms, xml_parse, resolver)
+            match reading {
+                ReferenceReading::Read(xml_parse) => self.execute_resolved_reference(
+                    node,
+                    uri,
+                    transforms,
+                    (xml_parse, document_base),
+                    resolver,
+                ),
+                // The target is looked up as decryption looks it up, so one
+                // that does not exist fails the listing as it fails the
+                // decryption; only the transforms are not run.
+                ReferenceReading::Checked => resolver
+                    .dereference_with_budget(uri, self.transforms.node_set_materialization())
+                    .map(|_| Vec::new())
+                    .map_err(XmlEncError::from),
+            }
         } else {
             let absolute =
                 crate::c14n::xml_base::resolve_uri_from_node_with_document_base_with_budget(
@@ -595,7 +674,24 @@ impl<'a> CipherReferenceContext<'a> {
             ) {
                 return Ok(Vec::new());
             }
-            self.execute_resolved_reference(node, &absolute, transforms, xml_parse, resolver)
+            match reading {
+                ReferenceReading::Read(xml_parse) => self.execute_resolved_reference(
+                    node,
+                    &absolute,
+                    transforms,
+                    (xml_parse, document_base),
+                    resolver,
+                ),
+                // Supplied ciphertext is taken through the budgeted lookup
+                // decryption takes it through, so one past the external
+                // limits fails the listing as it fails the decryption.
+                ReferenceReading::Checked => resolver
+                    .external_resource(&absolute)?
+                    .map(|_| Vec::new())
+                    .ok_or_else(|| {
+                        crate::xmldsig::TransformError::UnsupportedUri(absolute.clone()).into()
+                    }),
+            }
         }
     }
 
@@ -604,7 +700,7 @@ impl<'a> CipherReferenceContext<'a> {
         node: Node<'_, '_>,
         uri: &str,
         transforms: &[crate::xmldsig::transforms::Transform],
-        xml_parse: &crate::document::XmlParseWorkBudget,
+        (xml_parse, document_base): (&crate::document::XmlParseWorkBudget, Option<&str>),
         resolver: &crate::xmldsig::uri::UriReferenceResolver<'_>,
     ) -> Result<Vec<u8>, XmlEncError> {
         use crate::operation::OperationResourceIdentity;
@@ -619,6 +715,17 @@ impl<'a> CipherReferenceContext<'a> {
         } else {
             None
         };
+        let options = TransformOptions::default();
+        // A stylesheet reads within the budget the operation's references
+        // are read in, and inherits the base of the document it was retrieved
+        // in as the reference URI does.
+        #[cfg(feature = "xslt")]
+        let options = options
+            .stylesheet_resources(self.stylesheets, self.policy.uris.stylesheet_resources)
+            .external_resource_budget(resolver.external_resource_budget())
+            .stylesheet_document_base(document_base);
+        #[cfg(not(feature = "xslt"))]
+        let _ = document_base;
         let mut action = || {
             let input = match external {
                 Some(bytes) => crate::xmldsig::TransformData::Resource { bytes, uri },
@@ -636,7 +743,7 @@ impl<'a> CipherReferenceContext<'a> {
                 }),
                 input,
                 transforms,
-                TransformOptions::default()
+                options
                     .id_attributes(resolver.id_registrations())
                     .xpath_here_semantics(self.policy.transforms.xpath_here_semantics)
                     .opc_relationship_edition(self.policy.transforms.opc_relationship_edition)
@@ -735,6 +842,105 @@ mod tests {
             ),
             Err(XmlEncError::OperationPlan(_))
         ));
+    }
+
+    /// A stylesheet source over one module, recording the URIs asked for.
+    #[cfg(feature = "xslt")]
+    struct Module {
+        uri: &'static str,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[cfg(feature = "xslt")]
+    impl crate::xmldsig::StylesheetResources for Module {
+        fn read(
+            &self,
+            uri: &str,
+            _purpose: crate::xmldsig::StylesheetResourcePurpose,
+            _most: usize,
+        ) -> Result<crate::xmldsig::StylesheetResource, crate::xmldsig::StylesheetResourceRefused>
+        {
+            self.asked
+                .lock()
+                .expect("only this test takes the record")
+                .push(uri.to_owned());
+            Ok(if uri == self.uri {
+                crate::xmldsig::StylesheetResource::Found(
+                    br#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><included/></xsl:template></xsl:stylesheet>"#.to_vec(),
+                )
+            } else {
+                crate::xmldsig::StylesheetResource::Missing { read: 0 }
+            })
+        }
+    }
+
+    // Under the specification semantics a stylesheet in a retrieved
+    // document's CipherReference inherits that document's base, as the
+    // reference URI does (XML Base section 4.2): a relative include names the
+    // module beside the retrieved document.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn a_retrieved_documents_stylesheet_includes_against_its_base() {
+        includes_beside_the_retrieved_document("", "");
+    }
+
+    // The inherited `xml:base` values resolve in order from the retrieved
+    // document's base (XML Base section 4.2): `..` climbs from `keys/` to
+    // the root and `keys/` comes back. Folding the values alone first would
+    // let `keys/` replace the `..` segment and read from `keys/keys/`.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn inherited_bases_resolve_from_the_retrieved_documents_base() {
+        includes_beside_the_retrieved_document(r#" xml:base="..""#, r#" xml:base="keys/""#);
+    }
+
+    /// Decrypts a reference in a document retrieved from
+    /// `https://example.test/keys/recipient.xml` whose stylesheet includes
+    /// `part.xsl` under the `xml:base` attributes `outer` (on `Transforms`)
+    /// and `inner` (on the `Transform`), which must lead back to `keys/`.
+    #[cfg(feature = "xslt")]
+    fn includes_beside_the_retrieved_document(outer: &str, inner: &str) {
+        let xml = reference(
+            "cipher.xml",
+            &format!(
+                r#"<Transforms{outer}><ds:Transform{inner} Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116"><xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="part.xsl"/></xsl:stylesheet></ds:Transform></Transforms>"#
+            ),
+        );
+        let document = Document::parse(&xml).expect("reference XML");
+        let resources = BTreeMap::from([(
+            "https://example.test/keys/cipher.xml".into(),
+            b"<in/>".to_vec(),
+        )]);
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.uris.references = UriTypeSet::ALL;
+        policy.uris.stylesheet_resources = UriTypeSet::ALL;
+        let module = Module {
+            uri: "https://example.test/keys/part.xsl",
+            asked: std::sync::Mutex::default(),
+        };
+        let source: alloc::sync::Arc<dyn crate::xmldsig::StylesheetResources> =
+            alloc::sync::Arc::new(module);
+        let context = CipherReferenceContext::new(
+            &policy,
+            Some(&resources),
+            crate::XmlBackend::default(),
+            &[],
+        )
+        .expect("context")
+        .with_stylesheet_resources(Some(&source));
+        let node = document.root_element();
+        let (uri, transforms) =
+            parse_reference(node, &policy.resources, &mut context.parse.borrow_mut())
+                .expect("the reference parses");
+        let output = context
+            .bind_document_with_base(&document, Some("https://example.test/keys/recipient.xml"))
+            .resolve_parsed(node, uri, &transforms, context.transforms.xml_parse_work())
+            .expect("the included module is found beside the retrieved document");
+        assert!(
+            String::from_utf8_lossy(&output).contains("<included/>"),
+            "{}",
+            String::from_utf8_lossy(&output)
+        );
     }
 
     fn reference(uri: &str, children: &str) -> String {

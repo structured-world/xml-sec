@@ -187,6 +187,12 @@ impl SuppliedBytes {
         Self(std::ptr::NonNull::from(reading.map()))
     }
 
+    /// The bytes of `map`, which outlives every use of them.
+    #[cfg(test)]
+    pub(crate) fn of_map(map: &Supplied) -> Self {
+        Self(std::ptr::NonNull::from(map))
+    }
+
     /// The bytes.
     ///
     /// # Safety

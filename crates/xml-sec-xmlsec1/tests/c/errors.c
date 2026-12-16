@@ -282,12 +282,17 @@ static void transform_context(void) {
     end(xmlSecTransformCtxExecute(&ctx, doc));
     xmlSecTransformCtxFinalize(&ctx);
 
+    /* master reports a missing ID, the release a failed xmlGetID. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     begin("visa3d selecting a missing id");
     xmlSecTransformCtxInitialize(&ctx);
     ctx.flags |= XMLSEC_TRANSFORMCTX_FLAGS_USE_VISA3D_HACK;
     xmlSecTransformCtxSetUri(&ctx, BAD_CAST "#absent", root);
     end(xmlSecTransformCtxExecute(&ctx, doc));
     xmlSecTransformCtxFinalize(&ctx);
+    XS_MASTER_END();
+#endif
     printing = 1;
 
     /* master reports the Filter attribute missing, the release empty. */
