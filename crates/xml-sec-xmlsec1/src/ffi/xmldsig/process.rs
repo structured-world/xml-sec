@@ -1483,6 +1483,12 @@ unsafe fn run_verification(
         unsafe { reads.fetch(key, most) }
     };
     let resources = LazyExternalResources::new(keys.iter().cloned(), &fetch);
+    // The bytes added to the context are the operation's input from its
+    // start: the core reserves them before a stylesheet reads.
+    let resources = match reading.as_ref() {
+        Some(reading) => resources.with_supplied(reading.map()),
+        None => resources,
+    };
     let request = (key.as_ref(), signature, &resources);
     // SAFETY: the context's own state, read from this tree; the verification
     // holds `reading` while it runs.

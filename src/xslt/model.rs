@@ -736,15 +736,16 @@ impl Document {
         document.set_xml_base_components(document.root, base_components);
         // Entity declarations and their expansion each take a pass over the
         // document only when an internal subset can declare entities.
-        let subset = doctype_span_admitted(xml, work)?
-            .is_some_and(|doctype| doctype.internal_subset.is_some());
+        let doctype = doctype_span_admitted(xml, work)?;
+        let subset = doctype.is_some_and(|doctype| doctype.internal_subset.is_some());
         if subset {
             work.charge(xml.len())?;
         }
         meter.entity_expansion.parse_work = Some(work);
         meter.entity_expansion.workspace = budget.owned_bytes - initial_owned;
-        let (parameter_expanded_xml, mut declarations) = internal_general_entities(
+        let (parameter_expanded_xml, mut declarations) = internal_general_entities_of(
             xml,
+            doctype,
             &mut meter.entity_references,
             &mut meter.entity_expansion,
         )?;
@@ -1157,37 +1158,45 @@ impl Document {
         };
         attributes.push(attribute);
         if let Some(updates) = updated_bases {
-            for (node, base_uri) in updates {
-                self.nodes[node.0].base_uri = base_uri;
+            for (node, base_uri, components) in updates {
+                let node = &mut self.nodes[node.0];
+                node.base_uri = base_uri;
+                node.base_components = components;
             }
         }
         Ok(())
     }
 
+    /// The base URI and the `xml:base` values it resolved of `owner` and of
+    /// each node beneath it, once `owner` gains the `xml:base` `reference`:
+    /// both are committed together, as a parse of the same attributes
+    /// computes them.
     fn defaulted_xml_base_updates(
         &self,
         owner: NodeId,
         reference: &str,
-    ) -> Vec<(NodeId, Option<String>)> {
-        let inherited = self.node(owner).and_then(|node| node.base_uri.as_deref());
+    ) -> Vec<(NodeId, Option<String>, usize)> {
+        let (inherited, inherited_components) = self.node(owner).map_or((None, 0), |node| {
+            (node.base_uri.as_deref(), node.base_components)
+        });
         let owner_base = Some(super::resolver::resolve_uri_reference(inherited, reference));
-        let mut updates = vec![(owner, owner_base)];
+        let mut updates = vec![(owner, owner_base, inherited_components + 1)];
         let mut cursor = 0;
         while cursor < updates.len() {
             let parent = updates[cursor].0;
+            let parent_components = updates[cursor].2;
             for child in self.nodes[parent.0].children.iter().copied() {
-                let base_uri = {
-                    let child_base = updates[cursor].1.as_deref();
-                    self.nodes[child.0].xml_base_reference().map_or_else(
-                        || child_base.map(str::to_owned),
-                        |reference| {
-                            Some(super::resolver::resolve_uri_reference(
-                                child_base, reference,
-                            ))
-                        },
-                    )
+                let child_base = updates[cursor].1.as_deref();
+                let (base_uri, components) = match self.nodes[child.0].xml_base_reference() {
+                    Some(reference) => (
+                        Some(super::resolver::resolve_uri_reference(
+                            child_base, reference,
+                        )),
+                        parent_components + 1,
+                    ),
+                    None => (child_base.map(str::to_owned), parent_components),
                 };
-                updates.push((child, base_uri));
+                updates.push((child, base_uri, components));
             }
             cursor += 1;
         }
@@ -1882,14 +1891,14 @@ pub(crate) fn prepare_xml_frontend_bounded<'a>(
     entity_expansion.workspace = limit;
     entity_expansion.workspace_maximum = limit;
     // Without an internal subset there are no declarations to read or expand.
-    let subset =
-        doctype_span_admitted(xml, work)?.is_some_and(|doctype| doctype.internal_subset.is_some());
+    let admitted = doctype_span_admitted(xml, work)?;
+    let subset = admitted.is_some_and(|doctype| doctype.internal_subset.is_some());
     if subset {
         work.charge(xml.len())?;
     }
     entity_expansion.parse_work = Some(work);
     let (parameter_expanded_xml, declarations) =
-        internal_general_entities(xml, &mut entity_references, &mut entity_expansion)?;
+        internal_general_entities_of(xml, admitted, &mut entity_references, &mut entity_expansion)?;
     if subset {
         entity_expansion.charge_parse_work(parameter_expanded_xml.len())?;
     }
@@ -1899,7 +1908,26 @@ pub(crate) fn prepare_xml_frontend_bounded<'a>(
         &mut entity_references,
         &mut entity_expansion,
     )?;
-    let Some(doctype) = doctype_span(expanded_xml.as_ref())? else {
+    // Text no expansion changed has the document type the admitted scan
+    // found; changed text is scanned again, as parser work.
+    let unchanged = matches!(parameter_expanded_xml, Cow::Borrowed(_))
+        && matches!(expanded_xml, Cow::Borrowed(_));
+    let doctype = if unchanged {
+        admitted
+    } else {
+        match scan_prolog(expanded_xml.as_ref()) {
+            Ok((span, read)) => {
+                entity_expansion.charge_parse_work(read)?;
+                span
+            }
+            Err(error) => {
+                // An unterminated construct is found at the end of the text.
+                entity_expansion.charge_parse_work(expanded_xml.len())?;
+                return Err(error);
+            }
+        }
+    };
+    let Some(doctype) = doctype else {
         return Ok(match expanded_xml {
             Cow::Borrowed(_) => parameter_expanded_xml,
             Cow::Owned(expanded) => Cow::Owned(expanded),
@@ -4017,12 +4045,25 @@ fn validate_namespace_binding(prefix: Option<&str>, uri: &str) -> Result<()> {
     Ok(())
 }
 
+/// [`internal_general_entities_of`] with the document type scanned here.
+#[cfg(test)]
 fn internal_general_entities<'a>(
     xml: &'a str,
     references: &mut usize,
     meter: &mut EntityExpansionMeter,
 ) -> Result<(Cow<'a, str>, InternalEntityDeclarations)> {
-    let Some(doctype) = doctype_span(xml)? else {
+    internal_general_entities_of(xml, doctype_span(xml)?, references, meter)
+}
+
+/// The internal subset's entities of `xml`, whose document type `doctype`
+/// the charged prolog scan already found.
+fn internal_general_entities_of<'a>(
+    xml: &'a str,
+    doctype: Option<DoctypeSpan>,
+    references: &mut usize,
+    meter: &mut EntityExpansionMeter,
+) -> Result<(Cow<'a, str>, InternalEntityDeclarations)> {
+    let Some(doctype) = doctype else {
         return Ok((Cow::Borrowed(xml), InternalEntityDeclarations::default()));
     };
     let Some((subset_start, subset_end)) = doctype.internal_subset else {

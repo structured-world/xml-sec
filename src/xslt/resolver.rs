@@ -191,11 +191,8 @@ pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> Stri
             let document = base.split(['?', '#']).next().unwrap_or(base);
             return format!("{document}{reference}");
         }
-        // RFC 3986 section 5.2.2: a network-path reference brings its own
-        // authority, which is no path segment for dot-segment removal.
         if reference.starts_with("//") {
-            let (authority, path) = split_authority(reference);
-            return format!("{authority}{}", without_dot_segments(path));
+            return normalized_reference(reference);
         }
         let base_path = base.split(['?', '#']).next().unwrap_or(base);
         let (authority, base_path) = split_authority(base_path);
@@ -212,7 +209,21 @@ pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> Stri
         };
         return format!("{authority}{}", without_dot_segments(&merged));
     }
-    reference.to_owned()
+    // Without a base the reference is the target as written; its dot
+    // segments still go (RFC 3986 section 5.2.4), so a source finds it under
+    // the key a base would have given its normal form.
+    if reference.is_empty() || reference.starts_with(['#', '?']) {
+        return reference.to_owned();
+    }
+    normalized_reference(reference)
+}
+
+/// `reference` without dot segments. A network-path reference brings its own
+/// authority, which is no path segment for their removal (RFC 3986 section
+/// 5.2.2).
+fn normalized_reference(reference: &str) -> String {
+    let (authority, path) = split_authority(reference);
+    format!("{authority}{}", without_dot_segments(path))
 }
 
 /// `uri` split into its `//authority` (empty without one) and the rest.
@@ -273,6 +284,18 @@ fn without_dot_segments(uri: &str) -> String {
     }
     if directory && kept > 0 {
         normalized.push('/');
+    }
+    // RFC 3986 section 4.2: a relative path whose first segment holds a colon
+    // keeps a leading `./`, or it reads as a scheme. Such a path reached here
+    // only by losing a dot segment of at least that length, so the result
+    // still holds no more than `uri`.
+    if !absolute
+        && normalized
+            .split('/')
+            .next()
+            .is_some_and(|first| first.contains(':'))
+    {
+        normalized.insert_str(0, "./");
     }
     normalized.push_str(rest);
     normalized

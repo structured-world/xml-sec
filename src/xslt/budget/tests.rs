@@ -159,6 +159,15 @@ fn parsing_and_xml_base_spend_one_work_ceiling() {
 }
 
 #[test]
+fn parsing_and_xml_base_are_execution_work() {
+    // Both spend the execution's aggregate work ceiling (above), so a caller
+    // classifying a budget error by kind counts them with the others.
+    assert!(BudgetKind::ParseWorkBytes.is_execution_work());
+    assert!(BudgetKind::XmlBaseBytes.is_execution_work());
+    assert!(!BudgetKind::OwnedBytes.is_execution_work());
+}
+
+#[test]
 fn a_loaded_documents_shared_refusal_is_the_ceilings() {
     // A document() parse offered the ceiling's remainder as the bound of its
     // parsing and xml:base together refuses at that bound; the execution

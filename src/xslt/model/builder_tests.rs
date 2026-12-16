@@ -19,6 +19,44 @@ fn built_and_parsed(
 }
 
 #[test]
+fn a_defaulted_base_counts_its_component_in_the_subtree() {
+    // A defaulted xml:base is one more value each base beneath it resolved:
+    // after it, the owner and a child without one resolved one, and a child
+    // with its own resolved two, as a parse of the same attributes counts.
+    use super::{Attribute, ExpandedName, NodeKind, XML_NS};
+    let mut document = Document::parse(r#"<root><child xml:base="nested/"/><plain/></root>"#, None)
+        .expect("the document parses");
+    let element = |document: &Document, local: &str| {
+        document
+            .nodes()
+            .find_map(|(id, node)| match &node.kind {
+                NodeKind::Element { name, .. } if name.local == local => Some(id),
+                _ => None,
+            })
+            .expect("named element exists")
+    };
+    let (root, child, plain) = (
+        element(&document, "root"),
+        element(&document, "child"),
+        element(&document, "plain"),
+    );
+    assert_eq!(document.xml_base_components(child), 1);
+    document
+        .add_default_attribute(
+            root,
+            Attribute {
+                name: ExpandedName::new(Some(XML_NS), "base"),
+                prefix: Some("xml".into()),
+                value: "https://example.org/default/".into(),
+            },
+        )
+        .expect("the defaulted xml:base is applied");
+    assert_eq!(document.xml_base_components(root), 1);
+    assert_eq!(document.xml_base_components(plain), 1);
+    assert_eq!(document.xml_base_components(child), 2);
+}
+
+#[test]
 fn a_line_end_split_around_an_empty_piece_is_one_line_end() {
     // XML 1.0 section 2.11 reads CR LF as one LF in the concatenated text,
     // however the run is split into pieces, empty ones included.

@@ -511,6 +511,12 @@ impl BudgetKind {
     /// Whether the kind counts toward an execution's aggregate work ceiling.
     #[must_use]
     pub const fn is_execution_work(self) -> bool {
+        self.is_charged_work() || matches!(self, Self::ParseWorkBytes | Self::XmlBaseBytes)
+    }
+
+    /// The execution work [`Meter::charge`] takes; parsing and `xml:base`
+    /// resolution reach the ceiling through their own reports instead.
+    const fn is_charged_work(self) -> bool {
         matches!(
             self,
             Self::XPathEvaluations
@@ -551,7 +557,7 @@ impl Meter {
         })
     }
 
-    /// Bound the kinds of [`BudgetKind::is_execution_work`] together.
+    /// Bound every kind of [`BudgetKind::is_execution_work`] together.
     pub(crate) const fn with_work_ceiling(mut self, ceiling: usize) -> Self {
         self.work_ceiling = ceiling;
         self
@@ -726,7 +732,7 @@ impl Meter {
 
     /// The aggregate work total after `amount` more, if the ceiling admits it.
     fn admit_work(&self, kind: BudgetKind, amount: usize) -> Result<usize> {
-        if !kind.is_execution_work() {
+        if !kind.is_charged_work() {
             return Ok(self.work);
         }
         let actual = self.work.checked_add(amount).ok_or(Error::Budget {

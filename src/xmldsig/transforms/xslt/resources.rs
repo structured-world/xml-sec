@@ -330,6 +330,10 @@ impl Resolver for Access {
         // The total holds the octets supplied up front for their reads, so a
         // read gets what they leave, and the resource itself when it is one
         // of them: its octets are charged once, whoever reads them first.
+        // A source serving other octets under a supplied key keeps the total
+        // whole too: a read that releases nothing leaves the reservation
+        // charged beside it, and one that releases it has its own octets
+        // charged when the Reference reads the supplied bytes again.
         let held = self.with_reservation(|reservation| reservation.held_beside(&uri));
         let remaining = self.remaining.load(Ordering::Acquire).saturating_sub(held);
         if remaining == 0 {

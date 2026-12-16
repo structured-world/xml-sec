@@ -585,6 +585,12 @@ fn a_query_account_holds_the_resolved_base_once() {
     let (short, long) = (parsed_with(1), parsed_with(length));
     let workspace_growth = workspace(&long) - workspace(&short);
     let memory_growth = memory(&long) - memory(&short);
+    // The resolved base stays held once it is resolved: a transform that
+    // resolves it and runs on is still charged for it, in both counts.
+    assert!(
+        workspace_growth >= length && memory_growth >= length,
+        "a {length}-byte base raised the workspace by {workspace_growth} and the query by {memory_growth}"
+    );
     assert!(
         memory_growth < workspace_growth + length / 2,
         "a {length}-byte base raised the workspace by {workspace_growth} and the query by {memory_growth}"
@@ -1377,8 +1383,10 @@ fn query_run_with(
     use structured_asn1::memory::{Memory, MemoryAccount};
     let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
     let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(memory, 1 << 26)));
-    work.charge_work((work.work_remaining() - remaining) as u64)
-        .expect("leave the remainder");
+    work.charge_work(
+        u64::try_from(work.work_remaining() - remaining).expect("the fixture's work fits"),
+    )
+    .expect("leave the remainder");
     let before = work.work_used();
     let scratch = crate::c14n::scratch::Accounted(&work);
     let outcome = super::execute::<_, Native, Native>(
@@ -1902,8 +1910,10 @@ fn parsing_and_xml_base_share_the_query_remainder() {
         let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
         let resources = crate::xmldsig::uri::ExternalResourceBudget::with_limits(1 << 26, 1 << 26);
         let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 26, 1 << 26)));
-        work.charge_work((work.work_remaining() - remaining) as u64)
-            .expect("leave the remainder");
+        work.charge_work(
+            u64::try_from(work.work_remaining() - remaining).expect("the fixture's work fits"),
+        )
+        .expect("leave the remainder");
         // Refused or not, only whether the module was read matters here.
         let _outcome = super::execute::<_, Native, Native>(
             super::XsltParameter::Stylesheet(&sheet),

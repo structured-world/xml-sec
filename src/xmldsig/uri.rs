@@ -352,6 +352,9 @@ pub(crate) fn validate_signing_reference_request(
 pub struct LazyExternalResources<'s> {
     slots: BTreeMap<String, core::cell::OnceCell<Option<Vec<u8>>>>,
     source: &'s LazyResourceSource<'s>,
+    /// The octets among them the caller holds up front
+    /// ([`Self::with_supplied`]).
+    supplied: Option<&'s BTreeMap<String, Vec<u8>>>,
 }
 
 /// The source of a [`LazyExternalResources`]: given a key and the most
@@ -380,7 +383,32 @@ impl<'s> LazyExternalResources<'s> {
                 .map(|key| (key, core::cell::OnceCell::new()))
                 .collect(),
             source,
+            supplied: None,
         }
+    }
+
+    /// Declares the resources among the keys whose octets the caller already
+    /// holds, `supplied`, as `source` serves them: they are the operation's
+    /// input from its start, so their length is reserved from the aggregate
+    /// total before a stylesheet reads, as for a resource map, and counted
+    /// once when one of them is read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use xml_sec::xmldsig::uri::LazyExternalResources;
+    ///
+    /// let supplied = BTreeMap::from([("urn:payload".to_owned(), b"payload".to_vec())]);
+    /// let fetch = |uri: &str, _most: usize| supplied.get(uri).cloned().ok_or(0);
+    /// let resources = LazyExternalResources::new(["urn:payload".to_owned()], &fetch)
+    ///     .with_supplied(&supplied);
+    /// assert_eq!(resources.len(), 1);
+    /// ```
+    #[must_use]
+    pub fn with_supplied(mut self, supplied: &'s BTreeMap<String, Vec<u8>>) -> Self {
+        self.supplied = Some(supplied);
+        self
     }
 
     /// How many resources the caller listed.
@@ -516,11 +544,25 @@ impl<'a> ExternalResourceSet<'a> {
             Self::Lazy(_) => None,
         }
     }
+
+    /// The octets the caller holds up front, which the operation reserves
+    /// from its total: a resource map, or those a lazy set declares
+    /// ([`LazyExternalResources::with_supplied`]).
+    #[cfg(feature = "xslt")]
+    fn reserved(self) -> Option<&'a BTreeMap<String, Vec<u8>>> {
+        match self {
+            Self::Map(resources) => Some(resources),
+            Self::Lazy(resources) => resources.supplied,
+        }
+    }
 }
 
 /// External resource byte limits: one resource, and all of them together.
 pub(crate) struct ExternalResourceBudget {
     remaining_total: Cell<usize>,
+    /// The octets the operation transferred, at most the total: a refusal
+    /// closes the remainder without reporting it as read.
+    spent: Cell<usize>,
     per_resource: usize,
     total: usize,
     /// The first limit that refused a resource, as `(resource, maximum,
@@ -533,11 +575,10 @@ pub(crate) struct ExternalResourceBudget {
     stylesheet_refused: Cell<bool>,
     /// The supplied resources the operation has not read yet. A stylesheet's
     /// reads share it: the engine's resolver releases what they read in
-    /// place, so no transform copies the keys.
+    /// place, so no transform copies the keys. Only a stylesheet's read is
+    /// offered less for it, so a build without XSLT keeps none.
     #[cfg(feature = "xslt")]
     reservation: SharedReservation,
-    #[cfg(not(feature = "xslt"))]
-    reservation: core::cell::RefCell<Reservation>,
 }
 
 /// The [`Reservation`] an operation shares with the resolvers of its
@@ -548,6 +589,7 @@ pub(crate) type SharedReservation = alloc::sync::Arc<std::sync::Mutex<Reservatio
 /// Octets supplied up front that the operation has not charged yet: they are
 /// its input from the start, so a stylesheet reads within what they leave of
 /// the total.
+#[cfg(feature = "xslt")]
 #[derive(Default)]
 pub(crate) struct Reservation {
     /// The octets of the pending resources.
@@ -558,6 +600,7 @@ pub(crate) struct Reservation {
     pending: BTreeMap<String, usize>,
 }
 
+#[cfg(feature = "xslt")]
 impl Reservation {
     /// Moves the supplied resource `key`, now read, out of the reservation,
     /// the first time only.
@@ -571,7 +614,6 @@ impl Reservation {
     }
 
     /// The reserved octets held for resources other than `key`.
-    #[cfg(feature = "xslt")]
     pub(crate) fn held_beside(&self, key: &str) -> usize {
         let own = self.pending.get(key).copied().unwrap_or(0);
         // The reservation holds `key` unless it stopped at the largest value,
@@ -637,6 +679,7 @@ impl<'a> ExternalResourceContext<'a> {
         max_total_bytes: usize,
     ) -> Self {
         let budget = ExternalResourceBudget::with_limits(max_resource_bytes, max_total_bytes);
+        #[cfg(feature = "xslt")]
         if let Some(resources) = resources {
             budget.reserve_supplied(resources);
         }
@@ -702,6 +745,7 @@ impl ExternalResourceBudget {
     pub(crate) fn with_limits(max_resource_bytes: usize, max_total_bytes: usize) -> Self {
         Self {
             remaining_total: Cell::new(max_total_bytes),
+            spent: Cell::new(0),
             per_resource: max_resource_bytes,
             total: max_total_bytes,
             refused: Cell::new(None),
@@ -709,23 +753,18 @@ impl ExternalResourceBudget {
             stylesheet_refused: Cell::new(false),
             #[cfg(feature = "xslt")]
             reservation: SharedReservation::default(),
-            #[cfg(not(feature = "xslt"))]
-            reservation: core::cell::RefCell::default(),
         }
     }
 
     /// Runs `f` over the operation's reservation.
+    #[cfg(feature = "xslt")]
     fn with_reservation<R>(&self, f: impl FnOnce(&mut Reservation) -> R) -> R {
         // A poisoned lock only follows a panic, which the reservation's
         // updates never leave half done.
-        #[cfg(feature = "xslt")]
-        let mut reservation = self
+        f(&mut self
             .reservation
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        #[cfg(not(feature = "xslt"))]
-        let mut reservation = self.reservation.borrow_mut();
-        f(&mut reservation)
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// The reservation the operation's stylesheet reads share.
@@ -736,6 +775,7 @@ impl ExternalResourceBudget {
 
     /// Reserves the octets of `resources`, supplied up front, from the
     /// total: they are charged as they are read.
+    #[cfg(feature = "xslt")]
     pub(crate) fn reserve_supplied(&self, resources: &BTreeMap<String, Vec<u8>>) {
         // A map past the total is refused before it is used; a reservation
         // past it leaves no room, so it may stop at the largest value.
@@ -758,8 +798,17 @@ impl ExternalResourceBudget {
 
     /// Moves the supplied resource `key`, now read, out of the reservation,
     /// the first time only.
+    #[cfg(feature = "xslt")]
     pub(crate) fn release(&self, key: &str) {
         self.with_reservation(|reservation| reservation.release(key));
+    }
+
+    /// Holds `bytes` an earlier part of the operation reserved for resources
+    /// supplied up front: this part cannot read them by key, so it reads
+    /// around them throughout.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn resume_reserved(&self, bytes: usize) {
+        self.with_reservation(|reservation| reservation.reserved = bytes);
     }
 
     /// The octets supplied up front and not read yet.
@@ -826,12 +875,13 @@ impl ExternalResourceBudget {
     /// the caller checked that the total holds them.
     pub(crate) fn charge_total(&self, bytes: usize) {
         self.remaining_total.set(self.remaining_total.get() - bytes);
+        // Within the remainder, so within the total with what was spent.
+        self.spent.set(self.spent.get() + bytes);
     }
 
     /// The octets read of the total so far.
     pub(crate) fn used_total(&self) -> usize {
-        // What remains never exceeds the total it started from.
-        self.total - self.remaining_total.get()
+        self.spent.get()
     }
 
     /// Refuses a lookup before its bytes are fetched once a limit refused
@@ -884,6 +934,10 @@ impl ExternalResourceBudget {
                     .saturating_add(bytes),
             )
         };
+        // The refused resource's octets were transferred too: they count as
+        // read up to the total, which the closed remainder then stands for.
+        let room = self.total - self.spent.get();
+        self.spent.set(self.spent.get() + bytes.min(room));
         self.remaining_total.set(0);
         self.refused.set(Some(refusal));
         let (resource, maximum, actual) = refusal;
@@ -895,7 +949,7 @@ impl ExternalResourceBudget {
             return Err(self.refuse(bytes));
         }
         // Within the allowance, so within what remains of the total.
-        self.remaining_total.set(self.remaining_total.get() - bytes);
+        self.charge_total(bytes);
         Ok(())
     }
 }
@@ -1168,12 +1222,8 @@ impl<'a> UriReferenceResolver<'a> {
     /// Attach caller-supplied external resources fetched only when a
     /// reference is dereferenced; see [`LazyExternalResources`].
     #[must_use]
-    pub fn with_lazy_external_resources(
-        mut self,
-        resources: &'a LazyExternalResources<'a>,
-    ) -> Self {
-        self.external_resources = Some(ExternalResourceSet::Lazy(resources));
-        self
+    pub fn with_lazy_external_resources(self, resources: &'a LazyExternalResources<'a>) -> Self {
+        self.with_external_resource_set(ExternalResourceSet::Lazy(resources))
     }
 
     /// What this resolver's dereferences have spent of the operation's
@@ -1199,6 +1249,9 @@ impl<'a> UriReferenceResolver<'a> {
     pub fn chain_usage(&self) -> super::ChainUsage {
         super::ChainUsage {
             external_resource_bytes: self.external_resource_budget.used_total(),
+            // Only a stylesheet's read is offered less for the reservation.
+            #[cfg(feature = "xslt")]
+            reserved_external_resource_bytes: self.external_resource_budget.reserved(),
             reads_ended: self.external_resource_budget.ended(),
             ..super::ChainUsage::default()
         }
@@ -1207,6 +1260,7 @@ impl<'a> UriReferenceResolver<'a> {
     /// Attach the operation's external resources, supplied or lazy.
     pub(crate) fn with_external_resource_set(mut self, resources: ExternalResourceSet<'a>) -> Self {
         self.external_resources = Some(resources);
+        #[cfg(feature = "xslt")]
         self.reserve_supplied();
         self
     }
@@ -1218,11 +1272,14 @@ impl<'a> UriReferenceResolver<'a> {
         self
     }
 
-    /// Reserves the bytes supplied up front from the operation's budget.
+    /// Reserves the bytes supplied up front from the operation's budget, for
+    /// its stylesheets' reads to leave them room; without XSLT nothing reads
+    /// around them.
+    #[cfg(feature = "xslt")]
     fn reserve_supplied(&self) {
         if let Some(resources) = self
             .external_resources
-            .and_then(ExternalResourceSet::supplied)
+            .and_then(ExternalResourceSet::reserved)
         {
             self.external_resource_budget.reserve_supplied(resources);
         }
@@ -1282,6 +1339,7 @@ impl<'a> UriReferenceResolver<'a> {
             max_resource_bytes,
             max_total_bytes,
         ));
+        #[cfg(feature = "xslt")]
         self.reserve_supplied();
         self
     }
@@ -1420,8 +1478,17 @@ impl<'a> UriReferenceResolver<'a> {
 
     /// Charges the resource `key` of `bytes` to the operation's total; one
     /// supplied up front leaves its reservation.
-    fn charge_resource(&self, key: &str, bytes: &[u8]) -> Result<(), TransformError> {
+    fn charge_resource(
+        &self,
+        #[cfg_attr(
+            not(feature = "xslt"),
+            expect(unused_variables, reason = "only stylesheet reads keep a reservation")
+        )]
+        key: &str,
+        bytes: &[u8],
+    ) -> Result<(), TransformError> {
         self.external_resource_budget.charge(bytes.len())?;
+        #[cfg(feature = "xslt")]
         self.external_resource_budget.release(key);
         Ok(())
     }
@@ -2679,6 +2746,26 @@ mod tests {
         ));
     }
 
+    // A refusal ends the operation's fetching, but what it reports as read is
+    // what was transferred: two failed fetches of two and five octets under a
+    // four-octet resource limit read seven of the ten-octet total, and the
+    // usage still carries the refusal that blocks every later fetch.
+    #[test]
+    fn a_refusal_reports_the_octets_transferred_not_the_total() {
+        let fetch = |uri: &str, _: usize| Err(if uri == "urn:small" { 2 } else { 5 });
+        let resources =
+            LazyExternalResources::new(["urn:small".to_owned(), "urn:large".to_owned()], &fetch);
+        let doc = Document::parse("<root/>").unwrap();
+        let resolver = UriReferenceResolver::new(&doc)
+            .with_lazy_external_resources(&resources)
+            .with_external_resource_limits(4, 10);
+        assert!(resolver.dereference("urn:small").is_err());
+        assert!(resolver.dereference("urn:large").is_err());
+        let usage = resolver.chain_usage();
+        assert_eq!(usage.external_resource_bytes, 7);
+        assert!(usage.reads_ended.limit().is_some());
+    }
+
     // A stylesheet's resource past the room the reservation leaves, yet within
     // what remains of the total, is refused for the aggregate: the overrun
     // counts what was spent, what is reserved and the resource, and the
@@ -2736,6 +2823,30 @@ mod tests {
         );
         assert!(resolver.dereference("urn:a").is_err());
         assert_eq!(fetched.get(), 0, "nothing is fetched after the refusal");
+    }
+
+    // Bytes a lazy set declares the caller holds up front are reserved as a
+    // resource map's are: a stylesheet reads within what they leave, and
+    // fetching one moves its octets from the reservation to the total.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn a_lazy_sets_supplied_bytes_are_reserved() {
+        let supplied = BTreeMap::from([("urn:payload".to_owned(), vec![0; 6])]);
+        let fetch = |uri: &str, _: usize| supplied.get(uri).cloned().ok_or(0);
+        let resources = LazyExternalResources::new(
+            ["urn:payload".to_owned(), "urn:callback".to_owned()],
+            &fetch,
+        )
+        .with_supplied(&supplied);
+        let doc = Document::parse("<root/>").unwrap();
+        let resolver = UriReferenceResolver::new(&doc)
+            .with_lazy_external_resources(&resources)
+            .with_external_resource_limits(8, 10);
+        assert_eq!(resolver.external_resource_budget().stylesheet_room(), 4);
+        resolver
+            .dereference("urn:payload")
+            .expect("the payload fits");
+        assert_eq!(resolver.external_resource_budget().stylesheet_room(), 4);
     }
 
     // A supplied resource dereferenced again is charged again, but its

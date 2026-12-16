@@ -364,8 +364,8 @@ fn a_limit_refusal_carries_into_a_resumed_part() {
 }
 
 // The octets a read transferred past what the operation could take are spent:
-// the refusal ends the operation's reads and spends the rest of its total,
-// which holds them, and the refusal stays the per-resource one.
+// the refusal ends the operation's reads, the usage reports the octets
+// transferred, and the refusal stays the per-resource one.
 #[test]
 fn an_oversized_reads_octets_are_spent() {
     let limit = 16;
@@ -389,11 +389,8 @@ fn an_oversized_reads_octets_are_spent() {
         ),
         "{error:?}"
     );
-    assert_eq!(
-        spent.external_resource_bytes,
-        policy.resources.max_external_resource_total_bytes
-    );
-    assert!(spent.external_resource_bytes > limit);
+    assert_eq!(spent.external_resource_bytes, limit + 1);
+    assert!(spent.reads_ended.limit().is_some());
 }
 
 // The nodes a fragment selects in an external resource keep the resource's
@@ -514,6 +511,50 @@ fn a_dereferenced_input_counts_toward_the_stylesheets_total() {
         Some(&source),
     )
     .expect_err("the input and the read exceed the total");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::AGGREGATE_EXTERNAL_RESOURCE_BYTES,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+}
+
+// A supplied resource the resolver has not read yet stays reserved in the
+// usage a chain resumes from: the stylesheet's read gets what the input and
+// that reservation leave, as it would in the operation the resolver serves,
+// so the reserved resource still fits the total when it is read later.
+#[test]
+fn a_resumed_chain_keeps_the_resolvers_reservation() {
+    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog::with("names.xml", NAMES));
+    let input = b"<doc/>".to_vec();
+    let other = vec![b' '; 6];
+    let resources = BTreeMap::from([
+        ("doc.xml".to_owned(), input.clone()),
+        ("other.xml".to_owned(), other.clone()),
+    ]);
+    let host = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
+    let resolver =
+        crate::xmldsig::uri::UriReferenceResolver::new(&host).with_external_resources(&resources);
+    let data = resolver.dereference("doc.xml").expect("the resource");
+    let mut spent = resolver.chain_usage();
+    assert_eq!(spent.external_resource_bytes, input.len());
+    let mut policy = granting(EXTERNAL);
+    policy.uris.references = UriTypeSet::ALL;
+    policy.resources.max_external_resource_total_bytes =
+        input.len() + other.len() + NAMES.len() - 1;
+    let error = execute_transforms_resuming(
+        host.root(),
+        data,
+        &[reading("names.xml")],
+        &policy,
+        &mut spent,
+        Some(&source),
+    )
+    .expect_err("the input, the reservation and the read exceed the total");
     assert!(
         matches!(
             error,

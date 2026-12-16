@@ -696,17 +696,34 @@ impl CustomCallState {
     /// it waited). Equal calls give equal results, as stylesheet functions
     /// see one clock and one input per operation; the occurrences of a call
     /// replay one record each, so a repeated call still runs each time.
-    fn replay(&mut self, call: &DeferredCustomCall) -> Option<usize> {
+    /// The call at the cursor, which an attempt repeating the order of the
+    /// last one finds, is checked first; each other completed call searched
+    /// is charged to `charge` before it is compared, as work of the
+    /// evaluation.
+    fn replay(
+        &mut self,
+        call: &DeferredCustomCall,
+        mut charge: impl FnMut() -> std::result::Result<(), function::Error>,
+    ) -> std::result::Result<Option<usize>, function::Error> {
         let unreplayed = |completed: &CompletedCustomCall| {
             completed.replayed.is_none() && *completed.call == *call
         };
-        let index = if self.completed.get(self.cursor).is_some_and(unreplayed) {
-            self.cursor
-        } else {
-            self.completed.iter().position(unreplayed)?
-        };
-        self.mark_replayed(index);
-        Some(index)
+        if self.completed.get(self.cursor).is_some_and(unreplayed) {
+            let index = self.cursor;
+            self.mark_replayed(index);
+            return Ok(Some(index));
+        }
+        for index in 0..self.completed.len() {
+            if index == self.cursor {
+                continue;
+            }
+            charge()?;
+            if unreplayed(&self.completed[index]) {
+                self.mark_replayed(index);
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
     }
 
     fn mark_replayed(&mut self, index: usize) {
@@ -869,12 +886,12 @@ impl CustomCallSession {
     /// takes an equal one in its place. Without an equal one left, an
     /// occurrence of the call has no run of its own: nothing is passed over,
     /// and `false` tells the attempt to prepare the value again.
-    fn pass_over(&self, calls: Range<usize>) -> bool {
+    fn pass_over(&self, calls: Range<usize>, meter: &mut Meter) -> Result<bool> {
         let mut state = self.state.borrow_mut();
         // Inside an unreached preparation nothing is replayed: the kept value
         // is prepared again, and its calls suspend that preparation.
         if state.replays_withheld {
-            return false;
+            return Ok(false);
         }
         let from = state.replays;
         for kept in calls {
@@ -884,12 +901,31 @@ impl CustomCallSession {
                 continue;
             }
             let call = Rc::clone(&state.completed[index].call);
-            if state.replay(&call).is_none() {
-                state.release_replays(from);
-                return false;
+            // Each completed call compared is a unit of the evaluation's work.
+            let mut refused = None;
+            let replayed = state.replay(&call, || {
+                meter
+                    .charge(BudgetKind::XPathOperations, 1)
+                    .map_err(|error| {
+                        refused = Some(error);
+                        function::Error::Other {
+                            what: "work limit".into(),
+                        }
+                    })
+            });
+            match (replayed, refused) {
+                (Ok(Some(_)), _) => {}
+                (_, Some(error)) => {
+                    state.release_replays(from);
+                    return Err(error);
+                }
+                (Ok(None) | Err(_), None) => {
+                    state.release_replays(from);
+                    return Ok(false);
+                }
             }
         }
-        true
+        Ok(true)
     }
 
     fn fragment(&self, identity: u64) -> Option<Arc<Document>> {
@@ -953,6 +989,19 @@ impl function::Function for DeferredExtensionCall<'_> {
     }
 }
 
+/// Whether the attempt passes over the calls the kept value `reused`'s
+/// preparation replayed ([`CustomCallSession::pass_over`]); without a session
+/// there are none.
+fn passes_over(
+    custom_calls: Option<&CustomCallSession>,
+    reused: &KeptExtensionValue,
+    meter: &mut Meter,
+) -> Result<bool> {
+    custom_calls.map_or(Ok(true), |calls| {
+        calls.pass_over(reused.custom_calls.clone(), meter)
+    })
+}
+
 struct DeferredStylesheetFunction<'a> {
     paths: ProjectedPaths<'a>,
     name: &'a ExpandedName,
@@ -977,8 +1026,9 @@ impl function::Function for DeferredStylesheetFunction<'_> {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
         };
         let mut state = self.session.borrow_mut();
+        // Each completed call compared is a unit of the evaluation's work.
         if !state.replays_withheld
-            && let Some(index) = state.replay(&call)
+            && let Some(index) = state.replay(&call, || context.charge_work(1))?
         {
             return restore_sxd_value(&state.completed[index].result, context);
         }
@@ -1599,7 +1649,7 @@ impl Evaluator {
                 // yet, or at a deferred call: it is loaded or marked reached,
                 // and the arguments prepared again.
                 Err(error) => {
-                    if !self.resume_stopped_evaluation(reached, variables, meter)? {
+                    if !self.resume_stopped_evaluation(reached, variables, meter, custom_calls)? {
                         return Err(error);
                     }
                     continue;
@@ -1638,7 +1688,7 @@ impl Evaluator {
                         Err(error) => return Err(error),
                     }
                 };
-                if self.resume_stopped_evaluation(reached, augmented, meter)? {
+                if self.resume_stopped_evaluation(reached, augmented, meter, custom_calls)? {
                     Ok(None)
                 } else {
                     Ok(Some(value))
@@ -1665,6 +1715,7 @@ impl Evaluator {
         reached: &mut Vec<usize>,
         variables: &dyn VariableBindings,
         meter: &mut Meter,
+        custom_calls: Option<&CustomCallSession>,
     ) -> Result<bool> {
         let call = self.extension_deferral.reached.take();
         if !self.pending_document_requests.borrow().stopped {
@@ -1682,8 +1733,11 @@ impl Evaluator {
         // nothing it asked for is read. The runtime builds the index or
         // initializes the variable and evaluates the expression again, which
         // asks for what it actually reaches.
+        // A stylesheet function call a dynamic evaluation suspended at gave
+        // an empty result in its place in the same way.
         if self.pending_dynamic_key_request.borrow().is_some()
             || !self.pending_dynamic_variables.is_empty()
+            || custom_calls.is_some_and(CustomCallSession::suspended)
         {
             *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
             return Ok(false);
@@ -2120,9 +2174,10 @@ impl Evaluator {
             // completed value is this call's.
             // A kept value whose stylesheet function calls another occurrence
             // already replayed is prepared again, so each occurrence runs.
-            let reused = kept.get_mut(index).and_then(Option::take).filter(|reused| {
-                custom_calls.is_none_or(|calls| calls.pass_over(reused.custom_calls.clone()))
-            });
+            let reused = match kept.get_mut(index).and_then(Option::take) {
+                Some(reused) if passes_over(custom_calls, &reused, meter)? => Some(reused),
+                _ => None,
+            };
             let (value, custom_replayed, keepable) = if let Some(reused) = reused {
                 (reused.value, reused.custom_calls, true)
             } else {
@@ -3232,6 +3287,7 @@ impl Evaluator {
                     pending: &self.pending_document_requests,
                     uses: &self.document_uses,
                     node_base_uris: &self.node_base_uris,
+                    unreached: &self.extension_deferral.unreached,
                 },
             );
         }
@@ -3802,6 +3858,7 @@ impl Evaluator {
         }
         let root_node = SourceNode::Node(logical_root);
         let evaluation_node = if uses_current { node } else { &root_node };
+        let document_uses = self.document_uses.get();
         if let Err(error) = meter.charge(BudgetKind::XPathEvaluations, 1) {
             if let Some((_, key_owned_bytes)) = cache_key {
                 meter.release_owned_bytes(key_owned_bytes);
@@ -3834,6 +3891,15 @@ impl Evaluator {
             }
             return Ok(false);
         }
+        // A selection that used a resolver's resource is authorized again on
+        // its next use, as a cached document() hit is: it is not kept.
+        let cache_key = match cache_key {
+            Some((_, key_owned_bytes)) if self.document_uses.get() != document_uses => {
+                meter.release_owned_bytes(key_owned_bytes);
+                None
+            }
+            cache_key => cache_key,
+        };
         if let XPathValue::NodeSet(nodes) = value {
             let matches = nodes.contains(node);
             if let Some((cache_key, key_owned_bytes)) = cache_key {
@@ -9329,6 +9395,9 @@ struct DocumentFunction<'a, R: Resolver + ?Sized> {
     node_base_uris: &'a RefCell<HashMap<Vec<usize>, Option<String>>>,
     static_base_uri: Option<&'a str>,
     static_document: StylesheetDocumentId,
+    /// How many extension calls are being prepared that the evaluation is
+    /// not yet known to reach ([`ExtensionDeferral::unreached`]).
+    unreached: &'a Cell<usize>,
 }
 
 fn authorize_document_request<R: Resolver + ?Sized>(
@@ -10367,6 +10436,9 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
         result: &mut nodeset::Nodeset<'d>,
     ) -> std::result::Result<(), function::Error> {
         let mut pending = false;
+        // In the set's own order: every cached member is authorized, a miss
+        // queued before it or not, so whichever order the set takes, a
+        // revocation is reported before any member is read.
         for node in nodes {
             let path = self.paths.path(&node, context)?;
             let (base_uri, logical_document) = match base_selection {
@@ -10425,7 +10497,13 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
         result: Option<&mut nodeset::Nodeset<'d>>,
         request: DocumentRequest,
     ) -> std::result::Result<bool, function::Error> {
-        let Some(cached) = roots.get(&request) else {
+        // A resolver's cached resource is authorized only for a use the
+        // evaluation reaches: inside an extension call it is not known to
+        // reach, a hit waits as a miss does, and defers the call.
+        let cached = roots
+            .get(&request)
+            .filter(|_| request.empty_document.is_some() || self.unreached.get() == 0);
+        let Some(cached) = cached else {
             let mut pending = self.pending.borrow_mut();
             if !pending.items.contains(&request) {
                 let capacity = pending.items.capacity();

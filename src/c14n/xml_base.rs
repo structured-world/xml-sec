@@ -788,8 +788,17 @@ fn remove_dot_segments_in<S: Scratch>(
         result.append(segment)?;
     }
 
-    // If the input path ended with /. or /.., ensure trailing slash
-    if (path.ends_with("/.") || path.ends_with("/..")) && result.last_byte() != Some(b'/') {
+    // If the input path ended with /. or /.., ensure trailing slash. A
+    // relative path awaiting a later merge that its dot segments emptied
+    // names the directory it started in and stays relative: a slash alone
+    // would make it the root. A scheme's path is final, as section 5.2.4
+    // writes it.
+    let directory = path.ends_with("/.") || path.ends_with("/..");
+    let unterminated = match result.last_byte() {
+        Some(last) => last != b'/',
+        None => is_absolute || !preserve_unmatched_parents,
+    };
+    if directory && unterminated {
         result.append("/")?;
     }
 
@@ -1109,6 +1118,21 @@ mod tests {
         // Relative paths: unmatched ".." segments must be preserved
         assert_eq!(remove_dot_segments("../../a"), "../../a");
         assert_eq!(remove_dot_segments("foo/../../bar"), "../bar");
+    }
+
+    #[test]
+    fn a_relative_path_popped_to_nothing_stays_relative() {
+        // `a/` refined by `..` names the directory the chain started in,
+        // which is no root: a module named relative to it keeps its relative
+        // key rather than becoming `/module.xsl`.
+        assert_eq!(remove_dot_segments("a/.."), "");
+        assert_eq!(resolve_uri("a/", ".."), "");
+        assert_eq!(
+            resolve_uri(&resolve_uri("a/", ".."), "module.xsl"),
+            "module.xsl"
+        );
+        assert_eq!(remove_dot_segments("a/b/../x"), "a/x");
+        assert_eq!(remove_dot_segments("/a/.."), "/");
     }
 
     // ── has_scheme tests ─────────────────────────────────────────────

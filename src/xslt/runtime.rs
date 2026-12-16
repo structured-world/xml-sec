@@ -2899,12 +2899,6 @@ impl<'a> Execution<'a> {
             ApplyFrame::new(position, size, depth),
             current_precedence,
         )?;
-        if outer_base.is_some() {
-            // The base before the element's own serves the sets alone: an
-            // xml:base its content writes refines the creating instruction's
-            // base (XSLT 1.0 section 3.2), as without the sets.
-            self.release_creating_base(id);
-        }
         let is_base = |name: &ExpandedName| {
             name.namespace.as_deref() == Some(XML_NAMESPACE) && name.local == "base"
         };
@@ -2931,11 +2925,23 @@ impl<'a> Execution<'a> {
                 counted,
             )?;
         }
-        if outer_base.is_some() && writes_base {
-            // The literal xml:base replaced the set's: the element's base is
-            // the one compiled with it again. An alias that moved the literal
-            // out of the XML namespace left the set's in place.
-            self.restore_static_base(id, base_uri)?;
+        if outer_base.is_some() {
+            // The base before the element's own served the sets and the
+            // literal attributes that replace their xml:base. An xml:base the
+            // content writes refines the creating instruction's base (XSLT 1.0
+            // section 3.2), as without the sets.
+            if writes_base {
+                // The literal xml:base replaced the set's: the element's base
+                // is the one compiled with it again, which the content refines.
+                self.restore_static_base(id, base_uri)?;
+                self.release_creating_base(id);
+            } else {
+                // An alias moved the literal out of the XML namespace and left
+                // the set's xml:base in place; the instruction's base, which
+                // the literal xml:base is part of in the stylesheet, is still
+                // the one the content refines.
+                self.keep_creating_base(id, base_uri)?;
+            }
         }
         Ok(())
     }

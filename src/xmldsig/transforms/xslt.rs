@@ -2110,6 +2110,11 @@ impl<'b> Grant<'b> {
         let caller = || refusal("the caller refused the stylesheet resource");
         match self.access.refusal() {
             None => outcome,
+            // A refusal of one resource, for its location or as XML input,
+            // fails this transform and ends no other read: another
+            // Reference's stylesheet, or a later part of a split chain, still
+            // reads what the policy admits. Only a limit or the caller ends
+            // the operation's reads (`ReadsEnded`).
             Some(Refusal::Location) => Err(refusal(
                 "the stylesheet resource's location is not permitted",
             )),

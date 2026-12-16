@@ -3918,48 +3918,102 @@ impl StaticBases {
         bases.entries.try_reserve(declaring).map_err(|error| {
             Error::Static(format!("failed to reserve xml:base storage: {error}"))
         })?;
-        for element in document.descendants().filter(roxmltree::Node::is_element) {
-            let Some(reference) = element.attribute((XML_NS, "base")) else {
+        // Depth first, each element's nearest declared base carried down to its
+        // children, so no declaration searches its ancestors again. The open
+        // frames are held in the workspace while the walk runs.
+        let mut frames = Vec::new();
+        let mut frames_owned = 0;
+        let walked = bases.walk(document, module_base, &mut frames, &mut frames_owned, state);
+        drop(frames);
+        state.release_owned(frames_owned);
+        walked?;
+        Ok(bases)
+    }
+
+    /// Resolves every `xml:base` of `document` in document order, keeping
+    /// the open elements' inherited bases in `frames`, whose storage
+    /// `frames_owned` counts.
+    fn walk<'a, 'input>(
+        &mut self,
+        document: &'a roxmltree::Document<'input>,
+        module_base: Option<&str>,
+        frames: &mut Vec<StaticBaseFrame<'a, 'input>>,
+        frames_owned: &mut usize,
+        state: &mut CompileState,
+    ) -> Result<()> {
+        push_frame(
+            frames,
+            (document.root().children(), None),
+            frames_owned,
+            state,
+        )?;
+        while let Some((children, inherited)) = frames.last_mut() {
+            let Some(element) = children.next() else {
+                frames.pop();
                 continue;
             };
-            let inherited = element
-                .parent()
-                .and_then(|parent| bases.nearest(parent))
-                .map(|(base, components)| (Arc::clone(base), *components));
-            let (base, inherited_components) = match &inherited {
-                Some((base, components)) => (Some(&**base), *components),
-                None => (module_base, bases.module_components),
+            if !element.is_element() {
+                continue;
+            }
+            let inherited = inherited.clone();
+            let own = match element.attribute((XML_NS, "base")) {
+                Some(reference) => Some(self.resolve_declaration(
+                    element.id(),
+                    reference,
+                    inherited.as_ref(),
+                    module_base,
+                    state,
+                )?),
+                None => inherited,
             };
-            let components = ParseWork::refined_xml_base_components(
-                inherited_components,
-                state.budget.xml_base.components,
-            )?;
-            // Admitted before the URI is built, then settled to its length.
-            let bound = super::resolver::resolved_uri_bound(base, reference)
-                .ok_or_else(|| state.workspace().overflow())?;
-            state.charge_owned(bound)?;
-            let resolved = state
-                .parse_work
-                .resolve_xml_base(base, reference, components)
-                .and_then(|resolved| match resolved.len().checked_sub(bound) {
-                    None => {
-                        state.release_owned(bound - resolved.len());
-                        Ok(resolved)
-                    }
-                    Some(excess) => state.charge_owned(excess).map(|()| resolved),
-                });
-            let resolved = match resolved {
-                Ok(resolved) => resolved,
-                Err(error) => {
-                    state.release_owned(bound);
-                    return Err(error);
-                }
-            };
-            bases
-                .entries
-                .insert(element.id(), (Arc::from(resolved), components));
+            push_frame(frames, (element.children(), own), frames_owned, state)?;
         }
-        Ok(bases)
+        Ok(())
+    }
+
+    /// Resolves the `xml:base` `reference` of `element` against the base it
+    /// inherits, records it, and returns it for the element's children.
+    fn resolve_declaration(
+        &mut self,
+        element: roxmltree::NodeId,
+        reference: &str,
+        inherited: Option<&(Arc<str>, usize)>,
+        module_base: Option<&str>,
+        state: &mut CompileState,
+    ) -> Result<(Arc<str>, usize)> {
+        let (base, inherited_components) = match inherited {
+            Some((base, components)) => (Some(&**base), *components),
+            None => (module_base, self.module_components),
+        };
+        let components = ParseWork::refined_xml_base_components(
+            inherited_components,
+            state.budget.xml_base.components,
+        )?;
+        // Admitted before the URI is built, then settled to its length.
+        let bound = super::resolver::resolved_uri_bound(base, reference)
+            .ok_or_else(|| state.workspace().overflow())?;
+        state.charge_owned(bound)?;
+        let resolved = state
+            .parse_work
+            .resolve_xml_base(base, reference, components)
+            .and_then(|resolved| match resolved.len().checked_sub(bound) {
+                None => {
+                    state.release_owned(bound - resolved.len());
+                    Ok(resolved)
+                }
+                Some(excess) => state.charge_owned(excess).map(|()| resolved),
+            });
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                state.release_owned(bound);
+                return Err(error);
+            }
+        };
+        let entry = (Arc::<str>::from(resolved), components);
+        self.entries
+            .insert(element, (Arc::clone(&entry.0), components));
+        Ok(entry)
     }
 
     /// The entry of `node` or of its nearest ancestor that has one.
@@ -3987,6 +4041,30 @@ impl StaticBases {
             },
         }
     }
+}
+
+/// An open element of the static-base walk: its children still to visit and
+/// the nearest base they inherit.
+type StaticBaseFrame<'a, 'input> = (roxmltree::Children<'a, 'input>, Option<(Arc<str>, usize)>);
+
+/// Pushes `frame`, charging the walk's storage as it grows.
+fn push_frame<'a, 'input>(
+    frames: &mut Vec<StaticBaseFrame<'a, 'input>>,
+    frame: StaticBaseFrame<'a, 'input>,
+    frames_owned: &mut usize,
+    state: &mut CompileState,
+) -> Result<()> {
+    if frames.len() == frames.capacity() {
+        let additional = frames.capacity().max(4);
+        let bytes = additional * std::mem::size_of::<StaticBaseFrame<'a, 'input>>();
+        state.charge_owned(bytes)?;
+        *frames_owned += bytes;
+        frames.try_reserve_exact(additional).map_err(|error| {
+            Error::Static(format!("failed to reserve xml:base walk storage: {error}"))
+        })?;
+    }
+    frames.push(frame);
+    Ok(())
 }
 
 /// Opens `document` for compilation under `module_base`: its static bases are

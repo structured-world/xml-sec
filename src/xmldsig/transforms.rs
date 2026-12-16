@@ -1992,11 +1992,18 @@ pub struct ChainUsage {
     /// Octets of external resources the operation read, its stylesheets'
     /// reads included, of `max_external_resource_total_bytes`.
     pub external_resource_bytes: usize,
+    /// Octets the caller supplied up front that the operation has not read
+    /// yet: the total holds them, so a stylesheet of a later part reads
+    /// within what they leave, as it would in one call.
+    pub reserved_external_resource_bytes: usize,
     /// Octets the operation's `xml:base` resolutions produced, of
     /// `max_xml_base_resolution_bytes`.
     pub xml_base_bytes: usize,
-    /// How the operation's external reads ended: a refusal in one part ends
-    /// the reads of every later part, as it would in one call.
+    /// How the operation's external reads ended: an external-resource limit
+    /// refusal, or the caller's refusal of a stylesheet's read, in one part
+    /// ends the reads of every later part, as it would in one call. A refusal
+    /// of one resource (its location, or its size as XML input) ends no
+    /// other read, in one call or across parts.
     pub reads_ended: ReadsEnded,
 }
 
@@ -2123,6 +2130,8 @@ pub fn execute_transforms_resuming<'a>(
     }
     external.charge_total(spent.external_resource_bytes);
     external.resume_ended(spent.reads_ended);
+    #[cfg(feature = "xslt")]
+    external.resume_reserved(spent.reserved_external_resource_bytes);
     let options = TransformOptions::default()
         .opc_relationship_edition(permissions.opc_relationship_edition)
         .relationship_target_mode_semantics(permissions.relationship_target_mode_semantics)
@@ -2161,6 +2170,7 @@ pub fn execute_transforms_resuming<'a>(
         #[cfg(not(feature = "xslt"))]
         xslt: spent.xslt,
         external_resource_bytes: external.used_total(),
+        reserved_external_resource_bytes: spent.reserved_external_resource_bytes,
         xml_base_bytes: budget.xml_base_resolution.consumed(),
         reads_ended: external.ended(),
     };

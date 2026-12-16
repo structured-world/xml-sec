@@ -106,6 +106,46 @@ fn a_slashless_base_still_removes_dot_segments() {
 }
 
 #[test]
+fn a_reference_without_a_base_still_removes_dot_segments() {
+    // A source keyed by the resolved URI finds a dotted spelling with no base
+    // as it does with one (RFC 3986 section 5.2.4); a network path keeps its
+    // authority apart from the path.
+    assert_eq!(
+        resolve_uri_reference(None, "/styles/./part.xsl"),
+        "/styles/part.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(None, "//server/a/../x.xml"),
+        "//server/x.xml"
+    );
+    assert_eq!(resolve_uri_reference(None, "sub/../part.xsl"), "part.xsl");
+    assert_eq!(resolve_uri_reference(None, "#part"), "#part");
+}
+
+#[test]
+fn a_relative_first_segment_with_a_colon_keeps_its_dot() {
+    // RFC 3986 section 4.2: a relative path whose first segment holds a colon
+    // must start with `./`, or it reads as a scheme and leaves the class of a
+    // relative reference.
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "./notes:2026.xml"),
+        "./notes:2026.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "sub/../notes:2026.xml"),
+        "./notes:2026.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "./part.xsl"),
+        "part.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "./sub/a:b.xml"),
+        "sub/a:b.xml"
+    );
+}
+
+#[test]
 fn a_network_path_keeps_its_authority() {
     // RFC 3986 sections 5.2.2 and 5.2.4: the authority of a scheme-less base
     // or reference is no path segment; only the path loses its dot segments.
