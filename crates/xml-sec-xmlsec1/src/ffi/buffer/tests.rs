@@ -390,7 +390,7 @@ fn a_capped_base64_node_read_allocates_for_its_input() {
         let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
         let root = xsDocGetRootElement(doc);
         assert_eq!(
-            super::xmlSecBufferBase64NodeContentReadWithMaxSize(buf.0, root, 1 << 50),
+            super::xmlSecBufferBase64NodeContentReadWithMaxSize(buf.0, root, usize::MAX),
             0
         );
         xsFreeDoc(doc);

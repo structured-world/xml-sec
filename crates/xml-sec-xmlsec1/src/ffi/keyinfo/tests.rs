@@ -168,27 +168,39 @@ fn an_empty_reference_uri_reaches_the_core() {
     // `URI=""` is a URI reference to the whole document (RFC 3986 section
     // 4.4), which the core reads; only an absent URI is refused before any
     // dereference, so the empty one is never reported as a missing attribute.
+    // The absent one shows that each element reaches its own reader.
     // SAFETY: a context created and destroyed here.
     unsafe {
         assert_eq!(xmlSecKeyDataIdsInit(), 0);
         let ctx = xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
         let enabled = &raw mut (*ctx).enabled_key_data;
-        let retrieval = crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass();
-        assert_eq!(xmlSecPtrListAdd(enabled, retrieval.cast_mut().cast()), 0);
-        for element in [
-            "<RetrievalMethod URI=\"\"/>",
-            "<dsig11:KeyInfoReference URI=\"\"/>",
+        for klass in [
+            crate::ffi::keysdata::xmlSecKeyDataRetrievalMethodGetKlass(),
+            crate::ffi::keysdata::xmlSecKeyDataKeyInfoReferenceGetKlass(),
         ] {
-            let (_, reasons) = read_reported(
-                &format!(
-                    "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
-                     xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\">{element}</KeyInfo>"
-                ),
-                ctx,
-            );
+            assert_eq!(xmlSecPtrListAdd(enabled, klass.cast_mut().cast()), 0);
+        }
+        for name in ["RetrievalMethod", "dsig11:KeyInfoReference"] {
+            let reasons = |attributes: &str| {
+                read_reported(
+                    &format!(
+                        "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\" \
+                         xmlns:dsig11=\"http://www.w3.org/2009/xmldsig11#\">\
+                         <{name}{attributes}/></KeyInfo>"
+                    ),
+                    ctx,
+                )
+                .1
+            };
+            let absent = reasons("");
             assert!(
-                !reasons.contains(&errors::R_INVALID_NODE_ATTRIBUTE),
-                "{element}: {reasons:?}"
+                absent.contains(&errors::R_INVALID_NODE_ATTRIBUTE),
+                "{name} without URI: {absent:?}"
+            );
+            let empty = reasons(" URI=\"\"");
+            assert!(
+                !empty.contains(&errors::R_INVALID_NODE_ATTRIBUTE),
+                "{name} URI=\"\": {empty:?}"
             );
         }
         xmlSecKeyInfoCtxDestroy(ctx);
