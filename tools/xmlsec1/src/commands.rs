@@ -2022,8 +2022,14 @@ fn mapped_uri<'o>(
             "duplicate --url-map for {uri}"
         )));
     }
+    // The key is matched as written and never percent-decoded, as the
+    // operation that reads it is told (`PlainPathReading::AsWritten`).
     Ok(classes
-        .is_none_or(|classes| classes.classes().allows(uri))
+        .is_none_or(|classes| {
+            classes
+                .classes()
+                .allows_read(uri, PlainPathReading::AsWritten)
+        })
         .then_some(uri))
 }
 

@@ -591,6 +591,12 @@ impl<'a> ExternalResourceContext<'a> {
         self
     }
 
+    /// The reading [`Self::with_plain_path_reading`] set.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) const fn plain_path_reading(&self) -> super::PlainPathReading {
+        self.plain_path_reading
+    }
+
     pub(crate) fn is_configured(&self) -> bool {
         self.resources.is_some()
     }
@@ -886,6 +892,12 @@ impl<'a> UriReferenceResolver<'a> {
     pub(crate) fn with_plain_path_reading(mut self, reading: super::PlainPathReading) -> Self {
         self.plain_path_reading = reading;
         self
+    }
+
+    /// How the caller's reader opens a reference without a scheme, for the
+    /// location checks of key references outside this resolver.
+    pub(crate) const fn plain_path_reading(&self) -> super::PlainPathReading {
+        self.plain_path_reading
     }
 
     /// Refuses a reference resource at a location the policy does not admit,

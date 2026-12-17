@@ -326,6 +326,31 @@ fn a_mapping_outside_the_listed_reference_classes_is_left_out() {
 }
 
 #[test]
+fn an_escaped_mapping_name_stays_local() {
+    // A --url-map key is matched as written, so `%5C%5Creport.xml` is a local
+    // name under `local` on every platform; read as percent-decoded it would
+    // be a UNC path on Windows and its file would be left out there.
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("report");
+    fs::write(&file, b"abc").unwrap();
+    let request = invocation(&[
+        "xmlsec1",
+        "verify",
+        "--enabled-reference-uris",
+        "local",
+        "--url-map:%5C%5Creport.xml",
+        file.to_str().unwrap(),
+    ]);
+    let mut budget = ExternalMaterialBudget::new(1 << 20);
+    let map =
+        load_mapped_reference_resources(&request, &ResourcePolicy::default(), &mut budget).unwrap();
+    assert_eq!(
+        map.into_keys().collect::<Vec<_>>(),
+        ["%5C%5Creport.xml".to_owned()]
+    );
+}
+
+#[test]
 fn the_command_reads_xml_as_the_compatible_profile_does() {
     // The command runs under the XmlSecCompatible profile: X509 lookup names
     // in libxmlsec1's syntax and a DHKeyValue without Q are read as that

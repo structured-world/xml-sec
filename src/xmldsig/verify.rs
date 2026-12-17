@@ -637,10 +637,27 @@ impl UriTypeSet {
     /// an external URI its location.
     #[must_use]
     pub fn allows(self, uri: &str) -> bool {
+        self.allows_read(uri, PlainPathReading::PercentDecoded)
+    }
+
+    /// [`Self::allows`] for a reader that opens a reference without a scheme
+    /// by `reading`, which decides an external URI's location
+    /// ([`ExternalUriLocation::of_read`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::{PlainPathReading, UriTypeSet};
+    ///
+    /// let local = UriTypeSet::SAME_DOCUMENT.with_external_locations(true, false);
+    /// assert!(local.allows_read("%5C%5Creport.xml", PlainPathReading::AsWritten));
+    /// ```
+    #[must_use]
+    pub fn allows_read(self, uri: &str, reading: PlainPathReading) -> bool {
         match classify_uri(uri) {
             UriClass::Empty => self.allows_empty(),
             UriClass::SameDocument => self.allows_same_document(),
-            UriClass::External => self.allows_location(ExternalUriLocation::of(uri)),
+            UriClass::External => self.allows_location(ExternalUriLocation::of_read(uri, reading)),
         }
     }
 
@@ -4689,6 +4706,11 @@ trait KeyInfoReferencePolicy {
     fn resources(&self) -> &crate::policy::ResourcePolicy;
     fn xml(&self) -> &crate::policy::XmlInputPolicy;
     fn key_info_reference_uris(&self) -> UriTypeSet;
+    /// Whether the key reference classes admit `uri` for a reader that
+    /// opens a plain path by `reading`.
+    fn admits_key_info_reference(&self, uri: &str, reading: PlainPathReading) -> bool {
+        self.key_info_reference_uris().allows_read(uri, reading)
+    }
     fn retrieval_method_uris(&self) -> UriTypeSet;
     fn key_info_reference_source_enabled(&self) -> bool;
     /// Whether a `KeyInfoReference` the policy does not enable is skipped
@@ -5158,7 +5180,10 @@ fn materialize_key_info_visit<P: KeyInfoReferencePolicy>(
             }
             .into());
         }
-        if !context.policy.key_info_reference_uris().allows(&uri) {
+        if !context
+            .policy
+            .admits_key_info_reference(&uri, resolver.plain_path_reading())
+        {
             return Err(crate::policy::PolicyViolation::Uri {
                 operation: "KeyInfoReference",
                 reason: "URI class is disabled",
@@ -5397,10 +5422,9 @@ fn record_probe_encapsulation<P: KeyInfoReferencePolicy>(
 }
 
 fn resolve_probe_uri<P: KeyInfoReferencePolicy>(
-    child: Node<'_, '_>,
-    uri: &str,
+    (child, uri): (Node<'_, '_>, &str),
     context: &ProbeContext<'_, P>,
-    materializing: bool,
+    (materializing, reading): (bool, PlainPathReading),
     execution: &TransformExecutionBudget,
 ) -> Result<Option<String>, DsigError> {
     let Some((policy, _)) = context.external else {
@@ -5418,7 +5442,7 @@ fn resolve_probe_uri<P: KeyInfoReferencePolicy>(
     .map_err(|error| {
         ReferenceProcessingError::UriDereference(super::uri::map_xml_base_resolution_error(error))
     })?;
-    if !policy.key_info_reference_uris().allows(&resolved) {
+    if !policy.admits_key_info_reference(&resolved, reading) {
         if materializing {
             return Err(crate::policy::PolicyViolation::Uri {
                 operation: "KeyInfoReference",
@@ -5462,10 +5486,12 @@ fn visit_external_encapsulation<P: KeyInfoReferencePolicy>(
         return Ok(false);
     };
     let Some(absolute_uri) = resolve_probe_uri(
-        child,
-        uri,
+        (child, uri),
         context,
-        state.materialization.is_some(),
+        (
+            state.materialization.is_some(),
+            resolver.plain_path_reading(),
+        ),
         execution,
     )?
     else {
@@ -5672,7 +5698,7 @@ fn visit_encapsulation<P: KeyInfoReferencePolicy>(
         // https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-KeyInfoReference
         if state.materialization.is_some()
             && let Some((policy, _)) = external
-            && !policy.key_info_reference_uris().allows(uri)
+            && !policy.admits_key_info_reference(uri, resolver.plain_path_reading())
         {
             return Err(crate::policy::PolicyViolation::Uri {
                 operation: "KeyInfoReference",
@@ -6105,7 +6131,7 @@ fn materialize_raw_certificate<P: KeyInfoReferencePolicy>(
             reason: "raw X509 RetrievalMethod requires an untransformed external URI",
         });
     }
-    if !allowed_uri_types.allows(&resolved_uri) {
+    if !allowed_uri_types.allows_read(&resolved_uri, resolver.plain_path_reading()) {
         return Err(crate::policy::PolicyViolation::Uri {
             operation: "verification",
             reason: "retrieval method URI class is not permitted",
@@ -6192,7 +6218,7 @@ fn materialize_x509_data<P: KeyInfoReferencePolicy>(
     let candidate_work = &mut *usage.candidate_work;
     let total_binary_len = &mut *usage.total_binary_len;
     let outcome = &mut *usage.outcome;
-    if !allowed_uri_types.allows(&resolved_uri) {
+    if !allowed_uri_types.allows_read(&resolved_uri, resolver.plain_path_reading()) {
         return Err(crate::policy::PolicyViolation::Uri {
             operation: "verification",
             reason: "retrieval method URI class is not permitted",
