@@ -141,8 +141,10 @@ fn xpath_namespace_copies_and_reference_conversion_are_charged() {
             .expect("namespace copy size fits the workspace"),
         copy_bytes
     );
-    let first = Pattern::new("p:a", node, workspace).expect("first pattern and namespace copy fit");
-    let second = Pattern::new("p:b", node, workspace)
+    let context = (None, StylesheetDocumentId::PRINCIPAL);
+    let first = Pattern::new("p:a", node, context.clone(), workspace)
+        .expect("first pattern and namespace copy fit");
+    let second = Pattern::new("p:b", node, context, workspace)
         .expect("second pattern and namespace copy fit alongside the first");
     assert_eq!(
         retained.get(),
@@ -338,34 +340,73 @@ fn xpath_compile_workspace_precedes_validation_and_is_released() {
 
 #[test]
 fn xpath_compile_workspace_covers_patterns_keys_and_avts() {
-    // Direct Pattern/Expression constructors and context-based AVTs must share the gate.
-    for body in [
-        r#"<xsl:template match="child :: item[count( * )]"/>"#,
-        r#"<xsl:key name="k" match="item" use="count( * )"/>"#,
-        r#"<xsl:template match="/"><out value="{count( * )}"/></xsl:template>"#,
-        r#"<xsl:template match="/"><xsl:number count="child :: item"/></xsl:template>"#,
-    ] {
-        let xml = format!(
-            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">{body}</xsl:stylesheet>"#
+    // Direct Pattern/Expression constructors and context-based AVTs must share
+    // the gate: each body needs more workspace than the same body with a
+    // trivial expression of the same length in its place, which differs from
+    // it only in what compiling its XPath holds. The expression is large
+    // enough that compiling it is the compile's peak.
+    // Wide rather than deep, within the compile's depth limit.
+    let sum = format!("concat(1{})", ",1".repeat(300));
+    let one = format!("{:<width$}", "1", width = sum.len());
+    let forms = |expression: &str| {
+        [
+            format!(r#"<xsl:template match="item[{expression}]"/>"#),
+            format!(r#"<xsl:key name="k" match="item" use="{expression}"/>"#),
+            format!(r#"<xsl:template match="/"><out value="{{{expression}}}"/></xsl:template>"#),
+            format!(
+                r#"<xsl:template match="/"><xsl:number count="item[{expression}]"/></xsl:template>"#
+            ),
+        ]
+    };
+    for (body, trivial) in forms(&sum).into_iter().zip(forms(&one)) {
+        let (body, trivial) = (body.as_str(), trivial.as_str());
+        assert_eq!(body.len(), trivial.len());
+        let stylesheet = |body: &str| {
+            format!(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">{body}</xsl:stylesheet>"#
+            )
+        };
+        let least = least_compile_workspace(&stylesheet(body));
+        let trivial_least = least_compile_workspace(&stylesheet(trivial));
+        assert!(
+            least > trivial_least,
+            "{body} compiles in {least}, its trivial form in {trivial_least}"
         );
-        let document = roxmltree::Document::parse(&xml).expect("XML parses");
-        let required =
-            parser_workspace_bytes(&xml) + estimate_compiled_owned_bytes(&document, None);
         assert!(matches!(
             Compiler::new(
                 Arc::new(crate::NoResolver),
-                CompileBudget::new(xml.len(), 0, 32, required),
-            ).compile(&xml, None),
-            Err(Error::Budget { kind: BudgetKind::OwnedBytes, actual, .. })
-                if actual > required
+                CompileBudget::new(stylesheet(body).len(), 0, 32, least - 1),
+            )
+            .compile(&stylesheet(body), None),
+            Err(Error::Budget {
+                kind: BudgetKind::OwnedBytes,
+                ..
+            })
         ));
+    }
+}
+
+/// The least compile workspace `xml` compiles in.
+fn least_compile_workspace(xml: &str) -> usize {
+    let compiles = |workspace| {
         Compiler::new(
             Arc::new(crate::NoResolver),
-            CompileBudget::new(xml.len(), 0, 32, 4 << 20),
+            CompileBudget::new(xml.len(), 0, 32, workspace),
         )
-        .compile(&xml, None)
-        .expect("the same source compiles with sufficient workspace");
+        .compile(xml, None)
+        .is_ok()
+    };
+    let (mut low, mut high) = (0usize, 4usize << 20);
+    assert!(compiles(high), "ample workspace compiles {xml}");
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if compiles(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
     }
+    high
 }
 
 struct RepeatedIncludeResolver {
@@ -520,7 +561,7 @@ fn local_binding_index_reserves_and_releases_compile_workspace() {
         false,
         1,
         16,
-        None,
+        Rc::default(),
         StylesheetDocumentId::PRINCIPAL,
         workspace,
         UnboundPrefixLists::Reject,
@@ -545,7 +586,7 @@ fn local_binding_index_reserves_and_releases_compile_workspace() {
         false,
         1,
         16,
-        None,
+        Rc::default(),
         StylesheetDocumentId::PRINCIPAL,
         constrained,
         UnboundPrefixLists::Reject,
@@ -748,8 +789,7 @@ fn embedded_modules_charge_only_additional_ir_copies() {
         .descendants()
         .find(|node| node.attribute("id") == Some("target"))
         .expect("embedded module exists");
-    let additional_ir =
-        estimate_compiled_owned_bytes_for_nodes(embedded.descendants(), Some("memory:main.xsl"));
+    let additional_ir = estimate_compiled_owned_bytes_for_nodes(embedded.descendants());
     assert!(
         min_local - min_baseline < additional_ir / 2,
         "embedded include needs {min_local} owned bytes, unreferenced source needs {min_baseline}, IR estimate {additional_ir}"
@@ -1051,7 +1091,10 @@ fn expressions_on_one_node_share_their_namespace_snapshot() {
         false,
         0,
         8,
-        Some("memory:shared-base/"),
+        Rc::new(StaticBases {
+            module_base: Some(Arc::from("memory:shared-base/")),
+            ..StaticBases::default()
+        }),
         StylesheetDocumentId::PRINCIPAL,
         CompileWorkspace {
             limit: 16_384,
@@ -1206,7 +1249,7 @@ fn semantic_projection_reserves_the_second_parser_workspace() {
     let parsed = roxmltree::Document::parse(xml).expect("test stylesheet parses");
     let retained = xml
         .len()
-        .saturating_add(estimate_compiled_owned_bytes(&parsed, None));
+        .saturating_add(estimate_compiled_owned_bytes(&parsed));
     let parser_workspace = parser_workspace_bytes(xml);
     let mut state = CompileState::new(
         CompileBudget::new(
@@ -1219,7 +1262,7 @@ fn semantic_projection_reserves_the_second_parser_workspace() {
     );
 
     assert!(matches!(
-        parse_semantic_document_metered(xml, None, &mut state),
+        parse_semantic_document_metered(xml, (None, 0), &mut state),
         Err(Error::Budget {
             kind: BudgetKind::OwnedBytes,
             ..

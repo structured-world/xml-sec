@@ -7,13 +7,14 @@
 //! last call it runs the core's XSLT transform over the octets it received,
 //! under the policy of the run, and its output goes on down the chain.
 //!
-//! The core runs a stylesheet with no resolver: it reads no file, URL or
-//! directory and writes none, which is what libxmlsec1's own preferences
-//! (every option forbidden) ask for. [`initialize`] installs that block as the
-//! application-wide default for the library's lifetime, as libxmlsec1 does,
-//! and `xmlSecTransformXsltSetDefaultSecurityPrefs` takes from the caller's
-//! block what forbids; a check that would let a stylesheet reach a resource
-//! is reported and not taken, since nothing would honor it.
+//! A stylesheet reads a file or URL only as [`resources`] lets it: through
+//! the caller's input callbacks and added bytes, after the read check of the
+//! library's preference block, and where the policy admits the location.
+//! [`initialize`] installs the library's block, which forbids every option,
+//! as the application-wide default for the library's lifetime, as libxmlsec1
+//! does, and `xmlSecTransformXsltSetDefaultSecurityPrefs` takes the caller's
+//! checks into it. The core writes no file or directory, so a check that
+//! would let a stylesheet write is reported and not taken.
 
 use std::ffi::{c_char, c_int};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -42,6 +43,7 @@ use super::{
     xmlSecTransformDefaultPopBin, xmlSecTransformDefaultPushBin,
 };
 
+pub(crate) mod resources;
 #[cfg(test)]
 mod tests;
 
@@ -216,15 +218,28 @@ unsafe fn process(
     // SAFETY: by the caller's contract.
     let run_spent = unsafe { run_budget(ctx) };
     // Every stylesheet of the operation spends one allowance: this one starts
-    // from what the run's earlier ones (and its parser) spent.
-    let spent = ChainUsage {
+    // from what the run's earlier ones (its parser and external reads
+    // included) spent, and the core bounds and charges its reads.
+    let mut spent = ChainUsage {
         xml_parse_work_bytes: run_spent.xml_parse,
         xslt: run_spent.xslt,
+        external_resource_bytes: run_spent.external_resources,
+        // The operation's reservation of the bytes its runs have not read.
+        // SAFETY: the run's operation holds its reading.
+        supplied_reservation: run_spent
+            .supplied
+            .and_then(|supplied| unsafe { supplied.reservation() })
+            .cloned()
+            .unwrap_or_default(),
+        xml_base_bytes: run_spent.xml_base,
+        reads_ended: run_spent.reads_ended,
     };
+    // SAFETY: the run's supplied bytes are its operation's, held while it runs.
+    let source = unsafe { resources::source(run_spent.supplied) };
     let output = match pinned.of(side) {
-        policy::OperationPolicy::Verify(policy) => run(chain, input, policy, spent),
-        policy::OperationPolicy::Sign(policy) => run(chain, input, policy, spent),
-        policy::OperationPolicy::Decrypt(policy) => run(chain, input, policy, spent),
+        policy::OperationPolicy::Verify(policy) => run(chain, input, policy, &mut spent, &source),
+        policy::OperationPolicy::Sign(policy) => run(chain, input, policy, &mut spent, &source),
+        policy::OperationPolicy::Decrypt(policy) => run(chain, input, policy, &mut spent, &source),
         // XSLT is an XML Signature transform (libxmlsec1 marks it
         // xmlSecTransformUsageDSigTransform) and an encryption transforms no
         // document, so its policy permits none. A chain only learns that it
@@ -237,12 +252,21 @@ unsafe fn process(
             return None;
         }
     };
+    // What the stylesheet spent is the run's whether it succeeded or not.
+    run_spent.xml_parse = spent.xml_parse_work_bytes;
+    run_spent.xslt = spent.xslt;
+    run_spent.xml_base = spent.xml_base_bytes;
+    run_spent.external_resources = spent.external_resource_bytes;
+    run_spent.reads_ended = spent.reads_ended;
+    // A limit the core refused a read for ends the operation wherever its
+    // parts hand it back, a key lookup's fallback included.
+    if let Some((resource, maximum)) = spent.reads_ended.limit() {
+        run_spent.refused_by = run_spent.refused_by.or(Some(super::ctx::Limit {
+            name: resource,
+            max: maximum,
+        }));
+    }
     output
-        .map(|(output, usage)| {
-            run_spent.xml_parse = usage.xml_parse_work_bytes;
-            run_spent.xslt = usage.xslt;
-            output
-        })
         .map_err(|error| {
             // The core runs the stylesheet where libxmlsec1 calls libxslt;
             // its error, a policy refusal included, is the cause.
@@ -258,15 +282,17 @@ unsafe fn process(
 }
 
 /// The core's XSLT transform of `input` under `policy`, for an operation that
-/// has spent `spent`, with the operation's total after it. The stylesheet is
-/// the transform's parameter, so the document the chain runs in is an empty
-/// stand-in: the input octets are the source document.
+/// has spent `spent`, which becomes the operation's total after it; the
+/// stylesheet reads from `source`. The stylesheet is the transform's
+/// parameter, so the document the chain runs in is an empty stand-in: the
+/// input octets are the source document.
 fn run(
     chain: &[Transform; 1],
     input: &[u8],
     policy: &(impl xml_sec::document::XmlDocumentPolicy + TransformChainPolicy),
-    spent: ChainUsage,
-) -> Result<(Vec<u8>, ChainUsage), TransformError> {
+    spent: &mut ChainUsage,
+    source: &std::sync::Arc<dyn xml_sec::xmldsig::StylesheetResources>,
+) -> Result<Vec<u8>, TransformError> {
     let context = xml_sec::XmlDocument::parse("<Transform/>")
         .map_err(|error| TransformError::Xslt(error.to_string()))?;
     context.with_view(|view| {
@@ -276,6 +302,7 @@ fn run(
             chain,
             policy,
             spent,
+            Some(source),
         )
     })
 }
@@ -437,26 +464,38 @@ pub(crate) fn shutdown() {
     }
 }
 
-/// The options of `requested` whose check would let a stylesheet reach a
-/// resource: every check but forbid. A missing check leaves the library's
-/// forbidden one in place, as libxmlsec1 copies only the checks set.
+/// Whether a stylesheet's reads are what `option` decides: the core reads
+/// what a read check allows, through the caller's callbacks, and writes
+/// nothing.
+const fn reads(option: SecurityOption) -> bool {
+    matches!(
+        option,
+        SecurityOption::ReadFile | SecurityOption::ReadNetwork
+    )
+}
+
+/// The write options of `requested` whose check would let a stylesheet write
+/// a file, URL or directory: every check but forbid. A missing check leaves
+/// the library's forbidden one in place, as libxmlsec1 copies only the
+/// checks set.
 fn widening(requested: &SecurityPrefs) -> Vec<SecurityOption> {
     SecurityOption::ALL
         .into_iter()
         .filter(|option| {
-            matches!(
-                requested.get(*option),
-                Some(SecurityCheck::Allow | SecurityCheck::Custom(_))
-            )
+            !reads(*option)
+                && matches!(
+                    requested.get(*option),
+                    Some(SecurityCheck::Allow | SecurityCheck::Custom(_))
+                )
         })
         .collect()
 }
 
 /// `xmlSecTransformXsltSetDefaultSecurityPrefs`: takes the checks `sec`
-/// sets into the library's block. A forbidding check is what the block holds
-/// already; any other one would let a stylesheet read or write a file, URL or
-/// directory, which the core never does, so it is reported once, naming the
-/// options, and the block keeps forbidding them.
+/// sets into the library's block, as libxmlsec1 copies them. A read check is
+/// taken whatever it decides, and decides what a stylesheet reads; the core
+/// writes no file, URL or directory, so a write check that would allow it is
+/// reported once, naming the options, and the block keeps forbidding them.
 ///
 /// # Safety
 /// `sec` is null or a live block `xsNewSecurityPrefs` returned.
@@ -479,14 +518,15 @@ pub(crate) unsafe extern "C" fn xmlSecTransformXsltSetDefaultSecurityPrefs(
         let Some(requested) = (unsafe { prefs::read(sec) }) else {
             return;
         };
-        // libxmlsec1 copies every check set into its block; the forbidding
-        // ones are taken, so the block forbids an option the caller had
-        // allowed in it directly, and an unset option keeps the block's.
+        // libxmlsec1 copies every check set into its block, and an unset
+        // option keeps the block's. A read check is taken as set; of the
+        // write checks, the forbidding ones.
         let block = LIBRARY_PREFS.load(Ordering::Acquire);
         for option in SecurityOption::ALL {
-            if requested.get(option) == Some(SecurityCheck::Forbid) {
+            let check = requested.get(option);
+            if check.is_some() && (reads(option) || check == Some(SecurityCheck::Forbid)) {
                 // SAFETY: the library's own live block, checked above.
-                unsafe { (*block).set(option, Some(SecurityCheck::Forbid)) };
+                unsafe { (*block).set(option, check) };
             }
         }
         let refused = widening(&requested);
@@ -495,8 +535,8 @@ pub(crate) unsafe extern "C" fn xmlSecTransformXsltSetDefaultSecurityPrefs(
             errors::not_implemented(
                 here!("xmlSecTransformXsltSetDefaultSecurityPrefs"),
                 &format!(
-                    "{}: the library reads and writes no file, URL or directory for a \
-                     stylesheet, so these options keep xsSecurityForbid",
+                    "{}: the library writes no file, URL or directory for a stylesheet, \
+                     so these options keep xsSecurityForbid",
                     names.join(", ")
                 ),
             );

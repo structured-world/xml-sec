@@ -625,6 +625,9 @@ impl UriTypeSet {
         self
     }
 
+    /// Allow no URI class.
+    pub const NONE: Self = Self::new(false, false, false);
+
     /// Allow only same-document references (`""`, `#id`, `#xpointer(...)`).
     pub const SAME_DOCUMENT: Self = Self::new(true, true, false);
 
@@ -741,6 +744,8 @@ pub struct VerifyContext<'a> {
     signature_selection: SignatureSelection<'a>,
     id_attributes: &'a [crate::IdAttributeRegistration],
     caller_transforms: Option<&'a dyn super::caller::CallerTransforms>,
+    stylesheet_resources: Option<&'a Arc<dyn super::StylesheetResources>>,
+    reads_ended: super::ReadsEnded,
 }
 
 impl<'a> VerifyContext<'a> {
@@ -769,7 +774,17 @@ impl<'a> VerifyContext<'a> {
             signature_selection: SignatureSelection::UniqueDocumentSignature,
             id_attributes: &[],
             caller_transforms: None,
+            stylesheet_resources: None,
+            reads_ended: super::ReadsEnded::default(),
         }
+    }
+
+    /// Continue an operation whose earlier part (a key's `KeyInfo` read run
+    /// separately) ended its external reads as `ended`: a refusal there ends
+    /// this verification's reads too, as it would in one call.
+    pub fn reads_ended(mut self, ended: super::ReadsEnded) -> Self {
+        self.reads_ended = ended;
+        self
     }
 
     /// Run the transforms `callers` implements as steps of the signature's
@@ -777,6 +792,19 @@ impl<'a> VerifyContext<'a> {
     /// them and admitted by the policy as a built-in algorithm is.
     pub fn caller_transforms(mut self, callers: &'a dyn super::caller::CallerTransforms) -> Self {
         self.caller_transforms = Some(callers);
+        self
+    }
+
+    /// Let the stylesheets of the references' XSLT transforms read from
+    /// `source` (`xsl:import`, `xsl:include`, `document()`), at the external
+    /// locations the policy's
+    /// [`UriPolicy::stylesheet_resources`](crate::policy::UriPolicy::stylesheet_resources)
+    /// admits, within the operation's external-resource limits. A reference
+    /// is transformed only after the signature value verified, so a forged
+    /// signature makes the source read nothing. A key's `RetrievalMethod`
+    /// chain reads nothing from it.
+    pub fn stylesheet_resources(mut self, source: &'a Arc<dyn super::StylesheetResources>) -> Self {
+        self.stylesheet_resources = Some(source);
         self
     }
 
@@ -971,7 +999,7 @@ impl<'a> VerifyContext<'a> {
     /// use xml_sec::xmldsig::VerifyContext;
     /// use xml_sec::xmldsig::uri::LazyExternalResources;
     ///
-    /// let fetch = |_: &str, _: usize| None;
+    /// let fetch = |_: &str, _: usize| Err(0);
     /// let resources = LazyExternalResources::new(["urn:payload".to_owned()], &fetch);
     /// let _context = VerifyContext::new().lazy_external_resources(&resources);
     /// ```
@@ -1107,7 +1135,13 @@ impl<'a> VerifyContext<'a> {
     }
 
     fn transform_options(&self) -> TransformOptions<'_> {
-        TransformOptions::default()
+        let options = TransformOptions::default();
+        #[cfg(feature = "xslt")]
+        let options = options.stylesheet_resources(
+            self.stylesheet_resources,
+            self.policy.uris.stylesheet_resources,
+        );
+        options
             .id_attributes(self.id_attributes)
             .allow_internal_dtd(self.policy.xml.allow_internal_dtd)
             .xpath_here_semantics(self.policy.transforms.xpath_here_semantics)
@@ -1858,8 +1892,12 @@ impl<'a> VerificationOperationBudgets<'a> {
             &key_info_parse.certificates,
             utc_facts,
         );
-        let xpath_parse =
-            XPathSignatureParseBudget::for_execution(&policy.resources, policy.xml, &transforms);
+        let xpath_parse = XPathSignatureParseBudget::for_execution(
+            &policy.resources,
+            policy.xml,
+            policy.transforms.xslt_stylesheet_semantics,
+            &transforms,
+        );
         Self {
             key_info_parse: RefCell::new(key_info_parse),
             key_candidates: RefCell::new(key_candidates),
@@ -2124,6 +2162,14 @@ fn process_reference_with_options<C: VerificationCapture>(
             execution.transform_budget.charge_node_filter_work(1)
         })
         .map_err(ReferenceProcessingError::Transform)?;
+    // A stylesheet of the chain reads within the operation's external
+    // resource budget, which its references are read within.
+    #[cfg(feature = "xslt")]
+    let options = execution
+        .transform_options
+        .external_resource_budget(resolver.external_resource_budget());
+    #[cfg(not(feature = "xslt"))]
+    let options = execution.transform_options;
     // 3. Compute the digest while the final transform output is produced;
     // its bytes are retained only when the caller asked for them.
     let super::transforms::ReferenceDigest {
@@ -2134,7 +2180,7 @@ fn process_reference_with_options<C: VerificationCapture>(
         containing_signature,
         initial_data,
         &reference.transforms,
-        execution.transform_options,
+        options,
         execution.transform_budget,
         execution.transform_budget.xml_parse_work(),
         super::transforms::DigestRequest {
@@ -2367,7 +2413,10 @@ impl ReferenceProcessingError {
             | Self::Transform(TransformError::Policy(_)) => {
                 Ok(FailureReason::ReferencePolicyViolation { ref_index })
             }
-            Self::UriDereference(TransformError::ExternalResourceUnavailable(_)) => {
+            // A resource the caller's source lacks, the Reference's own or a
+            // stylesheet module of its transforms, is unavailable to it alone.
+            Self::UriDereference(TransformError::ExternalResourceUnavailable(_))
+            | Self::Transform(TransformError::ExternalResourceUnavailable(_)) => {
                 Ok(FailureReason::ReferenceUnavailable { ref_index })
             }
             Self::MissingUri => Ok(FailureReason::ReferenceProcessingFailure { ref_index }),
@@ -3118,7 +3167,8 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
             .with_external_resource_limits(
                 ctx.policy.resources.max_external_resource_bytes,
                 ctx.policy.resources.max_external_resource_total_bytes,
-            );
+            )
+            .with_reads_ended(ctx.reads_ended);
         let resolver = match ctx.external_resources {
             Some(resources) => resolver.with_external_resource_set(resources),
             None => resolver,
@@ -3247,7 +3297,8 @@ fn verification_resolver<'v, 'a: 'v>(
         .with_external_resource_limits(
             ctx.policy.resources.max_external_resource_bytes,
             ctx.policy.resources.max_external_resource_total_bytes,
-        );
+        )
+        .with_reads_ended(ctx.reads_ended);
     match ctx.external_resources {
         Some(resources) => resolver.with_external_resource_set(resources),
         None => resolver,
@@ -4705,6 +4756,8 @@ trait KeyInfoReferencePolicy {
     ) -> Option<&crate::policy::CertificateSignatureAlgorithms>;
     fn resources(&self) -> &crate::policy::ResourcePolicy;
     fn xml(&self) -> &crate::policy::XmlInputPolicy;
+    /// The semantics the operation compiles its stylesheets under.
+    fn xslt_semantics(&self) -> crate::policy::XsltStylesheetSemantics;
     fn key_info_reference_uris(&self) -> UriTypeSet;
     /// Whether the key reference classes admit `uri` for a reader that
     /// opens a plain path by `reading`.
@@ -4746,6 +4799,10 @@ impl KeyInfoReferencePolicy for crate::policy::SigningPolicy {
 
     fn xml(&self) -> &crate::policy::XmlInputPolicy {
         &self.xml
+    }
+
+    fn xslt_semantics(&self) -> crate::policy::XsltStylesheetSemantics {
+        self.transforms.xslt_stylesheet_semantics
     }
 
     fn key_info_reference_uris(&self) -> UriTypeSet {
@@ -4798,6 +4855,10 @@ impl KeyInfoReferencePolicy for crate::policy::VerificationPolicy {
 
     fn xml(&self) -> &crate::policy::XmlInputPolicy {
         &self.xml
+    }
+
+    fn xslt_semantics(&self) -> crate::policy::XsltStylesheetSemantics {
+        self.transforms.xslt_stylesheet_semantics
     }
 
     fn key_info_reference_uris(&self) -> UriTypeSet {
@@ -5888,8 +5949,12 @@ fn inspect_signature_key_info_for_policy<P: KeyInfoReferencePolicy>(
         policy.resources().max_external_resource_total_bytes,
     );
     let execution = TransformExecutionBudget::from_resources(policy.resources());
-    let mut xpath_parse =
-        XPathSignatureParseBudget::for_execution(policy.resources(), *policy.xml(), &execution);
+    let mut xpath_parse = XPathSignatureParseBudget::for_execution(
+        policy.resources(),
+        *policy.xml(),
+        policy.xslt_semantics(),
+        &execution,
+    );
     inspect_signature_key_info_with_budgets(
         node,
         &resolver,
@@ -5975,8 +6040,12 @@ pub fn inspect_pinned_verification_key_info(
     )? {
         return Ok(None);
     }
-    let mut xpath_parse =
-        XPathSignatureParseBudget::for_execution(&policy.resources, policy.xml, &execution);
+    let mut xpath_parse = XPathSignatureParseBudget::for_execution(
+        &policy.resources,
+        policy.xml,
+        policy.transforms.xslt_stylesheet_semantics,
+        &execution,
+    );
     inspect_signature_key_info_with_budgets(
         node,
         &resolver,
@@ -6011,6 +6080,7 @@ fn materialize_key_info_references_for_policy<P: KeyInfoReferencePolicy>(
     let mut xpath_parse_budget = XPathSignatureParseBudget::for_execution(
         policy.resources(),
         *policy.xml(),
+        policy.xslt_semantics(),
         &execution_budget,
     );
     let mut budgets = RetrievalMaterializationBudgets {
@@ -6545,6 +6615,7 @@ fn manifest_reference_failure_reason(
     if matches!(
         error,
         ReferenceProcessingError::UriDereference(TransformError::ExternalResourceUnavailable(_))
+            | ReferenceProcessingError::Transform(TransformError::ExternalResourceUnavailable(_))
     ) {
         return Ok(FailureReason::ReferenceUnavailable { ref_index });
     }

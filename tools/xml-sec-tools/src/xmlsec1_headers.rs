@@ -113,13 +113,21 @@ pub(crate) const FIELD_READS: [(&str, &str); 1] = [(
     "    (((node)) ? ((const char*)xsNodeName(node)) : NULL)",
 )];
 
-/// Documentation lines of libxmlsec1's headers that promise a build-time
-/// setting, with the line that states what the library does: it is built
-/// once, not by its consumer, so a define changes no default of it.
-pub(crate) const DOC_EDITS: [(&str, &str); 1] = [(
-    " * changed at compile time or at runtime by setting the flags field of the",
-    " * changed at runtime by setting the flags field of the",
-)];
+/// Documentation lines of libxmlsec1's headers that do not state what the
+/// library does, with the line that does: it is built once, not by its
+/// consumer, so a define changes no default of it; and a certificate
+/// verification without a time of its own uses the library policy's
+/// verification time before the system clock.
+pub(crate) const DOC_EDITS: [(&str, &str); 2] = [
+    (
+        " * changed at compile time or at runtime by setting the flags field of the",
+        " * changed at runtime by setting the flags field of the",
+    ),
+    (
+        "    time_t                              certsVerificationTime;  /**< the time to use for X509 certificates verification (\"not valid before\" and \"not valid after\" checks); if not positive (0 by default) then we verify certificates against the system's clock \"now\". */",
+        "    time_t                              certsVerificationTime;  /**< the time to use for X509 certificates verification (\"not valid before\" and \"not valid after\" checks); if not positive (0 by default) then we verify certificates at the verification time the library policy sets, or, when it sets none, against the system's clock \"now\". */",
+    ),
+];
 
 /// Declarations of libxmlsec1's headers whose types follow the consumer's
 /// `UNICODE` define, with the declaration of the type the library implements.

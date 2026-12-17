@@ -898,6 +898,90 @@ fn apply_one_mode_clone_consumes_owned_byte_budget() {
 }
 
 #[test]
+fn a_closed_elements_creating_base_is_released() {
+    // A computed xml:base keeps its element's creating base, charged, while
+    // the element can still receive attributes; closing the element releases
+    // exactly that base, which nothing can need any more.
+    let stylesheet = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 4, 16, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#,
+        None,
+    )
+    .expect("stylesheet compiles");
+    let source = Document::parse("<root/>", None).expect("source parses");
+    let source_options = super::EvaluatorSourceOptions {
+        process_xinclude: false,
+        whitespace: Arc::from([]),
+        clock: Some(Arc::new(crate::SystemClock)),
+    };
+    let prepared = super::prepare_evaluator_source(
+        &source,
+        &NoResolver,
+        &mut meter(usize::MAX),
+        &source_options,
+    )
+    .expect("source prepares");
+    let mut execution = super::Execution::new(
+        &stylesheet,
+        prepared,
+        &super::Parameters::new(),
+        super::PreparedParameters {
+            effective_globals: std::collections::HashMap::new(),
+            source_remap: super::SourceParameterRemap {
+                mapping: None,
+                owned_bytes: 0,
+            },
+        },
+        crate::ExecutionEnvironment::new(Arc::new(NoResolver)),
+        meter(usize::MAX),
+        source_options,
+    )
+    .expect("execution initializes");
+    let owned = |execution: &super::Execution<'_>| {
+        execution
+            .meter
+            .usage(BudgetKind::OwnedBytes)
+            .expect("owned-byte usage is available")
+            .0
+    };
+    let creating = format!("https://example.org/{}/", "p".repeat(4096));
+    let root = execution.result.root();
+    let element = execution
+        .push_node_with_base(
+            root,
+            NodeKind::Element {
+                name: ExpandedName::new(None::<&str>, "e"),
+                prefix: None,
+                attributes: Vec::new(),
+                namespaces: Arc::new(Vec::new()),
+            },
+            (Some(creating.clone()), 0),
+        )
+        .expect("element fits");
+    execution.push_output_node(element).expect("stack fits");
+    execution
+        .add_attribute_with_position(
+            crate::Attribute {
+                name: ExpandedName::new(
+                    Some("http://www.w3.org/XML/1998/namespace"),
+                    "base".to_owned(),
+                ),
+                prefix: Some("xml".to_owned()),
+                value: "x/".to_owned(),
+            },
+            super::AttributePosition::Back,
+            false,
+        )
+        .expect("xml:base fits");
+    let open = owned(&execution);
+    execution.pop_output_node();
+    assert_eq!(open - owned(&execution), creating.len());
+}
+
+#[test]
 fn output_parent_stack_charges_capacity_growth() {
     let stylesheet = Compiler::new(
         Arc::new(NoResolver),
@@ -959,7 +1043,7 @@ fn output_parent_stack_charges_capacity_growth() {
     );
 
     let previous = execution
-        .enter_result_tree(None, true)
+        .enter_result_tree(&super::StaticBase::default(), true)
         .expect("temporary tree fits");
     let temporary_charge = super::metered_document_owned_bytes(&execution.result)
         + execution.output_stack_reserved_owned_bytes;

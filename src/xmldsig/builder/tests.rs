@@ -21,7 +21,11 @@ fn an_encapsulated_key_info_keeps_its_id() {
     .add_reference(ReferenceBuilder::new(DigestAlgorithm::Sha256).uri("#key"))
     .key_info_id("key");
     let budget = TransformExecutionBudget::from_resources(&policy.resources);
-    let mut xpath = XPathSignatureParseBudget::from_resources(&policy.resources, policy.xml);
+    let mut xpath = XPathSignatureParseBudget::from_resources(
+        &policy.resources,
+        policy.xml,
+        policy.transforms.xslt_stylesheet_semantics,
+    );
     let template = builder
         .build_template_with_policy_for_signature_output(
             &policy,
