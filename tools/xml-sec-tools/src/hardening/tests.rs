@@ -120,8 +120,8 @@ impl Runner for Recorder {
         Ok(())
     }
 
-    fn unpacked(&mut self, target: &Path) -> Result<PathBuf, String> {
-        Ok(target.join("package/xml-sec-1.2.3"))
+    fn unpacked(&mut self, target: &Path, name: &str) -> Result<PathBuf, String> {
+        Ok(target.join(format!("package/{name}-1.2.3")))
     }
 }
 
@@ -266,7 +266,9 @@ fn a_failed_export_of_an_instrumented_object_fails_the_gate() {
 #[test]
 fn the_package_phase_tests_the_archive_rather_than_the_workspace() {
     // Workspace tests cannot notice a target that needs a file outside the
-    // archive, so the tests must run from the unpacked package.
+    // archive, so the tests must run from the unpacked packages: the core's,
+    // then the XAdES adapter's against that unpacked core rather than a
+    // published one.
     let inputs = coverage("");
     let actions = plan("package", Some(&inputs)).unwrap();
     let mut recorder = Recorder::default();
@@ -274,8 +276,11 @@ fn the_package_phase_tests_the_archive_rather_than_the_workspace() {
     assert_eq!(
         recorder.calls,
         [
-            "cargo package -p xml-sec --all-features --target-dir /evidence",
+            "cargo package -p xml-sec -p xml-sec-xades --all-features --target-dir /evidence",
             "tokens /test/module --workspace --manifest-path /evidence/package/xml-sec-1.2.3/Cargo.toml --all-features --target-dir /evidence",
+            // The adapter has no token tests, so its tests run without the
+            // token runner's feature and target.
+            "cargo nextest run --manifest-path /evidence/package/xml-sec-xades-1.2.3/Cargo.toml --all-features --target-dir /evidence --config patch.crates-io.xml-sec.path=\"/evidence/package/xml-sec-1.2.3\"",
         ]
     );
 }
@@ -301,22 +306,28 @@ fn the_package_phase_refuses_a_missing_directory_and_stops_on_failure() {
 
 #[test]
 fn unpacked_package_is_the_single_directory_named_for_the_crate() {
-    // The compressed archive beside the directory shares its name prefix.
+    // The compressed archive beside the directory shares its name prefix, and
+    // so does another package whose name extends this one's.
     let root = tempfile::tempdir().unwrap();
-    assert!(unpacked_package(root.path()).is_err());
+    assert!(unpacked_package(root.path(), "xml-sec").is_err());
     let package = root.path().join("package");
     std::fs::create_dir(&package).unwrap();
     std::fs::write(package.join("xml-sec-1.2.3.crate"), "").unwrap();
-    assert!(unpacked_package(root.path()).is_err());
+    assert!(unpacked_package(root.path(), "xml-sec").is_err());
     std::fs::create_dir(package.join("xml-sec-1.2.3")).unwrap();
+    std::fs::create_dir(package.join("xml-sec-xades-0.1.0")).unwrap();
     // `cargo package` keeps its own scratch registry beside the unpacked crate.
     std::fs::create_dir(package.join("tmp-registry")).unwrap();
     assert_eq!(
-        unpacked_package(root.path()).unwrap(),
+        unpacked_package(root.path(), "xml-sec").unwrap(),
         package.join("xml-sec-1.2.3")
     );
+    assert_eq!(
+        unpacked_package(root.path(), "xml-sec-xades").unwrap(),
+        package.join("xml-sec-xades-0.1.0")
+    );
     std::fs::create_dir(package.join("xml-sec-1.2.2")).unwrap();
-    assert!(unpacked_package(root.path()).is_err());
+    assert!(unpacked_package(root.path(), "xml-sec").is_err());
 }
 
 #[test]

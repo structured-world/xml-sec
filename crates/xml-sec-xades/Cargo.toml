@@ -4,11 +4,25 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0 AND MIT"
-publish = false
-description = "XAdES baseline validation of signatures verified by xml-sec"
+description = "Validate, create, augment and renew XAdES baseline signatures with xml-sec"
+repository = "https://github.com/structured-world/xml-sec"
+documentation = "https://docs.rs/xml-sec-xades"
+readme = "README.md"
+keywords = ["xades", "xmldsig", "etsi", "signature", "timestamp"]
+categories = ["cryptography", "authentication"]
+# The workspace probes use the repository's benchmark harness. The policy
+# helper is also used by the standalone integration tests. CI packages this
+# crate with the core and runs its tests from the unpacked archive.
+include = [
+    "/Cargo.toml", "/README.md", "/LICENSE", "/LICENSE-THIRD-PARTY",
+    "/src/**", "/tests/**", "/examples/support/asn1_policy.rs",
+]
+
+[package.metadata.docs.rs]
+features = ["produce", "xslt"]
 
 [dependencies]
-xml-sec = { path = "../..", default-features = false, features = ["xmldsig", "c14n", "cms"] }
+xml-sec = { version = "0.10.1", path = "../..", default-features = false, features = ["xmldsig", "c14n", "cms"] }
 structured-xades = { version = "0.34", default-features = false, features = ["alloc"] }
 structured-asn1 = { version = "0.34", default-features = false, features = ["alloc"] }
 structured-pkix = { version = "0.34", default-features = false, features = ["alloc"] }

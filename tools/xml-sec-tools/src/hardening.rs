@@ -69,6 +69,9 @@ pub(crate) fn remapped_flags(encoded: Option<&str>, plain: Option<&str>, root: &
     flags.join("\x1f")
 }
 
+/// The `XAdES` adapter, published from the workspace beside the core.
+const ADAPTER: &str = "xml-sec-xades";
+
 /// The required line coverage, in percent.
 pub(crate) const LINE_MINIMUM: u64 = 85;
 
@@ -90,12 +93,16 @@ pub(crate) fn plan(phase: &str, coverage: Option<&Coverage>) -> Result<Vec<Actio
             let inputs = coverage.ok_or("pass a package build directory and PKCS11_MODULE")?;
             let target = inputs.evidence.display().to_string();
             return Ok(vec![
+                // Packaged together, the adapter's archive is verified against
+                // the core's rather than a published core.
                 Action::Run(cargo(
                     "package",
                     &[
                         "package",
                         "-p",
                         "xml-sec",
+                        "-p",
+                        ADAPTER,
                         "--all-features",
                         "--target-dir",
                         &target,
@@ -272,23 +279,28 @@ pub(crate) trait Runner: Run {
     /// must not interleave with diagnostics.
     fn separated(&mut self, step: &Step) -> Result<(ExitStatus, String, String), String>;
     fn write(&mut self, path: &Path, text: &str) -> Result<(), String>;
-    fn unpacked(&mut self, target: &Path) -> Result<PathBuf, String>;
+    fn unpacked(&mut self, target: &Path, name: &str) -> Result<PathBuf, String>;
 }
 
-/// The directory `cargo package` unpacked under `target`; the name holds the
-/// version, and a second match means a stale build rather than this package.
-pub(crate) fn unpacked_package(target: &Path) -> Result<PathBuf, String> {
+/// The directory `cargo package` unpacked under `target` for the package
+/// `name`: `name-` and its version, which starts with a digit, so another
+/// package whose name extends this one's is not taken for it. A second match
+/// means a stale build rather than this package.
+pub(crate) fn unpacked_package(target: &Path, name: &str) -> Result<PathBuf, String> {
     let root = target.join("package");
     let entries =
         std::fs::read_dir(&root).map_err(|error| format!("read {}: {error}", root.display()))?;
+    let prefix = format!("{name}-");
     let mut found = Vec::new();
     for entry in entries {
         let path = entry
             .map_err(|error| format!("read {}: {error}", root.display()))?
             .path();
-        let named = path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("xml-sec-"));
+        let named = path.file_name().is_some_and(|file| {
+            file.to_string_lossy()
+                .strip_prefix(&prefix)
+                .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+        });
         if named && path.is_dir() {
             found.push(path);
         }
@@ -340,8 +352,8 @@ impl Runner for System {
         std::fs::write(path, text).map_err(|error| format!("write {}: {error}", path.display()))
     }
 
-    fn unpacked(&mut self, target: &Path) -> Result<PathBuf, String> {
-        unpacked_package(target)
+    fn unpacked(&mut self, target: &Path, name: &str) -> Result<PathBuf, String> {
+        unpacked_package(target, name)
     }
 }
 
@@ -432,16 +444,39 @@ pub(crate) fn execute(
             Action::TokenTests(args) => runner.token_tests(&measured()?.module, args, &env)?,
             Action::PackagedTests => {
                 let inputs = measured()?;
-                let manifest = runner.unpacked(&inputs.evidence)?.join("Cargo.toml");
+                let target = inputs.evidence.display().to_string();
+                let core = runner.unpacked(&inputs.evidence, "xml-sec")?;
                 let args = [
                     "--workspace".into(),
                     "--manifest-path".into(),
-                    manifest.display().to_string(),
+                    core.join("Cargo.toml").display().to_string(),
                     "--all-features".into(),
                     "--target-dir".into(),
-                    inputs.evidence.display().to_string(),
+                    target.clone(),
                 ];
                 runner.token_tests(&inputs.module, &args, &env)?;
+                // The adapter's archive names the core by version: its tests
+                // run against the unpacked core, which is what is published
+                // with it. It has no token tests, so they run as plain
+                // nextest, without the token runner's feature and target.
+                let adapter = runner.unpacked(&inputs.evidence, ADAPTER)?;
+                let manifest = adapter.join("Cargo.toml").display().to_string();
+                let patch = format!("patch.crates-io.xml-sec.path=\"{}\"", core.display());
+                let step = cargo(
+                    "adapter package tests",
+                    &[
+                        "nextest",
+                        "run",
+                        "--manifest-path",
+                        &manifest,
+                        "--all-features",
+                        "--target-dir",
+                        &target,
+                        "--config",
+                        &patch,
+                    ],
+                );
+                require(runner.status(&under(&step, &env))?)?;
             }
             Action::MergedReport(step) => {
                 merged_report(&under(step, &env), &measured()?.evidence, runner)?;

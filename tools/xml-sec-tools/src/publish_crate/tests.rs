@@ -1,4 +1,4 @@
-use super::{ATTEMPTS, execute, version};
+use super::{ATTEMPTS, execute, prepare, version};
 use crate::repo::{Run, Step};
 use serde_json::json;
 use std::os::unix::process::ExitStatusExt as _;
@@ -35,7 +35,10 @@ impl Run for Registry {
     }
 
     fn stdout(&mut self, _: &Step) -> Result<(ExitStatus, String), String> {
-        let metadata = json!({ "packages": [{ "name": "xml-sec", "version": "0.3.0" }] });
+        let metadata = json!({ "packages": [
+            { "name": "xml-sec", "version": "0.3.0" },
+            { "name": "xml-sec-xades", "version": "0.1.1" }
+        ] });
         Ok((exit(true), metadata.to_string()))
     }
 
@@ -51,6 +54,35 @@ impl Run for Registry {
             String::new(),
         ))
     }
+}
+
+#[test]
+fn release_tags_select_only_the_matching_manifest() {
+    // Independent versions must not route an adapter tag to the core or vice versa.
+    let mut registry = Registry::new(None, true);
+    assert_eq!(prepare(&mut registry, "v0.3.0", || {}).unwrap(), "xml-sec");
+    for tag in ["v0.1.1", "xml-sec-xades-v0.3.0", "v0.3.0-rc.1", "other"] {
+        assert!(prepare(&mut registry, tag, || {}).is_err(), "{tag}");
+    }
+    assert_eq!((registry.lookups, registry.publishes), (0, 0));
+}
+
+#[test]
+fn adapter_waits_for_the_core_before_authentication() {
+    // GitHub may deliver the two releases out of order.
+    let mut registry = Registry::new(Some(3), true);
+    let mut waits = 0;
+    let name = prepare(&mut registry, "xml-sec-xades-v0.1.1", || waits += 1).unwrap();
+    assert_eq!(name, "xml-sec-xades");
+    assert_eq!((waits, registry.publishes), (2, 0));
+}
+
+#[test]
+fn missing_core_stops_the_adapter_release() {
+    // A rerun can resume after the dependency is published.
+    let mut registry = Registry::new(None, true);
+    assert!(prepare(&mut registry, "xml-sec-xades-v0.1.1", || {}).is_err());
+    assert_eq!((registry.lookups, registry.publishes), (ATTEMPTS, 0));
 }
 
 #[test]
