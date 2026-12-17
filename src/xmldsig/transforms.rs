@@ -1983,7 +1983,7 @@ pub fn execute_transforms_with_policy<'a>(
 /// What one operation's standalone chain has spent of the allowances its
 /// policy sets for the whole operation, for a caller that runs the chain in
 /// several calls (one per transform object, as a C transform chain does).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChainUsage {
     /// Octets handed to the XML parser, of `max_xml_parse_work_bytes`.
     pub xml_parse_work_bytes: usize,
@@ -1992,10 +1992,11 @@ pub struct ChainUsage {
     /// Octets of external resources the operation read, its stylesheets'
     /// reads included, of `max_external_resource_total_bytes`.
     pub external_resource_bytes: usize,
-    /// Octets the caller supplied up front that the operation has not read
-    /// yet: the total holds them, so a stylesheet of a later part reads
-    /// within what they leave, as it would in one call.
-    pub reserved_external_resource_bytes: usize,
+    /// The resources the caller supplied up front that the operation has not
+    /// read yet: the total holds them, so a stylesheet of a later part reads
+    /// within what they leave, or takes one's own room when it reads it, as
+    /// it would in one call.
+    pub supplied_reservation: SuppliedReservation,
     /// Octets the operation's `xml:base` resolutions produced, of
     /// `max_xml_base_resolution_bytes`.
     pub xml_base_bytes: usize,
@@ -2018,6 +2019,55 @@ pub struct ReadsEnded {
     #[cfg(feature = "xslt")]
     pub(crate) stylesheets: bool,
 }
+
+/// The reservation an operation holds for the resources the caller supplied
+/// up front and the operation has not read yet. Opaque: the parts of one
+/// operation share it, so a read in any part releases that resource's room
+/// for all of them.
+#[derive(Clone, Default)]
+pub struct SuppliedReservation {
+    #[cfg(feature = "xslt")]
+    pub(crate) shared: Option<super::uri::SharedReservation>,
+}
+
+impl core::fmt::Debug for SuppliedReservation {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("SuppliedReservation")
+            .field("bytes", &self.bytes())
+            .finish()
+    }
+}
+
+impl SuppliedReservation {
+    /// The octets still reserved.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        #[cfg(feature = "xslt")]
+        if let Some(shared) = &self.shared {
+            return super::uri::reserved_bytes(shared);
+        }
+        0
+    }
+}
+
+/// Two parts hold the same reservation when they share it.
+impl PartialEq for SuppliedReservation {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "xslt")]
+        return match (&self.shared, &other.shared) {
+            (Some(left), Some(right)) => alloc::sync::Arc::ptr_eq(left, right),
+            (left, right) => left.is_none() && right.is_none(),
+        };
+        #[cfg(not(feature = "xslt"))]
+        {
+            let _ = other;
+            true
+        }
+    }
+}
+
+impl Eq for SuppliedReservation {}
 
 impl ReadsEnded {
     /// The limit that refused one of the operation's reads, as the resource
@@ -2117,7 +2167,11 @@ pub fn execute_transforms_resuming<'a>(
     let permissions = policy.transform_policy();
     // The part reads within what the operation's earlier parts left of the
     // external-resource total.
-    let external = super::uri::ExternalResourceBudget::with_limits(
+    #[cfg_attr(
+        not(feature = "xslt"),
+        expect(unused_mut, reason = "only XSLT shares a reservation")
+    )]
+    let mut external = super::uri::ExternalResourceBudget::with_limits(
         resources.max_external_resource_bytes,
         resources.max_external_resource_total_bytes,
     );
@@ -2131,7 +2185,9 @@ pub fn execute_transforms_resuming<'a>(
     external.charge_total(spent.external_resource_bytes);
     external.resume_ended(spent.reads_ended);
     #[cfg(feature = "xslt")]
-    external.resume_reserved(spent.reserved_external_resource_bytes);
+    if let Some(shared) = &spent.supplied_reservation.shared {
+        external.share_reservation(shared);
+    }
     let options = TransformOptions::default()
         .opc_relationship_edition(permissions.opc_relationship_edition)
         .relationship_target_mode_semantics(permissions.relationship_target_mode_semantics)
@@ -2162,7 +2218,8 @@ pub fn execute_transforms_resuming<'a>(
         options,
         &budget,
     );
-    // What the part spent is the operation's whether it succeeded or not.
+    // What the part spent is the operation's whether it succeeded or not;
+    // the reservation it shared stays the operation's.
     *spent = ChainUsage {
         xml_parse_work_bytes: budget.xml_parse_work.consumed(),
         #[cfg(feature = "xslt")]
@@ -2170,7 +2227,7 @@ pub fn execute_transforms_resuming<'a>(
         #[cfg(not(feature = "xslt"))]
         xslt: spent.xslt,
         external_resource_bytes: external.used_total(),
-        reserved_external_resource_bytes: spent.reserved_external_resource_bytes,
+        supplied_reservation: core::mem::take(&mut spent.supplied_reservation),
         xml_base_bytes: budget.xml_base_resolution.consumed(),
         reads_ended: external.ended(),
     };

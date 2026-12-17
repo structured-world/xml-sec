@@ -735,6 +735,19 @@ struct DecryptionPlanNodes {
 struct DecryptionOperationBudgets {
     key_candidates: std::cell::RefCell<KeyCandidateBudget>,
     xml_parse: XmlParseWorkBudget,
+    /// What the operation spent of its external-resource and parse budgets,
+    /// recorded once its references were read whether it then succeeded or
+    /// not, for a caller whose operation goes on after it.
+    spent: alloc::rc::Rc<core::cell::Cell<DecryptionSpent>>,
+}
+
+/// What one decryption spent of the budgets an operation continuing after it
+/// counts on from.
+#[derive(Debug, Clone, Copy, Default)]
+struct DecryptionSpent {
+    xml_parse_work_bytes: usize,
+    external_resource_bytes: usize,
+    reads_ended: crate::xmldsig::ReadsEnded,
 }
 
 struct DecryptionReferenceGate<'a> {
@@ -765,8 +778,20 @@ impl DecryptionOperationBudgets {
                 policy.resources.max_key_candidates,
             )),
             xml_parse: XmlParseWorkBudget::from_resources(&policy.resources),
+            spent: alloc::rc::Rc::default(),
         }
     }
+}
+
+/// Records what `operation`'s references read and its parses took, which is
+/// the operation's whether it succeeded or not.
+fn record_spent(operation: &DecryptionExecution, references: &super::CipherReferenceContext<'_>) {
+    let (external_resource_bytes, reads_ended) = references.external_spent();
+    operation.budgets().spent.set(DecryptionSpent {
+        xml_parse_work_bytes: operation.budgets().xml_parse.consumed(),
+        external_resource_bytes,
+        reads_ended,
+    });
 }
 
 fn compile_decryption_plan(
@@ -1051,22 +1076,28 @@ impl<'a> DecryptContext<'a> {
     }
 
     /// [`Self::decrypt_in_document`] for a caller whose operation goes on
-    /// parsing XML within the same `max_xml_parse_work_bytes`, such as
-    /// replacing the element with its plaintext: also the parse work this
-    /// decryption spent, which the caller counts on from.
+    /// after it within the same allowances, such as replacing the element
+    /// with its plaintext or reading a nested key: `spent` is left at what
+    /// this decryption spent of the XML parse work and the external
+    /// resources (the octets its reads transferred, and how they ended),
+    /// whether it succeeded or not, for the caller to count on from.
     ///
     /// # Errors
     /// As for [`Self::decrypt_in_document`].
-    pub fn decrypt_in_document_counting_parse_work(
+    pub fn decrypt_in_document_counting(
         &self,
         document: &XmlDocument,
         encrypted_data: crate::NodeIdentity,
-    ) -> Result<(Audited<DecryptedContent>, usize), XmlEncError> {
-        self.process_in_document(document, encrypted_data)
-            .map(|processed| {
-                let spent = processed.operation.budgets().xml_parse.consumed();
-                (self.audited(processed), spent)
-            })
+        spent: &mut crate::xmldsig::ChainUsage,
+    ) -> Result<Audited<DecryptedContent>, XmlEncError> {
+        let budgets = DecryptionOperationBudgets::from_policy(&self.policy);
+        let report = alloc::rc::Rc::clone(&budgets.spent);
+        let processed = self.process_in_document_within(document, encrypted_data, budgets);
+        let reported = report.get();
+        spent.xml_parse_work_bytes = reported.xml_parse_work_bytes;
+        spent.external_resource_bytes = reported.external_resource_bytes;
+        spent.reads_ended = reported.reads_ended;
+        processed.map(|processed| self.audited(processed))
     }
 
     /// The decryption of [`Self::decrypt_in_document`], before its audit.
@@ -1075,9 +1106,19 @@ impl<'a> DecryptContext<'a> {
         document: &XmlDocument,
         encrypted_data: crate::NodeIdentity,
     ) -> Result<ProcessedDecryption<DecryptedContent>, XmlEncError> {
+        let budgets = DecryptionOperationBudgets::from_policy(&self.policy);
+        self.process_in_document_within(document, encrypted_data, budgets)
+    }
+
+    /// [`Self::process_in_document`] within `budgets`.
+    fn process_in_document_within(
+        &self,
+        document: &XmlDocument,
+        encrypted_data: crate::NodeIdentity,
+        budgets: DecryptionOperationBudgets,
+    ) -> Result<ProcessedDecryption<DecryptedContent>, XmlEncError> {
         self.policy.resources.validate()?;
         document.validate_operation_policy(self.policy.xml, &self.policy.resources)?;
-        let budgets = DecryptionOperationBudgets::from_policy(&self.policy);
         let document_binding = Some((document.identity(), document.generation()));
         document.with_view(|view| {
             let node = view.resolve_node(encrypted_data)?;
@@ -1302,84 +1343,89 @@ impl<'a> DecryptContext<'a> {
         let recipients = Recipients::of_resolver(self.resolver);
         let reference_context =
             self.cipher_references(operation.policy(), &reference_gate, recipients)?;
-        let parsed = operation.run(plan_nodes.ciphertext, || {
-            // The graph gates parser work as well as cryptographic callbacks.
-            // Typed inputs stay borrowed; XML inputs consume the same operation
-            // parse allowance used later for plaintext and controlled mutation.
-            let (mut encrypted, origins) = self.parse_decryption_metadata(
-                input,
-                source_document,
-                &reference_context,
-                &operation,
-            )?;
-            let algorithm = self.validate_decryption_metadata(&encrypted, operation.policy())?;
-            record_decryption_method(&operation, algorithm);
-            let bound_references =
-                source_document.map(|(document, _)| reference_context.bind_document(document));
-            let ciphertext = match (&encrypted.cipher_data, source_document) {
-                (super::CipherData::Reference { uri, transforms }, Some((document, start))) => {
-                    let source = selected_encrypted_node(document, start)?;
-                    bound_references
-                        .as_ref()
-                        .expect("XML source has a bound reference context")
-                        .resolve_parsed(
-                            cipher_reference_node(source)?,
-                            uri,
-                            transforms,
-                            &operation.budgets().xml_parse,
-                        )?
-                }
-                _ => encrypted.cipher_data.octets()?.into_owned(),
-            };
-            if let (Some((document, _)), Recipients::Consulted) = (source_document, recipients) {
-                resolve_key_cipher_references(
-                    &mut encrypted.to_mut().encrypted_keys,
-                    document,
-                    &origins,
-                    bound_references
-                        .as_ref()
-                        .expect("XML source has a bound reference context"),
-                    &operation.budgets().xml_parse,
+        let output = (|| {
+            let parsed = operation.run(plan_nodes.ciphertext, || {
+                // The graph gates parser work as well as cryptographic callbacks.
+                // Typed inputs stay borrowed; XML inputs consume the same operation
+                // parse allowance used later for plaintext and controlled mutation.
+                let (mut encrypted, origins) = self.parse_decryption_metadata(
+                    input,
+                    source_document,
+                    &reference_context,
+                    &operation,
                 )?;
-            }
-            validate_before_key_resolution(
-                &encrypted,
-                algorithm,
-                ciphertext.len(),
-                operation.policy(),
-            )?;
-            release_parsed_cipher_value(&mut encrypted);
-            Ok::<_, XmlEncError>((encrypted, algorithm, ciphertext, origins, bound_references))
-        });
-        let (encrypted, algorithm, ciphertext, origins, bound_references) = parsed?;
-        let keys = operation.run(plan_nodes.key, || {
-            let document =
-                key_source_document(source_document, bound_references.as_ref(), &origins)?;
-            resolve_content_key_candidates(
-                self.provider,
-                algorithm,
-                &encrypted,
-                recipients.of(&encrypted),
-                self.resolver,
-                &operation,
-                document,
-            )
-        })?;
-        let keys = compatible_decryption_key_candidates(algorithm, keys)?;
-        validate_decryption_key_candidates(algorithm, keys.len())?;
-        let output = operation.run(plan_nodes.crypto, || {
-            self.decrypt_prepared_candidates(
-                keys,
-                algorithm,
-                &encrypted,
-                &ciphertext,
-                &operation,
-                &mut accept,
-            )
-        })?;
-        let output = operation.run(plan_nodes.evidence, || Ok::<_, XmlEncError>(output))?;
+                let algorithm =
+                    self.validate_decryption_metadata(&encrypted, operation.policy())?;
+                record_decryption_method(&operation, algorithm);
+                let bound_references =
+                    source_document.map(|(document, _)| reference_context.bind_document(document));
+                let ciphertext = match (&encrypted.cipher_data, source_document) {
+                    (super::CipherData::Reference { uri, transforms }, Some((document, start))) => {
+                        let source = selected_encrypted_node(document, start)?;
+                        bound_references
+                            .as_ref()
+                            .expect("XML source has a bound reference context")
+                            .resolve_parsed(
+                                cipher_reference_node(source)?,
+                                uri,
+                                transforms,
+                                &operation.budgets().xml_parse,
+                            )?
+                    }
+                    _ => encrypted.cipher_data.octets()?.into_owned(),
+                };
+                if let (Some((document, _)), Recipients::Consulted) = (source_document, recipients)
+                {
+                    resolve_key_cipher_references(
+                        &mut encrypted.to_mut().encrypted_keys,
+                        document,
+                        &origins,
+                        bound_references
+                            .as_ref()
+                            .expect("XML source has a bound reference context"),
+                        &operation.budgets().xml_parse,
+                    )?;
+                }
+                validate_before_key_resolution(
+                    &encrypted,
+                    algorithm,
+                    ciphertext.len(),
+                    operation.policy(),
+                )?;
+                release_parsed_cipher_value(&mut encrypted);
+                Ok::<_, XmlEncError>((encrypted, algorithm, ciphertext, origins, bound_references))
+            });
+            let (encrypted, algorithm, ciphertext, origins, bound_references) = parsed?;
+            let keys = operation.run(plan_nodes.key, || {
+                let document =
+                    key_source_document(source_document, bound_references.as_ref(), &origins)?;
+                resolve_content_key_candidates(
+                    self.provider,
+                    algorithm,
+                    &encrypted,
+                    recipients.of(&encrypted),
+                    self.resolver,
+                    &operation,
+                    document,
+                )
+            })?;
+            let keys = compatible_decryption_key_candidates(algorithm, keys)?;
+            validate_decryption_key_candidates(algorithm, keys.len())?;
+            let output = operation.run(plan_nodes.crypto, || {
+                self.decrypt_prepared_candidates(
+                    keys,
+                    algorithm,
+                    &encrypted,
+                    &ciphertext,
+                    &operation,
+                    &mut accept,
+                )
+            })?;
+            operation.run(plan_nodes.evidence, || Ok::<_, XmlEncError>(output))
+        })();
+        record_spent(&operation, &reference_context);
         Ok(ProcessedDecryption {
-            output,
+            output: output?,
             operation,
             mutation: plan_nodes.mutation,
         })

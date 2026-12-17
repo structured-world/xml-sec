@@ -622,7 +622,11 @@ verified, so a forged signature makes the caller fetch nothing. Resources are fe
 time as their references are digested, each within what the aggregate limit leaves; a fetch that
 fails reports the octets it transferred, which the limits count as a found resource's. Bytes
 supplied up front are reserved from the aggregate limit from the operation's start, so a
-stylesheet reads within what they leave; a `LazyExternalResources` declares those its source
+stylesheet reads within what they leave. A stylesheet reading one of those resources itself may
+use that resource's own reservation as well: the first read of a supplied resource, by a
+reference or a stylesheet, releases its reservation and charges the octets it read, so a later
+read of the same resource is charged again. Size the aggregate limit for every read the
+operation makes. A `LazyExternalResources` declares the resources its source
 serves from bytes the caller already holds with `with_supplied`, and they are reserved alike. Key material
 an external `KeyInfoReference` or `RetrievalMethod` names is read before the signature is
 checked, so it never comes from that source. The two sources are alternatives, and the one set

@@ -567,6 +567,43 @@ fn a_resumed_chain_keeps_the_resolvers_reservation() {
     );
 }
 
+// The reservation a resumed chain keeps is the resolver's own, resource by
+// resource: a stylesheet reading a supplied resource the resolver has not
+// read yet takes that resource's own reserved room, so the input and the
+// resource fit a total of exactly both.
+#[test]
+fn a_resumed_chain_reads_a_reserved_resource_in_its_own_room() {
+    let names = NAMES.as_bytes().to_vec();
+    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog::with("names.xml", NAMES));
+    let input = b"<doc/>".to_vec();
+    let resources = BTreeMap::from([
+        ("doc.xml".to_owned(), input.clone()),
+        ("names.xml".to_owned(), names.clone()),
+    ]);
+    let host = crate::xml::dom::Document::parse("<Transform/>").expect("a transform element");
+    let resolver =
+        crate::xmldsig::uri::UriReferenceResolver::new(&host).with_external_resources(&resources);
+    let data = resolver.dereference("doc.xml").expect("the resource");
+    let mut spent = resolver.chain_usage();
+    let mut policy = granting(EXTERNAL);
+    policy.uris.references = UriTypeSet::ALL;
+    policy.resources.max_external_resource_total_bytes = input.len() + names.len();
+    let output = execute_transforms_resuming(
+        host.root(),
+        data,
+        &[reading("names.xml")],
+        &policy,
+        &mut spent,
+        Some(&source),
+    )
+    .expect("the input and the reserved resource fit the total");
+    assert_eq!(
+        String::from_utf8(output).expect("UTF-8 output"),
+        serialized("<out><name>a</name><name>b</name></out>")
+    );
+    assert_eq!(spent.external_resource_bytes, input.len() + names.len());
+}
+
 // The resource check's parser and its storage passes take one count of the
 // offered work: a parser charge the passes left no room for is refused before
 // it runs, and takes nothing, rather than refused only once both have run.

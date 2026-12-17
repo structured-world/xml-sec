@@ -224,7 +224,7 @@ unsafe fn process(
         xml_parse_work_bytes: run_spent.xml_parse,
         xslt: run_spent.xslt,
         external_resource_bytes: run_spent.external_resources,
-        reserved_external_resource_bytes: 0,
+        supplied_reservation: xml_sec::xmldsig::SuppliedReservation::default(),
         xml_base_bytes: run_spent.xml_base,
         reads_ended: run_spent.reads_ended,
     };

@@ -467,6 +467,11 @@ impl<'a> CipherReferenceContext<'a> {
         self
     }
 
+    /// The external octets the operation's reads took, and how they ended.
+    pub(super) fn external_spent(&self) -> (usize, crate::xmldsig::ReadsEnded) {
+        self.external.spent()
+    }
+
     /// Lists the external resources the operation needs rather than failing
     /// on the first one the caller did not supply.
     pub(super) fn listing(mut self) -> Self {

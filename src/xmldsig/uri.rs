@@ -586,6 +586,17 @@ pub(crate) struct ExternalResourceBudget {
 #[cfg(feature = "xslt")]
 pub(crate) type SharedReservation = alloc::sync::Arc<std::sync::Mutex<Reservation>>;
 
+/// The octets `shared` still holds.
+#[cfg(feature = "xslt")]
+pub(crate) fn reserved_bytes(shared: &SharedReservation) -> usize {
+    // A poisoned lock only follows a panic, which the reservation's updates
+    // never leave half done.
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .reserved
+}
+
 /// Octets supplied up front that the operation has not charged yet: they are
 /// its input from the start, so a stylesheet reads within what they leave of
 /// the total.
@@ -696,6 +707,12 @@ impl<'a> ExternalResourceContext<'a> {
         self
     }
 
+    /// The octets the operation's reads transferred, and how they ended.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) fn spent(&self) -> (usize, super::transforms::ReadsEnded) {
+        (self.budget.used_total(), self.budget.ended())
+    }
+
     /// The `Reference` URI classes whose external locations a resolved
     /// reference may be read from ([`UriReferenceResolver::with_reference_locations`]).
     pub(crate) fn with_reference_locations(mut self, classes: super::UriTypeSet) -> Self {
@@ -803,12 +820,12 @@ impl ExternalResourceBudget {
         self.with_reservation(|reservation| reservation.release(key));
     }
 
-    /// Holds `bytes` an earlier part of the operation reserved for resources
-    /// supplied up front: this part cannot read them by key, so it reads
-    /// around them throughout.
+    /// Shares the reservation an earlier part of the operation holds, resource
+    /// by resource, so a read in this part releases its resource's room for
+    /// the whole operation.
     #[cfg(feature = "xslt")]
-    pub(crate) fn resume_reserved(&self, bytes: usize) {
-        self.with_reservation(|reservation| reservation.reserved = bytes);
+    pub(crate) fn share_reservation(&mut self, shared: &SharedReservation) {
+        self.reservation = alloc::sync::Arc::clone(shared);
     }
 
     /// The octets supplied up front and not read yet.
@@ -904,19 +921,22 @@ impl ExternalResourceBudget {
     #[cfg(feature = "xslt")]
     pub(crate) fn refuse_stylesheet_resource(&self, bytes: usize) -> TransformError {
         // The room left the reserved octets aside, so they join the overrun.
-        self.refuse_beside(bytes, self.reserved())
+        // A read refused before the source was asked transferred nothing;
+        // the refusal names one octet past the room in its place.
+        self.refuse_beside(bytes.max(1), self.reserved(), bytes)
     }
 
     /// Records the refusal of a resource of `bytes` octets past the
     /// [`Self::allowance`], which ends the operation's fetching.
     pub(crate) fn refuse(&self, bytes: usize) -> TransformError {
-        self.refuse_beside(bytes, 0)
+        self.refuse_beside(bytes, 0, bytes)
     }
 
     /// [`Self::refuse`] for a resource whose room left `aside` octets of the
     /// remainder for others: past the per-resource limit, or past the total
-    /// with what was spent, `aside` and `bytes` together.
-    fn refuse_beside(&self, bytes: usize, aside: usize) -> TransformError {
+    /// with what was spent, `aside` and `bytes` together. `transferred` of
+    /// its octets were read.
+    fn refuse_beside(&self, bytes: usize, aside: usize, transferred: usize) -> TransformError {
         let refusal = if bytes > self.per_resource {
             (
                 crate::policy::resource_name::EXTERNAL_RESOURCE_BYTES,
@@ -937,7 +957,7 @@ impl ExternalResourceBudget {
         // The refused resource's octets were transferred too: they count as
         // read up to the total, which the closed remainder then stands for.
         let room = self.total - self.spent.get();
-        self.spent.set(self.spent.get() + bytes.min(room));
+        self.spent.set(self.spent.get() + transferred.min(room));
         self.remaining_total.set(0);
         self.refused.set(Some(refusal));
         let (resource, maximum, actual) = refusal;
@@ -1251,7 +1271,9 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_bytes: self.external_resource_budget.used_total(),
             // Only a stylesheet's read is offered less for the reservation.
             #[cfg(feature = "xslt")]
-            reserved_external_resource_bytes: self.external_resource_budget.reserved(),
+            supplied_reservation: super::transforms::SuppliedReservation {
+                shared: Some(self.external_resource_budget.reservation()),
+            },
             reads_ended: self.external_resource_budget.ended(),
             ..super::ChainUsage::default()
         }
@@ -2789,6 +2811,30 @@ mod tests {
             ),
             "{refusal:?}"
         );
+    }
+
+    // A stylesheet read refused before the source is asked, the reservation
+    // having taken all the room, transferred nothing: the refusal names one
+    // octet past the total, but nothing is reported as read.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn a_refusal_before_the_source_is_asked_reads_nothing() {
+        let resources = BTreeMap::from([("urn:payload".to_owned(), vec![0; 10])]);
+        let budget = ExternalResourceBudget::with_limits(10, 10);
+        budget.reserve_supplied(&resources);
+        let refusal = budget.refuse_stylesheet_resource(0);
+        assert!(
+            matches!(
+                refusal,
+                TransformError::Policy(crate::policy::PolicyViolation::ResourceLimit {
+                    resource: crate::policy::resource_name::AGGREGATE_EXTERNAL_RESOURCE_BYTES,
+                    maximum: 10,
+                    actual: 11,
+                })
+            ),
+            "{refusal:?}"
+        );
+        assert_eq!(budget.used_total(), 0);
     }
 
     // An operation continued after an earlier part ended its reads keeps them

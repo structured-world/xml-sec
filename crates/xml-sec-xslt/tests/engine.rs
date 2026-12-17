@@ -10998,6 +10998,64 @@ fn content_refines_the_instructions_base_when_the_sets_base_survives() {
 }
 
 #[test]
+fn an_ordinary_attribute_set_leaves_an_aliased_base_alone() {
+    // One alias moves the literal xml:base out of the XML namespace, another
+    // maps p:base into it. A set writing only an ordinary attribute does not
+    // change the base that aliased-in xml:base refines: the instruction's,
+    // which the literal xml:base is part of in the stylesheet.
+    #[derive(Default)]
+    struct Bases(Mutex<Vec<Option<String>>>);
+    impl Resolver for Bases {
+        fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            self.0
+                .lock()
+                .expect("the resolver's own record")
+                .push(request.base_uri.map(str::to_owned));
+            Err(Error::ResourceNotFound {
+                uri: request.uri.into(),
+            })
+        }
+    }
+    let base_with = |sets: &str| {
+        let resolver = Arc::new(Bases::default());
+        Compiler::new(
+            resolver.clone(),
+            CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+        )
+        .compile(
+            &format!(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common" xmlns:p="urn:p" xmlns:q="urn:q"><xsl:namespace-alias stylesheet-prefix="xml" result-prefix="q"/><xsl:namespace-alias stylesheet-prefix="p" result-prefix="xml"/><xsl:output method="text"/><xsl:attribute-set name="s"><xsl:attribute name="class">c</xsl:attribute></xsl:attribute-set><xsl:variable name="v"><wrap xml:base="https://example.org/outer/"><out xml:base="literal/" p:base="mapped/"{sets}/></wrap></xsl:variable><xsl:template match="/"><xsl:value-of select="count(document('x.xml', exsl:node-set($v)//out))"/></xsl:template></xsl:stylesheet>"#
+            ),
+            Some("memory:main.xsl"),
+        )
+        .expect("stylesheet compiles")
+        // A missing document is the empty node-set.
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the stylesheet runs");
+        resolver
+            .0
+            .lock()
+            .expect("the resolver's own record")
+            .clone()
+    };
+    let expected = [Some("https://example.org/outer/literal/mapped/".to_owned())];
+    assert_eq!(base_with(""), expected);
+    assert_eq!(base_with(r#" xsl:use-attribute-sets="s""#), expected);
+}
+
+#[test]
 fn an_attribute_set_leaves_the_base_later_attributes_refine() {
     // The base an attribute set's xml:base refines is the one before the
     // element's own; once the sets are applied, an xml:base the element's

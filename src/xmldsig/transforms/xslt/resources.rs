@@ -39,7 +39,8 @@ pub(crate) enum Refusal {
     Location,
     /// The caller refused the read.
     Caller,
-    /// A resource of this many octets is longer than the operation can take.
+    /// A resource is longer than the operation can take; its read transferred
+    /// this many octets, none when nothing remained to offer the source.
     Oversize(usize),
     /// An earlier refusal ended the operation's reading.
     Closed,
@@ -338,10 +339,10 @@ impl Resolver for Access {
         let remaining = self.remaining.load(Ordering::Acquire).saturating_sub(held);
         if remaining == 0 {
             // Nothing remains of the total: the source is not asked, and the
-            // resource is refused for the total as one more octet would be,
-            // which stands in for its own reservation.
+            // resource is refused for the total as one more octet would be;
+            // it transferred none, which the refusal records.
             self.release(&uri);
-            self.oversize.store(1, Ordering::Release);
+            self.oversize.store(0, Ordering::Release);
             self.refuse(OVERSIZE);
             return Err(Error::Resolver {
                 uri,

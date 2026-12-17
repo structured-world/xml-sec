@@ -2921,6 +2921,14 @@ fn a_decryption_lists_its_cipher_reference_and_decrypts_from_added_bytes() {
             0,
             "no callback was asked"
         );
+        // The core charged the added ciphertext it read; the operation the
+        // decryption is part of counts on from it, as a later read of the
+        // same operation (a nested key's parent included) must.
+        assert_eq!(
+            crate::ffi::transforms::ctx::run_spent(&raw mut (*ctx).transform_ctx)
+                .external_resources,
+            cipher.len()
+        );
         xmlSecEncCtxDestroy(ctx);
         xsFreeDoc(doc);
         shut_down();
