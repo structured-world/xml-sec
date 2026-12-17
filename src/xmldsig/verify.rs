@@ -3159,20 +3159,7 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
         // resolver. No Vec of backend handles or cloned XML is needed.
         let mut signatures = storage.signatures(count)?;
         let mut operations = storage.operations(count)?;
-        let resolver = UriReferenceResolver::with_document_view(view, ctx.id_attributes)
-            .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
-            .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
-            .with_reference_locations(ctx.policy.uris.references)
-            .with_plain_path_reading(ctx.plain_path_reading)
-            .with_external_resource_limits(
-                ctx.policy.resources.max_external_resource_bytes,
-                ctx.policy.resources.max_external_resource_total_bytes,
-            )
-            .with_reads_ended(ctx.reads_ended);
-        let resolver = match ctx.external_resources {
-            Some(resources) => resolver.with_external_resource_set(resources),
-            None => resolver,
-        };
+        let resolver = verification_resolver(view, ctx);
         for signature in view.document().descendants().filter(is_signature) {
             // Authentication is signature-local; work accounting is request-
             // wide. A valid first signature cannot authenticate a Manifest
