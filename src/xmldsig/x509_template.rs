@@ -55,7 +55,8 @@ pub enum X509DataTemplateError {
     /// each asks for.
     #[error("the X509Data template has more than one empty X509Digest")]
     SecondEmptyDigest,
-    /// The empty `X509Digest` names no digest algorithm.
+    /// The empty `X509Digest` names no digest algorithm: its `Algorithm` is
+    /// missing or empty.
     #[error("the empty X509Digest has no Algorithm")]
     DigestWithoutAlgorithm,
 }
@@ -113,8 +114,12 @@ pub fn read_x509_data_template(
                     if template.digest_algorithm.is_some() {
                         return Err(X509DataTemplateError::SecondEmptyDigest);
                     }
+                    // XMLDSig 1.1 section 4.5.4.1: the digest algorithm is
+                    // the required Algorithm attribute; an empty one names
+                    // none.
                     let algorithm = tree
                         .attribute(current, "Algorithm", None)?
+                        .filter(|algorithm| !algorithm.is_empty())
                         .ok_or(X509DataTemplateError::DigestWithoutAlgorithm)?;
                     template.digest_algorithm = Some(algorithm.to_string());
                 }

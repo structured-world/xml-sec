@@ -82,8 +82,8 @@ pub(crate) fn default_paths() -> Vec<String> {
         }
     }
     paths.extend(signature_family_paths());
-    // Signatures whose context sits in SignatureMethod or in a ds:Object, and
-    // the documents that carry two contexts.
+    // Signatures whose context sits in SignatureMethod, the document that
+    // carries two there, and the Ed25519ctx one that lacks the required one.
     for method in [
         "sha256-eddsa-ed25519ctx",
         "sha256-eddsa-ed25519ph",
@@ -98,20 +98,15 @@ pub(crate) fn default_paths() -> Vec<String> {
         "sha512-slhdsa-sha2-256f",
         "sha512-slhdsa-sha2-256s",
     ] {
-        for placement in ["signature-context", "object-signature-context"] {
-            paths.push(format!(
-                "xmldsig/aleksey-xmldsig-01/enveloped-{method}-with-{placement}.xml"
-            ));
-        }
-    }
-    for duplicate in [
-        "mldsa44-with-two-signature-contexts-in-signature-method-and-object",
-        "mldsa44-with-two-signature-contexts-in-signature-method",
-        "slhdsa-sha2-128s-with-two-signature-contexts-in-objects",
-    ] {
         paths.push(format!(
-            "xmldsig/aleksey-xmldsig-01/enveloped-sha512-{duplicate}.xml"
+            "xmldsig/aleksey-xmldsig-01/enveloped-{method}-with-signature-context.xml"
         ));
+    }
+    for name in [
+        "sha512-mldsa44-with-two-signature-contexts-in-signature-method",
+        "sha256-eddsa-ed25519ctx-without-signature-context",
+    ] {
+        paths.push(format!("xmldsig/aleksey-xmldsig-01/enveloped-{name}.xml"));
     }
     for family in [
         "aes128gcm-kt-ml-kem-512",
@@ -127,7 +122,7 @@ pub(crate) fn default_paths() -> Vec<String> {
 
 /// The `EdDSA`, ML-DSA and SLH-DSA signatures without a context and their
 /// templates, the `EdDSA` ones also with the key in a `DEREncodedKeyValue`, and
-/// the templates that sign with a context in each placement.
+/// the templates that sign with a context.
 fn signature_family_paths() -> Vec<String> {
     let mut paths = Vec::new();
     for method in [
@@ -159,11 +154,9 @@ fn signature_family_paths() -> Vec<String> {
         }
     }
     for method in ["sha256-eddsa-ed25519ctx", "sha512-mldsa44"] {
-        for placement in ["signature-context", "object-signature-context"] {
-            paths.push(format!(
-                "xmldsig/aleksey-xmldsig-01/enveloped-{method}-with-{placement}.tmpl"
-            ));
-        }
+        paths.push(format!(
+            "xmldsig/aleksey-xmldsig-01/enveloped-{method}-with-signature-context.tmpl"
+        ));
     }
     paths
 }

@@ -259,15 +259,16 @@ fn fixture_file_count_matches_expected() {
         // ML-KEM adds six key formats and two DSig inputs for each of three sets.
         // Two alloc-only inputs cover detached and multi-signature documents.
         // Five published DSTU 4145 signatures add one signed original and
-        // their provenance note. Upstream's signature-context vectors add
-        // both placements for twelve methods and three documents with two contexts.
+        // their provenance note. Upstream's signature-context vectors add one
+        // for each of twelve methods, the document with two contexts, and the
+        // Ed25519ctx one without its required context.
         // The PTB calibration certificate adds its unsigned and signed forms.
         // The first-key-wins vector adds its signature, template, certificate
         // and key; the absent DigestInfo parameters vectors add two signatures.
         // The EdDSA, ML-DSA and SLH-DSA signatures without a context add 13
         // signatures and their templates, the two DEREncodedKeyValue ones
-        // theirs, and four templates sign with a context.
-        ("xmldsig", 469),
+        // theirs, and two templates sign with a context.
+        ("xmldsig", 454),
         ("saml", 2),
         // Complete Merlin, Phaos and Aleksey snapshots, plus shared XDH keys.
         // Agreement recipes additionally need all 66 EC and 12 DHX key files.

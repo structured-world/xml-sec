@@ -527,13 +527,17 @@ unsafe fn read_child(
         } else if is(node, &xmlSecNodeX509IssuerSerial, &xmlSecDSigNs) {
             read_issuer_serial(here, value, node, (flags, read.1))
         } else if is(node, &xmlSecNodeX509Digest, &xmlSecDSig11Ns) {
-            let Some(algorithm) = nodes::property(node, "Algorithm") else {
-                errors::report(
+            // XMLDSig 1.1 section 4.5.4.1 requires the unqualified Algorithm
+            // attribute.
+            let Some(algorithm) = super::super::xmltree::required_attribute(node, "Algorithm")
+                .and_then(|algorithm| algorithm.into_string().ok())
+            else {
+                errors::invalid_node_attribute(
                     here,
+                    node,
+                    c"Algorithm",
                     std::ptr::null(),
-                    xmlSecAttrAlgorithm.as_ptr().cast(),
-                    errors::R_INVALID_NODE_ATTRIBUTE,
-                    "empty",
+                    "empty or missing",
                 );
                 return false;
             };
@@ -1041,12 +1045,13 @@ pub(super) fn template_content(
             return Err(());
         }
         Ok(Err(X509DataTemplateError::DigestWithoutAlgorithm)) => {
+            // libxmlsec1's xmlSecInvalidNodeAttributeError on the X509Digest.
             errors::report(
                 here,
                 std::ptr::null(),
-                xmlSecAttrAlgorithm.as_ptr().cast(),
+                std::ptr::null(),
                 errors::R_INVALID_NODE_ATTRIBUTE,
-                "empty",
+                "node=X509Digest; attribute=Algorithm; reason=empty or missing",
             );
             return Err(());
         }

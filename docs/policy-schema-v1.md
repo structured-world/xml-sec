@@ -75,8 +75,9 @@ minima, feature/provider availability and cross-field consistency.
 `uris` accepts `references`, `retrieval_methods`, `key_info_references`, each
 an array containing any distinct subset of `"empty"`, `"same-document"`,
 `"external"`, `"local"`, `"remote"`. `"local"` admits external URIs naming a
-local file (a `file:` URI or one without a scheme), `"remote"` those with any
-other scheme, and `"external"` both. The location is that of the URI as
+local file (a `file:` URI with no authority or the `localhost` one, or one
+without a scheme), `"remote"` those with any other scheme or a `file:` URI
+naming another host (RFC 8089), and `"external"` both. The location is that of the URI as
 resolved against its XML Base, so a relative URI under a remote `xml:base` is
 remote, for references and key references alike. An empty array denies every URI class. External permission does
 not create a resolver, resource map or network access. In the `encryption`

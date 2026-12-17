@@ -221,19 +221,19 @@ fn complete_surface_categories_are_stable() {
             ("cli-command", 24),
             ("cli-exit-status", 3),
             ("cli-option", 82),
-            ("deprecated-api", 37),
+            ("deprecated-api", 40),
             ("enum", 15),
-            ("export-function", 634),
-            ("export-variable", 426),
+            ("export-function", 635),
+            ("export-variable", 422),
             ("header", 59),
-            ("internal-export", 71),
+            ("internal-export", 69),
             ("key-format", 11),
-            ("macro", 1_688),
+            ("macro", 1_690),
             ("registry", 15),
             ("struct-layout", 25),
             ("test-family", 29),
             ("typedef", 66),
-            ("wire-string", 291),
+            ("wire-string", 287),
         ])
     );
 }
@@ -274,7 +274,7 @@ fn a_followed_release_declaration_is_declared_by_the_library_headers() {
     // ships: a release function or variable the library follows is declared
     // there, and one master removed is not, so a program written for the
     // release fails at compile time under its own name rather than at run
-    // time.
+    // time. A master name the library does not offer is not declared either.
     let ledger = full_ledger();
     let headers: String = compatible_headers()
         .into_iter()
@@ -284,7 +284,10 @@ fn a_followed_release_declaration_is_declared_by_the_library_headers() {
     let master_names: BTreeSet<&str> = ledger
         .items
         .iter()
-        .filter(|item| item.only_in.as_deref() != Some("release"))
+        .filter(|item| {
+            item.only_in.as_deref() != Some("release")
+                && classification(&ledger, item).outcome != "intentionally-unsupported"
+        })
         .map(|item| item.name.as_str())
         .collect();
     let mut checked = 0;
@@ -1409,7 +1412,7 @@ fn backend_source_tier_is_not_claimed() {
         .iter()
         .filter(|item| from_backend_header(item))
         .collect();
-    assert_eq!(backend_items.len(), 3_103);
+    assert_eq!(backend_items.len(), 3_105);
     for item in &backend_items {
         let expected = if item.classification == "backend-provider-transform-surface" {
             "provider-limited"
@@ -1459,7 +1462,7 @@ fn c_layer_exclusions_are_explicit() {
         .iter()
         .filter(|item| item.classification == "not-offered-c-surface")
         .collect();
-    assert_eq!(not_offered.len(), 8);
+    assert_eq!(not_offered.len(), 11);
     for item in not_offered {
         assert_eq!(
             classification(&ledger, item).outcome,
@@ -1485,7 +1488,7 @@ fn c_layer_exclusions_are_explicit() {
         .iter()
         .filter(|item| item.kind == "internal-export")
         .collect();
-    assert_eq!(internal.len(), 71);
+    assert_eq!(internal.len(), 69);
     let declared: BTreeSet<_> = headers
         .iter()
         .flat_map(|(_, text)| exported_words(text))
@@ -1966,7 +1969,8 @@ fn assert_cli_option_outcomes(
 #[test]
 fn deprecated_surface_is_explicitly_classified() {
     // Deprecated generic functions are declared like the rest of the generic
-    // surface, which claims no C tier; deprecated backend functions share the
+    // surface, which claims no C tier, except those the library offers in no
+    // form, as it reads no file; deprecated backend functions share the
     // backend's classification.
     let ledger = ledger();
     let headers = compatible_headers();
@@ -1975,13 +1979,23 @@ fn deprecated_surface_is_explicitly_classified() {
         .iter()
         .filter(|item| item.kind == "deprecated-api")
         .collect();
-    assert_eq!(deprecated.len(), 37);
+    assert_eq!(deprecated.len(), 40);
     for item in deprecated {
         if from_backend_header(item) {
             assert_eq!(item.classification, "backend-specific-surface");
             assert_eq!(
                 classification(&ledger, item).outcome,
                 "intentionally-unsupported"
+            );
+        } else if item.classification == "not-offered-c-surface" {
+            assert_eq!(
+                classification(&ledger, item).outcome,
+                "intentionally-unsupported"
+            );
+            assert!(
+                !headers.iter().any(|(_, text)| declares(text, &item.name)),
+                "{} is declared",
+                item.name
             );
         } else {
             assert_eq!(item.classification, "deprecated-generic-surface");

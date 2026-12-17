@@ -53,8 +53,12 @@ fn two_empty_digests_or_one_without_algorithm_are_refused() {
         )),
         Err(X509DataTemplateError::SecondEmptyDigest)
     );
-    assert_eq!(
-        template("<d:X509Digest/>"),
-        Err(X509DataTemplateError::DigestWithoutAlgorithm)
-    );
+    // An empty Algorithm names no digest either.
+    for digest in ["<d:X509Digest/>", "<d:X509Digest Algorithm=\"\"/>"] {
+        assert_eq!(
+            template(digest),
+            Err(X509DataTemplateError::DigestWithoutAlgorithm),
+            "{digest}"
+        );
+    }
 }

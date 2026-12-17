@@ -95,6 +95,16 @@ pub(crate) unsafe extern "C" fn xmlSecGetNodeNsHref(cur: *mut XmlNode) -> *const
     })
 }
 
+/// The value of the unqualified attribute `name` of `node` that the schema
+/// requires; `None` when it is missing or empty, which libxmlsec1 reports as
+/// "empty or missing". An attribute of that name in a namespace is another
+/// attribute.
+pub(crate) fn required_attribute(node: *const XmlNode, name: &str) -> Option<std::ffi::CString> {
+    nodes::namespaced_property(node, name, None)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| std::ffi::CString::new(value).ok())
+}
+
 /// Whether `cur` has local name `name` in namespace `ns`, read as by
 /// [`namespace_of`].
 ///

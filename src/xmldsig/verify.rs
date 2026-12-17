@@ -437,10 +437,11 @@ impl UriClass {
 /// `remote` URI types do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalUriLocation {
-    /// A `file:` URI in any case and form, or one without a scheme (a
-    /// relative reference or a plain path).
+    /// A `file:` URI, in any case, with no authority or the `localhost` one,
+    /// or a URI without a scheme (a relative reference or a plain path).
     Local,
-    /// A URI with any other scheme.
+    /// A URI with any other scheme, a `file:` URI naming another host, or on
+    /// Windows a path that a UNC network share would resolve.
     Remote,
 }
 
@@ -454,18 +455,50 @@ impl ExternalUriLocation {
     ///
     /// assert_eq!(ExternalUriLocation::of("data.xml"), ExternalUriLocation::Local);
     /// assert_eq!(ExternalUriLocation::of("FILE:///d.xml"), ExternalUriLocation::Local);
+    /// assert_eq!(ExternalUriLocation::of("file://host/d"), ExternalUriLocation::Remote);
     /// assert_eq!(ExternalUriLocation::of("https://e/d"), ExternalUriLocation::Remote);
     /// ```
     #[must_use]
     pub fn of(uri: &str) -> Self {
         let bytes = uri.as_bytes();
-        let file = bytes
+        let path = if bytes
             .get(..5)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:"));
-        if file || !has_scheme(bytes) {
-            Self::Local
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:"))
+        {
+            let rest = &bytes[5..];
+            match rest.strip_prefix(b"//") {
+                // RFC 8089 sections 2 and 3: an empty authority or
+                // "localhost" names this host, any other a remote one. The
+                // authority ends at the next "/", "?" or "#" (RFC 3986
+                // section 3.2).
+                Some(after) => {
+                    let end = after
+                        .iter()
+                        .position(|byte| matches!(byte, b'/' | b'?' | b'#'))
+                        .unwrap_or(after.len());
+                    let authority = &after[..end];
+                    if !authority.is_empty() && !authority.eq_ignore_ascii_case(b"localhost") {
+                        return Self::Remote;
+                    }
+                    &after[end..]
+                }
+                // "file:/path", or the rootless "file:path" read as a path.
+                None => rest,
+            }
+        } else if has_scheme(bytes) {
+            return Self::Remote;
         } else {
+            bytes
+        };
+        // Windows resolves a path starting with two separators, in any mix of
+        // "/" and "\", to a UNC network share.
+        let unc = path
+            .get(..2)
+            .is_some_and(|start| start.iter().all(|byte| matches!(byte, b'/' | b'\\')));
+        if cfg!(windows) && unc {
             Self::Remote
+        } else {
+            Self::Local
         }
     }
 }

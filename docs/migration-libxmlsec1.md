@@ -51,9 +51,10 @@ certificates; a key's size is its public key in bits, as OpenSSL reports it.
 The library policy admits the ML-DSA and SLH-DSA methods from the
 `XmlSecCompatible` profile, which verifies them as libxmlsec1 does when built
 with them; the other profiles admit them only through an explicit allowlist. A method reads its `SignatureContext` from
-`SignatureMethod` or from a `ds:Object` of its signature, as the core does: pure
-Ed448 reads one too (libxmlsec1 does not), and a context on a method that
-takes none, or a second context, fails the read rather than being ignored.
+`SignatureMethod` only, as the core and libxmlsec1 master do: pure Ed448 reads
+one too (libxmlsec1 does not), a context on a method that takes none or a
+second context fails the read rather than being ignored, and `eddsa-ed25519ctx`
+without a nonempty context fails it as well.
 
 Beside the input callbacks, a C caller may fetch external resources itself
 (`xmlsec/xs_resources.h`): `xsDSigCtxListResources` lists the external

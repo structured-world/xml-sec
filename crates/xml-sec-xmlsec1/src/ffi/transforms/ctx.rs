@@ -19,8 +19,8 @@ use super::super::list::{
 use super::super::nodeset::{
     NORMAL, XmlSecNodeSet, xmlSecNodeSetCreate, xmlSecNodeSetDestroy, xmlSecNodeSetGetChildren,
 };
-use super::super::strings::{xmlSecAttrAlgorithm, xmlSecDSigNs, xmlSecNodeTransform};
-use super::super::tree::{XmlDoc, XmlNode, c_text, name_for_report, nodes};
+use super::super::strings::{xmlSecDSigNs, xmlSecNodeTransform};
+use super::super::tree::{XmlDoc, XmlNode, name_for_report, nodes};
 use super::super::xmltree::{next_element, xmlSecCheckNodeName, xmlSecPrintXmlString};
 use super::super::{contain, free, malloc, policy, write_stream};
 use super::{
@@ -1334,14 +1334,18 @@ unsafe fn node_read(
             null
         );
         let here = here!("xmlSecTransformNodeRead");
-        // SAFETY: the attribute name is a NUL-terminated constant.
-        let href = unsafe { c_text(xmlSecAttrAlgorithm.as_ptr()) }
-            .and_then(|attribute| nodes::property(node, attribute))
-            .and_then(|href| std::ffi::CString::new(href).ok());
-        let Some(href) = href else {
+        // The XML Signature schema requires the unqualified Algorithm
+        // attribute, nonempty.
+        let Some(href) = super::super::xmltree::required_attribute(node, "Algorithm") else {
             // SAFETY: a report about the caller's node.
             unsafe {
-                errors::invalid_node_attribute(here, node, c"Algorithm", std::ptr::null(), "empty");
+                errors::invalid_node_attribute(
+                    here,
+                    node,
+                    c"Algorithm",
+                    std::ptr::null(),
+                    "empty or missing",
+                );
             }
             return null;
         };

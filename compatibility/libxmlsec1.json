@@ -332,7 +332,7 @@
     "release-removed-surface": {
       "only_in": "release",
       "followed": false,
-      "rationale": "Removed on master, which the library follows: the experimental EncapsulationMechanism key data and its context functions (master carries ML-KEM key transport in EncryptedKey), the experimental key-value identifiers and namespaces, and strings master no longer exports."
+      "rationale": "Removed on master, which the library follows: the experimental EncapsulationMechanism key data and its context functions (master carries ML-KEM key transport in EncryptedKey), the experimental key-value identifiers and namespaces, the per-family context element names (master shares xmlSecNodeSignatureContext), and strings master no longer exports."
     },
     "release-struct-layouts": {
       "only_in": "release",
@@ -348,6 +348,11 @@
       "only_in": "release",
       "followed": true,
       "rationale": "The same function and signature as on master, which only marks it deprecated; a release program calling it compiles against the library's header with a deprecation warning."
+    },
+    "release-undeprecated-unoffered": {
+      "only_in": "release",
+      "followed": false,
+      "rationale": "The same function as on master, which only marks it deprecated; the library offers it in neither form, as it reads and writes no file, so a program calling it does not compile against the library's header."
     },
     "release-wire-strings": {
       "only_in": "release",
@@ -26301,6 +26306,42 @@
     },
     {
       "kind": "deprecated-api",
+      "name": "xmlSecSimpleKeysStoreLoad",
+      "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreLoad (xmlSecKeyStorePtr store, const char *uri, xmlSecKeysMngrPtr keysMngr);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecSimpleKeysStoreLoad_ex",
+      "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreLoad_ex (xmlSecKeyStorePtr store, const char *uri, xmlSecKeysMngrPtr keysMngr, xmlSecSimpleKeysStoreAdoptKeyFunc adoptKeyFunc);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "deprecated-api",
+      "name": "xmlSecSimpleKeysStoreSave",
+      "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreSave (xmlSecKeyStorePtr store, const char *filename, xmlSecKeyDataType type);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "deprecated-api",
       "name": "xmlSecTransformVisa3DHackGetKlass",
       "source": "include/xmlsec/transforms.h",
       "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED xmlSecTransformId xmlSecTransformVisa3DHackGetKlass (void);",
@@ -26935,6 +26976,18 @@
         "#ifndef XMLSEC_BUFFER_H"
       ],
       "classification": "binary-c-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecBufferBase64NodeContentReadWithMaxSize",
+      "source": "include/xmlsec/buffer.h",
+      "detail": "XMLSEC_EXPORT int xmlSecBufferBase64NodeContentReadWithMaxSize (xmlSecBufferPtr buf, xmlNodePtr node, xmlSecSize maxSize);",
+      "conditions": [
+        "#ifndef XMLSEC_BUFFER_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
     },
     {
       "kind": "export-function",
@@ -30771,11 +30824,37 @@
       "kind": "export-function",
       "name": "xmlSecSimpleKeysStoreLoad",
       "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreLoad (xmlSecKeyStorePtr store, const char *uri, xmlSecKeysMngrPtr keysMngr);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecSimpleKeysStoreLoad",
+      "source": "include/xmlsec/keysmngr.h",
       "detail": "XMLSEC_EXPORT int xmlSecSimpleKeysStoreLoad (xmlSecKeyStorePtr store, const char *uri, xmlSecKeysMngrPtr keysMngr);",
       "conditions": [
         "#ifndef XMLSEC_KEYSMNGR_H"
       ],
-      "classification": "not-offered-c-surface"
+      "only_in": "release",
+      "classification": "not-offered-c-surface",
+      "divergence": "release-undeprecated-unoffered"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecSimpleKeysStoreLoad_ex",
+      "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreLoad_ex (xmlSecKeyStorePtr store, const char *uri, xmlSecKeysMngrPtr keysMngr, xmlSecSimpleKeysStoreAdoptKeyFunc adoptKeyFunc);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
     },
     {
       "kind": "export-function",
@@ -30785,7 +30864,21 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSMNGR_H"
       ],
-      "classification": "not-offered-c-surface"
+      "only_in": "release",
+      "classification": "not-offered-c-surface",
+      "divergence": "release-undeprecated-unoffered"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecSimpleKeysStoreSave",
+      "source": "include/xmlsec/keysmngr.h",
+      "detail": "XMLSEC_EXPORT XMLSEC_DEPRECATED int xmlSecSimpleKeysStoreSave (xmlSecKeyStorePtr store, const char *filename, xmlSecKeyDataType type);",
+      "conditions": [
+        "#ifndef XMLSEC_KEYSMNGR_H"
+      ],
+      "only_in": "master",
+      "classification": "not-offered-c-surface",
+      "divergence": "master-surface"
     },
     {
       "kind": "export-function",
@@ -30795,7 +30888,9 @@
       "conditions": [
         "#ifndef XMLSEC_KEYSMNGR_H"
       ],
-      "classification": "not-offered-c-surface"
+      "only_in": "release",
+      "classification": "not-offered-c-surface",
+      "divergence": "release-undeprecated-unoffered"
     },
     {
       "kind": "export-function",
@@ -36958,7 +37053,9 @@
       "conditions": [
         "#ifndef XMLSEC_STRINGS_H"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "unfollowed-release-surface",
+      "divergence": "release-removed-surface"
     },
     {
       "kind": "export-variable",
@@ -37210,7 +37307,9 @@
       "conditions": [
         "#ifndef XMLSEC_STRINGS_H"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "unfollowed-release-surface",
+      "divergence": "release-removed-surface"
     },
     {
       "kind": "export-variable",
@@ -37470,7 +37569,9 @@
       "conditions": [
         "#ifndef XMLSEC_STRINGS_H"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "unfollowed-release-surface",
+      "divergence": "release-removed-surface"
     },
     {
       "kind": "export-variable",
@@ -37491,6 +37592,18 @@
         "#ifndef XMLSEC_STRINGS_H"
       ],
       "classification": "binary-c-surface"
+    },
+    {
+      "kind": "export-variable",
+      "name": "xmlSecNodeSignatureContext",
+      "source": "include/xmlsec/strings.h",
+      "detail": "XMLSEC_EXPORT_VAR const xmlChar xmlSecNodeSignatureContext[];",
+      "conditions": [
+        "#ifndef XMLSEC_STRINGS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
     },
     {
       "kind": "export-variable",
@@ -37684,18 +37797,6 @@
     },
     {
       "kind": "export-variable",
-      "name": "xmlSecNsEdDSAContextString",
-      "source": "include/xmlsec/strings.h",
-      "detail": "XMLSEC_EXPORT_VAR const xmlChar xmlSecNsEdDSAContextString[];",
-      "conditions": [
-        "#ifndef XMLSEC_STRINGS_H"
-      ],
-      "only_in": "master",
-      "classification": "binary-c-surface",
-      "divergence": "master-surface"
-    },
-    {
-      "kind": "export-variable",
       "name": "xmlSecNsExcC14N",
       "source": "include/xmlsec/strings.h",
       "detail": "XMLSEC_EXPORT_VAR const xmlChar xmlSecNsExcC14N[];",
@@ -37718,21 +37819,9 @@
     },
     {
       "kind": "export-variable",
-      "name": "xmlSecNsMLDSAContextString",
+      "name": "xmlSecNsSignatureContext",
       "source": "include/xmlsec/strings.h",
-      "detail": "XMLSEC_EXPORT_VAR const xmlChar xmlSecNsMLDSAContextString[];",
-      "conditions": [
-        "#ifndef XMLSEC_STRINGS_H"
-      ],
-      "only_in": "master",
-      "classification": "binary-c-surface",
-      "divergence": "master-surface"
-    },
-    {
-      "kind": "export-variable",
-      "name": "xmlSecNsSLHDSAContextString",
-      "source": "include/xmlsec/strings.h",
-      "detail": "XMLSEC_EXPORT_VAR const xmlChar xmlSecNsSLHDSAContextString[];",
+      "detail": "XMLSEC_EXPORT_VAR const xmlChar xmlSecNsSignatureContext[];",
       "conditions": [
         "#ifndef XMLSEC_STRINGS_H"
       ],
@@ -38739,19 +38828,6 @@
       "kind": "internal-export",
       "name": "xmlSecTransformEdDSAReadContextString",
       "source": "src/transform_helpers.h",
-      "detail": "XMLSEC_EXPORT int xmlSecTransformEdDSAReadContextString (xmlNodePtr node, xmlSecBufferPtr res);",
-      "conditions": [
-        "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
-        "#ifndef XMLSEC_NO_EDDSA"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-internal-exports"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecTransformEdDSAReadContextString",
-      "source": "src/transform_helpers.h",
       "detail": "XMLSEC_EXPORT int xmlSecTransformEdDSAReadContextString(xmlNodePtr node, xmlSecBufferPtr res);",
       "conditions": [
         "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
@@ -39032,19 +39108,6 @@
       "kind": "internal-export",
       "name": "xmlSecTransformMLDSAReadContextString",
       "source": "src/transform_helpers.h",
-      "detail": "XMLSEC_EXPORT int xmlSecTransformMLDSAReadContextString (xmlNodePtr node, xmlSecBufferPtr res);",
-      "conditions": [
-        "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
-        "#ifndef XMLSEC_NO_MLDSA"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-internal-exports"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecTransformMLDSAReadContextString",
-      "source": "src/transform_helpers.h",
       "detail": "XMLSEC_EXPORT int xmlSecTransformMLDSAReadContextString(xmlNodePtr node, xmlSecBufferPtr res);",
       "conditions": [
         "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
@@ -39089,6 +39152,19 @@
     },
     {
       "kind": "internal-export",
+      "name": "xmlSecTransformReadSignatureContext",
+      "source": "src/transform_helpers.h",
+      "detail": "XMLSEC_EXPORT int xmlSecTransformReadSignatureContext (xmlNodePtr signatureMethodNode, xmlSecBufferPtr res);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
+        "#if !defined(XMLSEC_NO_MLDSA) || !defined(XMLSEC_NO_SLHDSA) || !defined(XMLSEC_NO_EDDSA)"
+      ],
+      "only_in": "master",
+      "classification": "internal-crypto-export",
+      "divergence": "master-internal-exports"
+    },
+    {
+      "kind": "internal-export",
       "name": "xmlSecTransformRsaOaepParamsFinalize",
       "source": "src/transform_helpers.h",
       "detail": "XMLSEC_EXPORT void xmlSecTransformRsaOaepParamsFinalize (xmlSecTransformRsaOaepParamsPtr oaepParams);",
@@ -39122,19 +39198,6 @@
         "#ifndef XMLSEC_NO_RSA_OAEP"
       ],
       "classification": "internal-crypto-export"
-    },
-    {
-      "kind": "internal-export",
-      "name": "xmlSecTransformSLHDSAReadContextString",
-      "source": "src/transform_helpers.h",
-      "detail": "XMLSEC_EXPORT int xmlSecTransformSLHDSAReadContextString (xmlNodePtr node, xmlSecBufferPtr res);",
-      "conditions": [
-        "#ifndef XMLSEC_TRANSFORM_HELPERS_H",
-        "#ifndef XMLSEC_NO_SLHDSA"
-      ],
-      "only_in": "master",
-      "classification": "internal-crypto-export",
-      "divergence": "master-internal-exports"
     },
     {
       "kind": "internal-export",
@@ -42254,6 +42317,32 @@
         "#ifdef OPENSSL_NO_ML_DSA"
       ],
       "classification": "backend-specific-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_NO_MLKEM",
+      "source": "include/xmlsec/mscng/crypto.h",
+      "detail": "#define XMLSEC_NO_MLKEM 1",
+      "conditions": [
+        "#ifndef XMLSEC_MSCNG_CRYPTO_H",
+        "#if !(defined(NTDDI_VERSION) && defined(NTDDI_WIN11_GE) && (NTDDI_VERSION >= NTDDI_WIN11_GE))"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_NO_MLKEM",
+      "source": "include/xmlsec/mscng/crypto.h",
+      "detail": "#define XMLSEC_NO_MLKEM 1",
+      "conditions": [
+        "#ifndef XMLSEC_MSCNG_CRYPTO_H",
+        "#if defined(__MINGW32__) || defined(__MINGW64__)"
+      ],
+      "only_in": "master",
+      "classification": "backend-specific-surface",
+      "divergence": "master-backend-surface"
     },
     {
       "kind": "macro",
@@ -62429,15 +62518,6 @@
     },
     {
       "kind": "wire-string",
-      "name": "xmlSecNodeEdDSAContextString",
-      "source": "src/strings.c",
-      "detail": "SignatureContext",
-      "only_in": "master",
-      "classification": "binary-c-surface",
-      "divergence": "master-wire-strings"
-    },
-    {
-      "kind": "wire-string",
       "name": "xmlSecNodeEncapsulationMechanism",
       "source": "src/strings.c",
       "detail": "EncapsulationMechanism",
@@ -62614,15 +62694,6 @@
       "only_in": "release",
       "classification": "unfollowed-release-surface",
       "divergence": "release-wire-strings"
-    },
-    {
-      "kind": "wire-string",
-      "name": "xmlSecNodeMLDSAContextString",
-      "source": "src/strings.c",
-      "detail": "SignatureContext",
-      "only_in": "master",
-      "classification": "binary-c-surface",
-      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -62810,15 +62881,6 @@
     },
     {
       "kind": "wire-string",
-      "name": "xmlSecNodeSLHDSAContextString",
-      "source": "src/strings.c",
-      "detail": "SignatureContext",
-      "only_in": "master",
-      "classification": "binary-c-surface",
-      "divergence": "master-wire-strings"
-    },
-    {
-      "kind": "wire-string",
       "name": "xmlSecNodeSPKIData",
       "source": "src/strings.c",
       "detail": "SPKIData",
@@ -62830,6 +62892,15 @@
       "source": "src/strings.c",
       "detail": "Signature",
       "classification": "binary-c-surface"
+    },
+    {
+      "kind": "wire-string",
+      "name": "xmlSecNodeSignatureContext",
+      "source": "src/strings.c",
+      "detail": "SignatureContext",
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-wire-strings"
     },
     {
       "kind": "wire-string",
@@ -62966,15 +63037,6 @@
     },
     {
       "kind": "wire-string",
-      "name": "xmlSecNsEdDSAContextString",
-      "source": "src/strings.c",
-      "detail": "http://www.w3.org/2026/08/xmldsig-more#",
-      "only_in": "master",
-      "classification": "binary-c-surface",
-      "divergence": "master-wire-strings"
-    },
-    {
-      "kind": "wire-string",
       "name": "xmlSecNsExcC14N",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2001/10/xml-exc-c14n#",
@@ -62991,16 +63053,7 @@
     },
     {
       "kind": "wire-string",
-      "name": "xmlSecNsMLDSAContextString",
-      "source": "src/strings.c",
-      "detail": "http://www.w3.org/2026/08/xmldsig-more#",
-      "only_in": "master",
-      "classification": "binary-c-surface",
-      "divergence": "master-wire-strings"
-    },
-    {
-      "kind": "wire-string",
-      "name": "xmlSecNsSLHDSAContextString",
+      "name": "xmlSecNsSignatureContext",
       "source": "src/strings.c",
       "detail": "http://www.w3.org/2026/08/xmldsig-more#",
       "only_in": "master",

@@ -13,7 +13,7 @@
 //! through the core under the run's policy, charging the operation's key
 //! establishment allowance.
 
-use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+use std::ffi::{c_char, c_int, c_uint, c_void};
 
 use xml_sec::policy::{KeyAgreementAlgorithm, PolicyViolation};
 use xml_sec::provider::{
@@ -37,10 +37,9 @@ use super::super::keys::{
 use super::super::keysdata::{XmlSecKeyData, XmlSecKeyDataKlass, check_id, data_valid};
 use super::super::policy::{Side, SlotPin};
 use super::super::strings::{
-    xmlSecAttrAlgorithm, xmlSecEnc11Ns, xmlSecEncNs, xmlSecHrefDhEs, xmlSecHrefEcdh,
-    xmlSecHrefX448, xmlSecHrefX25519, xmlSecNameDhEs, xmlSecNameEcdh, xmlSecNameX448,
-    xmlSecNameX25519, xmlSecNodeKANonce, xmlSecNodeKeyDerivationMethod,
-    xmlSecNodeOriginatorKeyInfo, xmlSecNodeRecipientKeyInfo,
+    xmlSecEnc11Ns, xmlSecEncNs, xmlSecHrefDhEs, xmlSecHrefEcdh, xmlSecHrefX448, xmlSecHrefX25519,
+    xmlSecNameDhEs, xmlSecNameEcdh, xmlSecNameX448, xmlSecNameX25519, xmlSecNodeKANonce,
+    xmlSecNodeKeyDerivationMethod, xmlSecNodeOriginatorKeyInfo, xmlSecNodeRecipientKeyInfo,
 };
 use super::super::tree::{XmlNode, nodes};
 use super::super::xdhkeys::{self, Curve, XdhKey};
@@ -438,13 +437,16 @@ unsafe fn read_method(
 ) -> bool {
     // SAFETY: by the caller's contract.
     unsafe {
-        let href = CStr::from_bytes_with_nul(&xmlSecAttrAlgorithm)
-            .ok()
-            .and_then(|attribute| attribute.to_str().ok())
-            .and_then(|attribute| nodes::property(node, attribute))
-            .and_then(|href| std::ffi::CString::new(href).ok());
-        let Some(href) = href else {
-            errors::invalid_node_attribute(here, node, c"Algorithm", std::ptr::null(), "empty");
+        // As xmlSecTransformNodeRead reads it: the unqualified Algorithm
+        // attribute the schema requires, nonempty.
+        let Some(href) = super::super::xmltree::required_attribute(node, "Algorithm") else {
+            errors::invalid_node_attribute(
+                here,
+                node,
+                c"Algorithm",
+                std::ptr::null(),
+                "empty or missing",
+            );
             return false;
         };
         let node_read = here!("xmlSecTransformNodeRead");

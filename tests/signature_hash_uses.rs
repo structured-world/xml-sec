@@ -197,13 +197,17 @@ fn pure_and_prehash_eddsa_keep_distinct_algorithm_semantics() {
             large.to_pkcs8_der().unwrap()
         };
         let signer = EdDsaSigningKey::from_pkcs8_der(algorithm, der.as_bytes()).unwrap();
-        let builder =
+        let mut builder =
             SignatureBuilder::new(C14nAlgorithm::new(C14nMode::Exclusive1_0, false), algorithm)
                 .add_reference(
                     ReferenceBuilder::new(DigestAlgorithm::Sha256)
                         .uri("")
                         .transform(Transform::Enveloped),
                 );
+        // Ed25519ctx requires a nonempty context (RFC 8032 section 5.1).
+        if algorithm == SignatureAlgorithm::Ed25519Ctx {
+            builder = builder.signature_context(SignatureContext::new(b"foo").unwrap());
+        }
         let document = XmlDocument::parse(
             SignContext::new(&signer)
                 .sign_with_builder("<r/>", &builder)

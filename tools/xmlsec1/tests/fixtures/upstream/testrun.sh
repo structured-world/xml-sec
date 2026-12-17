@@ -83,7 +83,7 @@ fi
 # Setup extra vars
 #
 extra_vars=
-if [ "z$crypto" = "zopenssl" -a "z$XMLSEC_OPENSSL_TEST_CONFIG" != "z" ] ; then
+if [ "z$crypto" = "zopenssl" -a "z$XMLSEC_OPENSSL_TEST_CONFIG" != "z" -a -z "${OPENSSL_CONF}" ] ; then
     if test "z$OS_ARCH" = "zCygwin" || test "z$OS_ARCH" = "zMsys" ; then
         opensslconf=`cygpath -wa $topfolder/$XMLSEC_OPENSSL_TEST_CONFIG`
     else
@@ -266,11 +266,11 @@ else
     xmlsec_feature_asn1_signatures="no"
 fi
 
-# Support for context string in ML-DSA or SLH-DSA signatures
+# Support for signature context in ML-DSA or SLH-DSA signatures
 if [ "z$crypto" = "zopenssl" ] ; then
-    xmlsec_feature_context_string="yes"
+    xmlsec_feature_signature_context="yes"
 else
-    xmlsec_feature_context_string="no"
+    xmlsec_feature_signature_context="no"
 fi
 
 

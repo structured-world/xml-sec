@@ -827,20 +827,18 @@ verification, and before signing-key callbacks. Unsupported signature methods re
 This early parameter check does not query key metadata; template signing queries it once in
 the key preflight before producing the signature.
 
-`SignatureBuilder::signature_context(SignatureContext)` places context bytes in a `ds:Object`
-of the generated signature. They lie outside `SignedInfo`, but they are an input to the
-signature algorithm, so a changed or removed context fails verification. Contexts are limited
-to 255 octets by the
-cryptographic wire contract; a nonempty context on a method without context support is rejected
-rather than ignored. Context-capable methods default to an empty context. The context is a
-`SignatureContext` element in the `http://www.w3.org/2026/08/xmldsig-more#` namespace, defined
-by draft-eastlake-rfc9231bis-xmlsec-uris section 3.3.15 as content of a `ds:Object`.
-Verification and template signing read it as a direct child of a `ds:Object` of the same
-`ds:Signature` or, as upstream libxmlsec1 also does, as the only child of `SignatureMethod`, and
-refuse a signature with more than one. A context in a `ds:Object` lies outside `SignedInfo`, but it is
-an input to the signature algorithm, so changing it fails verification. The `EdDSAContextString`,
+`SignatureBuilder::signature_context(SignatureContext)` writes the context bytes as the
+`SignatureContext` child of `SignatureMethod`, inside `SignedInfo`: the element in the
+`http://www.w3.org/2026/08/xmldsig-more#` namespace that draft-eastlake-rfc9231bis-xmlsec-uris-12
+section 3.3.17 defines. Contexts are limited to 255 octets by the cryptographic wire contract.
+Verification and template signing read the context only there, at most one; an absent element is
+the empty context, and an element of that name in a `ds:Object` is the Object's content. The
+element is refused with any method that takes no context, `eddsa-ed25519` included, empty or not,
+and `eddsa-ed25519ctx` requires a nonempty one, as RFC 8032 section 5.1 does: signing and
+verification refuse it without one (`ParseError::SignatureContextRequired`, and
+`SignatureBuilderError::SignatureContextRequired` from the builder). The `EdDSAContextString`,
 `MLDSAContextString` and `SLHDSAContextString` elements of libxmlsec1 1.3.13's experimental
-namespace are no longer read. Parsing enforces text and decoded-width bounds before allocating
+namespace are not read. Parsing enforces text and decoded-width bounds before allocating
 context storage and rejects malformed Base64, nested elements, and incompatible parameters.
 libxmlsec1 does not read the context element for pure Ed448; it does for Ed448ph. This library
 supports pure Ed448's RFC 8032 context through the same element and validates it against RFC

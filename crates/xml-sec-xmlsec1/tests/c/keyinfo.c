@@ -340,7 +340,13 @@ static void references(void) {
     read_reference("retrieval level", doc, 2, ctx);
     ctx->maxRetrievalMethodLevel = 1;
     read_reference("reference", doc, 6, ctx);
+    /* master reports a missing URI as "empty or missing", the release as
+     * "missing". */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     read_reference("reference without uri", doc, 7, ctx);
+    XS_MASTER_END();
+#endif
     read_reference("reference to another element", doc, 8, ctx);
     ctx->maxKeyInfoReferenceLevel = 0;
     read_reference("reference level", doc, 6, ctx);

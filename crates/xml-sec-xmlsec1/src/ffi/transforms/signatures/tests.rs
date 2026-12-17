@@ -723,10 +723,11 @@ fn every_signature_family_signs_and_verifies_through_its_klass() {
 }
 
 #[test]
-fn a_context_read_from_the_method_or_an_object_signs_and_verifies() {
-    // The context a SignatureMethod or an Object of its signature holds is
-    // an input to the signature: a value signed under it verifies under the
-    // same context wherever it is written, and fails under another or none.
+fn a_context_read_from_the_method_signs_and_verifies() {
+    // The context a SignatureMethod holds is an input to the signature: a
+    // value signed under it verifies under the same context and fails under
+    // another or none. An Object's element of that name is no context
+    // (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17).
     let (private, public) = signing_keys!("ml-dsa", "ml-dsa-44");
     let message = b"the signed bytes";
     let signed = signature_document(super::mldsa44, Some("Y3R4"), None);
@@ -754,8 +755,8 @@ fn a_context_read_from_the_method_or_an_object_signs_and_verifies() {
     assert_eq!(verify(Some(signed.clone())), Err(STATUS_OK));
     assert_eq!(
         verify(Some(signature_document(super::mldsa44, None, Some("Y3R4")))),
-        Err(STATUS_OK),
-        "the same context in an Object"
+        Err(super::super::STATUS_FAIL),
+        "the same bytes in an Object"
     );
     assert_eq!(
         verify(Some(signature_document(
@@ -926,10 +927,11 @@ fn a_context_read_under_another_revision_is_read_again_by_the_run() {
 
 #[test]
 fn a_method_with_contexts_it_cannot_take_fails_its_read() {
-    // Two contexts, or a nonempty context on pure Ed25519, which takes none
-    // (RFC 8032 section 5.1), fail the method's read rather than being
-    // ignored; the same document with one context on a method taking it
-    // reads.
+    // A context on pure Ed25519, which takes none (RFC 8032 section 5.1),
+    // empty or not, and Ed25519ctx without the context it requires fail the
+    // method's read rather than being signed as the empty context
+    // (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17); the same
+    // document with one context on a method taking it reads.
     let (private, _) = signing_keys!("eddsa", "eddsa-ed25519");
     let sign = |getter: Getter, xml: String| {
         run_klass(
@@ -952,19 +954,21 @@ fn a_method_with_contexts_it_cannot_take_fails_its_read() {
     assert_eq!(
         sign(
             super::eddsa_ed25519ctx,
-            signature_document(super::eddsa_ed25519ctx, Some("Y3R4"), Some("Y3R4"))
+            signature_document(super::eddsa_ed25519ctx, None, Some("Y3R4"))
         ),
         Err(-1),
-        "two contexts"
+        "Ed25519ctx with its context in an Object only"
     );
-    assert_eq!(
-        sign(
-            super::eddsa_ed25519,
-            signature_document(super::eddsa_ed25519, Some("Y3R4"), None)
-        ),
-        Err(-1),
-        "a context on a method without one"
-    );
+    for text in ["Y3R4", ""] {
+        assert_eq!(
+            sign(
+                super::eddsa_ed25519,
+                signature_document(super::eddsa_ed25519, Some(text), None)
+            ),
+            Err(-1),
+            "a context {text:?} on a method without one"
+        );
+    }
 }
 
 #[test]

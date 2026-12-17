@@ -36,9 +36,8 @@ use super::super::keysdata::{XmlSecKeyData, XmlSecKeyDataKlass, check_id};
 use super::super::policy::{OperationPolicy, Side, with_document_policy};
 use super::super::sigkeys;
 use super::super::strings;
-use super::super::tree::{XmlNode, nodes};
+use super::super::tree::XmlNode;
 use super::super::xmldsig::TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS;
-use super::super::xmltree::{has_name, next_element};
 use super::super::{contain, policy};
 use super::builtin::klass;
 use super::ctx::{operation_side, read_scope, run_policy};
@@ -392,56 +391,11 @@ unsafe extern "C" fn finalize(transform: *mut XmlSecTransform) {
     });
 }
 
-/// The position of the element `node` among the element children of its
-/// parent.
-fn element_index(node: *mut XmlNode) -> usize {
-    let mut index = 0;
-    let mut sibling = next_element(nodes::first_child(nodes::parent(node)));
-    while !sibling.is_null() && !std::ptr::eq(sibling, node) {
-        index += 1;
-        sibling = next_element(nodes::next(sibling));
-    }
-    index
-}
-
-/// The element the core reads the `SignatureMethod` element `node` within
-/// and the path of element positions from it down to `node`: its
-/// `ds:Signature` when the method sits in that signature's `SignedInfo` and
-/// the signature has a `ds:Object`, where a context may also be
-/// (draft-eastlake-rfc9231bis-xmlsec-uris section 3.3.15); the method alone
-/// otherwise, so a signature's other content is not copied.
-///
-/// # Safety
-/// `node` is a live element.
-unsafe fn method_scope(node: *mut XmlNode) -> (*mut XmlNode, Option<[usize; 2]>) {
-    let ds = strings::xmlSecDSigNs.as_ptr();
-    let info = nodes::parent(node);
-    let signature = nodes::parent(info);
-    // SAFETY: by the caller's contract, its ancestors are live.
-    unsafe {
-        if !nodes::is_element(info)
-            || !nodes::is_element(signature)
-            || !has_name(info, strings::xmlSecNodeSignedInfo.as_ptr(), ds)
-            || !has_name(signature, strings::xmlSecNodeSignature.as_ptr(), ds)
-        {
-            return (node, None);
-        }
-        let mut child = next_element(nodes::first_child(signature));
-        while !child.is_null() {
-            if has_name(child, strings::xmlSecNodeObject.as_ptr(), ds) {
-                return (signature, Some([element_index(info), element_index(node)]));
-            }
-            child = next_element(nodes::next(child));
-        }
-    }
-    (node, None)
-}
-
 /// The `SignatureContext` of the `SignatureMethod` element `node`, as the
-/// core reads it under `operation`'s policy: in the method or in a
-/// `ds:Object` of its signature, at most one, nonempty only for a method
-/// taking one; otherwise libxmlsec1's reason for the core's error, and its
-/// message.
+/// core reads it under `operation`'s policy: the method's own child, at most
+/// one, only for a method taking one and nonempty for one requiring it
+/// (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17); otherwise
+/// libxmlsec1's reason for the core's error, and its message.
 ///
 /// # Safety
 /// `node` is a live element.
@@ -450,33 +404,18 @@ unsafe fn context_of(
     operation: OperationPolicy<'_>,
 ) -> Result<SignatureContext, (c_int, String)> {
     // libxmlsec1 reports another child of the method as an unexpected node
-    // and a second context as invalid content of its element.
+    // and a missing required context as invalid content of the method.
     let reason = |error: &ParseError| match error {
         ParseError::UnexpectedElement { .. } => errors::R_UNEXPECTED_NODE,
-        ParseError::DuplicateSignatureContext => errors::R_INVALID_NODE_CONTENT,
+        ParseError::SignatureContextRequired { .. } => errors::R_INVALID_NODE_CONTENT,
         _ => errors::R_INVALID_TRANSFORM,
     };
-    // SAFETY: by the caller's contract.
-    let (root, path) = unsafe { method_scope(node) };
     with_document_policy!(operation, |policy| {
-        xml_sec_libxml2::document::subtree(root, policy)
+        xml_sec_libxml2::document::subtree(node, policy)
             .map_err(|error| (errors::R_INVALID_TRANSFORM, error.to_string()))
             .and_then(|document| {
                 document.with_view(|view| {
-                    let mut method = view.document().root_element();
-                    for index in path.into_iter().flatten() {
-                        method = method
-                            .children()
-                            .filter(xml_sec::Node::is_element)
-                            .nth(index)
-                            .ok_or_else(|| {
-                                (
-                                    errors::R_INVALID_TRANSFORM,
-                                    "the SignatureMethod element is not found".to_owned(),
-                                )
-                            })?;
-                    }
-                    parse_signature_method(method, operation.resources())
+                    parse_signature_method(view.document().root_element(), operation.resources())
                         .map(|(_, _, context)| context)
                         .map_err(|error| (reason(&error), error.to_string()))
                 })

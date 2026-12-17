@@ -94,6 +94,10 @@ XMLSEC_EXPORT int               xmlSecBufferReverse             (xmlSecBufferPtr
 /* xmlSecBufferReadFile is not offered: the library reads no file; the caller passes the bytes. */
 XMLSEC_EXPORT int               xmlSecBufferBase64NodeContentRead(xmlSecBufferPtr buf,
                                                                  xmlNodePtr node);
+XMLSEC_EXPORT int               xmlSecBufferBase64NodeContentReadWithMaxSize
+                                                                (xmlSecBufferPtr buf,
+                                                                 xmlNodePtr node,
+                                                                 xmlSecSize maxSize);
 XMLSEC_EXPORT int               xmlSecBufferBase64NodeContentWrite(xmlSecBufferPtr buf,
                                                                  xmlNodePtr node,
                                                                  int columns);

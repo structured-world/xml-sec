@@ -30,6 +30,31 @@ fn make_reference(
     }
 }
 
+// A file URI names a local file only with no authority or the "localhost"
+// one (RFC 8089 sections 2 and 3); any other authority is a remote host, so
+// `file://host/path` is remote. A rootless `file:path` and a path without a
+// scheme stay local.
+#[test]
+fn a_file_uri_with_a_remote_authority_is_remote() {
+    use ExternalUriLocation::{Local, Remote};
+    for (uri, expected) in [
+        ("file:///etc/data.xml", Local),
+        ("FILE:///etc/data.xml", Local),
+        ("file:/etc/data.xml", Local),
+        ("file://localhost/etc/data.xml", Local),
+        ("file://LocalHost/etc/data.xml", Local),
+        ("file:data.xml", Local),
+        ("data.xml", Local),
+        ("/etc/data.xml", Local),
+        ("file://example.com/data.xml", Remote),
+        ("file://localhost.example.com/data.xml", Remote),
+        ("file://example.com", Remote),
+        ("https://example.com/data.xml", Remote),
+    ] {
+        assert_eq!(ExternalUriLocation::of(uri), expected, "{uri}");
+    }
+}
+
 #[test]
 fn a_spent_execution_is_never_a_manifest_finding() {
     // A refused admission says nothing about the Reference, whichever account
