@@ -55,6 +55,26 @@ fn a_file_uri_with_a_remote_authority_is_remote() {
     }
 }
 
+// A path Windows resolves to a UNC share starts with two separators once its
+// percent-encoding is decoded, as a file read decodes it: `%2F` and `%5C` in
+// any case count as the separators they encode.
+#[test]
+fn an_encoded_separator_starts_a_unc_path() {
+    for (path, unc) in [
+        ("//host/share", true),
+        ("\\\\host\\share", true),
+        ("/%2Fhost/share", true),
+        ("%2f%5Chost/share", true),
+        ("%5c/host", true),
+        ("/etc/data.xml", false),
+        ("/%2", false),
+        ("%2Ehost", false),
+        ("/C:/data.xml", false),
+    ] {
+        assert_eq!(starts_with_two_separators(path.as_bytes()), unc, "{path}");
+    }
+}
+
 #[test]
 fn a_spent_execution_is_never_a_manifest_finding() {
     // A refused admission says nothing about the Reference, whichever account

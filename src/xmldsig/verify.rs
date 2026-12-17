@@ -490,17 +490,28 @@ impl ExternalUriLocation {
         } else {
             bytes
         };
-        // Windows resolves a path starting with two separators, in any mix of
-        // "/" and "\", to a UNC network share.
-        let unc = path
-            .get(..2)
-            .is_some_and(|start| start.iter().all(|byte| matches!(byte, b'/' | b'\\')));
-        if cfg!(windows) && unc {
+        if cfg!(windows) && starts_with_two_separators(path) {
             Self::Remote
         } else {
             Self::Local
         }
     }
+}
+
+/// Whether `path` starts with two separators, in any mix of "/" and "\",
+/// once the percent-encoding a file read decodes is decoded (`%2F`, `%5C`):
+/// Windows resolves such a path to a UNC network share.
+pub(crate) fn starts_with_two_separators(path: &[u8]) -> bool {
+    let mut rest = path;
+    for _ in 0..2 {
+        rest = match rest {
+            [b'/' | b'\\', tail @ ..]
+            | [b'%', b'2', b'f' | b'F', tail @ ..]
+            | [b'%', b'5', b'c' | b'C', tail @ ..] => tail,
+            _ => return false,
+        };
+    }
+    true
 }
 
 /// Whether `uri` starts with a scheme, `ALPHA *( ALPHA / DIGIT / "+" / "-" /

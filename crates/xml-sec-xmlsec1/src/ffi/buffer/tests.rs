@@ -350,6 +350,54 @@ fn a_capped_base64_node_read_refuses_more_than_its_maximum() {
     }
 }
 
+/// A node whose content cannot be read, the root of a document already
+/// freed, fails the read and leaves no earlier bytes behind.
+#[test]
+fn an_unreadable_node_leaves_the_buffer_empty() {
+    use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc};
+    let buf = Buffer::new(0);
+    let xml = b"<a>Zm9v</a>";
+    // SAFETY: `xml` holds its length in bytes; the freed root is a stale
+    // handle the library refuses rather than dereferences.
+    let root = unsafe {
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        let root = xsDocGetRootElement(doc);
+        xsFreeDoc(doc);
+        root
+    };
+    for read in [
+        // SAFETY: a valid buffer and a stale node handle, as above.
+        |buf, root| unsafe { super::xmlSecBufferBase64NodeContentRead(buf, root) },
+        // SAFETY: as above.
+        |buf, root| unsafe { super::xmlSecBufferBase64NodeContentReadWithMaxSize(buf, root, 8) },
+    ] {
+        assert_eq!(buf.append(b"previous"), 0);
+        assert_eq!(read(buf.0, root), -1);
+        assert_eq!(buf.size(), 0);
+    }
+}
+
+/// The maximum bounds what is decoded, never what is allocated: a few bytes
+/// read under a ceiling no allocation could meet decode as usual.
+#[test]
+fn a_capped_base64_node_read_allocates_for_its_input() {
+    use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc};
+    let buf = Buffer::new(0);
+    let xml = b"<a>Zm9v</a>";
+    // SAFETY: `xml` holds its length in bytes; the document is freed once,
+    // after its root is read.
+    unsafe {
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        let root = xsDocGetRootElement(doc);
+        assert_eq!(
+            super::xmlSecBufferBase64NodeContentReadWithMaxSize(buf.0, root, 1 << 50),
+            0
+        );
+        xsFreeDoc(doc);
+    }
+    assert_eq!(buf.contents(), b"foo");
+}
+
 /// Bytes reverse in place; zero and one bytes are trivially reversed.
 #[test]
 fn reverse_in_place() {

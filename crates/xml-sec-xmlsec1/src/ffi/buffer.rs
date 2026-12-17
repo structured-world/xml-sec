@@ -809,13 +809,15 @@ pub(crate) unsafe extern "C" fn xmlSecBufferBase64NodeContentReadWithMaxSize(
             c"maxSize > 0",
             -1
         );
+        // Base64 decodes to fewer bytes than its text, so the maximum bounds
+        // the decoding and the text the allocation.
         // SAFETY: a valid buffer and live node.
         unsafe {
             read_base64_content(
                 buf,
                 node,
                 here!("xmlSecBufferBase64NodeContentReadWithMaxSize"),
-                |_| max_size,
+                |len| len.min(max_size),
             )
         }
     })
@@ -839,6 +841,7 @@ unsafe fn read_base64_content(
         let content = super::xmltree::xmlSecGetNodeContentAndTrim(node);
         if content.is_null() {
             errors::internal(here, std::ptr::null(), c"xmlSecGetNodeContentAndTrim");
+            xmlSecBufferEmpty(buf);
             return -1;
         }
         let len = CStr::from_ptr(content.cast::<c_char>()).to_bytes().len();

@@ -483,9 +483,9 @@ unsafe fn retrieve(
         }
         let context = &raw mut (*ctx).retrieval_method_ctx;
         // RetrievalMethod requires its unqualified URI (XMLDSig 1.1 section
-        // 4.5.3), which libxmlsec1 reports absent or empty before any
-        // dereference.
-        let Some(uri) = super::super::xmltree::required_attribute(node, "URI") else {
+        // 4.5.3), whose absence libxmlsec1 reports before any dereference in
+        // these words; an empty one names the document, which the core reads.
+        let Some(uri) = super::super::xmltree::unqualified_attribute(node, "URI") else {
             xmlSecTransformCtxReset(context);
             errors::invalid_node_attribute(here, node, c"URI", object, "empty or missing");
             return -1;
@@ -848,8 +848,9 @@ unsafe fn dereference_key_info(
     // SAFETY: by the caller's contract; the document is freed here.
     unsafe {
         // KeyInfoReference requires its unqualified URI (XMLDSig 1.1 section
-        // 4.5.10), which libxmlsec1 reports absent or empty.
-        let Some(uri) = super::super::xmltree::required_attribute(node, "URI") else {
+        // 4.5.10), whose absence libxmlsec1 reports in these words; an empty
+        // one names the document, which the core reads.
+        let Some(uri) = super::super::xmltree::unqualified_attribute(node, "URI") else {
             errors::invalid_node_attribute(here, node, c"URI", object, "empty or missing");
             return -1;
         };
