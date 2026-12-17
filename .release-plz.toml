@@ -22,6 +22,9 @@ git_tag_name = "v{{ version }}"
 
 [[package]]
 name = "xml-sec-xades"
+# The group is symmetric: a releasable adapter commit also releases a core
+# with unreleased commits. That keeps one version per joint release; a core
+# without unreleased commits stays where it is.
 version_group = "xml"
 release = true
 git_release_enable = true
