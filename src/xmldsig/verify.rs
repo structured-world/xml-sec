@@ -460,42 +460,47 @@ impl ExternalUriLocation {
     /// ```
     #[must_use]
     pub fn of(uri: &str) -> Self {
-        locate(uri, PlainPaths::PercentDecoded, cfg!(windows))
+        Self::of_read(uri, PlainPathReading::PercentDecoded)
     }
 
     /// Where `uri` names its resource for a reader that opens a reference
-    /// without a scheme as written, never percent-decoding it, as the
-    /// `xmlsec1` command reads local files: only literal separators start a
-    /// UNC path there. A `file:` URI is classified as [`Self::of`] does.
+    /// without a scheme by `reading`. Read as written, only literal
+    /// separators start a UNC path; a `file:` URI is percent-decoded by every
+    /// reader.
     ///
     /// # Examples
     ///
     /// ```
-    /// use xml_sec::xmldsig::ExternalUriLocation;
+    /// use xml_sec::xmldsig::{ExternalUriLocation, PlainPathReading};
     ///
-    /// let literal = ExternalUriLocation::of_plain_paths_as_written("%5C%5Creport.xml");
+    /// let literal = ExternalUriLocation::of_read("%5C%5Creport.xml", PlainPathReading::AsWritten);
     /// assert_eq!(literal, ExternalUriLocation::Local);
     /// ```
     #[must_use]
-    pub fn of_plain_paths_as_written(uri: &str) -> Self {
-        locate(uri, PlainPaths::AsWritten, cfg!(windows))
+    pub fn of_read(uri: &str, reading: PlainPathReading) -> Self {
+        locate(uri, reading, cfg!(windows))
     }
 }
 
-/// How a reader opens a reference without a scheme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PlainPaths {
-    /// Percent-decoded as a URI reference (RFC 3986 section 2.1); a reader
-    /// the core does not know is assumed to decode.
+/// How the caller's reader opens an external reference without a scheme,
+/// which decides whether escaped separators in it can reach a network share.
+/// It describes the caller's I/O, so it belongs to the request, beside the
+/// external resources.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlainPathReading {
+    /// Percent-decoded, as a URI reference is (RFC 3986 section 2.1). The
+    /// default: a reader the core is not told about is assumed to decode.
+    #[default]
     PercentDecoded,
-    /// As written, the way a file name is opened.
+    /// As written, the way a file name is opened, as the `xmlsec1` command
+    /// opens a local reference.
     AsWritten,
 }
 
 /// The [`ExternalUriLocation`] of `uri` for a reader opening scheme-less
 /// references by `plain`; `unc_shares` when the platform resolves a path
 /// starting with two separators to a network share, as Windows does.
-fn locate(uri: &str, plain: PlainPaths, unc_shares: bool) -> ExternalUriLocation {
+fn locate(uri: &str, plain: PlainPathReading, unc_shares: bool) -> ExternalUriLocation {
     use ExternalUriLocation::{Local, Remote};
     let bytes = uri.as_bytes();
     let (path, decoded) = if bytes
@@ -526,7 +531,7 @@ fn locate(uri: &str, plain: PlainPaths, unc_shares: bool) -> ExternalUriLocation
     } else if has_scheme(bytes) {
         return Remote;
     } else {
-        (bytes, plain == PlainPaths::PercentDecoded)
+        (bytes, plain == PlainPathReading::PercentDecoded)
     };
     let unc = if decoded {
         starts_with_two_separators(path)
@@ -715,6 +720,7 @@ pub struct VerifyContext<'a> {
     xml_backend: crate::XmlBackend,
     store_pre_digest: super::KeptInputs,
     external_resources: Option<ExternalResourceSet<'a>>,
+    plain_path_reading: PlainPathReading,
     signature_selection: SignatureSelection<'a>,
     id_attributes: &'a [crate::IdAttributeRegistration],
     caller_transforms: Option<&'a dyn super::caller::CallerTransforms>,
@@ -742,6 +748,7 @@ impl<'a> VerifyContext<'a> {
             xml_backend: crate::XmlBackend::default(),
             store_pre_digest: super::KeptInputs::NONE,
             external_resources: None,
+            plain_path_reading: PlainPathReading::PercentDecoded,
             signature_selection: SignatureSelection::UniqueDocumentSignature,
             id_attributes: &[],
             caller_transforms: None,
@@ -953,6 +960,24 @@ impl<'a> VerifyContext<'a> {
     /// ```
     pub fn lazy_external_resources(mut self, resources: &'a LazyExternalResources<'a>) -> Self {
         self.external_resources = Some(ExternalResourceSet::Lazy(resources));
+        self
+    }
+
+    /// How the reader behind the external resources opens a reference
+    /// without a scheme, which decides whether the policy's location check
+    /// sees escaped separators in it as a UNC path. The default assumes it
+    /// percent-decodes them; a reader that opens the name as written, as
+    /// the `xmlsec1` command does, sets [`PlainPathReading::AsWritten`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::{PlainPathReading, VerifyContext};
+    ///
+    /// let _context = VerifyContext::new().plain_path_reading(PlainPathReading::AsWritten);
+    /// ```
+    pub fn plain_path_reading(mut self, reading: PlainPathReading) -> Self {
+        self.plain_path_reading = reading;
         self
     }
 
@@ -3072,6 +3097,7 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
             .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
             .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
             .with_reference_locations(ctx.policy.uris.references)
+            .with_plain_path_reading(ctx.plain_path_reading)
             .with_external_resource_limits(
                 ctx.policy.resources.max_external_resource_bytes,
                 ctx.policy.resources.max_external_resource_total_bytes,
@@ -3200,6 +3226,7 @@ fn verification_resolver<'v, 'a: 'v>(
         .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
         .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
         .with_reference_locations(ctx.policy.uris.references)
+        .with_plain_path_reading(ctx.plain_path_reading)
         .with_external_resource_limits(
             ctx.policy.resources.max_external_resource_bytes,
             ctx.policy.resources.max_external_resource_total_bytes,

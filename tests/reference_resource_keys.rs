@@ -276,6 +276,66 @@ fn a_relative_reference_under_a_remote_base_is_remote() {
     }
 }
 
+#[cfg(feature = "xmldsig-sign")]
+#[test]
+fn a_reader_opening_plain_paths_as_written_keeps_escaped_names_local() {
+    // `%5C%5Creport.xml` names a local file for a reader that opens it as
+    // written, as the xmlsec1 command does, so a local-only policy admits it
+    // in signing and verification. A reader assumed to percent-decode it
+    // would open `\\report.xml`, which Windows resolves to a network share,
+    // so the default refuses it there.
+    use xml_sec::c14n::{C14nAlgorithm, C14nMode};
+    use xml_sec::policy::SigningPolicy;
+    use xml_sec::xmldsig::{
+        DigestAlgorithm, DsigStatus, HmacSigningKey, HmacVerificationKey, PlainPathReading,
+        ReferenceBuilder, SignContext, SignatureAlgorithm, SignatureBuilder,
+    };
+    let name = "%5C%5Creport.xml";
+    let local_only = UriTypeSet::SAME_DOCUMENT.with_external_locations(true, false);
+    let resources = std::collections::BTreeMap::from([(name.to_owned(), b"report".to_vec())]);
+    let builder = SignatureBuilder::new(
+        C14nAlgorithm::new(C14nMode::Exclusive1_0, false),
+        SignatureAlgorithm::HmacSha256,
+    )
+    .add_reference(ReferenceBuilder::new(DigestAlgorithm::Sha256).uri(name));
+    let signing = HmacSigningKey::new(vec![0x31; 32]).unwrap();
+    let sign = |reading: PlainPathReading| {
+        let mut policy = SigningPolicy::default();
+        policy.uris.references = local_only;
+        SignContext::new(&signing)
+            .policy(policy)
+            .external_resources(&resources)
+            .plain_path_reading(reading)
+            .sign_with_builder("<root/>", &builder)
+            .map(|signed| signed.output)
+    };
+    let verifying = HmacVerificationKey::new(vec![0x31; 32]).unwrap();
+    let verify = |xml: &str, reading: PlainPathReading| {
+        let mut policy = VerificationPolicy::default();
+        policy.uris.references = local_only;
+        VerifyContext::new()
+            .policy(policy)
+            .key(&verifying)
+            .external_resources(&resources)
+            .plain_path_reading(reading)
+            .verify(xml)
+    };
+    let signed = sign(PlainPathReading::AsWritten).unwrap();
+    assert_eq!(
+        verify(&signed, PlainPathReading::AsWritten).unwrap().status,
+        DsigStatus::Valid
+    );
+    let refusal = "resolved reference URI location is not permitted";
+    let decoded_signing = format!("{:?}", sign(PlainPathReading::PercentDecoded));
+    let decoded = format!("{:?}", verify(&signed, PlainPathReading::PercentDecoded));
+    assert_eq!(
+        decoded_signing.contains(refusal),
+        cfg!(windows),
+        "{decoded_signing}"
+    );
+    assert_eq!(decoded.contains(refusal), cfg!(windows), "{decoded}");
+}
+
 #[test]
 fn reference_key_discovery_shares_one_xml_base_budget() {
     // Many relative references under a long xml:base: their resolutions

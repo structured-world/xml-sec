@@ -446,7 +446,10 @@ impl<'scope, 'inputs, W: Work, Q: Work> SelectedSignature<'_, '_, 'scope, 'input
         // location only: a relative URI under a remote xml:base is remote,
         // and `.` without a base resolves to "", a local URI rather than the
         // empty same-document reference.
-        let location = crate::xmldsig::ExternalUriLocation::of(resolved.as_str());
+        let location = crate::xmldsig::ExternalUriLocation::of_read(
+            resolved.as_str(),
+            self.session.context.plain_path_reading,
+        );
         if !self
             .session
             .context

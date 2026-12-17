@@ -82,7 +82,7 @@ fn an_encoded_separator_starts_a_unc_path() {
 #[test]
 fn a_plain_path_read_as_written_keeps_its_escapes() {
     use super::{
-        PlainPaths::{AsWritten, PercentDecoded},
+        PlainPathReading::{AsWritten, PercentDecoded},
         locate,
     };
     use ExternalUriLocation::{Local, Remote};
