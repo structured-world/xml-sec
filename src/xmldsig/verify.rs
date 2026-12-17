@@ -460,42 +460,80 @@ impl ExternalUriLocation {
     /// ```
     #[must_use]
     pub fn of(uri: &str) -> Self {
-        let bytes = uri.as_bytes();
-        let path = if bytes
-            .get(..5)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:"))
-        {
-            let rest = &bytes[5..];
-            match rest.strip_prefix(b"//") {
-                // RFC 8089 sections 2 and 3: an empty authority or
-                // "localhost" names this host, any other a remote one. The
-                // authority ends at the next "/", "?" or "#" (RFC 3986
-                // section 3.2).
-                Some(after) => {
-                    let end = after
-                        .iter()
-                        .position(|byte| matches!(byte, b'/' | b'?' | b'#'))
-                        .unwrap_or(after.len());
-                    let authority = &after[..end];
-                    if !authority.is_empty() && !authority.eq_ignore_ascii_case(b"localhost") {
-                        return Self::Remote;
-                    }
-                    &after[end..]
-                }
-                // "file:/path", or the rootless "file:path" read as a path.
-                None => rest,
-            }
-        } else if has_scheme(bytes) {
-            return Self::Remote;
-        } else {
-            bytes
-        };
-        if cfg!(windows) && starts_with_two_separators(path) {
-            Self::Remote
-        } else {
-            Self::Local
-        }
+        locate(uri, PlainPaths::PercentDecoded, cfg!(windows))
     }
+
+    /// Where `uri` names its resource for a reader that opens a reference
+    /// without a scheme as written, never percent-decoding it, as the
+    /// `xmlsec1` command reads local files: only literal separators start a
+    /// UNC path there. A `file:` URI is classified as [`Self::of`] does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::ExternalUriLocation;
+    ///
+    /// let literal = ExternalUriLocation::of_plain_paths_as_written("%5C%5Creport.xml");
+    /// assert_eq!(literal, ExternalUriLocation::Local);
+    /// ```
+    #[must_use]
+    pub fn of_plain_paths_as_written(uri: &str) -> Self {
+        locate(uri, PlainPaths::AsWritten, cfg!(windows))
+    }
+}
+
+/// How a reader opens a reference without a scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlainPaths {
+    /// Percent-decoded as a URI reference (RFC 3986 section 2.1); a reader
+    /// the core does not know is assumed to decode.
+    PercentDecoded,
+    /// As written, the way a file name is opened.
+    AsWritten,
+}
+
+/// The [`ExternalUriLocation`] of `uri` for a reader opening scheme-less
+/// references by `plain`; `unc_shares` when the platform resolves a path
+/// starting with two separators to a network share, as Windows does.
+fn locate(uri: &str, plain: PlainPaths, unc_shares: bool) -> ExternalUriLocation {
+    use ExternalUriLocation::{Local, Remote};
+    let bytes = uri.as_bytes();
+    let (path, decoded) = if bytes
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:"))
+    {
+        let rest = &bytes[5..];
+        let path = match rest.strip_prefix(b"//") {
+            // RFC 8089 sections 2 and 3: an empty authority or "localhost"
+            // names this host, any other a remote one. The authority ends at
+            // the next "/", "?" or "#" (RFC 3986 section 3.2).
+            Some(after) => {
+                let end = after
+                    .iter()
+                    .position(|byte| matches!(byte, b'/' | b'?' | b'#'))
+                    .unwrap_or(after.len());
+                let authority = &after[..end];
+                if !authority.is_empty() && !authority.eq_ignore_ascii_case(b"localhost") {
+                    return Remote;
+                }
+                &after[end..]
+            }
+            // "file:/path", or the rootless "file:path" read as a path.
+            None => rest,
+        };
+        // Every reader percent-decodes a `file:` path (RFC 8089 section 2).
+        (path, true)
+    } else if has_scheme(bytes) {
+        return Remote;
+    } else {
+        (bytes, plain == PlainPaths::PercentDecoded)
+    };
+    let unc = if decoded {
+        starts_with_two_separators(path)
+    } else {
+        matches!(path, [b'/' | b'\\', b'/' | b'\\', ..])
+    };
+    if unc_shares && unc { Remote } else { Local }
 }
 
 /// Whether `path` starts with two separators, in any mix of "/" and "\",

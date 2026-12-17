@@ -293,7 +293,9 @@ fn list_text<'v>(value: Option<&'v OsStr>, option: &str) -> Result<&'v str, Comm
 /// `file:/path`) percent-decoded once (RFC 3986 section 2.1); `None` for
 /// another scheme, a `file:` URI naming another host, or a malformed escape.
 fn local_path(key: &str) -> Option<String> {
-    if ExternalUriLocation::of(key) != ExternalUriLocation::Local {
+    // A reference without a scheme is opened as written below, so its escapes
+    // never become separators.
+    if ExternalUriLocation::of_plain_paths_as_written(key) != ExternalUriLocation::Local {
         return None;
     }
     let Some(rest) = key

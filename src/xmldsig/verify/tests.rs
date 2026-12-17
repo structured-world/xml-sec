@@ -75,6 +75,34 @@ fn an_encoded_separator_starts_a_unc_path() {
     }
 }
 
+// A reader that opens a scheme-less reference as written (a file name, as
+// the xmlsec1 command opens it) sees `%5C` as three characters, so only
+// literal separators start a UNC path there; a `file:` URI is decoded by
+// every reader, and an unknown reader is assumed to decode a plain path too.
+#[test]
+fn a_plain_path_read_as_written_keeps_its_escapes() {
+    use super::{
+        PlainPaths::{AsWritten, PercentDecoded},
+        locate,
+    };
+    use ExternalUriLocation::{Local, Remote};
+    for (uri, plain, expected) in [
+        ("%5C%5Creport.xml", AsWritten, Local),
+        ("%2f%2Fhost/share", AsWritten, Local),
+        ("\\\\host\\share", AsWritten, Remote),
+        ("//host/share", AsWritten, Remote),
+        ("file:///%5Chost/share", AsWritten, Remote),
+        ("file:%5C%5Chost/share", AsWritten, Remote),
+        ("https://example.com/d", AsWritten, Remote),
+        ("%5C%5Creport.xml", PercentDecoded, Remote),
+        ("file:%5C%5Chost/share", PercentDecoded, Remote),
+    ] {
+        assert_eq!(locate(uri, plain, true), expected, "{uri} {plain:?}");
+    }
+    // Without UNC shares no path is remote by its separators.
+    assert_eq!(locate("\\\\host\\share", AsWritten, false), Local);
+}
+
 #[test]
 fn a_spent_execution_is_never_a_manifest_finding() {
     // A refused admission says nothing about the Reference, whichever account
