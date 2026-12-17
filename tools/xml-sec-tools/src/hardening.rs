@@ -457,18 +457,26 @@ pub(crate) fn execute(
                 runner.token_tests(&inputs.module, &args, &env)?;
                 // The adapter's archive names the core by version: its tests
                 // run against the unpacked core, which is what is published
-                // with it.
+                // with it. It has no token tests, so they run as plain
+                // nextest, without the token runner's feature and target.
                 let adapter = runner.unpacked(&inputs.evidence, ADAPTER)?;
-                let args = [
-                    "--manifest-path".into(),
-                    adapter.join("Cargo.toml").display().to_string(),
-                    "--all-features".into(),
-                    "--target-dir".into(),
-                    target,
-                    "--config".into(),
-                    format!("patch.crates-io.xml-sec.path=\"{}\"", core.display()),
-                ];
-                runner.token_tests(&inputs.module, &args, &env)?;
+                let manifest = adapter.join("Cargo.toml").display().to_string();
+                let patch = format!("patch.crates-io.xml-sec.path=\"{}\"", core.display());
+                let step = cargo(
+                    "adapter package tests",
+                    &[
+                        "nextest",
+                        "run",
+                        "--manifest-path",
+                        &manifest,
+                        "--all-features",
+                        "--target-dir",
+                        &target,
+                        "--config",
+                        &patch,
+                    ],
+                );
+                require(runner.status(&under(&step, &env))?)?;
             }
             Action::MergedReport(step) => {
                 merged_report(&under(step, &env), &measured()?.evidence, runner)?;
