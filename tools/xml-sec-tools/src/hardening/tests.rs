@@ -278,7 +278,9 @@ fn the_package_phase_tests_the_archive_rather_than_the_workspace() {
         [
             "cargo package -p xml-sec -p xml-sec-xades --all-features --target-dir /evidence",
             "tokens /test/module --workspace --manifest-path /evidence/package/xml-sec-1.2.3/Cargo.toml --all-features --target-dir /evidence",
-            "tokens /test/module --manifest-path /evidence/package/xml-sec-xades-1.2.3/Cargo.toml --all-features --target-dir /evidence --config patch.crates-io.xml-sec.path=\"/evidence/package/xml-sec-1.2.3\"",
+            // The adapter has no token tests, so its tests run without the
+            // token runner's feature and target.
+            "cargo nextest run --manifest-path /evidence/package/xml-sec-xades-1.2.3/Cargo.toml --all-features --target-dir /evidence --config patch.crates-io.xml-sec.path=\"/evidence/package/xml-sec-1.2.3\"",
         ]
     );
 }
