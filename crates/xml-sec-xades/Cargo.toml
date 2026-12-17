@@ -11,7 +11,8 @@ readme = "README.md"
 keywords = ["xades", "xmldsig", "etsi", "signature", "timestamp"]
 categories = ["cryptography", "authentication"]
 # The workspace probes use the repository's benchmark harness. The policy
-# helper is also used by the standalone integration tests.
+# helper is also used by the standalone integration tests. CI packages this
+# crate with the core and runs its tests from the unpacked archive.
 include = [
     "/Cargo.toml", "/README.md", "/LICENSE", "/LICENSE-THIRD-PARTY",
     "/src/**", "/tests/**", "/examples/support/asn1_policy.rs",
