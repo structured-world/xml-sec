@@ -437,10 +437,11 @@ impl UriClass {
 /// `remote` URI types do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalUriLocation {
-    /// A `file:` URI in any case and form, or one without a scheme (a
-    /// relative reference or a plain path).
+    /// A `file:` URI, in any case, with no authority or the `localhost` one,
+    /// or a URI without a scheme (a relative reference or a plain path).
     Local,
-    /// A URI with any other scheme.
+    /// A URI with any other scheme, a `file:` URI naming another host, or on
+    /// Windows a path that a UNC network share would resolve.
     Remote,
 }
 
@@ -454,20 +455,106 @@ impl ExternalUriLocation {
     ///
     /// assert_eq!(ExternalUriLocation::of("data.xml"), ExternalUriLocation::Local);
     /// assert_eq!(ExternalUriLocation::of("FILE:///d.xml"), ExternalUriLocation::Local);
+    /// assert_eq!(ExternalUriLocation::of("file://host/d"), ExternalUriLocation::Remote);
     /// assert_eq!(ExternalUriLocation::of("https://e/d"), ExternalUriLocation::Remote);
     /// ```
     #[must_use]
     pub fn of(uri: &str) -> Self {
-        let bytes = uri.as_bytes();
-        let file = bytes
-            .get(..5)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:"));
-        if file || !has_scheme(bytes) {
-            Self::Local
-        } else {
-            Self::Remote
-        }
+        Self::of_read(uri, PlainPathReading::PercentDecoded)
     }
+
+    /// Where `uri` names its resource for a reader that opens a reference
+    /// without a scheme by `reading`. Read as written, only literal
+    /// separators start a UNC path; a `file:` URI is percent-decoded by every
+    /// reader.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::{ExternalUriLocation, PlainPathReading};
+    ///
+    /// let literal = ExternalUriLocation::of_read("%5C%5Creport.xml", PlainPathReading::AsWritten);
+    /// assert_eq!(literal, ExternalUriLocation::Local);
+    /// ```
+    #[must_use]
+    pub fn of_read(uri: &str, reading: PlainPathReading) -> Self {
+        locate(uri, reading, cfg!(windows))
+    }
+}
+
+/// How the caller's reader opens an external reference without a scheme,
+/// which decides whether escaped separators in it can reach a network share.
+/// It describes the caller's I/O, so it belongs to the request, beside the
+/// external resources.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlainPathReading {
+    /// Percent-decoded, as a URI reference is (RFC 3986 section 2.1). The
+    /// default: a reader the core is not told about is assumed to decode.
+    #[default]
+    PercentDecoded,
+    /// As written, the way a file name is opened, as the `xmlsec1` command
+    /// opens a local reference.
+    AsWritten,
+}
+
+/// The [`ExternalUriLocation`] of `uri` for a reader opening scheme-less
+/// references by `plain`; `unc_shares` when the platform resolves a path
+/// starting with two separators to a network share, as Windows does.
+fn locate(uri: &str, plain: PlainPathReading, unc_shares: bool) -> ExternalUriLocation {
+    use ExternalUriLocation::{Local, Remote};
+    let bytes = uri.as_bytes();
+    let (path, decoded) = if bytes
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file:"))
+    {
+        let rest = &bytes[5..];
+        let path = match rest.strip_prefix(b"//") {
+            // RFC 8089 sections 2 and 3: an empty authority or "localhost"
+            // names this host, any other a remote one. The authority ends at
+            // the next "/", "?" or "#" (RFC 3986 section 3.2).
+            Some(after) => {
+                let end = after
+                    .iter()
+                    .position(|byte| matches!(byte, b'/' | b'?' | b'#'))
+                    .unwrap_or(after.len());
+                let authority = &after[..end];
+                if !authority.is_empty() && !authority.eq_ignore_ascii_case(b"localhost") {
+                    return Remote;
+                }
+                &after[end..]
+            }
+            // "file:/path", or the rootless "file:path" read as a path.
+            None => rest,
+        };
+        // Every reader percent-decodes a `file:` path (RFC 8089 section 2).
+        (path, true)
+    } else if has_scheme(bytes) {
+        return Remote;
+    } else {
+        (bytes, plain == PlainPathReading::PercentDecoded)
+    };
+    let unc = if decoded {
+        starts_with_two_separators(path)
+    } else {
+        matches!(path, [b'/' | b'\\', b'/' | b'\\', ..])
+    };
+    if unc_shares && unc { Remote } else { Local }
+}
+
+/// Whether `path` starts with two separators, in any mix of "/" and "\",
+/// once the percent-encoding a file read decodes is decoded (`%2F`, `%5C`):
+/// Windows resolves such a path to a UNC network share.
+pub(crate) fn starts_with_two_separators(path: &[u8]) -> bool {
+    let mut rest = path;
+    for _ in 0..2 {
+        rest = match rest {
+            [b'/' | b'\\', tail @ ..]
+            | [b'%', b'2', b'f' | b'F', tail @ ..]
+            | [b'%', b'5', b'c' | b'C', tail @ ..] => tail,
+            _ => return false,
+        };
+    }
+    true
 }
 
 /// Whether `uri` starts with a scheme, `ALPHA *( ALPHA / DIGIT / "+" / "-" /
@@ -550,10 +637,27 @@ impl UriTypeSet {
     /// an external URI its location.
     #[must_use]
     pub fn allows(self, uri: &str) -> bool {
+        self.allows_read(uri, PlainPathReading::PercentDecoded)
+    }
+
+    /// [`Self::allows`] for a reader that opens a reference without a scheme
+    /// by `reading`, which decides an external URI's location
+    /// ([`ExternalUriLocation::of_read`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::{PlainPathReading, UriTypeSet};
+    ///
+    /// let local = UriTypeSet::SAME_DOCUMENT.with_external_locations(true, false);
+    /// assert!(local.allows_read("%5C%5Creport.xml", PlainPathReading::AsWritten));
+    /// ```
+    #[must_use]
+    pub fn allows_read(self, uri: &str, reading: PlainPathReading) -> bool {
         match classify_uri(uri) {
             UriClass::Empty => self.allows_empty(),
             UriClass::SameDocument => self.allows_same_document(),
-            UriClass::External => self.allows_location(ExternalUriLocation::of(uri)),
+            UriClass::External => self.allows_location(ExternalUriLocation::of_read(uri, reading)),
         }
     }
 
@@ -633,6 +737,7 @@ pub struct VerifyContext<'a> {
     xml_backend: crate::XmlBackend,
     store_pre_digest: super::KeptInputs,
     external_resources: Option<ExternalResourceSet<'a>>,
+    plain_path_reading: PlainPathReading,
     signature_selection: SignatureSelection<'a>,
     id_attributes: &'a [crate::IdAttributeRegistration],
     caller_transforms: Option<&'a dyn super::caller::CallerTransforms>,
@@ -660,6 +765,7 @@ impl<'a> VerifyContext<'a> {
             xml_backend: crate::XmlBackend::default(),
             store_pre_digest: super::KeptInputs::NONE,
             external_resources: None,
+            plain_path_reading: PlainPathReading::PercentDecoded,
             signature_selection: SignatureSelection::UniqueDocumentSignature,
             id_attributes: &[],
             caller_transforms: None,
@@ -871,6 +977,24 @@ impl<'a> VerifyContext<'a> {
     /// ```
     pub fn lazy_external_resources(mut self, resources: &'a LazyExternalResources<'a>) -> Self {
         self.external_resources = Some(ExternalResourceSet::Lazy(resources));
+        self
+    }
+
+    /// How the reader behind the external resources opens a reference
+    /// without a scheme, which decides whether the policy's location check
+    /// sees escaped separators in it as a UNC path. The default assumes it
+    /// percent-decodes them; a reader that opens the name as written, as
+    /// the `xmlsec1` command does, sets [`PlainPathReading::AsWritten`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::{PlainPathReading, VerifyContext};
+    ///
+    /// let _context = VerifyContext::new().plain_path_reading(PlainPathReading::AsWritten);
+    /// ```
+    pub fn plain_path_reading(mut self, reading: PlainPathReading) -> Self {
+        self.plain_path_reading = reading;
         self
     }
 
@@ -2990,6 +3114,7 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
             .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
             .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
             .with_reference_locations(ctx.policy.uris.references)
+            .with_plain_path_reading(ctx.plain_path_reading)
             .with_external_resource_limits(
                 ctx.policy.resources.max_external_resource_bytes,
                 ctx.policy.resources.max_external_resource_total_bytes,
@@ -3118,6 +3243,7 @@ fn verification_resolver<'v, 'a: 'v>(
         .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
         .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
         .with_reference_locations(ctx.policy.uris.references)
+        .with_plain_path_reading(ctx.plain_path_reading)
         .with_external_resource_limits(
             ctx.policy.resources.max_external_resource_bytes,
             ctx.policy.resources.max_external_resource_total_bytes,
@@ -4580,6 +4706,11 @@ trait KeyInfoReferencePolicy {
     fn resources(&self) -> &crate::policy::ResourcePolicy;
     fn xml(&self) -> &crate::policy::XmlInputPolicy;
     fn key_info_reference_uris(&self) -> UriTypeSet;
+    /// Whether the key reference classes admit `uri` for a reader that
+    /// opens a plain path by `reading`.
+    fn admits_key_info_reference(&self, uri: &str, reading: PlainPathReading) -> bool {
+        self.key_info_reference_uris().allows_read(uri, reading)
+    }
     fn retrieval_method_uris(&self) -> UriTypeSet;
     fn key_info_reference_source_enabled(&self) -> bool;
     /// Whether a `KeyInfoReference` the policy does not enable is skipped
@@ -5049,7 +5180,10 @@ fn materialize_key_info_visit<P: KeyInfoReferencePolicy>(
             }
             .into());
         }
-        if !context.policy.key_info_reference_uris().allows(&uri) {
+        if !context
+            .policy
+            .admits_key_info_reference(&uri, resolver.plain_path_reading())
+        {
             return Err(crate::policy::PolicyViolation::Uri {
                 operation: "KeyInfoReference",
                 reason: "URI class is disabled",
@@ -5288,10 +5422,9 @@ fn record_probe_encapsulation<P: KeyInfoReferencePolicy>(
 }
 
 fn resolve_probe_uri<P: KeyInfoReferencePolicy>(
-    child: Node<'_, '_>,
-    uri: &str,
+    (child, uri): (Node<'_, '_>, &str),
     context: &ProbeContext<'_, P>,
-    materializing: bool,
+    (materializing, reading): (bool, PlainPathReading),
     execution: &TransformExecutionBudget,
 ) -> Result<Option<String>, DsigError> {
     let Some((policy, _)) = context.external else {
@@ -5309,7 +5442,7 @@ fn resolve_probe_uri<P: KeyInfoReferencePolicy>(
     .map_err(|error| {
         ReferenceProcessingError::UriDereference(super::uri::map_xml_base_resolution_error(error))
     })?;
-    if !policy.key_info_reference_uris().allows(&resolved) {
+    if !policy.admits_key_info_reference(&resolved, reading) {
         if materializing {
             return Err(crate::policy::PolicyViolation::Uri {
                 operation: "KeyInfoReference",
@@ -5353,10 +5486,12 @@ fn visit_external_encapsulation<P: KeyInfoReferencePolicy>(
         return Ok(false);
     };
     let Some(absolute_uri) = resolve_probe_uri(
-        child,
-        uri,
+        (child, uri),
         context,
-        state.materialization.is_some(),
+        (
+            state.materialization.is_some(),
+            resolver.plain_path_reading(),
+        ),
         execution,
     )?
     else {
@@ -5563,7 +5698,7 @@ fn visit_encapsulation<P: KeyInfoReferencePolicy>(
         // https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-KeyInfoReference
         if state.materialization.is_some()
             && let Some((policy, _)) = external
-            && !policy.key_info_reference_uris().allows(uri)
+            && !policy.admits_key_info_reference(uri, resolver.plain_path_reading())
         {
             return Err(crate::policy::PolicyViolation::Uri {
                 operation: "KeyInfoReference",
@@ -5996,7 +6131,7 @@ fn materialize_raw_certificate<P: KeyInfoReferencePolicy>(
             reason: "raw X509 RetrievalMethod requires an untransformed external URI",
         });
     }
-    if !allowed_uri_types.allows(&resolved_uri) {
+    if !allowed_uri_types.allows_read(&resolved_uri, resolver.plain_path_reading()) {
         return Err(crate::policy::PolicyViolation::Uri {
             operation: "verification",
             reason: "retrieval method URI class is not permitted",
@@ -6083,7 +6218,7 @@ fn materialize_x509_data<P: KeyInfoReferencePolicy>(
     let candidate_work = &mut *usage.candidate_work;
     let total_binary_len = &mut *usage.total_binary_len;
     let outcome = &mut *usage.outcome;
-    if !allowed_uri_types.allows(&resolved_uri) {
+    if !allowed_uri_types.allows_read(&resolved_uri, resolver.plain_path_reading()) {
         return Err(crate::policy::PolicyViolation::Uri {
             operation: "verification",
             reason: "retrieval method URI class is not permitted",

@@ -14,7 +14,7 @@ use std::io::Read as _;
 use xml_sec::XmlDocument;
 use xml_sec::policy::{KeySourceKind, KeySourcePolicy, ResourcePolicy};
 use xml_sec::xmldsig::uri::LazyExternalResources;
-use xml_sec::xmldsig::{ExternalUriLocation, UriTypeSet, VerifyContext};
+use xml_sec::xmldsig::{ExternalUriLocation, PlainPathReading, UriTypeSet, VerifyContext};
 
 use super::CommandError;
 use crate::args::Invocation;
@@ -222,6 +222,9 @@ impl<'a> VerificationResources<'a> {
     where
         'a: 'c,
     {
+        // Local files are opened by name as written, and --url-map keys are
+        // never decoded either.
+        let context = context.plain_path_reading(PlainPathReading::AsWritten);
         match self {
             Self::Mapped(mapped) => context.external_resources(mapped),
             Self::Lazy(lazy) => context.lazy_external_resources(lazy),
@@ -293,7 +296,10 @@ fn list_text<'v>(value: Option<&'v OsStr>, option: &str) -> Result<&'v str, Comm
 /// `file:/path`) percent-decoded once (RFC 3986 section 2.1); `None` for
 /// another scheme, a `file:` URI naming another host, or a malformed escape.
 fn local_path(key: &str) -> Option<String> {
-    if ExternalUriLocation::of(key) != ExternalUriLocation::Local {
+    // A reference without a scheme is opened as written below, so its escapes
+    // never become separators.
+    if ExternalUriLocation::of_read(key, PlainPathReading::AsWritten) != ExternalUriLocation::Local
+    {
         return None;
     }
     let Some(rest) = key

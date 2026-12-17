@@ -26,10 +26,10 @@ use super::super::nodeset::{
 };
 use super::super::policy;
 use super::super::strings::{
-    xmlSecAttrFilter, xmlSecDSigNs, xmlSecNameXPath, xmlSecNameXPath2, xmlSecNameXPointer,
-    xmlSecNameXPointerLegacy, xmlSecNodeXPath, xmlSecNodeXPath2, xmlSecNodeXPointer,
-    xmlSecXPath2FilterIntersect, xmlSecXPath2FilterSubtract, xmlSecXPath2FilterUnion,
-    xmlSecXPath2Ns, xmlSecXPathNs, xmlSecXPointerLegacyNs, xmlSecXPointerNs,
+    xmlSecDSigNs, xmlSecNameXPath, xmlSecNameXPath2, xmlSecNameXPointer, xmlSecNameXPointerLegacy,
+    xmlSecNodeXPath, xmlSecNodeXPath2, xmlSecNodeXPointer, xmlSecXPath2FilterIntersect,
+    xmlSecXPath2FilterSubtract, xmlSecXPath2FilterUnion, xmlSecXPath2Ns, xmlSecXPathNs,
+    xmlSecXPointerLegacyNs, xmlSecXPointerNs,
 };
 use super::super::tree::{XmlDoc, XmlNode, XmlNodeSet, c_text, nodes, same_text};
 use super::super::xmltree::{next_element, xmlSecCheckNodeName};
@@ -436,12 +436,12 @@ unsafe extern "C" fn xpath2_read_node(
                 return -1;
             }
             // libxmlsec1 reads the operation after listing the expression.
-            let Some(filter) =
-                c_text(xmlSecAttrFilter.as_ptr()).and_then(|name| nodes::property(current, name))
+            // The XPath Filter 2.0 schema requires the unqualified Filter
+            // attribute.
+            let Some(filter) = super::super::xmltree::required_attribute(current, "Filter")
+                .and_then(|filter| filter.into_string().ok())
             else {
-                // The attribute is required; only its absence reaches here,
-                // as reading a present one cannot fail on this tree.
-                errors::invalid_node_attribute(here, current, c"Filter", name, "missing");
+                errors::invalid_node_attribute(here, current, c"Filter", name, "empty or missing");
                 return -1;
             };
             let op = [
@@ -1132,7 +1132,15 @@ unsafe extern "C" fn visa3d_execute(
         // The tree's own ID table, which its builder filled.
         let element = c_text(id).map_or(std::ptr::null_mut(), |id| nodes::element_by_id(doc, id));
         if element.is_null() {
-            errors::xml_failed_with(here, name, c"xmlGetID", &detail());
+            // An ID the document does not register is a missing node, not a
+            // failed call, as libxmlsec1 master reports it.
+            errors::report(
+                here,
+                name,
+                std::ptr::null(),
+                errors::R_INVALID_NODE,
+                &format!("{} not found in the document", detail()),
+            );
             return -1;
         }
         let set = nodes::node_set(element);

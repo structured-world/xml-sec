@@ -95,6 +95,22 @@ pub(crate) unsafe extern "C" fn xmlSecGetNodeNsHref(cur: *mut XmlNode) -> *const
     })
 }
 
+/// The value of the unqualified attribute `name` of `node` that the schema
+/// requires; `None` when it is missing or empty, which libxmlsec1 reports as
+/// "empty or missing". An attribute of that name in a namespace is another
+/// attribute.
+pub(crate) fn required_attribute(node: *const XmlNode, name: &str) -> Option<std::ffi::CString> {
+    unqualified_attribute(node, name).filter(|value| !value.is_empty())
+}
+
+/// The value of the unqualified attribute `name` of `node`, empty or not;
+/// `None` when it is missing. An empty URI reference is valid (RFC 3986
+/// section 4.4), so a URI attribute is read this way and judged by the core.
+pub(crate) fn unqualified_attribute(node: *const XmlNode, name: &str) -> Option<std::ffi::CString> {
+    nodes::namespaced_property(node, name, None)
+        .and_then(|value| std::ffi::CString::new(value).ok())
+}
+
 /// Whether `cur` has local name `name` in namespace `ns`, read as by
 /// [`namespace_of`].
 ///

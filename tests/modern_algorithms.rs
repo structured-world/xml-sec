@@ -136,8 +136,8 @@ fn builder_preserves_context_through_public_signing_pipeline() {
         .sign_with_builder("<root>payload</root>", &builder)
         .unwrap()
         .output;
-    // draft-eastlake-rfc9231bis-xmlsec-uris-09 section 3.3.15 places the
-    // context in a ds:Object, not among the SignatureMethod parameters.
+    // draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17 carries the
+    // context as a child of SignatureMethod, inside SignedInfo.
     let document = xml_sec::Document::parse(&signed).unwrap();
     let context = document
         .descendants()
@@ -148,17 +148,12 @@ fn builder_preserves_context_through_public_signing_pipeline() {
         context
             .parent()
             .unwrap()
-            .has_tag_name(("http://www.w3.org/2000/09/xmldsig#", "Object"))
+            .has_tag_name(("http://www.w3.org/2000/09/xmldsig#", "SignatureMethod"))
     );
     assert!(
-        document
+        !document
             .descendants()
-            .find(
-                |node| node.has_tag_name(("http://www.w3.org/2000/09/xmldsig#", "SignatureMethod"))
-            )
-            .unwrap()
-            .children()
-            .all(|node| !node.is_element())
+            .any(|node| node.has_tag_name(("http://www.w3.org/2000/09/xmldsig#", "Object")))
     );
     let verifier = VerificationKey {
         algorithm,
@@ -182,6 +177,14 @@ fn builder_preserves_context_through_public_signing_pipeline() {
     .signature_context(SignatureContext::new(b"foo").unwrap())
     .add_reference(ReferenceBuilder::new(DigestAlgorithm::Sha256));
     assert!(invalid.build_template().is_err());
+    // Ed25519ctx MUST carry a non-empty context (section 3.3.17).
+    let empty = SignatureBuilder::new(C14nAlgorithm::new(C14nMode::Exclusive1_0, false), algorithm)
+        .add_reference(ReferenceBuilder::new(DigestAlgorithm::Sha256));
+    assert!(matches!(
+        empty.build_template(),
+        Err(xml_sec::xmldsig::SignatureBuilderError::SignatureContextRequired(uri))
+            if uri == algorithm.uri()
+    ));
 }
 
 #[test]
@@ -887,16 +890,17 @@ fn template_with_objects(
 }
 
 #[test]
-fn a_context_in_a_signature_object_is_the_signature_context() {
+fn a_context_in_a_signature_object_is_ordinary_object_content() {
     use pkcs8::EncodePrivateKey;
     use xml_sec::xmldsig::{
         DsigStatus, EdDsaSigningKey, SignContext, SignatureAlgorithm, SigningKey, VerificationKey,
         VerifyContext,
     };
-    // libxmlsec1 master reads the context from a ds:Object of the Signature
-    // when the SignatureMethod carries none. The bytes are domain separation:
-    // the same signature fails once the Object's context changes.
-    let algorithm = SignatureAlgorithm::Ed25519Ctx;
+    // draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17 carries the
+    // context only in SignatureMethod: an element of that name in a
+    // ds:Object is the Object's content, so the method signs with the empty
+    // context and the unreferenced Object may change without effect.
+    let algorithm = SignatureAlgorithm::Ed25519Ph;
     let der = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32])
         .to_pkcs8_der()
         .unwrap();
@@ -918,8 +922,8 @@ fn a_context_in_a_signature_object_is_the_signature_context() {
             .status,
         DsigStatus::Valid
     );
-    // Only the Object's context changes; SignedInfo and its digests do not.
-    assert_ne!(
+    // Only the Object's element changes; SignedInfo and its digests do not.
+    assert_eq!(
         VerifyContext::new()
             .key(&verifier)
             .verify(&signed.replace(">Zm9v<", ">YmFy<"))
@@ -961,10 +965,10 @@ fn donor_context_vector(
 }
 
 #[test]
-fn upstream_eddsa_context_vectors_verify_in_either_placement() {
+fn upstream_eddsa_context_vectors_verify() {
     use xml_sec::xmldsig::{DsigStatus, SignatureAlgorithm as A};
-    // libxmlsec1 master signs with the context in SignatureMethod and in a
-    // ds:Object; both must verify here with the donor key.
+    // libxmlsec1 master signs with the context in SignatureMethod; each
+    // vector must verify here with the donor key.
     for (algorithm, method, key) in [
         (
             A::Ed25519Ctx,
@@ -978,15 +982,26 @@ fn upstream_eddsa_context_vectors_verify_in_either_placement() {
         ),
         (A::Ed448Ph, "sha256-eddsa-ed448ph", "eddsa/eddsa-ed448"),
     ] {
-        for placement in ["signature-context", "object-signature-context"] {
-            let name = format!("{method}-with-{placement}");
-            assert_eq!(
-                donor_context_vector(algorithm, &name, key),
-                Ok(DsigStatus::Valid),
-                "{name}"
-            );
-        }
+        let name = format!("{method}-with-signature-context");
+        assert_eq!(
+            donor_context_vector(algorithm, &name, key),
+            Ok(DsigStatus::Valid),
+            "{name}"
+        );
     }
+    // Ed25519ctx without a context is refused (section 3.3.17), whatever the
+    // signature value.
+    let outcome = donor_context_vector(
+        A::Ed25519Ctx,
+        "sha256-eddsa-ed25519ctx-without-signature-context",
+        "eddsa/eddsa-ed25519",
+    );
+    assert!(
+        outcome
+            .as_ref()
+            .is_err_and(|error| error.contains("requires a non-empty SignatureContext")),
+        "{outcome:?}"
+    );
 }
 
 #[cfg(feature = "experimental-pq")]
@@ -994,7 +1009,7 @@ fn upstream_eddsa_context_vectors_verify_in_either_placement() {
 fn upstream_pq_context_vectors_verify_and_duplicates_fail() {
     use xml_sec::xmldsig::{DsigStatus, PqAlgorithm as P, SignatureAlgorithm};
     // The ML-DSA and SLH-DSA vectors of libxmlsec1 master use the draft URIs
-    // and SignatureContext in either placement; its documents with two
+    // and a SignatureContext in SignatureMethod; its document with two
     // contexts must not verify.
     for (algorithm, method, key) in [
         (P::MlDsa44, "sha512-mldsa44", "ml-dsa/ml-dsa-44"),
@@ -1031,63 +1046,46 @@ fn upstream_pq_context_vectors_verify_and_duplicates_fail() {
             "slh-dsa/slh-dsa-sha2-256s",
         ),
     ] {
-        for placement in ["signature-context", "object-signature-context"] {
-            let name = format!("{method}-with-{placement}");
-            assert_eq!(
-                donor_context_vector(SignatureAlgorithm::PostQuantum(algorithm), &name, key),
-                Ok(DsigStatus::Valid),
-                "{name}"
-            );
-        }
-    }
-    for (algorithm, name, key) in [
-        (
-            P::MlDsa44,
-            "sha512-mldsa44-with-two-signature-contexts-in-signature-method-and-object",
-            "ml-dsa/ml-dsa-44",
-        ),
-        (
-            P::MlDsa44,
-            "sha512-mldsa44-with-two-signature-contexts-in-signature-method",
-            "ml-dsa/ml-dsa-44",
-        ),
-        (
-            P::SlhDsaSha2_128s,
-            "sha512-slhdsa-sha2-128s-with-two-signature-contexts-in-objects",
-            "slh-dsa/slh-dsa-sha2-128s",
-        ),
-    ] {
-        let outcome = donor_context_vector(SignatureAlgorithm::PostQuantum(algorithm), name, key);
-        assert!(
-            outcome
-                .as_ref()
-                .is_err_and(|error| error.contains("SignatureContext")
-                    || error.contains("SignatureMethod parameters")),
-            "{name}: {outcome:?}"
+        let name = format!("{method}-with-signature-context");
+        assert_eq!(
+            donor_context_vector(SignatureAlgorithm::PostQuantum(algorithm), &name, key),
+            Ok(DsigStatus::Valid),
+            "{name}"
         );
     }
+    let outcome = donor_context_vector(
+        SignatureAlgorithm::PostQuantum(P::MlDsa44),
+        "sha512-mldsa44-with-two-signature-contexts-in-signature-method",
+        "ml-dsa/ml-dsa-44",
+    );
+    assert!(
+        outcome
+            .as_ref()
+            .is_err_and(|error| error.contains("SignatureMethod parameters")),
+        "{outcome:?}"
+    );
 }
 
 #[test]
 fn more_than_one_signature_context_is_refused() {
     use pkcs8::EncodePrivateKey;
     use xml_sec::xmldsig::{EdDsaSigningKey, SignContext, SignatureAlgorithm};
-    // At most one context element per signature, wherever it is placed, so
-    // a document cannot offer a signer and a verifier different contexts.
+    // A SignatureMethod MUST NOT contain more than one SignatureContext
+    // (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17), so a
+    // document cannot offer a signer and a verifier different contexts.
     let algorithm = SignatureAlgorithm::Ed25519Ctx;
     let der = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32])
         .to_pkcs8_der()
         .unwrap();
     let key = EdDsaSigningKey::from_pkcs8_der(algorithm, der.as_bytes()).unwrap();
-    let context = format!("<c:SignatureContext xmlns:c=\"{CONTEXT_NS}\">Zm9v</c:SignatureContext>");
     let marker = format!("<SignatureMethod Algorithm=\"{}\"/>", algorithm.uri());
-    let in_method_and_object = template_with_objects(algorithm, &[&context])
-        .replace(&marker, &context_method(algorithm, "Zm9v"));
-    let in_two_objects = template_with_objects(algorithm, &[&context, &context]);
-    let twice_in_one_object = template_with_objects(algorithm, &[&format!("{context}{context}")]);
-    for xml in [in_method_and_object, in_two_objects, twice_in_one_object] {
-        assert!(SignContext::new(&key).sign_template(&xml).is_err(), "{xml}");
-    }
+    let context = format!("<c:SignatureContext xmlns:c=\"{CONTEXT_NS}\">Zm9v</c:SignatureContext>");
+    let twice = format!(
+        "<SignatureMethod Algorithm=\"{}\">{context}{context}</SignatureMethod>",
+        algorithm.uri()
+    );
+    let xml = template(algorithm).replace(&marker, &twice);
+    assert!(SignContext::new(&key).sign_template(&xml).is_err(), "{xml}");
 }
 
 #[test]
@@ -1117,7 +1115,7 @@ fn a_second_context_or_another_method_child_is_a_typed_error() {
         })
     };
     let object = format!("<Object>{context}</Object>");
-    assert!(parse(&context, "").is_ok());
+    assert_eq!(parse(&context, "").unwrap().as_bytes(), b"foo");
     assert!(matches!(
         parse(&format!("{context}{context}"), ""),
         Err(ParseError::UnexpectedElement { parent: "SignatureMethod", ref element })
@@ -1127,43 +1125,66 @@ fn a_second_context_or_another_method_child_is_a_typed_error() {
         parse("<Other xmlns=\"urn:other\"/>", ""),
         Err(ParseError::UnexpectedElement { ref element, .. }) if element == "Other"
     ));
+    // An Object's element is no context: the method's own one is read.
+    assert_eq!(parse(&context, &object).unwrap().as_bytes(), b"foo");
+    // Without one in the method, Ed25519ctx has the empty context it refuses.
     assert!(matches!(
-        parse(&context, &object),
-        Err(ParseError::DuplicateSignatureContext)
-    ));
-    assert!(matches!(
-        parse("", &format!("{object}{object}")),
-        Err(ParseError::DuplicateSignatureContext)
+        parse("", &object),
+        Err(ParseError::SignatureContextRequired { algorithm }) if algorithm == uri
     ));
 }
 
 #[test]
-fn an_object_context_on_a_method_without_contexts_is_refused() {
+fn a_context_on_a_method_without_contexts_is_refused() {
     use pkcs8::EncodePrivateKey;
-    use xml_sec::xmldsig::{
-        DsigStatus, EdDsaSigningKey, SignContext, SignatureAlgorithm, SigningKey, VerificationKey,
-        VerifyContext,
-    };
-    // Pure Ed25519 takes no context. A nonempty one in a ds:Object would
-    // otherwise be signed and verified as the empty context, so the document
-    // could carry and change bytes the signature never covered. Duplicates
-    // are refused before the method is considered, as for any method.
+    use xml_sec::xmldsig::{EdDsaSigningKey, SignContext, SignatureAlgorithm};
+    // The SignatureContext element MUST NOT appear with any other
+    // identifier, eddsa-ed25519 included, and makes the signature invalid
+    // (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17): empty or
+    // not, it is refused rather than signed as the empty context.
     let algorithm = SignatureAlgorithm::Ed25519;
     let der = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32])
         .to_pkcs8_der()
         .unwrap();
     let key = EdDsaSigningKey::from_pkcs8_der(algorithm, der.as_bytes()).unwrap();
-    let context = format!("<c:SignatureContext xmlns:c=\"{CONTEXT_NS}\">Zm9v</c:SignatureContext>");
-    let empty = format!("<c:SignatureContext xmlns:c=\"{CONTEXT_NS}\"/>");
-    for xml in [
-        template_with_objects(algorithm, &[&context]),
-        template_with_objects(algorithm, &[&empty, &empty]),
-    ] {
+    let marker = format!("<SignatureMethod Algorithm=\"{}\"/>", algorithm.uri());
+    for text in ["Zm9v", ""] {
+        let xml = template(algorithm).replace(&marker, &context_method(algorithm, text));
         assert!(SignContext::new(&key).sign_template(&xml).is_err(), "{xml}");
     }
-    // A signed document gains the context afterwards: verification refuses it.
+}
+
+#[test]
+fn ed25519ctx_requires_a_nonempty_context() {
+    use pkcs8::EncodePrivateKey;
+    use xml_sec::xmldsig::{
+        EdDsaSigningKey, SignContext, SignatureAlgorithm, SigningKey, VerificationKey,
+        VerifyContext,
+    };
+    // RFC 8032 requires a non-empty context for Ed25519ctx, so its
+    // SignatureMethod MUST have a non-empty SignatureContext
+    // (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17): an absent
+    // or empty one is refused when signing and when verifying.
+    let algorithm = SignatureAlgorithm::Ed25519Ctx;
+    let der = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32])
+        .to_pkcs8_der()
+        .unwrap();
+    let key = EdDsaSigningKey::from_pkcs8_der(algorithm, der.as_bytes()).unwrap();
+    let marker = format!("<SignatureMethod Algorithm=\"{}\"/>", algorithm.uri());
+    let empty = template(algorithm).replace(&marker, &context_method(algorithm, ""));
+    for xml in [template(algorithm), empty] {
+        let error = SignContext::new(&key).sign_template(&xml).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("requires a non-empty SignatureContext"),
+            "{error}"
+        );
+    }
+    // A document signed with a context that loses it is refused, not
+    // verified as the empty context.
     let signed = SignContext::new(&key)
-        .sign_template(&template(algorithm))
+        .sign_template(&template(algorithm).replace(&marker, &context_method(algorithm, "Zm9v")))
         .unwrap()
         .output;
     let verifier = VerificationKey {
@@ -1172,27 +1193,14 @@ fn an_object_context_on_a_method_without_contexts_is_refused() {
         certificate_der: None,
         name: None,
     };
-    let carried = signed.replace(
-        "</Signature>",
-        &format!("<Object>{context}</Object></Signature>"),
-    );
-    assert_eq!(
-        VerifyContext::new()
-            .key(&verifier)
-            .verify(&signed)
-            .unwrap()
-            .status,
-        DsigStatus::Valid
-    );
+    let stripped = signed.replace(&context_method(algorithm, "Zm9v"), &marker);
+    assert_ne!(stripped, signed);
     assert!(
         VerifyContext::new()
             .key(&verifier)
-            .verify(&carried)
+            .verify(&stripped)
             .is_err()
     );
-    // The empty context is the absent one, which pure Ed25519 accepts.
-    let with_empty = template_with_objects(algorithm, &[&empty]);
-    assert!(SignContext::new(&key).sign_template(&with_empty).is_ok());
 }
 
 #[test]

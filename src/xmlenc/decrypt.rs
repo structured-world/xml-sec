@@ -713,6 +713,7 @@ pub struct DecryptContext<'a> {
     xml_backend: crate::XmlBackend,
     id_attributes: &'a [crate::IdAttributeRegistration],
     external_resources: Option<&'a std::collections::BTreeMap<String, Vec<u8>>>,
+    plain_path_reading: crate::xmldsig::PlainPathReading,
     default_encryption_method: Option<DataEncryptionAlgorithm>,
     caller_transforms: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
 }
@@ -872,6 +873,7 @@ impl<'a> DecryptContext<'a> {
             xml_backend: crate::XmlBackend::default(),
             id_attributes: &[],
             external_resources: None,
+            plain_path_reading: crate::xmldsig::PlainPathReading::PercentDecoded,
             default_encryption_method: None,
             caller_transforms: None,
         }
@@ -960,6 +962,26 @@ impl<'a> DecryptContext<'a> {
         resources: &'a std::collections::BTreeMap<String, Vec<u8>>,
     ) -> Self {
         self.external_resources = Some(resources);
+        self
+    }
+
+    /// How the reader that supplied the external resources opened a
+    /// reference without a scheme, which decides whether the policy's
+    /// location check sees escaped separators in it as a UNC path. The
+    /// default assumes it percent-decoded them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::PlainPathReading;
+    /// use xml_sec::xmlenc::{DecryptContext, SymmetricKeyDecryptor};
+    ///
+    /// let key = SymmetricKeyDecryptor::new([0_u8; 16]);
+    /// let _context = DecryptContext::new(&key).plain_path_reading(PlainPathReading::AsWritten);
+    /// ```
+    #[must_use]
+    pub fn plain_path_reading(mut self, reading: crate::xmldsig::PlainPathReading) -> Self {
+        self.plain_path_reading = reading;
         self
     }
 
@@ -1244,6 +1266,7 @@ impl<'a> DecryptContext<'a> {
             self.xml_backend,
             self.id_attributes,
         )?
+        .plain_path_reading(self.plain_path_reading)
         .with_operation(gate)
         .declining_recipients(recipients == Recipients::Skipped)
         .with_callers(self.caller_transforms))

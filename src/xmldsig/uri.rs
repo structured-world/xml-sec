@@ -556,6 +556,7 @@ pub(crate) struct ExternalResourceContext<'a> {
     resources: Option<&'a BTreeMap<String, Vec<u8>>>,
     budget: Rc<ExternalResourceBudget>,
     reference_locations: super::UriTypeSet,
+    plain_path_reading: super::PlainPathReading,
 }
 
 #[cfg(feature = "xmldsig-sign")]
@@ -572,6 +573,7 @@ impl<'a> ExternalResourceContext<'a> {
                 max_total_bytes,
             )),
             reference_locations: super::UriTypeSet::ALL,
+            plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
     }
 
@@ -580,6 +582,19 @@ impl<'a> ExternalResourceContext<'a> {
     pub(crate) fn with_reference_locations(mut self, classes: super::UriTypeSet) -> Self {
         self.reference_locations = classes;
         self
+    }
+
+    /// How the caller's reader opens a reference without a scheme
+    /// ([`UriReferenceResolver::with_plain_path_reading`]).
+    pub(crate) fn with_plain_path_reading(mut self, reading: super::PlainPathReading) -> Self {
+        self.plain_path_reading = reading;
+        self
+    }
+
+    /// The reading [`Self::with_plain_path_reading`] set.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) const fn plain_path_reading(&self) -> super::PlainPathReading {
+        self.plain_path_reading
     }
 
     pub(crate) fn is_configured(&self) -> bool {
@@ -604,7 +619,8 @@ impl<'a> ExternalResourceContext<'a> {
     {
         let mut resolver = UriReferenceResolver::with_id_registrations(doc, registrations)
             .with_same_document_id_semantics(same_document_id_semantics)
-            .with_reference_locations(self.reference_locations);
+            .with_reference_locations(self.reference_locations)
+            .with_plain_path_reading(self.plain_path_reading);
         resolver.external_resources = self.resources.map(ExternalResourceSet::Map);
         resolver.external_resource_budget = Rc::clone(&self.budget);
         resolver
@@ -713,6 +729,9 @@ pub struct UriReferenceResolver<'a> {
     /// The external locations a reference's resource may be read from,
     /// checked on the URI as resolved against its XML Base.
     reference_locations: super::UriTypeSet,
+    /// How the caller's reader opens a reference without a scheme, which
+    /// decides that location.
+    plain_path_reading: super::PlainPathReading,
 }
 
 enum ResolverIdIndex<'a> {
@@ -795,6 +814,7 @@ impl<'a> UriReferenceResolver<'a> {
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
             reference_locations: super::UriTypeSet::ALL,
+            plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
     }
 
@@ -819,6 +839,7 @@ impl<'a> UriReferenceResolver<'a> {
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
             reference_locations: super::UriTypeSet::ALL,
+            plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
     }
 
@@ -838,6 +859,7 @@ impl<'a> UriReferenceResolver<'a> {
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
             reference_locations: super::UriTypeSet::ALL,
+            plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
     }
 
@@ -866,10 +888,22 @@ impl<'a> UriReferenceResolver<'a> {
         self
     }
 
+    /// How the caller's reader opens a reference without a scheme.
+    pub(crate) fn with_plain_path_reading(mut self, reading: super::PlainPathReading) -> Self {
+        self.plain_path_reading = reading;
+        self
+    }
+
+    /// How the caller's reader opens a reference without a scheme, for the
+    /// location checks of key references outside this resolver.
+    pub(crate) const fn plain_path_reading(&self) -> super::PlainPathReading {
+        self.plain_path_reading
+    }
+
     /// Refuses a reference resource at a location the policy does not admit,
     /// before it is looked up; `uri` is resolved.
     fn admit_reference_location(&self, uri: &str) -> Result<(), TransformError> {
-        let location = super::ExternalUriLocation::of(uri);
+        let location = super::ExternalUriLocation::of_read(uri, self.plain_path_reading);
         if self.reference_locations.allows_location(location) {
             return Ok(());
         }
@@ -901,6 +935,7 @@ impl<'a> UriReferenceResolver<'a> {
             same_document_id_semantics: self.same_document_id_semantics,
             external_resource_fragments: self.external_resource_fragments,
             reference_locations: self.reference_locations,
+            plain_path_reading: self.plain_path_reading,
         }
     }
 

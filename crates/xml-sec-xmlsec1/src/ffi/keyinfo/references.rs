@@ -20,7 +20,7 @@ use super::super::keysdata::{
 };
 use super::super::list::xmlSecPtrListGetSize;
 use super::super::strings::{
-    xmlSecAttrType, xmlSecAttrURI, xmlSecDSigNs, xmlSecNodeKeyInfo, xmlSecNodeTransforms,
+    xmlSecAttrType, xmlSecDSigNs, xmlSecNodeKeyInfo, xmlSecNodeTransforms,
 };
 use super::super::transforms::XmlSecTransformCtx;
 use super::super::transforms::ctx::{
@@ -482,21 +482,21 @@ unsafe fn retrieve(
             return 0;
         }
         let context = &raw mut (*ctx).retrieval_method_ctx;
-        let uri = xsGetProp(node, xmlSecAttrURI.as_ptr());
-        // RetrievalMethod requires its URI (XMLDSig 1.1 section 4.5.3), and
-        // libxmlsec1 reports its absence as such before any dereference.
-        if uri.is_null() {
+        // RetrievalMethod requires its unqualified URI (XMLDSig 1.1 section
+        // 4.5.3), whose absence libxmlsec1 reports before any dereference in
+        // these words; an empty one names the document, which the core reads.
+        let Some(uri) = super::super::xmltree::unqualified_attribute(node, "URI") else {
             xmlSecTransformCtxReset(context);
-            errors::invalid_node_attribute(here, node, c"URI", object, "missing");
+            errors::invalid_node_attribute(here, node, c"URI", object, "empty or missing");
             return -1;
-        }
+        };
         let side = read_side(ctx);
         let dereferenced = dereference(
             here,
             object,
             context,
             node,
-            uri,
+            uri.as_ptr().cast(),
             true,
             &Terms {
                 pinned: &pinned,
@@ -505,7 +505,6 @@ unsafe fn retrieve(
                 spent: policy::spent((*ctx).reserved0),
             },
         );
-        free(uri.cast());
         if !dereferenced {
             return -1;
         }
@@ -846,13 +845,15 @@ unsafe fn dereference_key_info(
     ctx: *mut XmlSecKeyInfoCtx,
     pinned: &policy::Pinned,
 ) -> c_int {
-    // SAFETY: by the caller's contract; the URI and document are freed here.
+    // SAFETY: by the caller's contract; the document is freed here.
     unsafe {
-        let uri = xsGetProp(node, xmlSecAttrURI.as_ptr());
-        if uri.is_null() {
-            errors::invalid_node_attribute(here, node, c"URI", object, "missing");
+        // KeyInfoReference requires its unqualified URI (XMLDSig 1.1 section
+        // 4.5.10), whose absence libxmlsec1 reports in these words; an empty
+        // one names the document, which the core reads.
+        let Some(uri) = super::super::xmltree::unqualified_attribute(node, "URI") else {
+            errors::invalid_node_attribute(here, node, c"URI", object, "empty or missing");
             return -1;
-        }
+        };
         let context = &raw mut (*ctx).key_info_reference_ctx;
         let side = read_side(ctx);
         let dereferenced = dereference(
@@ -860,7 +861,7 @@ unsafe fn dereference_key_info(
             object,
             context,
             node,
-            uri,
+            uri.as_ptr().cast(),
             false,
             &Terms {
                 pinned,
@@ -869,7 +870,6 @@ unsafe fn dereference_key_info(
                 spent: policy::spent((*ctx).reserved0),
             },
         );
-        free(uri.cast());
         if !dereferenced {
             return -1;
         }

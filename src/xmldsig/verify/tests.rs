@@ -30,6 +30,79 @@ fn make_reference(
     }
 }
 
+// A file URI names a local file only with no authority or the "localhost"
+// one (RFC 8089 sections 2 and 3); any other authority is a remote host, so
+// `file://host/path` is remote. A rootless `file:path` and a path without a
+// scheme stay local.
+#[test]
+fn a_file_uri_with_a_remote_authority_is_remote() {
+    use ExternalUriLocation::{Local, Remote};
+    for (uri, expected) in [
+        ("file:///etc/data.xml", Local),
+        ("FILE:///etc/data.xml", Local),
+        ("file:/etc/data.xml", Local),
+        ("file://localhost/etc/data.xml", Local),
+        ("file://LocalHost/etc/data.xml", Local),
+        ("file:data.xml", Local),
+        ("data.xml", Local),
+        ("/etc/data.xml", Local),
+        ("file://example.com/data.xml", Remote),
+        ("file://localhost.example.com/data.xml", Remote),
+        ("file://example.com", Remote),
+        ("https://example.com/data.xml", Remote),
+    ] {
+        assert_eq!(ExternalUriLocation::of(uri), expected, "{uri}");
+    }
+}
+
+// A path Windows resolves to a UNC share starts with two separators once its
+// percent-encoding is decoded, as a file read decodes it: `%2F` and `%5C` in
+// any case count as the separators they encode.
+#[test]
+fn an_encoded_separator_starts_a_unc_path() {
+    for (path, unc) in [
+        ("//host/share", true),
+        ("\\\\host\\share", true),
+        ("/%2Fhost/share", true),
+        ("%2f%5Chost/share", true),
+        ("%5c/host", true),
+        ("/etc/data.xml", false),
+        ("/%2", false),
+        ("%2Ehost", false),
+        ("/C:/data.xml", false),
+    ] {
+        assert_eq!(starts_with_two_separators(path.as_bytes()), unc, "{path}");
+    }
+}
+
+// A reader that opens a scheme-less reference as written (a file name, as
+// the xmlsec1 command opens it) sees `%5C` as three characters, so only
+// literal separators start a UNC path there; a `file:` URI is decoded by
+// every reader, and an unknown reader is assumed to decode a plain path too.
+#[test]
+fn a_plain_path_read_as_written_keeps_its_escapes() {
+    use super::{
+        PlainPathReading::{AsWritten, PercentDecoded},
+        locate,
+    };
+    use ExternalUriLocation::{Local, Remote};
+    for (uri, plain, expected) in [
+        ("%5C%5Creport.xml", AsWritten, Local),
+        ("%2f%2Fhost/share", AsWritten, Local),
+        ("\\\\host\\share", AsWritten, Remote),
+        ("//host/share", AsWritten, Remote),
+        ("file:///%5Chost/share", AsWritten, Remote),
+        ("file:%5C%5Chost/share", AsWritten, Remote),
+        ("https://example.com/d", AsWritten, Remote),
+        ("%5C%5Creport.xml", PercentDecoded, Remote),
+        ("file:%5C%5Chost/share", PercentDecoded, Remote),
+    ] {
+        assert_eq!(locate(uri, plain, true), expected, "{uri} {plain:?}");
+    }
+    // Without UNC shares no path is remote by its separators.
+    assert_eq!(locate("\\\\host\\share", AsWritten, false), Local);
+}
+
 #[test]
 fn a_spent_execution_is_never_a_manifest_finding() {
     // A refused admission says nothing about the Reference, whichever account

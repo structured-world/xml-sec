@@ -132,6 +132,12 @@ fn local_keys_name_files_as_libxmlsec1_opens_them() {
         "/C:/a.xml"
     };
     assert_eq!(path("file:///C:/a.xml").as_deref(), Some(drive));
+    // Opened as written, escaped separators in a plain path are a file name,
+    // not the start of a UNC path, on every platform.
+    assert_eq!(
+        path("%5C%5Creport.xml").as_deref(),
+        Some("%5C%5Creport.xml")
+    );
 }
 
 /// The `file:` URI of `path` (RFC 8089), with a Windows drive path written

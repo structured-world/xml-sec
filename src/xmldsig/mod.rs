@@ -169,7 +169,7 @@ pub use verify::{
     DsigError, DsigStatus, ExternalPayload, ExternalResourceUnavailable, ExternalUriLocation,
     FailureReason, HashUseAlgorithm, HashUseCompleteness, HashUseRole, HashUseState,
     KeyInfoCandidate, KeyInfoMaterial, KeyInfoOrigin, KeyInfoReading, KeyResolver, LexicalSource,
-    PendingDetached, ReferenceCoverage, ReferenceLocation, ReferenceParent,
+    PendingDetached, PlainPathReading, ReferenceCoverage, ReferenceLocation, ReferenceParent,
     ReferenceProcessingError, ReferenceResolution, ReferenceResult, ReferenceSet, ReferencesResult,
     ReplayError, ReplayMode, ReplayOutcome, SelectedKeyReceipt, SelectedSignature,
     SelectedSignatureMethod, SessionDigest, SignatureEvidence, SignatureHashUse,

@@ -61,7 +61,7 @@ ceilings. Enum values use their documented Rust variant names. Algorithm sets
 are arrays of exact public algorithm URIs; an empty array denies all. The string
 `"default"` represents the core field's `None` semantics, not universal permission.
 URI sets are arrays of `"empty"`, `"same-document"`, `"external"`, or its two
-locations `"local"` (a local file) and `"remote"` (another scheme). Integers are
+locations `"local"` (a local file) and `"remote"` (another scheme or host). Integers are
 nonnegative and must satisfy the core policy compiler's bounds and contradictions.
 
 An exact RSA-PSS selection may be an inline table containing `uri`, `digest`,

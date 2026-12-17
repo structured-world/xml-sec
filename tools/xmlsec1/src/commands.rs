@@ -22,11 +22,11 @@ use xml_sec::{
     xmldsig::{
         DefaultKeyResolver, DigestAlgorithm, DsigError, DsigStatus, FailureReason, HmacSigningKey,
         HmacVerificationKey, InspectedKeyCandidateBudget, KeyInfo, KeyInfoSource, KeyInfoWriter,
-        KeyResolver, KeyResolverConfig, KeyValueInfo, ReferenceResult, SignContext,
-        SignatureAlgorithm, SignatureTemplateSelection, SigningKey, SigningPublicKeyInfo,
-        UriTypeSet, VerificationKey, VerificationScope, VerifyContext, VerifyResult, VerifyingKey,
-        X509CertificateKeyInfoWriter, XPathHereSemantics, parse_key_info,
-        uri::UriReferenceResolver, validate_signing_key,
+        KeyResolver, KeyResolverConfig, KeyValueInfo, PlainPathReading, ReferenceResult,
+        SignContext, SignatureAlgorithm, SignatureTemplateSelection, SigningKey,
+        SigningPublicKeyInfo, UriTypeSet, VerificationKey, VerificationScope, VerifyContext,
+        VerifyResult, VerifyingKey, X509CertificateKeyInfoWriter, XPathHereSemantics,
+        parse_key_info, uri::UriReferenceResolver, validate_signing_key,
     },
     xmlenc::{
         DataEncryptionAlgorithm, DecryptContext, DecryptedContent, DecryptionKeyResolver,
@@ -903,7 +903,10 @@ fn sign_with_policy(
     .policy(policy)
     .xml_backend(xml_backend)
     .signature_template_selection(SignatureTemplateSelection::FirstDescendant)
-    .external_resources(&external_resources);
+    .external_resources(&external_resources)
+    // Local files are opened by name as written, and --url-map keys are
+    // never decoded either.
+    .plain_path_reading(PlainPathReading::AsWritten);
     if let Some(id) = start_node_id {
         context = context.start_node_id(id);
     }
@@ -935,6 +938,7 @@ fn signing_listing<'a>(
         .policy(policy.clone())
         .xml_backend(xml_backend)
         .signature_template_selection(SignatureTemplateSelection::FirstDescendant)
+        .plain_path_reading(PlainPathReading::AsWritten)
         .id_attributes(id_attributes);
     match start_node_id {
         Some(id) => listing.start_node_id(id),
@@ -2018,8 +2022,14 @@ fn mapped_uri<'o>(
             "duplicate --url-map for {uri}"
         )));
     }
+    // The key is matched as written and never percent-decoded, as the
+    // operation that reads it is told (`PlainPathReading::AsWritten`).
     Ok(classes
-        .is_none_or(|classes| classes.classes().allows(uri))
+        .is_none_or(|classes| {
+            classes
+                .classes()
+                .allows_read(uri, PlainPathReading::AsWritten)
+        })
         .then_some(uri))
 }
 

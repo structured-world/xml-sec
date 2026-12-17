@@ -1673,6 +1673,7 @@ pub struct SignContext<'a> {
     start_node_id: Option<&'a str>,
     id_attributes: &'a [crate::IdAttributeRegistration],
     external_resources: Option<&'a BTreeMap<String, Vec<u8>>>,
+    plain_path_reading: super::PlainPathReading,
     template_selection: SignatureTemplateSelection,
     base64_line_size: Option<core::num::NonZeroUsize>,
     // Shared with the compiled snapshot it came from.
@@ -1705,6 +1706,7 @@ impl<'a> SignContext<'a> {
             start_node_id: None,
             id_attributes: &[],
             external_resources: None,
+            plain_path_reading: super::PlainPathReading::PercentDecoded,
             template_selection: SignatureTemplateSelection::default(),
             base64_line_size: None,
             policy: Arc::new(crate::policy::SigningPolicy::default()),
@@ -1851,6 +1853,24 @@ impl<'a> SignContext<'a> {
     #[must_use]
     pub fn external_resources(mut self, resources: &'a BTreeMap<String, Vec<u8>>) -> Self {
         self.external_resources = Some(resources);
+        self
+    }
+
+    /// How the reader that supplied the external resources opened a
+    /// reference without a scheme, which decides whether the policy's
+    /// location check sees escaped separators in it as a UNC path. The
+    /// default assumes it percent-decoded them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmldsig::{PlainPathReading, SignContext};
+    ///
+    /// let _context = SignContext::without_key().plain_path_reading(PlainPathReading::AsWritten);
+    /// ```
+    #[must_use]
+    pub fn plain_path_reading(mut self, reading: super::PlainPathReading) -> Self {
+        self.plain_path_reading = reading;
         self
     }
 
@@ -3033,7 +3053,8 @@ impl<'a> SignContext<'a> {
             self.policy.resources.max_external_resource_bytes,
             self.policy.resources.max_external_resource_total_bytes,
         )
-        .with_reference_locations(self.policy.uris.references);
+        .with_reference_locations(self.policy.uris.references)
+        .with_plain_path_reading(self.plain_path_reading);
         let binding = (document.identity(), document.generation());
         let mut operation =
             OperationExecutionContext::new(self.policy.clone(), &mut *budgets, Some(binding));

@@ -765,57 +765,126 @@ pub(crate) unsafe extern "C" fn xmlSecBufferBase64NodeContentRead(
             c"node != NULL",
             -1
         );
-        let here = here!("xmlSecBufferBase64NodeContentRead");
-        // SAFETY: a valid buffer and live node; the content is freed on
-        // every path.
+        // Base64 decodes to fewer bytes than its text.
+        // SAFETY: a valid buffer and live node.
         unsafe {
-            let content = super::xmltree::xmlSecGetNodeContentAndTrim(node);
-            if content.is_null() {
-                errors::internal(here, std::ptr::null(), c"xmlSecGetNodeContentAndTrim");
-                return -1;
-            }
-            let len = CStr::from_ptr(content.cast::<c_char>()).to_bytes().len();
-            let mut written = 0;
-            // Base64 decodes to fewer bytes than its text.
-            let failed = if len == 0 {
-                let emptied = xmlSecBufferSetSize(buf, 0) < 0;
-                if emptied {
-                    errors::internal(here, std::ptr::null(), c"xmlSecBufferSetSize");
-                }
-                emptied
-            } else if xmlSecBufferSetMaxSize(buf, len) < 0 {
-                errors::internal(here, std::ptr::null(), c"xmlSecBufferSetMaxSize");
-                true
-            } else if super::base64::xmlSecBase64Decode_ex(
-                content,
-                xmlSecBufferGetData(buf),
-                xmlSecBufferGetMaxSize(buf),
-                &raw mut written,
-            ) < 0
-            {
-                errors::internal(here, std::ptr::null(), c"xmlSecBase64Decode_ex");
-                true
-            } else if xmlSecBufferSetSize(buf, written) < 0 {
-                errors::internal_with(
-                    here,
-                    std::ptr::null(),
-                    c"xmlSecBufferSetSize",
-                    &format!("size={written}"),
-                );
-                true
-            } else {
-                false
-            };
-            free(content.cast());
-            if failed {
-                // Whatever failed, no partly decoded bytes stay behind, as
-                // libxmlsec1 wipes the buffer on every failure.
-                xmlSecBufferEmpty(buf);
-                return -1;
-            }
-            0
+            read_base64_content(
+                buf,
+                node,
+                here!("xmlSecBufferBase64NodeContentRead"),
+                |len| len,
+            )
         }
     })
+}
+
+/// `xmlSecBufferBase64NodeContentReadWithMaxSize`: as
+/// [`xmlSecBufferBase64NodeContentRead`], refusing content that decodes to
+/// more than `max_size` bytes while it is decoded; empty content is accepted.
+///
+/// # Safety
+/// `buf` is null or a valid buffer; `node` is null or a live node.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecBufferBase64NodeContentReadWithMaxSize(
+    buf: *mut XmlSecBuffer,
+    node: *mut XmlNode,
+    max_size: usize,
+) -> c_int {
+    contain(-1, || {
+        check!(
+            !buf.is_null(),
+            "xmlSecBufferBase64NodeContentReadWithMaxSize",
+            c"buf != NULL",
+            -1
+        );
+        check!(
+            !node.is_null(),
+            "xmlSecBufferBase64NodeContentReadWithMaxSize",
+            c"node != NULL",
+            -1
+        );
+        check!(
+            max_size > 0,
+            "xmlSecBufferBase64NodeContentReadWithMaxSize",
+            c"maxSize > 0",
+            -1
+        );
+        // Base64 decodes to fewer bytes than its text, so the maximum bounds
+        // the decoding and the text the allocation.
+        // SAFETY: a valid buffer and live node.
+        unsafe {
+            read_base64_content(
+                buf,
+                node,
+                here!("xmlSecBufferBase64NodeContentReadWithMaxSize"),
+                |len| len.min(max_size),
+            )
+        }
+    })
+}
+
+/// Replaces the contents of `buf` with the Base64 decoding of `node`'s
+/// trimmed text, decoded into `capacity(text length)` bytes at most; empty
+/// text is the encoding of no bytes. Whatever fails leaves the buffer empty,
+/// as libxmlsec1 wipes it on every failure.
+///
+/// # Safety
+/// `buf` is a valid buffer; `node` is a live node.
+unsafe fn read_base64_content(
+    buf: *mut XmlSecBuffer,
+    node: *mut XmlNode,
+    here: errors::Here,
+    capacity: impl FnOnce(usize) -> usize,
+) -> c_int {
+    // SAFETY: by the caller's contract; the content is freed on every path.
+    unsafe {
+        let content = super::xmltree::xmlSecGetNodeContentAndTrim(node);
+        if content.is_null() {
+            errors::internal(here, std::ptr::null(), c"xmlSecGetNodeContentAndTrim");
+            xmlSecBufferEmpty(buf);
+            return -1;
+        }
+        let len = CStr::from_ptr(content.cast::<c_char>()).to_bytes().len();
+        let mut written = 0;
+        // The decoder gets the capacity itself, not the buffer's, which an
+        // earlier use may have left larger.
+        let limit = capacity(len);
+        let failed = if len == 0 {
+            let emptied = xmlSecBufferSetSize(buf, 0) < 0;
+            if emptied {
+                errors::internal(here, std::ptr::null(), c"xmlSecBufferSetSize");
+            }
+            emptied
+        } else if xmlSecBufferSetMaxSize(buf, limit) < 0 {
+            errors::internal(here, std::ptr::null(), c"xmlSecBufferSetMaxSize");
+            true
+        } else if super::base64::xmlSecBase64Decode_ex(
+            content,
+            xmlSecBufferGetData(buf),
+            limit,
+            &raw mut written,
+        ) < 0
+        {
+            errors::internal(here, std::ptr::null(), c"xmlSecBase64Decode_ex");
+            true
+        } else if xmlSecBufferSetSize(buf, written) < 0 {
+            errors::internal_with(
+                here,
+                std::ptr::null(),
+                c"xmlSecBufferSetSize",
+                &format!("size={written}"),
+            );
+            true
+        } else {
+            false
+        };
+        free(content.cast());
+        if failed {
+            xmlSecBufferEmpty(buf);
+            return -1;
+        }
+        0
+    }
 }
 
 /// `xmlSecBufferBase64NodeContentWrite`: appends the Base64 encoding of the

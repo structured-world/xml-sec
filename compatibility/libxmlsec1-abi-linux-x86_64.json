@@ -593,6 +593,13 @@
       }
     },
     {
+      "name": "xmlSecBufferBase64NodeContentReadWithMaxSize",
+      "only_in": "master",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
       "name": "xmlSecBufferBase64NodeContentWrite",
       "returns": {
         "kind": "value"
@@ -5196,6 +5203,7 @@
     },
     {
       "name": "xmlSecTransformEdDSAReadContextString",
+      "only_in": "release",
       "returns": {
         "kind": "value"
       }
@@ -5636,6 +5644,7 @@
     },
     {
       "name": "xmlSecTransformMLDSAReadContextString",
+      "only_in": "release",
       "returns": {
         "kind": "value"
       }
@@ -5747,6 +5756,13 @@
     },
     {
       "name": "xmlSecTransformPushXml",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecTransformReadSignatureContext",
+      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -5909,6 +5925,7 @@
     },
     {
       "name": "xmlSecTransformSLHDSAReadContextString",
+      "only_in": "release",
       "returns": {
         "kind": "value"
       }
@@ -6479,6 +6496,12 @@
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecBufferBase64NodeContentRead"
+        },
+        {
+          "declaration": "export-function",
+          "kind": "function",
+          "name": "xmlSecBufferBase64NodeContentReadWithMaxSize",
+          "only_in": "master"
         },
         {
           "declaration": "export-function",
@@ -10103,13 +10126,6 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNodeEdDSAContextString",
-          "only_in": "master",
-          "size": 17
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecNodeEdDSAContextString",
           "only_in": "release",
           "size": 19
         },
@@ -10262,13 +10278,6 @@
           "kind": "data",
           "name": "xmlSecNodeKeyValue",
           "size": 9
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecNodeMLDSAContextString",
-          "only_in": "master",
-          "size": 17
         },
         {
           "declaration": "export-variable",
@@ -10431,13 +10440,6 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNodeSLHDSAContextString",
-          "only_in": "master",
-          "size": 17
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecNodeSLHDSAContextString",
           "only_in": "release",
           "size": 20
         },
@@ -10508,6 +10510,13 @@
           "kind": "data",
           "name": "xmlSecNodeSignature",
           "size": 10
+        },
+        {
+          "declaration": "export-variable",
+          "kind": "data",
+          "name": "xmlSecNodeSignatureContext",
+          "only_in": "master",
+          "size": 17
         },
         {
           "declaration": "export-variable",
@@ -10626,13 +10635,6 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNsEdDSAContextString",
-          "only_in": "master",
-          "size": 40
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
           "name": "xmlSecNsExcC14N",
           "size": 40
         },
@@ -10646,14 +10648,7 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNsMLDSAContextString",
-          "only_in": "master",
-          "size": 40
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecNsSLHDSAContextString",
+          "name": "xmlSecNsSignatureContext",
           "only_in": "master",
           "size": 40
         },
@@ -11684,7 +11679,8 @@
         {
           "declaration": "internal-export",
           "kind": "function",
-          "name": "xmlSecTransformEdDSAReadContextString"
+          "name": "xmlSecTransformEdDSAReadContextString",
+          "only_in": "release"
         },
         {
           "declaration": "export-function",
@@ -12051,7 +12047,8 @@
         {
           "declaration": "internal-export",
           "kind": "function",
-          "name": "xmlSecTransformMLDSAReadContextString"
+          "name": "xmlSecTransformMLDSAReadContextString",
+          "only_in": "release"
         },
         {
           "declaration": "export-function",
@@ -12142,6 +12139,12 @@
         {
           "kind": "function",
           "name": "xmlSecTransformReadKeyInfoNode"
+        },
+        {
+          "declaration": "internal-export",
+          "kind": "function",
+          "name": "xmlSecTransformReadSignatureContext",
+          "only_in": "master"
         },
         {
           "declaration": "export-function",
@@ -12276,7 +12279,8 @@
         {
           "declaration": "internal-export",
           "kind": "function",
-          "name": "xmlSecTransformSLHDSAReadContextString"
+          "name": "xmlSecTransformSLHDSAReadContextString",
+          "only_in": "release"
         },
         {
           "declaration": "export-function",

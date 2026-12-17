@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::CStr;
 
 use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc, xsReadMemory};
 

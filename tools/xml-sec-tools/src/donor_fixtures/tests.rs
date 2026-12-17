@@ -218,23 +218,29 @@ fn the_default_import_covers_every_rsa_pss_and_ml_kem_family_member() {
     assert!(
         paths.contains(&"xmlenc/aleksey-xmlenc-01/enc-aes192gcm-kt-ml-kem-768.data".to_owned())
     );
-    assert!(paths.contains(
-        &"xmldsig/aleksey-xmldsig-01/enveloped-sha512-mldsa44-with-object-signature-context.xml"
-            .to_owned()
-    ));
     // The plain EdDSA, ML-DSA and SLH-DSA vectors with their templates, the
-    // DEREncodedKeyValue ones, and the context templates.
+    // DEREncodedKeyValue ones, the context vectors and templates, and the
+    // Ed25519ctx vector that lacks its required context.
     for path in [
         "xmldsig/aleksey-xmldsig-01/enveloped-sha256-eddsa-ed448.tmpl",
         "xmldsig/aleksey-xmldsig-01/enveloped-sha512-slhdsa-sha2-256s.xml",
         "xmldsig/aleksey-xmldsig-01/enveloping-sha256-eddsa-ed25519-der-encoded-key-value.xml",
-        "xmldsig/aleksey-xmldsig-01/enveloped-sha512-mldsa44-with-object-signature-context.tmpl",
+        "xmldsig/aleksey-xmldsig-01/enveloped-sha512-mldsa44-with-signature-context.xml",
+        "xmldsig/aleksey-xmldsig-01/enveloped-sha512-mldsa44-with-signature-context.tmpl",
+        "xmldsig/aleksey-xmldsig-01/enveloped-sha256-eddsa-ed25519ctx-without-signature-context.xml",
     ] {
         assert!(paths.contains(&path.to_owned()), "{path}");
     }
+    // draft-eastlake-rfc9231bis-xmlsec-uris-12 carries a context in
+    // SignatureMethod only: no vector places one in a ds:Object.
+    assert!(
+        !paths
+            .iter()
+            .any(|path| path.contains("object-signature-context"))
+    );
     assert_eq!(
         paths.len(),
-        25 + 9 * 2 + 8 * 2 + 3 * 5 + 13 * 2 + 2 * 2 + 2 * 2 + 12 * 2 + 3 + 3 * 3
+        25 + 9 * 2 + 8 * 2 + 3 * 5 + 13 * 2 + 2 * 2 + 2 + 12 + 2 + 3 * 3
     );
 }
 

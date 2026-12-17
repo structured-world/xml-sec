@@ -80,6 +80,10 @@ pub enum SignatureBuilderError {
     /// The selected signature method cannot carry a cryptographic context.
     #[error("signature context is not applicable to algorithm: {0}")]
     SignatureContextNotApplicable(&'static str),
+    /// The selected signature method requires a non-empty context
+    /// (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17).
+    #[error("{0} requires a non-empty SignatureContext")]
+    SignatureContextRequired(&'static str),
     /// RSA-PSS salt length cannot be represented by the XML xs:int contract.
     #[error("RSA-PSS salt length exceeds xs:int")]
     InvalidRsaPssParameters,
@@ -509,8 +513,9 @@ impl SignatureBuilder {
     }
 
     /// Set the cryptographic context for a context-capable method; it is
-    /// written as the `SignatureContext` of a `ds:Object`. Nonempty contexts on
-    /// other methods are rejected, never silently ignored.
+    /// written as the `SignatureContext` child of `SignatureMethod`. Nonempty
+    /// contexts on other methods are rejected, never silently ignored, and
+    /// Ed25519ctx requires a nonempty one.
     #[must_use]
     pub fn signature_context(mut self, context: SignatureContext) -> Self {
         self.signature_context = context;
@@ -680,7 +685,6 @@ impl SignatureBuilder {
         for object in &self.objects {
             write_object(writer, prefix, object)?;
         }
-        self.write_signature_context(writer, prefix)?;
         writer.end(&signature_name)?;
         Ok(())
     }
@@ -720,43 +724,39 @@ impl SignatureBuilder {
             writer.end("SaltLength")?;
             writer.end("RSAPSSParams")?;
             writer.end(&method_name)?;
-        } else {
+        } else if self.signature_context.as_bytes().is_empty() {
             write_algorithm(writer, prefix, "SignatureMethod", self.sign_method.uri())?;
+        } else {
+            // `validate` admitted the context for this method only.
+            let method_name = qualified_name(prefix, "SignatureMethod");
+            writer.start(&method_name, [("Algorithm", self.sign_method.uri())])?;
+            self.write_signature_context(writer)?;
+            writer.end(&method_name)?;
         }
         Ok(())
     }
 
-    /// A nonempty context as the `SignatureContext` of its own `ds:Object`
-    /// (draft-eastlake-rfc9231bis-xmlsec-uris-09 section 3.3.15). The bytes
-    /// are RFC 8032 section 5 / FIPS 204 domain separation: changing them
-    /// fails verification although the Object lies outside `SignedInfo`.
+    /// The nonempty context as the `SignatureContext` child of
+    /// `SignatureMethod`, inside `SignedInfo`
+    /// (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17).
     fn write_signature_context<W: Write>(
         &self,
         writer: &mut Writer<W>,
-        prefix: Option<&str>,
     ) -> Result<(), SignatureBuilderError> {
-        if self.signature_context.as_bytes().is_empty() {
-            return Ok(());
-        }
-        if !self.sign_method.takes_signature_context() {
-            return Err(SignatureBuilderError::SignatureContextNotApplicable(
-                self.sign_method.uri(),
-            ));
-        }
-        write_start(writer, prefix, "Object")?;
         // A local default namespace cannot collide with caller prefixes.
         let context_name = super::parse::SIGNATURE_CONTEXT_ELEMENT;
         writer.start(
             context_name,
             [("xmlns", super::parse::SIGNATURE_CONTEXT_NS)],
         )?;
+        // RFC 8032 section 5's 255-octet ceiling encodes to at most 340
+        // padded Base64 characters.
         let mut encoded = [0_u8; 340];
         let length = structured_base64::STANDARD
             .encode_slice(self.signature_context.as_bytes(), &mut encoded)
             .map_err(std::io::Error::other)?;
         writer.text(std::str::from_utf8(&encoded[..length]).map_err(std::io::Error::other)?)?;
         writer.end(context_name)?;
-        write_end(writer, prefix, "Object")?;
         Ok(())
     }
 
@@ -875,6 +875,13 @@ impl SignatureBuilder {
             && !self.sign_method.takes_signature_context()
         {
             return Err(SignatureBuilderError::SignatureContextNotApplicable(
+                self.sign_method.uri(),
+            ));
+        }
+        if self.signature_context.as_bytes().is_empty()
+            && self.sign_method.requires_signature_context()
+        {
+            return Err(SignatureBuilderError::SignatureContextRequired(
                 self.sign_method.uri(),
             ));
         }

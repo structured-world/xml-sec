@@ -204,20 +204,20 @@
       "evidence": "backend-tier"
     },
     {
+      "id": "not-offered-c-surface",
+      "kinds": ["export-function", "deprecated-api"],
+      "name_regex": "^(?:xmlSecBufferReadFile|xmlSecKeyReadBinaryFile|xmlSecParseFile|xmlSecParsePrepareCtxt|xmlSecSetExternalEntityLoader|xmlSecSimpleKeysStoreLoad|xmlSecSimpleKeysStoreLoad_ex|xmlSecSimpleKeysStoreSave)$",
+      "outcome": "intentionally-unsupported",
+      "rationale": "The library reads and writes no file and loads no external entity, and has no libxml2 parser context: the libxmlsec1-compatible headers replace this declaration by a note, so a program using it fails to compile, and the caller reads the bytes and passes them to the memory counterpart.",
+      "evidence": "c-layer-exclusions"
+    },
+    {
       "id": "deprecated-generic-surface",
       "kinds": ["deprecated-api"],
       "source_regex": "^include/xmlsec/[^/]+\\.h$",
       "outcome": "binary-abi-incompatible",
       "rationale": "The libxmlsec1-compatible headers declare this deprecated function with libxmlsec1's behavior, like the rest of the generic C surface, for which no C tier is claimed yet.",
       "evidence": "deprecated-surface"
-    },
-    {
-      "id": "not-offered-c-surface",
-      "kinds": ["export-function"],
-      "name_regex": "^(?:xmlSecBufferReadFile|xmlSecKeyReadBinaryFile|xmlSecParseFile|xmlSecParsePrepareCtxt|xmlSecSetExternalEntityLoader|xmlSecSimpleKeysStoreLoad|xmlSecSimpleKeysStoreLoad_ex|xmlSecSimpleKeysStoreSave)$",
-      "outcome": "intentionally-unsupported",
-      "rationale": "The library reads and writes no file and loads no external entity, and has no libxml2 parser context: the libxmlsec1-compatible headers replace this declaration by a note, so a program using it fails to compile, and the caller reads the bytes and passes them to the memory counterpart.",
-      "evidence": "c-layer-exclusions"
     },
     {
       "id": "internal-crypto-export",
@@ -397,9 +397,17 @@
       "id": "release-removed-surface",
       "only_in": "release",
       "kinds": ["export-function", "export-variable", "algorithm-uri", "class-id", "macro"],
-      "name_regex": "EncapsulationMechanism|^xmlSec(?:Experimental202512|EdDSA|MLDSA|SLHDSA)Ns$|^xmlSecHref(?:EdDSA|MLDSA|MLKEM|SLHDSA)KeyValue$|^xmlSecHrefAgreementMethod$|^xmlSecNsExcC14NWithComments$|^xmlSecName(?:ConcatKdf|Hkdf|Pbkdf2)Key$",
+      "name_regex": "EncapsulationMechanism|^xmlSec(?:Experimental202512|EdDSA|MLDSA|SLHDSA)Ns$|^xmlSecHref(?:EdDSA|MLDSA|MLKEM|SLHDSA)KeyValue$|^xmlSecHrefAgreementMethod$|^xmlSecNsExcC14NWithComments$|^xmlSecName(?:ConcatKdf|Hkdf|Pbkdf2)Key$|^xmlSecNode(?:EdDSA|MLDSA|SLHDSA)ContextString$",
       "followed": false,
-      "rationale": "Removed on master, which the library follows: the experimental EncapsulationMechanism key data and its context functions (master carries ML-KEM key transport in EncryptedKey), the experimental key-value identifiers and namespaces, and strings master no longer exports."
+      "rationale": "Removed on master, which the library follows: the experimental EncapsulationMechanism key data and its context functions (master carries ML-KEM key transport in EncryptedKey), the experimental key-value identifiers and namespaces, the per-family context element names (master shares xmlSecNodeSignatureContext), and strings master no longer exports."
+    },
+    {
+      "id": "release-undeprecated-unoffered",
+      "only_in": "release",
+      "kinds": ["export-function"],
+      "name_regex": "^xmlSecSimpleKeysStore(?:Load|Load_ex|Save)$",
+      "followed": false,
+      "rationale": "The same function as on master, which only marks it deprecated; the library offers it in neither form, as it reads and writes no file, so a program calling it does not compile against the library's header."
     },
     {
       "id": "release-undeprecated-declarations",
@@ -490,7 +498,7 @@
       "id": "master-wire-strings",
       "only_in": "master",
       "kinds": ["wire-string"],
-      "name_regex": "^xmlSec(?:NameXPointerLegacy|Node(?:DHSeed|EdDSAContextString|MLDSAContextString|SLHDSAContextString)|Ns(?:EdDSA|MLDSA|SLHDSA)ContextString|XPointerLegacyNs|XPointerNs)$",
+      "name_regex": "^xmlSec(?:NameXPointerLegacy|Node(?:DHSeed|SignatureContext)|NsSignatureContext|XPointerLegacyNs|XPointerNs)$",
       "detail_regex": "^(?:xpointer-legacy|seed|SignatureContext|http://www\\.w3\\.org/2026/08/xmldsig-more#|http://www\\.w3\\.org/2001/04/xmldsig-more/xptr|http://www\\.w3\\.org/2001/04/xmldsig-more#xptr)$",
       "followed": true,
       "rationale": "Master's wire names and namespaces, which the library writes and reads: the DH key value's seed element, the SignatureContext element in the 2026 xmldsig-more namespace, and the XPointer namespace with its legacy spelling."

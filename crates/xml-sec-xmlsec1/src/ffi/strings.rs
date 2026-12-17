@@ -1092,9 +1092,6 @@ pub(crate) static xmlSecNodeDigestValue: [u8; 12] = *b"DigestValue\0";
 pub(crate) static xmlSecNodeECKeyValue: [u8; 11] = *b"ECKeyValue\0";
 
 #[unsafe(no_mangle)]
-pub(crate) static xmlSecNodeEdDSAContextString: [u8; 17] = *b"SignatureContext\0";
-
-#[unsafe(no_mangle)]
 pub(crate) static xmlSecNodeEncryptedData: [u8; 14] = *b"EncryptedData\0";
 
 #[unsafe(no_mangle)]
@@ -1162,9 +1159,6 @@ pub(crate) static xmlSecNodeKeyReference: [u8; 13] = *b"KeyReference\0";
 
 #[unsafe(no_mangle)]
 pub(crate) static xmlSecNodeKeyValue: [u8; 9] = *b"KeyValue\0";
-
-#[unsafe(no_mangle)]
-pub(crate) static xmlSecNodeMLDSAContextString: [u8; 17] = *b"SignatureContext\0";
 
 #[unsafe(no_mangle)]
 pub(crate) static xmlSecNodeManifest: [u8; 9] = *b"Manifest\0";
@@ -1242,13 +1236,13 @@ pub(crate) static xmlSecNodeRsaMGF: [u8; 4] = *b"MGF\0";
 pub(crate) static xmlSecNodeRsaOAEPparams: [u8; 11] = *b"OAEPparams\0";
 
 #[unsafe(no_mangle)]
-pub(crate) static xmlSecNodeSLHDSAContextString: [u8; 17] = *b"SignatureContext\0";
-
-#[unsafe(no_mangle)]
 pub(crate) static xmlSecNodeSPKIData: [u8; 9] = *b"SPKIData\0";
 
 #[unsafe(no_mangle)]
 pub(crate) static xmlSecNodeSignature: [u8; 10] = *b"Signature\0";
+
+#[unsafe(no_mangle)]
+pub(crate) static xmlSecNodeSignatureContext: [u8; 17] = *b"SignatureContext\0";
 
 #[unsafe(no_mangle)]
 pub(crate) static xmlSecNodeSignatureMethod: [u8; 16] = *b"SignatureMethod\0";
@@ -1308,18 +1302,10 @@ pub(crate) static xmlSecNodeXPointer: [u8; 9] = *b"XPointer\0";
 pub(crate) static xmlSecNs: [u8; 35] = *b"http://www.aleksey.com/xmlsec/2002\0";
 
 #[unsafe(no_mangle)]
-pub(crate) static xmlSecNsEdDSAContextString: [u8; 40] =
-    *b"http://www.w3.org/2026/08/xmldsig-more#\0";
-
-#[unsafe(no_mangle)]
 pub(crate) static xmlSecNsExcC14N: [u8; 40] = *b"http://www.w3.org/2001/10/xml-exc-c14n#\0";
 
 #[unsafe(no_mangle)]
-pub(crate) static xmlSecNsMLDSAContextString: [u8; 40] =
-    *b"http://www.w3.org/2026/08/xmldsig-more#\0";
-
-#[unsafe(no_mangle)]
-pub(crate) static xmlSecNsSLHDSAContextString: [u8; 40] =
+pub(crate) static xmlSecNsSignatureContext: [u8; 40] =
     *b"http://www.w3.org/2026/08/xmldsig-more#\0";
 
 #[unsafe(no_mangle)]

@@ -223,10 +223,23 @@ static void content(void) {
     /* C leaves the order of argument evaluation unspecified, so a call and
      * the output it writes are never printed in one statement. */
     for (node = first; node != NULL; node = xsNodeGetNext(node)) {
+        /* `h` and `g` hold characters after their digits, which master
+         * reports as "invalid or extra characters", the release as "extra
+         * characters at the end". */
+        int extra = strcmp(name_of(node), "h") == 0 || strcmp(name_of(node), "g") == 0;
+        if (extra && !XS_MASTER_BEHAVIOR) {
+            continue;
+        }
+        if (extra) {
+            XS_MASTER_BEGIN();
+        }
         printf("  %s: empty=%d", name_of(node), xmlSecIsEmptyNode(node));
         size = 99;
         ret = xmlSecGetNodeContentAsSize(node, 7, &size);
         printf(" size=%d/%llu\n", ret, (unsigned long long)size);
+        if (extra) {
+            XS_MASTER_END();
+        }
     }
     ret = xmlSecGetNodeContentAsHex(first, &buffer);
     printf("  hex read: %d size=%d\n", ret, (int)xmlSecBufferGetSize(&buffer));

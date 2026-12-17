@@ -240,6 +240,10 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecBufferBase64NodeContentReadWithMaxSize",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecBufferBase64NodeContentWrite",
       "kind": "function"
     },
@@ -2580,10 +2584,6 @@
       "kind": "data"
     },
     {
-      "name": "xmlSecNodeEdDSAContextString",
-      "kind": "data"
-    },
-    {
       "name": "xmlSecNodeEncodeAndSetContent",
       "kind": "function"
     },
@@ -2677,10 +2677,6 @@
     },
     {
       "name": "xmlSecNodeKeyValue",
-      "kind": "data"
-    },
-    {
-      "name": "xmlSecNodeMLDSAContextString",
       "kind": "data"
     },
     {
@@ -2784,10 +2780,6 @@
       "kind": "data"
     },
     {
-      "name": "xmlSecNodeSLHDSAContextString",
-      "kind": "data"
-    },
-    {
       "name": "xmlSecNodeSPKIData",
       "kind": "data"
     },
@@ -2837,6 +2829,10 @@
     },
     {
       "name": "xmlSecNodeSignature",
+      "kind": "data"
+    },
+    {
+      "name": "xmlSecNodeSignatureContext",
       "kind": "data"
     },
     {
@@ -2916,19 +2912,11 @@
       "kind": "data"
     },
     {
-      "name": "xmlSecNsEdDSAContextString",
-      "kind": "data"
-    },
-    {
       "name": "xmlSecNsExcC14N",
       "kind": "data"
     },
     {
-      "name": "xmlSecNsMLDSAContextString",
-      "kind": "data"
-    },
-    {
-      "name": "xmlSecNsSLHDSAContextString",
+      "name": "xmlSecNsSignatureContext",
       "kind": "data"
     },
     {
@@ -5741,7 +5729,6 @@
     "xmlSecNodeDigestMethod size=13 value=4469676573744d6574686f64",
     "xmlSecNodeDigestValue size=12 value=44696765737456616c7565",
     "xmlSecNodeECKeyValue size=11 value=45434b657956616c7565",
-    "xmlSecNodeEdDSAContextString size=17 value=5369676e6174757265436f6e74657874",
     "xmlSecNodeEncryptedData size=14 value=456e6372797074656444617461",
     "xmlSecNodeEncryptedKey size=13 value=456e637279707465644b6579",
     "xmlSecNodeEncryptionMethod size=17 value=456e6372797074696f6e4d6574686f64",
@@ -5765,7 +5752,6 @@
     "xmlSecNodeKeyName size=8 value=4b65794e616d65",
     "xmlSecNodeKeyReference size=13 value=4b65795265666572656e6365",
     "xmlSecNodeKeyValue size=9 value=4b657956616c7565",
-    "xmlSecNodeMLDSAContextString size=17 value=5369676e6174757265436f6e74657874",
     "xmlSecNodeManifest size=9 value=4d616e6966657374",
     "xmlSecNodeMasterKeyName size=14 value=4d61737465724b65794e616d65",
     "xmlSecNodeNamedCurve size=11 value=4e616d65644375727665",
@@ -5791,9 +5777,9 @@
     "xmlSecNodeRetrievalMethod size=16 value=52657472696576616c4d6574686f64",
     "xmlSecNodeRsaMGF size=4 value=4d4746",
     "xmlSecNodeRsaOAEPparams size=11 value=4f414550706172616d73",
-    "xmlSecNodeSLHDSAContextString size=17 value=5369676e6174757265436f6e74657874",
     "xmlSecNodeSPKIData size=9 value=53504b4944617461",
     "xmlSecNodeSignature size=10 value=5369676e6174757265",
+    "xmlSecNodeSignatureContext size=17 value=5369676e6174757265436f6e74657874",
     "xmlSecNodeSignatureMethod size=16 value=5369676e61747572654d6574686f64",
     "xmlSecNodeSignatureProperties size=20 value=5369676e617475726550726f70657274696573",
     "xmlSecNodeSignatureValue size=15 value=5369676e617475726556616c7565",
@@ -5813,10 +5799,8 @@
     "xmlSecNodeXPath2 size=6 value=5850617468",
     "xmlSecNodeXPointer size=9 value=58506f696e746572",
     "xmlSecNs size=35 value=687474703a2f2f7777772e616c656b7365792e636f6d2f786d6c7365632f32303032",
-    "xmlSecNsEdDSAContextString size=40 value=687474703a2f2f7777772e77332e6f72672f323032362f30382f786d6c647369672d6d6f726523",
     "xmlSecNsExcC14N size=40 value=687474703a2f2f7777772e77332e6f72672f323030312f31302f786d6c2d6578632d6331346e23",
-    "xmlSecNsMLDSAContextString size=40 value=687474703a2f2f7777772e77332e6f72672f323032362f30382f786d6c647369672d6d6f726523",
-    "xmlSecNsSLHDSAContextString size=40 value=687474703a2f2f7777772e77332e6f72672f323032362f30382f786d6c647369672d6d6f726523",
+    "xmlSecNsSignatureContext size=40 value=687474703a2f2f7777772e77332e6f72672f323032362f30382f786d6c647369672d6d6f726523",
     "xmlSecRelationshipAttrId size=3 value=4964",
     "xmlSecRelationshipAttrSourceId size=9 value=536f757263654964",
     "xmlSecRelationshipAttrTargetMode size=11 value=5461726765744d6f6465",

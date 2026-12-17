@@ -230,18 +230,29 @@ static void transform_context(void) {
     begin("ctx execute without document");
     xmlSecTransformCtxInitialize(&ctx);
     end(xmlSecTransformCtxExecute(&ctx, NULL));
-    begin("node read without algorithm");
-    end(xmlSecTransformCtxNodeRead(&ctx, bare, xmlSecTransformUsageAny) == NULL ? -1 : 0);
+    /* master reports a missing Algorithm as "empty or missing", the release
+     * as "empty". */
+    if (XS_MASTER_BEHAVIOR) {
+        XS_MASTER_BEGIN();
+        begin("node read without algorithm");
+        end(xmlSecTransformCtxNodeRead(&ctx, bare, xmlSecTransformUsageAny) == NULL ? -1 : 0);
+        XS_MASTER_END();
+    }
     begin("node read unknown algorithm");
     end(xmlSecTransformCtxNodeRead(&ctx, unknown, xmlSecTransformUsageAny) == NULL ? -1 : 0);
     begin("node read disabled algorithm");
     xmlSecPtrListAdd(&ctx.enabledTransforms, (void *)xmlSecTransformBase64Id);
     end(xmlSecTransformCtxNodeRead(&ctx, enveloped, xmlSecTransformUsageAny) == NULL ? -1 : 0);
-    begin("nodes list with a foreign node");
     xmlSecTransformCtxFinalize(&ctx);
-    xmlSecTransformCtxInitialize(&ctx);
-    end(xmlSecTransformCtxNodesListRead(&ctx, root, xmlSecTransformUsageAny));
-    xmlSecTransformCtxFinalize(&ctx);
+    /* The first node of the list is the Transform without Algorithm. */
+    if (XS_MASTER_BEHAVIOR) {
+        XS_MASTER_BEGIN();
+        begin("nodes list with a foreign node");
+        xmlSecTransformCtxInitialize(&ctx);
+        end(xmlSecTransformCtxNodesListRead(&ctx, root, xmlSecTransformUsageAny));
+        xmlSecTransformCtxFinalize(&ctx);
+        XS_MASTER_END();
+    }
 
     begin("set uri of a disabled type");
     xmlSecTransformCtxInitialize(&ctx);
@@ -282,15 +293,22 @@ static void transform_context(void) {
     end(xmlSecTransformCtxExecute(&ctx, doc));
     xmlSecTransformCtxFinalize(&ctx);
 
+    /* master reports an id the document does not register as an invalid
+     * node, the release as a failed xmlGetID. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
     begin("visa3d selecting a missing id");
     xmlSecTransformCtxInitialize(&ctx);
     ctx.flags |= XMLSEC_TRANSFORMCTX_FLAGS_USE_VISA3D_HACK;
     xmlSecTransformCtxSetUri(&ctx, BAD_CAST "#absent", root);
     end(xmlSecTransformCtxExecute(&ctx, doc));
     xmlSecTransformCtxFinalize(&ctx);
+    XS_MASTER_END();
+#endif
     printing = 1;
 
-    /* master reports the Filter attribute missing, the release empty. */
+    /* master reports the Filter attribute empty or missing, the release
+     * missing. */
 #if XS_MASTER_BEHAVIOR
     XS_MASTER_BEGIN();
     begin("xpath2 transform without a filter");

@@ -55,7 +55,7 @@ const MAX_DER_ENCODED_KEY_VALUE_BASE64_LEN: usize = MAX_DER_ENCODED_KEY_VALUE_LE
 pub(crate) const MAX_KEY_NAME_TEXT_LEN: usize = 4096;
 const MAX_HMAC_OUTPUT_LENGTH_TEXT_LEN: usize = 32;
 /// Namespace of the `SignatureContext` element of
-/// draft-eastlake-rfc9231bis-xmlsec-uris-09 section 3.3.15 and appendix E.
+/// draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17 and appendix E.
 pub(crate) const SIGNATURE_CONTEXT_NS: &str = "http://www.w3.org/2026/08/xmldsig-more#";
 /// Local name of the element carrying a signature context.
 pub(crate) const SIGNATURE_CONTEXT_ELEMENT: &str = "SignatureContext";
@@ -416,6 +416,13 @@ impl SignatureAlgorithm {
             self,
             Self::Ed25519Ctx | Self::Ed25519Ph | Self::Ed448 | Self::Ed448Ph | Self::PostQuantum(_)
         )
+    }
+
+    /// Whether the method requires a non-empty context: Ed25519ctx, whose
+    /// context RFC 8032 section 5.1 requires
+    /// (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17).
+    pub(crate) const fn requires_signature_context(self) -> bool {
+        matches!(self, Self::Ed25519Ctx)
     }
 
     /// Fixed `XMLDSig` component width for DSA's `r || s` representation.
@@ -931,10 +938,13 @@ pub enum ParseError {
         element: String,
     },
 
-    /// A second `SignatureContext` of one signature, which may carry at most
-    /// one (draft-eastlake-rfc9231bis-xmlsec-uris section 3.3.15).
-    #[error("a signature has more than one SignatureContext")]
-    DuplicateSignatureContext,
+    /// A method that requires a non-empty `SignatureContext` has none
+    /// (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17).
+    #[error("{algorithm} requires a non-empty SignatureContext")]
+    SignatureContextRequired {
+        /// URI of the signature method.
+        algorithm: &'static str,
+    },
 
     /// Invalid structure whose diagnostic retains its current-query capacity charge.
     #[error("invalid structure: {0}")]
@@ -1132,31 +1142,24 @@ pub fn parse_signature_method(
             uri: uri.to_string(),
         })?;
     ensure_no_non_whitespace_text(node, "SignatureMethod")?;
-    // Object contexts are found and validated whatever the method, so a
-    // duplicate or a nonempty context on a method without one is refused
-    // instead of being signed and verified as the empty context.
-    let in_object = signature_object_context(node)?;
+    // The context is a child of SignatureMethod only, and a method that takes
+    // none refuses it with its other parameters, empty or not
+    // (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17).
     let mut hmac = None;
-    let in_method = if algorithm.takes_signature_context() {
-        method_signature_context(node)?
+    let mut context = SignatureContext::default();
+    if algorithm.takes_signature_context() {
+        if let Some(element) = method_signature_context(node)? {
+            context = decode_signature_context(element, resources)?;
+        }
     } else if matches!(algorithm, SignatureAlgorithm::RsaPss(_)) {
         algorithm = SignatureAlgorithm::RsaPss(parse_rsa_pss_parameters(node)?);
-        None
     } else {
         hmac = parse_hmac_output_length(node, algorithm)?;
-        None
-    };
-    if in_method.is_some() && in_object.is_some() {
-        return Err(ParseError::DuplicateSignatureContext);
     }
-    let context = match in_method.or(in_object) {
-        Some(element) => decode_signature_context(element, resources)?,
-        None => SignatureContext::default(),
-    };
-    if !algorithm.takes_signature_context() && !context.0.is_empty() {
-        return Err(ParseError::InvalidStructure(
-            "the signature method takes no SignatureContext".into(),
-        ));
+    if algorithm.requires_signature_context() && context.0.is_empty() {
+        return Err(ParseError::SignatureContextRequired {
+            algorithm: algorithm.uri(),
+        });
     }
     Ok((algorithm, hmac, context))
 }
@@ -1367,7 +1370,8 @@ fn is_signature_context(node: Node<'_, '_>) -> bool {
 }
 
 /// The context a context-taking `SignatureMethod` carries as its only
-/// parameter, as upstream libxmlsec1 also accepts.
+/// parameter, at most one (draft-eastlake-rfc9231bis-xmlsec-uris-12
+/// section 3.3.17).
 fn method_signature_context<'a>(node: Node<'a, 'a>) -> Result<Option<Node<'a, 'a>>, ParseError> {
     let unexpected = |child: Node<'_, '_>| ParseError::UnexpectedElement {
         parent: "SignatureMethod",
@@ -1385,32 +1389,8 @@ fn method_signature_context<'a>(node: Node<'a, 'a>) -> Result<Option<Node<'a, 'a
     Ok(found)
 }
 
-/// The context element in a direct child of a `ds:Object` of the
-/// `ds:Signature` whose `SignatureMethod` is `node`
-/// (draft-eastlake-rfc9231bis-xmlsec-uris-09 section 3.3.15, "at most one").
-fn signature_object_context<'a>(node: Node<'a, 'a>) -> Result<Option<Node<'a, 'a>>, ParseError> {
-    let signature = node
-        .parent_element()
-        .filter(|parent| is_ds_element(*parent, "SignedInfo"))
-        .and_then(Node::parent_element)
-        .filter(|parent| is_ds_element(*parent, "Signature"));
-    let mut found = None;
-    let in_objects = signature
-        .into_iter()
-        .flat_map(element_children)
-        .filter(|child| is_ds_element(*child, "Object"))
-        .flat_map(element_children)
-        .filter(|child| is_signature_context(*child));
-    for context in in_objects {
-        if found.replace(context).is_some() {
-            return Err(ParseError::DuplicateSignatureContext);
-        }
-    }
-    Ok(found)
-}
-
 /// The bytes of a `SignatureContext` element; an absent element is the empty
-/// context (draft section 3.3.15).
+/// context (draft-eastlake-rfc9231bis-xmlsec-uris-12 section 3.3.17).
 fn decode_signature_context(
     child: Node<'_, '_>,
     resources: &crate::policy::ResourcePolicy,

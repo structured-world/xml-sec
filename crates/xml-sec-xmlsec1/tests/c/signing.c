@@ -56,8 +56,8 @@ static const struct method eddsa[] = {
     {"enveloped-sha256-eddsa-ed448ph", "eddsa/eddsa-ed448", "TestKeyName-eddsa-ed448"},
 };
 
-/* Methods with a context, signed by the donor in SignatureMethod and in a
- * ds:Object. */
+/* Methods with a context, signed by the donor with the SignatureContext in
+ * SignatureMethod. */
 static const struct method contexts[] = {
     {"enveloped-sha256-eddsa-ed25519ctx", "eddsa/eddsa-ed25519", "TestKeyName-eddsa-ed25519"},
     {"enveloped-sha256-eddsa-ed25519ph", "eddsa/eddsa-ed25519", "TestKeyName-eddsa-ed25519"},
@@ -84,8 +84,8 @@ static const struct method *const post_quantum = contexts + 3;
 static const size_t post_quantum_count = sizeof(contexts) / sizeof(contexts[0]) - 3;
 
 /* What each library signs for the other to verify: the templates of every
- * ML-DSA set and the fast SLH-DSA sets, and an ML-DSA template with each
- * placement of a context. */
+ * ML-DSA set and the fast SLH-DSA sets, and an ML-DSA template with a
+ * context. */
 static const struct method exchanged[] = {
     {"enveloped-sha512-mldsa44", "ml-dsa/ml-dsa-44", "TestKeyName-ml-dsa-44"},
     {"enveloped-sha512-mldsa65", "ml-dsa/ml-dsa-65", "TestKeyName-ml-dsa-65"},
@@ -97,8 +97,6 @@ static const struct method exchanged[] = {
     {"enveloped-sha512-slhdsa-sha2-256f", "slh-dsa/slh-dsa-sha2-256f",
      "TestKeyName-slh-dsa-sha2-256f"},
     {"enveloped-sha512-mldsa44-with-signature-context", "ml-dsa/ml-dsa-44",
-     "TestKeyName-ml-dsa-44"},
-    {"enveloped-sha512-mldsa44-with-object-signature-context", "ml-dsa/ml-dsa-44",
      "TestKeyName-ml-dsa-44"},
 };
 
@@ -406,20 +404,14 @@ int main(int argc, char **argv) {
             char stem[256];
             snprintf(stem, sizeof(stem), "%s-with-signature-context", contexts[i].vector);
             vector(stem, &contexts[i], 1);
-            snprintf(stem, sizeof(stem), "%s-with-object-signature-context", contexts[i].vector);
-            vector(stem, &contexts[i], 1);
         }
-        /* A signature may carry one context only. */
+        /* A SignatureMethod may carry one context only, and Ed25519ctx
+         * requires a non-empty one. */
         vector("enveloped-sha512-mldsa44-with-two-signature-contexts-in-signature-method",
                &post_quantum[0], 0);
-        vector("enveloped-sha512-mldsa44-with-two-signature-contexts-in-signature-method-and-object",
-               &post_quantum[0], 0);
-        vector("enveloped-sha512-slhdsa-sha2-128s-with-two-signature-contexts-in-objects",
-               &post_quantum[4], 0);
+        vector("enveloped-sha256-eddsa-ed25519ctx-without-signature-context", &contexts[0], 0);
         deterministic("enveloped-sha256-eddsa-ed25519ctx-with-signature-context", &contexts[0],
                       -1);
-        deterministic("enveloped-sha256-eddsa-ed25519ctx-with-object-signature-context",
-                      &contexts[0], -1);
         if (argc == 2) {
             for (i = 0; i < sizeof(exchanged) / sizeof(exchanged[0]); ++i) {
                 exchange(&exchanged[i], argv[1]);

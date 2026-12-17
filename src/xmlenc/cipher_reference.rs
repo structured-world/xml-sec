@@ -311,7 +311,10 @@ impl<'a> CipherReferenceContext<'a> {
                 }
                 _ => self.policy.uris.retrieval_methods,
             };
-            if !allowed.allows_location(crate::xmldsig::ExternalUriLocation::of(key)) {
+            if !allowed.allows_location(crate::xmldsig::ExternalUriLocation::of_read(
+                key,
+                self.external.plain_path_reading(),
+            )) {
                 return Err(crate::policy::PolicyViolation::Uri {
                     operation: "encryption key reference",
                     reason: "resolved key reference URI location is not permitted",
@@ -401,6 +404,15 @@ impl<'a> CipherReferenceContext<'a> {
             admitted: None,
             listing: None,
         })
+    }
+
+    /// How the reader behind the resources opens a reference without a
+    /// scheme, which decides its location under the policy's URI classes
+    /// ([`crate::xmldsig::PlainPathReading`]); percent-decoded by default.
+    #[must_use]
+    pub fn plain_path_reading(mut self, reading: crate::xmldsig::PlainPathReading) -> Self {
+        self.external = self.external.with_plain_path_reading(reading);
+        self
     }
 
     /// Lists the external resources the operation needs rather than failing
@@ -566,7 +578,10 @@ impl<'a> CipherReferenceContext<'a> {
             // resource, and `.` without a base resolves to "", still a local
             // URI rather than the empty same-document reference. Key
             // retrievals sharing these resources keep their own URI policy.
-            let location = crate::xmldsig::ExternalUriLocation::of(&absolute);
+            let location = crate::xmldsig::ExternalUriLocation::of_read(
+                &absolute,
+                self.external.plain_path_reading(),
+            );
             if !self.policy.uris.references.allows_location(location) {
                 return Err(crate::xmldsig::TransformError::Policy(
                     crate::policy::PolicyViolation::Uri {
