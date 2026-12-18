@@ -359,36 +359,62 @@ fn resume(
 
 // The source serves names.xml, then panics on the next read. A caller that
 // catches the panic and goes on with the operation carries the usage the
-// part left: the octets read before the panic stay spent in it, so the
-// resumed part is not handed back the allowance they took.
+// part left: what the execution did before the panic stays spent in it (the
+// octets read, the parse of names.xml and the XSLT work over it), so the
+// resumed part is not handed back the allowance it took. A source that
+// panics on its first read leaves the baseline without that work.
 #[test]
-fn reads_before_a_source_panic_stay_in_the_resumed_usage() {
-    struct NamesThenPanic;
-    impl StylesheetResources for NamesThenPanic {
+fn work_before_a_source_panic_stays_in_the_resumed_usage() {
+    /// Serves names.xml unless `first` panics, and panics on any other read.
+    struct ServesNames {
+        first: bool,
+    }
+    impl StylesheetResources for ServesNames {
         fn read(
             &self,
             uri: &str,
             _purpose: StylesheetResourcePurpose,
             _most: usize,
         ) -> Result<StylesheetResource, StylesheetResourceRefused> {
-            assert_eq!(uri, "names.xml", "the source fails on {uri}");
+            assert!(
+                !self.first && uri == "names.xml",
+                "the source fails on {uri}"
+            );
             Ok(StylesheetResource::Found(NAMES.as_bytes().to_vec()))
         }
     }
-    let stylesheet = Transform::Xslt(
-        XsltStylesheet::new(
-            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><out><xsl:copy-of select="document('names.xml')//name"/><xsl:value-of select="count(document('other.xml'))"/></out></xsl:template></xsl:stylesheet>"#,
-        )
-        .expect("a valid stylesheet"),
-    );
-    let source: Arc<dyn StylesheetResources> = Arc::new(NamesThenPanic);
     let policy = granting(EXTERNAL);
-    let mut spent = ChainUsage::default();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        resume(stylesheet, &policy, &mut spent, &source).map(drop)
-    }));
-    assert!(unwound.is_err(), "the source panicked");
+    let unwound_usage = |first| {
+        let stylesheet = Transform::Xslt(
+            XsltStylesheet::new(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><out><xsl:copy-of select="document('names.xml')//name"/><xsl:value-of select="count(document('other.xml'))"/></out></xsl:template></xsl:stylesheet>"#,
+            )
+            .expect("a valid stylesheet"),
+        );
+        let source: Arc<dyn StylesheetResources> = Arc::new(ServesNames { first });
+        let mut spent = ChainUsage::default();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            resume(stylesheet, &policy, &mut spent, &source).map(drop)
+        }));
+        assert!(unwound.is_err(), "the source panicked");
+        spent
+    };
+    let baseline = unwound_usage(true);
+    let spent = unwound_usage(false);
+    assert_eq!(baseline.external_resource_bytes, 0);
     assert_eq!(spent.external_resource_bytes, NAMES.len());
+    assert!(
+        spent.xml_parse_work_bytes >= baseline.xml_parse_work_bytes + NAMES.len(),
+        "names.xml's parse stays spent: {} after {}",
+        spent.xml_parse_work_bytes,
+        baseline.xml_parse_work_bytes
+    );
+    assert!(
+        spent.xslt.work() > baseline.xslt.work(),
+        "the XSLT work over names.xml stays spent: {:?} after {:?}",
+        spent.xslt,
+        baseline.xslt
+    );
 }
 
 // A source that refuses after transferring octets has them spent as a failed

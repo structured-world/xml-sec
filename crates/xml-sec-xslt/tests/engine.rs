@@ -585,6 +585,73 @@ fn a_function_result_elements_computed_base_refines_its_static_base() {
 }
 
 #[test]
+fn an_execution_a_resolver_panic_unwinds_records_its_admitted_work() {
+    // The resolver serves a.xml, then panics on b.xml. The execution returns
+    // no report; the work it admitted, a.xml's load and parse included, is
+    // recorded where the caller asked, and nothing is recorded by a run that
+    // returns.
+    struct ThenPanic;
+    impl Resolver for ThenPanic {
+        fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            assert_eq!(
+                request.uri, "a.xml",
+                "the resolver fails on {}",
+                request.uri
+            );
+            Ok(ResolvedResource {
+                canonical_uri: "memory:a.xml".into(),
+                identity: ResourceIdentity("a.xml".into()),
+                bytes: b"<a/>".to_vec(),
+                media_type: None,
+                encoding: Some("UTF-8".into()),
+            })
+        }
+    }
+    let stylesheet = Compiler::new(Arc::new(NoResolver), CompileBudget::new(1 << 20, 8, 256, 1 << 20))
+        .compile(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(document('a.xml'))"/><xsl:value-of select="count(document('b.xml'))"/></xsl:template></xsl:stylesheet>"#,
+            Some("memory:main.xsl"),
+        )
+        .expect("stylesheet compiles");
+    let source = Document::parse("<source/>", None).expect("source parses");
+    let unwound = Arc::new(xml_sec_xslt::UnwoundUsage::new());
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stylesheet.execute_reported(
+            &source,
+            &Parameters::new(),
+            ExecutionEnvironment::new(Arc::new(ThenPanic)).with_unwound_usage(Arc::clone(&unwound)),
+            ExecutionOptions {
+                budget: execution_budget(1 << 16),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+    }));
+    assert!(panicked.is_err(), "the resolver panicked");
+    let usage = unwound
+        .get()
+        .expect("the unwound execution recorded its work");
+    // Each load is admitted before the resolver is asked, b.xml's too.
+    assert_eq!(usage.external_documents, 2);
+    assert!(usage.parse_work_bytes >= b"<a/>".len(), "{usage:?}");
+    let returned = Arc::new(xml_sec_xslt::UnwoundUsage::new());
+    drop(stylesheet.execute_reported(
+        &source,
+        &Parameters::new(),
+        ExecutionEnvironment::new(Arc::new(NoResolver)).with_unwound_usage(Arc::clone(&returned)),
+        ExecutionOptions {
+            budget: execution_budget(1 << 16),
+            initial_mode: None,
+            initial_template: None,
+        },
+    ));
+    assert_eq!(returned.get(), None);
+}
+
+#[test]
 fn a_copied_base_whose_count_cannot_grow_is_refused_as_the_component_limit() {
     // A top-level copy's xml:base continues the copy instruction's count; one
     // that cannot grow is refused as the component limit.

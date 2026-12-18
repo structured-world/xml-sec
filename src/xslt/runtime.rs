@@ -272,6 +272,7 @@ impl Stylesheet {
     ) -> Reported<Execution<'_>, ExecutionUsage> {
         let mut meter = match Meter::new(options.budget, source.source_bytes()) {
             Ok(meter) => meter
+                .with_unwound(environment.unwound.clone())
                 .with_work_ceiling(environment.work_ceiling)
                 .with_parse_work(environment.parse_work_bytes)
                 .with_xml_base(environment.xml_base),

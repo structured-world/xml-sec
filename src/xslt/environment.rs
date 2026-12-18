@@ -62,6 +62,7 @@ pub struct ExecutionEnvironment<R: Resolver + 'static> {
     pub(crate) work_ceiling: usize,
     pub(crate) parse_work_bytes: usize,
     pub(crate) xml_base: super::XmlBaseBudget,
+    pub(crate) unwound: Option<Arc<super::UnwoundUsage>>,
 }
 
 impl<R: Resolver + 'static> ExecutionEnvironment<R> {
@@ -74,7 +75,17 @@ impl<R: Resolver + 'static> ExecutionEnvironment<R> {
             work_ceiling: usize::MAX,
             parse_work_bytes: usize::MAX,
             xml_base: super::XmlBaseBudget::UNBOUNDED,
+            unwound: None,
         }
+    }
+
+    /// Record in `unwound` the work the execution admitted if a panic from
+    /// the resolver unwinds it, when no
+    /// [`Reported`](super::Reported) usage is returned.
+    #[must_use]
+    pub fn with_unwound_usage(mut self, unwound: Arc<super::UnwoundUsage>) -> Self {
+        self.unwound = Some(unwound);
+        self
     }
 
     /// Bound the `xml:base` resolution of the documents the execution loads

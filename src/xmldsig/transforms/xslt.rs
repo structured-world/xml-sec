@@ -2298,6 +2298,73 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
     output_data(output, carried, allowance, scratch)
 }
 
+/// Debits, when dropped after an execution unwound, the work the engine
+/// recorded in `unwound`, as a returning execution's report is debited.
+struct SettleUnwound<'a, S: TransformScratch> {
+    unwound: &'a crate::xslt::UnwoundUsage,
+    allowance: &'a Allowance,
+    budgets: (&'a XmlParseWorkBudget, &'a XmlBaseResolutionBudget),
+    scratch: &'a S,
+}
+
+impl<S: TransformScratch> Drop for SettleUnwound<'_, S> {
+    fn drop(&mut self) {
+        // Recorded only when the execution unwound.
+        let Some(usage) = self.unwound.get() else {
+            return;
+        };
+        // The engine admitted this work within what each budget offered, so
+        // the debits fit; while the panic unwinds there is no caller to give
+        // a refusal to, so each result is dropped.
+        drop(charge_parse_work(
+            Reported {
+                outcome: Ok(()),
+                usage: ParseUsage {
+                    parse_work_bytes: usage.parse_work_bytes,
+                    xml_base_bytes: usage.xml_base_bytes,
+                },
+            },
+            self.budgets,
+            self.scratch,
+        ));
+        self.allowance.admit(&usage);
+        let work = WORK_KINDS
+            .into_iter()
+            .try_fold(usage.serialized_bytes, |total, kind| {
+                total.checked_add(admitted(&usage, kind))
+            });
+        if let Some(work) = work {
+            drop(self.scratch.charge(work));
+        }
+    }
+}
+
+/// Execute `compiled` over `source` with `resolver`, within the work, parse
+/// and `xml:base` limits given, recording its work in `unwound` if it unwinds.
+fn run<R: Resolver + 'static>(
+    compiled: &crate::xslt::Stylesheet,
+    source: Document,
+    resolver: Arc<R>,
+    (work_ceiling, parse_work, xml_base): (usize, usize, crate::xslt::XmlBaseBudget),
+    budget: ExecutionBudget,
+    unwound: &Arc<crate::xslt::UnwoundUsage>,
+) -> Reported<crate::xslt::TransformResult, ExecutionUsage> {
+    compiled.execute_owned_reported(
+        source,
+        &Parameters::new(),
+        ExecutionEnvironment::new(resolver)
+            .with_work_ceiling(work_ceiling)
+            .with_parse_work_bytes(parse_work)
+            .with_xml_base(xml_base)
+            .with_unwound_usage(Arc::clone(unwound)),
+        ExecutionOptions {
+            budget,
+            initial_mode: None,
+            initial_template: None,
+        },
+    )
+}
+
 /// Run `compiled` over `source` within `workspace` bytes, `held` of which
 /// earlier stages still hold, and admit the work it spent.
 #[expect(
@@ -2316,27 +2383,6 @@ fn run_stylesheet<S: TransformScratch>(
     ),
     scratch: &S,
 ) -> Result<Vec<u8>, TransformError> {
-    fn run<R: Resolver + 'static>(
-        compiled: &crate::xslt::Stylesheet,
-        source: Document,
-        resolver: Arc<R>,
-        (work_ceiling, parse_work, xml_base): (usize, usize, crate::xslt::XmlBaseBudget),
-        budget: ExecutionBudget,
-    ) -> Reported<crate::xslt::TransformResult, ExecutionUsage> {
-        compiled.execute_owned_reported(
-            source,
-            &Parameters::new(),
-            ExecutionEnvironment::new(resolver)
-                .with_work_ceiling(work_ceiling)
-                .with_parse_work_bytes(parse_work)
-                .with_xml_base(xml_base),
-            ExecutionOptions {
-                budget,
-                initial_mode: None,
-                initial_template: None,
-            },
-        )
-    }
     let fail = |error, phase, held| map_error(error, phase, held, allowance, workspace, scratch);
     // The engine opens its owned-byte count with the source's text length, which the
     // tree held above already covers; that opening charge is granted on top.
@@ -2367,10 +2413,34 @@ fn run_stylesheet<S: TransformScratch>(
         xml_base_limit(xml_base, scratch),
     );
     let budget = allowance.execution_budget(execution_workspace, external_resources(access));
-    let reported = match access {
-        Some(access) => run(&compiled, source, Arc::clone(access), limits, budget),
-        None => run(&compiled, source, Arc::new(NoResolver), limits, budget),
+    // A panic from the caller's source unwinds the execution past its report;
+    // the work it admitted until then is debited all the same.
+    let unwound = Arc::new(crate::xslt::UnwoundUsage::new());
+    let settled = SettleUnwound {
+        unwound: &unwound,
+        allowance,
+        budgets: (xml_parse, xml_base),
+        scratch,
     };
+    let reported = match access {
+        Some(access) => run(
+            &compiled,
+            source,
+            Arc::clone(access),
+            limits,
+            budget,
+            &unwound,
+        ),
+        None => run(
+            &compiled,
+            source,
+            Arc::new(NoResolver),
+            limits,
+            budget,
+            &unwound,
+        ),
+    };
+    drop(settled);
     drop(compiled);
     // A failed execution spends its work too, and later references and signatures
     // of the operation draw on the same allowance. The error reports the totals

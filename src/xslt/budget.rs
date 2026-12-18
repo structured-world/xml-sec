@@ -519,9 +519,31 @@ pub struct ExecutionUsage {
     pub xml_base_bytes: usize,
 }
 
+/// The work an execution admitted, recorded when a panic from the caller's
+/// resolver unwinds it, for a caller that catches the panic and goes on
+/// spending the allowance the execution drew on.
+#[derive(Debug, Default)]
+pub struct UnwoundUsage(std::sync::OnceLock<ExecutionUsage>);
+
+impl UnwoundUsage {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The work the execution admitted before it unwound; `None` while no
+    /// execution recording here has unwound.
+    #[must_use]
+    pub fn get(&self) -> Option<ExecutionUsage> {
+        self.0.get().copied()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Meter {
     limits: ExecutionBudget,
+    /// Where the admitted work is recorded if the execution unwinds.
+    unwound: Option<std::sync::Arc<UnwoundUsage>>,
     xpath_evaluations: usize,
     xpath_operations: usize,
     extension_operations: usize,
@@ -565,12 +587,25 @@ impl BudgetKind {
     }
 }
 
+impl Drop for Meter {
+    fn drop(&mut self) {
+        // A resolver's panic skips the report a returning execution makes;
+        // the work admitted until then is recorded for the caller instead.
+        if let Some(unwound) = &self.unwound
+            && std::thread::panicking()
+        {
+            unwound.0.get_or_init(|| self.admitted_work());
+        }
+    }
+}
+
 impl Meter {
     pub(crate) fn new(limits: ExecutionBudget, source_bytes: usize) -> Result<Self> {
         ensure(BudgetKind::SourceBytes, limits.source_bytes, source_bytes)?;
         ensure(BudgetKind::OwnedBytes, limits.owned_bytes, source_bytes)?;
         Ok(Self {
             limits,
+            unwound: None,
             xpath_evaluations: 0,
             xpath_operations: 0,
             extension_operations: 0,
@@ -587,6 +622,12 @@ impl Meter {
             work_ceiling: usize::MAX,
             parse_work: ParseWork::new(usize::MAX),
         })
+    }
+
+    /// Record the admitted work in `unwound` if the execution unwinds.
+    pub(crate) fn with_unwound(mut self, unwound: Option<std::sync::Arc<UnwoundUsage>>) -> Self {
+        self.unwound = unwound;
+        self
     }
 
     /// Bound every kind of [`BudgetKind::is_execution_work`] together.
