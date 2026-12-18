@@ -2075,12 +2075,15 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
                 close_after_failure();
                 return -1;
             }
-            let pumped = xmlSecTransformPump(input, (*input).next, ctx);
-            // The pump read the supplied bytes, failing or not: they are
-            // charged, and their reservation goes with them.
+            // The pump reads the supplied bytes, charging them as it goes,
+            // and runs the chain's transforms over them within the same
+            // call: their reservation goes before it, so a stylesheet of the
+            // chain does not see them charged and reserved at once. A chain
+            // refused before this point read nothing and keeps it.
             if let Some(supplied) = &supplied {
                 supplied.release(ctx);
             }
+            let pumped = xmlSecTransformPump(input, (*input).next, ctx);
             if pumped < 0 {
                 errors::internal(here, name, c"xmlSecTransformPump");
                 close_after_failure();

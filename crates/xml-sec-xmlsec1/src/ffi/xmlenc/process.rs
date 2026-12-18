@@ -2260,11 +2260,21 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     // How the operation's nested key reads ended its reads carries on here.
     // SAFETY: the context's own transform context.
     let ended = unsafe { external_spent(&raw mut ctx.transform_ctx) }.reads_ended;
+    // The supplied bytes the nested key reads took were charged there, and
+    // are not reserved again.
+    // SAFETY: the context's own transform context, whose operation holds the
+    // reservation while it runs.
+    let earlier = unsafe { crate::ffi::transforms::ctx::run_spent(&raw mut ctx.transform_ctx) }
+        .supplied
+        .and_then(|supplied| unsafe { supplied.reservation() });
     let mut context = DecryptContext::new(&resolver)
         .shared_policy(policy)
         .external_resources(&resources)
         .stylesheet_resources(&stylesheets)
         .reads_ended(ended);
+    if let Some(earlier) = earlier {
+        context = context.supplied_read_in(earlier);
+    }
     if !callers.is_empty() {
         context = context.caller_transforms(&callers);
     }

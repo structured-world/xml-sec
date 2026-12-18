@@ -479,6 +479,16 @@ impl<'a> CipherReferenceContext<'a> {
         self
     }
 
+    /// Continues an operation whose earlier part read the supplied resources
+    /// `earlier` records, which are not reserved again.
+    pub(super) fn with_supplied_read_in(
+        mut self,
+        earlier: Option<&crate::xmldsig::SuppliedReservation>,
+    ) -> Self {
+        self.external = self.external.with_supplied_read_in(earlier);
+        self
+    }
+
     /// The external octets the operation's reads took, and how they ended.
     pub(super) fn external_spent(&self) -> (usize, crate::xmldsig::ReadsEnded) {
         self.external.spent()
@@ -1029,6 +1039,31 @@ mod tests {
                 .expect("ciphertext"),
             b"abc"
         );
+    }
+
+    // Supplied bytes an earlier part of the operation read (a nested key
+    // read) were charged there: the decryption continuing it does not
+    // reserve them again, and keeps the unread ones reserved.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn supplied_bytes_a_key_read_took_are_not_reserved_again() {
+        let resources = BTreeMap::from([
+            ("urn:key".into(), vec![0; 4]),
+            ("urn:cipher".into(), vec![0; 3]),
+        ]);
+        let earlier = crate::xmldsig::SuppliedReservation::reserving(&resources);
+        earlier.release("urn:key");
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.resources.max_external_resource_total_bytes = 10;
+        let context = CipherReferenceContext::new(
+            &policy,
+            Some(&resources),
+            crate::XmlBackend::default(),
+            &[],
+        )
+        .expect("context")
+        .with_supplied_read_in(Some(&earlier));
+        assert_eq!(context.external.stylesheet_room(), 7);
     }
 
     #[test]

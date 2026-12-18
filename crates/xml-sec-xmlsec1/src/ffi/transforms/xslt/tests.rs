@@ -509,3 +509,64 @@ fn a_stylesheet_reads_beside_the_unread_supplied_bytes() {
     }
     shutdown();
 }
+
+// A chain whose input is bytes the caller added runs its stylesheet within
+// the same pump: by then the input is read and charged, so its reservation is
+// gone, and the stylesheet reads another added resource in a total of exactly
+// both.
+#[test]
+fn a_chains_supplied_input_leaves_its_room_before_the_stylesheet_reads() {
+    use super::super::ctx::{
+        pin_run, xmlSecTransformCtxCreate, xmlSecTransformCtxDestroy, xmlSecTransformCtxExecute,
+        xmlSecTransformCtxNodeRead, xmlSecTransformCtxSetUri,
+    };
+    crate::ffi::tests::own_process();
+    let input = b"<in/>".to_vec();
+    let other = b"<o/>".to_vec();
+    let supplied = crate::ffi::resources::Supplied::from([
+        ("doc.xml".to_owned(), input.clone()),
+        ("other.xml".to_owned(), other.clone()),
+    ]);
+    let reservation = xml_sec::xmldsig::SuppliedReservation::reserving(&supplied);
+    let mut exact = policy::Pinned::current(here!("test")).expect("the library policy compiles");
+    std::sync::Arc::make_mut(&mut exact.verification)
+        .resources
+        .max_external_resource_total_bytes = input.len() + other.len();
+    let template = b"<ds:Transform xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" \
+        Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">\
+        <xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
+        <xsl:output method=\"text\"/><xsl:template match=\"/\">\
+        <xsl:value-of select=\"count(document('other.xml'))\"/></xsl:template>\
+        </xsl:stylesheet></ds:Transform>";
+    // SAFETY: the document, context, bytes and reservation are used while
+    // live, on this thread alone.
+    unsafe {
+        assert_eq!(super::super::xmlSecTransformIdsInit(), 0);
+        assert_eq!(initialize(), 0);
+        crate::ffi::tests::set_default_check(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
+        let doc = crate::ffi::parser::xmlSecParseMemory(template.as_ptr(), template.len(), 0);
+        assert!(!doc.is_null());
+        let transform = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc);
+        let ctx = xmlSecTransformCtxCreate();
+        (*ctx).enabled_uris = 0xFFFF;
+        pin_run(ctx, &exact);
+        run_budget(ctx).supplied = Some(crate::ffi::resources::SuppliedBytes::of_map_reserved(
+            &supplied,
+            &reservation,
+        ));
+        assert_eq!(
+            xmlSecTransformCtxSetUri(ctx, c"doc.xml".as_ptr().cast(), transform),
+            0
+        );
+        assert!(
+            !xmlSecTransformCtxNodeRead(ctx, transform, super::super::USAGE_DSIG_TRANSFORM)
+                .is_null()
+        );
+        let executed = xmlSecTransformCtxExecute(ctx, doc);
+        let refused = run_budget(ctx).refused_by.map(|limit| limit.name);
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::document::free(doc);
+        assert_eq!((executed, refused), (0, None));
+    }
+    shutdown();
+}

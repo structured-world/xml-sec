@@ -718,6 +718,7 @@ pub struct DecryptContext<'a> {
     caller_transforms: Option<&'a dyn crate::xmldsig::caller::CallerTransforms>,
     stylesheet_resources: Option<&'a Arc<dyn crate::xmldsig::StylesheetResources>>,
     reads_ended: crate::xmldsig::ReadsEnded,
+    supplied_read_in: Option<&'a crate::xmldsig::SuppliedReservation>,
 }
 
 /// One decryption operation, sharing its policy snapshot.
@@ -911,6 +912,7 @@ impl<'a> DecryptContext<'a> {
             caller_transforms: None,
             stylesheet_resources: None,
             reads_ended: crate::xmldsig::ReadsEnded::default(),
+            supplied_read_in: None,
         }
     }
 
@@ -920,6 +922,37 @@ impl<'a> DecryptContext<'a> {
     #[must_use]
     pub fn reads_ended(mut self, ended: crate::xmldsig::ReadsEnded) -> Self {
         self.reads_ended = ended;
+        self
+    }
+
+    /// Continue an operation whose earlier part (a nested key read run
+    /// separately) read some of the external resources supplied up front, as
+    /// its `reservation` records them: their octets were charged there, so
+    /// this decryption does not reserve them again from the total its
+    /// stylesheets read within.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use xml_sec::xmldsig::SuppliedReservation;
+    /// use xml_sec::xmlenc::{DecryptContext, SymmetricKeyDecryptor};
+    ///
+    /// let supplied = BTreeMap::from([("urn:key".to_owned(), b"key".to_vec())]);
+    /// let reservation = SuppliedReservation::reserving(&supplied);
+    /// // The operation's nested key read took urn:key first.
+    /// reservation.release("urn:key");
+    /// let resolver = SymmetricKeyDecryptor::new(vec![0; 16]);
+    /// let _context = DecryptContext::new(&resolver)
+    ///     .external_resources(&supplied)
+    ///     .supplied_read_in(&reservation);
+    /// ```
+    #[must_use]
+    pub fn supplied_read_in(
+        mut self,
+        reservation: &'a crate::xmldsig::SuppliedReservation,
+    ) -> Self {
+        self.supplied_read_in = Some(reservation);
         self
     }
 
@@ -1358,7 +1391,8 @@ impl<'a> DecryptContext<'a> {
         .declining_recipients(recipients == Recipients::Skipped)
         .with_callers(self.caller_transforms)
         .with_stylesheet_resources(self.stylesheet_resources)
-        .with_reads_ended(self.reads_ended))
+        .with_reads_ended(self.reads_ended)
+        .with_supplied_read_in(self.supplied_read_in))
     }
 
     fn process_decryption_input<T>(

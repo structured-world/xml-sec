@@ -779,6 +779,13 @@ impl<'a> ExternalResourceContext<'a> {
         self
     }
 
+    /// What remains of the total for a stylesheet's read of a resource not
+    /// supplied up front.
+    #[cfg(all(test, feature = "xslt"))]
+    pub(crate) fn stylesheet_room(&self) -> usize {
+        self.budget.stylesheet_room()
+    }
+
     /// Takes on the supplied resources an earlier part of the operation read,
     /// as `earlier` records them, which are not reserved again.
     pub(crate) fn with_supplied_read_in(
