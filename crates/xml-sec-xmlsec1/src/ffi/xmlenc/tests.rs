@@ -3390,6 +3390,57 @@ fn a_key_read_and_the_cipher_reference_share_one_allowance() {
     }
 }
 
+#[test]
+fn a_refused_cipher_reference_fragment_keeps_the_read_charged() {
+    // The callback transfers the resource before the core refuses the
+    // fragment it names: the operation's budget keeps those octets, so a
+    // retried decryption of the same context is offered no more than the
+    // first one left.
+    own_process();
+    // SAFETY: the library, document, context and key set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let (_, cipher) = encrypted(aes128_cbc(), b"fragment refused");
+        let size = cipher.len();
+        serve_by_uri(vec![("test:cipher", cipher)]);
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<CipherData><CipherReference URI=\"test:cipher#part\"/></CipherData>",
+            "</EncryptedData>"
+        ));
+        xml_sec_libxml2::policy::republish_encryption(
+            |_| {},
+            |decryption| {
+                decryption.transforms.external_resource_fragments =
+                    xml_sec::policy::ExternalResourceFragments::Refuse;
+            },
+        )
+        .expect("the library policy compiles");
+        let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        (*ctx).enc_key = aes_key();
+        (*ctx).transform_ctx.enabled_uris = 0xFFFF;
+        assert!(
+            xmlSecEncCtxDecryptToBuffer(
+                ctx,
+                xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
+            )
+            .is_null(),
+            "the core refuses the fragment"
+        );
+        assert_eq!(
+            crate::ffi::transforms::ctx::run_spent(&raw mut (*ctx).transform_ctx)
+                .external_resources,
+            size,
+            "the octets the callback transferred stay charged"
+        );
+        xmlSecEncCtxDestroy(ctx);
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
 /// Chains [`veto`] refused so far.
 static VETOES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

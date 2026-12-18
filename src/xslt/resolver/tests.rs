@@ -171,6 +171,14 @@ fn a_relative_path_emptied_to_a_slash_stays_relative() {
         resolve_uri_reference(Some("styles/main.xsl"), "/notes.xml"),
         "/notes.xml"
     );
+    // The empty segment alone, as a directory, is no root either: what is
+    // resolved against it stays relative.
+    assert_eq!(resolve_uri_reference(None, ".//."), ".//");
+    assert_eq!(
+        resolve_uri_reference(Some(&resolve_uri_reference(None, ".//.")), "part.xsl"),
+        ".//part.xsl"
+    );
+    assert_eq!(resolve_uri_reference(None, "/./"), "/");
 }
 
 #[test]

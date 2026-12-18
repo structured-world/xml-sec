@@ -572,6 +572,17 @@ impl<'a> ExternalResourceSet<'a> {
         }
     }
 
+    /// Whether `other` is this set, the caller's same borrowed map or lazy
+    /// source.
+    #[cfg(feature = "xslt")]
+    fn is_same_set(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Map(left), Self::Map(right)) => core::ptr::eq(left, right),
+            (Self::Lazy(left), Self::Lazy(right)) => core::ptr::eq(left, right),
+            _ => false,
+        }
+    }
+
     /// The bytes supplied up front, validated before any is used; a lazy
     /// set is bounded as each resource is used.
     pub(crate) fn supplied(self) -> Option<&'a BTreeMap<String, Vec<u8>>> {
@@ -664,6 +675,18 @@ pub(crate) fn release_read_by(shared: &SharedReservation, part: &SharedReservati
         .release_read_in(&part);
 }
 
+/// Whether `shared` records the supplied resource `key` as read.
+#[cfg(all(feature = "xslt", feature = "xmldsig-sign"))]
+pub(crate) fn was_released(shared: &SharedReservation, key: &str) -> bool {
+    // A poisoned lock only follows a panic, which the reservation's updates
+    // never leave half done.
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .released
+        .contains(key)
+}
+
 /// The octets `shared` still holds.
 #[cfg(feature = "xslt")]
 pub(crate) fn reserved_bytes(shared: &SharedReservation) -> usize {
@@ -729,13 +752,18 @@ pub(crate) enum ExternalResourceMapError {
     TotalLengthOverflow,
 }
 
+/// Holds each resource of `resources` to `max_resource_bytes`, and those an
+/// earlier part of the operation has not `read_earlier` together to
+/// `max_total_bytes`, what that part left of the operation's total: it
+/// charged the octets it read.
 pub(crate) fn validate_external_resource_map(
     resources: &BTreeMap<String, Vec<u8>>,
     max_resource_bytes: usize,
     max_total_bytes: usize,
+    read_earlier: impl Fn(&str) -> bool,
 ) -> Result<(), ExternalResourceMapError> {
     let mut total = 0usize;
-    for bytes in resources.values() {
+    for (key, bytes) in resources {
         if bytes.len() > max_resource_bytes {
             return Err(ExternalResourceMapError::Policy(
                 crate::policy::PolicyViolation::ResourceLimit {
@@ -744,6 +772,9 @@ pub(crate) fn validate_external_resource_map(
                     actual: bytes.len(),
                 },
             ));
+        }
+        if read_earlier(key) {
+            continue;
         }
         total = total
             .checked_add(bytes.len())
@@ -861,6 +892,13 @@ impl<'a> ExternalResourceContext<'a> {
 
     pub(crate) fn is_configured(&self) -> bool {
         self.resources.is_some()
+    }
+
+    /// Refuses any more reads once a limit refused one, this part's or an
+    /// earlier part's of the operation.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) fn admit(&self) -> Result<(), TransformError> {
+        self.budget.admit()
     }
 
     /// Whether the caller supplied bytes under `key`, without reading them.
@@ -1494,9 +1532,17 @@ impl<'a> UriReferenceResolver<'a> {
 
     /// Attach the operation's external resources, supplied or lazy.
     pub(crate) fn with_external_resource_set(mut self, resources: ExternalResourceSet<'a>) -> Self {
+        // The set already attached keeps its reservation, which records what
+        // was read of it; reserving it again would hold those octets twice.
+        #[cfg(feature = "xslt")]
+        let same = self
+            .external_resources
+            .is_some_and(|current| current.is_same_set(resources));
         self.external_resources = Some(resources);
         #[cfg(feature = "xslt")]
-        self.reserve_supplied();
+        if !same {
+            self.reserve_supplied();
+        }
         self
     }
 
@@ -3046,6 +3092,25 @@ mod tests {
         let usage = resolver.chain_usage();
         assert_eq!(usage.external_resource_bytes, 7);
         assert!(usage.reads_ended.limit().is_some());
+    }
+
+    // Attaching the set the resolver already holds keeps its reservation: the
+    // resource read before stays released, so its octets are not reported as
+    // both spent and reserved. A different set is reserved anew.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn reattaching_the_same_resources_keeps_their_reservation() {
+        let resources = BTreeMap::from([("doc.xml".to_owned(), b"<doc/>".to_vec())]);
+        let doc = Document::parse("<root/>").unwrap();
+        let resolver = UriReferenceResolver::new(&doc).with_external_resources(&resources);
+        resolver.dereference("doc.xml").unwrap();
+        let resolver = resolver.with_external_resources(&resources);
+        let usage = resolver.chain_usage();
+        assert_eq!(usage.external_resource_bytes, 6);
+        assert_eq!(usage.supplied_reservation.bytes(), 0);
+        let other = resources.clone();
+        let resolver = resolver.with_external_resources(&other);
+        assert_eq!(resolver.chain_usage().supplied_reservation.bytes(), 6);
     }
 
     // A stylesheet's resource past the room the reservation leaves, yet within

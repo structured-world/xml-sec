@@ -802,8 +802,12 @@ fn a_fragment_needs_the_xpointer_transform_enabled() {
     }
 }
 
-/// A pre-execute callback that rejects the chain.
+/// Chains [`rejecting`] was asked about.
+static REJECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A pre-execute callback that rejects the chain, counting each.
 unsafe extern "C" fn rejecting(_: *mut super::ctx::XmlSecTransformCtx) -> std::ffi::c_int {
+    REJECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     -1
 }
 
@@ -837,7 +841,11 @@ fn supplied_bytes_stay_reserved_until_read() {
             0
         );
         (*ctx).pre_exec_callback = Some(rejecting);
+        REJECTED.store(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(super::ctx::xmlSecTransformCtxExecute(ctx, doc), -1);
+        // The chain reached its callback with the added bytes found, rather
+        // than failing earlier for want of a source.
+        assert_eq!(REJECTED.load(std::sync::atomic::Ordering::Relaxed), 1);
         xmlSecTransformCtxDestroy(ctx);
         xml_sec_libxml2::document::free(doc);
     }

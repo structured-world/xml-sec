@@ -1454,38 +1454,39 @@ impl<'a> Execution<'a> {
             let attempt = self
                 .evaluator
                 .matches(pattern, node, current, &mut self.meter);
-            // A key() on a document the pattern loaded asked for its index:
-            // the attempt, a failed one included, was provisional, so the
-            // index is built and the pattern matched again, each attempt paid
-            // as an evaluation.
-            if let Some((key_slot, logical_root)) = self.evaluator.take_dynamic_key_request() {
-                // The variables the provisional attempt named are not this
-                // build's: left pending, the key's own patterns would take
-                // them and initialize a global that reads the key being
-                // built. The retry names them again.
-                self.evaluator
-                    .take_dynamic_variable_requests()
-                    .release(&mut self.meter);
-                if let Err(error) = self
-                    .build_key_slot(key_slot, logical_root)
-                    .and_then(|()| self.meter.charge(BudgetKind::PatternEvaluations, 1))
-                {
-                    break Err(error);
-                }
-                continue;
-            }
+            // Both requests are taken before either is served: left pending,
+            // they would reach the work that serves the other (a key's own
+            // patterns, a global's initializer).
+            let key_request = self.evaluator.take_dynamic_key_request();
             // A dynamic evaluation that named a global it could not see gave
             // an empty result in its place: every top-level binding is
             // visible to it (XSLT 1.0 section 11.4), so the global is
             // initialized and the pattern matched again with the globals.
+            // That comes first: a key() request of the same attempt may name
+            // a document only the empty result chose, so the retry asks again
+            // for the index it needs.
             let requested = self.evaluator.take_dynamic_variable_requests();
             let unseen = requested
                 .names
                 .iter()
                 .any(|name| !current.contains_key(name));
+            // A key() on a document the pattern loaded asked for its index:
+            // the attempt, a failed one included, was provisional, so the
+            // index is built and the pattern matched again, each attempt paid
+            // as an evaluation.
+            let build_key = |this: &mut Self, (key_slot, logical_root)| {
+                this.build_key_slot(key_slot, logical_root)
+                    .and_then(|()| this.meter.charge(BudgetKind::PatternEvaluations, 1))
+            };
             if !unseen {
                 requested.release(&mut self.meter);
-                break attempt;
+                match key_request {
+                    Some(request) => match build_key(self, request) {
+                        Ok(()) => continue,
+                        Err(error) => break Err(error),
+                    },
+                    None => break attempt,
+                }
             }
             let mut initialized = Ok(());
             for name in &requested.names {
@@ -1503,9 +1504,16 @@ impl<'a> Execution<'a> {
                 break Err(error);
             }
             if !visible {
-                // A name bound by no global: the attempt is the answer.
+                // A name bound by no global: the attempt is the answer, once
+                // the index it asked for, if any, is built.
                 requested.release(&mut self.meter);
-                break attempt;
+                match key_request {
+                    Some(request) => match build_key(self, request) {
+                        Ok(()) => continue,
+                        Err(error) => break Err(error),
+                    },
+                    None => break attempt,
+                }
             }
             // Each retry sees at least one global the attempt before it could
             // not, so the retries end once every global it names is visible.
@@ -1557,9 +1565,18 @@ impl<'a> Execution<'a> {
             self.meter.release_owned_bytes(held);
             return Err(error);
         }
-        let mut copies = Vec::with_capacity(count);
-        copies.extend(added().map(|(name, value)| (name.clone(), value.clone())));
-        view.extend(copies);
+        // Inserted one by one, as each is checked against the bindings the
+        // view holds, so no staging copy of the added bindings is live
+        // beside the table their charge covers.
+        view.reserve(count);
+        for name in requested {
+            if view.contains_key(name) {
+                continue;
+            }
+            if let Some((name, value)) = globals.get_key_value(name) {
+                view.insert(name.clone(), value.clone());
+            }
+        }
         Ok((view, held + added_bytes))
     }
 
@@ -1821,7 +1838,11 @@ impl<'a> Execution<'a> {
             while self.modes.len() > mode_depth {
                 self.pop_mode();
             }
-            self.output_stack.truncate(output_depth);
+            // Closed as they would be on completion, so a creating base kept
+            // for an abandoned element is released with it.
+            while self.output_stack.len() > output_depth {
+                self.pop_output_node();
+            }
         }
         tasks.release(&mut self.meter);
         result
@@ -5723,9 +5744,10 @@ impl<'a> Execution<'a> {
     }
 
     /// The base URI result element `element` takes from its own xml:base
-    /// `reference`, within the execution's XML Base limits; none when its base
-    /// already includes it, as a literal element's static base does, counted
-    /// when the stylesheet was compiled.
+    /// `reference`, within the execution's XML Base limits, with the values
+    /// it was resolved from, which the element records once it keeps the
+    /// attribute; none when its base already includes it, as a literal
+    /// element's static base does, counted when the stylesheet was compiled.
     #[expect(
         clippy::expect_used,
         reason = "the element's creating base is kept just before it is read"
@@ -5735,7 +5757,7 @@ impl<'a> Execution<'a> {
         element: NodeId,
         reference: &str,
         already_resolved: bool,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, usize)>> {
         if already_resolved {
             return Ok(None);
         }
@@ -5787,8 +5809,7 @@ impl<'a> Execution<'a> {
             reference,
             components,
         )?;
-        self.result.set_xml_base_components(element, components);
-        Ok(Some(resolved))
+        Ok(Some((resolved, components)))
     }
 
     fn add_attribute_with_position(
@@ -5817,18 +5838,23 @@ impl<'a> Execution<'a> {
         if protected {
             return Ok(());
         }
-        let effective_base = if attribute.name.namespace.as_deref() == Some(XML_NS)
+        let (effective_base, components) = if attribute.name.namespace.as_deref() == Some(XML_NS)
             && attribute.name.local == "base"
         {
             self.result_xml_base(parent, &attribute.value, element_base_includes_attribute)?
+                .unzip()
         } else {
-            None
+            (None, None)
         };
         let charged_base = effective_base.as_ref().map_or(0, String::len);
         let stored = self.store_attribute(parent, attribute, position, effective_base);
-        if stored.is_err() {
-            // The base was charged for the element, which does not keep it.
-            self.meter.release_owned_bytes(charged_base);
+        match (&stored, components) {
+            // The element keeps the URI, and with it the values it counts.
+            (Ok(()), Some(components)) => self.result.set_xml_base_components(parent, components),
+            // The base was charged for the element, which does not keep it;
+            // its count stays the one of the base it keeps.
+            (Err(_), _) => self.meter.release_owned_bytes(charged_base),
+            (Ok(()), None) => {}
         }
         stored
     }

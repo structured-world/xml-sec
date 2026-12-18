@@ -362,6 +362,52 @@ fn taking_back_replays_clears_only_their_records() {
 }
 
 #[test]
+fn a_call_after_every_completion_was_replayed_searches_nothing() {
+    // An attempt that replayed every completed call makes its next call
+    // fresh: none is left to find, so no record is searched or charged, and
+    // the work of the attempts stays linear in their calls.
+    let call = |position| {
+        Rc::new(DeferredCustomCall {
+            name: ExpandedName {
+                namespace: None,
+                local: "f".into(),
+            },
+            node: NodePath::Ordinary(vec![]),
+            position,
+            size: 4,
+            arguments: vec![],
+        })
+    };
+    let completed = |position| CompletedCustomCall {
+        call: call(position),
+        result: DeferredXPathValue::Boolean(true),
+        fragment: None,
+        replayed: None,
+    };
+    let mut state = CustomCallState {
+        completed: vec![completed(1), completed(2), completed(3)],
+        replay_order: Vec::with_capacity(3),
+        ..CustomCallState::default()
+    };
+    for position in 1..=3 {
+        assert!(
+            state
+                .replay(&call(position), || Ok(()))
+                .expect("no charge fails")
+                .is_some()
+        );
+    }
+    let mut charged = 0;
+    let found = state
+        .replay(&call(4), || {
+            charged += 1;
+            Ok(())
+        })
+        .expect("no charge fails");
+    assert_eq!((found, charged), (None, 0));
+}
+
+#[test]
 fn dynamic_map_document_accounts_for_all_retained_storage() {
     // The temporary EXSLT result tree owns expanded names, prefixes, namespace declarations,
     // and text. Its reservation must cover the complete tree before it can be imported.

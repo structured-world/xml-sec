@@ -342,25 +342,21 @@ impl ParseWork {
             .unwrap_or(usize::MAX);
         self.charge_xml_base_to(input, limit)?;
         // The resolution's length is known only once it is built: host
-        // normalization and percent-encoding decide it as they go. The most
-        // it writes for the admitted input, `resolved_uri_bound`, is charged
-        // before it is built, so a resolution the limits leave no room for
-        // is refused without building it; the built length then settles the
-        // charge. A short host's normalization can still pass that bound, and
-        // a result past the limits was built all the same, so its refusal
-        // spends what they had left.
-        let bound = super::resolver::resolved_uri_bound(base, reference).unwrap_or(usize::MAX);
-        self.charge_xml_base_to(bound, limit)?;
-        let resolved = super::resolver::resolve_uri_reference(base, reference);
-        match resolved.len().checked_sub(bound) {
-            None => self.xml_base_used -= bound - resolved.len(),
-            Some(past) => {
-                if let Err(refused) = self.charge_xml_base_to(past, limit) {
-                    self.spend_xml_base_room(past, limit);
-                    return Err(refused);
-                }
-            }
+        // normalization and percent-encoding decide it as they go. The work
+        // is the bytes it writes, so it is charged at its built length, and a
+        // resolution that fits what is left exactly is admitted. Building it
+        // first is bounded by the admitted input, each byte written at most
+        // three times over (`resolved_uri_bound`, which bounds a caller's
+        // workspace); a result past the limits was built all the same, so its
+        // refusal spends what they had left.
+        let mut resolved = super::resolver::resolve_uri_reference(base, reference);
+        if let Err(refused) = self.charge_xml_base_to(resolved.len(), limit) {
+            self.spend_xml_base_room(resolved.len(), limit);
+            return Err(refused);
         }
+        // Dot-segment removal and serialization build in storage sized for
+        // their input; a caller keeps and charges the URI at its length.
+        resolved.shrink_to_fit();
         Ok(resolved)
     }
 

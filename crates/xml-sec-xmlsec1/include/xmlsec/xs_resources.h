@@ -15,6 +15,12 @@
  *
  * Bytes an operation reads cannot change under it: adding bytes from a
  * callback of a running operation of the same context fails.
+ *
+ * Added bytes are held to the library policy's external-resource limits, as
+ * bytes read through the callbacks are. A transform context's
+ * uriReadBytesLimit bounds what a read from a data source URI transfers, so
+ * it applies to the input callbacks alone: added bytes are not read from a
+ * source, the caller holds them already.
  */
 #ifndef __XS_RESOURCES_H__
 #define __XS_RESOURCES_H__
