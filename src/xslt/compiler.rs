@@ -3725,34 +3725,56 @@ fn resource_source(resource: &ResolvedResource, state: &mut CompileState) -> Res
         .stylesheet_bytes
         .saturating_sub(state.stylesheet_bytes);
     let remaining_owned = state.remaining_owned_bytes();
+    // Every use of the source parses it, and a parse charges at least the
+    // text's length to the parse work (and the work ceiling it shares): text
+    // past what is left of either is refused before it is decoded.
+    let remaining_parse = state.parse_work.remaining();
     let maximum = remaining_stylesheet.min(remaining_owned);
-    let decoded =
-        match decode_resource(&resource.bytes, resource.encoding.as_deref(), true, maximum) {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                state.release_owned(cache_entry_bytes);
-                return Err(match error {
-                    xml_sec_xml_input::Error::DecodedLimit { actual, .. }
-                        if remaining_stylesheet <= remaining_owned =>
-                    {
-                        Error::Budget {
-                            kind: BudgetKind::StylesheetBytes,
-                            limit: state.budget.stylesheet_bytes,
-                            actual: state.stylesheet_bytes.saturating_add(actual),
-                        }
+    let decoded = match decode_resource(
+        &resource.bytes,
+        resource.encoding.as_deref(),
+        true,
+        maximum.min(remaining_parse),
+    ) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            state.release_owned(cache_entry_bytes);
+            return Err(match error {
+                // The charge is past what is left, so it refuses as the parse
+                // of the text would, naming the limit that binds.
+                xml_sec_xml_input::Error::DecodedLimit { actual, .. }
+                    if remaining_parse < maximum =>
+                {
+                    match state.parse_work.charge(actual) {
+                        Err(refused) => refused,
+                        Ok(()) => Error::Budget {
+                            kind: BudgetKind::ParseWorkBytes,
+                            limit: state.budget.parse_work_bytes,
+                            actual,
+                        },
                     }
-                    xml_sec_xml_input::Error::DecodedLimit { actual, .. } => Error::Budget {
-                        kind: BudgetKind::OwnedBytes,
-                        limit: state.budget.owned_bytes,
-                        actual: state
-                            .owned_bytes
-                            .saturating_add(state.xpath_owned_bytes.get())
-                            .saturating_add(actual),
-                    },
-                    error => Error::Xml(error.to_string()),
-                });
-            }
-        };
+                }
+                xml_sec_xml_input::Error::DecodedLimit { actual, .. }
+                    if remaining_stylesheet <= remaining_owned =>
+                {
+                    Error::Budget {
+                        kind: BudgetKind::StylesheetBytes,
+                        limit: state.budget.stylesheet_bytes,
+                        actual: state.stylesheet_bytes.saturating_add(actual),
+                    }
+                }
+                xml_sec_xml_input::Error::DecodedLimit { actual, .. } => Error::Budget {
+                    kind: BudgetKind::OwnedBytes,
+                    limit: state.budget.owned_bytes,
+                    actual: state
+                        .owned_bytes
+                        .saturating_add(state.xpath_owned_bytes.get())
+                        .saturating_add(actual),
+                },
+                error => Error::Xml(error.to_string()),
+            });
+        }
+    };
     state.charge_stylesheet(decoded.len())?;
     state.charge_owned(decoded.capacity())?;
     let source = Arc::new(decoded);
@@ -4024,11 +4046,11 @@ impl StaticBases {
     ) -> Result<()> {
         push_frame(
             frames,
-            (document.root().children(), None),
+            (document.root().children(), None, LiteralScope::default()),
             frames_owned,
             state,
         )?;
-        while let Some((children, inherited)) = frames.last_mut() {
+        while let Some((children, inherited, scope)) = frames.last_mut() {
             let Some(element) = children.next() else {
                 frames.pop();
                 continue;
@@ -4037,9 +4059,10 @@ impl StaticBases {
                 continue;
             }
             let inherited = inherited.clone();
+            let scope = scope.of(element);
             let declared = element.attribute((XML_NS, "base"));
             let computed = match declared {
-                Some(reference) => computed_literal_xml_base(element, reference)?,
+                Some(reference) => computed_literal_xml_base(element, reference, scope)?,
                 None => false,
             };
             let own = match declared {
@@ -4056,7 +4079,12 @@ impl StaticBases {
                 )?),
                 None => inherited,
             };
-            push_frame(frames, (element.children(), own), frames_owned, state)?;
+            push_frame(
+                frames,
+                (element.children(), own, scope),
+                frames_owned,
+                state,
+            )?;
         }
         Ok(())
     }
@@ -4142,9 +4170,46 @@ impl StaticBases {
     }
 }
 
-/// An open element of the static-base walk: its children still to visit and
-/// the nearest base they inherit.
-type StaticBaseFrame<'a, 'input> = (roxmltree::Children<'a, 'input>, Option<(Arc<str>, usize)>);
+/// An open element of the static-base walk: its children still to visit, the
+/// nearest base they inherit and the element's [`LiteralScope`].
+type StaticBaseFrame<'a, 'input> = (
+    roxmltree::Children<'a, 'input>,
+    Option<(Arc<str>, usize)>,
+    LiteralScope,
+);
+
+/// What an element's ancestors decide of whether it can be a literal result
+/// element, carried down the static-base walk so no element searches its
+/// ancestors for it.
+#[derive(Debug, Clone, Copy, Default)]
+struct LiteralScope {
+    /// The element is, or is inside, a top-level element outside the XSLT
+    /// namespace, which is ignored with its content (XSLT 1.0 section 2.2).
+    metadata: bool,
+    /// The element or an ancestor declares extension element prefixes, so it
+    /// may be an extension element (section 14.1).
+    extensions: bool,
+}
+
+impl LiteralScope {
+    /// The scope of `element`, a child of the element this scope is of.
+    fn of(self, element: roxmltree::Node<'_, '_>) -> Self {
+        let foreign = element.tag_name().namespace() != Some(XSLT_NS);
+        let top_level = element.parent_element().is_some_and(|parent| {
+            parent.has_tag_name((XSLT_NS, "stylesheet"))
+                || parent.has_tag_name((XSLT_NS, "transform"))
+        });
+        // As `is_extension_element` reads a declaration.
+        let declares = element
+            .attribute((XSLT_NS, "extension-element-prefixes"))
+            .is_some()
+            || (!foreign && element.attribute("extension-element-prefixes").is_some());
+        Self {
+            metadata: self.metadata || (foreign && top_level),
+            extensions: self.extensions || declares,
+        }
+    }
+}
 
 /// Pushes `frame`, charging the walk's storage as it grows.
 fn push_frame<'a, 'input>(
@@ -4168,19 +4233,26 @@ fn push_frame<'a, 'input>(
 
 /// Whether `element`'s xml:base `reference` is an attribute value template of
 /// a literal result element whose value differs from its text: an element
-/// outside the XSLT namespace that is no top-level element (XSLT 1.0 sections
-/// 2.2 and 7.1.1) nor an extension element (section 14.1), whose text holds a
-/// brace (section 7.6.2), whether opening an expression or doubled as a
-/// literal one. An unbound prefix in an extension list is left to the
-/// element's compilation to report under the compiler's handling.
-fn computed_literal_xml_base(element: roxmltree::Node<'_, '_>, reference: &str) -> Result<bool> {
-    let top_level = element.parent_element().is_some_and(|parent| {
-        parent.has_tag_name((XSLT_NS, "stylesheet")) || parent.has_tag_name((XSLT_NS, "transform"))
-    });
-    Ok(element.tag_name().namespace() != Some(XSLT_NS)
-        && !top_level
-        && reference.contains(['{', '}'])
-        && !is_extension_element(element, UnboundPrefixLists::Ignore)?)
+/// outside the XSLT namespace that is neither a top-level element nor inside
+/// one outside the XSLT namespace, which is ignored with its content (XSLT 1.0
+/// sections 2.2 and 7.1.1), nor an extension element (section 14.1), whose
+/// text holds a brace (section 7.6.2), whether opening an expression or
+/// doubled as a literal one. An unbound prefix in an extension list is left
+/// to the element's compilation to report under the compiler's handling.
+/// `scope` is what the element's ancestors decide: only an element under an
+/// extension declaration searches its ancestors, as its compilation does.
+fn computed_literal_xml_base(
+    element: roxmltree::Node<'_, '_>,
+    reference: &str,
+    scope: LiteralScope,
+) -> Result<bool> {
+    if element.tag_name().namespace() == Some(XSLT_NS)
+        || scope.metadata
+        || !reference.contains(['{', '}'])
+    {
+        return Ok(false);
+    }
+    Ok(!(scope.extensions && is_extension_element(element, UnboundPrefixLists::Ignore)?))
 }
 
 /// Opens `document` for compilation under `module_base`: its static bases are

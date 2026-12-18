@@ -62,10 +62,9 @@ fn a_pass_whose_parts_sum_past_any_count_is_refused() {
 
 #[test]
 fn an_xml_base_resolution_spends_what_it_takes_of_the_ceiling() {
-    // "child/" against "https://example.org/a/" reads 29 octets and writes 28.
-    // The most it could write, 87 octets, is charged before it is built: a
-    // ceiling of 116 admits it and keeps only the 57 it took, and one less
-    // refuses it as the ceiling's before it is built, spending only its input.
+    // "child/" against "https://example.org/a/" reads 29 octets and writes 28:
+    // a ceiling of 57 admits it exactly, and one less refuses it as the
+    // ceiling's once it is built, spending what the ceiling had left.
     let base = "https://example.org/a/";
     let resolve = |ceiling| {
         let mut meter = Meter::new(execution_budget(1024), 0)
@@ -74,24 +73,24 @@ fn an_xml_base_resolution_spends_what_it_takes_of_the_ceiling() {
         let resolved = meter.resolve_xml_base(Some(base), "child/", 1);
         (resolved, meter.work_remaining())
     };
-    let (resolved, left) = resolve(116);
+    let (resolved, left) = resolve(57);
     assert_eq!(
         (resolved.ok().as_deref(), left),
-        (Some("https://example.org/a/child/"), 116 - 57)
+        (Some("https://example.org/a/child/"), 0)
     );
-    let (refused, left) = resolve(115);
+    let (refused, left) = resolve(56);
     assert!(
         matches!(
             refused,
             Err(Error::Budget {
                 kind: BudgetKind::AggregateWork,
-                limit: 115,
+                limit: 56,
                 ..
             })
         ),
         "{refused:?}"
     );
-    assert_eq!(left, 115 - 29);
+    assert_eq!(left, 0);
 }
 
 #[test]
@@ -133,11 +132,65 @@ fn a_loaded_documents_xml_base_past_the_ceiling_is_the_ceilings() {
 }
 
 #[test]
+fn a_resolved_xml_base_keeps_no_more_storage_than_it_is_charged() {
+    // Removing dot segments leaves `a` in storage sized for `part/../a`; a
+    // parse keeps the URI charged at its length, so it holds no more.
+    let mut parse = ParseWork::of(usize::MAX, XmlBaseBudget::UNBOUNDED, usize::MAX);
+    let resolved = parse
+        .resolve_xml_base(None, "part/../a", 1)
+        .expect("the resolution fits");
+    assert_eq!(resolved, "a");
+    assert_eq!(resolved.capacity(), resolved.len());
+}
+
+#[test]
+fn an_xml_base_resolution_that_fits_exactly_is_admitted() {
+    // Without a base, `a` reads two bytes (with the separator) and writes
+    // one: three bytes of work fit a limit of three. A charge of the most it
+    // could write would refuse it.
+    for (bytes, work) in [(3, usize::MAX), (usize::MAX, 3)] {
+        let mut parse = ParseWork::of(
+            usize::MAX,
+            XmlBaseBudget {
+                components: 1,
+                bytes,
+            },
+            work,
+        );
+        assert_eq!(
+            parse
+                .resolve_xml_base(None, "a", 1)
+                .expect("the resolution fits"),
+            "a"
+        );
+        assert_eq!(parse.usage().xml_base_bytes, 3);
+    }
+    // One byte less refuses it, and the refusal spends what was left.
+    let mut parse = ParseWork::of(
+        usize::MAX,
+        XmlBaseBudget {
+            components: 1,
+            bytes: 2,
+        },
+        usize::MAX,
+    );
+    assert!(matches!(
+        parse.resolve_xml_base(None, "a", 1),
+        Err(Error::Budget {
+            kind: BudgetKind::XmlBaseBytes,
+            limit: 2,
+            ..
+        })
+    ));
+    assert_eq!(parse.usage().xml_base_bytes, 2);
+}
+
+#[test]
 fn parsing_and_xml_base_spend_one_work_ceiling() {
     // Each kind fits its own limit, but the ceiling holds them together: after
-    // 40 bytes of parsing, a resolution reading 29 bytes and possibly writing
-    // 87 passes a ceiling of 90 and is refused before it is built, and what
-    // is left shrinks for both kinds.
+    // 40 bytes of parsing, a resolution reading 29 bytes and writing 28
+    // passes a ceiling of 90 and is refused, and what is left shrinks for
+    // both kinds.
     let mut work = ParseWork::of(
         80,
         XmlBaseBudget {
@@ -161,10 +214,10 @@ fn parsing_and_xml_base_spend_one_work_ceiling() {
         ),
         "{refused:?}"
     );
-    // The input was admitted; the output was refused before it was built,
-    // so it spends nothing.
-    assert_eq!(work.usage().xml_base_bytes, 29);
-    assert_eq!(work.remaining(), 90 - 40 - 29);
+    // The input was admitted and the output built, so the refusal spends
+    // what the ceiling had left.
+    assert_eq!(work.usage().xml_base_bytes, 90 - 40);
+    assert_eq!(work.remaining(), 0);
 }
 
 #[test]

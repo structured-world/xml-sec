@@ -1629,7 +1629,8 @@ unsafe fn content_key(ctx: &XmlSecEncCtx) -> Option<(DataEncryptionAlgorithm, Ze
 /// the decryption policy of the revision `pinned`; empty for a cipher value,
 /// a same-document reference or a resource the caller `supplied`, whose key
 /// is resolved in `document`, the snapshot of `node`'s tree. `None` after a
-/// report.
+/// report. `transferred` receives the octets the callbacks transferred and
+/// the limit that refused the read, whether it succeeded or not.
 ///
 /// # Safety
 /// `node` is the read, live `EncryptedData` element of the context.
@@ -1641,6 +1642,7 @@ unsafe fn cipher_reference_resources(
         &xml_sec::document::XmlDocument,
         Option<&super::super::resources::Supplied>,
     ),
+    transferred: &mut (usize, Option<super::super::transforms::ctx::Limit>),
 ) -> Option<ReadResources> {
     let mut resources = ReadResources::default();
     // SAFETY: live nodes and the context's own transform context.
@@ -1700,19 +1702,23 @@ unsafe fn cipher_reference_resources(
                 return Some(resources);
             }
         }
+        // Counted on from what the key's read spent: one allowance.
+        let mut scope = ResourceScope::new(
+            pinned,
+            Side::Decrypt,
+            external_spent(&raw mut ctx.transform_ctx),
+        );
+        let start = scope.spent.external_resources;
         let bytes = read_resource(
             &raw mut ctx.transform_ctx,
             uri.as_bytes(),
             reference,
             xsNodeGetDoc(node),
-            // Counted on from what the key's read spent: one allowance.
-            &mut ResourceScope::new(
-                pinned,
-                Side::Decrypt,
-                external_spent(&raw mut ctx.transform_ctx),
-            ),
-        )?;
-        resources.push(origin, uri, bytes);
+            &mut scope,
+        );
+        // The read only adds to the count it started from.
+        *transferred = (scope.spent.external_resources - start, scope.refused_by);
+        resources.push(origin, uri, bytes?);
     }
     Some(resources)
 }
@@ -1724,7 +1730,9 @@ unsafe fn cipher_reference_resources(
 /// join the operation's, so a plaintext parse and a later read count on from
 /// them, and a limit refusal it reported ends the operation's reads. The core
 /// ran within what the operation left, so each sum stays within the policy's
-/// maximum.
+/// maximum. `prefetched` are the octets the callbacks transferred for the
+/// `CipherReference` before the core ran, which its count includes once it
+/// dereferenced the reference and leaves out when it failed before.
 ///
 /// # Safety
 /// `transforms` is an initialized context.
@@ -1735,11 +1743,16 @@ unsafe fn cipher_reference_resources(
 unsafe fn settle_decryption(
     transforms: *mut super::super::transforms::ctx::XmlSecTransformCtx,
     spent: &xml_sec::xmldsig::ChainUsage,
+    prefetched: usize,
 ) {
     // SAFETY: by the caller's contract.
     let run = unsafe { run_budget(transforms) };
     run.xml_parse += spent.xml_parse_work_bytes;
-    run.external_resources += spent.external_resource_bytes;
+    // The core charges the prefetched octets when it dereferences the
+    // reference, before any stylesheet reads, so its count is below them
+    // only when it failed first (a refused fragment): the transfer happened
+    // either way.
+    run.external_resources += spent.external_resource_bytes.max(prefetched);
     run.xml_base += spent.xml_base_bytes;
     // Each count ran within what the operation left of its limit, so the
     // sums stay within the address space.
@@ -2243,10 +2256,17 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     let reading = unsafe { super::super::resources::supplied(ctx.reserved1) };
     let supplied = reading.as_ref().map(super::super::resources::Reading::map);
     // The snapshot leaves the tree readable for the input callbacks.
+    let mut transferred = (0, None);
     // SAFETY: the context's read nodes.
-    let Some(read) =
-        (unsafe { cipher_reference_resources(ctx, node, &pinned, (&document, supplied)) })
-    else {
+    let Some(read) = (unsafe {
+        cipher_reference_resources(ctx, node, &pinned, (&document, supplied), &mut transferred)
+    }) else {
+        // A failed read stays charged, and a limit that refused it ends the
+        // operation's reads.
+        // SAFETY: the context's own transform context.
+        let run = unsafe { run_budget(&raw mut ctx.transform_ctx) };
+        run.external_resources += transferred.0;
+        run.refused_by = run.refused_by.or(transferred.1);
         errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxUriExecute");
         return std::ptr::null_mut();
     };
@@ -2303,7 +2323,7 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     let mut spent = xml_sec::xmldsig::ChainUsage::default();
     let decrypted = context.decrypt_in_document_counting(&document, target, &mut spent);
     // SAFETY: the context's own transform context.
-    unsafe { settle_decryption(&raw mut ctx.transform_ctx, &spent) };
+    unsafe { settle_decryption(&raw mut ctx.transform_ctx, &spent, transferred.0) };
     let plaintext = match decrypted.map(|audited| audited.output) {
         Ok(DecryptedContent::Xml(text)) => Zeroizing::new(text.into_bytes()),
         Ok(DecryptedContent::Bytes(bytes)) => Zeroizing::new(bytes),

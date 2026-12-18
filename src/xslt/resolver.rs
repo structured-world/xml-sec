@@ -305,14 +305,16 @@ fn without_dot_segments(uri: &str) -> String {
     }
     // RFC 3986 section 4.2: a relative path whose first segment holds a colon
     // keeps a leading `./`, or it reads as a scheme; one whose first segment
-    // its dot segments emptied keeps it too, or it reads as root-relative.
-    // Such a path reached here only by losing a dot segment of at least that
-    // length, so the result still holds no more than `uri`.
+    // its dot segments emptied keeps it too, or it reads as root-relative,
+    // whether a segment or only the directory slash follows it. Such a path
+    // reached here only by losing a dot segment of at least that length, so
+    // the result still holds no more than `uri`.
     if !absolute
-        && normalized
-            .split('/')
-            .next()
-            .is_some_and(|first| first.contains(':') || (first.is_empty() && kept > 1))
+        && (normalized.starts_with('/')
+            || normalized
+                .split('/')
+                .next()
+                .is_some_and(|first| first.contains(':')))
     {
         normalized.insert_str(0, "./");
     }

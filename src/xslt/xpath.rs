@@ -603,7 +603,10 @@ impl DocumentRequest {
 
 #[derive(Default)]
 struct PendingDocumentRequests {
-    items: HashSet<DocumentRequest>,
+    /// Each request queued, once, with its place in the order the evaluation
+    /// reached them: the reads are authorized and made in that order, so the
+    /// first refusal the evaluation met is the one reported.
+    items: HashMap<DocumentRequest, usize>,
     payload_bytes: usize,
     /// A `document()` call stopped at the requests to have them read. Without
     /// that stop they were queued by an evaluation another error ended, and
@@ -613,7 +616,7 @@ struct PendingDocumentRequests {
 
 impl PendingDocumentRequests {
     fn retained_owned_bytes(&self) -> usize {
-        retained_hash_storage::<DocumentRequest>(self.items.capacity())
+        retained_hash_storage::<(DocumentRequest, usize)>(self.items.capacity())
             .saturating_add(self.payload_bytes)
     }
 }
@@ -815,6 +818,11 @@ impl CustomCallState {
             let index = self.cursor;
             self.mark_replayed(index);
             return Ok(Some(index));
+        }
+        // Every completed call was replayed in this attempt: none is left to
+        // find, so the call is made without a search.
+        if self.replay_order.len() == self.completed.len() {
+            return Ok(None);
         }
         for index in 0..self.completed.len() {
             if index == self.cursor {
@@ -1097,6 +1105,8 @@ impl CustomCallSession {
 /// which prepares the call and runs again.
 struct DeferredExtensionCall<'a> {
     reached: &'a Cell<Option<usize>>,
+    /// The `document()` reads the attempt queued so far.
+    reads: &'a RefCell<PendingDocumentRequests>,
 }
 
 impl function::Function for DeferredExtensionCall<'_> {
@@ -1105,6 +1115,13 @@ impl function::Function for DeferredExtensionCall<'_> {
         _context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
         arguments: Vec<SxdValue<'d>>,
     ) -> std::result::Result<SxdValue<'d>, function::Error> {
+        // A read an earlier candidate of the same predicate waits for comes
+        // first, as for a stylesheet function: the call is not marked reached,
+        // so its preparation, which may read too, waits until the evaluation
+        // reaches it again after the read.
+        if !self.reads.borrow().items.is_empty() {
+            return Err(document_read_pending());
+        }
         // The index, a call's position in its own expression, is written as
         // a string literal so it is read back exactly.
         let Some(index) = (match arguments.as_slice() {
@@ -1739,8 +1756,12 @@ impl Evaluator {
             custom_calls,
             (&mut progress.reached, &mut progress.kept),
         );
+        // A call the evaluation waits for is made and the expression run
+        // again, whether it failed at the call or succeeded around it (a
+        // dynamic evaluation gives an empty value for a call it waits for):
+        // the values it built are kept for that run.
         match session {
-            Some(session) if result.is_err() && session.suspended() => {
+            Some(session) if session.suspended() => {
                 session.keep_progress(progress);
             }
             _ => meter.release_owned_bytes(progress.owned_bytes()),
@@ -1923,8 +1944,25 @@ impl Evaluator {
         }
         let requested_owned_bytes = requested.retained_owned_bytes();
         meter.charge(BudgetKind::OwnedBytes, requested_owned_bytes)?;
+        // The requests in the order the evaluation reached them, listed
+        // beside the queue's table while they are taken out of it.
+        let ordered_owned_bytes = requested
+            .items
+            .len()
+            .saturating_mul(std::mem::size_of::<(DocumentRequest, usize)>());
+        if let Err(error) = meter.charge(BudgetKind::OwnedBytes, ordered_owned_bytes) {
+            meter.release_owned_bytes(requested_owned_bytes);
+            return Err(error);
+        }
+        let mut ordered: Vec<(DocumentRequest, usize)> = requested.items.into_iter().collect();
+        ordered.sort_unstable_by_key(|&(_, place)| place);
         let prepared_count = self.documents.len();
-        let prepared = self.prepare_document_requests(requested.items, variables, meter);
+        let prepared = self.prepare_document_requests(
+            ordered.into_iter().map(|(request, _)| request),
+            variables,
+            meter,
+        );
+        meter.release_owned_bytes(ordered_owned_bytes);
         meter.release_owned_bytes(requested_owned_bytes);
         prepared?;
         if self.documents.len() == prepared_count {
@@ -3464,6 +3502,7 @@ impl Evaluator {
                 (namespace.as_str(), DEFERRED_EXTENSION_CALL),
                 DeferredExtensionCall {
                     reached: &self.extension_deferral.reached,
+                    reads: &self.pending_document_requests,
                 },
             );
         }
@@ -3627,7 +3666,7 @@ impl Evaluator {
 
     fn prepare_document_requests(
         &mut self,
-        requested: HashSet<DocumentRequest>,
+        requested: impl IntoIterator<Item = DocumentRequest>,
         variables: &dyn VariableBindings,
         meter: &mut Meter,
     ) -> Result<()> {
@@ -10697,7 +10736,7 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
             .filter(|_| request.empty_document.is_some() || self.unreached.get() == 0);
         let Some(cached) = cached else {
             let mut pending = self.pending.borrow_mut();
-            if !pending.items.contains(&request) {
+            if !pending.items.contains_key(&request) {
                 let capacity = pending.items.capacity();
                 let next_capacity = if pending.items.len() < capacity {
                     capacity
@@ -10706,15 +10745,16 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
                 } else {
                     capacity.saturating_mul(2).saturating_add(1)
                 };
-                let index_growth = retained_hash_storage::<DocumentRequest>(next_capacity)
-                    .saturating_sub(retained_hash_storage::<DocumentRequest>(capacity));
+                let index_growth = retained_hash_storage::<(DocumentRequest, usize)>(next_capacity)
+                    .saturating_sub(retained_hash_storage::<(DocumentRequest, usize)>(capacity));
                 context.reserve_temporary_allocation(
                     index_growth.saturating_add(request.payload_owned_bytes()),
                 )?;
                 pending.payload_bytes = pending
                     .payload_bytes
                     .saturating_add(request.payload_owned_bytes());
-                pending.items.insert(request);
+                let place = pending.items.len();
+                pending.items.insert(request, place);
             }
             return Ok(false);
         };

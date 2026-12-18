@@ -371,7 +371,7 @@ impl<'a> CipherReferenceContext<'a> {
             // Dereferencing refuses a fragment of an external key document
             // whatever the bytes, so a listing does not ask for them.
             crate::xmldsig::uri::refuse_external_fragment(key)?;
-            if self.listed_missing(kind, key, node) {
+            if self.listed_missing(kind, key, node)? {
                 return Ok(None);
             }
         }
@@ -535,21 +535,24 @@ impl<'a> CipherReferenceContext<'a> {
     /// Whether a listing records `key` as missing: the caller supplied no
     /// bytes under it. `node` names it in the operation's document, or in a
     /// retrieved document, when the instruction that retrieved that document
-    /// is the element it is attributed to.
+    /// is the element it is attributed to. A limit that refused a read of the
+    /// operation, here or in an earlier part, is reported instead: supplying
+    /// the resource would be refused all the same.
     fn listed_missing(
         &self,
         kind: crate::xmldsig::ExternalResourceKind,
         key: &str,
         node: Node<'_, '_>,
-    ) -> bool {
+    ) -> Result<bool, XmlEncError> {
         let Some(listing) = &self.listing else {
-            return false;
+            return Ok(false);
         };
         // Listed and checked under the fragment-free key the lookup uses.
         let key = crate::xmldsig::uri::resource_key(key);
         if self.external.has(key) {
-            return false;
+            return Ok(false);
         }
+        self.external.admit()?;
         let mut listing = listing.borrow_mut();
         let (element, through_retrieved) = match listing.reached_through.first() {
             Some(instruction) => (*instruction, true),
@@ -561,7 +564,7 @@ impl<'a> CipherReferenceContext<'a> {
             element,
             through_retrieved,
         });
-        true
+        Ok(true)
     }
 
     /// Runs `read` over the document `instruction` retrieved, so what the
@@ -724,7 +727,7 @@ impl<'a> CipherReferenceContext<'a> {
                 crate::xmldsig::ExternalResourceKind::CipherReference,
                 &absolute,
                 node,
-            ) {
+            )? {
                 return Ok(Vec::new());
             }
             match reading {

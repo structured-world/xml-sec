@@ -2586,6 +2586,14 @@ impl Served {
 /// Octets of [`CONSTANT`] the current open of the faulty callbacks served.
 static FAULTY_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Opens of `test:names` by the faulty callbacks, read or not.
+static FAULTY_NAMES_OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// What [`FAULTY_NAMES_OPENED`] holds, then reset.
+fn faulty_names_opened() -> usize {
+    FAULTY_NAMES_OPENED.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// What the faulty callbacks serve under `test:names`, as long as [`CONSTANT`].
 const FAULTY_NAMES: &[u8] = b"<names>one two three</names>";
 
@@ -2598,6 +2606,7 @@ unsafe extern "C" fn faulty_open(uri: *const std::ffi::c_char) -> *mut std::ffi:
     FAULTY_SENT.store(0, std::sync::atomic::Ordering::Relaxed);
     let breaks = uri == c"test:broken" && BROKEN_FAILS.load(std::sync::atomic::Ordering::Relaxed);
     if uri == c"test:names" {
+        FAULTY_NAMES_OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         FAULTY_NAMES.as_ptr().cast_mut().cast()
     } else if breaks {
         DETACHED_LATER.as_ptr().cast_mut().cast()
@@ -2986,6 +2995,7 @@ fn a_context_read_limit_ends_the_stylesheets_reads() {
         assert_eq!(faulty_run(sign, root, None, None).0.0, 0);
         crate::ffi::policy::republish(|_| {}, |_| {}).expect("the library policy compiles");
         faulty_served();
+        faulty_names_opened();
         let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
         (*ctx).sign_key = hmac_key(ctx);
         (*ctx).enabled_reference_uris = 0xFFFF;
@@ -2998,6 +3008,9 @@ fn a_context_read_limit_ends_the_stylesheets_reads() {
             (-1, 5, 0),
             "{served:?}"
         );
+        // Not opened at all: an open can act on the caller's side even when
+        // nothing is read.
+        assert_eq!(faulty_names_opened(), 0);
         faulty_teardown(doc);
     }
 }

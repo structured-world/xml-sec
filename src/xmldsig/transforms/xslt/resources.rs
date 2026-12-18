@@ -395,10 +395,13 @@ impl Resolver for Access {
         if read > most {
             // Not taken here: `settle` refuses the resource for its size,
             // and the refusal spends the rest of the operation's total,
-            // which holds the octets it transferred. Those octets stand in
-            // for the resource's own reservation, which the refusal does not
-            // count beside them.
-            self.release(&uri);
+            // which holds the octets it transferred. Found, those octets
+            // stand in for the resource's own reservation, which the refusal
+            // does not count beside them; a failed read supplied none of the
+            // reserved bytes and releases nothing.
+            if bytes.is_some() {
+                self.release(&uri);
+            }
             self.oversize.store(read, Ordering::Release);
             self.refuse(OVERSIZE);
             return Err(Error::Resolver {

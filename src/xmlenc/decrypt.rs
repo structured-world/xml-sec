@@ -3801,6 +3801,46 @@ mod tests {
         assert_eq!(spent.reads_ended, ended);
     }
 
+    #[test]
+    fn a_listing_reports_an_inherited_refusal_rather_than_a_missing_resource() {
+        // An earlier part's limit refusal ends every read of the operation:
+        // a ciphertext the caller has not supplied is not offered for
+        // fetching, since supplying it would be refused all the same.
+        let xml = r#"<xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><xenc:CipherData><xenc:CipherReference URI="urn:cipher"/></xenc:CipherData></xenc:EncryptedData>"#;
+        let document = crate::XmlDocument::parse(xml).expect("owned XML fixture parses");
+        let root = document.with_view(|view| {
+            view.identity_of(view.document().root_element())
+                .expect("a node of the view")
+        });
+        let ended = crate::xmldsig::ReadsEnded {
+            limit: Some((
+                crate::policy::resource_name::AGGREGATE_EXTERNAL_RESOURCE_BYTES,
+                10,
+                11,
+            )),
+            #[cfg(feature = "xslt")]
+            stylesheets: false,
+        };
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.uris.references = crate::xmldsig::UriTypeSet::ALL;
+        let resolver = super::SymmetricKeyDecryptor::new(vec![0x5a; 16]);
+        let listed = super::DecryptContext::new(&resolver)
+            .policy(policy)
+            .reads_ended(ended)
+            .needed_resources(&document, root);
+        assert!(
+            matches!(
+                listed,
+                Err(super::XmlEncError::Transform(
+                    crate::xmldsig::TransformError::Policy(
+                        crate::policy::PolicyViolation::ResourceLimit { .. }
+                    )
+                ))
+            ),
+            "{listed:?}"
+        );
+    }
+
     // The supplied resource a counted decryption reads leaves the operation's
     // shared reservation too: its octets are charged in the decryption's
     // count, so a later part neither reserves them again nor sees less room.

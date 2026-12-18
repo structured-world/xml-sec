@@ -698,6 +698,46 @@ fn a_supplied_resource_a_stylesheet_reads_is_counted_once() {
 }
 
 #[test]
+fn a_signing_continuation_preflights_only_the_supplied_bytes_left_unread() {
+    // An earlier part of the operation read the three supplied octets and
+    // left two of a five-octet total: the signing that continues it, which
+    // reads nothing more, holds only the unread resources to that remainder.
+    use xml_sec::xmldsig::{HmacSigningKey, SuppliedReservation};
+    let supplied = std::collections::BTreeMap::from([("urn:read".to_owned(), b"abc".to_vec())]);
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(
+            ReferenceBuilder::new(DigestAlgorithm::Sha256)
+                .uri("")
+                .transform(Transform::Enveloped),
+        );
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let mut signing = SigningPolicy::default();
+    signing.resources.max_external_resource_total_bytes = 2;
+    let read = SuppliedReservation::reserving(&supplied);
+    read.release("urn:read");
+    SignContext::new(&signing_key)
+        .policy(signing.clone())
+        .external_resources(&supplied)
+        .supplied_read_in(&read)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("the read resource was charged by the earlier part");
+    // A resource the earlier part did not read still counts toward it.
+    let unread = SuppliedReservation::reserving(&supplied);
+    let error = policy_error(
+        SignContext::new(&signing_key)
+            .policy(signing)
+            .external_resources(&supplied)
+            .supplied_read_in(&unread)
+            .sign_with_builder(ITEMS, &builder)
+            .expect_err("the unread resource is past the remainder"),
+    );
+    assert!(
+        matches!(error, PolicyViolation::ResourceLimit { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn an_oversized_read_of_a_supplied_resource_reports_its_octets_once() {
     // The operation reserves the supplied names.xml; the stylesheet source
     // gives a longer names.xml, past the total. The refusal reports what the
@@ -738,6 +778,67 @@ fn an_oversized_read_of_a_supplied_resource_reports_its_octets_once() {
                 maximum,
                 actual,
             } if maximum == SUPPLIED.len() && actual == READ
+        ),
+        "{error:?}"
+    );
+}
+
+/// A source that transfers 30 octets of every resource and then reports it
+/// missing.
+struct MissingAfterTransfer;
+
+impl xml_sec::xmldsig::StylesheetResources for MissingAfterTransfer {
+    fn read(
+        &self,
+        _uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        Ok(xml_sec::xmldsig::StylesheetResource::Missing { read: 30 })
+    }
+}
+
+#[test]
+fn an_oversized_failed_read_of_a_supplied_resource_keeps_its_reservation() {
+    // The operation reserves the supplied names.xml; the stylesheet source
+    // transfers more octets than the total and then finds the resource
+    // missing. A failed read supplies none of the reserved bytes, so it
+    // releases nothing: the refusal reports the reservation beside the
+    // octets the read transferred.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, StylesheetResources, UriTypeSet};
+    const SUPPLIED: &[u8] = b"<names/>";
+    let names: Arc<dyn StylesheetResources> = Arc::new(MissingAfterTransfer);
+    let supplied = std::collections::BTreeMap::from([("names.xml".to_owned(), SUPPLIED.to_vec())]);
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(stylesheet(
+            r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+        )));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = UriTypeSet::NONE.with_external_locations(true, false);
+    signing.resources.max_external_resource_total_bytes = SUPPLIED.len();
+    let error = policy_error(
+        SignContext::new(&signing_key)
+            .policy(signing)
+            .external_resources(&supplied)
+            .stylesheet_resources(&names)
+            .sign_with_builder(ITEMS, &builder)
+            .expect_err("the read is past the total"),
+    );
+    assert!(
+        matches!(
+            error,
+            PolicyViolation::ResourceLimit {
+                resource: "aggregate external resource bytes",
+                maximum,
+                actual,
+            } if maximum == SUPPLIED.len() && actual == SUPPLIED.len() + 30
         ),
         "{error:?}"
     );

@@ -2199,10 +2199,21 @@ impl<'a> SignContext<'a> {
         self.policy.validate()?;
         document.validate_operation_policy(self.policy.xml, &self.policy.resources)?;
         if let Some(resources) = self.external_resources {
+            // A continuation's total is what the earlier part left, which
+            // already holds the supplied octets that part read. Only
+            // stylesheet reads keep a reservation, so without XSLT none was.
+            #[cfg(feature = "xslt")]
+            let read_earlier = |key: &str| {
+                self.supplied_read_in
+                    .is_some_and(|reservation| reservation.was_read(key))
+            };
+            #[cfg(not(feature = "xslt"))]
+            let read_earlier = |_: &str| false;
             validate_external_resource_map(
                 resources,
                 self.policy.resources.max_external_resource_bytes,
                 self.policy.resources.max_external_resource_total_bytes,
+                read_earlier,
             )
             .map_err(map_signing_external_resource_map_error)?;
         }

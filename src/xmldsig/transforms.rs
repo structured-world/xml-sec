@@ -2123,6 +2123,16 @@ impl SuppliedReservation {
         }
     }
 
+    /// Whether a part of the operation read the supplied resource `key`, so
+    /// its octets were charged there. Only stylesheet reads keep a
+    /// reservation, so a build without XSLT records none.
+    #[cfg(all(feature = "xslt", feature = "xmldsig-sign"))]
+    pub(crate) fn was_read(&self, key: &str) -> bool {
+        self.shared
+            .as_ref()
+            .is_some_and(|shared| super::uri::was_released(shared, key))
+    }
+
     /// The octets still reserved.
     #[must_use]
     pub fn bytes(&self) -> usize {

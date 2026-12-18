@@ -3753,10 +3753,13 @@ fn validate_verification_inputs(
         .external_resources
         .and_then(ExternalResourceSet::supplied)
     {
+        // A resource map continues no earlier part: only a lazy set records
+        // the reads of one.
         validate_external_resource_map(
             resources,
             ctx.policy.resources.max_external_resource_bytes,
             ctx.policy.resources.max_external_resource_total_bytes,
+            |_| false,
         )
         .map_err(|error| match error {
             ExternalResourceMapError::Policy(error) => error.into(),

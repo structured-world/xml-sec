@@ -27,6 +27,32 @@ fn attribute_set_validation_requires_workspace_before_allocating() {
 }
 
 #[test]
+fn a_module_past_the_parse_work_left_is_refused_before_it_is_decoded() {
+    // Every use of a module's source parses it, charging at least its length
+    // to the parse work: a module longer than what is left is refused before
+    // its text is decoded, kept or charged as stylesheet bytes.
+    let module = "<x/>".repeat(8);
+    let budget = CompileBudget::new(4096, 1, 32, 4096).with_parse_work_bytes(module.len() - 1);
+    let mut state = CompileState::new(budget, 0);
+    let resource = ResolvedResource {
+        canonical_uri: "memory:module.xsl".into(),
+        identity: super::super::ResourceIdentity("module".into()),
+        bytes: module.into_bytes(),
+        media_type: None,
+        encoding: Some("UTF-8".into()),
+    };
+    assert!(matches!(
+        resource_source(&resource, &mut state),
+        Err(Error::Budget {
+            kind: BudgetKind::ParseWorkBytes,
+            ..
+        })
+    ));
+    assert_eq!(state.stylesheet_bytes, 0);
+    assert!(state.module_sources.is_empty());
+}
+
+#[test]
 fn principal_base_uri_copy_is_charged_by_retained_capacity() {
     let budget = CompileBudget::new(4096, 0, 32, 4096);
     let mut state = CompileState::new(budget, 0);
