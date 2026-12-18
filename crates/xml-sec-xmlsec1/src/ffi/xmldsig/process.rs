@@ -1472,6 +1472,7 @@ unsafe fn run_verification(
             .resources()
             .max_external_resource_total_bytes,
         spent: std::cell::Cell::new(spent),
+        ended: Arc::default(),
     };
     let fetch = |key: &str, most: usize| {
         // Bytes the caller supplied stand in for the input callbacks; the
@@ -1507,7 +1508,7 @@ unsafe fn run_verification(
             &document,
             policy,
             request,
-            (reading.as_ref(), spent.reads_ended),
+            (reading.as_ref(), spent.reads_ended, &reads.ended),
         )
     };
     let result = match outcome {
@@ -1542,6 +1543,9 @@ struct ReferenceReads<'a> {
     /// The pinned operation's external-resource total.
     total: usize,
     spent: std::cell::Cell<Spent>,
+    /// Set when a context limit refuses a read here, which ends the
+    /// operation's stylesheet reads too.
+    ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ReferenceReads<'_> {
@@ -1596,16 +1600,18 @@ impl ReferenceReads<'_> {
         match (bytes, scope.refused_by) {
             (Some(bytes), _) => Ok(bytes),
             // A limit narrower than the core's offer, the context's
-            // `uriReadBytesLimit`, stopped the reader on an octet past it:
-            // the core is told what was transferred, that octet included,
-            // none when an earlier refusal stopped the read before it began,
-            // and the operation fails on the recorded refusal once the core
-            // returns ([`Self::refused`]).
-            (None, Some(limit)) if limit.max < most => Err(if counted.refused_by.is_some() {
-                0
-            } else {
-                read.saturating_add(1)
-            }),
+            // `uriReadBytesLimit`, refused a chunk the callback transferred:
+            // the core is told every octet transferred, that chunk included,
+            // none when an earlier refusal stopped the read before the
+            // callback ran, and the operation fails on the recorded refusal
+            // once the core returns ([`Self::refused`]). A count past the
+            // address space is past every limit.
+            (None, Some(limit)) if limit.max < most => {
+                // The core knows only a missing resource; the stylesheets'
+                // source is told the reads ended.
+                self.ended.store(true, std::sync::atomic::Ordering::Release);
+                Err(read.checked_add(scope.rejected).unwrap_or(usize::MAX))
+            }
             // The reader stopped on an octet past the offer, which its count
             // leaves out: the core is told the transfer passed the offer, so
             // it refuses the resource for the limit. An offer of the largest
@@ -1638,9 +1644,10 @@ unsafe fn verify_with(
         xml_sec::NodeIdentity,
         &LazyExternalResources<'_>,
     ),
-    (reading, ended): (
+    (reading, ended, reads_stopped): (
         Option<&super::super::resources::Reading>,
         xml_sec::xmldsig::ReadsEnded,
+        &Arc<std::sync::atomic::AtomicBool>,
     ),
 ) -> Result<VerifyResult, xml_sec::xmldsig::DsigError> {
     let kept = flagged_inputs(ctx.flags);
@@ -1652,8 +1659,14 @@ unsafe fn verify_with(
     // reads a fresh object from its element.
     // SAFETY: the context's own reference contexts, read from this tree.
     let callers = unsafe { KlassTransforms::reading(reference_chains(ctx)) };
+    // A Reference read a context limit refused ends the stylesheets' reads.
     // SAFETY: used by this verification alone, which holds `reading`.
-    let stylesheets = unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading) };
+    let stylesheets = unsafe {
+        crate::ffi::transforms::xslt::resources::source_reading_until(
+            reading,
+            Arc::clone(reads_stopped),
+        )
+    };
     let mut context = VerifyContext::new()
         .shared_policy(policy)
         .key(key)

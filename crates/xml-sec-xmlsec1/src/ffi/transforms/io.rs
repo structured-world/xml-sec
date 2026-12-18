@@ -757,10 +757,12 @@ unsafe extern "C" fn input_uri_pop_bin(
     }
     if charge(&mut state.read, got, per_resource, here, name).is_none() {
         budget.refused_by.get_or_insert(per_resource);
+        budget.rejected = got;
         return -1;
     }
     if charge(&mut budget.external_resources, got, per_run, here, name).is_none() {
         budget.refused_by.get_or_insert(per_run);
+        budget.rejected = got;
         return -1;
     }
     // SAFETY: `size` is writable.

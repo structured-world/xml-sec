@@ -95,6 +95,10 @@ pub(crate) struct RunBudget {
     /// operation rather than one reference, and a later read is refused
     /// naming this limit.
     pub(crate) refused_by: Option<Limit>,
+    /// The octets of the chunk a limit refused after the callback transferred
+    /// them, which the external count leaves out; none when the limit refused
+    /// before the callback ran.
+    pub(crate) rejected: usize,
     /// The side of the operation that uses the keys the run's transports
     /// recover, handed down by the `KeyInfo` read that runs the chain.
     pub(crate) serves: Option<policy::Side>,
@@ -2375,6 +2379,9 @@ pub(crate) struct ResourceScope<'a> {
     /// The limit that refused a read, which the core treats as a refusal of
     /// the whole operation, not a missing resource.
     pub(crate) refused_by: Option<Limit>,
+    /// The octets of the chunk that limit refused after the callback
+    /// transferred them, which the spent count leaves out.
+    pub(crate) rejected: usize,
 }
 
 impl<'a> ResourceScope<'a> {
@@ -2389,6 +2396,7 @@ impl<'a> ResourceScope<'a> {
             side,
             spent,
             refused_by: None,
+            rejected: 0,
         }
     }
 }
@@ -2595,6 +2603,8 @@ pub(crate) unsafe fn read_resource(
     // names that limit.
     if let Some(limit) = scope.refused_by.or(scope.spent.refused_by) {
         scope.refused_by = Some(limit);
+        // Nothing is transferred this time.
+        scope.rejected = 0;
         errors::limit_exceeded(location, std::ptr::null(), limit.name, limit.max);
         return None;
     }
@@ -2635,6 +2645,7 @@ pub(crate) unsafe fn read_resource(
             });
         scope.spent = run_spent(ctx);
         scope.refused_by = scope.refused_by.or(run_budget(ctx).refused_by);
+        scope.rejected = run_budget(ctx).rejected;
         xmlSecTransformCtxDestroy(ctx);
         bytes
     }

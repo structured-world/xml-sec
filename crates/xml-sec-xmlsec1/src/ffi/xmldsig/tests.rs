@@ -2910,6 +2910,37 @@ fn a_context_read_limit_fails_the_verification_without_a_core_overrun() {
 }
 
 #[test]
+fn a_context_read_limit_ends_the_stylesheets_reads() {
+    // A Reference read the context's uriReadBytesLimit refused ends the
+    // operation's reads, as a refusal of the core's own limits does: a later
+    // Reference's stylesheet asks no callback for its document.
+    own_process();
+    let references = format!("{}{NAMES_REFERENCE}", detached_reference("test:payload"));
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        let (doc, root) = faulty_template(&references);
+        let sign = (xmlSecDSigCtxSign as _, Side::Sign);
+        assert_eq!(faulty_run(sign, root, None, None).0.0, 0);
+        crate::ffi::policy::republish(|_| {}, |_| {}).expect("the library policy compiles");
+        faulty_served();
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        (*ctx).transform_ctx.uri_read_bytes_limit = 4;
+        let returned = xmlSecDSigCtxVerify(ctx, root);
+        xmlSecDSigCtxDestroy(ctx);
+        let served = faulty_served();
+        assert_eq!(
+            (returned, served.other, served.names),
+            (-1, 5, 0),
+            "{served:?}"
+        );
+        faulty_teardown(doc);
+    }
+}
+
+#[test]
 fn a_signing_stylesheet_reads_within_the_supplied_and_read_references() {
     // Signing reads the Reference callbacks before the core runs and the
     // core charges a supplied Reference when it digests it: a stylesheet of

@@ -33,6 +33,10 @@ struct CallbackSource {
     block: *mut SecurityPrefs,
     /// The bytes the caller added to the operation's context.
     supplied: Option<SuppliedBytes>,
+    /// Set once a read of the operation outside the core, a Reference read a
+    /// context limit refused, ended the operation's reads: nothing more is
+    /// read through the callbacks.
+    ended: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 // SAFETY: the core reads a stylesheet resource synchronously, on the thread
@@ -54,6 +58,7 @@ pub(crate) unsafe fn source(supplied: Option<SuppliedBytes>) -> Arc<dyn Styleshe
     Arc::new(CallbackSource {
         block: LIBRARY_PREFS.load(Ordering::Acquire),
         supplied,
+        ended: None,
     })
 }
 
@@ -69,6 +74,23 @@ pub(crate) unsafe fn source_reading(
     unsafe { source(reading.map(SuppliedBytes::of)) }
 }
 
+/// [`source_reading`] for an operation whose reads outside the core set
+/// `ended` when a limit of theirs ends its reads: a stylesheet read after
+/// that is refused before any callback is asked.
+///
+/// # Safety
+/// As [`source_reading`].
+pub(crate) unsafe fn source_reading_until(
+    reading: Option<&super::super::super::resources::Reading>,
+    ended: Arc<std::sync::atomic::AtomicBool>,
+) -> Arc<dyn StylesheetResources> {
+    Arc::new(CallbackSource {
+        block: LIBRARY_PREFS.load(Ordering::Acquire),
+        supplied: reading.map(SuppliedBytes::of),
+        ended: Some(ended),
+    })
+}
+
 impl StylesheetResources for CallbackSource {
     fn read(
         &self,
@@ -76,6 +98,16 @@ impl StylesheetResources for CallbackSource {
         _purpose: StylesheetResourcePurpose,
         most: usize,
     ) -> Result<StylesheetResource, StylesheetResourceRefused> {
+        // A limit that refused a read of the operation outside the core
+        // ended its reads: the core is told the read is refused, which ends
+        // the stylesheets' reads too, and no callback is asked.
+        if self
+            .ended
+            .as_ref()
+            .is_some_and(|ended| ended.load(Ordering::Acquire))
+        {
+            return Err(StylesheetResourceRefused { read: 0 });
+        }
         // A copy of the block as it is now, so a caller's check may change
         // the block while it runs; without a block the library is not
         // initialized, and nothing may be read.
