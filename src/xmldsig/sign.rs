@@ -264,6 +264,10 @@ pub fn validate_signing_key(
     expected_signature_output_len(key, algorithm, policy, None).map(|_| ())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the DSA arm matched a DSA algorithm, which has a component length"
+)]
 fn expected_signature_output_len(
     key: &dyn SigningKey,
     algorithm: SignatureAlgorithm,
@@ -1682,6 +1686,9 @@ pub struct SignContext<'a> {
     provider: &'a dyn crate::provider::CryptoProvider,
     xml_backend: crate::XmlBackend,
     caller_transforms: Option<&'a dyn super::caller::CallerTransforms>,
+    stylesheet_resources: Option<&'a Arc<dyn super::StylesheetResources>>,
+    reads_ended: super::ReadsEnded,
+    supplied_read_in: Option<&'a super::SuppliedReservation>,
 }
 
 impl<'a> SignContext<'a> {
@@ -1714,7 +1721,53 @@ impl<'a> SignContext<'a> {
             provider: crate::provider::default_provider(),
             xml_backend: crate::XmlBackend::default(),
             caller_transforms: None,
+            stylesheet_resources: None,
+            reads_ended: super::ReadsEnded::default(),
+            supplied_read_in: None,
         }
+    }
+
+    /// Continue an operation whose earlier part (a key's `KeyInfo` read run
+    /// separately) ended its external reads as `ended`: a refusal there ends
+    /// this signing's reads too, as it would in one call.
+    #[must_use]
+    pub fn reads_ended(mut self, ended: super::ReadsEnded) -> Self {
+        self.reads_ended = ended;
+        self
+    }
+
+    /// Continue an operation whose earlier part read some of the external
+    /// resources supplied up front, as its `reservation` records them: their
+    /// octets were charged there, so this signing does not reserve them again
+    /// from the total its stylesheets read within.
+    ///
+    /// The reservation records which resources were read, not how many
+    /// octets: this signing counts its reads from zero against its policy's
+    /// `max_external_resource_total_bytes`, so a continuation is given a
+    /// policy whose total is what the earlier part left of the operation's.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use xml_sec::xmldsig::{SignContext, SuppliedReservation};
+    ///
+    /// let supplied = BTreeMap::from([("urn:key".to_owned(), b"key".to_vec())]);
+    /// let reservation = SuppliedReservation::reserving(&supplied);
+    /// // The operation's KeyInfo write read urn:key first; its three octets
+    /// // leave that much less of the operation's total for this signing.
+    /// reservation.release("urn:key");
+    /// let mut policy = xml_sec::policy::SigningPolicy::default();
+    /// policy.resources.max_external_resource_total_bytes -= 3;
+    /// let _context = SignContext::without_key()
+    ///     .policy(policy)
+    ///     .external_resources(&supplied)
+    ///     .supplied_read_in(&reservation);
+    /// ```
+    #[must_use]
+    pub fn supplied_read_in(mut self, reservation: &'a super::SuppliedReservation) -> Self {
+        self.supplied_read_in = Some(reservation);
+        self
     }
 
     /// Run the transforms `callers` implements as steps of the template's
@@ -1725,6 +1778,19 @@ impl<'a> SignContext<'a> {
     #[must_use]
     pub fn caller_transforms(mut self, callers: &'a dyn super::caller::CallerTransforms) -> Self {
         self.caller_transforms = Some(callers);
+        self
+    }
+
+    /// Let the stylesheets of the references' XSLT transforms read from
+    /// `source` (`xsl:import`, `xsl:include`, `document()`), at the external
+    /// locations the policy's
+    /// [`UriPolicy::stylesheet_resources`](crate::policy::UriPolicy::stylesheet_resources)
+    /// admits, within the operation's external-resource limits. A chain may
+    /// run more than once, so a resource may be read more than once, each read
+    /// counted.
+    #[must_use]
+    pub fn stylesheet_resources(mut self, source: &'a Arc<dyn super::StylesheetResources>) -> Self {
+        self.stylesheet_resources = Some(source);
         self
     }
 
@@ -2096,6 +2162,7 @@ impl<'a> SignContext<'a> {
         let mut budgets = SigningOperationBudgets::from_resources_with_backend(
             &self.policy.resources,
             self.policy.xml,
+            self.policy.transforms.xslt_stylesheet_semantics,
             self.xml_backend,
         );
         if let Some(callers) = self.caller_transforms {
@@ -2108,7 +2175,13 @@ impl<'a> SignContext<'a> {
 
     /// The transform options of every reference this operation digests.
     fn signing_transform_options(&self) -> TransformOptions<'_> {
-        TransformOptions::default()
+        let options = TransformOptions::default();
+        #[cfg(feature = "xslt")]
+        let options = options.stylesheet_resources(
+            self.stylesheet_resources,
+            self.policy.uris.stylesheet_resources,
+        );
+        options
             .id_attributes(self.id_attributes)
             .allow_internal_dtd(self.policy.xml.allow_internal_dtd)
             .xpath_here_semantics(self.policy.transforms.xpath_here_semantics)
@@ -2278,6 +2351,10 @@ impl<'a> SignContext<'a> {
         })
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "an encapsulation key's recipient template names its mechanism, which the target lookup found"
+    )]
     fn prepare_signing_key_output(
         &self,
         document: &XmlDocument,
@@ -3039,6 +3116,20 @@ impl<'a> SignContext<'a> {
         )
     }
 
+    /// The signing's external resources, within the policy's limits, as an
+    /// earlier part of the operation left them.
+    fn external_resource_context(&self) -> ExternalResourceContext<'a> {
+        ExternalResourceContext::new(
+            self.external_resources,
+            self.policy.resources.max_external_resource_bytes,
+            self.policy.resources.max_external_resource_total_bytes,
+        )
+        .with_reference_locations(self.policy.uris.references)
+        .with_plain_path_reading(self.plain_path_reading)
+        .with_reads_ended(self.reads_ended)
+        .with_supplied_read_in(self.supplied_read_in)
+    }
+
     fn sign_template_at_index_with_budgets<O: SignedOutput>(
         &self,
         document: &mut XmlDocument,
@@ -3048,13 +3139,7 @@ impl<'a> SignContext<'a> {
         let (signing_algorithm, canonicalization) =
             self.signing_template_algorithm(document, target_signature, &budgets.transforms)?;
         let transform_options = self.signing_transform_options();
-        let external_resources = ExternalResourceContext::new(
-            self.external_resources,
-            self.policy.resources.max_external_resource_bytes,
-            self.policy.resources.max_external_resource_total_bytes,
-        )
-        .with_reference_locations(self.policy.uris.references)
-        .with_plain_path_reading(self.plain_path_reading);
+        let external_resources = self.external_resource_context();
         let binding = (document.identity(), document.generation());
         let mut operation =
             OperationExecutionContext::new(self.policy.clone(), &mut *budgets, Some(binding));
@@ -3834,6 +3919,7 @@ impl SigningOperationBudgets {
         let xpath_parse = XPathSignatureParseBudget::for_execution(
             resources,
             crate::policy::XmlInputPolicy::default(),
+            crate::policy::XsltStylesheetSemantics::default(),
             &transforms,
         );
         Self {
@@ -3849,11 +3935,13 @@ impl SigningOperationBudgets {
     fn from_resources_with_backend(
         resources: &crate::policy::ResourcePolicy,
         xml: crate::policy::XmlInputPolicy,
+        semantics: crate::policy::XsltStylesheetSemantics,
         backend: crate::XmlBackend,
     ) -> Self {
         let transforms =
             TransformExecutionBudget::from_resources(resources).with_xml_backend(backend);
-        let xpath_parse = XPathSignatureParseBudget::for_execution(resources, xml, &transforms);
+        let xpath_parse =
+            XPathSignatureParseBudget::for_execution(resources, xml, semantics, &transforms);
         Self {
             certificates: None,
             key_establishment: crate::key_establishment::KeyEstablishmentUsage::default(),
@@ -4081,6 +4169,10 @@ fn collect_signing_reference_inputs(
 }
 
 /// End the chain of each listed `Reference` with the transform it will gain.
+#[expect(
+    clippy::expect_used,
+    reason = "the generated canonicalization URI names an implemented algorithm"
+)]
 fn append_generated_c14n(references: &mut [SigningReference], generated: &[NodeId]) {
     for reference in references {
         if generated.contains(&reference.digest_value_node_id) {
@@ -4808,6 +4900,10 @@ fn reference_dependency_levels(
                 execution_budget.node_set_materialization(),
                 execution_budget.xml_base_resolution(),
             )?;
+            // A stylesheet reads within the budget the references are read in.
+            #[cfg(feature = "xslt")]
+            let transform_options =
+                transform_options.external_resource_budget(resolver.external_resource_budget());
             let output = execute_transforms_with_dependency_nodes(
                 signature,
                 initial_data,
@@ -5250,6 +5346,10 @@ fn compute_signing_reference_digests_retaining(
                 execution_budget.node_set_materialization(),
                 execution_budget.xml_base_resolution(),
             )?;
+            // A stylesheet reads within the budget the references are read in.
+            #[cfg(feature = "xslt")]
+            let transform_options =
+                transform_options.external_resource_budget(resolver.external_resource_budget());
             let digest = super::transforms::digest_reference_transforms_with_budget(
                 signature,
                 Some(signature),
@@ -5339,6 +5439,10 @@ fn fill_reference_digest_values_with_options(
     )?)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "pending digests address nodes of the generation being canonicalized"
+)]
 fn canonicalize_signed_info(
     document: &XmlDocument,
     policy: &crate::policy::SigningPolicy,
@@ -5457,6 +5561,10 @@ pub(crate) const GENERATED_C14N_MODE: crate::c14n::C14nMode = crate::c14n::C14nM
 /// neither mode renders a namespace on it (Exclusive C14N section 3), and its
 /// `Algorithm` URI needs no escaping.
 /// <https://www.w3.org/TR/2001/REC-xml-c14n-20010315#ProcessingModel>
+#[expect(
+    clippy::expect_used,
+    reason = "each tracked canonical element is closed by an end tag, and a tracked node without a digest is a generated transform's DigestMethod after its Transforms"
+)]
 fn canonicalize_with_pending_digests(
     document: &Document<'_>,
     signed_info: Node<'_, '_>,
@@ -6038,6 +6146,10 @@ fn find_signing_signature_node<'a>(
 /// `encoded` Base64 text in lines of `size` characters separated by line
 /// feeds, without a final one: RFC 2045 section 6.8 lets an encoder break
 /// lines, and the decoder ignores the breaks (`XMLDSig` 1.1 section 6.2).
+#[expect(
+    clippy::expect_used,
+    reason = "Base64 text is ASCII, so every chunk is UTF-8"
+)]
 fn wrap_base64(encoded: &str, size: core::num::NonZeroUsize) -> String {
     let size = size.get();
     // Base64 text is ASCII, so every byte is one character; one line feed

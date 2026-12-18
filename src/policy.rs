@@ -737,6 +737,10 @@ pub struct ResourcePolicy {
 }
 
 impl Default for ResourcePolicy {
+    #[expect(
+        clippy::expect_used,
+        reason = "the key import work ceiling fits usize on every supported 32-bit and 64-bit target"
+    )]
     fn default() -> Self {
         Self {
             max_xml_nodes: crate::hard_limits::XML_DOCUMENT_NODE_CEILING as usize,
@@ -910,6 +914,10 @@ impl ResourcePolicy {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the key import work ceiling fits usize on every supported 32-bit and 64-bit target"
+    )]
     fn validate_material_limits(&self) -> Result<(), PolicyViolation> {
         for (resource, selected, ceiling) in [
             (
@@ -1622,6 +1630,43 @@ pub struct UriPolicy {
     pub retrieval_methods: UriTypeSet,
     /// URI classes accepted by `XMLDSig` 1.1 `KeyInfoReference` processing.
     pub key_info_references: UriTypeSet,
+    /// External locations an XSLT transform's stylesheet may read through
+    /// `xsl:import`, `xsl:include` and `document()`, checked on the URI as
+    /// resolved and read only from the operation's stylesheet resource
+    /// source. Only the external locations of the set are consulted: a
+    /// stylesheet's own document is no resource. None by default.
+    pub stylesheet_resources: UriTypeSet,
+}
+
+#[cfg(feature = "xmldsig")]
+impl UriPolicy {
+    /// These URI classes with the external resources libxmlsec1 reads when
+    /// its application supplies them through its input callbacks: every
+    /// `Reference` URI class, and stylesheets reading local and remote
+    /// locations. `RetrievalMethod` and `KeyInfoReference` keep their
+    /// classes.
+    ///
+    /// A compatibility selection, not a profile default: it is valid only
+    /// under the external-resources compile context, which is the caller's
+    /// promise to supply the bytes, and that context alone grants nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::policy::UriPolicy;
+    /// use xml_sec::xmldsig::{ExternalUriLocation, UriTypeSet};
+    ///
+    /// let uris = UriPolicy::default().with_xmlsec1_caller_resources();
+    /// assert_eq!(uris.references, UriTypeSet::ALL);
+    /// assert!(uris.stylesheet_resources.allows_location(ExternalUriLocation::Remote));
+    /// assert_eq!(uris.retrieval_methods, UriPolicy::default().retrieval_methods);
+    /// ```
+    #[must_use]
+    pub const fn with_xmlsec1_caller_resources(mut self) -> Self {
+        self.references = UriTypeSet::ALL;
+        self.stylesheet_resources = UriTypeSet::NONE.with_external_locations(true, true);
+        self
+    }
 }
 
 #[cfg(feature = "xmldsig")]
@@ -1631,6 +1676,7 @@ impl Default for UriPolicy {
             references: UriTypeSet::SAME_DOCUMENT,
             retrieval_methods: UriTypeSet::SAME_DOCUMENT,
             key_info_references: UriTypeSet::SAME_DOCUMENT,
+            stylesheet_resources: UriTypeSet::NONE,
         }
     }
 }
@@ -2916,6 +2962,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::expect_used,
+        reason = "the key import work ceiling fits usize on every supported target"
+    )]
     fn every_resource_policy_field_obeys_its_hard_ceiling() {
         // Each public tuning knob is only a stricter operational limit; none
         // may raise the implementation's allocation ceiling. Exact diagnostics
@@ -3164,6 +3214,10 @@ mod tests {
 
     #[cfg(feature = "xmldsig")]
     #[test]
+    #[expect(
+        clippy::expect_used,
+        reason = "a zero chain depth is refused; acceptance is the test's failure"
+    )]
     fn mandatory_x509_limits_report_the_nonzero_requirement() {
         // A lower-bound violation must not be reported as exceeding the upper
         // ceiling: that diagnostic points callers toward the wrong correction.

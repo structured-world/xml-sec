@@ -47,6 +47,7 @@ pub struct Compiler<R> {
     resolver: Arc<R>,
     budget: CompileBudget,
     prefix_lists: UnboundPrefixLists,
+    base_components: usize,
 }
 
 impl<R: Resolver> Compiler<R> {
@@ -56,6 +57,7 @@ impl<R: Resolver> Compiler<R> {
             resolver,
             budget,
             prefix_lists: UnboundPrefixLists::Reject,
+            base_components: 0,
         }
     }
 
@@ -63,6 +65,18 @@ impl<R: Resolver> Compiler<R> {
     #[must_use]
     pub fn unbound_prefix_lists(mut self, handling: UnboundPrefixLists) -> Self {
         self.prefix_lists = handling;
+        self
+    }
+
+    /// The number of `xml:base` values the base URI given to compile was
+    /// itself resolved from, as when a stylesheet embedded in a larger document
+    /// inherits that document's `xml:base` declarations. The stylesheet's own
+    /// declarations continue that count under [`CompileBudget::xml_base`]'s
+    /// component limit (XML Base section 4.2); modules read from their own URI
+    /// start from none.
+    #[must_use]
+    pub fn base_components(mut self, components: usize) -> Self {
+        self.base_components = components;
         self
     }
 
@@ -101,16 +115,20 @@ impl<R: Resolver> Compiler<R> {
             };
         }
         let mut state = CompileState::new(self.budget, xml.len());
+        state.principal_base_components = self.base_components;
         let outcome = (|| {
             state.charge_owned(decoded_workspace)?;
             self.compile_module(xml, base_uri, None, None, &mut state, 1)?;
+            // The principal's semantic parse resolves its xml:base values within
+            // the compile's XML Base limits, as each module's parse does.
             let principal_document = if let Some(module) = state
                 .module_documents
                 .remove(&StylesheetDocumentId::PRINCIPAL)
             {
                 module.document
             } else {
-                parse_semantic_document_metered(xml, base_uri, &mut state)?
+                let components = state.principal_base_components;
+                parse_semantic_document_metered(xml, (base_uri, components), &mut state)?
             };
             let principal_base_uri = clone_compile_string(base_uri, &mut state)?;
             Ok((principal_document, principal_base_uri))
@@ -192,8 +210,7 @@ impl<R: Resolver> Compiler<R> {
     ) -> Result<()> {
         let StylesheetModuleKind::Standard { forward } = stylesheet_module_kind(root)? else {
             let precedence = inherited_precedence.unwrap_or_else(|| state.next_precedence());
-            return self
-                .compile_literal_result_stylesheet(root, base_uri, precedence, state, depth);
+            return self.compile_literal_result_stylesheet(root, precedence, state, depth);
         };
         validate_standard_stylesheet_content(root)?;
         validate_top_level_declaration_attributes(root, forward)?;
@@ -311,7 +328,7 @@ impl<R: Resolver> Compiler<R> {
                             Some(fragment),
                             state,
                             |state| {
-                                state.charge_local_module_ir(target, base_uri)?;
+                                state.charge_local_module_ir(target)?;
                                 self.compile_module_root(
                                     target,
                                     source_xml,
@@ -421,7 +438,7 @@ impl<R: Resolver> Compiler<R> {
                             Some(fragment),
                             state,
                             |state| {
-                                state.charge_local_module_ir(target, base_uri)?;
+                                state.charge_local_module_ir(target)?;
                                 match stylesheet_module_kind(target)? {
                                     StylesheetModuleKind::Standard { .. } => self
                                         .compile_effective_declarations(
@@ -435,7 +452,6 @@ impl<R: Resolver> Compiler<R> {
                                     StylesheetModuleKind::Simplified => self
                                         .compile_literal_result_stylesheet(
                                             target,
-                                            base_uri,
                                             precedence,
                                             state,
                                             depth + 1,
@@ -448,37 +464,39 @@ impl<R: Resolver> Compiler<R> {
                         Self::enter_resource(&resource, fragment, state, |state| {
                             let source = resource_source(&resource, state)?;
                             with_frontend_document(source.as_str(), state, |document, state| {
-                                let included_root = stylesheet_module_root(
-                                    document,
-                                    fragment,
-                                    state.current_module_document(),
-                                )?;
-                                match stylesheet_module_kind(included_root)? {
-                                    StylesheetModuleKind::Standard { .. } => self
-                                        .compile_effective_declarations(
-                                            included_root,
-                                            source.as_str(),
-                                            Some(&resource.canonical_uri),
-                                            precedence,
-                                            state,
-                                            depth + 1,
-                                        ),
-                                    StylesheetModuleKind::Simplified => self
-                                        .compile_literal_result_stylesheet(
-                                            included_root,
-                                            Some(&resource.canonical_uri),
-                                            precedence,
-                                            state,
-                                            depth + 1,
-                                        ),
-                                }
+                                let module_base = Some(resource.canonical_uri.as_str());
+                                with_static_bases(document, module_base, state, |state| {
+                                    let included_root = stylesheet_module_root(
+                                        document,
+                                        fragment,
+                                        state.current_module_document(),
+                                    )?;
+                                    match stylesheet_module_kind(included_root)? {
+                                        StylesheetModuleKind::Standard { .. } => self
+                                            .compile_effective_declarations(
+                                                included_root,
+                                                source.as_str(),
+                                                module_base,
+                                                precedence,
+                                                state,
+                                                depth + 1,
+                                            ),
+                                        StylesheetModuleKind::Simplified => self
+                                            .compile_literal_result_stylesheet(
+                                                included_root,
+                                                precedence,
+                                                state,
+                                                depth + 1,
+                                            ),
+                                    }
+                                })
                             })
                         })?;
                     }
                 }
                 continue;
             }
-            self.compile_top_level(child, base_uri, precedence, forward, state, depth)?;
+            self.compile_top_level(child, precedence, forward, state, depth)?;
         }
         Ok(())
     }
@@ -506,10 +524,13 @@ impl<R: Resolver> Compiler<R> {
                 "stylesheet module fragment identifier must not be empty".into(),
             ));
         }
-        let effective_base = effective_base_uri(node, base_uri);
+        // The shared base is borrowed until the request is charged: a copy
+        // is owned only by a request the workspace admitted.
+        let static_base = state.static_base(node).uri;
+        let effective_base = static_base.as_deref();
         if let Some(fragment) = fragment
             && resource_href.is_empty()
-            && effective_base.as_deref() == base_uri
+            && effective_base == base_uri
         {
             // Includes are visited once for imports and again for declarations;
             // account for them during the first pass, before nested expansion.
@@ -523,21 +544,16 @@ impl<R: Resolver> Compiler<R> {
             }
             return Ok(ResolvedModule::Local { fragment });
         }
-        let request_owned_bytes =
-            resolve_request_retained_bytes(resource_href, effective_base.as_deref());
+        let request_owned_bytes = resolve_request_retained_bytes(resource_href, effective_base);
         state.charge_owned(request_owned_bytes)?;
         let request = ResolveRequest {
             href: resource_href.to_owned(),
-            base_uri: effective_base.clone(),
+            base_uri: effective_base.map(str::to_owned),
             purpose,
         };
         if let Some(resource) = state.resolved_requests.get(&request) {
             self.resolver.authorize(super::ResourceAccess::Retained {
-                request: super::ResolveRequest::new(
-                    resource_href,
-                    effective_base.as_deref(),
-                    purpose,
-                ),
+                request: super::ResolveRequest::new(resource_href, effective_base, purpose),
                 identity: &resource.identity,
             })?;
             let resource = Arc::clone(resource);
@@ -553,12 +569,12 @@ impl<R: Resolver> Compiler<R> {
         self.resolver
             .authorize(super::ResourceAccess::Request(super::ResolveRequest::new(
                 resource_href,
-                effective_base.as_deref(),
+                effective_base,
                 purpose,
             )))?;
         let resolved = match self.resolver.resolve(super::ResolveRequest::new(
             resource_href,
-            effective_base.as_deref(),
+            effective_base,
             purpose,
         )) {
             Ok(resource) => resource,
@@ -568,7 +584,7 @@ impl<R: Resolver> Compiler<R> {
             }
         };
         self.resolver.authorize(super::ResourceAccess::Retained {
-            request: super::ResolveRequest::new(resource_href, effective_base.as_deref(), purpose),
+            request: super::ResolveRequest::new(resource_href, effective_base, purpose),
             identity: &resolved.identity,
         })?;
         let (resource, document_id, new_identity) =
@@ -587,7 +603,7 @@ impl<R: Resolver> Compiler<R> {
                 (Arc::new(resolved), document_id, true)
             };
         if new_identity {
-            state.cache_module_document(&resource, document_id)?;
+            state.cache_module_document(&resource, document_id, self.resolver.as_ref())?;
         }
         state
             .resolved_requests
@@ -611,6 +627,10 @@ impl<R: Resolver> Compiler<R> {
         )
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the active module was pushed before its compilation ran, and only this pops it"
+    )]
     fn enter_module<T>(
         document_id: StylesheetDocumentId,
         uri: &str,
@@ -659,7 +679,9 @@ impl<R: Resolver> Compiler<R> {
     ) -> Result<roxmltree::Node<'nodes, 'input>> {
         let document_id = state.current_stylesheet_document();
         if !state.module_documents.contains_key(&document_id) {
-            let document = parse_semantic_document_metered(source_xml, base_uri, state)?;
+            let components = state.document_base_components();
+            let document =
+                parse_semantic_document_metered(source_xml, (base_uri, components), state)?;
             state.charge_owned(module_document_cache_entry_bytes())?;
             state.module_documents.insert(
                 document_id,
@@ -688,7 +710,6 @@ impl<R: Resolver> Compiler<R> {
     fn compile_literal_result_stylesheet(
         &self,
         root: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
         precedence: usize,
         state: &mut CompileState,
         depth: usize,
@@ -698,12 +719,18 @@ impl<R: Resolver> Compiler<R> {
         })?;
         let forward = stylesheet_version_is_forward_compatible(version)?;
         let order = state.next_order();
-        let pattern = Pattern::new("/", root, state.workspace())?;
+        // "/" calls no document(), so it needs no base.
+        let pattern = Pattern::new(
+            "/",
+            root,
+            (None, state.current_stylesheet_document()),
+            state.workspace(),
+        )?;
         let context = CompileContext::new(
             forward,
             depth,
             state.budget.recursion_depth,
-            base_uri,
+            state.static_bases(),
             state.current_stylesheet_document(),
             state.workspace(),
             self.prefix_lists,
@@ -725,7 +752,6 @@ impl<R: Resolver> Compiler<R> {
     fn compile_exslt_function(
         &self,
         node: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
         precedence: usize,
         forward: bool,
         state: &mut CompileState,
@@ -736,7 +762,7 @@ impl<R: Resolver> Compiler<R> {
             forward,
             depth,
             state.budget.recursion_depth,
-            base_uri,
+            state.static_bases(),
             state.current_stylesheet_document(),
             state.workspace(),
             self.prefix_lists,
@@ -766,7 +792,6 @@ impl<R: Resolver> Compiler<R> {
     fn compile_template(
         &self,
         node: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
         precedence: usize,
         forward: bool,
         state: &mut CompileState,
@@ -775,7 +800,17 @@ impl<R: Resolver> Compiler<R> {
         let name = optional_qname_attr(node, "name")?;
         let patterns = node
             .attribute("match")
-            .map(|value| Pattern::template_branches(value, node, state.workspace()))
+            .map(|value| {
+                Pattern::template_branches(
+                    value,
+                    node,
+                    &(
+                        state.static_base(node).uri,
+                        state.current_stylesheet_document(),
+                    ),
+                    state.workspace(),
+                )
+            })
             .transpose()?
             .unwrap_or_default();
         if name.is_none() && patterns.is_empty() {
@@ -806,7 +841,7 @@ impl<R: Resolver> Compiler<R> {
             forward,
             depth,
             state.budget.recursion_depth,
-            base_uri,
+            state.static_bases(),
             state.current_stylesheet_document(),
             state.workspace(),
             self.prefix_lists,
@@ -851,14 +886,13 @@ impl<R: Resolver> Compiler<R> {
     fn compile_top_level(
         &self,
         node: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
         precedence: usize,
         forward: bool,
         state: &mut CompileState,
         depth: usize,
     ) -> Result<()> {
         if is_exslt_function_declaration(node, self.prefix_lists)? {
-            return self.compile_exslt_function(node, base_uri, precedence, forward, state, depth);
+            return self.compile_exslt_function(node, precedence, forward, state, depth);
         }
         if node.tag_name().namespace() != Some(XSLT_NS) {
             if node.tag_name().namespace().is_some() || forward {
@@ -874,7 +908,7 @@ impl<R: Resolver> Compiler<R> {
         }
         match node.tag_name().name() {
             "template" => {
-                self.compile_template(node, base_uri, precedence, forward, state, depth)?;
+                self.compile_template(node, precedence, forward, state, depth)?;
             }
             "variable" | "param" => {
                 let variable = compile_variable(
@@ -883,7 +917,7 @@ impl<R: Resolver> Compiler<R> {
                         forward,
                         depth,
                         state.budget.recursion_depth,
-                        base_uri,
+                        state.static_bases(),
                         state.current_stylesheet_document(),
                         state.workspace(),
                         self.prefix_lists,
@@ -907,7 +941,7 @@ impl<R: Resolver> Compiler<R> {
             "strip-space" | "preserve-space" => {
                 state.add_whitespace_declaration(node, precedence)?;
             }
-            "key" => state.add_key_declaration(node, base_uri)?,
+            "key" => state.add_key_declaration(node)?,
             "decimal-format" => {
                 // XSLT 1.0 section 12.3 defines xsl:decimal-format as EMPTY.
                 // https://www.w3.org/TR/1999/REC-xslt-19991116#format-number
@@ -945,7 +979,7 @@ impl<R: Resolver> Compiler<R> {
                     forward,
                     depth,
                     state.budget.recursion_depth,
-                    base_uri,
+                    state.static_bases(),
                     state.current_stylesheet_document(),
                     state.workspace(),
                     self.prefix_lists,
@@ -1020,6 +1054,8 @@ pub struct Stylesheet {
     pub(crate) templates: Arc<[Template]>,
     pub(crate) named_template_index: Arc<HashMap<ExpandedName, usize>>,
     pub(crate) globals: Arc<[GlobalVariable]>,
+    /// The names [`Self::globals`] bind.
+    pub(crate) global_names: Arc<HashSet<ExpandedName>>,
     pub(crate) output: OutputDefinition,
     pub(crate) whitespace: Arc<[(NameTest, bool, usize, usize)]>,
     pub(crate) keys: Arc<[KeyDeclaration]>,
@@ -1095,7 +1131,23 @@ pub(crate) struct Variable {
     pub name: ExpandedName,
     pub select: Option<Expression>,
     pub content: InstructionSequence,
-    pub base_uri: Option<String>,
+    pub base_uri: StaticBase,
+}
+
+/// The static base URI of a creating instruction (XSLT 1.0 section 3.2) and
+/// the number of `xml:base` values it was resolved from, which an `xml:base`
+/// refining it in the result continues.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StaticBase {
+    /// Shared by every instruction under the same declaration, and charged once.
+    pub uri: Option<Arc<str>>,
+    pub components: usize,
+}
+
+impl StaticBase {
+    pub(crate) fn as_deref(&self) -> Option<&str> {
+        self.uri.as_deref()
+    }
 }
 /// The in-scope namespace bindings of an expression, indexed by prefix once
 /// so that evaluating it resolves each prefix by binary search rather than
@@ -1148,12 +1200,25 @@ pub(crate) struct Expression {
     /// Engine form prepared under the compile budget. Text created during execution is
     /// prepared per evaluation instead, after its workspace is admitted.
     pub(crate) prepared: Option<PreparedXPath>,
+    /// Whether `document()` is in the expression's function library: an
+    /// `xpointer()` fragment pointer is evaluated without it.
+    pub(crate) reads_documents: bool,
+    /// Whether the last namespace binding is the one the engine generated
+    /// for the expression's deferred extension calls, rather than one the
+    /// stylesheet declared.
+    pub(crate) generated_extension_binding: bool,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Pattern {
     pub source: String,
     pub namespaces: Vec<(String, String)>,
     pub matches_attributes: bool,
+    /// Static base of the element declaring the pattern, which a
+    /// `document()` in its predicates resolves against (XSLT 1.0 section
+    /// 12.1).
+    pub static_base_uri: Option<Arc<str>>,
+    /// The stylesheet document declaring the pattern.
+    pub(crate) stylesheet_document: StylesheetDocumentId,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Sort {
@@ -1176,7 +1241,11 @@ pub(crate) enum Instruction {
     LiteralElement {
         // XSLT 1.0 section 3.2 assigns a constructed node the base URI of its creating
         // stylesheet instruction: https://www.w3.org/TR/1999/REC-xslt-19991116#base-uri
-        base_uri: Option<String>,
+        base_uri: StaticBase,
+        /// The base before the element's own `xml:base`, which an attribute
+        /// set writing `xml:base` refines; kept only when the element both
+        /// declares `xml:base` and uses attribute sets.
+        outer_base: Option<StaticBase>,
         name: ExpandedName,
         prefix: Option<String>,
         attributes: Vec<LiteralAttribute>,
@@ -1214,16 +1283,16 @@ pub(crate) enum Instruction {
     },
     CopyOf {
         select: Expression,
-        base_uri: Option<String>,
+        base_uri: StaticBase,
     },
     Copy {
-        base_uri: Option<String>,
+        base_uri: StaticBase,
         body: InstructionSequence,
         attribute_sets: Vec<ExpandedName>,
     },
     Element {
         // Computed and literal result elements share the same creating-instruction rule.
-        base_uri: Option<String>,
+        base_uri: StaticBase,
         name: AttributeValueTemplate,
         namespace: Option<AttributeValueTemplate>,
         namespaces: Vec<(String, String)>,
@@ -1261,7 +1330,7 @@ pub(crate) enum Instruction {
     FunctionResult {
         select: Option<Expression>,
         content: InstructionSequence,
-        base_uri: Option<String>,
+        base_uri: StaticBase,
     },
 }
 
@@ -1273,6 +1342,17 @@ pub(crate) struct LiteralAttribute {
 }
 #[derive(Debug, Clone)]
 pub(crate) struct AttributeValueTemplate(pub Vec<AvtPart>);
+
+impl AttributeValueTemplate {
+    /// Whether the template's value is its text: no expression, and no
+    /// doubled brace, which would leave one brace in the literal.
+    pub(crate) fn is_its_text(&self) -> bool {
+        self.0.iter().all(|part| match part {
+            AvtPart::Literal(text) => !text.contains(['{', '}']),
+            AvtPart::Expression(_) => false,
+        })
+    }
+}
 #[derive(Debug, Clone)]
 pub(crate) enum AvtPart {
     Literal(String),
@@ -1340,39 +1420,19 @@ pub(crate) enum NamespaceTest {
 }
 
 impl Expression {
+    /// An expression on `node`, whose static base URI is `static_base_uri`.
     fn new(
         source: &str,
         node: roxmltree::Node<'_, '_>,
-        static_base_uri: Option<&str>,
+        static_base_uri: Option<Arc<str>>,
         stylesheet_document: StylesheetDocumentId,
         max_depth: usize,
         workspace: CompileWorkspace<'_>,
     ) -> Result<Self> {
         workspace.retain(namespace_copy_bytes(node, true, workspace)?)?;
-        Self::new_with_namespaces(
-            source,
-            node,
-            Arc::new(NamespaceBindings::new(namespaces(node))),
-            static_base_uri,
-            stylesheet_document,
-            max_depth,
-            workspace,
-        )
-    }
-
-    fn new_with_namespaces(
-        source: &str,
-        node: roxmltree::Node<'_, '_>,
-        namespaces: Arc<NamespaceBindings>,
-        static_base_uri: Option<&str>,
-        stylesheet_document: StylesheetDocumentId,
-        max_depth: usize,
-        workspace: CompileWorkspace<'_>,
-    ) -> Result<Self> {
-        let static_base_uri = effective_base_uri(node, static_base_uri).map(Arc::from);
         Self::new_with_namespaces_and_base(
             source,
-            namespaces,
+            Arc::new(NamespaceBindings::new(namespaces(node))),
             static_base_uri,
             stylesheet_document,
             max_depth,
@@ -1416,16 +1476,24 @@ impl Expression {
             stylesheet_document,
             variable_references,
             prepared: Some(prepared),
+            reads_documents: true,
+            generated_extension_binding: false,
         })
     }
 
+    /// An expression over `source` in this one's context, its function
+    /// library and namespace bindings included.
     pub(crate) fn derived(&self, source: impl Into<String>) -> Self {
-        Self::from_parts(
-            source.into(),
-            self.namespaces.clone(),
-            self.static_base_uri.clone(),
-            self.stylesheet_document,
-        )
+        Self {
+            reads_documents: self.reads_documents,
+            generated_extension_binding: self.generated_extension_binding,
+            ..Self::from_parts(
+                source.into(),
+                self.namespaces.clone(),
+                self.static_base_uri.clone(),
+                self.stylesheet_document,
+            )
+        }
     }
 
     pub(crate) fn generated(source: impl Into<String>, namespaces: Vec<(String, String)>) -> Self {
@@ -1435,6 +1503,17 @@ impl Expression {
             None,
             StylesheetDocumentId::PRINCIPAL,
         )
+    }
+
+    /// The expression of an `xpointer()` fragment pointer. Its function
+    /// library is `XPath`'s (`XPointer` `xpointer()` scheme, section 5.4), so it has
+    /// no `document()`: a pointer selects within the document it was read from.
+    /// <https://www.w3.org/TR/xptr-xpointer/#xpointer-functions>
+    pub(crate) fn fragment_pointer(source: impl Into<String>) -> Self {
+        Self {
+            reads_documents: false,
+            ..Self::generated(source, Vec::new())
+        }
     }
 
     fn from_parts(
@@ -1451,6 +1530,8 @@ impl Expression {
             static_base_uri,
             stylesheet_document,
             prepared: None,
+            reads_documents: true,
+            generated_extension_binding: false,
         }
     }
 }
@@ -1567,9 +1648,21 @@ fn is_lexical_qname(value: &str) -> bool {
     is_ncname(first) && parts.next().is_none_or(is_ncname) && parts.next().is_none()
 }
 impl Pattern {
+    /// The expression of one of this pattern's branches, in the pattern's
+    /// context: its namespaces, static base and stylesheet document.
+    pub(crate) fn branch_expression(&self, source: String) -> Expression {
+        Expression::from_parts(
+            source,
+            Arc::new(NamespaceBindings::new(self.namespaces.clone())),
+            self.static_base_uri.clone(),
+            self.stylesheet_document,
+        )
+    }
+
     fn new(
         source: &str,
         node: roxmltree::Node<'_, '_>,
+        (static_base_uri, stylesheet_document): (Option<Arc<str>>, StylesheetDocumentId),
         workspace: CompileWorkspace<'_>,
     ) -> Result<Self> {
         let validation_workspace = workspace.pending_source(source, node);
@@ -1605,12 +1698,15 @@ impl Pattern {
             source: source.to_owned(),
             namespaces,
             matches_attributes,
+            static_base_uri,
+            stylesheet_document,
         })
     }
 
     fn template_branches(
         source: &str,
         node: roxmltree::Node<'_, '_>,
+        context: &(Option<Arc<str>>, StylesheetDocumentId),
         workspace: CompileWorkspace<'_>,
     ) -> Result<Vec<Self>> {
         let count = split_pattern_branches(source).count();
@@ -1621,7 +1717,12 @@ impl Pattern {
         workspace.retain(bytes)?;
         let mut patterns = Vec::with_capacity(count);
         for branch in split_pattern_branches(source) {
-            patterns.push(Self::new(trim_xml_whitespace(branch), node, workspace)?);
+            patterns.push(Self::new(
+                trim_xml_whitespace(branch),
+                node,
+                context.clone(),
+                workspace,
+            )?);
         }
         Ok(patterns)
     }
@@ -1881,6 +1982,10 @@ fn strip_id_key_pattern<'a>(
     Ok(Some(branch[close + 1..].trim_matches(is_xml_whitespace)))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the path separator is taken only after a peek found it"
+)]
 fn validate_pattern_steps(source: &str) -> Option<()> {
     if trim_xml_whitespace(source).is_empty() {
         return None;
@@ -2112,6 +2217,11 @@ fn alias_namespace(node: roxmltree::Node<'_, '_>, prefix: &str) -> Result<Option
     if prefix == "#default" {
         return Ok(node.lookup_namespace_uri(None).map(str::to_owned));
     }
+    // Namespaces in XML 1.0 section 3: the prefix xml is bound by
+    // definition, with no declaration the parser would report.
+    if prefix == "xml" {
+        return Ok(Some("http://www.w3.org/XML/1998/namespace".to_owned()));
+    }
     node.lookup_namespace_uri(Some(prefix))
         .map(|uri| Some(uri.to_owned()))
         .ok_or_else(|| Error::Static(format!("namespace-alias prefix {prefix} is not bound")))
@@ -2197,10 +2307,36 @@ struct CompileState {
     xpath_owned_bytes: Cell<usize>,
     xpath_slots: Cell<usize>,
     parse_work: ParseWork,
+    /// The static bases of each module document open for compilation, innermost last.
+    static_bases: Vec<Rc<StaticBases>>,
+    /// The `xml:base` values the principal's base URI already resolved.
+    principal_base_components: usize,
     precedence: usize,
     order: usize,
 }
 impl CompileState {
+    /// The `xml:base` values the base URI of the document being compiled
+    /// already resolved: the principal's, or none for a fetched module, whose
+    /// base is its own URI.
+    fn document_base_components(&self) -> usize {
+        if self.current_stylesheet_document() == StylesheetDocumentId::PRINCIPAL {
+            self.principal_base_components
+        } else {
+            0
+        }
+    }
+
+    /// The static bases of the module document being compiled.
+    fn static_bases(&self) -> Rc<StaticBases> {
+        self.static_bases.last().cloned().unwrap_or_default()
+    }
+
+    /// The static base URI of `node`, in the module document being compiled.
+    fn static_base(&self, node: roxmltree::Node<'_, '_>) -> StaticBase {
+        self.static_bases
+            .last()
+            .map_or_else(StaticBase::default, |bases| bases.of(node))
+    }
     fn workspace(&self) -> CompileWorkspace<'_> {
         CompileWorkspace {
             limit: self.budget.owned_bytes,
@@ -2237,7 +2373,9 @@ impl CompileState {
             owned_bytes: 0,
             xpath_owned_bytes: Cell::new(0),
             xpath_slots: Cell::new(0),
-            parse_work: ParseWork::new(budget.parse_work_bytes),
+            parse_work: ParseWork::of(budget.parse_work_bytes, budget.xml_base, budget.work_bytes),
+            static_bases: Vec::new(),
+            principal_base_components: 0,
             precedence: 0,
             order: 0,
         }
@@ -2281,11 +2419,7 @@ impl CompileState {
         self.prepaid_module_passes.insert(document_id, next);
         Ok(())
     }
-    fn charge_local_module_ir(
-        &mut self,
-        target: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
-    ) -> Result<()> {
+    fn charge_local_module_ir(&mut self, target: roxmltree::Node<'_, '_>) -> Result<()> {
         let document_id = self.current_stylesheet_document();
         let key = (document_id, target.id());
         let previous = self.local_module_uses.get(&key).copied();
@@ -2303,7 +2437,6 @@ impl CompileState {
         {
             self.charge_owned(estimate_compiled_owned_bytes_for_nodes(
                 target.descendants(),
-                base_uri,
             ))?;
         }
         if previous.is_none() {
@@ -2318,6 +2451,10 @@ impl CompileState {
     fn remaining_owned_bytes(&self) -> usize {
         self.workspace().remaining()
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "only workspace charged before is released, which the count holds"
+    )]
     fn release_owned(&mut self, amount: usize) {
         self.owned_bytes = self
             .owned_bytes
@@ -2409,11 +2546,7 @@ impl CompileState {
         Ok(())
     }
 
-    fn add_key_declaration(
-        &mut self,
-        node: roxmltree::Node<'_, '_>,
-        base_uri: Option<&str>,
-    ) -> Result<()> {
+    fn add_key_declaration(&mut self, node: roxmltree::Node<'_, '_>) -> Result<()> {
         // XSLT 1.0 section 12.2 defines xsl:key with an EMPTY content model.
         // https://www.w3.org/TR/1999/REC-xslt-19991116#key
         require_empty_instruction(node)?;
@@ -2431,11 +2564,19 @@ impl CompileState {
         )?;
         self.keys.push(KeyDeclaration {
             name: required_qname_attr(node, "name")?,
-            match_pattern: Pattern::new(match_pattern, node, self.workspace())?,
+            match_pattern: Pattern::new(
+                match_pattern,
+                node,
+                (
+                    self.static_base(node).uri,
+                    self.current_stylesheet_document(),
+                ),
+                self.workspace(),
+            )?,
             use_expression: Expression::new(
                 use_expression,
                 node,
-                base_uri,
+                self.static_base(node).uri,
                 self.current_stylesheet_document(),
                 self.budget.recursion_depth,
                 self.workspace(),
@@ -2444,15 +2585,31 @@ impl CompileState {
         Ok(())
     }
 
-    fn cache_module_document(
+    fn cache_module_document<R: super::Resolver + ?Sized>(
         &mut self,
         resource: &Arc<ResolvedResource>,
         document_id: StylesheetDocumentId,
+        resolver: &R,
     ) -> Result<()> {
         self.charge_owned(module_document_cache_entry_bytes())?;
         let source = resource_source(resource, self)?;
+        // The resolver's XML input rules run within what compiling still has,
+        // and their passes are its parser work.
+        let admitted = resolver.admit_xml(
+            source.as_str(),
+            super::XmlAdmissionLimits {
+                parse_work_bytes: self.parse_work.remaining(),
+                owned_bytes: self.remaining_owned_bytes(),
+            },
+        );
+        self.parse_work.charge_reported(admitted)?;
         let document =
-            parse_semantic_document_metered(source.as_str(), Some(&resource.canonical_uri), self)?;
+            // A fetched module's base is its own URI, which no xml:base resolved.
+            parse_semantic_document_metered(
+                source.as_str(),
+                (Some(&resource.canonical_uri), 0),
+                self,
+            )?;
         self.module_documents.insert(
             document_id,
             ModuleDocument {
@@ -2580,6 +2737,34 @@ impl CompileState {
             .collect())
     }
 
+    /// The names the globals bind, each once, charged as kept: a dynamic
+    /// evaluation looks a name up here rather than scanning the globals.
+    fn global_names(&mut self) -> Result<HashSet<ExpandedName>> {
+        let index_bytes = self.globals.iter().fold(
+            self.globals
+                .len()
+                .saturating_mul(hash_entry_storage::<ExpandedName, ()>()),
+            |total, global| {
+                total
+                    .saturating_add(global.variable.name.local.len())
+                    .saturating_add(
+                        global
+                            .variable
+                            .name
+                            .namespace
+                            .as_ref()
+                            .map_or(0, String::len),
+                    )
+            },
+        );
+        self.charge_owned(index_bytes)?;
+        Ok(self
+            .globals
+            .iter()
+            .map(|global| global.variable.name.clone())
+            .collect())
+    }
+
     fn finish(mut self) -> Result<Stylesheet> {
         let named_template_index = self.named_template_index()?;
         let key_name_workspace = self
@@ -2622,6 +2807,7 @@ impl CompileState {
         self.release_owned(global_validation_workspace);
         global_validation?;
         let function_names = self.function_names()?;
+        let global_names = self.global_names()?;
         let named_alias_count = self
             .namespace_aliases
             .iter()
@@ -2657,6 +2843,7 @@ impl CompileState {
             templates: self.templates.into(),
             named_template_index: Arc::new(named_template_index),
             globals: self.globals.into(),
+            global_names: Arc::new(global_names),
             output: self.output,
             whitespace: self.whitespace.into(),
             keys: self.keys.into(),
@@ -2884,16 +3071,12 @@ fn validate_attribute_sets_in_sequence(
     Ok(())
 }
 
-fn estimate_compiled_owned_bytes(
-    document: &roxmltree::Document<'_>,
-    module_base_uri: Option<&str>,
-) -> usize {
-    estimate_compiled_owned_bytes_for_nodes(document.descendants(), module_base_uri)
+fn estimate_compiled_owned_bytes(document: &roxmltree::Document<'_>) -> usize {
+    estimate_compiled_owned_bytes_for_nodes(document.descendants())
 }
 
 fn estimate_compiled_owned_bytes_for_nodes<'nodes, 'input: 'nodes>(
     nodes: impl Iterator<Item = roxmltree::Node<'nodes, 'input>>,
-    module_base_uri: Option<&str>,
 ) -> usize {
     nodes.fold(0usize, |total, node| {
         // Compilation retains both a normalized semantic node and, conservatively, one IR
@@ -2919,39 +3102,14 @@ fn estimate_compiled_owned_bytes_for_nodes<'nodes, 'input: 'nodes>(
                     .saturating_add(namespace.name().map_or(0, str::len))
                     .saturating_add(namespace.uri().len())
             });
-            let expression_count = node.attributes().fold(0usize, |count, attribute| {
-                count.saturating_add(
-                    1usize.saturating_add(
-                        attribute
-                            .value()
-                            .bytes()
-                            .filter(|byte| *byte == b'{')
-                            .count(),
-                    ),
-                )
-            });
             // XPath namespace snapshots are charged at their actual construction sites, not
             // once per element: patterns copy them and expressions may share them through Arc.
-            // One shared Arc<str> is retained by all expressions compiled from this node. URL
-            // serialization may percent-encode every byte, so three times the lexical inputs is
-            // a conservative pre-allocation bound that requires no unmetered URI construction.
-            let expression_base_uri_bytes = if expression_count != 0 {
-                node.ancestors()
-                    .filter(roxmltree::Node::is_element)
-                    .filter_map(|ancestor| {
-                        ancestor.attribute(("http://www.w3.org/XML/1998/namespace", "base"))
-                    })
-                    .map(str::len)
-                    .fold(module_base_uri.map_or(0, str::len), usize::saturating_add)
-                    .saturating_mul(3)
-            } else {
-                0
-            };
+            // Static base URIs are shared too, one string per module and per xml:base
+            // declaration, charged once when the module's static bases are resolved.
             structural_bytes
                 .saturating_add(name_bytes)
                 .saturating_add(attribute_bytes)
                 .saturating_add(namespace_bytes)
-                .saturating_add(expression_base_uri_bytes)
         } else {
             structural_bytes.saturating_add(node.text().map_or(0, str::len))
         };
@@ -3015,9 +3173,9 @@ fn with_compiler_document<T>(
 ) -> Result<T> {
     with_frontend_document(xml, state, |document, state| {
         // A full-document estimate prepays one IR copy for every embedded subtree.
-        state.charge_owned(estimate_compiled_owned_bytes(document, base_uri))?;
+        state.charge_owned(estimate_compiled_owned_bytes(document))?;
         state.record_prepaid_module_pass()?;
-        compile(document, state)
+        with_static_bases(document, base_uri, state, |state| compile(document, state))
     })
 }
 
@@ -3060,6 +3218,10 @@ impl CompileWorkspace<'_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "only XPath storage reserved before is released, which the count holds"
+    )]
     fn release(self, bytes: usize) {
         self.retained.set(
             self.retained
@@ -3073,6 +3235,10 @@ impl CompileWorkspace<'_> {
         self.limit - self.occupied - self.retained.get()
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "module compilation precharged the attribute source this reads"
+    )]
     fn pending_source(self, source: &str, node: roxmltree::Node<'_, '_>) -> Self {
         // Module IR precharges attribute values. Only a borrowed slice of this node's attribute
         // may reuse its own future source allocation; generated defaults receive no credit.
@@ -3097,6 +3263,7 @@ impl CompileWorkspace<'_> {
         }
     }
 
+    #[expect(clippy::expect_used, reason = "formatting to a String cannot fail")]
     fn static_error(self, arguments: std::fmt::Arguments<'_>) -> Error {
         use std::fmt::Write;
         struct Length(usize);
@@ -3254,7 +3421,9 @@ struct CompileContext<'a> {
     max_depth: usize,
     workspace: CompileWorkspace<'a>,
     inside_function: bool,
-    static_base_uri: Option<Arc<str>>,
+    /// The module document's base URI and its `xml:base` declarations,
+    /// already resolved: the only copy of each URI the compile holds.
+    static_bases: Rc<StaticBases>,
     stylesheet_document: StylesheetDocumentId,
     namespace_snapshot: NamespaceSnapshot,
     base_uri_snapshot: BaseUriSnapshot,
@@ -3280,6 +3449,10 @@ impl LocalBindingIndex<'_> {
         }
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the map's old capacity was charged when it grew"
+    )]
     fn reserve_outer_slot(&mut self) -> Result<()> {
         if self.entries.len() < self.entries.capacity() {
             return Ok(());
@@ -3314,6 +3487,10 @@ impl LocalBindingIndex<'_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the parent's entry is inserted just before it is looked up"
+    )]
     fn insert(&mut self, parent: roxmltree::NodeId, name: &ExpandedName) -> Result<()> {
         if !self.entries.contains_key(&parent) {
             self.reserve_outer_slot()?;
@@ -3368,6 +3545,10 @@ fn reconcile_compile_reservation(
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the set's old capacity was charged when it grew"
+)]
 fn reserve_compile_hash_set_slot(
     names: &mut HashSet<ExpandedName>,
     workspace: CompileWorkspace<'_>,
@@ -3409,7 +3590,7 @@ impl<'a> CompileContext<'a> {
         forward: bool,
         depth: usize,
         max_depth: usize,
-        static_base_uri: Option<&str>,
+        static_bases: Rc<StaticBases>,
         stylesheet_document: StylesheetDocumentId,
         workspace: CompileWorkspace<'a>,
         prefix_lists: UnboundPrefixLists,
@@ -3422,7 +3603,7 @@ impl<'a> CompileContext<'a> {
             max_depth,
             workspace,
             inside_function: false,
-            static_base_uri: static_base_uri.map(Arc::from),
+            static_bases,
             stylesheet_document,
             namespace_snapshot: Rc::new(RefCell::new(None)),
             base_uri_snapshot: Rc::new(RefCell::new(None)),
@@ -3441,6 +3622,21 @@ impl<'a> CompileContext<'a> {
     fn inside_function(mut self) -> Self {
         self.inside_function = true;
         self
+    }
+
+    /// The static base URI of `node` (XSLT 1.0 section 12.1), shared with every
+    /// other instruction under the same declaration.
+    fn static_base(&self, node: roxmltree::Node<'_, '_>) -> StaticBase {
+        self.static_bases.of(node)
+    }
+
+    /// The context a pattern of `node` evaluates its predicates in: the
+    /// node's static base and its stylesheet document.
+    fn pattern_context(
+        &self,
+        node: roxmltree::Node<'_, '_>,
+    ) -> (Option<Arc<str>>, StylesheetDocumentId) {
+        (self.static_base(node).uri, self.stylesheet_document)
     }
 
     fn expression(&self, source: &str, node: roxmltree::Node<'_, '_>) -> Result<Expression> {
@@ -3464,7 +3660,7 @@ impl<'a> CompileContext<'a> {
         {
             base_uri.clone()
         } else {
-            let base_uri = effective_base_uri(node, self.static_base_uri.as_deref()).map(Arc::from);
+            let base_uri = self.static_base(node).uri;
             *base_snapshot = Some((node.id(), base_uri.clone()));
             base_uri
         };
@@ -3566,15 +3762,17 @@ fn resource_source(resource: &ResolvedResource, state: &mut CompileState) -> Res
     Ok(source)
 }
 
+/// The semantic document of `xml`, whose base URI `base_uri` already resolved
+/// `base_components` `xml:base` values.
 fn parse_semantic_document_metered(
     xml: &str,
-    base_uri: Option<&str>,
+    (base_uri, base_components): (Option<&str>, usize),
     state: &mut CompileState,
 ) -> Result<Document> {
     let projected_bytes = with_frontend_document(xml, state, |parsed, _state| {
         Ok(xml
             .len()
-            .saturating_add(estimate_compiled_owned_bytes(parsed, base_uri))
+            .saturating_add(estimate_compiled_owned_bytes(parsed))
             .saturating_add(
                 base_uri
                     .map_or(0, str::len)
@@ -3584,14 +3782,46 @@ fn parse_semantic_document_metered(
     state.charge_owned(projected_bytes)?;
     let parser_workspace = parser_workspace_bytes(xml);
     state.charge_owned(parser_workspace)?;
+    // The tree may grow past its projection into what the compile has left,
+    // as the copy of an inherited base URI each node keeps can. All three were
+    // admitted by the compile's limit, so their sum fits it.
+    let limit = projected_bytes + parser_workspace + state.remaining_owned_bytes();
     let document = Document::parse_iterative_bounded(
         xml,
-        base_uri,
-        ParseBudget::UNBOUNDED,
+        (base_uri, base_components),
+        ParseBudget::UNBOUNDED.with_owned_bytes(limit),
         &mut state.parse_work,
     );
     state.release_owned(parser_workspace);
-    document
+    // What the tree holds past its projection is the compile's to hold; a
+    // tree past the limit is refused as the compile's own charge refuses it.
+    match document {
+        Ok(document) => {
+            if let Some(excess) = document.retained_bytes().checked_sub(projected_bytes) {
+                state.charge_owned(excess)?;
+            }
+            Ok(document)
+        }
+        Err(Error::Budget {
+            kind: BudgetKind::OwnedBytes,
+            actual,
+            limit: refused,
+        }) => {
+            // A refusal past the projection is charged as the compile's own;
+            // one that reports less (a buffer the parser could not grow
+            // reports the capacity it asked for) is the parser's error as is.
+            if let Some(excess) = actual.checked_sub(projected_bytes) {
+                state.charge_owned(excess)?;
+            }
+            // The charge fit, so the refusal was the parser's own storage.
+            Err(Error::Budget {
+                kind: BudgetKind::OwnedBytes,
+                limit: refused,
+                actual,
+            })
+        }
+        Err(error) => Err(error),
+    }
 }
 
 enum StylesheetModuleKind {
@@ -3724,22 +3954,274 @@ fn parse_stylesheet_version(version: &str) -> Result<f64> {
         .ok_or_else(|| Error::Static(format!("unsupported XSLT version {version}")))
 }
 
-fn effective_base_uri(node: roxmltree::Node<'_, '_>, module_base: Option<&str>) -> Option<String> {
-    let mut base = module_base.map(str::to_owned);
-    let mut ancestors = node
-        .ancestors()
-        .filter(roxmltree::Node::is_element)
-        .collect::<Vec<_>>();
-    ancestors.reverse();
-    for ancestor in ancestors {
-        if let Some(reference) = ancestor.attribute((XML_NS, "base")) {
-            base = Some(super::resolver::resolve_uri_reference(
-                base.as_deref(),
-                reference,
-            ));
+/// The effective base URI of each element of one module document that declares
+/// `xml:base`, with the `xml:base` values it resolved, its own included.
+///
+/// Built once when the document is opened for compilation, before any of its
+/// modules is requested, within the compile's XML Base limits; instructions and
+/// module references then read their static base from it rather than resolving
+/// the ancestor chain again for each one (XML Base section 4.2).
+#[derive(Debug, Default)]
+struct StaticBases {
+    entries: HashMap<roxmltree::NodeId, (Arc<str>, usize)>,
+    /// The module's own base URI, shared by every instruction without a declaration.
+    module_base: Option<Arc<str>>,
+    /// The `xml:base` values the module's own base URI was resolved from.
+    module_components: usize,
+    /// The table's own storage, released when the document's compilation ends;
+    /// a URI stays charged then only when a compiled instruction kept it.
+    owned_bytes: usize,
+}
+
+impl StaticBases {
+    fn resolve(
+        document: &roxmltree::Document<'_>,
+        module_base: Option<&str>,
+        state: &mut CompileState,
+    ) -> Result<Self> {
+        let declaring = document
+            .descendants()
+            .filter(|node| node.is_element() && node.attribute((XML_NS, "base")).is_some())
+            .count();
+        state.charge_owned(module_base.map_or(0, str::len))?;
+        // The document's own declarations continue the values its base resolved.
+        let mut bases = Self {
+            module_base: module_base.map(Arc::from),
+            module_components: state.document_base_components(),
+            ..Self::default()
+        };
+        if declaring == 0 {
+            return Ok(bases);
+        }
+        let table = declaring * hash_entry_storage::<roxmltree::NodeId, (Arc<str>, usize)>();
+        state.charge_owned(table)?;
+        bases.owned_bytes = table;
+        bases.entries.try_reserve(declaring).map_err(|error| {
+            Error::Static(format!("failed to reserve xml:base storage: {error}"))
+        })?;
+        // Depth first, each element's nearest declared base carried down to its
+        // children, so no declaration searches its ancestors again. The open
+        // frames are held in the workspace while the walk runs.
+        let mut frames = Vec::new();
+        let mut frames_owned = 0;
+        let walked = bases.walk(document, module_base, &mut frames, &mut frames_owned, state);
+        drop(frames);
+        state.release_owned(frames_owned);
+        walked?;
+        Ok(bases)
+    }
+
+    /// Resolves every `xml:base` of `document` in document order, keeping
+    /// the open elements' inherited bases in `frames`, whose storage
+    /// `frames_owned` counts.
+    fn walk<'a, 'input>(
+        &mut self,
+        document: &'a roxmltree::Document<'input>,
+        module_base: Option<&str>,
+        frames: &mut Vec<StaticBaseFrame<'a, 'input>>,
+        frames_owned: &mut usize,
+        state: &mut CompileState,
+    ) -> Result<()> {
+        push_frame(
+            frames,
+            (document.root().children(), None),
+            frames_owned,
+            state,
+        )?;
+        while let Some((children, inherited)) = frames.last_mut() {
+            let Some(element) = children.next() else {
+                frames.pop();
+                continue;
+            };
+            if !element.is_element() {
+                continue;
+            }
+            let inherited = inherited.clone();
+            let declared = element.attribute((XML_NS, "base"));
+            let computed = match declared {
+                Some(reference) => computed_literal_xml_base(element, reference)?,
+                None => false,
+            };
+            let own = match declared {
+                // A literal result element's xml:base whose value is computed
+                // gives the result element its base when it is evaluated; the
+                // stylesheet element keeps the base it inherits.
+                Some(_) if computed => inherited,
+                Some(reference) => Some(self.resolve_declaration(
+                    element.id(),
+                    reference,
+                    inherited.as_ref(),
+                    module_base,
+                    state,
+                )?),
+                None => inherited,
+            };
+            push_frame(frames, (element.children(), own), frames_owned, state)?;
+        }
+        Ok(())
+    }
+
+    /// Resolves the `xml:base` `reference` of `element` against the base it
+    /// inherits, records it, and returns it for the element's children.
+    fn resolve_declaration(
+        &mut self,
+        element: roxmltree::NodeId,
+        reference: &str,
+        inherited: Option<&(Arc<str>, usize)>,
+        module_base: Option<&str>,
+        state: &mut CompileState,
+    ) -> Result<(Arc<str>, usize)> {
+        let (base, inherited_components) = match inherited {
+            Some((base, components)) => (Some(&**base), *components),
+            None => (module_base, self.module_components),
+        };
+        let components = ParseWork::refined_xml_base_components(
+            inherited_components,
+            state.budget.xml_base.components,
+        )?;
+        // Admitted before the URI is built, then settled to its length.
+        let bound = super::resolver::resolved_uri_bound(base, reference)
+            .ok_or_else(|| state.workspace().overflow())?;
+        state.charge_owned(bound)?;
+        let resolved = state
+            .parse_work
+            .resolve_xml_base(base, reference, components)
+            .and_then(|resolved| match resolved.len().checked_sub(bound) {
+                None => {
+                    state.release_owned(bound - resolved.len());
+                    Ok(resolved)
+                }
+                Some(excess) => state.charge_owned(excess).map(|()| resolved),
+            });
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                state.release_owned(bound);
+                return Err(error);
+            }
+        };
+        // The shared copy is made while the resolved string still holds the
+        // URI: both are charged for that moment, then the string's charge
+        // goes with it and the copy keeps the URI's.
+        if let Err(error) = state.charge_owned(resolved.len()) {
+            state.release_owned(resolved.len());
+            return Err(error);
+        }
+        let copied = resolved.len();
+        let entry = (Arc::<str>::from(resolved), components);
+        state.release_owned(copied);
+        self.entries
+            .insert(element, (Arc::clone(&entry.0), components));
+        Ok(entry)
+    }
+
+    /// The entry of `node` or of its nearest ancestor that has one.
+    fn nearest(&self, node: roxmltree::Node<'_, '_>) -> Option<&(Arc<str>, usize)> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        node.ancestors()
+            .filter(roxmltree::Node::is_element)
+            .find_map(|ancestor| self.entries.get(&ancestor.id()))
+    }
+
+    /// The static base URI of `node` (XSLT 1.0 section 12.1): the one its own
+    /// or inherited `xml:base` gives it, or its module's, with the values it
+    /// was resolved from.
+    fn of(&self, node: roxmltree::Node<'_, '_>) -> StaticBase {
+        match self.nearest(node) {
+            Some((uri, components)) => StaticBase {
+                uri: Some(Arc::clone(uri)),
+                components: *components,
+            },
+            None => StaticBase {
+                uri: self.module_base.clone(),
+                components: self.module_components,
+            },
         }
     }
-    base
+}
+
+/// An open element of the static-base walk: its children still to visit and
+/// the nearest base they inherit.
+type StaticBaseFrame<'a, 'input> = (roxmltree::Children<'a, 'input>, Option<(Arc<str>, usize)>);
+
+/// Pushes `frame`, charging the walk's storage as it grows.
+fn push_frame<'a, 'input>(
+    frames: &mut Vec<StaticBaseFrame<'a, 'input>>,
+    frame: StaticBaseFrame<'a, 'input>,
+    frames_owned: &mut usize,
+    state: &mut CompileState,
+) -> Result<()> {
+    if frames.len() == frames.capacity() {
+        let additional = frames.capacity().max(4);
+        let bytes = additional * std::mem::size_of::<StaticBaseFrame<'a, 'input>>();
+        state.charge_owned(bytes)?;
+        *frames_owned += bytes;
+        frames.try_reserve_exact(additional).map_err(|error| {
+            Error::Static(format!("failed to reserve xml:base walk storage: {error}"))
+        })?;
+    }
+    frames.push(frame);
+    Ok(())
+}
+
+/// Whether `element`'s xml:base `reference` is an attribute value template of
+/// a literal result element whose value differs from its text: an element
+/// outside the XSLT namespace that is no top-level element (XSLT 1.0 sections
+/// 2.2 and 7.1.1) nor an extension element (section 14.1), whose text holds a
+/// brace (section 7.6.2), whether opening an expression or doubled as a
+/// literal one. An unbound prefix in an extension list is left to the
+/// element's compilation to report under the compiler's handling.
+fn computed_literal_xml_base(element: roxmltree::Node<'_, '_>, reference: &str) -> Result<bool> {
+    let top_level = element.parent_element().is_some_and(|parent| {
+        parent.has_tag_name((XSLT_NS, "stylesheet")) || parent.has_tag_name((XSLT_NS, "transform"))
+    });
+    Ok(element.tag_name().namespace() != Some(XSLT_NS)
+        && !top_level
+        && reference.contains(['{', '}'])
+        && !is_extension_element(element, UnboundPrefixLists::Ignore)?)
+}
+
+/// Opens `document` for compilation under `module_base`: its static bases are
+/// resolved first and are the current ones until `compile` returns.
+#[expect(
+    clippy::expect_used,
+    reason = "this function pushed the document's static bases before compiling and pops only them"
+)]
+fn with_static_bases<T>(
+    document: &roxmltree::Document<'_>,
+    module_base: Option<&str>,
+    state: &mut CompileState,
+    compile: impl FnOnce(&mut CompileState) -> Result<T>,
+) -> Result<T> {
+    let bases = StaticBases::resolve(document, module_base, state)?;
+    state.static_bases.push(Rc::new(bases));
+    let result = compile(state);
+    let bases = state
+        .static_bases
+        .pop()
+        .expect("the document's static bases were pushed before compilation");
+    // Every context sharing the table ends with the compilation that made it.
+    let mut released = bases.owned_bytes;
+    if let Ok(bases) = Rc::try_unwrap(bases) {
+        // A URI no compiled instruction kept is freed with the table.
+        let unkept = |uri: &Arc<str>| {
+            if Arc::strong_count(uri) == 1 {
+                uri.len()
+            } else {
+                0
+            }
+        };
+        released += bases.module_base.as_ref().map_or(0, unkept);
+        released += bases
+            .entries
+            .values()
+            .map(|(uri, _)| unkept(uri))
+            .sum::<usize>();
+    }
+    state.release_owned(released);
+    result
 }
 
 fn compile_parameterized_sequence(
@@ -3824,7 +4306,7 @@ fn compile_function_result(
         .attribute("select")
         .map(|value| context.expression(value, node))
         .transpose()?;
-    let base_uri = effective_base_uri(node, context.static_base_uri.as_deref());
+    let base_uri = context.static_base(node);
     let body = compile_sequence(node.children(), context)?;
     if select.is_some() && !body.is_empty() {
         return Err(Error::Static(
@@ -4050,7 +4532,7 @@ fn compile_element(
     context: &CompileContext<'_>,
 ) -> Result<Instruction> {
     Ok(Instruction::Element {
-        base_uri: effective_base_uri(node, context.static_base_uri.as_deref()),
+        base_uri: context.static_base(node),
         name: parse_avt(required_attr(node, "name")?, node, context)?,
         namespace: node
             .attribute("namespace")
@@ -4120,11 +4602,11 @@ fn compile_instruction(
             require_empty_instruction(node)?;
             Instruction::CopyOf {
                 select: context.expression(required_attr(node, "select")?, node)?,
-                base_uri: effective_base_uri(node, context.static_base_uri.as_deref()),
+                base_uri: context.static_base(node),
             }
         }
         "copy" => Instruction::Copy {
-            base_uri: effective_base_uri(node, context.static_base_uri.as_deref()),
+            base_uri: context.static_base(node),
             body: sequence()?,
             attribute_sets: qname_list_attr(node, "use-attribute-sets")?,
         },
@@ -4476,7 +4958,7 @@ fn compile_literal_element(
             uri: n.uri().to_owned(),
         })
         .collect();
-    let attribute_sets = node
+    let attribute_sets: Vec<ExpandedName> = node
         .attribute((XSLT_NS, "use-attribute-sets"))
         .map(|v| {
             v.split_ascii_whitespace()
@@ -4485,8 +4967,14 @@ fn compile_literal_element(
         })
         .transpose()?
         .unwrap_or_default();
+    // An attribute set's xml:base and the element's own write one attribute,
+    // so the set's refines the base the element is created under.
+    let outer_base = (node.attribute((XML_NS, "base")).is_some() && !attribute_sets.is_empty())
+        .then(|| node.parent().map(|parent| context.static_base(parent)))
+        .flatten();
     Ok(Instruction::LiteralElement {
-        base_uri: effective_base_uri(node, context.static_base_uri.as_deref()),
+        base_uri: context.static_base(node),
+        outer_base,
         name: ExpandedName::new(node.tag_name().namespace(), node.tag_name().name()),
         prefix,
         attributes,
@@ -4702,7 +5190,7 @@ fn compile_variable(
         .attribute("select")
         .map(|value| context.expression(value, node))
         .transpose()?;
-    let base_uri = effective_base_uri(node, context.static_base_uri.as_deref());
+    let base_uri = context.static_base(node);
     let body = compile_sequence(node.children(), context)?;
     if select.is_some() && !body.is_empty() {
         return Err(Error::Static(
@@ -4767,11 +5255,11 @@ fn compile_number(
             .transpose()?,
         count: node
             .attribute("count")
-            .map(|v| Pattern::new(v, node, context.workspace))
+            .map(|v| Pattern::new(v, node, context.pattern_context(node), context.workspace))
             .transpose()?,
         from: node
             .attribute("from")
-            .map(|v| Pattern::new(v, node, context.workspace))
+            .map(|v| Pattern::new(v, node, context.pattern_context(node), context.workspace))
             .transpose()?,
         level: level.into(),
         format: parse_avt(node.attribute("format").unwrap_or("1"), node, context)?,

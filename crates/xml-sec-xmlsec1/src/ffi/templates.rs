@@ -28,7 +28,7 @@ use super::strings::{
     xmlSecNodeX509CRL, xmlSecNodeX509Certificate, xmlSecNodeX509Data, xmlSecNodeX509Digest,
     xmlSecNodeX509IssuerName, xmlSecNodeX509IssuerSerial, xmlSecNodeX509SKI,
     xmlSecNodeX509SerialNumber, xmlSecNodeX509SubjectName, xmlSecNodeXPath, xmlSecNodeXPath2,
-    xmlSecNodeXPointer, xmlSecNsExcC14N, xmlSecXPath2Ns, xmlSecXPointerNs,
+    xmlSecNodeXPointer, xmlSecNsExcC14N, xmlSecXPath2Ns, xmlSecXPointerLegacyNs, xmlSecXPointerNs,
 };
 use super::transforms::XmlSecTransformKlass;
 use super::tree::{XmlDoc, XmlNode, c_text, name_for_report, nodes, xmlStrEqual};
@@ -2572,6 +2572,16 @@ pub(crate) unsafe extern "C" fn xmlSecTmplTransformAddXPointer(
         let here = here!("xmlSecTmplTransformAddXPointer");
         // SAFETY: `transform_node` is live.
         unsafe {
+            // The parser accepts the XPointer in the RFC 4051 namespace too,
+            // so one there is the Transform's XPointer already.
+            if present(
+                transform_node,
+                &xmlSecNodeXPointer,
+                &xmlSecXPointerLegacyNs,
+                here,
+            ) {
+                return -1;
+            }
             let node = add_once(
                 transform_node,
                 &xmlSecNodeXPointer,

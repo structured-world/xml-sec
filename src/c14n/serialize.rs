@@ -934,6 +934,7 @@ fn collect_start_tag_attributes<
                     AttributeValue::Owned(super::xml_base::resolve_uri_with_budget_in(
                         base.view()?,
                         raw,
+                        super::xml_base::UriMerge::C14nJoin,
                         output.xml_base_resolution,
                         output.scratch,
                     )?)

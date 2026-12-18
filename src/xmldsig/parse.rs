@@ -1027,7 +1027,11 @@ pub fn parse_signed_info_with_policy(
 ) -> Result<SignedInfo, ParseError> {
     parse_signed_info_with_xpath_budget(
         signed_info_node,
-        &mut transforms::XPathSignatureParseBudget::from_resources(&policy.resources, policy.xml),
+        &mut transforms::XPathSignatureParseBudget::from_resources(
+            &policy.resources,
+            policy.xml,
+            policy.transforms.xslt_stylesheet_semantics,
+        ),
         &policy.resources,
     )
 }
@@ -1518,6 +1522,10 @@ impl ReferenceLayoutFault<'_, '_> {
 
     /// Element names are attacker-sized, so a query-funded caller passes its
     /// storage and the diagnostic stays charged to it until the error is dropped.
+    #[expect(
+        clippy::expect_used,
+        reason = "a wrong-element fault was recorded by a failed element check, which fails again here"
+    )]
     fn diagnostic_in<'s, S: transforms::ParseStorage<'s>>(self, storage: &S) -> ParseError {
         match self {
             Self::Missing(element) => ParseError::MissingElement { element },
@@ -1801,6 +1809,10 @@ impl<'a> KeyInfoParsingSession<'a> {
         )
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "an overflowing sum was refused above, so the admitted sum is present"
+    )]
     fn admit_certificate(&mut self, der: &[u8]) -> Result<(), ParseError> {
         charge_embedded_key_candidate(&mut self.usage.embedded_candidates, self.resources)?;
         if der.len() > self.resources.max_external_resource_bytes {
@@ -2607,6 +2619,10 @@ fn parse_dsa_key_value(
     Ok(KeyValueInfo::Dsa { p, q, g, y })
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the child is taken only after a peek found it"
+)]
 fn parse_dh_key_value(
     node: Node<'_, '_>,
     bytes: &mut KeyValueBytes,
@@ -3098,6 +3114,10 @@ impl From<X509ChainBuildError> for ParseError {
 }
 
 /// Order an available certificate pool from a preselected signing certificate.
+#[expect(
+    clippy::expect_used,
+    reason = "the chain starts with the signing certificate and only grows"
+)]
 pub(crate) fn build_x509_certificate_chain_from(
     info: &X509DataInfo,
     signing_idx: usize,
@@ -3335,6 +3355,10 @@ fn check_path_request(
 #[expect(
     clippy::too_many_arguments,
     reason = "the pool, its read certificates, the terminal rule and the operation's execution"
+)]
+#[expect(
+    clippy::expect_used,
+    reason = "every candidate path starts with the signing certificate, and an empty cache entry is filled just before it is read"
 )]
 fn build_x509_certificate_paths(
     info: &impl X509DataSource,
@@ -3870,6 +3894,10 @@ pub(crate) fn x509_selector_categories_match_candidates<'a>(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the test names use only supported attribute types and strings"
+)]
 fn distinguished_names_equal(left: &str, right: &str) -> bool {
     super::pkix::CertificateSession::new(&crate::policy::ResourcePolicy::default())
         .names_equal(left, right)
@@ -4701,6 +4729,10 @@ fn ensure_charged_whitespace_text<'s, S: transforms::ParseStorage<'s>>(
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "tests use trusted XML fixtures")]
+#[expect(
+    clippy::expect_used,
+    reason = "the XML and certificate fixtures parse; an unexpected outcome is the test's failure"
+)]
 mod tests {
     #[test]
     fn replay_layout_admits_ignored_siblings_under_current_work() {
