@@ -103,6 +103,11 @@ pub(crate) struct RunBudget {
     pub(crate) key_candidates: policy::KeyCandidates,
     /// Octets handed to the XML parser, of `max_xml_parse_work_bytes`.
     pub(crate) xml_parse: usize,
+    /// Octets the run's stylesheets resolved `xml:base` values into, of
+    /// `max_xml_base_resolution_bytes`.
+    pub(crate) xml_base: usize,
+    /// How the core ended the run's external reads, handed to its next part.
+    pub(crate) reads_ended: xml_sec::xmldsig::ReadsEnded,
     /// `XPath` expressions evaluated, of `max_xpath_expressions`.
     pub(crate) xpath_expressions: usize,
     /// What the run's stylesheets spent of `max_xslt_work`, kind by kind,
@@ -316,6 +321,8 @@ pub(crate) unsafe fn run_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spent {
             base64_output: run.base64_output,
             external_resources: run.external_resources,
             xml_parse: run.xml_parse,
+            xml_base: run.xml_base,
+            reads_ended: run.reads_ended,
             xpath_expressions: run.xpath_expressions,
             xslt: run.xslt,
             key_establishment: run.key_establishment,
@@ -381,6 +388,13 @@ pub(crate) unsafe fn charge_key_info(
             Limit {
                 name: "max_xml_parse_work_bytes",
                 max: resources.max_xml_parse_work_bytes,
+            },
+        ),
+        (
+            spent.xml_base,
+            Limit {
+                name: "max_xml_base_resolution_bytes",
+                max: resources.max_xml_base_resolution_bytes,
             },
         ),
         (
@@ -456,6 +470,11 @@ pub(crate) unsafe fn leave_unspent(
             spent.xml_parse,
         ),
         (
+            &mut resources.max_xml_base_resolution_bytes,
+            "max_xml_base_resolution_bytes",
+            spent.xml_base,
+        ),
+        (
             &mut resources.max_xpath_expressions,
             "max_xpath_expressions",
             spent.xpath_expressions,
@@ -494,6 +513,8 @@ pub(crate) unsafe fn take_spent(ctx: *mut XmlSecTransformCtx, spent: policy::Spe
     run.base64_output = spent.base64_output;
     run.external_resources = spent.external_resources;
     run.xml_parse = spent.xml_parse;
+    run.xml_base = spent.xml_base;
+    run.reads_ended = spent.reads_ended;
     run.xpath_expressions = spent.xpath_expressions;
     run.xslt = spent.xslt;
     run.key_establishment = spent.key_establishment;
@@ -517,6 +538,7 @@ pub(crate) unsafe fn external_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spe
         external_resources: spent.external_resources,
         // A limit that refused work already ends every later read.
         refused_by: spent.refused_by,
+        reads_ended: spent.reads_ended,
         ..policy::Spent::default()
     }
 }
@@ -2027,8 +2049,9 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
             let classes = run_budget(ctx).uris.unwrap_or(pinned.of(side).references());
             // Bytes the caller added for the resource stand in for the
             // callbacks, read within the same limits.
-            let opened = match supplied_for(ctx, uri, &pinned, side) {
-                Some(bytes) => io::open_bytes(input, uri, classes, bytes),
+            let supplied = supplied_for(ctx, uri, &pinned, side);
+            let opened = match &supplied {
+                Some(supplied) => io::open_bytes(input, uri, classes, supplied.bytes),
                 None => io::open(input, uri, Some(classes)),
             };
             if opened < 0 {
@@ -2052,7 +2075,13 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
                 close_after_failure();
                 return -1;
             }
-            if xmlSecTransformPump(input, (*input).next, ctx) < 0 {
+            let pumped = xmlSecTransformPump(input, (*input).next, ctx);
+            // The pump read the supplied bytes, failing or not: they are
+            // charged, and their reservation goes with them.
+            if let Some(supplied) = &supplied {
+                supplied.release(ctx);
+            }
+            if pumped < 0 {
                 errors::internal(here, name, c"xmlSecTransformPump");
                 close_after_failure();
                 return -1;
@@ -2199,7 +2228,7 @@ unsafe fn supplied_for<'a>(
     uri: *const u8,
     pinned: &policy::Pinned,
     side: policy::Side,
-) -> Option<&'a [u8]> {
+) -> Option<SuppliedRead<'a>> {
     // SAFETY: by the caller's contract.
     let run = unsafe { run_budget(ctx) };
     let (supplied, element) = (run.supplied?, run.uri_node?);
@@ -2214,7 +2243,32 @@ unsafe fn supplied_for<'a>(
             .pop()
     })?;
     // SAFETY: the run's operation holds its reading.
-    unsafe { supplied.map() }.get(&key).map(Vec::as_slice)
+    let bytes = unsafe { supplied.map() }.get(&key).map(Vec::as_slice)?;
+    Some(SuppliedRead { bytes, key })
+}
+
+/// Bytes the caller added for a resource, and the key the core's reservation
+/// holds them under.
+struct SuppliedRead<'a> {
+    bytes: &'a [u8],
+    key: String,
+}
+
+impl SuppliedRead<'_> {
+    /// The run read the bytes: their room leaves the core's reservation,
+    /// which its stylesheets read around. A run that failed before reading
+    /// leaves them reserved.
+    ///
+    /// # Safety
+    /// `ctx` is the run that found them, whose operation holds its reading.
+    unsafe fn release(&self, ctx: *mut XmlSecTransformCtx) {
+        // SAFETY: by the caller's contract.
+        let supplied = unsafe { run_budget(ctx) }.supplied;
+        // SAFETY: the run's operation holds its reading.
+        if let Some(reservation) = supplied.and_then(|supplied| unsafe { supplied.reservation() }) {
+            reservation.release(&self.key);
+        }
+    }
 }
 
 /// The external resources one operation read, each under the URI its
@@ -2554,6 +2608,9 @@ pub(crate) unsafe fn read_resource(
             return None;
         }
         (*ctx).enabled_uris = (*prefs).enabled_uris;
+        // The read is the reference's, whose context holds the application's
+        // read limit (`xmlSecTransformCtxCopyUserPref`), as libxmlsec1 reads it.
+        (*ctx).uri_read_bytes_limit = (*prefs).uri_read_bytes_limit;
         // The read is a part of its operation: that operation's revision and
         // side admit the URI and bound the octets, counted on from what its
         // earlier reads spent.

@@ -51,6 +51,38 @@ fn a_refused_attribute_fails_the_template_call() {
     }
 }
 
+#[test]
+fn an_xpointer_in_the_rfc_4051_namespace_counts_as_present() {
+    // The parser accepts an XPointer in the RFC 4051 namespace too, so a
+    // Transform holding one already has its XPointer: adding another fails,
+    // as libxmlsec1 master refuses it, and the Transform keeps one child.
+    let xml = "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\
+               <XPointer xmlns=\"http://www.w3.org/2001/04/xmldsig-more/xptr\">#xpointer(/)</XPointer>\
+               </Transform>";
+    // SAFETY: the bytes and their length; every object is released here.
+    unsafe {
+        let doc = xsReadMemory(
+            xml.as_ptr().cast(),
+            i32::try_from(xml.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null(), "the document parses");
+        let transform = xsDocGetRootElement(doc);
+        assert_eq!(
+            super::xmlSecTmplTransformAddXPointer(
+                transform,
+                c"#xpointer(id('a'))".as_ptr().cast(),
+                std::ptr::null()
+            ),
+            -1
+        );
+        assert_eq!(children(transform).len(), 1);
+        xsFreeDoc(doc);
+    }
+}
+
 /// The children of `parent`, in order.
 fn children(parent: *mut crate::ffi::tree::XmlNode) -> Vec<*mut crate::ffi::tree::XmlNode> {
     use crate::ffi::tree::nodes;

@@ -2910,12 +2910,76 @@ fn a_decryption_lists_its_cipher_reference_and_decrypts_from_added_bytes() {
             0
         );
         assert!(list(ctx).is_empty(), "an added resource is not listed");
+        let xml_base_before =
+            crate::ffi::transforms::ctx::run_spent(&raw mut (*ctx).transform_ctx).xml_base;
         let result = xmlSecEncCtxDecryptToBuffer(ctx, root);
         assert!(!result.is_null(), "the added ciphertext decrypts");
         assert_eq!(
             std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result)),
             plaintext
         );
+        assert_eq!(
+            OPENS.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "no callback was asked"
+        );
+        // The core charged the added ciphertext it read; the operation the
+        // decryption is part of counts on from it, as a later read of the
+        // same operation (a nested key's parent included) must.
+        let spent = crate::ffi::transforms::ctx::run_spent(&raw mut (*ctx).transform_ctx);
+        assert_eq!(spent.external_resources, cipher.len());
+        // Resolving the CipherReference against its xml:base is the core's
+        // XML Base work, which the operation counts on from too.
+        assert!(
+            spent.xml_base > xml_base_before,
+            "{} after {xml_base_before}",
+            spent.xml_base
+        );
+        xmlSecEncCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        shut_down();
+    }
+}
+
+#[test]
+fn a_listing_runs_no_stylesheet_of_the_ciphertext_reference() {
+    // The listing names the resources the operation reads, not what a
+    // stylesheet of the ciphertext's transforms reads: it checks the
+    // reference without running the chain whose output it would discard, so
+    // a stylesheet module it has no source for fails nothing.
+    own_process();
+    // SAFETY: the library, documents, contexts and keys set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        serve_by_uri(Vec::new());
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<CipherData><CipherReference URI=\"\"><Transforms>",
+            "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
+            "Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+            "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"1.0\">",
+            "<xsl:include href=\"test:module.xsl\"/>",
+            "</xsl:stylesheet></Transform></Transforms></CipherReference></CipherData>",
+            "</EncryptedData>"
+        ));
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+        let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        (*ctx).enc_key = aes_key();
+        (*ctx).transform_ctx.enabled_uris = 0xFFFF;
+        let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
+        assert_eq!(
+            crate::ffi::resources::xsEncCtxListResources(
+                ctx,
+                root,
+                Some(crate::ffi::resources::tests::collect),
+                (&raw mut entries).cast(),
+            ),
+            0,
+            "the listing completes"
+        );
+        assert!(entries.is_empty(), "{entries:?}");
         assert_eq!(
             OPENS.load(std::sync::atomic::Ordering::Relaxed),
             0,

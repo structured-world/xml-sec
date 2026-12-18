@@ -619,7 +619,21 @@ performs network or filesystem I/O. A verifier that fetches payloads itself can 
 `VerifyContext::lazy_external_resources` a `LazyExternalResources` instead: the core asks its
 source for a listed URI only when it dereferences that resource, after the `SignatureValue`
 verified, so a forged signature makes the caller fetch nothing. Resources are fetched one at a
-time as their references are digested, each within what the aggregate limit leaves. Key material
+time as their references are digested, each within what the aggregate limit leaves; a fetch that
+fails reports the octets it transferred, which the limits count as a found resource's. Bytes
+supplied up front are reserved from the aggregate limit from the operation's start, so a
+stylesheet reads within what they leave. A stylesheet reading one of those resources itself may
+use that resource's own reservation as well: the first read of a supplied resource, by a
+reference or a stylesheet, releases its reservation and charges the octets it read, so a later
+read of the same resource is charged again. A stylesheet read that finds the resource missing
+charges the octets it transferred and keeps the reservation, which a later read of the supplied
+bytes still uses. Size the aggregate limit for every read the operation makes. A `LazyExternalResources` declares the resources its source
+serves from bytes the caller already holds with `with_supplied`, and they are reserved alike. A
+caller running a chain on its own hands it `UriReferenceResolver::chain_usage`, taken where the
+chain starts: the octets read and the resources still reserved at that point. A caller that runs
+an operation's chains in parts builds the reservation once with `SuppliedReservation::reserving`,
+releases a resource it reads outside the chains with `SuppliedReservation::release`, and hands the
+same reservation to every part; the C API does this for the bytes added to a context. Key material
 an external `KeyInfoReference` or `RetrievalMethod` names is read before the signature is
 checked, so it never comes from that source. The two sources are alternatives, and the one set
 last replaces the other: a verifier that needs external key material supplies every resource,
@@ -657,7 +671,9 @@ and the Merlin same-document `X509Data` `XPath` selection. Relative external `Re
 `RetrievalMethod` URIs are resolved against the owning element's effective `xml:base` using RFC
 3986 before lookup, so resource-map keys must use that resolved URI. The compiled resource policy
 bounds both inherited `xml:base` components and cumulative URI-resolution bytes across external
-References, `RetrievalMethod`, Reference transforms, and `SignedInfo` C14N 1.1 fixup; implementation
+References, `RetrievalMethod`, Reference transforms (an XSLT transform's stylesheet, its modules,
+its input, its `document()` targets and its result tree included), and `SignedInfo` C14N 1.1
+fixup; implementation
 ceilings are 64 components and 1 MiB per operation. Other retrieval transform chains fail closed
 instead of being ignored.
 XMLDSig 1.1 `KeyInfoReference` has separate source and URI policy gates plus a
@@ -794,10 +810,50 @@ Both modes preserve comments and processing instructions beside the stylesheet r
 Whitespace-only siblings are omitted from that document, including decoded carriage
 return references; whitespace inside the stylesheet retains its XSLT meaning.
 
-Stylesheets cannot resolve external resources: `xsl:import`, `xsl:include` and external `document()`
-fail with `PolicyViolation::Uri`. Exhausted limits are `PolicyViolation::ResourceLimit` errors,
-and invalid stylesheets or execution failures are `TransformError::Xslt`; none of them is a
-digest mismatch.
+A stylesheet reads an external resource (`xsl:import`, `xsl:include`, an external `document()`)
+only when two things agree. The policy's `uris.stylesheet_resources` must admit the resource's
+location once resolved: no profile admits any, so a policy built in code grants it
+(`UriPolicy::with_xmlsec1_caller_resources` names what libxmlsec1 reads through its
+application's callbacks, the value the C library selects). The request must also supply a
+`xmldsig::StylesheetResources` source through
+`VerifyContext::stylesheet_resources`, `SignContext::stylesheet_resources` or
+`DecryptContext::stylesheet_resources` (the trait's documentation shows a source).
+
+Under `Specification` semantics the effective `xml:base` of the stylesheet's `<Transform>`,
+resolved when the stylesheet runs under the operation's XML Base limits, is the base the
+stylesheet inherits; `xml:base` attributes of the stylesheet element and of the elements inside
+it refine it, and a relative reference resolves against the base of the element it appears on
+(XSLT 1.0 sections 3.2 and 12.1). With the `<Transform>` base `https://example.org/root/` and
+`xml:base="sub/"` on the stylesheet, an include of `part.xsl` reads
+`https://example.org/root/sub/part.xsl`. A `<Transform>` in a document a decryption retrieved
+(a `RetrievalMethod` or `KeyInfoReference` target) inherits that document's URI under its
+`xml:base` values, as its reference URI does (XML Base section 4.2). A resolved path has its `.`
+and `..` segments removed (RFC 3986 section 5.2.4), so `../common.xsl` under `/styles/` reads
+`/common.xsl`. `Libxmlsec1` compiles the content alone, without an inherited base, as libxmlsec1
+does. The inherited base is the placement's, not the stylesheet's:
+`XsltStylesheet::source` returns markup whose relative references resolve against the base of the
+`<Transform>` it is placed in. The core calls the source with the resolved URI, the purpose of the
+read and the most bytes the operation can still take and a document can hold, and charges what it
+returns, and the octets a failed read
+transferred, to the same per-resource and aggregate external-resource limits as external
+References: each resource to the per-resource limit, all of them together to the total. A
+stylesheet and each of its modules is held to the document size on its own; together they are
+bounded by the external-resource limits, the XSLT workspace and `max_xml_parse_work_bytes`, not
+by the document size. A read resource is XML input of the
+operation: the engine admits its decoded text before parsing it, so a document type declaration
+follows `xml.allow_internal_dtd` and the node, depth and namespace limits apply, with every pass,
+the engine's own parse included, charged to `max_xml_parse_work_bytes` and to the current query,
+and the check held within the XSLT workspace the engine still has. A location outside the grant,
+no source, a source's refusal or an exhausted limit fails with `PolicyViolation::Uri` or
+`PolicyViolation::ResourceLimit`, and a refusal by the source ends the operation's stylesheet
+reads. A resource past the document size spends no limit the other References share, so it makes
+its Reference `ReferencePolicyViolation` and verification goes on; an exhausted shared limit fails
+the verification. A `document()` resource the source reports missing is an empty node-set (XSLT 1.0 section
+12.1), and a missing imported or included module makes its Reference `ReferenceUnavailable`
+(`TransformError::ExternalResourceUnavailable` from a standalone chain). A read resource that
+fails XML admission (for example a document type declaration while `xml.allow_internal_dtd` is
+off) is `TransformError::XmlParse`; invalid stylesheets or execution failures are
+`TransformError::Xslt`. None of them is a digest mismatch.
 
 ## Current Scope
 

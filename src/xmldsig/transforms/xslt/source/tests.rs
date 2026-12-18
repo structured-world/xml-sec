@@ -130,7 +130,7 @@ fn reparsed(
         false,
         budget.xslt.max_workspace,
         &budget.xslt,
-        budget.xml_parse_work(),
+        (budget.xml_parse_work(), budget.xml_base_resolution()),
         &Native,
     )
     .map_err(|error| error.to_string())?
@@ -155,6 +155,7 @@ fn built(
     .map_err(|error| error.to_string())?;
     super::build(
         &tape,
+        None,
         budget.xslt.max_workspace,
         &budget,
         budget.xml_parse_work(),
@@ -245,6 +246,64 @@ fn the_built_source_is_the_parsed_canonical_form() {
     assert!(
         trees > 32 && refusals > 32,
         "{trees} trees, {refusals} refusals"
+    );
+}
+
+#[test]
+fn the_tape_holds_the_prolog_a_parse_of_the_canonical_form_reads() {
+    // The built source is charged the prolog read a parse makes before its
+    // scanner pass, so the tape must hold exactly what that read would cover
+    // of the canonical octets, whatever the selection puts first. A selection
+    // that omits `r` but keeps its text starts with U+FEFF, which the parse
+    // skips as a byte order mark before reading the instruction after it.
+    let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
+    let algorithm = C14nAlgorithm::from_uri(super::super::super::DEFAULT_IMPLICIT_C14N_URI)
+        .expect("constant URI");
+    let (mut compared, mut with_prolog, mut after_mark) = (0, 0, 0);
+    let sampled: Vec<Sampled> = (0..256).map(Sampled).collect();
+    for source in [SOURCE, "<r>&#xFEFF;<?p data?><doc/></r>"] {
+        let document = Dom::parse(source).expect("source parses");
+        let visibilities = std::iter::once(&Everything as &dyn NodeVisibility).chain(
+            sampled
+                .iter()
+                .map(|visibility| visibility as &dyn NodeVisibility),
+        );
+        for visibility in visibilities {
+            let mut octets = Vec::new();
+            crate::c14n::canonicalize_visible_to_writer_in(
+                &document,
+                visibility,
+                (&algorithm, None),
+                usize::MAX,
+                budget.xml_base_resolution(),
+                &mut octets,
+                &Native,
+            )
+            .expect("the selection canonicalizes");
+            let text = std::str::from_utf8(&octets).expect("canonical form is UTF-8");
+            let Ok(tape) = super::record(
+                (&document, visibility),
+                settings(&budget),
+                &budget,
+                &Native,
+                (budget.xslt.max_workspace, 0),
+            ) else {
+                continue;
+            };
+            assert_eq!(
+                Some(tape.prolog_bytes),
+                crate::xslt::prolog_read(text),
+                "{text:?}"
+            );
+            compared += 1;
+            with_prolog += usize::from(tape.prolog_bytes > 0);
+            after_mark += usize::from(text.starts_with("\u{feff}<?"));
+        }
+    }
+    assert!(
+        compared > 32 && with_prolog > 8 && after_mark > 4,
+        "{compared} selections compared, {with_prolog} with a prolog, \
+         {after_mark} with an instruction after a leading U+FEFF"
     );
 }
 

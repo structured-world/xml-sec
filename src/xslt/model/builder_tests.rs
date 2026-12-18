@@ -6,15 +6,54 @@ const BUDGET: ParseBudget = ParseBudget::new(1 << 20, 64, 8, 0, 0, 1 << 20);
 /// Constructs described to a builder.
 type Construct = dyn FnOnce(&mut DocumentBuilder<'_, '_>) -> crate::Result<()>;
 
-/// Build `text`'s constructs as `construct` describes them, and parse `text`.
+/// Build `text`'s constructs as `construct` describes them, and parse `text`;
+/// the text starts with its document element.
 fn built_and_parsed(
     text: &str,
     construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> crate::Result<()>,
 ) -> (crate::Result<Document>, crate::Result<Document>) {
     (
-        Document::build_with_budget_reported(None, BUDGET, text.len(), construct).outcome,
+        Document::build_with_budget_reported(None, BUDGET, (0, text.len()), construct).outcome,
         Document::parse_with_budget(text, None, BUDGET),
     )
+}
+
+#[test]
+fn a_defaulted_base_counts_its_component_in_the_subtree() {
+    // A defaulted xml:base is one more value each base beneath it resolved:
+    // after it, the owner and a child without one resolved one, and a child
+    // with its own resolved two, as a parse of the same attributes counts.
+    use super::{Attribute, ExpandedName, NodeKind, XML_NS};
+    let mut document = Document::parse(r#"<root><child xml:base="nested/"/><plain/></root>"#, None)
+        .expect("the document parses");
+    let element = |document: &Document, local: &str| {
+        document
+            .nodes()
+            .find_map(|(id, node)| match &node.kind {
+                NodeKind::Element { name, .. } if name.local == local => Some(id),
+                _ => None,
+            })
+            .expect("named element exists")
+    };
+    let (root, child, plain) = (
+        element(&document, "root"),
+        element(&document, "child"),
+        element(&document, "plain"),
+    );
+    assert_eq!(document.xml_base_components(child), 1);
+    document
+        .add_default_attribute(
+            root,
+            Attribute {
+                name: ExpandedName::new(Some(XML_NS), "base"),
+                prefix: Some("xml".into()),
+                value: "https://example.org/default/".into(),
+            },
+        )
+        .expect("the defaulted xml:base is applied");
+    assert_eq!(document.xml_base_components(root), 1);
+    assert_eq!(document.xml_base_components(plain), 1);
+    assert_eq!(document.xml_base_components(child), 2);
 }
 
 #[test]
@@ -169,6 +208,70 @@ fn references_and_attributes_no_parse_reads_are_refused_when_built() {
 }
 
 #[test]
+fn building_charges_the_prolog_read_its_parse_charges() {
+    // A parse reads the prolog to find a document type before the scanner
+    // reads the text: a builder standing for that text charges the same read,
+    // so the same work refuses both, or admits both with the same usage.
+    type Constructs = fn(&mut DocumentBuilder<'_, '_>) -> crate::Result<()>;
+    let element: Constructs = |builder| {
+        builder.start_element((None, "r"), [], [], 2)?;
+        builder.end_element()
+    };
+    let instruction: Constructs = |builder| {
+        builder.processing_instruction("p", Some(&["v"]), 1)?;
+        builder.start_element((None, "r"), [], [], 2)?;
+        builder.end_element()
+    };
+    // A work limit ending inside a multibyte character: the parse cannot
+    // scan a window cut there, and must still decide as the builder does.
+    let multibyte: Constructs = |builder| {
+        builder.start_element((None, "a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"), [], [], 2)?;
+        builder.end_element()
+    };
+    for (text, prolog, construct) in [
+        ("\n<r/>", 1, element),
+        ("<?p v?>\n<r/>", 8, instruction),
+        ("\n<a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}/>", 1, multibyte),
+    ] {
+        for work in 0..=text.len() + prolog + 1 {
+            let budget = BUDGET.with_parse_work_bytes(work);
+            let parsed = Document::parse_with_budget_reported(text, None, budget);
+            let built =
+                Document::build_with_budget_reported(None, budget, (prolog, text.len()), construct);
+            assert_eq!(built.usage, parsed.usage, "{text:?} within {work}");
+            assert_eq!(
+                built.outcome.map(drop).map_err(|error| error.to_string()),
+                parsed.outcome.map(drop).map_err(|error| error.to_string()),
+                "{text:?} within {work}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_prolog_scan_refused_past_its_window_reports_the_window_it_read() {
+    // A prolog longer than the work still admitted is read up to that limit
+    // before it is refused: the read is reported, and the refusal still names
+    // the whole text's work.
+    let text = format!("<!--{}", "c".repeat(4000));
+    let reported =
+        Document::parse_with_budget_reported(&text, None, BUDGET.with_parse_work_bytes(1000));
+    assert_eq!(reported.usage.parse_work_bytes, 1000);
+    assert!(
+        matches!(
+            reported.outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::ParseWorkBytes,
+                limit: 1000,
+                actual: 4004,
+            })
+        ),
+        "{:?}",
+        reported.outcome.map(drop)
+    );
+}
+
+#[test]
 fn building_text_charges_the_parser_work_its_parse_charges() {
     // Copying character data into the tree is parser work: a budget that
     // admits only one pass over the text refuses the parse at the copy, and
@@ -187,7 +290,7 @@ fn building_text_charges_the_parser_work_its_parse_charges() {
         "{parsed:?}"
     );
     let content = "x".repeat(1000);
-    let built = Document::build_with_budget_reported(None, budget, text.len(), |builder| {
+    let built = Document::build_with_budget_reported(None, budget, (0, text.len()), |builder| {
         builder.start_element((None, "r"), [], [], 1)?;
         builder.text(&[&content], 1)?;
         builder.end_element()

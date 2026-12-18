@@ -1027,7 +1027,11 @@ pub fn parse_signed_info_with_policy(
 ) -> Result<SignedInfo, ParseError> {
     parse_signed_info_with_xpath_budget(
         signed_info_node,
-        &mut transforms::XPathSignatureParseBudget::from_resources(&policy.resources, policy.xml),
+        &mut transforms::XPathSignatureParseBudget::from_resources(
+            &policy.resources,
+            policy.xml,
+            policy.transforms.xslt_stylesheet_semantics,
+        ),
         &policy.resources,
     )
 }

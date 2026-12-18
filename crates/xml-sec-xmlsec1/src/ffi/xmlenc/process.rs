@@ -1717,27 +1717,41 @@ unsafe fn cipher_reference_resources(
     Some(resources)
 }
 
-/// Takes the core's decryption into the operation whose chain is
-/// `transforms`: the parse work it spent (a `CipherReference`'s transforms
-/// parsing a resource) joins the operation's, so a plaintext parse counts on
-/// from it; the core ran within what the operation left, so the sum stays
-/// within the policy's maximum.
+/// Takes what the core's decryption `spent` into the operation whose chain
+/// is `transforms`, whether it succeeded or not: its parse work (a
+/// `CipherReference`'s transforms parsing a resource) and the external octets
+/// its reads transferred (the `CipherReference` and its stylesheets' reads)
+/// join the operation's, so a plaintext parse and a later read count on from
+/// them, and a limit refusal it reported ends the operation's reads. The core
+/// ran within what the operation left, so each sum stays within the policy's
+/// maximum.
 ///
 /// # Safety
 /// `transforms` is an initialized context.
 unsafe fn settle_decryption(
     transforms: *mut super::super::transforms::ctx::XmlSecTransformCtx,
-    decrypted: Result<
-        (xml_sec::policy::Audited<DecryptedContent>, usize),
-        xml_sec::xmlenc::XmlEncError,
-    >,
-) -> Result<xml_sec::policy::Audited<DecryptedContent>, xml_sec::xmlenc::XmlEncError> {
+    spent: &xml_sec::xmldsig::ChainUsage,
+) {
     // SAFETY: by the caller's contract.
     let run = unsafe { run_budget(transforms) };
-    if let Ok((_, spent)) = &decrypted {
-        run.xml_parse += spent;
+    run.xml_parse += spent.xml_parse_work_bytes;
+    run.external_resources += spent.external_resource_bytes;
+    run.xml_base += spent.xml_base_bytes;
+    // Each count ran within what the operation left of its limit, so the
+    // sums stay within the address space.
+    run.xslt = run
+        .xslt
+        .checked_add(&spent.xslt)
+        .expect("the core ran within what the operation left");
+    run.reads_ended = spent.reads_ended;
+    if let Some((resource, maximum)) = spent.reads_ended.limit() {
+        run.refused_by = run
+            .refused_by
+            .or(Some(super::super::transforms::ctx::Limit {
+                name: resource,
+                max: maximum,
+            }));
     }
-    decrypted.map(|(audited, _)| audited)
 }
 
 /// Whether the context's key holds the octets `source` yielded.
@@ -2238,9 +2252,19 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     // tree, which stays readable.
     // SAFETY: the context's own transform context, read from this tree.
     let callers = unsafe { KlassTransforms::reading(std::iter::once(&raw mut ctx.transform_ctx)) };
+    // SAFETY: used by this decryption alone, which holds `reading`. The core
+    // charges the CipherReference read above when it dereferences it, before
+    // the stylesheets of its transforms run, so its `most` bounds them.
+    let stylesheets =
+        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading.as_ref()) };
+    // How the operation's nested key reads ended its reads carries on here.
+    // SAFETY: the context's own transform context.
+    let ended = unsafe { external_spent(&raw mut ctx.transform_ctx) }.reads_ended;
     let mut context = DecryptContext::new(&resolver)
         .shared_policy(policy)
-        .external_resources(&resources);
+        .external_resources(&resources)
+        .stylesheet_resources(&stylesheets)
+        .reads_ended(ended);
     if !callers.is_empty() {
         context = context.caller_transforms(&callers);
     }
@@ -2249,9 +2273,10 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     if ctx.enc_method_node.is_null() {
         context = context.default_encryption_method(algorithm);
     }
-    let decrypted = context.decrypt_in_document_counting_parse_work(&document, target);
+    let mut spent = xml_sec::xmldsig::ChainUsage::default();
+    let decrypted = context.decrypt_in_document_counting(&document, target, &mut spent);
     // SAFETY: the context's own transform context.
-    let decrypted = unsafe { settle_decryption(&raw mut ctx.transform_ctx, decrypted) };
+    unsafe { settle_decryption(&raw mut ctx.transform_ctx, &spent) };
     let plaintext = match decrypted.map(|audited| audited.output) {
         Ok(DecryptedContent::Xml(text)) => Zeroizing::new(text.into_bytes()),
         Ok(DecryptedContent::Bytes(bytes)) => Zeroizing::new(bytes),
@@ -2260,8 +2285,21 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
             return std::ptr::null_mut();
         }
     };
-    // The method's output buffer holds the plaintext, owned by the chain as
-    // libxmlsec1's result is owned by the chain's last transform.
+    // SAFETY: the context's method is set.
+    unsafe { publish_plaintext(ctx, &plaintext, here) }
+}
+
+/// Makes `plaintext` the context's result: the method's output buffer holds
+/// it, owned by the chain as libxmlsec1's result is owned by the chain's last
+/// transform. Null when the buffer cannot take it.
+///
+/// # Safety
+/// The context's method is set.
+unsafe fn publish_plaintext(
+    ctx: &mut XmlSecEncCtx,
+    plaintext: &[u8],
+    here: errors::Here,
+) -> *mut XmlSecBuffer {
     // SAFETY: the context's method.
     unsafe {
         let buffer = &raw mut (*ctx.enc_method).out_buf;

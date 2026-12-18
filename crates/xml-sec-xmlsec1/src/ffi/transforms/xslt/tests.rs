@@ -17,8 +17,16 @@ fn chain() -> [Transform; 1] {
 #[test]
 fn the_library_policy_runs_a_stylesheet_over_the_input() {
     let policy = crate::ffi::policy::verification().expect("the library policy compiles");
-    let (output, _) = run(&chain(), b"<in v=\"42\"/>", &*policy, ChainUsage::default())
-        .expect("the transform runs");
+    // SAFETY: no supplied bytes.
+    let source = unsafe { resources::source(None) };
+    let output = run(
+        &chain(),
+        b"<in v=\"42\"/>",
+        &*policy,
+        &mut ChainUsage::default(),
+        &source,
+    )
+    .expect("the transform runs");
     assert_eq!(String::from_utf8(output).expect("UTF-8"), "<out>42</out>\n");
 }
 
@@ -34,8 +42,16 @@ fn a_policy_without_xslt_refuses_it_with_the_typed_violation() {
             .map(str::to_owned)
             .collect();
     policy.transforms.allowed_algorithms = Some(admitted);
-    let error = run(&chain(), b"<in v=\"1\"/>", &policy, ChainUsage::default())
-        .expect_err("XSLT is refused");
+    // SAFETY: no supplied bytes.
+    let source = unsafe { resources::source(None) };
+    let error = run(
+        &chain(),
+        b"<in v=\"1\"/>",
+        &policy,
+        &mut ChainUsage::default(),
+        &source,
+    )
+    .expect_err("XSLT is refused");
     assert!(
         matches!(error, TransformError::Policy(_)),
         "a typed policy violation, got {error:?}"
@@ -215,46 +231,48 @@ fn reading_a_stylesheet_leaves_the_chain_side_open() {
     }
 }
 
-// The library's block takes the forbidding checks a caller sets: an option
-// the caller had allowed in the block itself is forbidden again, and an
-// allowing check passed in is refused, leaving the block's forbid in place.
+// The library's block takes every read check a caller sets, allowing ones
+// included, as libxmlsec1 copies them; a write check is taken only when it
+// forbids, so an allowing one leaves the block's forbid in place.
 #[test]
-fn forbidding_checks_are_taken_into_the_library_block() {
-    const READ_FILE: c_int = SecurityOption::ReadFile as c_int;
+fn read_checks_are_taken_into_the_library_block_as_set() {
     assert_eq!(initialize(), 0);
     let block = prefs::xsGetDefaultSecurityPrefs();
     let requested = prefs::xsNewSecurityPrefs();
+    let check = |option| {
+        // SAFETY: the library's live block.
+        unsafe { prefs::read(block) }.and_then(|block| block.get(option))
+    };
     // SAFETY: the library's live block and a block created and released here.
     unsafe {
+        assert_eq!(check(SecurityOption::ReadFile), Some(SecurityCheck::Forbid));
+        let request = requested.as_mut().expect("a new block");
+        request.set(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
+        request.set(SecurityOption::WriteFile, Some(SecurityCheck::Allow));
+        xmlSecTransformXsltSetDefaultSecurityPrefs(requested);
+        assert_eq!(check(SecurityOption::ReadFile), Some(SecurityCheck::Allow));
         assert_eq!(
-            prefs::xsSetSecurityPrefs(block, READ_FILE, Some(prefs::xsSecurityAllow)),
-            0
+            check(SecurityOption::WriteFile),
+            Some(SecurityCheck::Forbid)
+        );
+        // An option the request leaves unset keeps the block's check.
+        assert_eq!(
+            check(SecurityOption::ReadNetwork),
+            Some(SecurityCheck::Forbid)
         );
         *requested = SecurityPrefs::forbid_all();
         xmlSecTransformXsltSetDefaultSecurityPrefs(requested);
-        assert_eq!(
-            prefs::read(block).and_then(|block| block.get(SecurityOption::ReadFile)),
-            Some(SecurityCheck::Forbid)
-        );
-        assert_eq!(
-            prefs::xsSetSecurityPrefs(requested, READ_FILE, Some(prefs::xsSecurityAllow)),
-            0
-        );
-        xmlSecTransformXsltSetDefaultSecurityPrefs(requested);
-        assert_eq!(
-            prefs::read(block).and_then(|block| block.get(SecurityOption::ReadFile)),
-            Some(SecurityCheck::Forbid)
-        );
+        assert_eq!(check(SecurityOption::ReadFile), Some(SecurityCheck::Forbid));
         prefs::xsFreeSecurityPrefs(requested);
     }
     shutdown();
 }
 
-// Only a forbidding check matches what the core does; allow and a caller's
-// function would let a stylesheet reach a resource, and an option left unset
-// keeps the library's forbidden check.
+// Only a write check that does not forbid is refused: the library writes
+// nothing for a stylesheet. Read checks, allowing or a caller's function,
+// are honoured, and an option left unset keeps the library's check.
 #[test]
-fn only_forbidding_checks_are_taken() {
+fn only_widening_write_checks_are_refused() {
     unsafe extern "C" fn custom(
         _: *mut std::ffi::c_void,
         _: *mut std::ffi::c_void,
@@ -271,9 +289,223 @@ fn only_forbidding_checks_are_taken() {
         SecurityOption::WriteFile,
         Some(SecurityCheck::Custom(custom)),
     );
-    requested.set(SecurityOption::ReadFile, None);
+    requested.set(
+        SecurityOption::ReadFile,
+        Some(SecurityCheck::Custom(custom)),
+    );
+    requested.set(SecurityOption::CreateDirectory, Some(SecurityCheck::Allow));
+    requested.set(SecurityOption::WriteNetwork, None);
     assert_eq!(
         widening(&requested),
-        [SecurityOption::WriteFile, SecurityOption::ReadNetwork]
+        [SecurityOption::WriteFile, SecurityOption::CreateDirectory]
     );
+}
+
+// What a run's stylesheets spent resolving `xml:base` values passes every
+// handoff of the operation's budgets: to the next part of the operation, and
+// off the allowance a later core operation of it is handed, so the operation
+// spends one `max_xml_base_resolution_bytes` across all of its parts.
+#[test]
+fn a_runs_xml_base_bytes_pass_the_budget_handoffs() {
+    use super::super::ctx::{
+        leave_unspent, pin_run, run_spent, take_spent, xmlSecTransformCtxCreate,
+        xmlSecTransformCtxDestroy,
+    };
+    let pinned = policy::Pinned::current(here!("test")).expect("the library policy compiles");
+    // SAFETY: two contexts, used and released here.
+    unsafe {
+        let earlier = xmlSecTransformCtxCreate();
+        pin_run(earlier, &pinned);
+        run_budget(earlier).xml_base = 10;
+        let later = xmlSecTransformCtxCreate();
+        pin_run(later, &pinned);
+        take_spent(later, run_spent(earlier));
+        let mut resources = xml_sec::policy::ResourcePolicy::default();
+        let maximum = resources.max_xml_base_resolution_bytes;
+        let left = leave_unspent(later, &mut resources, here!("test"));
+        let handed = run_budget(later).xml_base;
+        xmlSecTransformCtxDestroy(earlier);
+        xmlSecTransformCtxDestroy(later);
+        assert!(left);
+        assert_eq!(handed, 10);
+        assert_eq!(resources.max_xml_base_resolution_bytes, maximum - 10);
+    }
+}
+
+/// The document the input callbacks of [`serve_names`] read for any URI.
+const NAMES: &[u8] = b"<names><name>a</name></names>";
+
+/// Registers input callbacks that read [`NAMES`] for any URI.
+///
+/// # Safety
+/// The process's callback list, initialized here and shut down by the caller.
+unsafe fn serve_names() {
+    use super::super::io::{xmlSecIOInit, xmlSecIORegisterCallbacks};
+    use std::ffi::c_void;
+    static AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe extern "C" fn matches(_uri: *const c_char) -> c_int {
+        1
+    }
+    unsafe extern "C" fn open(_uri: *const c_char) -> *mut c_void {
+        AT.store(0, std::sync::atomic::Ordering::Relaxed);
+        std::ptr::NonNull::<u8>::dangling().as_ptr().cast()
+    }
+    unsafe extern "C" fn read(_context: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int {
+        let at = AT.load(std::sync::atomic::Ordering::Relaxed);
+        let count = usize::try_from(len)
+            .expect("a non-negative length")
+            .min(NAMES.len() - at);
+        // SAFETY: the reader passes `len` writable bytes.
+        unsafe {
+            buffer
+                .cast::<u8>()
+                .copy_from_nonoverlapping(NAMES[at..].as_ptr(), count);
+        }
+        AT.store(at + count, std::sync::atomic::Ordering::Relaxed);
+        c_int::try_from(count).expect("at most `len` octets")
+    }
+    unsafe extern "C" fn close(_context: *mut c_void) -> c_int {
+        0
+    }
+    // SAFETY: by the caller's contract.
+    unsafe {
+        assert_eq!(xmlSecIOInit(), 0);
+        assert_eq!(
+            xmlSecIORegisterCallbacks(Some(matches), Some(open), Some(read), Some(close)),
+            0
+        );
+    }
+}
+
+/// A stylesheet that reads `names.xml` when `test` holds, then stops; tests
+/// of the same length parse alike.
+fn stopping(test: &str) -> [Transform; 1] {
+    [Transform::Xslt(
+        XsltStylesheet::new(format!(
+            "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
+             <xsl:template match=\"/\"><xsl:if test=\"{test} and document('names.xml')//name\"/>\
+             <xsl:message terminate=\"yes\">stop</xsl:message></xsl:template>\
+             </xsl:stylesheet>"
+        ))
+        .expect("a stylesheet"),
+    )]
+}
+
+// What a stylesheet spent stays charged to the run when the stylesheet then
+// fails: a key lookup may go on after a failed transform, and later work
+// must see what this one spent of the operation's external total, its parse
+// work, its XSLT work and its `xml:base` resolution.
+#[test]
+fn a_failed_stylesheet_keeps_its_reads_charged_to_the_run() {
+    use super::super::ctx::{pin_run, xmlSecTransformCtxCreate, xmlSecTransformCtxDestroy};
+    use super::super::io::xmlSecIOShutdown;
+    crate::ffi::tests::own_process();
+    let pinned = policy::Pinned::current(here!("test")).expect("the library policy compiles");
+    // SAFETY: the callback list and contexts, used and released here.
+    unsafe {
+        serve_names();
+        assert_eq!(super::super::xmlSecTransformIdsInit(), 0);
+        assert_eq!(initialize(), 0);
+        crate::ffi::tests::set_default_check(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
+        let spent = |test: &str| {
+            let ctx = xmlSecTransformCtxCreate();
+            pin_run(ctx, &pinned);
+            assert_eq!(process(&stopping(test), b"<in/>", ctx), None);
+            let run = run_budget(ctx);
+            let spent = (run.external_resources, run.xml_parse, run.xslt.work());
+            xmlSecTransformCtxDestroy(ctx);
+            spent
+        };
+        let (charged, parsed, worked) = spent("1=1");
+        // The control stops without reading.
+        let (_, control, _) = spent("1=0");
+        // A read the core refused for a limit ends the operation: the run
+        // keeps the refusal, so a key lookup's fallback cannot go on.
+        let mut narrow = pinned.clone();
+        std::sync::Arc::make_mut(&mut narrow.verification)
+            .resources
+            .max_external_resource_bytes = NAMES.len() - 1;
+        let ctx = xmlSecTransformCtxCreate();
+        pin_run(ctx, &narrow);
+        assert_eq!(process(&stopping("1=1"), b"<in/>", ctx), None);
+        let refused = run_budget(ctx).refused_by.map(|limit| limit.name);
+        xmlSecTransformCtxDestroy(ctx);
+        xmlSecIOShutdown();
+        assert_eq!(refused, Some("external resource bytes"));
+        assert_eq!(charged, NAMES.len());
+        // The read document's parse is charged beside the stylesheet's and
+        // the input's, and the stylesheet ran before it stopped.
+        assert!(
+            parsed >= control + NAMES.len(),
+            "parse work charged: {parsed}, without the read: {control}"
+        );
+        assert!(worked > 0, "XSLT work charged: {worked}");
+    }
+    shutdown();
+}
+
+// A limit that refused earlier work of the run, here the context's own read
+// limit, ends the operation: a later stylesheet of the run neither runs nor
+// reads, as no later resource is read.
+#[test]
+fn a_run_refused_by_a_limit_reads_no_stylesheet_resource() {
+    use super::super::ctx::{pin_run, xmlSecTransformCtxCreate, xmlSecTransformCtxDestroy};
+    use super::super::io::xmlSecIOShutdown;
+    crate::ffi::tests::own_process();
+    let pinned = policy::Pinned::current(here!("test")).expect("the library policy compiles");
+    // SAFETY: the callback list and context, used and released here.
+    unsafe {
+        serve_names();
+        assert_eq!(super::super::xmlSecTransformIdsInit(), 0);
+        assert_eq!(initialize(), 0);
+        crate::ffi::tests::set_default_check(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
+        let ctx = xmlSecTransformCtxCreate();
+        pin_run(ctx, &pinned);
+        run_budget(ctx).refused_by = Some(super::super::ctx::Limit {
+            name: "uriReadBytesLimit",
+            max: 4,
+        });
+        assert_eq!(process(&stopping("1=1"), b"<in/>", ctx), None);
+        let read = run_budget(ctx).external_resources;
+        xmlSecTransformCtxDestroy(ctx);
+        xmlSecIOShutdown();
+        assert_eq!(read, 0);
+    }
+    shutdown();
+}
+
+// Bytes the operation's context holds and no run has read yet keep their
+// room: a stylesheet reading another resource gets what they leave, and a
+// total one octet short of both refuses the read.
+#[test]
+fn a_stylesheet_reads_beside_the_unread_supplied_bytes() {
+    use super::super::ctx::{pin_run, xmlSecTransformCtxCreate, xmlSecTransformCtxDestroy};
+    use super::super::io::xmlSecIOShutdown;
+    crate::ffi::tests::own_process();
+    let supplied = crate::ffi::resources::Supplied::from([("other.xml".to_owned(), vec![b' '; 6])]);
+    let reservation = xml_sec::xmldsig::SuppliedReservation::reserving(&supplied);
+    let mut tight = policy::Pinned::current(here!("test")).expect("the library policy compiles");
+    std::sync::Arc::make_mut(&mut tight.verification)
+        .resources
+        .max_external_resource_total_bytes = NAMES.len() + 6 - 1;
+    // SAFETY: the callback list and context, used and released here; the
+    // bytes and their reservation outlive the run.
+    unsafe {
+        serve_names();
+        assert_eq!(super::super::xmlSecTransformIdsInit(), 0);
+        assert_eq!(initialize(), 0);
+        crate::ffi::tests::set_default_check(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
+        let ctx = xmlSecTransformCtxCreate();
+        pin_run(ctx, &tight);
+        run_budget(ctx).supplied = Some(crate::ffi::resources::SuppliedBytes::of_map_reserved(
+            &supplied,
+            &reservation,
+        ));
+        assert_eq!(process(&stopping("1=1"), b"<in/>", ctx), None);
+        let reserved = run_budget(ctx).refused_by.map(|limit| limit.name);
+        xmlSecTransformCtxDestroy(ctx);
+        xmlSecIOShutdown();
+        assert_eq!(reserved, Some("aggregate external resource bytes"));
+    }
+    shutdown();
 }

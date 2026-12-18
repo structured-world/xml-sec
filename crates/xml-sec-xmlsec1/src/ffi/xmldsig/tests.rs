@@ -2,7 +2,9 @@ use super::*;
 
 use std::sync::Arc;
 
-use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc, xsReadMemory};
+use xml_sec_libxml2::ffi::tree::{Doc, xsDocGetRootElement, xsFreeDoc, xsReadMemory};
+
+use crate::ffi::policy::Side;
 
 use crate::ffi::crypto::{
     xmlSecCryptoAppInit, xmlSecCryptoAppShutdown, xmlSecCryptoDLLoadLibrary, xmlSecCryptoInit,
@@ -711,6 +713,9 @@ fn a_chain_changed_by_a_pre_execute_callback_fails_the_operation() {
 /// The reasons reported during [`reported`], in order.
 static REASONS: std::sync::Mutex<Vec<std::ffi::c_int>> = std::sync::Mutex::new(Vec::new());
 
+/// The messages reported during [`reported`], in order.
+static MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 unsafe extern "C" fn record(
     _file: *const std::ffi::c_char,
     _line: std::ffi::c_int,
@@ -732,11 +737,21 @@ unsafe extern "C" fn record(
     // Shown with a failing assertion's output.
     eprintln!("{}: {reason}: {}", text(func), text(message));
     REASONS.lock().expect("one test thread").push(reason);
+    MESSAGES
+        .lock()
+        .expect("one test thread")
+        .push(text(message));
+}
+
+/// The messages the last [`reported`] run reported.
+fn reported_messages() -> Vec<String> {
+    MESSAGES.lock().expect("one test thread").clone()
 }
 
 /// `run`'s result and the reasons reported while it ran.
 pub(crate) fn reported<T>(run: impl FnOnce() -> T) -> (T, Vec<std::ffi::c_int>) {
     REASONS.lock().expect("one test thread").clear();
+    MESSAGES.lock().expect("one test thread").clear();
     // SAFETY: the callback has the callback's signature.
     unsafe {
         crate::ffi::errors::xmlSecErrorsSetCallback(Some(
@@ -1552,6 +1567,92 @@ fn a_template_lists_its_references_and_signs_from_added_bytes() {
 }
 
 #[test]
+fn a_stylesheet_reads_the_bytes_added_to_the_context() {
+    // With the library's read check allowing local files, a Reference's
+    // stylesheet reads `document()` from the bytes added to the context, as
+    // a Reference reads them: signing and verifying open no callback, and a
+    // verification given other bytes fails, so the added bytes were signed.
+    own_process();
+    let template = concat!(
+        "<root><data/><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"\"><Transforms>",
+        "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>",
+        "<Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+        "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">",
+        "<xsl:output method=\"text\"/><xsl:template match=\"/\">",
+        "<xsl:value-of select=\"document('names.xml')/names/name\"/>",
+        "</xsl:template></xsl:stylesheet></Transform></Transforms>",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"
+    );
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        serve_constant();
+        allow_stylesheet_file_reads();
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let root = xmlSecFindNode(
+            xsDocGetRootElement(doc),
+            c"Signature".as_ptr().cast(),
+            c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+        );
+        let run = |names: &[u8], sign: bool| {
+            let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+            (*ctx).sign_key = hmac_key(ctx);
+            add_resource(ctx, c"names.xml", names);
+            let status = if sign {
+                assert_eq!(xmlSecDSigCtxSign(ctx, root), 0);
+                STATUS_SUCCEEDED
+            } else {
+                assert_eq!(xmlSecDSigCtxVerify(ctx, root), 0);
+                (*ctx).status
+            };
+            xmlSecDSigCtxDestroy(ctx);
+            status
+        };
+        let names = b"<names><name>a</name></names>";
+        run(names, true);
+        assert_eq!(run(names, false), STATUS_SUCCEEDED);
+        assert!(
+            CONSTANT_OPENED.lock().expect("opened URIs").is_empty(),
+            "no callback was asked while the bytes were added"
+        );
+        assert_ne!(
+            run(b"<names><name>b</name></names>", false),
+            STATUS_SUCCEEDED,
+            "other bytes are not the ones signed"
+        );
+        // The read check decides before the added bytes are looked at.
+        crate::ffi::tests::set_default_check(
+            xml_sec_libxslt::security::SecurityOption::ReadFile,
+            Some(xml_sec_libxslt::security::SecurityCheck::Forbid),
+        );
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        add_resource(ctx, c"names.xml", names);
+        assert_eq!(xmlSecDSigCtxSign(ctx, root), -1);
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
 fn a_template_listing_is_held_to_the_enabled_reference_uris() {
     // A context that enables only same-document references refuses to list
     // an external one, as signing would refuse to read it.
@@ -2211,6 +2312,635 @@ fn a_resource_past_its_limit_fails_the_verification() {
         assert_eq!(xmlSecCryptoShutdown(), 0);
         assert_eq!(xmlSecCryptoAppShutdown(), 0);
         assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
+fn a_reference_callback_reads_no_more_than_the_core_can_take() {
+    // Octets the core charged without the C layer counting them (bytes the
+    // caller added, a stylesheet's reads) narrow what a later Reference may
+    // read: its callbacks read at most one octet past the core's remainder,
+    // rather than up to the whole aggregate limit before the core refuses.
+    own_process();
+    let template = concat!(
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"test:supplied\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>",
+        "<Reference URI=\"test:payload\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature>"
+    );
+    let supplied: &[u8] = b"bytes the caller added to the context";
+    let remainder = CONSTANT.len() / 2;
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        serve_constant();
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        add_resource(ctx, c"test:supplied", supplied);
+        assert_eq!(xmlSecDSigCtxSign(ctx, xsDocGetRootElement(doc)), 0);
+        xmlSecDSigCtxDestroy(ctx);
+        crate::ffi::policy::republish(
+            |verification| {
+                verification.resources.max_external_resource_total_bytes =
+                    supplied.len() + remainder;
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        add_resource(ctx, c"test:supplied", supplied);
+        assert_eq!(xmlSecDSigCtxVerify(ctx, xsDocGetRootElement(doc)), -1);
+        assert!(
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed) <= remainder + 1,
+            "the callbacks served {} octets past a remainder of {remainder}",
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
+fn a_signing_stylesheet_reads_no_more_than_the_references_read_first_leave() {
+    // Signing reads every external Reference before the core runs, and the
+    // core charges those octets only when it digests each one. A stylesheet
+    // of an earlier Reference runs before that, so its callbacks read at most
+    // one octet past what those reads left of the total, not up to the whole
+    // total before the core refuses.
+    own_process();
+    let template = concat!(
+        "<root><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"\"><Transforms>",
+        "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>",
+        "<Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+        "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">",
+        "<xsl:output method=\"text\"/><xsl:template match=\"/\">",
+        "<xsl:value-of select=\"count(document('test:names'))\"/>",
+        "</xsl:template></xsl:stylesheet></Transform></Transforms>",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>",
+        "<Reference URI=\"test:payload\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"
+    );
+    // What the Reference read first leaves of the total.
+    let left = 10;
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        serve_constant();
+        allow_stylesheet_file_reads();
+        crate::ffi::policy::republish(
+            |_| {},
+            |signing| {
+                signing.resources.max_external_resource_total_bytes = CONSTANT.len() + left;
+            },
+        )
+        .expect("the library policy compiles");
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let root = xmlSecFindNode(
+            xsDocGetRootElement(doc),
+            c"Signature".as_ptr().cast(),
+            c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+        );
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        assert_eq!(xmlSecDSigCtxSign(ctx, root), -1);
+        assert_eq!(
+            *CONSTANT_OPENED.lock().expect("opened URIs"),
+            ["test:payload", "test:names"],
+            "the Reference is read first, the stylesheet's resource after it"
+        );
+        assert!(
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed) <= left + 1,
+            "the stylesheet's callbacks served {} octets with {left} left",
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
+fn a_reference_callback_after_a_key_read_reads_no_more_than_the_core_can_take() {
+    // Octets the KeyInfo read spent narrow the core's policy, while the
+    // callbacks are bounded by the operation's own ceiling: a Reference read
+    // after both a key read and bytes the caller added reads at most one
+    // octet past the core's remainder, not the key read's octets more.
+    own_process();
+    let template = concat!(
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"test:supplied\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>",
+        "<Reference URI=\"test:payload\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature>"
+    );
+    let supplied: &[u8] = b"bytes the caller added to the context";
+    let remainder = CONSTANT.len() / 2;
+    // SAFETY: the library, a document, a manager, keys and contexts set up
+    // and torn down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        serve_constant();
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        add_resource(ctx, c"test:supplied", supplied);
+        assert_eq!(xmlSecDSigCtxSign(ctx, xsDocGetRootElement(doc)), 0);
+        xmlSecDSigCtxDestroy(ctx);
+        crate::ffi::policy::republish(
+            |verification| {
+                verification.resources.max_external_resource_total_bytes =
+                    KEY_READ_OCTETS + supplied.len() + remainder;
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        let mngr = crate::ffi::keysmngr::xmlSecKeysMngrCreate();
+        (*mngr).get_key = Some(charging_lookup);
+        let ctx = xmlSecDSigCtxCreate(mngr);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        add_resource(ctx, c"test:supplied", supplied);
+        assert_eq!(xmlSecDSigCtxVerify(ctx, xsDocGetRootElement(doc)), -1);
+        assert!(
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed) <= remainder + 1,
+            "the callbacks served {} octets past a remainder of {remainder}",
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        xmlSecDSigCtxDestroy(ctx);
+        crate::ffi::keysmngr::xmlSecKeysMngrDestroy(mngr);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+/// Lets a stylesheet read local files: the library's default block allows
+/// its `ReadFile` check.
+fn allow_stylesheet_file_reads() {
+    crate::ffi::tests::set_default_check(
+        xml_sec_libxslt::security::SecurityOption::ReadFile,
+        Some(xml_sec_libxslt::security::SecurityCheck::Allow),
+    );
+}
+
+/// Whether a resource opened under `test:broken` fails after its bytes.
+static BROKEN_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Octets the faulty callbacks served, over every open: of `test:broken`
+/// while it fails, of `test:names`, and of every other resource.
+static FAULTY_SERVED: [std::sync::atomic::AtomicUsize; 3] = [
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+    std::sync::atomic::AtomicUsize::new(0),
+];
+
+/// What [`FAULTY_SERVED`] holds, each counter then reset.
+fn faulty_served() -> Served {
+    let [broken, names, other] = FAULTY_SERVED
+        .each_ref()
+        .map(|served| served.swap(0, std::sync::atomic::Ordering::Relaxed));
+    Served {
+        broken,
+        names,
+        other,
+    }
+}
+
+/// Octets the faulty callbacks served, by resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Served {
+    /// Of `test:broken` while it fails.
+    broken: usize,
+    /// Of the stylesheet's `test:names`.
+    names: usize,
+    /// Of every other resource.
+    other: usize,
+}
+
+impl Served {
+    fn total(self) -> usize {
+        self.broken + self.names + self.other
+    }
+}
+/// Octets of [`CONSTANT`] the current open of the faulty callbacks served.
+static FAULTY_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// What the faulty callbacks serve under `test:names`, as long as [`CONSTANT`].
+const FAULTY_NAMES: &[u8] = b"<names>one two three</names>";
+
+/// Serves [`FAULTY_NAMES`] under `test:names` and [`CONSTANT`] under every
+/// other URI; `test:broken` fails after its bytes while [`BROKEN_FAILS`] is
+/// set. The context says which.
+unsafe extern "C" fn faulty_open(uri: *const std::ffi::c_char) -> *mut std::ffi::c_void {
+    // SAFETY: the transform passes a NUL-terminated URI.
+    let uri = unsafe { std::ffi::CStr::from_ptr(uri) };
+    FAULTY_SENT.store(0, std::sync::atomic::Ordering::Relaxed);
+    let breaks = uri == c"test:broken" && BROKEN_FAILS.load(std::sync::atomic::Ordering::Relaxed);
+    if uri == c"test:names" {
+        FAULTY_NAMES.as_ptr().cast_mut().cast()
+    } else if breaks {
+        DETACHED_LATER.as_ptr().cast_mut().cast()
+    } else {
+        CONSTANT.as_ptr().cast_mut().cast()
+    }
+}
+
+/// Reads what [`faulty_open`] chose, then fails when the open was a breaking
+/// one.
+unsafe extern "C" fn faulty_read(
+    context: *mut std::ffi::c_void,
+    buffer: *mut std::ffi::c_char,
+    len: std::ffi::c_int,
+) -> std::ffi::c_int {
+    let served = if context.cast_const() == FAULTY_NAMES.as_ptr().cast() {
+        FAULTY_NAMES
+    } else {
+        CONSTANT
+    };
+    let sent = FAULTY_SENT.load(std::sync::atomic::Ordering::Relaxed);
+    let rest = &served[sent..];
+    if rest.is_empty() && context.cast_const() == DETACHED_LATER.as_ptr().cast() {
+        return -1;
+    }
+    let count = rest
+        .len()
+        .min(usize::try_from(len).expect("a non-negative length"));
+    // SAFETY: the transform passes `len` writable bytes.
+    unsafe { std::ptr::copy_nonoverlapping(rest.as_ptr(), buffer.cast(), count) };
+    FAULTY_SENT.store(sent + count, std::sync::atomic::Ordering::Relaxed);
+    let counter = if context.cast_const() == DETACHED_LATER.as_ptr().cast() {
+        0
+    } else if context.cast_const() == FAULTY_NAMES.as_ptr().cast() {
+        1
+    } else {
+        2
+    };
+    FAULTY_SERVED[counter].fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+    std::ffi::c_int::try_from(count).expect("at most `len` octets")
+}
+
+/// The `<Reference>` of a stylesheet reading `test:names`.
+const NAMES_REFERENCE: &str = concat!(
+    "<Reference URI=\"\"><Transforms>",
+    "<Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#enveloped-signature\"/>",
+    "<Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+    "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">",
+    "<xsl:output method=\"text\"/><xsl:template match=\"/\">",
+    "<xsl:value-of select=\"count(document('test:names'))\"/>",
+    "</xsl:template></xsl:stylesheet></Transform></Transforms>",
+    "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+    "<DigestValue/></Reference>"
+);
+
+/// A detached `<Reference>` to `uri`.
+fn detached_reference(uri: &str) -> String {
+    format!(
+        "<Reference URI=\"{uri}\"><DigestMethod \
+         Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/><DigestValue/></Reference>"
+    )
+}
+
+/// Sets the library up with the faulty callbacks and stylesheet file reads
+/// allowed, and parses a signature template of `references`: the document
+/// and its Signature.
+///
+/// # Safety
+/// The caller owns the process's library state.
+unsafe fn faulty_template(references: &str) -> (*mut Doc, *mut XmlNode) {
+    let template = format!(
+        "<root><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>\
+         <CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>\
+         <SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>\
+         {references}</SignedInfo><SignatureValue/></Signature></root>"
+    );
+    // SAFETY: by the caller's contract.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        assert_eq!(
+            crate::ffi::transforms::io::xmlSecIORegisterCallbacks(
+                Some(detached_matches),
+                Some(faulty_open),
+                Some(faulty_read),
+                Some(detached_close),
+            ),
+            0
+        );
+        allow_stylesheet_file_reads();
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let root = xmlSecFindNode(
+            xsDocGetRootElement(doc),
+            c"Signature".as_ptr().cast(),
+            c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+        );
+        (doc, root)
+    }
+}
+
+/// Runs `operation` on the Signature `root` with `supplied` bytes added,
+/// under `limits` on `side`, a per-resource limit and a total, or the
+/// default ones: its return value with the context's status and failure
+/// reason, and the octets the faulty callbacks served.
+///
+/// # Safety
+/// The library is set up as [`faulty_template`] does and `root` is live.
+unsafe fn faulty_run(
+    (operation, side): (
+        unsafe extern "C" fn(*mut XmlSecDSigCtx, *mut XmlNode) -> std::ffi::c_int,
+        Side,
+    ),
+    root: *mut XmlNode,
+    supplied: Option<(&std::ffi::CStr, &[u8])>,
+    limits: Option<(usize, usize)>,
+) -> ((std::ffi::c_int, std::ffi::c_int, std::ffi::c_int), Served) {
+    let limit = |resources: &mut xml_sec::policy::ResourcePolicy| {
+        if let Some((each, total)) = limits {
+            resources.max_external_resource_bytes = each;
+            resources.max_external_resource_total_bytes = total;
+        }
+    };
+    crate::ffi::policy::republish(
+        |verification| {
+            if side == Side::Verify {
+                limit(&mut verification.resources);
+            }
+        },
+        |signing| {
+            if side == Side::Sign {
+                limit(&mut signing.resources);
+            }
+        },
+    )
+    .expect("the library policy compiles");
+    faulty_served();
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).sign_key = hmac_key(ctx);
+        (*ctx).enabled_reference_uris = 0xFFFF;
+        if let Some((uri, bytes)) = supplied {
+            add_resource(ctx, uri, bytes);
+        }
+        let returned = operation(ctx, root);
+        let outcome = (returned, (*ctx).status, (*ctx).failure_reason);
+        xmlSecDSigCtxDestroy(ctx);
+        (outcome, faulty_served())
+    }
+}
+
+/// Tears down the library state [`faulty_template`] set up.
+///
+/// # Safety
+/// As [`faulty_template`].
+unsafe fn faulty_teardown(doc: *mut Doc) {
+    BROKEN_FAILS.store(false, std::sync::atomic::Ordering::Relaxed);
+    // SAFETY: by the caller's contract.
+    unsafe {
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
+fn a_failed_references_octets_and_a_stylesheets_reads_share_the_total() {
+    // A Reference whose callbacks fail after serving octets leaves them
+    // spent though the core charged nothing, and a stylesheet's reads are
+    // charged by the core alone: every later read, a Reference's or the
+    // stylesheet's, stays within what all of them left of the total, and a
+    // read refused for it ends the operation's reads and fails it.
+    own_process();
+    let references = format!(
+        "{}{}{NAMES_REFERENCE}",
+        detached_reference("test:broken"),
+        detached_reference("test:payload")
+    );
+    let len = CONSTANT.len();
+    assert_eq!(FAULTY_NAMES.len(), len);
+    let verify = (xmlSecDSigCtxVerify as _, Side::Verify);
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        let (doc, root) = faulty_template(&references);
+        let sign = (xmlSecDSigCtxSign as _, Side::Sign);
+        assert_eq!(faulty_run(sign, root, None, None).0.0, 0);
+        BROKEN_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+        // The failed octets leave the per-resource limit whole: under a
+        // total far above all three reads, each later read takes its whole
+        // resource though the limit on one, the 32-octet key's, is below
+        // twice its length. The failed Reference fails the verification.
+        let (outcome, served) = faulty_run(verify, root, None, Some((32, 10 * len)));
+        assert_eq!(outcome, (0, STATUS_INVALID, FAILURE_REFERENCE));
+        let whole = Served {
+            broken: len,
+            names: len,
+            other: len,
+        };
+        assert_eq!(served, whole);
+        // Ten octets left for the stylesheet: it reads one past them, and
+        // that refusal, the last read, fails the operation.
+        let total = 2 * len + 10;
+        let ((status, ..), served) = faulty_run(verify, root, None, Some((total, total)));
+        assert_eq!((status, served.names), (-1, 11), "{served:?}");
+        assert_eq!(served.total(), 2 * len + 11);
+        // Ten octets left for the payload: it reads one past them, and the
+        // stylesheet after that refusal reads nothing.
+        let total = len + 10;
+        let ((status, ..), served) = faulty_run(verify, root, None, Some((total, total)));
+        assert_eq!(
+            (status, served),
+            (
+                -1,
+                Served {
+                    broken: len,
+                    names: 0,
+                    other: 11,
+                }
+            )
+        );
+        faulty_teardown(doc);
+    }
+}
+
+#[test]
+fn supplied_bytes_fit_what_a_failed_reads_octets_leave() {
+    // Bytes the caller supplied for a Reference are held to what the
+    // operation's reads left of the total, the octets of a failed read the
+    // core never charged included: past it they are refused, and the
+    // refusal fails the operation.
+    own_process();
+    let supplied = [0x55; 50];
+    let references = format!(
+        "{}{}",
+        detached_reference("test:broken"),
+        detached_reference("test:supplied")
+    );
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        let (doc, root) = faulty_template(&references);
+        let added = Some((c"test:supplied", supplied.as_slice()));
+        let sign = (xmlSecDSigCtxSign as _, Side::Sign);
+        assert_eq!(faulty_run(sign, root, added, None).0.0, 0);
+        BROKEN_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+        let verify = (xmlSecDSigCtxVerify as _, Side::Verify);
+        // The supplied bytes fit the total alone, not beside the failed
+        // read's octets.
+        let total = CONSTANT.len() + supplied.len() - 1;
+        let ((status, ..), served) = faulty_run(verify, root, added, Some((total, total)));
+        assert_eq!((status, served.broken), (-1, CONSTANT.len()));
+        // With room for both, the failed Reference alone fails it.
+        let (outcome, _) = faulty_run(verify, root, added, Some((total + 1, total + 1)));
+        assert_eq!(outcome, (0, STATUS_INVALID, FAILURE_REFERENCE));
+        faulty_teardown(doc);
+    }
+}
+
+#[test]
+fn a_context_read_limit_fails_the_verification_without_a_core_overrun() {
+    // The context's uriReadBytesLimit, narrower than what the core offers,
+    // stops a Reference's read one octet past it: the verification fails as
+    // libxmlsec1's does, reporting that limit, and the core is told only the
+    // octets transferred, so it reports no overrun of its own allowance.
+    own_process();
+    let references = format!(
+        "{}{}",
+        detached_reference("test:payload"),
+        detached_reference("test:other")
+    );
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        let (doc, root) = faulty_template(&references);
+        let sign = (xmlSecDSigCtxSign as _, Side::Sign);
+        assert_eq!(faulty_run(sign, root, None, None).0.0, 0);
+        crate::ffi::policy::republish(|_| {}, |_| {}).expect("the library policy compiles");
+        faulty_served();
+        let ((returned, served), reasons) = reported(|| {
+            let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+            (*ctx).sign_key = hmac_key(ctx);
+            (*ctx).enabled_reference_uris = 0xFFFF;
+            (*ctx).transform_ctx.uri_read_bytes_limit = 4;
+            let returned = xmlSecDSigCtxVerify(ctx, root);
+            xmlSecDSigCtxDestroy(ctx);
+            (returned, faulty_served())
+        });
+        assert_eq!((returned, served.other), (-1, 5), "{served:?} {reasons:?}");
+        let messages = reported_messages();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("uriReadBytesLimit")),
+            "{messages:?}"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message.contains("external resource bytes")),
+            "{messages:?}"
+        );
+        faulty_teardown(doc);
+    }
+}
+
+#[test]
+fn a_signing_stylesheet_reads_within_the_supplied_and_read_references() {
+    // Signing reads the Reference callbacks before the core runs and the
+    // core charges a supplied Reference when it digests it: a stylesheet of
+    // a Reference between them reads within what both leave of the total,
+    // each counted once.
+    own_process();
+    let supplied = [0x55; 28];
+    let references = format!(
+        "{}{NAMES_REFERENCE}{}",
+        detached_reference("test:supplied"),
+        detached_reference("test:payload")
+    );
+    let left = 10;
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        let (doc, root) = faulty_template(&references);
+        let added = Some((c"test:supplied", supplied.as_slice()));
+        let sign = (xmlSecDSigCtxSign as _, Side::Sign);
+        let total = supplied.len() + CONSTANT.len() + left;
+        let ((status, ..), served) = faulty_run(sign, root, added, Some((total, total)));
+        assert_eq!(status, -1);
+        assert_eq!(
+            served,
+            Served {
+                broken: 0,
+                names: left + 1,
+                other: CONSTANT.len(),
+            }
+        );
+        faulty_teardown(doc);
     }
 }
 
