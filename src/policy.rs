@@ -737,6 +737,10 @@ pub struct ResourcePolicy {
 }
 
 impl Default for ResourcePolicy {
+    #[expect(
+        clippy::expect_used,
+        reason = "the key import work ceiling fits usize on every supported 32-bit and 64-bit target"
+    )]
     fn default() -> Self {
         Self {
             max_xml_nodes: crate::hard_limits::XML_DOCUMENT_NODE_CEILING as usize,
@@ -910,6 +914,10 @@ impl ResourcePolicy {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the key import work ceiling fits usize on every supported 32-bit and 64-bit target"
+    )]
     fn validate_material_limits(&self) -> Result<(), PolicyViolation> {
         for (resource, selected, ceiling) in [
             (
@@ -2954,6 +2962,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::expect_used,
+        reason = "the key import work ceiling fits usize on every supported target"
+    )]
     fn every_resource_policy_field_obeys_its_hard_ceiling() {
         // Each public tuning knob is only a stricter operational limit; none
         // may raise the implementation's allocation ceiling. Exact diagnostics
@@ -3202,6 +3214,10 @@ mod tests {
 
     #[cfg(feature = "xmldsig")]
     #[test]
+    #[expect(
+        clippy::expect_used,
+        reason = "a zero chain depth is refused; acceptance is the test's failure"
+    )]
     fn mandatory_x509_limits_report_the_nonzero_requirement() {
         // A lower-bound violation must not be reported as exceeding the upper
         // ceiling: that diagnostic points callers toward the wrong correction.

@@ -401,6 +401,10 @@ test_function! {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "each refusal these tests expect is the budget they set; any other outcome is the test's failure"
+)]
 mod test {
     use std::borrow::ToOwned;
     use std::fmt;

@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the stylesheets these tests compile are valid; an unexpected outcome is the test's failure"
+)]
+
 use super::*;
 
 #[test]

@@ -428,6 +428,10 @@ fn certificate_values(generator: &Generator, names: &[&str]) -> Result<String, S
     ))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "only a failed allocation fails the encoding, which the surrounding format! treats as fatal too"
+)]
 fn revocation_values(crls: &[&Vec<u8>], responses: &[&Vec<u8>]) -> String {
     let encapsulated = |list: &str, tag: &str, values: &[&Vec<u8>]| {
         if values.is_empty() {
@@ -872,6 +876,7 @@ pub(crate) fn execute(corpus: &super::Corpus, results: &std::path::Path) -> Resu
 }
 
 /// The signed payload: a short text, or `units` elements for a sized document.
+#[expect(clippy::expect_used, reason = "writing to a String cannot fail")]
 fn payload(units: usize) -> String {
     if units == 0 {
         return "Levels payload".to_owned();

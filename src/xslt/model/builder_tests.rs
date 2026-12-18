@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the markup these tests build and parse is well-formed; a failure is the test's failure"
+)]
+
 use super::{AfterProlog, Document, DocumentBuilder, ParseBudget, SourceText};
 use crate::{BudgetKind, Error};
 

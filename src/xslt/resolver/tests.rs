@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the resources these tests decode are valid; an unexpected outcome is the test's failure"
+)]
+
 use super::{decode_resource, resolve_uri_reference};
 
 #[test]

@@ -3381,6 +3381,10 @@ impl<'a> DocumentView<'a> {
         }
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "an indexed backend node stays in the retained document the view reads"
+    )]
     pub(crate) fn node_identity_by_id(self, backend: NodeId) -> NodeIdentity {
         let node = self
             .parsed
@@ -4178,6 +4182,10 @@ impl<S: NameStorage> LimitRun<'_, S> {
 
     /// Read `fragments` to their end, or to a document type declaration to
     /// collect, which is returned with the frames left to read after it.
+    #[expect(
+        clippy::expect_used,
+        reason = "the loop runs while the fragment stack is not empty, and an open element keeps its frame registered"
+    )]
     fn drain(
         &mut self,
         dtd: &InternalDtd<S>,
@@ -4408,6 +4416,10 @@ impl<'a, S: NameStorage> FragmentFrame<'a, S> {
     }
 
     /// The next event of this fragment, read with `depth` elements open.
+    #[expect(
+        clippy::expect_used,
+        reason = "an entity replacement being read stays registered until its frame ends"
+    )]
     fn next_event(
         &mut self,
         dtd: &InternalDtd<S>,
@@ -5820,6 +5832,10 @@ mod parser_limit_tests;
 mod scan_limit_tests;
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the fixture documents parse within their limits; a refusal is the test's failure"
+)]
 mod tests {
     use super::*;
     use std::fmt::Write as _;

@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the stylesheets and documents these tests run are valid; a failure is the test's failure"
+)]
+
 use super::*;
 
 const IDENTITY: &str = "<xsl:stylesheet version=\"1.0\" \

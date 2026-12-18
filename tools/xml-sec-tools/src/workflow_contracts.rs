@@ -1,6 +1,10 @@
 //! Contracts the workflows and local actions must keep: build-cache writers,
 //! fuzz corpus identities, evidence retention, oracle pins and the required
 //! aggregate.
+#![expect(
+    clippy::expect_used,
+    reason = "the stub tools these tests run exist and print what the checks parse; a failure is the test's failure"
+)]
 
 use crate::test_support::{jobs, literal_block, read, section};
 use regex::Regex;

@@ -2528,6 +2528,10 @@ fn xml_space_trim(value: &str) -> &str {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
+#[expect(
+    clippy::expect_used,
+    reason = "the resources and references these fixtures dereference fit their allowances; a refusal is the test's failure"
+)]
 mod tests {
     use super::super::types::NodeSet;
     use super::*;

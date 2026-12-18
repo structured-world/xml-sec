@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the library calls these tests make succeed on their fixtures; a failure is the test's failure"
+)]
+
 use super::buffer::XmlSecBuffer;
 use super::list::{XmlSecPtrList, XmlSecPtrListKlass};
 use super::nodeset::{self, XmlSecNodeSet};

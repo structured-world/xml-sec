@@ -277,6 +277,10 @@ impl Drop for Handed {
 /// # Safety
 /// `slot` holds null or a context's supplied slot; `transforms` is an
 /// initialized context that outlives the result.
+#[expect(
+    clippy::expect_used,
+    reason = "ensure_slot has just found or boxed the slot, so it holds a reading"
+)]
 pub(crate) unsafe fn hand_to_run(
     slot: &mut *mut c_void,
     transforms: *mut super::transforms::ctx::XmlSecTransformCtx,

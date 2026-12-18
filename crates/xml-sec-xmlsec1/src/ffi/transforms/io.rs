@@ -881,6 +881,10 @@ unsafe extern "C" fn transform_write(
     len
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a pop returns at most the `len` octets asked for, which fit `c_int`"
+)]
 unsafe extern "C" fn transform_read(context: *mut c_void, data: *mut c_char, len: c_int) -> c_int {
     let here = here!("xmlSecTransformIOBufferRead");
     // SAFETY: libxml2 passes the state it was created with.

@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the encryption fixtures, keys and library policies these tests set up are valid; a failure is the test's failure"
+)]
+
 use super::*;
 
 use xml_sec::xmlenc::DataEncryptionAlgorithm;
@@ -2805,6 +2810,39 @@ fn a_nested_encrypted_key_shares_the_operations_allowance() {
     }
 }
 
+/// An `EncryptedData` whose nested `EncryptedKey` and own ciphertext each come
+/// from an added document through a stylesheet and a Base64 decode.
+const NESTED_KEY_READS_ADDED_DOCUMENTS: &str = concat!(
+    "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+    "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+    "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+    "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+    "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
+    "<CipherData><CipherReference URI=\"\"><Transforms>",
+    "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
+    "Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+    "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"1.0\">",
+    "<xsl:output method=\"text\"/>",
+    "<xsl:template match=\"/\"><xsl:value-of select=\"document('test:key.xml')/r\"/>",
+    "</xsl:template></xsl:stylesheet></Transform>",
+    "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
+    "Algorithm=\"http://www.w3.org/2000/09/xmldsig#base64\"/>",
+    "</Transforms></CipherReference></CipherData>",
+    "</EncryptedKey>",
+    "</KeyInfo>",
+    "<CipherData><CipherReference URI=\"\"><Transforms>",
+    "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
+    "Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+    "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"1.0\">",
+    "<xsl:output method=\"text\"/>",
+    "<xsl:template match=\"/\"><xsl:value-of select=\"document('test:data.xml')/r\"/>",
+    "</xsl:template></xsl:stylesheet></Transform>",
+    "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
+    "Algorithm=\"http://www.w3.org/2000/09/xmldsig#base64\"/>",
+    "</Transforms></CipherReference></CipherData>",
+    "</EncryptedData>"
+);
+
 #[test]
 fn a_nested_keys_stylesheet_releases_its_added_document_for_the_operation() {
     // The nested EncryptedKey's stylesheet reads the wrapped key from an added
@@ -2835,36 +2873,7 @@ fn a_nested_keys_stylesheet_releases_its_added_document_for_the_operation() {
             xml_sec_libxslt::security::SecurityOption::ReadFile,
             Some(xml_sec_libxslt::security::SecurityCheck::Allow),
         );
-        let doc = parsed(concat!(
-            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
-            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
-            "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
-            "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
-            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
-            "<CipherData><CipherReference URI=\"\"><Transforms>",
-            "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
-            "Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
-            "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"1.0\">",
-            "<xsl:output method=\"text\"/>",
-            "<xsl:template match=\"/\"><xsl:value-of select=\"document('test:key.xml')/r\"/>",
-            "</xsl:template></xsl:stylesheet></Transform>",
-            "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
-            "Algorithm=\"http://www.w3.org/2000/09/xmldsig#base64\"/>",
-            "</Transforms></CipherReference></CipherData>",
-            "</EncryptedKey>",
-            "</KeyInfo>",
-            "<CipherData><CipherReference URI=\"\"><Transforms>",
-            "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
-            "Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
-            "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"1.0\">",
-            "<xsl:output method=\"text\"/>",
-            "<xsl:template match=\"/\"><xsl:value-of select=\"document('test:data.xml')/r\"/>",
-            "</xsl:template></xsl:stylesheet></Transform>",
-            "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
-            "Algorithm=\"http://www.w3.org/2000/09/xmldsig#base64\"/>",
-            "</Transforms></CipherReference></CipherData>",
-            "</EncryptedData>"
-        ));
+        let doc = parsed(NESTED_KEY_READS_ADDED_DOCUMENTS);
         let mngr = xmlSecKeysMngrCreate();
         (*mngr).get_key = Some(kek_or_read);
         let exact = key_doc.len() + data_doc.len();

@@ -406,6 +406,10 @@ impl<'d> Value<'d> {
     /// Panics for an execution-owned node-set, which requires a current-query
     /// API, or if the internal numeric formatter violates its infallible sink contract.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "the length-counting sink accepts every write, so number formatting into it cannot fail"
+    )]
     pub fn string_len(&self) -> usize {
         match self {
             Value::Boolean(true) => 4,
@@ -481,6 +485,10 @@ impl<'d> Value<'d> {
     /// Panics for an execution-owned node-set, which requires a current-query
     /// API, or if the internal numeric formatter violates its infallible sink contract.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "formatting a number into a String cannot fail"
+    )]
     pub fn string(&self) -> string::String {
         match *self {
             Self::Boolean(v) => v.to_string(),
@@ -659,6 +667,10 @@ impl ParseBudget {
         }
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "an overflowing sum returned the refusal above, so the sum is present here"
+    )]
     pub(crate) fn charge(&self, bytes: usize) -> Result<(), parser::Error> {
         if let Some((limit, actual)) = self.failure.get() {
             return Err(parser::Error::AllocationLimit { limit, actual });
@@ -676,6 +688,10 @@ impl ParseBudget {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "only allocations charged before are released, so the count covers them"
+    )]
     pub(crate) fn release(&self, bytes: usize) {
         self.used.set(
             self.used
@@ -881,6 +897,10 @@ pub fn evaluate_xpath<'d>(document: &'d Document<'d>, xpath: &str) -> Result<Val
 mod number_tests;
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the fixture documents and expressions fit the default budgets; a refusal is the test's failure"
+)]
 mod test {
     #[test]
     fn parser_budget_overflow_remains_a_sticky_failure() {

@@ -313,6 +313,10 @@ impl<'a> CipherReferenceContext<'a> {
     /// The bytes and base of the key document `uri` names from `node`, a
     /// `kind` instruction whose URI class the caller already admitted;
     /// `None` when a listing recorded it as missing.
+    #[expect(
+        clippy::expect_used,
+        reason = "an external URI was resolved above, or its resolution returned the error"
+    )]
     pub(super) fn resolve_key_reference(
         &self,
         node: Node<'_, '_>,
@@ -825,6 +829,10 @@ impl<'a> CipherReferenceContext<'a> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the reference fixtures parse and resolve within their policies; a refusal is the test's failure"
+)]
 mod tests {
     use super::*;
     use crate::xml::dom::Document;

@@ -366,6 +366,10 @@ fn compare_equality_values<'d>(
     compare_equality_values_in(context, left, right, comparison, crate::runtime::Native)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the arms before the last ones take node-sets, booleans and numbers, so the scalars left are text"
+)]
 fn compare_equality_values_in<'d, R: crate::runtime::Runtime>(
     context: &context::Evaluation<'_, 'd>,
     left: &Value<'d>,
@@ -1398,6 +1402,10 @@ impl<R: crate::runtime::Runtime> Expression for ArenaExpression<'_, '_, R> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the fixture expressions parse and fit their budgets; a refusal is the test's failure"
+)]
 mod test {
     #[cfg(feature = "embedded")]
     #[test]

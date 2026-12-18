@@ -802,6 +802,10 @@ fn oaep_allowed(set: Option<&BTreeSet<OaepDigestAlgorithm>>, value: OaepDigestAl
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the layers composed here are compatible by construction; a refusal is the test's failure"
+)]
 mod tests {
     use super::*;
     use crate::xmldsig::{DigestAlgorithm, SignatureAlgorithm};

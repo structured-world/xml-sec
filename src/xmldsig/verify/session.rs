@@ -902,6 +902,10 @@ impl<'a, W: Work, E, F: FnMut(&[u8]) -> Result<(), E>>
     type Output = ();
     type Error = ReplayError<E>;
 
+    #[expect(
+        clippy::expect_used,
+        reason = "execution data without bytes holds nodes, and the implicit C14N URI is a known constant"
+    )]
     fn finish<D: crate::xml::dom::storage::Storage>(
         self,
         data: super::super::transforms::ExecutionData<

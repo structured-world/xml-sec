@@ -1104,6 +1104,10 @@ impl Document {
     ///
     /// # Panics
     /// Panics if internal arena invariants change the validated owner during ID registration.
+    #[expect(
+        clippy::expect_used,
+        reason = "the owner was found as an element above and nothing removes it before the append"
+    )]
     pub fn add_default_attribute(&mut self, owner: NodeId, mut attribute: Attribute) -> Result<()> {
         let node = self
             .node(owner)
@@ -1164,6 +1168,10 @@ impl Document {
     /// base URI it already has, as the base fixup of an inclusion writes it
     /// (`XInclude` 1.0 section 4.5.5): the owner and the nodes beneath it keep the bases
     /// they were copied with, so nothing is resolved again.
+    #[expect(
+        clippy::expect_used,
+        reason = "the inclusion's fixup target is an element of this document, which stays present"
+    )]
     pub(crate) fn add_xml_base_fixup(&mut self, owner: NodeId, value: String) {
         let node = self
             .node_mut(owner)
@@ -1320,6 +1328,10 @@ impl Document {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "an xml:id prepared from an element's attribute stays on that element"
+    )]
     pub(crate) fn finalize_xml_ids(&mut self, meter: &mut Meter) -> Result<()> {
         let (count, value_bytes) = self.xml_id_summary();
         if count == 0 {
@@ -1569,6 +1581,10 @@ impl Document {
         .then_some(child)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the walk visits nodes of the source subtree, and source documents hold no empty text nodes"
+    )]
     pub(crate) fn append_subtree_from(
         &mut self,
         parent: NodeId,
@@ -1887,6 +1903,10 @@ pub(crate) fn normalized_xml_id(value: &str) -> Result<Cow<'_, str>> {
 
 /// Expand and strip the internal subset for the frontend parser, charging each
 /// pass over the text to `work` first.
+#[expect(
+    clippy::expect_used,
+    reason = "the parse work was handed to the expansion above, which keeps it"
+)]
 pub(crate) fn prepare_xml_frontend_bounded<'a>(
     xml: &'a str,
     limit: usize,
@@ -2509,6 +2529,10 @@ impl<'input> StreamDocumentBuilder<'_, 'input, '_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a non-root element frame keeps the lexical name it was opened with"
+    )]
     fn end(&mut self, name: xml_sec_xml_input::lexical::Name<'input>) -> Result<()> {
         if self.elements.len() == 1 {
             return Err(Error::Xml("unmatched closing element".into()));
@@ -2578,6 +2602,10 @@ impl<'input> StreamDocumentBuilder<'_, 'input, '_> {
         self.comment_value(ParsedText::Source(text), source_line)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the document frame stays at the bottom of the stack while the parse runs"
+    )]
     fn comment_value(&mut self, text: ParsedText<'_>, source_line: usize) -> Result<()> {
         if self.phase == DocumentPhase::Start {
             self.phase = DocumentPhase::Prolog;
@@ -2611,6 +2639,10 @@ impl<'input> StreamDocumentBuilder<'_, 'input, '_> {
         self.instruction(target, content.map(ParsedText::Source), source_line)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the document frame stays at the bottom of the stack while the parse runs"
+    )]
     fn instruction(
         &mut self,
         target: &str,
@@ -3000,6 +3032,10 @@ impl StreamParseMeter<'_> {
     }
 
     /// Return `bytes` admitted for storage that was not kept.
+    #[expect(
+        clippy::expect_used,
+        reason = "only bytes admitted before are released, which the count holds"
+    )]
     fn release_owned(&mut self, bytes: usize) {
         self.owned_bytes = self
             .owned_bytes
@@ -3204,6 +3240,10 @@ fn reserve_charged<T>(
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the document frame stays at the bottom of the stack while elements are pushed"
+)]
 fn push_stream_element<
     'a,
     A: std::ops::Deref<Target = [xml_sec_xml_input::lexical::Attribute<'a>]>,
@@ -3403,6 +3443,10 @@ fn project_staged_element<'a>(
 /// The semantic counterpart of [`push_stream_element`]: an element whose
 /// names are split and whose namespace declarations and attribute values
 /// are already as a parse of its start tag yields them.
+#[expect(
+    clippy::expect_used,
+    reason = "the document frame stays at the bottom of the stack while elements are pushed"
+)]
 fn push_semantic_element<'v>(
     document: &mut Document,
     elements: &mut Vec<StreamElementFrame<'static>>,
@@ -3940,6 +3984,10 @@ fn collapse_xml_whitespace(value: &str) -> Cow<'_, str> {
     Cow::Owned(normalized)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the document frame stays at the bottom of the stack while text is pushed"
+)]
 fn push_parsed_text(
     document: &mut Document,
     elements: &[StreamElementFrame<'_>],
@@ -4401,6 +4449,10 @@ impl ParseAllocationBudget for DeclarationAllocation<'_, '_> {
         *self.owned += bytes;
         Ok(())
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "only declaration storage charged before is released, which the count holds"
+    )]
     fn release_owned(&mut self, bytes: usize) {
         self.expansion.release_declarations(bytes);
         *self.owned = self
@@ -4812,6 +4864,10 @@ struct DtdContentGroup {
     expects_item: bool,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the content group stack starts with the outer group and pops only groups it pushed"
+)]
 fn parse_dtd_children_content(subset: &str, mut cursor: usize) -> Result<usize> {
     let mut groups = vec![DtdContentGroup {
         connector: None,
@@ -4984,6 +5040,10 @@ fn parse_dtd_public_identifier(subset: &str, cursor: &mut usize, context: &str) 
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the declaration group was inserted just before it is looked up"
+)]
 fn collect_internal_attribute_list(
     subset: &str,
     mut cursor: usize,
@@ -5303,6 +5363,10 @@ fn require_dtd_whitespace(subset: &str, cursor: &mut usize, context: &str) -> Re
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the loop reads a character only while the cursor is before the end of the value"
+)]
 fn validate_entity_value(name: &str, value: &str, parameter: bool) -> Result<()> {
     // This collector reads only the internal subset. XML 1.0 section 2.8 WFC PEs
     // in Internal Subset forbids PE references inside declarations, including literals.
@@ -5436,6 +5500,10 @@ struct ParameterEntityExpansion<'entities> {
     reject_unresolved: bool,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a character is read only while the cursor is before the end of the string"
+)]
 fn expand_parameter_entity_references_into<'entities>(
     value: &str,
     context: &ParameterEntityExpansion<'entities>,
@@ -5639,6 +5707,10 @@ fn prolog_markup_undecided(tail: &str) -> bool {
 
 /// The refusal of a prolog the work still admitted ends before: the window
 /// was read, and the whole text's work is what the refusal names.
+#[expect(
+    clippy::expect_used,
+    reason = "the caller refuses a window shorter than the text, whose whole work the remaining work cannot admit"
+)]
 fn refuse_prolog_window(window: usize, len: usize, work: &mut ParseWork) -> Error {
     let refusal = work
         .charge(len)
@@ -5710,6 +5782,10 @@ fn scan_prolog(xml: &str) -> Result<(Option<DoctypeSpan>, usize)> {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a character is read only while the cursor is before the end of the string"
+)]
 fn scan_doctype_end(doctype: &str) -> Result<(usize, Option<(usize, usize)>)> {
     let mut cursor = "<!DOCTYPE".len();
     let mut quote = None;
@@ -5938,6 +6014,10 @@ impl EntityMarkupNesting {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a character is read only while the cursor is before the end of the string"
+)]
 fn expand_entity_references_into<'entities>(
     value: &str,
     entities: &'entities HashMap<String, String>,
@@ -6145,6 +6225,10 @@ impl EntityExpansionMeter<'_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "only declarations admitted before are released, which the count holds"
+    )]
     fn release_declarations(&mut self, bytes: usize) {
         self.declaration_bytes = self
             .declaration_bytes

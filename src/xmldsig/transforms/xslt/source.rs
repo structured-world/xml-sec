@@ -164,6 +164,10 @@ impl<'n, S: Scratch> Tape<'n, S> {
 /// Canonicalize the node-set `visibility` selects in `document` onto a tape,
 /// applying the XML input policy `settings` as a parse of its canonical
 /// octets would; the tape may hold at most `limit` bytes beside `held` ones.
+#[expect(
+    clippy::expect_used,
+    reason = "the implicit C14N algorithm URI is a known constant"
+)]
 pub(super) fn record<'n, S: TransformScratch, D: DomStorage>(
     (document, visibility): (&'n crate::xml::dom::Document<'_, D>, &dyn NodeVisibility<D>),
     settings: DocumentParseSettings,
@@ -628,6 +632,10 @@ impl<'n, 'c, S: Scratch> Recorder<'n, 'c, S> {
     }
 
     /// Restore the bound prefixes the innermost element changed.
+    #[expect(
+        clippy::expect_used,
+        reason = "an end tag closes an element whose start pushed its scope start, and the loop pops only changes above it"
+    )]
     fn unbind(&mut self) -> Result<(), C14nError> {
         let scopes = &mut self.scopes;
         let start = scopes

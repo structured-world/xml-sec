@@ -559,6 +559,10 @@ struct QueryMarkup<B: crate::c14n::scratch::Bytes> {
 }
 
 impl<B: crate::c14n::scratch::Bytes> QueryMarkup<B> {
+    #[expect(
+        clippy::expect_used,
+        reason = "Markup appends only UTF-8 string fragments"
+    )]
     fn text(&self) -> &str {
         // Only UTF-8 string fragments are appended by Markup.
         std::str::from_utf8(&self.bytes).expect("serialized markup is UTF-8")
@@ -1257,6 +1261,10 @@ fn serialize_stylesheet_children<
 /// The walk follows sibling and parent links, so neither native recursion nor a
 /// stack grows with the stylesheet. `work` pays for each node before it is written:
 /// its names and values, and the namespace lookups of its declarations.
+#[expect(
+    clippy::expect_used,
+    reason = "the walk climbs only from nodes below `root`, each of which has a parent"
+)]
 fn serialize_element<W: FnMut(usize) -> Result<(), TransformError>, S: TransformScratch>(
     root: crate::xml::dom::Node<'_, '_>,
     out: &mut impl Markup,
@@ -2279,6 +2287,10 @@ fn transform<'d, S: TransformScratch, D: DomStorage, N: DomStorage>(
 
 /// Run `compiled` over `source` within `workspace` bytes, `held` of which
 /// earlier stages still hold, and admit the work it spent.
+#[expect(
+    clippy::expect_used,
+    reason = "each work kind is bounded by the policy work ceiling, so their sum fits usize"
+)]
 fn run_stylesheet<S: TransformScratch>(
     compiled: crate::xslt::Stylesheet,
     source: Document,

@@ -120,6 +120,10 @@ pub(crate) enum XmlBaseResolutionError {
 /// Returns `None` if the considered ancestor chain has no non-empty
 /// `xml:base` attribute.
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test XML Base fixtures stay within the default implementation ceilings"
+)]
 pub(crate) fn compute_effective_xml_base(
     start: Node<'_, '_>,
     visibility: Option<&dyn NodeVisibility>,
@@ -480,10 +484,18 @@ fn xml_base_value<'a, D: DomStorage>(node: Node<'a, '_, D>) -> Option<&'a str> {
 /// still performed so that chained relative `xml:base` values collapse
 /// correctly (e.g. `a/b/` + `c/` → `a/b/c/`). The result remains relative.
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "native scratch storage is unmetered, so the resolution cannot be refused"
+)]
 pub(crate) fn resolve_uri(base: &str, reference: &str) -> String {
     resolve_uri_in(base, reference, &Native).expect("native URI storage is unmetered")
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "has_scheme accepted the reference, so parse_base finds its scheme"
+)]
 fn resolve_uri_in<S: Scratch>(
     base: &str,
     reference: &str,
@@ -723,6 +735,10 @@ fn strip_query_fragment(s: &str) -> &str {
 /// schemeless base does not. Keeping that distinction explicit prevents a
 /// relative XML Base from changing the reference kind.
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "native scratch storage is unmetered, so the merge cannot be refused"
+)]
 fn merge_paths(base_path: &str, reference: &str, base_has_authority: bool) -> String {
     merge_paths_in(base_path, reference, base_has_authority, &Native).expect("native storage")
 }
@@ -764,6 +780,10 @@ mod merge_tests {
 /// For absolute paths (starting with `/`), `..` at the root is a no-op.
 /// For relative paths, unresolved leading `..` segments are preserved.
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "native scratch storage is unmetered, so the removal cannot be refused"
+)]
 fn remove_dot_segments(path: &str) -> String {
     remove_dot_segments_in(path, true, &Native).expect("native storage")
 }
@@ -841,6 +861,13 @@ fn remove_dot_segments_in<S: Scratch>(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
+#[cfg_attr(
+    feature = "xmldsig",
+    expect(
+        clippy::expect_used,
+        reason = "the resolutions these fixtures make fit their ceilings; a refusal is the test's failure"
+    )
+)]
 mod tests {
     use super::*;
     use crate::xml::dom::Document;

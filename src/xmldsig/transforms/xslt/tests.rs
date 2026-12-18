@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the stylesheets and inputs these tests transform are valid; an unexpected outcome is the test's failure"
+)]
+
 use super::super::{
     StylesheetBinding, Transform, TransformData, TransformError, TransformExecutionBudget,
     TransformOptions, execute_transforms_with_options_and_budget,

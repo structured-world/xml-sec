@@ -1,5 +1,9 @@
 //! A stylesheet's reads through the operation's source, on the public path of
 //! a standalone chain.
+#![expect(
+    clippy::expect_used,
+    reason = "the chains and catalogs these tests run are valid; an unexpected outcome is the test's failure"
+)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

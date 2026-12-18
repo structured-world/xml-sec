@@ -3,6 +3,10 @@
 //! A verified signature's `Reference`s are never listed here: they are read
 //! only after the signature value verified.
 #![cfg(feature = "xmldsig")]
+#![expect(
+    clippy::expect_used,
+    reason = "the documents, keys and resources these tests supply are valid; an unexpected outcome is the test's failure"
+)]
 
 use std::collections::BTreeMap;
 

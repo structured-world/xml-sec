@@ -1,4 +1,8 @@
 //! `XMLDSig` XSLT transform through the public signing and verification API.
+#![expect(
+    clippy::expect_used,
+    reason = "the stylesheets, keys and documents these tests sign and verify are valid; an unexpected outcome is the test's failure"
+)]
 
 use std::fmt::Write as _;
 use std::fs;

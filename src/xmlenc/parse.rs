@@ -825,6 +825,10 @@ fn parse_indirect_key_info<'doc>(
 /// are resolved in that document, as a retrieved `EncryptedKey`'s are.
 ///
 /// [XMLDSig 1.1 section 4.5.10]: https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/#sec-KeyInfoReference
+#[expect(
+    clippy::expect_used,
+    reason = "a processed key reference runs its body with the reference context and parse budget set"
+)]
 fn parse_external_key_info<'doc>(
     child: Node<'doc, 'doc>,
     uri: &str,
@@ -1310,6 +1314,10 @@ impl RetrievedKeyType {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a processed key reference runs its body with the reference context and parse budget set"
+)]
 fn parse_processed_key_reference(
     source: Node<'_, '_>,
     uri: &str,
@@ -1561,6 +1569,10 @@ fn detached_key_matches<'doc>(
     named || referenced
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "inventory_detached_keys has just initialized the inventory from this document's nodes"
+)]
 fn append_detached_keys<'doc>(
     node: Node<'doc, 'doc>,
     info: &mut ParsedKeyInfo,
@@ -2452,6 +2464,10 @@ pub(super) fn decode_bounded_base64_text(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the test base64 text forms well-formed XML inside the element"
+)]
 fn normalize_base64(value: &str) -> Result<String, XmlEncError> {
     // Exercise the production node parser, not a second normalization algorithm.
     let xml =
@@ -2528,6 +2544,10 @@ where
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the encryption metadata fixtures are well-formed XML; an unexpected outcome is the test's failure"
+)]
 mod tests {
     use super::*;
 

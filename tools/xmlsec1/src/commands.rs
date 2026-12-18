@@ -4129,6 +4129,10 @@ fn recipient_metadata_error(message: &str) -> CommandError {
     CommandError::Encryption(format!("recipient key metadata is inconsistent: {message}"))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "XML Encryption defines an MGF1 URI for SHA-1"
+)]
 fn template_oaep_parameters(
     method: &EncryptionMethod,
 ) -> Result<Option<RsaOaepParameters>, CommandError> {
@@ -4292,6 +4296,10 @@ fn chacha_nonce_replacement(
 /// returning the template's declared mechanisms. A declared mechanism must
 /// have been executed with the same parameter set, and none may appear
 /// unannounced.
+#[expect(
+    clippy::expect_used,
+    reason = "a template mechanism comes from the inspected template, so it was inspected"
+)]
 fn merge_template_encapsulation<'i>(
     sources: &TemplateSources<'_>,
     (_, generated_key_info): (Node<'_, '_>, Node<'_, '_>),
@@ -4857,6 +4865,10 @@ fn companion_certificate_encoding(
 }
 
 /// Decrypt through the recipient ML-KEM `EncryptedKey` the inspection found.
+#[expect(
+    clippy::expect_used,
+    reason = "the caller reaches decapsulation only for an inspection with a recipient mechanism"
+)]
 fn decrypt_with_encapsulation(
     command: &DecryptCommand<'_>,
     policy: DecryptionPolicy,
@@ -5807,6 +5819,10 @@ fn validate_resource_options(invocation: &Invocation) -> Result<(), CommandError
 /// counts every `KeyInfo` child before it selects a key, where libxmlsec1
 /// stops at the one that yields it, and the operations limit bounds the
 /// core's own `XPath` evaluation work rather than libxml2's operations.
+#[expect(
+    clippy::expect_used,
+    reason = "the compatible profile compiles without a grant and every profile has a verification policy"
+)]
 fn xmlsec_compatibility_resources(invocation: &Invocation) -> xml_sec::policy::ResourcePolicy {
     let canonical = xml_sec::policy::ResourcePolicy::default();
     let mut resources = xml_sec::policy::PolicyCompiler::new(
@@ -5853,6 +5869,10 @@ fn uri_read_most(invocation: &Invocation) -> Option<usize> {
 /// The RSA and DSA key sizes of the `XmlSecCompatible` profile, which every
 /// command of this boundary takes in both directions, as libxmlsec1 signs,
 /// verifies and transports keys with the same keys.
+#[expect(
+    clippy::expect_used,
+    reason = "the compatible profile compiles without a grant and every profile has a verification policy"
+)]
 fn xmlsec_compatibility_key_sizes() -> (xml_sec::policy::RsaKeyPolicy, xml_sec::policy::DsaKeyPolicy)
 {
     let compiler = xml_sec::policy::PolicyCompiler::new(
@@ -5874,6 +5894,10 @@ fn xmlsec_compatibility_key_sizes() -> (xml_sec::policy::RsaKeyPolicy, xml_sec::
 /// ceiling, which every command of this compatibility boundary uses in both
 /// directions, as libxmlsec1 agrees, derives and transports keys alike when
 /// it signs, verifies, encrypts and decrypts.
+#[expect(
+    clippy::expect_used,
+    reason = "the compatible profile compiles without a grant and every profile has a verification policy"
+)]
 fn xmlsec_compatibility_key_establishment_policy() -> xml_sec::policy::KeyEstablishmentPolicy {
     xml_sec::policy::PolicyCompiler::new(
         xml_sec::policy::PolicyProfile::XmlSecCompatible,
@@ -6242,6 +6266,10 @@ fn explicit_wrapping_key(
         .unwrap_or_else(|| CommandError::Usage("no compatible wrapping key input".into())))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a recipient without a wrapping method returned the usage error above"
+)]
 fn configure_wrapping_recipients(
     mut builder: EncryptedDataBuilder,
     recipients: &[EncryptionTemplateRecipient],
@@ -6316,6 +6344,10 @@ fn configure_wrapping_recipients(
 /// The `XmlSecCompatible` profile's XML input policy, whose libxmlsec1
 /// readings of X509 lookup names and `DHKeyValue` groups every command of
 /// this boundary takes from the profile itself.
+#[expect(
+    clippy::expect_used,
+    reason = "the compatible profile compiles without a grant and every profile has a verification policy"
+)]
 fn xmlsec_compatibility_xml_reading() -> XmlInputPolicy {
     xml_sec::policy::PolicyCompiler::new(
         xml_sec::policy::PolicyProfile::XmlSecCompatible,
@@ -6716,6 +6748,7 @@ fn select_encrypted_data<'a>(
         .ok_or_else(|| CommandError::Encryption("document has no EncryptedData".into()))
 }
 
+#[expect(clippy::expect_used, reason = "writing to a String cannot fail")]
 fn keys(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), CommandError> {
     use std::fmt::Write as _;
     validate_options(invocation, KEYS_OPTIONS)?;

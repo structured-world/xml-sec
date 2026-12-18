@@ -264,6 +264,10 @@ pub fn validate_signing_key(
     expected_signature_output_len(key, algorithm, policy, None).map(|_| ())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the DSA arm matched a DSA algorithm, which has a component length"
+)]
 fn expected_signature_output_len(
     key: &dyn SigningKey,
     algorithm: SignatureAlgorithm,
@@ -2347,6 +2351,10 @@ impl<'a> SignContext<'a> {
         })
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "an encapsulation key's recipient template names its mechanism, which the target lookup found"
+    )]
     fn prepare_signing_key_output(
         &self,
         document: &XmlDocument,
@@ -4161,6 +4169,10 @@ fn collect_signing_reference_inputs(
 }
 
 /// End the chain of each listed `Reference` with the transform it will gain.
+#[expect(
+    clippy::expect_used,
+    reason = "the generated canonicalization URI names an implemented algorithm"
+)]
 fn append_generated_c14n(references: &mut [SigningReference], generated: &[NodeId]) {
     for reference in references {
         if generated.contains(&reference.digest_value_node_id) {
@@ -5427,6 +5439,10 @@ fn fill_reference_digest_values_with_options(
     )?)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "pending digests address nodes of the generation being canonicalized"
+)]
 fn canonicalize_signed_info(
     document: &XmlDocument,
     policy: &crate::policy::SigningPolicy,
@@ -5545,6 +5561,10 @@ pub(crate) const GENERATED_C14N_MODE: crate::c14n::C14nMode = crate::c14n::C14nM
 /// neither mode renders a namespace on it (Exclusive C14N section 3), and its
 /// `Algorithm` URI needs no escaping.
 /// <https://www.w3.org/TR/2001/REC-xml-c14n-20010315#ProcessingModel>
+#[expect(
+    clippy::expect_used,
+    reason = "each tracked canonical element is closed by an end tag, and a tracked node without a digest is a generated transform's DigestMethod after its Transforms"
+)]
 fn canonicalize_with_pending_digests(
     document: &Document<'_>,
     signed_info: Node<'_, '_>,
@@ -6126,6 +6146,10 @@ fn find_signing_signature_node<'a>(
 /// `encoded` Base64 text in lines of `size` characters separated by line
 /// feeds, without a final one: RFC 2045 section 6.8 lets an encoder break
 /// lines, and the decoder ignores the breaks (`XMLDSig` 1.1 section 6.2).
+#[expect(
+    clippy::expect_used,
+    reason = "Base64 text is ASCII, so every chunk is UTF-8"
+)]
 fn wrap_base64(encoded: &str, size: core::num::NonZeroUsize) -> String {
     let size = size.get();
     // Base64 text is ASCII, so every byte is one character; one line feed

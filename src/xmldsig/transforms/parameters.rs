@@ -544,6 +544,10 @@ impl<'a, W: Work> ParseStorage<'a> for Accounted<'_, W> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the parameter fixtures are fixed well-formed XML; a refusal is the test's failure"
+)]
 mod tests {
     use super::*;
     use crate::xmldsig::transforms::{

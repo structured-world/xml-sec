@@ -1,4 +1,8 @@
 //! A template is built with the attributes asked for, or not at all.
+#![expect(
+    clippy::expect_used,
+    reason = "the templates build and read back as XML; a failure is the test's failure"
+)]
 
 use xml_sec_libxml2::ffi::tree::{xsDocGetRootElement, xsFreeDoc, xsReadMemory};
 

@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the source documents canonicalize and parse; a failure is the test's failure"
+)]
+
 use super::super::super::{TransformError, TransformExecutionBudget, TransformScratch as _};
 use crate::c14n::scratch::Native;
 use crate::c14n::{C14nAlgorithm, C14nError, NodeVisibility};

@@ -4,6 +4,10 @@
 //! neither, so the differential C program cannot cover them. Each test that
 //! fills the callback list checks that it runs in its own process, so the
 //! list is its own.
+#![expect(
+    clippy::expect_used,
+    reason = "the library policy compiles and the fixtures parse; a failure is the test's failure"
+)]
 
 use crate::ffi::tests::own_process;
 

@@ -3,6 +3,10 @@
 //! order, then the registered input callbacks read at most what the core can
 //! still take. Each test fills the process-global block and callback list,
 //! so it checks that it runs in its own process.
+#![expect(
+    clippy::expect_used,
+    reason = "the reads these tests allow succeed on their fixtures; a failure is the test's failure"
+)]
 
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};

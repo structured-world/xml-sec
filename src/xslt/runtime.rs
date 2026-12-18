@@ -713,6 +713,10 @@ struct RetainedValue {
     retained_owned_bytes: usize,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the binding storage was charged within the meter's limits, which fit usize"
+)]
 fn insert_retained_binding(
     values: &mut HashMap<ExpandedName, Value>,
     retained_owned_bytes: &mut usize,
@@ -797,6 +801,10 @@ impl ExsltCallStack {
         self.results.last().map(Option::is_none)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "func:result is admitted only inside a function whose result frame was checked"
+    )]
     fn set_result(&mut self, value: Value) {
         *self
             .results
@@ -804,6 +812,10 @@ impl ExsltCallStack {
             .expect("function result frame was checked") = Some(value);
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a function call leaves only the frames it entered, which stay on the stack until then"
+    )]
     fn leave(&mut self, bound_defaults: bool, meter: &mut Meter) -> Option<Value> {
         if bound_defaults {
             let frame = self
@@ -1236,6 +1248,10 @@ impl<'a> Execution<'a> {
         result
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "this branch runs only after every key name was checked to be a literal"
+    )]
     fn ensure_key_indexes_for_roots(
         &mut self,
         source: &str,
@@ -1669,6 +1685,10 @@ impl<'a> Execution<'a> {
         Ok((variables, reserved_owned_bytes))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "scopes pop only above the global scope, which stays at the bottom"
+    )]
     fn pop_scope(&mut self) {
         let scope = self
             .scopes
@@ -2490,6 +2510,10 @@ impl<'a> Execution<'a> {
         result
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a template reaches matching only after its pattern was checked present"
+    )]
     fn push_apply_one_tasks_inner(
         &mut self,
         tasks: &mut TemplateTaskStack,
@@ -2676,6 +2700,10 @@ impl<'a> Execution<'a> {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the template's parameter scope is pushed before its parameters are bound"
+    )]
     fn push_template_tasks(
         &mut self,
         tasks: &mut TemplateTaskStack,
@@ -4606,6 +4634,10 @@ impl<'a> Execution<'a> {
         )
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the function's parameter scope is pushed before its parameters are bound"
+    )]
     fn call_exslt_function(
         &mut self,
         function: &ExsltFunction,
@@ -4884,6 +4916,10 @@ impl<'a> Execution<'a> {
         }
         Ok(output)
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "the sort storage was charged within the meter's limits, which fit usize"
+    )]
     fn sort_nodes(
         &mut self,
         nodes: &mut [SourceNode],
@@ -4960,6 +4996,10 @@ impl<'a> Execution<'a> {
             .release_owned_bytes(workspace_bytes.saturating_add(retained_bytes));
         result
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "the invalid case-order arm is reached only when a case-order value is present"
+    )]
     fn evaluate_sort(
         &mut self,
         sort: &Sort,
@@ -5686,6 +5726,10 @@ impl<'a> Execution<'a> {
     /// `reference`, within the execution's XML Base limits; none when its base
     /// already includes it, as a literal element's static base does, counted
     /// when the stylesheet was compiled.
+    #[expect(
+        clippy::expect_used,
+        reason = "the element's creating base is kept just before it is read"
+    )]
     fn result_xml_base(
         &mut self,
         element: NodeId,
@@ -8000,6 +8044,10 @@ fn decimal_zero(token: &str) -> char {
         .unwrap_or('0')
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the loop takes as many characters as the decimal's width"
+)]
 fn append_localized_decimal(
     output: &mut MeteredString,
     ascii: &str,
@@ -8110,6 +8158,10 @@ fn same_node_kind_and_name(document: &Document, left: &SourceNode, right: &Sourc
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "base-26 division of decimal digits keeps each quotient digit at most nine and each remainder below 26, and the letters written are ASCII"
+)]
 fn alphabetic_decimal(decimal: &str, upper: bool) -> String {
     let mut digits = decimal
         .bytes()

@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the stylesheets and sources these tests run are valid; an unexpected outcome is the test's failure"
+)]
+
 use std::cmp::Ordering;
 use std::sync::Arc;
 

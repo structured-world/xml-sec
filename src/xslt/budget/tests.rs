@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the meters these tests build start within their budgets; a refusal is the test's failure"
+)]
+
 use super::*;
 
 #[test]

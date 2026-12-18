@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the expressions and documents these tests evaluate are valid; an unexpected outcome is the test's failure"
+)]
+
 fn owned_byte_budget(owned_bytes: usize) -> ExecutionBudget {
     ExecutionBudget {
         source_bytes: usize::MAX,

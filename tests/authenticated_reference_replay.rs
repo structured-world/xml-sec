@@ -1,6 +1,10 @@
 //! Scoped continuation qualification with actual HMAC signatures, not accepting
 //! mock providers. Payload validity is deliberately separate from instruction authentication.
 #![cfg(feature = "xmldsig-sign")]
+#![expect(
+    clippy::expect_used,
+    reason = "the fixtures encode and verify as built; an unexpected outcome is the test's failure"
+)]
 
 use std::{collections::BTreeMap, sync::Arc};
 use structured_asn1::memory::{Memory, MemoryAccount};

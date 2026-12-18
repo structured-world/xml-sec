@@ -1728,6 +1728,10 @@ unsafe fn cipher_reference_resources(
 ///
 /// # Safety
 /// `transforms` is an initialized context.
+#[expect(
+    clippy::expect_used,
+    reason = "the core ran within what the operation left, so the XSLT sums stay within its policy"
+)]
 unsafe fn settle_decryption(
     transforms: *mut super::super::transforms::ctx::XmlSecTransformCtx,
     spent: &xml_sec::xmldsig::ChainUsage,

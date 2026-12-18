@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the ledger and the sources it names are read from the repository; a failure is the test's failure"
+)]
+
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 

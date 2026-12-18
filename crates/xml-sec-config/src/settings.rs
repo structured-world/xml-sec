@@ -913,6 +913,10 @@ pub(super) fn apply(profile: &Profile, set: &mut PolicySet) -> Result<(), Error>
 fn text(v: impl Into<String>) -> Value {
     Value::String(v.into())
 }
+#[expect(
+    clippy::expect_used,
+    reason = "a validated policy ceiling fits a TOML integer"
+)]
 fn int(v: usize) -> Value {
     Value::Integer(i64::try_from(v).expect("validated policy ceiling fits TOML integer"))
 }

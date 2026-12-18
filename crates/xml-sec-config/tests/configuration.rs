@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the configuration fixtures load and compile; an unexpected outcome is the test's failure"
+)]
+
 use xml_sec::{policy::PolicyCompileContext, provider::default_provider};
 use xml_sec_config::{Configuration, Direction, LoadLimits};
 

@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the signatures, keys and library policies these tests set up are valid; a failure is the test's failure"
+)]
+
 use super::*;
 
 use std::sync::Arc;

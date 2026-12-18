@@ -627,6 +627,10 @@ impl<R: Resolver> Compiler<R> {
         )
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the active module was pushed before its compilation ran, and only this pops it"
+    )]
     fn enter_module<T>(
         document_id: StylesheetDocumentId,
         uri: &str,
@@ -1978,6 +1982,10 @@ fn strip_id_key_pattern<'a>(
     Ok(Some(branch[close + 1..].trim_matches(is_xml_whitespace)))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the path separator is taken only after a peek found it"
+)]
 fn validate_pattern_steps(source: &str) -> Option<()> {
     if trim_xml_whitespace(source).is_empty() {
         return None;
@@ -2443,6 +2451,10 @@ impl CompileState {
     fn remaining_owned_bytes(&self) -> usize {
         self.workspace().remaining()
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "only workspace charged before is released, which the count holds"
+    )]
     fn release_owned(&mut self, amount: usize) {
         self.owned_bytes = self
             .owned_bytes
@@ -3206,6 +3218,10 @@ impl CompileWorkspace<'_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "only XPath storage reserved before is released, which the count holds"
+    )]
     fn release(self, bytes: usize) {
         self.retained.set(
             self.retained
@@ -3219,6 +3235,10 @@ impl CompileWorkspace<'_> {
         self.limit - self.occupied - self.retained.get()
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "module compilation precharged the attribute source this reads"
+    )]
     fn pending_source(self, source: &str, node: roxmltree::Node<'_, '_>) -> Self {
         // Module IR precharges attribute values. Only a borrowed slice of this node's attribute
         // may reuse its own future source allocation; generated defaults receive no credit.
@@ -3243,6 +3263,7 @@ impl CompileWorkspace<'_> {
         }
     }
 
+    #[expect(clippy::expect_used, reason = "formatting to a String cannot fail")]
     fn static_error(self, arguments: std::fmt::Arguments<'_>) -> Error {
         use std::fmt::Write;
         struct Length(usize);
@@ -3428,6 +3449,10 @@ impl LocalBindingIndex<'_> {
         }
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the map's old capacity was charged when it grew"
+    )]
     fn reserve_outer_slot(&mut self) -> Result<()> {
         if self.entries.len() < self.entries.capacity() {
             return Ok(());
@@ -3462,6 +3487,10 @@ impl LocalBindingIndex<'_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the parent's entry is inserted just before it is looked up"
+    )]
     fn insert(&mut self, parent: roxmltree::NodeId, name: &ExpandedName) -> Result<()> {
         if !self.entries.contains_key(&parent) {
             self.reserve_outer_slot()?;
@@ -3516,6 +3545,10 @@ fn reconcile_compile_reservation(
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the set's old capacity was charged when it grew"
+)]
 fn reserve_compile_hash_set_slot(
     names: &mut HashSet<ExpandedName>,
     workspace: CompileWorkspace<'_>,
@@ -4142,6 +4175,10 @@ fn computed_literal_xml_base(element: roxmltree::Node<'_, '_>, reference: &str) 
     element.tag_name().namespace() != Some(XSLT_NS) && !top_level && reference.contains(['{', '}'])
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "this function pushed the document's static bases before compiling and pops only them"
+)]
 fn with_static_bases<T>(
     document: &roxmltree::Document<'_>,
     module_base: Option<&str>,

@@ -2263,6 +2263,10 @@ impl Evaluator {
         clippy::too_many_arguments,
         reason = "extension preparation also tracks temporary storage for fail-closed cleanup"
     )]
+    #[expect(
+        clippy::expect_used,
+        reason = "the generated extension namespace is appended before calls are rewritten into it"
+    )]
     fn prepare_extension_calls_inner<'a>(
         &mut self,
         expression: &'a Expression,
@@ -3090,6 +3094,10 @@ impl Evaluator {
     #[expect(
         clippy::too_many_arguments,
         reason = "the XPath engine requires every component of its dynamic context"
+    )]
+    #[expect(
+        clippy::expect_used,
+        reason = "a failed XPath allocation records the total it attempted"
     )]
     fn evaluate_with_context_path(
         &self,
@@ -5534,6 +5542,10 @@ impl XIncludeChain {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "each pop follows the push of the inclusion it leaves"
+    )]
     fn pop(&mut self, meter: &mut Meter) {
         let entry = self.entries.pop().expect("XInclude chain entry was pushed");
         meter.release_owned_bytes(
@@ -5912,6 +5924,10 @@ struct RetainedBytesDelta {
 }
 
 impl RetainedBytesDelta {
+    #[expect(
+        clippy::expect_used,
+        reason = "the delta was measured against the live cloned storage the count holds"
+    )]
     fn apply(self, retained: &mut usize) {
         *retained = retained
             .checked_sub(self.removed)
@@ -5941,6 +5957,10 @@ fn preserve_xinclude_context(
     Ok(delta)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the inclusion's fixup target is an element of the document, which stays present"
+)]
 fn preserve_xinclude_base(
     source: &Document,
     source_id: NodeId,
@@ -7926,6 +7946,10 @@ fn node_base_uri_at<'a>(
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a compiled pattern's prefixed name was checked to resolve a namespace"
+)]
 fn element_pattern_name_matches(
     lexical: &str,
     name: &super::ExpandedName,
@@ -8016,6 +8040,10 @@ fn configure_xpath_limits(
     })
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a failed XPath work charge records the total it attempted"
+)]
 fn xpath_work_refusal(
     meter: &Meter,
     context: &sxd_xpath_no_unsafe::context::ScopedContext<'_, '_>,
@@ -8521,6 +8549,10 @@ fn visit_exslt_tokens(
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the owned-byte usage only grows while the document is constructed"
+)]
 fn dynamic_map_document(values: &[(&str, String)], meter: &mut Meter) -> Result<(Document, usize)> {
     const RESULT_PREFIX: &str = "exsl";
 
@@ -8619,6 +8651,10 @@ fn replace_exslt_string(
     Ok(output)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a character is read only while the cursor is inside the input"
+)]
 fn for_each_exslt_replacement_segment(
     input: &str,
     searches: &[String],
@@ -8841,6 +8877,10 @@ fn unused_internal_name_owned_len<'existing>(
         .saturating_add(padding.len_utf8())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the cursor advances by whole characters, so it stays at a character boundary"
+)]
 fn rewrite_outer_context_functions<'a>(source: &'a str, prefix: &str) -> Cow<'a, str> {
     if !source.contains("position") && !source.contains("last") {
         return std::borrow::Cow::Borrowed(source);
@@ -8958,6 +8998,7 @@ struct GenerateId<'a> {
     assigned: &'a RefCell<GeneratedIdCache>,
 }
 impl function::Function for GenerateId<'_> {
+    #[expect(clippy::expect_used, reason = "writing to a String cannot fail")]
     fn evaluate<'d>(
         &self,
         context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
@@ -9031,6 +9072,10 @@ fn assign_generated_id(
     Ok(id)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the hash's old capacity was accounted when it grew"
+)]
 fn reserve_generated_id_slot(
     context: &sxd_xpath_no_unsafe::context::Evaluation<'_, '_>,
     cache: &mut GeneratedIdCache,
@@ -9212,6 +9257,10 @@ fn materialize_node_name(
 struct LangFunction;
 
 impl function::Function for LangFunction {
+    #[expect(
+        clippy::expect_used,
+        reason = "the arity was checked to be one, and an attribute index comes from the element's attributes"
+    )]
     fn evaluate<'d>(
         &self,
         context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
@@ -9920,6 +9969,10 @@ enum ExsltSetFunction {
 }
 
 impl function::Function for ExsltSetFunction {
+    #[expect(
+        clippy::expect_used,
+        reason = "this branch runs after the arity was checked to be one"
+    )]
     fn evaluate<'d>(
         &self,
         context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
@@ -10786,6 +10839,10 @@ impl function::Function for ElementAvailable<'_> {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a character is read only while the cursor is in bounds"
+)]
 fn hide_projection_elements_from_axes(source: &str) -> std::borrow::Cow<'_, str> {
     const AXES: &[&str] = &[
         "ancestor-or-self",
@@ -11276,6 +11333,10 @@ fn follow_path<'d>(mut node: nodeset::Node<'d>, path: &[usize]) -> Option<nodese
     Some(node)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a recorded attribute index was taken from the element's attributes"
+)]
 fn resolve_node_path<'d>(
     context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
     path: &NodePath,
@@ -11623,6 +11684,10 @@ struct DecimalPatternToken {
     syntax: bool,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a decimal pattern always has at least one subpattern"
+)]
 fn tokenize_decimal_pattern(
     pattern: &str,
     format: &DecimalFormat,

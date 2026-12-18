@@ -2091,6 +2091,10 @@ fn chain_with_expired_intermediate(leaf_from: (i32, u8, u8)) -> [Vec<u8>; 3] {
 /// How the leaf of `chain` resolves from `KeyInfo` in 2026, after its
 /// intermediate expired, under `model` with X.509 chains checked against the
 /// root: `validated`, or the refusal.
+#[expect(
+    clippy::expect_used,
+    reason = "base64 encoding of the generated certificates fits memory"
+)]
 fn resolve_under_validity_model(
     chain: &[Vec<u8>; 3],
     model: xml_sec::policy::CertificateValidityModel,

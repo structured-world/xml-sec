@@ -2,6 +2,10 @@
 //! order, klass lookups, object sizes, binary chains through the default
 //! push and pop methods, and refusals. Chains over trees are compared with
 //! libxmlsec1 by the differential C programs.
+#![expect(
+    clippy::expect_used,
+    reason = "the chains and fixtures these tests build are valid; a failure is the test's failure"
+)]
 
 use super::builtin::{base64, mem_buf};
 use super::ctx::{

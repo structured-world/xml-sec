@@ -853,6 +853,10 @@ impl Meter {
         ensure(kind, limit, used.saturating_add(amount))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a caller releases only owned bytes it charged before, which the count holds"
+    )]
     pub(crate) fn release_owned_bytes(&mut self, amount: usize) {
         self.owned_bytes = self
             .owned_bytes
@@ -933,6 +937,10 @@ impl Meter {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the vector's old capacity was charged to the caller's reservation when it grew"
+)]
 pub(crate) fn reserve_temporary_vec_slot<T>(
     items: &mut Vec<T>,
     meter: &mut Meter,
@@ -1047,6 +1055,10 @@ pub(crate) fn retained_hash_storage<T>(capacity: usize) -> usize {
         .saturating_mul(2)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the set's old capacity was charged to the caller's reservation when it grew"
+)]
 pub(crate) fn reserve_retained_hash_set_slot<T, S>(
     items: &mut HashSet<T, S>,
     meter: &mut Meter,
@@ -1089,6 +1101,10 @@ pub(crate) fn reserve_retained_vec_slot<T>(items: &mut Vec<T>, meter: &mut Meter
     reserve_temporary_vec_slot(items, meter, &mut reserved_owned_bytes)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the map's old capacity was charged to the caller's reservation when it grew"
+)]
 pub(crate) fn reserve_retained_hash_map_slot<K, V, S>(
     items: &mut HashMap<K, V, S>,
     meter: &mut Meter,

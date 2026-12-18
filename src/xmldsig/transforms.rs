@@ -409,6 +409,10 @@ impl C14nOutputBudget {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the fixture document parses and fits the node-set ceiling; a failure is the test's failure"
+)]
 mod c14n_budget_regression_tests {
     use super::*;
     use crate::c14n::C14nMode;
@@ -1189,6 +1193,10 @@ fn apply_transform_with_options_and_state<'s, 'd>(
 
 /// Execute an OPC Relationship transform over octets, rendering a node-set
 /// input with implicit inclusive C14N first.
+#[expect(
+    clippy::expect_used,
+    reason = "execution data without bytes holds nodes, and the implicit C14N URI is a known constant"
+)]
 fn apply_relationship_transform<'d, S: TransformScratch, D: DomStorage>(
     selectors: &[impl parameters::Selector],
     input: &ExecutionData<'d, S, D>,
@@ -1354,6 +1362,10 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
 /// set it gives lands on `caller_tree`, the operation's document, which an
 /// earlier step giving octets does not take away; without one, on the
 /// document of `input`.
+#[expect(
+    clippy::expect_used,
+    reason = "the implicit C14N URI is a known constant"
+)]
 fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
     step: parameters::CallerStep<'_>,
     input: &ExecutionData<'d, S, D>,
@@ -2593,6 +2605,10 @@ impl TransformScratch for Native {
         text.capacity()
     }
     #[cfg(feature = "xslt")]
+    #[expect(
+        clippy::expect_used,
+        reason = "the decoder appends only valid UTF-8 fragments"
+    )]
     fn decoded_text(bytes: Vec<u8>) -> Result<String, TransformError> {
         Ok(String::from_utf8(bytes).expect("decoder appended valid UTF-8 fragments"))
     }
@@ -2854,6 +2870,10 @@ struct CollectTerminal;
 impl TransformTerminal<Native> for CollectTerminal {
     type Output = Vec<u8>;
     type Error = TransformError;
+    #[expect(
+        clippy::expect_used,
+        reason = "the implicit C14N URI is a known constant"
+    )]
     fn finish<D: DomStorage>(
         self,
         data: ExecutionData<'_, Native, D>,
@@ -3106,6 +3126,10 @@ struct DigestTerminal<'p>(DigestRequest<'p>);
 impl TransformTerminal<Native> for DigestTerminal<'_> {
     type Output = ReferenceDigest;
     type Error = ReferenceDigestError;
+    #[expect(
+        clippy::expect_used,
+        reason = "execution data without bytes holds nodes, and the implicit C14N URI is a known constant"
+    )]
     fn finish<D: DomStorage>(
         self,
         data: ExecutionData<'_, Native, D>,
@@ -5563,6 +5587,10 @@ fn parse_inclusive_prefixes<'a, S: ParseStorage<'a>>(
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "tests use trusted XML fixtures")]
+#[expect(
+    clippy::expect_used,
+    reason = "the XML fixtures and chains these tests run are valid; an unexpected outcome is the test's failure"
+)]
 mod tests {
     #[test]
     fn scoped_empty_transform_pays_for_parameter_text_validation() {

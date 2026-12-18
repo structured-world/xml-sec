@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the signatures and keys these tests verify are valid; an unexpected outcome is the test's failure"
+)]
+
 use super::*;
 
 fn document_root_identity(view: DocumentView<'_>) -> NodeIdentity {

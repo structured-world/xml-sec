@@ -1,6 +1,10 @@
 //! Republishing keeps one complete pair of snapshots published whatever an
 //! edit does, and loses no concurrent edit. Each test changes process-global
 //! state and relies on cargo nextest's process per test.
+#![expect(
+    clippy::expect_used,
+    reason = "republishing compiles the library's own profiles; a refusal is the test's failure"
+)]
 
 use std::sync::mpsc;
 use std::time::Duration;

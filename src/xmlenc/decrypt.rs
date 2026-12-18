@@ -814,6 +814,10 @@ fn record_spent(operation: &DecryptionExecution, references: &super::CipherRefer
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the mutation stage follows the evidence stage in the fixed plan order, so the edge forms no cycle"
+)]
 fn compile_decryption_plan(
     operation: &mut DecryptionExecution,
     mutation: bool,
@@ -1261,6 +1265,10 @@ impl<'a> DecryptContext<'a> {
         )
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "XML and document inputs were parsed into the source document before metadata is read"
+    )]
     fn parse_decryption_metadata<'input>(
         &self,
         input: DecryptionInput<'input>,
@@ -1419,6 +1427,10 @@ impl<'a> DecryptContext<'a> {
         .with_supplied_read_in(self.supplied_read_in))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a source document binds the reference context, so an XML source has one"
+    )]
     fn process_decryption_input<T>(
         &self,
         input: DecryptionInput<'_>,
@@ -3756,6 +3768,10 @@ fn map_data_decryption_error(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the fixtures parse, encrypt and decrypt under their keys and policies; an unexpected outcome is the test's failure"
+)]
 mod tests {
     #[test]
     fn a_counted_decryption_refused_early_keeps_the_inherited_ending() {
