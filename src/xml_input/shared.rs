@@ -747,18 +747,19 @@ fn decode_selected_in<'a, S: DecodeStorage>(
         return decode_utf32(bytes, encoding, maximum, storage).map(Decoded::Owned);
     }
     if encoding == SelectedEncoding::Ascii {
+        // The text is as long as the bytes, so the limit refuses before a scan.
+        if bytes.len() > maximum {
+            return Err(Error::DecodedLimit {
+                maximum,
+                actual: bytes.len(),
+            }
+            .into());
+        }
         if bytes.iter().any(|byte| !byte.is_ascii()) {
             return Err(Error::InvalidBytes("US-ASCII").into());
         }
         let decoded =
             core::str::from_utf8(bytes).expect("seven-bit US-ASCII is always valid UTF-8");
-        if decoded.len() > maximum {
-            return Err(Error::DecodedLimit {
-                maximum,
-                actual: decoded.len(),
-            }
-            .into());
-        }
         return Ok(Decoded::Borrowed(decoded));
     }
     if matches!(encoding, SelectedEncoding::Registered(_)) {
@@ -769,14 +770,15 @@ fn decode_selected_in<'a, S: DecodeStorage>(
         unreachable!("special-case encodings returned above")
     };
     if encoding == encoding_rs::UTF_8 {
-        let decoded = core::str::from_utf8(bytes).map_err(|_| Error::InvalidBytes("UTF-8"))?;
-        if decoded.len() > maximum {
+        // As for US-ASCII: UTF-8 text is its bytes, validated only once it fits.
+        if bytes.len() > maximum {
             return Err(Error::DecodedLimit {
                 maximum,
-                actual: decoded.len(),
+                actual: bytes.len(),
             }
             .into());
         }
+        let decoded = core::str::from_utf8(bytes).map_err(|_| Error::InvalidBytes("UTF-8"))?;
         return Ok(Decoded::Borrowed(decoded));
     }
     if (encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE)
