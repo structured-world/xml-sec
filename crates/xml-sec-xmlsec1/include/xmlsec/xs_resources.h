@@ -18,9 +18,11 @@
  *
  * Added bytes are held to the library policy's external-resource limits, as
  * bytes read through the callbacks are. A transform context's
- * uriReadBytesLimit bounds what a read from a data source URI transfers, so
- * it applies to the input callbacks alone: added bytes are not read from a
- * source, the caller holds them already.
+ * uriReadBytesLimit bounds what its input URI transform reads: added bytes
+ * that stand in for the callbacks at the head of a transform chain, as a
+ * signature Reference's do, are read within it, while added bytes a
+ * CipherReference or a stylesheet reads are handed to the operation without
+ * that transform and are not.
  */
 #ifndef __XS_RESOURCES_H__
 #define __XS_RESOURCES_H__

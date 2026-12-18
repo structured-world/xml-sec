@@ -4073,7 +4073,7 @@ impl StaticBases {
                 continue;
             }
             let inherited = inherited.clone();
-            let scope = scope.of(element);
+            let scope = scope.of(element)?;
             let declared = element.attribute((XML_NS, "base"));
             let computed = match declared {
                 Some(reference) => computed_literal_xml_base(element, reference, scope)?,
@@ -4198,7 +4198,8 @@ type StaticBaseFrame<'a, 'input> = (
 #[derive(Debug, Clone, Copy, Default)]
 struct LiteralScope {
     /// The element is, or is inside, a top-level element outside the XSLT
-    /// namespace, which is ignored with its content (XSLT 1.0 section 2.2).
+    /// namespace other than an EXSLT function declaration, which is ignored
+    /// with its content (XSLT 1.0 section 2.2).
     metadata: bool,
     /// The element or an ancestor declares extension element prefixes, so it
     /// may be an extension element (section 14.1).
@@ -4207,7 +4208,7 @@ struct LiteralScope {
 
 impl LiteralScope {
     /// The scope of `element`, a child of the element this scope is of.
-    fn of(self, element: roxmltree::Node<'_, '_>) -> Self {
+    fn of(self, element: roxmltree::Node<'_, '_>) -> Result<Self> {
         let foreign = element.tag_name().namespace() != Some(XSLT_NS);
         let top_level = element.parent_element().is_some_and(|parent| {
             parent.has_tag_name((XSLT_NS, "stylesheet"))
@@ -4218,10 +4219,17 @@ impl LiteralScope {
             .attribute((XSLT_NS, "extension-element-prefixes"))
             .is_some()
             || (!foreign && element.attribute("extension-element-prefixes").is_some());
-        Self {
-            metadata: self.metadata || (foreign && top_level),
+        // A function declaration is the one top-level element outside the
+        // XSLT namespace that the compiler runs rather than ignores, as
+        // `compile_top_level` reads it.
+        let ignored = !self.metadata
+            && foreign
+            && top_level
+            && !is_exslt_function_declaration(element, UnboundPrefixLists::Ignore)?;
+        Ok(Self {
+            metadata: self.metadata || ignored,
             extensions: self.extensions || declares,
-        }
+        })
     }
 }
 
@@ -4310,7 +4318,7 @@ fn computed_xml_base_places(
             if !element.is_element() {
                 continue;
             }
-            let scope = scope.of(element);
+            let scope = scope.of(element)?;
             if let Some(reference) = element.attribute((XML_NS, "base"))
                 && computed_literal_xml_base(element, reference, scope)?
             {

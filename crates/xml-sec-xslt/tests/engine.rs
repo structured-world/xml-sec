@@ -520,6 +520,71 @@ fn a_computed_literal_base_is_no_compile_time_component() {
 }
 
 #[test]
+fn a_computed_literal_base_in_a_function_is_no_compile_time_component() {
+    // An EXSLT function declaration is a top-level extension element that
+    // runs, not ignored metadata: a literal result element in its body has a
+    // computed xml:base, so an uncalled function holding one compiles under
+    // a limit the stylesheet's base already fills.
+    let compiled = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20).with_xml_base(xml_sec_xslt::XmlBaseBudget {
+            components: 1,
+            bytes: 1 << 20,
+        }),
+    )
+    .base_components(1)
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" extension-element-prefixes="func"><func:function name="my:unused"><func:result><out xml:base="{'child/'}"/></func:result></func:function><xsl:output method="text"/><xsl:template match="/">ok</xsl:template></xsl:stylesheet>"#,
+        Some("https://example.test/style.xsl"),
+    );
+    assert!(compiled.is_ok(), "{:?}", compiled.map(drop));
+}
+
+#[test]
+fn a_function_result_elements_computed_base_refines_its_static_base() {
+    // The computed xml:base of a literal result element in a function body
+    // refines the stylesheet's base once, when the element is built: a
+    // document() call relative to the returned element reads dir/part.xml.
+    let resolver = Arc::new(ContextResolver::default());
+    resolver
+        .resources
+        .lock()
+        .expect("test resolver mutex is not poisoned")
+        .insert(
+            ("part.xml".into(), Some("https://example.test/dir/".into())),
+            ResolvedResource {
+                canonical_uri: "https://example.test/dir/part.xml".into(),
+                identity: ResourceIdentity("function-base-part".into()),
+                bytes: b"<doc>part</doc>".to_vec(),
+                media_type: None,
+                encoding: Some("UTF-8".into()),
+            },
+        );
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:exsl="http://exslt.org/common" xmlns:my="urn:my" extension-element-prefixes="func"><func:function name="my:out"><xsl:variable name="tree"><out xml:base="{'dir/'}"/></xsl:variable><func:result select="exsl:node-set($tree)/out"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="document('part.xml', my:out())/doc"/></xsl:template></xsl:stylesheet>"#,
+        Some("https://example.test/style.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let result = stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver,
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the document resolves under the result element's base");
+    assert_eq!(result.serialized.bytes, b"part");
+}
+
+#[test]
 fn a_copied_base_whose_count_cannot_grow_is_refused_as_the_component_limit() {
     // A top-level copy's xml:base continues the copy instruction's count; one
     // that cannot grow is refused as the component limit.
@@ -11040,7 +11105,7 @@ fn a_predicates_reads_are_made_in_the_order_its_candidates_reached_them() {
                 self.0
                     .lock()
                     .expect("the resolver's own record")
-                    .push(request.uri.to_owned());
+                    .push(format!("authorize {}", request.uri));
                 if request.uri == "d1.xml" {
                     return Err(access.denied(AccessDenialReason::NotGranted));
                 }
@@ -11048,6 +11113,10 @@ fn a_predicates_reads_are_made_in_the_order_its_candidates_reached_them() {
             Ok(())
         }
         fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            self.0
+                .lock()
+                .expect("the resolver's own record")
+                .push(format!("resolve {}", request.uri));
             Ok(ResolvedResource {
                 canonical_uri: format!("memory:{}", request.uri),
                 identity: ResourceIdentity(request.uri.into()),
@@ -11094,7 +11163,8 @@ fn a_predicates_reads_are_made_in_the_order_its_candidates_reached_them() {
         .lock()
         .expect("the resolver's own record")
         .clone();
-    assert_eq!(asked, ["d1.xml"]);
+    // Nothing is acquired before its authorization, d1.xml included.
+    assert_eq!(asked, ["authorize d1.xml"]);
 }
 
 #[test]

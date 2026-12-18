@@ -355,8 +355,18 @@ impl ParseWork {
             return Err(refused);
         }
         // Dot-segment removal and serialization build in storage sized for
-        // their input; a caller keeps and charges the URI at its length.
-        resolved.shrink_to_fit();
+        // their input; a caller keeps and charges the URI at its length. It
+        // moves to storage of that length through a fallible reservation, so
+        // an allocator that refuses the move fails the resolution instead of
+        // aborting as a refused shrink would.
+        if resolved.capacity() > resolved.len() {
+            let mut exact = String::new();
+            exact.try_reserve_exact(resolved.len()).map_err(|error| {
+                Error::Dynamic(format!("failed to reserve resolved URI storage: {error}"))
+            })?;
+            exact.push_str(&resolved);
+            resolved = exact;
+        }
         Ok(resolved)
     }
 
