@@ -312,17 +312,8 @@ pub(crate) fn build(corpus: &Corpus, logs: &Path) -> Result<Built, String> {
     if !mvn.exists() {
         bootstrap(corpus, &release.maven, logs)?;
     }
-    let package = corpus.package();
     // Build output stays under target, so the repository's cargo clean removes it.
-    let mut maven = line(&[
-        &mvn,
-        &"-B",
-        &"-f",
-        &package.join("dss/pom.xml"),
-        &format!("-Dmaven.repo.local={}", tools.join("repository").display()),
-        &format!("-Ddss.version={}", release.dss),
-        &format!("-Dslf4j.version={}", release.slf4j),
-    ]);
+    let mut maven = probe_maven(corpus, &release);
     let resolved = logs.join("classpath.txt");
     let mut build = maven.clone();
     build.extend(line(&[
@@ -345,6 +336,53 @@ pub(crate) fn build(corpus: &Corpus, logs: &Path) -> Result<Built, String> {
         xml::read(&resolved)?.trim()
     );
     Ok(Built { release, classpath })
+}
+
+/// Unpacks the files `names` of DSS's own `XAdES` validation test resources
+/// from the test JAR of `release` into `directory`, under `validation/`.
+/// They come from the Maven release the probes were built against, which
+/// Maven Central publishes with its test JAR, possibly before the source tag
+/// of the same release.
+pub(crate) fn unpack_validation_resources(
+    corpus: &Corpus,
+    release: &Release,
+    names: &[&str],
+    directory: &Path,
+    log: &Path,
+) -> Result<(), String> {
+    let includes = names
+        .iter()
+        .map(|name| format!("validation/{name}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut unpack = probe_maven(corpus, release);
+    unpack.extend(line(&[
+        &release.dependency("unpack"),
+        &format!(
+            "-Dartifact=eu.europa.ec.joinup.sd-dss:dss-xades:{}:jar:tests",
+            release.dss
+        ),
+        &format!("-DoutputDirectory={}", directory.display()),
+        &format!("-Dmdep.unpack.includes={includes}"),
+    ]));
+    corpus.require(&unpack, log).map(drop)
+}
+
+/// The Maven of `release` over the probe project, with its local repository
+/// and the DSS and slf4j releases it builds against.
+fn probe_maven(corpus: &Corpus, release: &Release) -> Vec<std::ffi::OsString> {
+    line(&[
+        &maven(corpus, &release.maven),
+        &"-B",
+        &"-f",
+        &corpus.package().join("dss/pom.xml"),
+        &format!(
+            "-Dmaven.repo.local={}",
+            tools(corpus).join("repository").display()
+        ),
+        &format!("-Ddss.version={}", release.dss),
+        &format!("-Dslf4j.version={}", release.slf4j),
+    ])
 }
 
 /// The command that runs the DSS probe `class` on `classpath` with

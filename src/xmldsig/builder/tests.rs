@@ -5,6 +5,10 @@ use crate::provider::KeyEncapsulationAlgorithm;
 use crate::xmldsig::{DigestAlgorithm, ReferenceBuilder, SignatureAlgorithm};
 
 #[test]
+#[expect(
+    clippy::expect_used,
+    reason = "the policy admits ML-KEM-768, so the template builds and parses with its KeyInfo"
+)]
 fn an_encapsulated_key_info_keeps_its_id() {
     // XMLDSig 1.1 §4.5: KeyInfo/@Id names it for a Reference. The KeyInfo
     // that carries an ML-KEM EncryptedKey is the same element, so the Id
@@ -21,7 +25,11 @@ fn an_encapsulated_key_info_keeps_its_id() {
     .add_reference(ReferenceBuilder::new(DigestAlgorithm::Sha256).uri("#key"))
     .key_info_id("key");
     let budget = TransformExecutionBudget::from_resources(&policy.resources);
-    let mut xpath = XPathSignatureParseBudget::from_resources(&policy.resources, policy.xml);
+    let mut xpath = XPathSignatureParseBudget::from_resources(
+        &policy.resources,
+        policy.xml,
+        policy.transforms.xslt_stylesheet_semantics,
+    );
     let template = builder
         .build_template_with_policy_for_signature_output(
             &policy,

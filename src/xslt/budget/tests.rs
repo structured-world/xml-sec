@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the meters these tests build start within their budgets; a refusal is the test's failure"
+)]
+
 use super::*;
 
 #[test]
@@ -23,6 +28,216 @@ fn serialized_bytes_are_admitted_before_output_work() {
             .expect("serialized bytes have a usage counter")
             .0,
         0
+    );
+}
+
+#[test]
+fn a_pass_whose_parts_sum_past_any_count_is_refused() {
+    // A reported pass's parser work and xml:base bytes are each held only to
+    // their own limit; their sum past the largest count is past the ceiling,
+    // not a wrapped small total.
+    let mut meter = Meter::new(execution_budget(1024), 0)
+        .expect("empty source fits the budget")
+        .with_work_ceiling(usize::MAX);
+    let refused = meter.charge_reported_parse_work(Reported {
+        outcome: Ok(()),
+        usage: ParseUsage {
+            parse_work_bytes: usize::MAX / 2 + 1,
+            xml_base_bytes: usize::MAX / 2 + 1,
+        },
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                actual: usize::MAX,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(meter.work_remaining(), 0);
+}
+
+#[test]
+fn an_xml_base_resolution_spends_what_it_takes_of_the_ceiling() {
+    // "child/" against "https://example.org/a/" reads 29 octets and writes 28.
+    // The most it could write, 87 octets, is charged before it is built: a
+    // ceiling of 116 admits it and keeps only the 57 it took, and one less
+    // refuses it as the ceiling's before it is built, spending only its input.
+    let base = "https://example.org/a/";
+    let resolve = |ceiling| {
+        let mut meter = Meter::new(execution_budget(1024), 0)
+            .expect("empty source fits the budget")
+            .with_work_ceiling(ceiling);
+        let resolved = meter.resolve_xml_base(Some(base), "child/", 1);
+        (resolved, meter.work_remaining())
+    };
+    let (resolved, left) = resolve(116);
+    assert_eq!(
+        (resolved.ok().as_deref(), left),
+        (Some("https://example.org/a/child/"), 116 - 57)
+    );
+    let (refused, left) = resolve(115);
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: 115,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(left, 115 - 29);
+}
+
+#[test]
+fn a_loaded_documents_xml_base_past_the_ceiling_is_the_ceilings() {
+    // The engine was offered the ceiling's remainder for xml:base, below the
+    // XML Base limit's: a pass that needed more was refused by the ceiling,
+    // not by the XML Base limit that had room.
+    let mut meter = Meter::new(execution_budget(1024), 0)
+        .expect("empty source fits the budget")
+        .with_work_ceiling(10)
+        .with_xml_base(XmlBaseBudget {
+            components: 8,
+            bytes: 100,
+        });
+    assert_eq!(meter.xml_base_remaining().bytes, 10);
+    let refused = meter.charge_reported_parse_work(Reported::<(), _> {
+        outcome: Err(Error::Budget {
+            kind: BudgetKind::XmlBaseBytes,
+            limit: 10,
+            actual: 11,
+        }),
+        usage: ParseUsage {
+            parse_work_bytes: 0,
+            xml_base_bytes: 10,
+        },
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: 10,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(meter.work_remaining(), 0);
+}
+
+#[test]
+fn parsing_and_xml_base_spend_one_work_ceiling() {
+    // Each kind fits its own limit, but the ceiling holds them together: after
+    // 40 bytes of parsing, a resolution reading 29 bytes and possibly writing
+    // 87 passes a ceiling of 90 and is refused before it is built, and what
+    // is left shrinks for both kinds.
+    let mut work = ParseWork::of(
+        80,
+        XmlBaseBudget {
+            components: 8,
+            bytes: 1000,
+        },
+        90,
+    );
+    work.charge(40).expect("parsing fits both limits");
+    assert_eq!(work.remaining(), 40);
+    assert_eq!(work.xml_base_remaining().bytes, 50);
+    let refused = work.resolve_xml_base(Some("https://example.org/a/"), "child/", 1);
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: 90,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    // The input was admitted; the output was refused before it was built,
+    // so it spends nothing.
+    assert_eq!(work.usage().xml_base_bytes, 29);
+    assert_eq!(work.remaining(), 90 - 40 - 29);
+}
+
+#[test]
+fn parsing_and_xml_base_are_execution_work() {
+    // Both spend the execution's aggregate work ceiling (above), so a caller
+    // classifying a budget error by kind counts them with the others.
+    assert!(BudgetKind::ParseWorkBytes.is_execution_work());
+    assert!(BudgetKind::XmlBaseBytes.is_execution_work());
+    assert!(!BudgetKind::OwnedBytes.is_execution_work());
+}
+
+#[test]
+fn a_loaded_documents_shared_refusal_is_the_ceilings() {
+    // A document() parse offered the ceiling's remainder as the bound of its
+    // parsing and xml:base together refuses at that bound; the execution
+    // reports the refusal as its ceiling's, with the ceiling spent.
+    let mut meter = Meter::new(execution_budget(1024), 0)
+        .expect("empty source fits the budget")
+        .with_work_ceiling(10);
+    let refused = meter.charge_reported_parse_work(Reported::<(), _> {
+        outcome: Err(Error::Budget {
+            kind: BudgetKind::AggregateWork,
+            limit: 10,
+            actual: 12,
+        }),
+        usage: ParseUsage {
+            parse_work_bytes: 6,
+            xml_base_bytes: 4,
+        },
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: 10,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(meter.work_remaining(), 0);
+}
+
+#[test]
+fn a_loaded_documents_parser_refusal_counts_its_xml_base_too() {
+    // The parser's refusal names its own work only; relabelled as the
+    // ceiling's, the total adds the xml:base the same pass resolved, which
+    // spent the same ceiling.
+    let mut meter = Meter::new(execution_budget(1024), 0)
+        .expect("empty source fits the budget")
+        .with_work_ceiling(10);
+    let refused = meter.charge_reported_parse_work(Reported::<(), _> {
+        outcome: Err(Error::Budget {
+            kind: BudgetKind::ParseWorkBytes,
+            limit: 10,
+            actual: 11,
+        }),
+        usage: ParseUsage {
+            parse_work_bytes: 6,
+            xml_base_bytes: 4,
+        },
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: 10,
+                actual: 15,
+            })
+        ),
+        "{refused:?}"
     );
 }
 

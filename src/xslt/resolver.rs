@@ -1,7 +1,7 @@
 #[cfg(feature = "embedded")]
 use crate::xml_input_shared as xml_sec_xml_input;
 
-use super::Result;
+use super::{ParseUsage, Reported, Result};
 
 /// Stable caller-defined identity for resolved bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -113,23 +113,66 @@ pub trait Resolver: Send + Sync {
 
     /// Resolve one URI reference and return stable provenance with its bytes.
     ///
-    /// Path-like fallback resolution preserves lexical `..` segments. A resolver
-    /// that maps the result onto a filesystem must canonicalize it and enforce its
-    /// configured root boundary before reading any bytes.
+    /// Path-like fallback resolution removes `.` and `..` segments (RFC 3986
+    /// section 5.2.4), except the `..` segments a relative result keeps above its
+    /// start. A resolver that maps the result onto a filesystem must still
+    /// canonicalize it and enforce its configured root boundary before reading any
+    /// bytes.
     ///
     /// # Errors
     /// Returns acquisition or access failures without substituting another resource.
     fn resolve(&self, request: ResolveRequest<'_>) -> Result<ResolvedResource>;
+
+    /// Admit the decoded text of a resource this resolver returned before the
+    /// engine parses it as XML (a `document()` target or a stylesheet module),
+    /// within `limits`, what the run still has of its parser work and of its
+    /// live workspace. Reports the parser work the check did, whether or not it
+    /// admitted the text; the engine charges it to the run. A resolver that
+    /// applies no XML input rules of its own keeps the default, which admits
+    /// every text at no cost.
+    fn admit_xml(&self, xml: &str, limits: XmlAdmissionLimits) -> Reported<(), ParseUsage> {
+        let _ = (xml, limits);
+        Reported {
+            outcome: Ok(()),
+            usage: ParseUsage::default(),
+        }
+    }
+}
+
+/// What a run still has when a resolver admits a resource's text
+/// ([`Resolver::admit_xml`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XmlAdmissionLimits {
+    /// Parser work, one charge per pass over a text.
+    pub parse_work_bytes: usize,
+    /// Live workspace the check may hold while it runs.
+    pub owned_bytes: usize,
+}
+
+/// The bytes to admit before [`resolve_uri_reference`] builds its result: the
+/// base and reference joined by one separator (RFC 3986 section 5.2.3), each
+/// byte percent-encoded at most once into three (section 2.1). Host
+/// normalization can still lengthen a short host (an IPv4 number, an IDNA
+/// label), so the caller settles the actual length against this in both
+/// directions.
+pub(crate) fn resolved_uri_bound(base: Option<&str>, reference: &str) -> Option<usize> {
+    base.map_or(0, str::len)
+        .checked_add(reference.len())?
+        .checked_add(1)?
+        .checked_mul(3)
 }
 
 pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> String {
+    // A parsed URL hands over its serialization rather than a copy of it, so
+    // no more than the parsed base and the result are live at once.
     if let Ok(absolute) = url::Url::parse(reference) {
-        return absolute.to_string();
+        return absolute.into();
     }
     if let Some(base) = base {
         if let Ok(base_url) = url::Url::parse(base) {
             if let Ok(joined) = base_url.join(reference) {
-                return joined.to_string();
+                drop(base_url);
+                return joined.into();
             }
             if base_url.cannot_be_a_base()
                 && let Some(joined) = resolve_rootless_absolute_uri(&base_url, reference)
@@ -151,15 +194,130 @@ pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> Stri
             let document = base.split(['?', '#']).next().unwrap_or(base);
             return format!("{document}{reference}");
         }
-        if reference.starts_with('/') {
-            return reference.to_owned();
+        if reference.starts_with("//") {
+            return normalized_reference(reference);
         }
         let base_path = base.split(['?', '#']).next().unwrap_or(base);
-        if let Some((directory, _)) = base_path.rsplit_once('/') {
-            return format!("{directory}/{reference}");
+        let (authority, base_path) = split_authority(base_path);
+        if reference.starts_with('/') {
+            return with_authority(authority, without_dot_segments(reference));
+        }
+        // Section 5.2.3: the reference replaces the base's last segment; a
+        // base with an authority and an empty path merges to `/reference`,
+        // and a base path without a slash to the reference alone.
+        let merged = match base_path.rsplit_once('/') {
+            Some((directory, _)) => format!("{directory}/{reference}"),
+            None if !authority.is_empty() => format!("/{reference}"),
+            None => reference.to_owned(),
+        };
+        return with_authority(authority, without_dot_segments(&merged));
+    }
+    // Without a base the reference is the target as written; its dot
+    // segments still go (RFC 3986 section 5.2.4), so a source finds it under
+    // the key a base would have given its normal form.
+    if reference.is_empty() || reference.starts_with(['#', '?']) {
+        return reference.to_owned();
+    }
+    normalized_reference(reference)
+}
+
+/// `reference` without dot segments. A network-path reference brings its own
+/// authority, which is no path segment for their removal (RFC 3986 section
+/// 5.2.2).
+fn normalized_reference(reference: &str) -> String {
+    let (authority, path) = split_authority(reference);
+    with_authority(authority, without_dot_segments(path))
+}
+
+/// `path` after `authority`. Without an authority a path that starts with
+/// two slashes would read as one (RFC 3986 section 3.3), which dot-segment
+/// removal can produce (`/a/..//b`): such a path keeps a `/.` before them.
+/// The removed segment was longer than the two bytes this adds.
+fn with_authority(authority: &str, mut path: String) -> String {
+    if authority.is_empty() {
+        if path.starts_with("//") {
+            path.insert_str(0, "/.");
+        }
+        return path;
+    }
+    path.insert_str(0, authority);
+    path
+}
+
+/// `uri` split into its `//authority` (empty without one) and the rest.
+fn split_authority(uri: &str) -> (&str, &str) {
+    let Some(after) = uri.strip_prefix("//") else {
+        return ("", uri);
+    };
+    let end = after.find(['/', '?', '#']).map_or(uri.len(), |at| at + 2);
+    uri.split_at(end)
+}
+
+/// `uri` with the `.` and `..` segments of its path removed (RFC 3986
+/// section 5.2.4), its query and fragment kept as they are. A relative path
+/// keeps the `..` segments that climb above its start, which nothing can
+/// remove without a base, as libxml2's `xmlNormalizeURIPath` keeps them.
+fn without_dot_segments(uri: &str) -> String {
+    let split = uri.find(['?', '#']).unwrap_or(uri.len());
+    let (path, rest) = uri.split_at(split);
+    let absolute = path.starts_with('/');
+    let body = if absolute { &path[1..] } else { path };
+    // The kept segments are written in place, joined by slashes, so the
+    // result never holds more than `uri`, which its resolution was charged.
+    let mut normalized = String::with_capacity(uri.len());
+    if absolute {
+        normalized.push('/');
+    }
+    let start = normalized.len();
+    // Segments kept, and how many of them are leading `..` segments.
+    let (mut kept, mut climbs) = (0usize, 0usize);
+    // A path ending in a dot segment names a directory, so it keeps its slash.
+    let mut directory = false;
+    for segment in body.split('/') {
+        directory = matches!(segment, "." | "..");
+        let push = match segment {
+            "." => false,
+            // A `..` removes the last kept segment that is not one itself.
+            ".." if kept > climbs => {
+                let cut = normalized[start..]
+                    .rfind('/')
+                    .map_or(start, |slash| start + slash);
+                normalized.truncate(cut);
+                kept -= 1;
+                false
+            }
+            ".." => {
+                climbs += usize::from(!absolute);
+                !absolute
+            }
+            _ => true,
+        };
+        if push {
+            if kept > 0 {
+                normalized.push('/');
+            }
+            normalized.push_str(segment);
+            kept += 1;
         }
     }
-    reference.to_owned()
+    if directory && kept > 0 {
+        normalized.push('/');
+    }
+    // RFC 3986 section 4.2: a relative path whose first segment holds a colon
+    // keeps a leading `./`, or it reads as a scheme; one whose first segment
+    // its dot segments emptied keeps it too, or it reads as root-relative.
+    // Such a path reached here only by losing a dot segment of at least that
+    // length, so the result still holds no more than `uri`.
+    if !absolute
+        && normalized
+            .split('/')
+            .next()
+            .is_some_and(|first| first.contains(':') || (first.is_empty() && kept > 1))
+    {
+        normalized.insert_str(0, "./");
+    }
+    normalized.push_str(rest);
+    normalized
 }
 
 fn resolve_rootless_absolute_uri(base: &url::Url, reference: &str) -> Option<String> {

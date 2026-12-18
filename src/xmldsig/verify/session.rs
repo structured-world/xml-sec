@@ -221,6 +221,15 @@ pub struct SelectedSignature<'session, 'view, 'scope, 'inputs, W: Work, Q: Work 
 }
 
 impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W> {
+    /// The transform options of a replay: a stylesheet reads within the
+    /// external-resource budget the verification's references were read in.
+    fn replay_options(&self) -> super::super::transforms::TransformOptions<'_> {
+        let options = self.context.transform_options();
+        #[cfg(feature = "xslt")]
+        let options = options.external_resource_budget(self.resolver.external_resource_budget());
+        options
+    }
+
     /// Original immutable view; identities never cross a second parse/projection.
     pub fn view(&self) -> DocumentView<'view> {
         self.view
@@ -805,14 +814,18 @@ pub enum ReplayMode {
 pub enum ReplayOutcome {
     /// The receiver obtained the entire output.
     Complete,
-    /// The request did not supply this admitted external resource.
+    /// The request did not supply an admitted external resource the
+    /// Reference needs: its own input from the captured caller map, or a
+    /// stylesheet module its transforms import or include that the stylesheet
+    /// source lacks.
     Unavailable(ExternalResourceUnavailable),
 }
 
-/// The admitted external lookup was absent from the captured caller map.
+/// An admitted external resource of a Reference was absent: its input from
+/// the captured caller map, or a stylesheet module from the stylesheet source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExternalResourceUnavailable {
-    /// Original authenticated Reference whose lookup was absent.
+    /// Original authenticated Reference whose resource was absent.
     pub reference: NodeIdentity,
 }
 
@@ -832,6 +845,24 @@ fn replay_parse_failure<E>(error: super::super::parse::ParseError) -> ReplayErro
             crate::c14n::C14nError::SharedExecution(error),
         )) => ReplayError::Processing(error.into()),
         error => ReplayError::Processing(DsigError::ParseManifestReference(error)),
+    }
+}
+
+/// The outcome of replaying the transforms of `reference`: a stylesheet module
+/// the caller's source lacks leaves it unavailable, as verification reports
+/// it; any other failure stands.
+fn replayed<E>(
+    result: Result<(), ReplayError<E>>,
+    reference: NodeIdentity,
+) -> Result<ReplayOutcome, ReplayError<E>> {
+    match result {
+        Ok(()) => Ok(ReplayOutcome::Complete),
+        Err(ReplayError::Processing(DsigError::Reference(
+            ReferenceProcessingError::Transform(TransformError::ExternalResourceUnavailable(_)),
+        ))) => Ok(ReplayOutcome::Unavailable(ExternalResourceUnavailable {
+            reference,
+        })),
+        Err(error) => Err(error),
     }
 }
 
@@ -871,6 +902,10 @@ impl<'a, W: Work, E, F: FnMut(&[u8]) -> Result<(), E>>
     type Output = ();
     type Error = ReplayError<E>;
 
+    #[expect(
+        clippy::expect_used,
+        reason = "execution data without bytes holds nodes, and the implicit C14N URI is a known constant"
+    )]
     fn finish<D: crate::xml::dom::storage::Storage>(
         self,
         data: super::super::transforms::ExecutionData<
@@ -1265,24 +1300,26 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
         // Cleared on every exit, a panicking receiver's included, so a caller
         // that catches the panic can replay again.
         let _active = ActiveReplay::start(&self.session.replay_active);
-        super::super::transforms::replay_reference_transforms(
-            node,
-            enveloped_signature,
-            data,
-            &parsed,
-            &super::super::transforms::ReplayExecution {
-                options: self.session.context.transform_options(),
-                budget,
-                work: self.work,
-            },
-            ReplayTerminal {
-                work: self.work,
-                receiver,
-                timestamp: None,
-                error: core::marker::PhantomData,
-            },
-        )?;
-        Ok(ReplayOutcome::Complete)
+        replayed(
+            super::super::transforms::replay_reference_transforms(
+                node,
+                enveloped_signature,
+                data,
+                &parsed,
+                &super::super::transforms::ReplayExecution {
+                    options: self.session.replay_options(),
+                    budget,
+                    work: self.work,
+                },
+                ReplayTerminal {
+                    work: self.work,
+                    receiver,
+                    timestamp: None,
+                    error: core::marker::PhantomData,
+                },
+            ),
+            owner,
+        )
     }
 
     fn replay_instruction<E>(
@@ -1356,23 +1393,25 @@ impl<W: Work, Q: Work> SelectedSignature<'_, '_, '_, '_, W, Q> {
                     .charge_work(1)
                     .map_err(|error| processing(error.into()))
             })?;
-        super::super::transforms::replay_reference_transforms(
-            node,
-            enveloped_signature,
-            data,
-            &transforms,
-            &super::super::transforms::ReplayExecution {
-                options: self.session.context.transform_options(),
-                budget,
-                work: self.work,
-            },
-            ReplayTerminal {
-                work: self.work,
-                receiver,
-                timestamp,
-                error: core::marker::PhantomData,
-            },
-        )?;
-        Ok(ReplayOutcome::Complete)
+        replayed(
+            super::super::transforms::replay_reference_transforms(
+                node,
+                enveloped_signature,
+                data,
+                &transforms,
+                &super::super::transforms::ReplayExecution {
+                    options: self.session.replay_options(),
+                    budget,
+                    work: self.work,
+                },
+                ReplayTerminal {
+                    work: self.work,
+                    receiver,
+                    timestamp,
+                    error: core::marker::PhantomData,
+                },
+            ),
+            descriptor.identity,
+        )
     }
 }

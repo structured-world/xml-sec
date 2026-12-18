@@ -4,6 +4,10 @@
 //! neither, so the differential C program cannot cover them. Each test that
 //! fills the callback list checks that it runs in its own process, so the
 //! list is its own.
+#![expect(
+    clippy::expect_used,
+    reason = "the library policy compiles and the fixtures parse; a failure is the test's failure"
+)]
 
 use crate::ffi::tests::own_process;
 
@@ -362,6 +366,27 @@ fn reads_of_one_operation_share_its_total_allowance() {
         }),
         "the refusal is the total's"
     );
+}
+
+/// A chunk a limit refuses after the callback transferred it is left out of
+/// the operation's count but kept as rejected, so a caller telling the core
+/// what was transferred can include it; a read refused before the callback
+/// runs rejects nothing.
+#[test]
+fn a_refused_chunk_is_kept_as_rejected() {
+    own_process();
+    let pinned = pinned_with(|pinned| {
+        std::sync::Arc::make_mut(&mut pinned.verification)
+            .resources
+            .max_external_resource_total_bytes = 24;
+    });
+    let mut scope = ResourceScope::new(&pinned, policy::Side::Verify, policy::Spent::default());
+    assert_eq!(read_for(&mut scope, 16), Some(16));
+    assert_eq!(read_for(&mut scope, 16), None);
+    // Eight octets were left, so the reader asked for nine and got them.
+    assert_eq!((scope.spent.external_resources, scope.rejected), (16, 9));
+    assert_eq!(read_for(&mut scope, 16), None);
+    assert_eq!(scope.rejected, 0, "nothing transferred after the refusal");
 }
 
 /// A read runs under the revision its operation pinned: a republish after
