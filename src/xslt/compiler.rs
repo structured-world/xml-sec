@@ -1199,6 +1199,10 @@ pub(crate) struct Expression {
     /// Whether `document()` is in the expression's function library: an
     /// `xpointer()` fragment pointer is evaluated without it.
     pub(crate) reads_documents: bool,
+    /// Whether the last namespace binding is the one the engine generated
+    /// for the expression's deferred extension calls, rather than one the
+    /// stylesheet declared.
+    pub(crate) generated_extension_binding: bool,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Pattern {
@@ -1458,14 +1462,16 @@ impl Expression {
             variable_references,
             prepared: Some(prepared),
             reads_documents: true,
+            generated_extension_binding: false,
         })
     }
 
     /// An expression over `source` in this one's context, its function
-    /// library included.
+    /// library and namespace bindings included.
     pub(crate) fn derived(&self, source: impl Into<String>) -> Self {
         Self {
             reads_documents: self.reads_documents,
+            generated_extension_binding: self.generated_extension_binding,
             ..Self::from_parts(
                 source.into(),
                 self.namespaces.clone(),
@@ -1510,6 +1516,7 @@ impl Expression {
             stylesheet_document,
             prepared: None,
             reads_documents: true,
+            generated_extension_binding: false,
         }
     }
 }

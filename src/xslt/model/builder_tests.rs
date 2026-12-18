@@ -228,10 +228,17 @@ fn building_charges_the_prolog_read_its_parse_charges() {
         builder.start_element((None, "a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"), [], [], 2)?;
         builder.end_element()
     };
+    // A name whose first character is multibyte: a window that cuts it has
+    // read `<` and a byte no markup begins with.
+    let multibyte_first: Constructs = |builder| {
+        builder.start_element((None, "\u{e9}"), [], [], 1)?;
+        builder.end_element()
+    };
     for (text, prolog, construct) in [
         ("\n<r/>", 1, element),
         ("<?p v?>\n<r/>", 8, instruction),
         ("\n<a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}/>", 1, multibyte),
+        ("<\u{e9}/>", 0, multibyte_first),
     ] {
         for work in 0..=text.len() + prolog + 1 {
             let budget = BUDGET.with_parse_work_bytes(work);

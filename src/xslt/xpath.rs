@@ -3426,9 +3426,11 @@ impl Evaluator {
         // It is registered after the stylesheet functions: one declared under
         // that namespace with a prefix local to its declaration is no
         // function the expression can name, and must not take the deferred
-        // call's place.
-        if let Some((_, namespace)) = expression.namespaces.last()
-            && namespace.starts_with(EXTENSION_CONTEXT_NS)
+        // call's place. Only an expression the engine prepared has that
+        // binding: a stylesheet's own last binding, under whatever
+        // namespace, keeps its functions.
+        if expression.generated_extension_binding
+            && let Some((_, namespace)) = expression.namespaces.last()
         {
             context.set_function(
                 (namespace.as_str(), DEFERRED_EXTENSION_CALL),
@@ -8243,6 +8245,7 @@ fn prepare_extension_expression(
         stylesheet_document: expression.stylesheet_document,
         prepared: None,
         reads_documents: expression.reads_documents,
+        generated_extension_binding: true,
     };
     let source = expression.source.clone();
     Ok((prepared_expression, source))

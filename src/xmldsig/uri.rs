@@ -643,6 +643,27 @@ pub(crate) fn release_reserved(shared: &SharedReservation, key: &str) {
         .release(key);
 }
 
+/// Releases from `shared` every supplied resource `part`, the reservation of
+/// a part of the same operation, records as read: that part charged their
+/// octets, so the operation holds them reserved no longer.
+#[cfg(feature = "xslt")]
+pub(crate) fn release_read_by(shared: &SharedReservation, part: &SharedReservation) {
+    // One reservation already agrees with itself.
+    if alloc::sync::Arc::ptr_eq(shared, part) {
+        return;
+    }
+    // A poisoned lock only follows a panic, which the reservation's updates
+    // never leave half done. The two locks are distinct, and the operation
+    // updates its reservations on one thread.
+    let part = part
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .release_read_in(&part);
+}
+
 /// The octets `shared` still holds.
 #[cfg(feature = "xslt")]
 pub(crate) fn reserved_bytes(shared: &SharedReservation) -> usize {
@@ -807,6 +828,15 @@ impl<'a> ExternalResourceContext<'a> {
     #[cfg(feature = "xmlenc")]
     pub(crate) fn spent(&self) -> (usize, super::transforms::ReadsEnded) {
         (self.budget.used_total(), self.budget.ended())
+    }
+
+    /// Releases from `shared`, the reservation of the operation this part
+    /// continues, the supplied resources this part read.
+    #[cfg(all(feature = "xmlenc", feature = "xslt"))]
+    pub(crate) fn release_read_from(&self, shared: &super::SuppliedReservation) {
+        if let Some(shared) = &shared.shared {
+            release_read_by(shared, &self.budget.reservation());
+        }
     }
 
     /// The `Reference` URI classes whose external locations a resolved

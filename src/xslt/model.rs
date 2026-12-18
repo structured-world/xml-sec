@@ -5568,7 +5568,13 @@ fn doctype_span_admitted(xml: &str, work: &mut ParseWork) -> Result<Option<Docty
         // A prolog cut short by the window cannot tell a document type from
         // the markup that would follow it while what it holds past the prolog
         // could still begin one; markup it already tells apart ends the scan.
-        Ok((None, read)) if truncated && prolog_markup_undecided(&xml[read..scanned]) => None,
+        // So does a character the window cuts: its first byte, which the
+        // window holds, is no ASCII byte that markup begins with.
+        Ok((None, read))
+            if truncated && scanned == window && prolog_markup_undecided(&xml[read..scanned]) =>
+        {
+            None
+        }
         Ok((span, read)) => Some((span, read)),
         Err(_) if truncated => None,
         // Every unterminated construct is found at the end of the text, so the

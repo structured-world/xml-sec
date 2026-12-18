@@ -9274,6 +9274,17 @@ fn a_pattern_sees_a_global_its_dynamic_evaluation_names() {
 }
 
 #[test]
+fn a_pattern_retried_with_globals_keeps_the_callers_bindings() {
+    // The count pattern's dynamic evaluation sees the template's local $l
+    // and the global $g, which is not initialized yet when the first
+    // global's initializer numbers the item: the retry made for $g still
+    // sees $l, so the pattern matches and the item is numbered.
+    let stylesheet = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic"><xsl:output method="text"/><xsl:variable name="numbered"><xsl:apply-templates select="/r/item"/></xsl:variable><xsl:variable name="g" select="true()"/><xsl:template match="/"><xsl:value-of select="$numbered"/></xsl:template><xsl:template match="item"><xsl:variable name="l" select="true()"/><xsl:number count="item[dyn:evaluate('$l and $g')]"/></xsl:template></xsl:stylesheet>"#;
+
+    assert_eq!(execute(stylesheet, "<r><item/></r>"), "1");
+}
+
+#[test]
 fn a_pattern_sees_a_global_its_retry_names() {
     // The global the first retry reveals names a second one, which that
     // retry could not see either: it is initialized and the pattern matched
@@ -11557,6 +11568,30 @@ fn a_read_waits_for_the_variables_a_dynamic_evaluation_asked_for() {
         .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
     assert_eq!(value.ok().as_deref(), Some("false"));
     assert_eq!(resolver.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_stylesheet_namespace_resembling_the_engines_keeps_its_functions() {
+    // A stylesheet namespace that merely begins like the one the engine
+    // binds deferred extension calls to is the stylesheet's own: its
+    // function, called through the expression's last in-scope binding,
+    // runs instead of the engine's deferred call.
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:f="urn:structured-world:xml-sec:xslt:extensions-user" extension-element-prefixes="func"><func:function name="f:deferred"><func:result select="'declared'"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="f:deferred()"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let output = stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            Arc::new(NoResolver),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+    assert_eq!(output.ok().as_deref(), Some("declared"));
 }
 
 #[test]

@@ -282,8 +282,10 @@ impl Resolver for Access {
                 limit: offered,
                 // `within` counts the operation's earlier work, which is
                 // what its maximum exceeds the offered remainder by; what
-                // is left is past the offer, the passes' share included.
-                actual: actual - (self.parse_maximum - offered),
+                // is left is past the offer, the passes' share included. A
+                // count that saturated at the largest value lost what it
+                // was past the offer by, so it names one past.
+                actual: (actual - (self.parse_maximum - offered)).max(offered.saturating_add(1)),
             },
             error => {
                 self.refuse_xml(error);

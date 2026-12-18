@@ -1488,7 +1488,7 @@ impl<'a> Execution<'a> {
             if let Some((_, reserved_owned_bytes)) = globals.take() {
                 self.meter.release_owned_bytes(reserved_owned_bytes);
             }
-            match self.global_variables() {
+            match self.global_variables(variables) {
                 Ok(view) => globals = Some(view),
                 Err(error) => break Err(error),
             }
@@ -1502,18 +1502,26 @@ impl<'a> Execution<'a> {
         outcome
     }
 
-    /// The stylesheet's initialized globals, the bindings a pattern's dynamic
-    /// evaluation sees, and the owned bytes the snapshot holds.
-    fn global_variables(&mut self) -> Result<(HashMap<ExpandedName, Value>, usize)> {
+    /// The bindings a pattern's dynamic evaluation sees once globals are
+    /// initialized: the caller's `variables`, and the stylesheet's
+    /// initialized globals they do not shadow, with the owned bytes the
+    /// snapshot holds.
+    fn global_variables(
+        &mut self,
+        variables: &HashMap<ExpandedName, Value>,
+    ) -> Result<(HashMap<ExpandedName, Value>, usize)> {
         let globals = &self.scopes[..1];
-        let (capacity, reserved_owned_bytes) = visible_variable_snapshot_size(globals);
+        let bindings = || {
+            visible_variable_bindings(globals)
+                .filter(|(name, _)| !variables.contains_key(*name))
+                .chain(variables.iter())
+        };
+        let (capacity, reserved_owned_bytes) = variable_snapshot_size(bindings());
         self.meter
             .charge(BudgetKind::OwnedBytes, reserved_owned_bytes)?;
-        let mut variables = HashMap::with_capacity(capacity);
-        variables.extend(
-            visible_variable_bindings(globals).map(|(name, value)| (name.clone(), value.clone())),
-        );
-        Ok((variables, reserved_owned_bytes))
+        let mut snapshot = HashMap::with_capacity(capacity);
+        snapshot.extend(bindings().map(|(name, value)| (name.clone(), value.clone())));
+        Ok((snapshot, reserved_owned_bytes))
     }
 
     fn initialize_globals(
@@ -7787,9 +7795,16 @@ fn resolve_xml_base_charged(
 }
 
 fn visible_variable_snapshot_size(scopes: &[VariableScope]) -> (usize, usize) {
+    variable_snapshot_size(visible_variable_bindings(scopes))
+}
+
+/// The bindings a snapshot of `bindings` holds, and the owned bytes it takes.
+fn variable_snapshot_size<'v>(
+    bindings: impl Iterator<Item = (&'v ExpandedName, &'v Value)>,
+) -> (usize, usize) {
     let mut count = 0usize;
     let mut payload = 0usize;
-    for (name, value) in visible_variable_bindings(scopes) {
+    for (name, value) in bindings {
         count = count.saturating_add(1);
         payload = payload
             .saturating_add(expanded_name_owned_bytes(name))

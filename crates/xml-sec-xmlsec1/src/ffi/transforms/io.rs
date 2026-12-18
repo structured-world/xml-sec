@@ -11,6 +11,7 @@
 //! (or appends it to a buffer); reading from an input buffer pops it.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ptr::NonNull;
 
 use xml_sec::xmldsig::UriTypeSet;
 
@@ -480,6 +481,17 @@ struct AddedResource {
     data: *const u8,
     len: usize,
     sent: usize,
+    /// The operation's reservation of the bytes and their key, released at
+    /// the first read: a run that fails before it read nothing and leaves
+    /// them reserved.
+    reserved: Option<(NonNull<xml_sec::xmldsig::SuppliedReservation>, String)>,
+}
+
+/// The reservation of bytes the caller added, and the key it holds them
+/// under, which their first read releases.
+pub(crate) struct AddedReservation<'a> {
+    pub(crate) reservation: &'a xml_sec::xmldsig::SuppliedReservation,
+    pub(crate) key: String,
 }
 
 unsafe extern "C" fn added_matches(_uri: *const c_char) -> c_int {
@@ -490,6 +502,13 @@ unsafe extern "C" fn added_read(context: *mut c_void, buffer: *mut c_char, len: 
     // SAFETY: the resource `open_bytes` boxed, its bytes live while the
     // operation that added them reads them.
     let resource = unsafe { &mut *context.cast::<AddedResource>() };
+    // The bytes are read from here, so their room leaves the reservation
+    // before the transforms after the read run over them.
+    if let Some((reservation, key)) = resource.reserved.take() {
+        // SAFETY: the operation that added the bytes holds the reservation
+        // while it reads them.
+        unsafe { reservation.as_ref() }.release(&key);
+    }
     let wanted = usize::try_from(len).unwrap_or(0);
     let count = (resource.len - resource.sent).min(wanted);
     // SAFETY: `count` bytes of the resource and of the caller's buffer.
@@ -509,15 +528,18 @@ unsafe extern "C" fn added_close(context: *mut c_void) -> c_int {
 
 /// [`open`] over `bytes`, which the caller added for `uri`, in place of the
 /// callbacks: the URI is admitted under `classes` as an opened one is, and
-/// the bytes are read within the same per-resource and per-run limits.
+/// the bytes are read within the same per-resource and per-run limits. The
+/// first read releases them from `reserved`, the operation's reservation.
 ///
 /// # Safety
-/// As for [`open`]; `bytes` live until the transform is closed.
+/// As for [`open`]; `bytes` and `reserved` live until the transform is
+/// closed.
 pub(crate) unsafe fn open_bytes(
     transform: *mut XmlSecTransform,
     uri: *const u8,
     classes: UriTypeSet,
     bytes: &[u8],
+    reserved: Option<AddedReservation<'_>>,
 ) -> c_int {
     contain(-1, || {
         let state = input_uri_or!(transform, "xmlSecTransformInputURIOpen", -1);
@@ -544,6 +566,7 @@ pub(crate) unsafe fn open_bytes(
             data: bytes.as_ptr(),
             len: bytes.len(),
             sent: 0,
+            reserved: reserved.map(|reserved| (NonNull::from(reserved.reservation), reserved.key)),
         }))
         .cast();
         state.callbacks = Box::into_raw(Box::new(IoCallbacks {

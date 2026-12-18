@@ -2067,9 +2067,15 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
             let classes = run_budget(ctx).uris.unwrap_or(pinned.of(side).references());
             // Bytes the caller added for the resource stand in for the
             // callbacks, read within the same limits.
-            let supplied = supplied_for(ctx, uri, &pinned, side);
-            let opened = match &supplied {
-                Some(supplied) => io::open_bytes(input, uri, classes, supplied.bytes),
+            // Their first read releases their room from the operation's
+            // reservation: the pump reads them and runs the chain's
+            // transforms over them within one call, so a stylesheet of the
+            // chain does not see them charged and reserved at once, while a
+            // run that fails before reading leaves them reserved.
+            let opened = match supplied_for(ctx, uri, &pinned, side) {
+                Some(supplied) => {
+                    io::open_bytes(input, uri, classes, supplied.bytes, supplied.reserved)
+                }
                 None => io::open(input, uri, Some(classes)),
             };
             if opened < 0 {
@@ -2092,14 +2098,6 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
                 errors::internal(here, name, c"xmlSecTransformCtxPrepare(TypeUnknown)");
                 close_after_failure();
                 return -1;
-            }
-            // The pump reads the supplied bytes, charging them as it goes,
-            // and runs the chain's transforms over them within the same
-            // call: their reservation goes before it, so a stylesheet of the
-            // chain does not see them charged and reserved at once. A chain
-            // refused before this point read nothing and keeps it.
-            if let Some(supplied) = &supplied {
-                supplied.release(ctx);
             }
             let pumped = xmlSecTransformPump(input, (*input).next, ctx);
             if pumped < 0 {
@@ -2265,31 +2263,18 @@ unsafe fn supplied_for<'a>(
     })?;
     // SAFETY: the run's operation holds its reading.
     let bytes = unsafe { supplied.map() }.get(&key).map(Vec::as_slice)?;
-    Some(SuppliedRead { bytes, key })
+    // SAFETY: the run's operation holds its reading.
+    let reserved = unsafe { supplied.reservation() }
+        .map(|reservation| io::AddedReservation { reservation, key });
+    Some(SuppliedRead { bytes, reserved })
 }
 
-/// Bytes the caller added for a resource, and the key the core's reservation
-/// holds them under.
+/// Bytes the caller added for a resource, and the operation's reservation
+/// of them, which the core's stylesheets read around until the bytes are
+/// read.
 struct SuppliedRead<'a> {
     bytes: &'a [u8],
-    key: String,
-}
-
-impl SuppliedRead<'_> {
-    /// The run read the bytes: their room leaves the core's reservation,
-    /// which its stylesheets read around. A run that failed before reading
-    /// leaves them reserved.
-    ///
-    /// # Safety
-    /// `ctx` is the run that found them, whose operation holds its reading.
-    unsafe fn release(&self, ctx: *mut XmlSecTransformCtx) {
-        // SAFETY: by the caller's contract.
-        let supplied = unsafe { run_budget(ctx) }.supplied;
-        // SAFETY: the run's operation holds its reading.
-        if let Some(reservation) = supplied.and_then(|supplied| unsafe { supplied.reservation() }) {
-            reservation.release(&self.key);
-        }
-    }
+    reserved: Option<io::AddedReservation<'a>>,
 }
 
 /// The external resources one operation read, each under the URI its

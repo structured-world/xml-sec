@@ -1753,12 +1753,15 @@ fn a_refused_resource_check_reports_only_the_work_it_admitted() {
         ..crate::document::DocumentParseSettings::default()
     };
     let checked = admitted_with("<r/>", settings, 3);
+    // Under the largest operation maximum the reported count saturates, and
+    // the refusal still names a count past the offer.
     assert!(
         matches!(
             checked.outcome,
             Err(crate::xslt::Error::Budget {
                 kind: crate::xslt::BudgetKind::ParseWorkBytes,
-                ..
+                limit: 3,
+                actual: 4..,
             })
         ),
         "{:?}",

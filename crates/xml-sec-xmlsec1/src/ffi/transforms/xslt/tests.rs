@@ -515,6 +515,57 @@ fn a_stylesheet_reads_beside_the_unread_supplied_bytes() {
 // gone, and the stylesheet reads another added resource in a total of exactly
 // both.
 #[test]
+fn a_pump_refused_before_reading_keeps_the_inputs_reservation() {
+    // A pump that fails before reading a byte (a zero binary chunk size)
+    // read nothing of the supplied input: its room stays reserved for the
+    // operation, which may still read it.
+    use super::super::ctx::{
+        pin_run, xmlSecTransformCtxCreate, xmlSecTransformCtxDestroy, xmlSecTransformCtxExecute,
+        xmlSecTransformCtxNodeRead, xmlSecTransformCtxSetUri,
+    };
+    crate::ffi::tests::own_process();
+    let input = b"<in/>".to_vec();
+    let supplied = crate::ffi::resources::Supplied::from([("doc.xml".to_owned(), input.clone())]);
+    let reservation = xml_sec::xmldsig::SuppliedReservation::reserving(&supplied);
+    let pinned = policy::Pinned::current(here!("test")).expect("the library policy compiles");
+    let template = b"<ds:Transform xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" \
+        Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">\
+        <xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
+        <xsl:output method=\"text\"/><xsl:template match=\"/\">x</xsl:template>\
+        </xsl:stylesheet></ds:Transform>";
+    // SAFETY: the document, context, bytes and reservation are used while
+    // live, on this thread alone.
+    unsafe {
+        assert_eq!(super::super::xmlSecTransformIdsInit(), 0);
+        assert_eq!(initialize(), 0);
+        let doc = crate::ffi::parser::xmlSecParseMemory(template.as_ptr(), template.len(), 0);
+        assert!(!doc.is_null());
+        let transform = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc);
+        let ctx = xmlSecTransformCtxCreate();
+        (*ctx).enabled_uris = 0xFFFF;
+        (*ctx).binary_chunk_size = 0;
+        pin_run(ctx, &pinned);
+        run_budget(ctx).supplied = Some(crate::ffi::resources::SuppliedBytes::of_map_reserved(
+            &supplied,
+            &reservation,
+        ));
+        assert_eq!(
+            xmlSecTransformCtxSetUri(ctx, c"doc.xml".as_ptr().cast(), transform),
+            0
+        );
+        assert!(
+            !xmlSecTransformCtxNodeRead(ctx, transform, super::super::USAGE_DSIG_TRANSFORM)
+                .is_null()
+        );
+        let executed = xmlSecTransformCtxExecute(ctx, doc);
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::document::free(doc);
+        assert_eq!((executed, reservation.bytes()), (-1, input.len()));
+    }
+    shutdown();
+}
+
+#[test]
 fn a_chains_supplied_input_leaves_its_room_before_the_stylesheet_reads() {
     use super::super::ctx::{
         pin_run, xmlSecTransformCtxCreate, xmlSecTransformCtxDestroy, xmlSecTransformCtxExecute,

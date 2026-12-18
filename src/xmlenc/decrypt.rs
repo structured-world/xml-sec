@@ -741,6 +741,10 @@ struct DecryptionOperationBudgets {
     /// recorded once its references were read whether it then succeeded or
     /// not, for a caller whose operation goes on after it.
     spent: alloc::rc::Rc<core::cell::Cell<DecryptionSpent>>,
+    /// The reservation of the operation the decryption continues, from
+    /// which the supplied resources it reads are released.
+    #[cfg(feature = "xslt")]
+    continues: Option<crate::xmldsig::SuppliedReservation>,
 }
 
 /// What one decryption spent of the budgets an operation continuing after it
@@ -784,6 +788,8 @@ impl DecryptionOperationBudgets {
             )),
             xml_parse: XmlParseWorkBudget::from_resources(&policy.resources),
             spent: alloc::rc::Rc::default(),
+            #[cfg(feature = "xslt")]
+            continues: None,
         }
     }
 }
@@ -800,6 +806,12 @@ fn record_spent(operation: &DecryptionExecution, references: &super::CipherRefer
         #[cfg(feature = "xslt")]
         xslt: references.xslt_spent(),
     });
+    // The octets of the supplied resources it read are in its count, so the
+    // operation it continues holds them reserved no longer.
+    #[cfg(feature = "xslt")]
+    if let Some(continues) = &operation.budgets().continues {
+        references.release_read_from(continues);
+    }
 }
 
 fn compile_decryption_plan(
@@ -1153,7 +1165,16 @@ impl<'a> DecryptContext<'a> {
         encrypted_data: crate::NodeIdentity,
         spent: &mut crate::xmldsig::ChainUsage,
     ) -> Result<Audited<DecryptedContent>, XmlEncError> {
-        let budgets = DecryptionOperationBudgets::from_policy(&self.policy);
+        #[cfg_attr(
+            not(feature = "xslt"),
+            expect(unused_mut, reason = "only stylesheet reads keep a reservation")
+        )]
+        let mut budgets = DecryptionOperationBudgets::from_policy(&self.policy);
+        #[cfg(feature = "xslt")]
+        {
+            // A handle on the operation's reservation, shared, not copied.
+            budgets.continues = Some(spent.supplied_reservation.clone());
+        }
         // A refusal before anything is read still reports how the operation's
         // reads had ended.
         budgets.spent.set(DecryptionSpent {
@@ -3759,6 +3780,38 @@ mod tests {
             .decrypt_in_document_counting(&document, root, &mut spent);
         assert!(outcome.is_err(), "the root is no EncryptedData");
         assert_eq!(spent.reads_ended, ended);
+    }
+
+    // The supplied resource a counted decryption reads leaves the operation's
+    // shared reservation too: its octets are charged in the decryption's
+    // count, so a later part neither reserves them again nor sees less room.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn a_counted_decryption_releases_what_it_read_from_the_shared_reservation() {
+        let xml = r#"<xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><xenc:CipherData><xenc:CipherReference URI="urn:cipher"/></xenc:CipherData></xenc:EncryptedData>"#;
+        let document = crate::XmlDocument::parse(xml).expect("owned XML fixture parses");
+        let root = document.with_view(|view| {
+            view.identity_of(view.document().root_element())
+                .expect("a node of the view")
+        });
+        let resources = std::collections::BTreeMap::from([
+            ("urn:cipher".to_owned(), vec![0; 32]),
+            ("urn:other".to_owned(), vec![0; 4]),
+        ]);
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.uris.references = crate::xmldsig::UriTypeSet::ALL;
+        let resolver = super::SymmetricKeyDecryptor::new(vec![0x5a; 16]);
+        let mut spent = crate::xmldsig::ChainUsage {
+            supplied_reservation: crate::xmldsig::SuppliedReservation::reserving(&resources),
+            ..crate::xmldsig::ChainUsage::default()
+        };
+        // The ciphertext is no valid one; the read happens all the same.
+        let _ = super::DecryptContext::new(&resolver)
+            .shared_policy(std::sync::Arc::new(policy))
+            .external_resources(&resources)
+            .decrypt_in_document_counting(&document, root, &mut spent);
+        assert_eq!(spent.external_resource_bytes, 32);
+        assert_eq!(spent.supplied_reservation.bytes(), 4);
     }
 
     #[test]

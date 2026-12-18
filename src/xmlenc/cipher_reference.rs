@@ -494,6 +494,13 @@ impl<'a> CipherReferenceContext<'a> {
         self.external.spent()
     }
 
+    /// Releases from `shared`, the reservation of the operation this
+    /// decryption continues, the supplied resources it read.
+    #[cfg(feature = "xslt")]
+    pub(super) fn release_read_from(&self, shared: &crate::xmldsig::SuppliedReservation) {
+        self.external.release_read_from(shared);
+    }
+
     /// The `xml:base` octets the references' resolution and transforms
     /// produced.
     pub(super) fn xml_base_spent(&self) -> usize {
