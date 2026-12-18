@@ -3791,29 +3791,43 @@ fn parse_semantic_document_metered(
     (base_uri, base_components): (Option<&str>, usize),
     state: &mut CompileState,
 ) -> Result<Document> {
-    let projected_bytes = with_frontend_document(xml, state, |parsed, _state| {
-        Ok(xml
-            .len()
-            .saturating_add(estimate_compiled_owned_bytes(parsed))
-            .saturating_add(
-                base_uri
-                    .map_or(0, str::len)
-                    .saturating_mul(parsed.descendants().count()),
-            ))
-    })?;
-    state.charge_owned(projected_bytes)?;
+    let (projected_bytes, (unresolved, unresolved_bytes)) =
+        with_frontend_document(xml, state, |parsed, state| {
+            let projected = xml
+                .len()
+                .saturating_add(estimate_compiled_owned_bytes(parsed))
+                .saturating_add(
+                    base_uri
+                        .map_or(0, str::len)
+                        .saturating_mul(parsed.descendants().count()),
+                );
+            Ok((projected, computed_xml_base_places(parsed, state)?))
+        })?;
+    let release_unresolved = |state: &mut CompileState| state.release_owned(unresolved_bytes);
+    if let Err(error) = state.charge_owned(projected_bytes) {
+        release_unresolved(state);
+        return Err(error);
+    }
     let parser_workspace = parser_workspace_bytes(xml);
-    state.charge_owned(parser_workspace)?;
+    if let Err(error) = state.charge_owned(parser_workspace) {
+        release_unresolved(state);
+        return Err(error);
+    }
     // The tree may grow past its projection into what the compile has left,
     // as the copy of an inherited base URI each node keeps can. All three were
     // admitted by the compile's limit, so their sum fits it.
     let limit = projected_bytes + parser_workspace + state.remaining_owned_bytes();
-    let document = Document::parse_iterative_bounded(
+    // A computed xml:base gives the result element its base when it runs:
+    // the stylesheet's document keeps it as written, as its static bases do.
+    let document = Document::parse_iterative_bounded_except(
         xml,
         (base_uri, base_components),
         ParseBudget::UNBOUNDED.with_owned_bytes(limit),
         &mut state.parse_work,
+        &unresolved,
     );
+    drop(unresolved);
+    release_unresolved(state);
     state.release_owned(parser_workspace);
     // What the tree holds past its projection is the compile's to hold; a
     // tree past the limit is refused as the compile's own charge refuses it.
@@ -4253,6 +4267,77 @@ fn computed_literal_xml_base(
         return Ok(false);
     }
     Ok(!(scope.extensions && is_extension_element(element, UnboundPrefixLists::Ignore)?))
+}
+
+/// The places, in document order among the elements of `document`, of those
+/// whose `xml:base` is computed ([`computed_literal_xml_base`]), with the
+/// workspace they and the walk's open elements were charged in `state`,
+/// which the places keep until the caller releases it.
+fn computed_xml_base_places(
+    document: &roxmltree::Document<'_>,
+    state: &mut CompileState,
+) -> Result<(Vec<usize>, usize)> {
+    let mut places = Vec::new();
+    let mut places_owned = 0usize;
+    let mut frames: Vec<(roxmltree::Children<'_, '_>, LiteralScope)> = Vec::new();
+    let mut frames_owned = 0usize;
+    let mut walk = || -> Result<()> {
+        let mut push = |frames: &mut Vec<_>, frame, state: &mut CompileState| -> Result<()> {
+            if frames.len() == frames.capacity() {
+                let additional = frames.capacity().max(4);
+                let bytes =
+                    additional * std::mem::size_of::<(roxmltree::Children<'_, '_>, LiteralScope)>();
+                state.charge_owned(bytes)?;
+                frames_owned += bytes;
+                frames.try_reserve_exact(additional).map_err(|error| {
+                    Error::Static(format!("failed to reserve xml:base walk storage: {error}"))
+                })?;
+            }
+            frames.push(frame);
+            Ok(())
+        };
+        push(
+            &mut frames,
+            (document.root().children(), LiteralScope::default()),
+            state,
+        )?;
+        let mut place = 0usize;
+        while let Some((children, scope)) = frames.last_mut() {
+            let Some(element) = children.next() else {
+                frames.pop();
+                continue;
+            };
+            if !element.is_element() {
+                continue;
+            }
+            let scope = scope.of(element);
+            if let Some(reference) = element.attribute((XML_NS, "base"))
+                && computed_literal_xml_base(element, reference, scope)?
+            {
+                if places.len() == places.capacity() {
+                    let additional = places.capacity().max(4);
+                    let bytes = additional * std::mem::size_of::<usize>();
+                    state.charge_owned(bytes)?;
+                    places_owned += bytes;
+                    places.try_reserve_exact(additional).map_err(|error| {
+                        Error::Static(format!("failed to reserve xml:base storage: {error}"))
+                    })?;
+                }
+                places.push(place);
+            }
+            place += 1;
+            push(&mut frames, (element.children(), scope), state)?;
+        }
+        Ok(())
+    };
+    let walked = walk();
+    drop(frames);
+    state.release_owned(frames_owned);
+    if let Err(error) = walked {
+        state.release_owned(places_owned);
+        return Err(error);
+    }
+    Ok((places, places_owned))
 }
 
 /// Opens `document` for compilation under `module_base`: its static bases are

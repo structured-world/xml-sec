@@ -1981,6 +1981,62 @@ fn parsing_and_xml_base_share_the_query_remainder() {
 }
 
 #[test]
+fn reads_a_transform_made_before_it_unwound_stay_charged() {
+    // The source gives the module, then panics on the document() read. A
+    // caller that catches the panic may go on with the operation, so what
+    // the reads transferred before the panic is charged to its budget all
+    // the same, as a transform that failed has its reads charged.
+    use structured_asn1::memory::{Memory, MemoryAccount};
+    const MODULE: &str =
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#;
+    /// Serves the module and panics on any other read.
+    struct ModuleThenPanic;
+    impl super::super::StylesheetResources for ModuleThenPanic {
+        fn read(
+            &self,
+            uri: &str,
+            _purpose: super::super::StylesheetResourcePurpose,
+            _most: usize,
+        ) -> Result<super::super::StylesheetResource, super::super::StylesheetResourceRefused>
+        {
+            assert!(uri.ends_with("module.xsl"), "the source fails on {uri}");
+            Ok(super::super::StylesheetResource::Found(
+                MODULE.as_bytes().to_vec(),
+            ))
+        }
+    }
+    let sheet = XsltStylesheet::new(format!(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:include href="https://example.org/module.xsl"/><xsl:template match="/"><out><xsl:value-of select="count(document('https://example.org/doc.xml'))"/></out></xsl:template></xsl:stylesheet>"#
+    ))
+    .expect("test stylesheet is valid markup");
+    let source: std::sync::Arc<dyn super::super::StylesheetResources> =
+        std::sync::Arc::new(ModuleThenPanic);
+    let budget = TransformExecutionBudget::from_resources(&ResourcePolicy::default());
+    let resources = crate::xmldsig::uri::ExternalResourceBudget::with_limits(1 << 26, 1 << 26);
+    let work = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 26, 1 << 26)));
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        super::execute::<_, Native, Native>(
+            super::XsltParameter::Stylesheet(&sheet),
+            octets(b"<doc/>"),
+            crate::policy::XsltStylesheetSemantics::Specification,
+            false,
+            StylesheetBinding {
+                source: Some(&source),
+                locations: crate::xmldsig::UriTypeSet::NONE.with_external_locations(true, true),
+                budget: Some(&resources),
+                document_base: None,
+            },
+            &budget,
+            budget.xml_parse_work(),
+            &crate::c14n::scratch::Accounted(&work),
+        )
+        .map(drop)
+    }));
+    assert!(unwound.is_err(), "the source panicked");
+    assert_eq!(resources.used_total(), MODULE.len());
+}
+
+#[test]
 fn the_parsed_input_is_charged_to_the_workspace_once() {
     // The adapter holds the compiled stylesheet and the parsed input, counted in the
     // workspace. The engine opens its owned-byte count with the input's text length,
