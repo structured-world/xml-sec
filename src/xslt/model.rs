@@ -704,6 +704,8 @@ impl Document {
             meter: &mut meter,
             phase: DocumentPhase::Start,
             saw_doctype: false,
+            unresolved_bases: &[],
+            next_element: 0,
         });
         construct(&mut builder)?;
         builder.0.finish()?;
@@ -720,9 +722,23 @@ impl Document {
     /// document's own continue that count.
     pub(crate) fn parse_iterative_bounded(
         xml: &str,
+        base: (Option<&str>, usize),
+        budget: ParseBudget,
+        work: &mut ParseWork,
+    ) -> Result<Self> {
+        Self::parse_iterative_bounded_except(xml, base, budget, work, &[])
+    }
+
+    /// [`Self::parse_iterative_bounded`], the `xml:base` of the elements at
+    /// `unresolved_bases` (places in document order, ascending) kept as an
+    /// attribute rather than resolved as a base: a stylesheet's computed
+    /// `xml:base` gives the result element its base when it runs.
+    pub(crate) fn parse_iterative_bounded_except(
+        xml: &str,
         (base_uri, base_components): (Option<&str>, usize),
         budget: ParseBudget,
         work: &mut ParseWork,
+        unresolved_bases: &[usize],
     ) -> Result<Self> {
         let (mut document, mut meter, initial_owned) =
             Self::bounded_start(base_uri, budget, xml.len(), work)?;
@@ -783,6 +799,8 @@ impl Document {
             meter: &mut meter,
             phase: DocumentPhase::Start,
             saw_doctype: false,
+            unresolved_bases,
+            next_element: 0,
         };
         builder.scan(&mut reader, expanded_xml.as_ref(), &lexical_held)?;
         let stack_bytes = elements.capacity() * std::mem::size_of::<StreamElementFrame>();
@@ -2435,6 +2453,11 @@ struct StreamDocumentBuilder<'borrow, 'input, 'work> {
     meter: &'borrow mut StreamParseMeter<'work>,
     phase: DocumentPhase,
     saw_doctype: bool,
+    /// The places, in document order and ascending, of the elements whose
+    /// `xml:base` is no base of the document (a stylesheet's computed one).
+    unresolved_bases: &'borrow [usize],
+    /// The place of the next element in document order.
+    next_element: usize,
 }
 
 impl<'input> StreamDocumentBuilder<'_, 'input, '_> {
@@ -2514,11 +2537,13 @@ impl<'input> StreamDocumentBuilder<'_, 'input, '_> {
                 DocumentPhase::Content
             };
         }
-        let id = push_stream_element(
+        let place = self.next_element;
+        self.next_element += 1;
+        let id = push_stream_element_resolving(
             self.document,
             self.elements,
             &start,
-            empty,
+            (empty, self.unresolved_bases.binary_search(&place).is_err()),
             self.declarations,
             self.meter,
         )?;
@@ -3240,10 +3265,9 @@ fn reserve_charged<T>(
     Ok(())
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "the document frame stays at the bottom of the stack while elements are pushed"
-)]
+/// [`push_stream_element_resolving`] for an element whose `xml:base`, if
+/// any, is a base of the document.
+#[cfg(test)]
 fn push_stream_element<
     'a,
     A: std::ops::Deref<Target = [xml_sec_xml_input::lexical::Attribute<'a>]>,
@@ -3252,6 +3276,33 @@ fn push_stream_element<
     elements: &mut Vec<StreamElementFrame<'a>>,
     start: &xml_sec_xml_input::lexical::StartTag<'a, A>,
     empty: bool,
+    declarations: &InternalEntityDeclarations,
+    meter: &mut StreamParseMeter,
+) -> Result<NodeId> {
+    push_stream_element_resolving(
+        document,
+        elements,
+        start,
+        (empty, true),
+        declarations,
+        meter,
+    )
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "the document frame stays at the bottom of the stack while elements are pushed"
+)]
+fn push_stream_element_resolving<
+    'a,
+    A: std::ops::Deref<Target = [xml_sec_xml_input::lexical::Attribute<'a>]>,
+>(
+    document: &mut Document,
+    elements: &mut Vec<StreamElementFrame<'a>>,
+    start: &xml_sec_xml_input::lexical::StartTag<'a, A>,
+    // Whether the element is empty, and whether its xml:base, if any, is a
+    // base of the document.
+    (empty, resolves_base): (bool, bool),
     declarations: &InternalEntityDeclarations,
     meter: &mut StreamParseMeter,
 ) -> Result<NodeId> {
@@ -3304,6 +3355,7 @@ fn push_stream_element<
             namespace_index,
             raw_attributes,
             staging_start,
+            resolves_base,
         },
         lexical_name,
         (start.name.prefix(), start.name.local()),
@@ -3335,6 +3387,8 @@ struct StagedElement {
     raw_attributes: Vec<(String, String, InternalAttributeType)>,
     /// Owned bytes before staging began; projection settles the difference.
     staging_start: usize,
+    /// Whether the element's `xml:base`, if any, is a base of the document.
+    resolves_base: bool,
 }
 
 /// Project a staged element under its parent and open its frame as `frame`
@@ -3354,6 +3408,7 @@ fn project_staged_element<'a>(
         namespace_index,
         raw_attributes,
         staging_start,
+        resolves_base,
     } = staged;
     // The name's parts are copied only once their size is admitted.
     meter.charge_owned(lexical_name.len())?;
@@ -3375,8 +3430,12 @@ fn project_staged_element<'a>(
     } = project_stream_attributes(raw_attributes, &namespaces, &namespace_index, meter)?;
     let inherited_base = copy_base_uri(document, parent, meter)?;
     let inherited_components = document.xml_base_components(parent);
-    let (effective_base, base_components) = if let Some(attribute) =
-        attributes.iter().find(|attribute| {
+    // An xml:base that is no base of the document stays an attribute as
+    // written, and the element keeps the base it inherits.
+    let (effective_base, base_components) = if let Some(attribute) = attributes
+        .iter()
+        .filter(|_| resolves_base)
+        .find(|attribute| {
             attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
         }) {
         let components = ParseWork::refined_xml_base_components(
@@ -3558,6 +3617,7 @@ fn push_semantic_element<'v>(
             namespace_index,
             raw_attributes,
             staging_start,
+            resolves_base: true,
         },
         lexical_name,
         (prefix, local),

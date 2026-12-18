@@ -2067,6 +2067,16 @@ struct Grant<'b> {
     budget: &'b ExternalResourceBudget,
 }
 
+/// What the reads took is charged however the transform ends, a source's
+/// panic included: a caller that catches it may go on with the operation,
+/// whose budget then holds those octets. The reads were held to what the
+/// total left, so the charge fits it.
+impl Drop for Grant<'_> {
+    fn drop(&mut self) {
+        self.budget.charge_total(self.access.taken());
+    }
+}
+
 impl<'b> Grant<'b> {
     /// The reading `binding` grants: none without a source, a budget, or an
     /// external location the policy admits. Each resource read is XML input
@@ -2115,8 +2125,11 @@ impl<'b> Grant<'b> {
         // Each read was held to the per-resource limit and to what remained
         // of the total when it was read, so together they fit the total;
         // their sum is no single resource. Their parse work the engine
-        // reported with its own.
-        self.budget.charge_total(self.access.taken());
+        // reported with its own. The charge is made first, as the grant
+        // goes ([`Drop`]), so the refusals below see the total it leaves.
+        let budget = self.budget;
+        let refused = self.access.refusal();
+        drop(self);
         // The supplied resources the reads took left the operation's
         // reservation as they were read, so a refusal below counts only what
         // is still held for others.
@@ -2128,7 +2141,7 @@ impl<'b> Grant<'b> {
             .into()
         };
         let caller = || refusal("the caller refused the stylesheet resource");
-        match self.access.refusal() {
+        match refused {
             None => outcome,
             // A refusal of one resource, for its location or as XML input,
             // fails this transform and ends no other read: another
@@ -2139,12 +2152,12 @@ impl<'b> Grant<'b> {
                 "the stylesheet resource's location is not permitted",
             )),
             Some(Refusal::Caller) => {
-                self.budget.refuse_stylesheet_reads();
+                budget.refuse_stylesheet_reads();
                 Err(caller())
             }
-            Some(Refusal::Oversize(bytes)) => Err(self.budget.refuse_stylesheet_resource(bytes)),
-            Some(Refusal::Closed) if self.budget.stylesheet_reads_refused() => Err(caller()),
-            Some(Refusal::Closed) => self.budget.admit().and(outcome),
+            Some(Refusal::Oversize(bytes)) => Err(budget.refuse_stylesheet_resource(bytes)),
+            Some(Refusal::Closed) if budget.stylesheet_reads_refused() => Err(caller()),
+            Some(Refusal::Closed) => budget.admit().and(outcome),
             Some(Refusal::Xml(error)) => Err(error),
         }
     }

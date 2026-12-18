@@ -498,6 +498,28 @@ fn a_computed_base_whose_count_cannot_grow_is_refused_as_the_component_limit() {
 }
 
 #[test]
+fn a_computed_literal_base_is_no_compile_time_component() {
+    // The stylesheet's base already holds the one component the limit
+    // allows. A literal result element's computed xml:base refines the result
+    // element's base when it runs, so compiling counts it nowhere, the
+    // stylesheet's document included: an uncalled template that holds one
+    // compiles. The document keeps the attribute as written.
+    let compiled = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20).with_xml_base(xml_sec_xslt::XmlBaseBudget {
+            components: 1,
+            bytes: 1 << 20,
+        }),
+    )
+    .base_components(1)
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/">ok</xsl:template><xsl:template name="unused"><out xml:base="{'child/'}"/></xsl:template></xsl:stylesheet>"#,
+        Some("https://example.test/style.xsl"),
+    );
+    assert!(compiled.is_ok(), "{:?}", compiled.map(drop));
+}
+
+#[test]
 fn a_copied_base_whose_count_cannot_grow_is_refused_as_the_component_limit() {
     // A top-level copy's xml:base continues the copy instruction's count; one
     // that cannot grow is refused as the component limit.
