@@ -1,7 +1,16 @@
-use super::{Document, DocumentBuilder, ParseBudget};
+use super::{AfterProlog, Document, DocumentBuilder, ParseBudget, SourceText};
 use crate::{BudgetKind, Error};
 
 const BUDGET: ParseBudget = ParseBudget::new(1 << 20, 64, 8, 0, 0, 1 << 20);
+
+/// A text of `bytes` that starts with its document element.
+const fn element_first(bytes: usize) -> SourceText {
+    SourceText {
+        bytes,
+        prolog_bytes: 0,
+        after_prolog: AfterProlog::Element,
+    }
+}
 
 /// Constructs described to a builder.
 type Construct = dyn FnOnce(&mut DocumentBuilder<'_, '_>) -> crate::Result<()>;
@@ -13,7 +22,8 @@ fn built_and_parsed(
     construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> crate::Result<()>,
 ) -> (crate::Result<Document>, crate::Result<Document>) {
     (
-        Document::build_with_budget_reported(None, BUDGET, (0, text.len()), construct).outcome,
+        Document::build_with_budget_reported(None, BUDGET, element_first(text.len()), construct)
+            .outcome,
         Document::parse_with_budget(text, None, BUDGET),
     )
 }
@@ -239,16 +249,56 @@ fn building_charges_the_prolog_read_its_parse_charges() {
         ("<?p v?>\n<r/>", 8, instruction),
         ("\n<a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}/>", 1, multibyte),
         ("<\u{e9}/>", 0, multibyte_first),
+        // A window ending inside the byte order mark has read nothing that
+        // ends the prolog: the parse is as undecided as the builder.
+        ("\u{feff}<r/>", 3, element),
     ] {
+        let source = SourceText {
+            bytes: text.len(),
+            prolog_bytes: prolog,
+            after_prolog: AfterProlog::Element,
+        };
         for work in 0..=text.len() + prolog + 1 {
             let budget = BUDGET.with_parse_work_bytes(work);
             let parsed = Document::parse_with_budget_reported(text, None, budget);
-            let built =
-                Document::build_with_budget_reported(None, budget, (prolog, text.len()), construct);
+            let built = Document::build_with_budget_reported(None, budget, source, construct);
             assert_eq!(built.usage, parsed.usage, "{text:?} within {work}");
             assert_eq!(
                 built.outcome.map(drop).map_err(|error| error.to_string()),
                 parsed.outcome.map(drop).map_err(|error| error.to_string()),
+                "{text:?} within {work}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_text_after_the_prolog_decides_the_scan_on_its_first_byte() {
+    // Character data cannot begin a document type: a parse's prolog scan
+    // decides on its first byte and reads no prolog, so a refused whole-text
+    // pass spends nothing. A builder standing for text that starts with
+    // character data charges the same, where an element would need two bytes.
+    for (text, prolog) in [("ab", 0), ("\n\u{e9}b", 1)] {
+        let source = SourceText {
+            bytes: text.len(),
+            prolog_bytes: prolog,
+            after_prolog: AfterProlog::Text,
+        };
+        for work in 0..text.len() {
+            let budget = BUDGET.with_parse_work_bytes(work);
+            let parsed = Document::parse_with_budget_reported(text, None, budget);
+            let built = Document::build_with_budget_reported(None, budget, source, |builder| {
+                builder.text(&[&text[prolog..]], 1)
+            });
+            assert_eq!(built.usage, parsed.usage, "{text:?} within {work}");
+            assert!(
+                matches!(
+                    built.outcome,
+                    Err(Error::Budget {
+                        kind: BudgetKind::ParseWorkBytes,
+                        ..
+                    })
+                ),
                 "{text:?} within {work}"
             );
         }
@@ -276,11 +326,12 @@ fn a_window_that_rules_out_a_document_type_charges_only_the_prolog() {
         "{:?}",
         parsed.outcome.map(drop)
     );
-    let built = Document::build_with_budget_reported(None, budget, (0, text.len()), |builder| {
-        builder.start_element((None, "r"), [], [], 1)?;
-        builder.text(&["abcdef"], 1)?;
-        builder.end_element()
-    });
+    let built =
+        Document::build_with_budget_reported(None, budget, element_first(text.len()), |builder| {
+            builder.start_element((None, "r"), [], [], 1)?;
+            builder.text(&["abcdef"], 1)?;
+            builder.end_element()
+        });
     assert_eq!(built.usage, parsed.usage);
 }
 
@@ -326,11 +377,12 @@ fn building_text_charges_the_parser_work_its_parse_charges() {
         "{parsed:?}"
     );
     let content = "x".repeat(1000);
-    let built = Document::build_with_budget_reported(None, budget, (0, text.len()), |builder| {
-        builder.start_element((None, "r"), [], [], 1)?;
-        builder.text(&[&content], 1)?;
-        builder.end_element()
-    });
+    let built =
+        Document::build_with_budget_reported(None, budget, element_first(text.len()), |builder| {
+            builder.start_element((None, "r"), [], [], 1)?;
+            builder.text(&[&content], 1)?;
+            builder.end_element()
+        });
     assert_eq!(
         built.usage,
         Document::parse_with_budget_reported(&text, None, budget).usage

@@ -1737,6 +1737,11 @@ impl<'a> SignContext<'a> {
     /// octets were charged there, so this signing does not reserve them again
     /// from the total its stylesheets read within.
     ///
+    /// The reservation records which resources were read, not how many
+    /// octets: this signing counts its reads from zero against its policy's
+    /// `max_external_resource_total_bytes`, so a continuation is given a
+    /// policy whose total is what the earlier part left of the operation's.
+    ///
     /// # Examples
     ///
     /// ```
@@ -1745,9 +1750,13 @@ impl<'a> SignContext<'a> {
     ///
     /// let supplied = BTreeMap::from([("urn:key".to_owned(), b"key".to_vec())]);
     /// let reservation = SuppliedReservation::reserving(&supplied);
-    /// // The operation's KeyInfo write read urn:key first.
+    /// // The operation's KeyInfo write read urn:key first; its three octets
+    /// // leave that much less of the operation's total for this signing.
     /// reservation.release("urn:key");
+    /// let mut policy = xml_sec::policy::SigningPolicy::default();
+    /// policy.resources.max_external_resource_total_bytes -= 3;
     /// let _context = SignContext::without_key()
+    ///     .policy(policy)
     ///     .external_resources(&supplied)
     ///     .supplied_read_in(&reservation);
     /// ```

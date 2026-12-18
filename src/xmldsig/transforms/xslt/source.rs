@@ -23,7 +23,7 @@ use crate::c14n::{C14nError, NodeVisibility};
 use crate::document::{DocumentParseSettings, XmlDocumentError, XmlParseWorkBudget};
 use crate::xml::dom::ParseError;
 use crate::xml::dom::storage::Storage as DomStorage;
-use crate::xslt::{Document, DocumentBuilder, Error, ParseBudget};
+use crate::xslt::{AfterProlog, Document, DocumentBuilder, Error, ParseBudget, SourceText};
 
 #[cfg(test)]
 mod tests;
@@ -72,10 +72,9 @@ pub(super) struct Tape<'n, S: Scratch> {
     attributes: S::Values<(&'n str, &'n str, Value<'n>)>,
     computed: S::Values<S::Text>,
     computed_bytes: usize,
-    /// The length of the canonical octets.
-    source_bytes: usize,
-    /// The octets a parse's prolog scan reads of them.
-    prolog_bytes: usize,
+    /// The canonical octets' length, the octets a parse's prolog scan reads
+    /// of them and what follows that prolog.
+    source: SourceText,
 }
 
 impl<'n, S: Scratch> Tape<'n, S> {
@@ -87,8 +86,11 @@ impl<'n, S: Scratch> Tape<'n, S> {
             attributes: scratch.values(),
             computed: scratch.values(),
             computed_bytes: 0,
-            source_bytes: 0,
-            prolog_bytes: 0,
+            source: SourceText {
+                bytes: 0,
+                prolog_bytes: 0,
+                after_prolog: AfterProlog::End,
+            },
         }
     }
 
@@ -206,8 +208,11 @@ pub(super) fn record<'n, S: TransformScratch, D: DomStorage>(
     if let Some(error) = recorder.refusal {
         return Err(error);
     }
-    recorder.tape.source_bytes = written;
-    recorder.tape.prolog_bytes = prolog.bytes;
+    recorder.tape.source = SourceText {
+        bytes: written,
+        prolog_bytes: prolog.bytes,
+        after_prolog: prolog.after,
+    };
     Ok(recorder.tape)
 }
 
@@ -240,7 +245,7 @@ pub(super) fn build<S: TransformScratch>(
             .with_parse_work_bytes(super::parse_work_limit(xml_parse, scratch))
             .with_xml_base(super::xml_base_limit(budget.xml_base_resolution(), scratch))
             .with_work_bytes(scratch.work_remaining()),
-            (tape.prolog_bytes, tape.source_bytes),
+            tape.source,
             |builder| tape.replay(builder),
         ),
         (xml_parse, budget.xml_base_resolution()),
@@ -274,11 +279,22 @@ impl ByteSink for CanonicalCount<'_> {
 /// scan's own delimiter search. Canonical form has no document type, and its
 /// serializer writes each opening delimiter in one piece, so the scan's
 /// choice is made on the octets each write starts with.
-#[derive(Default)]
 struct Prolog {
     state: PrologState,
     /// The octets the scan read.
     bytes: usize,
+    /// What ended the prolog; the end of the octets until something does.
+    after: AfterProlog,
+}
+
+impl Default for Prolog {
+    fn default() -> Self {
+        Self {
+            state: PrologState::default(),
+            bytes: 0,
+            after: AfterProlog::End,
+        }
+    }
 }
 
 /// U+FEFF in UTF-8. A selection that omits an element but keeps its text can
@@ -329,6 +345,7 @@ impl Prolog {
                         // Another character sharing the mark's first octets
                         // is text, which ends the prolog before it.
                         self.state = PrologState::Done;
+                        self.after = AfterProlog::Text;
                         return;
                     }
                     continue;
@@ -341,7 +358,14 @@ impl Prolog {
                     } else if rest.starts_with(b"<?") {
                         (PrologState::Instruction(true), 2)
                     } else {
+                        // Canonical form has no document type or CDATA
+                        // section, so any other `<` opens an element.
                         self.state = PrologState::Done;
+                        self.after = if byte == b'<' {
+                            AfterProlog::Element
+                        } else {
+                            AfterProlog::Text
+                        };
                         return;
                     };
                     self.state = opened;

@@ -53,25 +53,35 @@ pub struct StylesheetResourceRefused {
 ///
 /// struct Catalog;
 ///
+/// const NAMES: &[u8] = b"<names><name>a</name></names>";
+///
 /// impl StylesheetResources for Catalog {
 ///     fn read(
 ///         &self,
 ///         uri: &str,
 ///         _purpose: StylesheetResourcePurpose,
-///         _most: usize,
+///         most: usize,
 ///     ) -> Result<StylesheetResource, StylesheetResourceRefused> {
-///         Ok(if uri == "names.xml" {
-///             StylesheetResource::Found(b"<names><name>a</name></names>".to_vec())
-///         } else {
-///             StylesheetResource::Missing { read: 0 }
-///         })
+///         if uri != "names.xml" {
+///             return Ok(StylesheetResource::Missing { read: 0 });
+///         }
+///         // An entry longer than the operation can take is refused before
+///         // it is copied.
+///         if NAMES.len() > most {
+///             return Err(StylesheetResourceRefused { read: 0 });
+///         }
+///         Ok(StylesheetResource::Found(NAMES.to_vec()))
 ///     }
 /// }
 ///
 /// let catalog = Catalog;
 /// assert_eq!(
 ///     catalog.read("names.xml", StylesheetResourcePurpose::Document, 64),
-///     Ok(StylesheetResource::Found(b"<names><name>a</name></names>".to_vec()))
+///     Ok(StylesheetResource::Found(NAMES.to_vec()))
+/// );
+/// assert_eq!(
+///     catalog.read("names.xml", StylesheetResourcePurpose::Document, 1),
+///     Err(StylesheetResourceRefused { read: 0 })
 /// );
 /// assert_eq!(
 ///     catalog.read("other.xml", StylesheetResourcePurpose::Document, 64),

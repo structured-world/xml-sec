@@ -341,15 +341,25 @@ impl ParseWork {
             .and_then(|bytes| bytes.checked_add(1))
             .unwrap_or(usize::MAX);
         self.charge_xml_base_to(input, limit)?;
-        // The resolution is built whole before its length is known: host
-        // normalization and percent-encoding decide it as they go, within
-        // `resolved_uri_bound` of the admitted input. A result past the
-        // limits was built all the same, so its refusal spends what they
-        // had left.
+        // The resolution's length is known only once it is built: host
+        // normalization and percent-encoding decide it as they go. The most
+        // it writes for the admitted input, `resolved_uri_bound`, is charged
+        // before it is built, so a resolution the limits leave no room for
+        // is refused without building it; the built length then settles the
+        // charge. A short host's normalization can still pass that bound, and
+        // a result past the limits was built all the same, so its refusal
+        // spends what they had left.
+        let bound = super::resolver::resolved_uri_bound(base, reference).unwrap_or(usize::MAX);
+        self.charge_xml_base_to(bound, limit)?;
         let resolved = super::resolver::resolve_uri_reference(base, reference);
-        if let Err(refused) = self.charge_xml_base_to(resolved.len(), limit) {
-            self.spend_xml_base_room(resolved.len(), limit);
-            return Err(refused);
+        match resolved.len().checked_sub(bound) {
+            None => self.xml_base_used -= bound - resolved.len(),
+            Some(past) => {
+                if let Err(refused) = self.charge_xml_base_to(past, limit) {
+                    self.spend_xml_base_room(past, limit);
+                    return Err(refused);
+                }
+            }
         }
         Ok(resolved)
     }

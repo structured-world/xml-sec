@@ -200,7 +200,7 @@ pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> Stri
         let base_path = base.split(['?', '#']).next().unwrap_or(base);
         let (authority, base_path) = split_authority(base_path);
         if reference.starts_with('/') {
-            return format!("{authority}{}", without_dot_segments(reference));
+            return with_authority(authority, without_dot_segments(reference));
         }
         // Section 5.2.3: the reference replaces the base's last segment; a
         // base with an authority and an empty path merges to `/reference`,
@@ -210,7 +210,7 @@ pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> Stri
             None if !authority.is_empty() => format!("/{reference}"),
             None => reference.to_owned(),
         };
-        return format!("{authority}{}", without_dot_segments(&merged));
+        return with_authority(authority, without_dot_segments(&merged));
     }
     // Without a base the reference is the target as written; its dot
     // segments still go (RFC 3986 section 5.2.4), so a source finds it under
@@ -226,7 +226,22 @@ pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> Stri
 /// 5.2.2).
 fn normalized_reference(reference: &str) -> String {
     let (authority, path) = split_authority(reference);
-    format!("{authority}{}", without_dot_segments(path))
+    with_authority(authority, without_dot_segments(path))
+}
+
+/// `path` after `authority`. Without an authority a path that starts with
+/// two slashes would read as one (RFC 3986 section 3.3), which dot-segment
+/// removal can produce (`/a/..//b`): such a path keeps a `/.` before them.
+/// The removed segment was longer than the two bytes this adds.
+fn with_authority(authority: &str, mut path: String) -> String {
+    if authority.is_empty() {
+        if path.starts_with("//") {
+            path.insert_str(0, "/.");
+        }
+        return path;
+    }
+    path.insert_str(0, authority);
+    path
 }
 
 /// `uri` split into its `//authority` (empty without one) and the rest.

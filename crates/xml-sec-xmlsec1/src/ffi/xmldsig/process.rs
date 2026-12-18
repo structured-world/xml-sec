@@ -1578,6 +1578,11 @@ impl ReferenceReads<'_> {
             return Err(0);
         };
         let counted = self.spent.get();
+        // A refusal recorded by an earlier Reference ends this read before it
+        // starts: nothing is transferred, so the core is told nothing.
+        if counted.refused_by.is_some() {
+            return Err(0);
+        }
         // The core's remainder is within the pinned total its policy was
         // narrowed from, so `most` never exceeds it.
         let start = self.total - most;

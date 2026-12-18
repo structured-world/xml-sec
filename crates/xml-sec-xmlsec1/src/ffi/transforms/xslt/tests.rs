@@ -615,9 +615,20 @@ fn a_chains_supplied_input_leaves_its_room_before_the_stylesheet_reads() {
         );
         let executed = xmlSecTransformCtxExecute(ctx, doc);
         let refused = run_budget(ctx).refused_by.map(|limit| limit.name);
+        // The stylesheet read the side document, which a missing one would
+        // have made an empty node-set and a count of 0.
+        let output = (executed == 0).then(|| {
+            let result = (*ctx).result;
+            std::slice::from_raw_parts(
+                crate::ffi::buffer::xmlSecBufferGetData(result),
+                crate::ffi::buffer::xmlSecBufferGetSize(result),
+            )
+            .to_vec()
+        });
         xmlSecTransformCtxDestroy(ctx);
         xml_sec_libxml2::document::free(doc);
         assert_eq!((executed, refused), (0, None));
+        assert_eq!(output.as_deref(), Some(&b"1"[..]));
     }
     shutdown();
 }

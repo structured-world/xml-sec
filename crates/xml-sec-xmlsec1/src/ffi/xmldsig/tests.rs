@@ -2910,6 +2910,63 @@ fn a_context_read_limit_fails_the_verification_without_a_core_overrun() {
 }
 
 #[test]
+fn a_context_read_limit_reports_no_overrun_for_a_reference_it_did_not_read() {
+    // The first Reference is offered nine octets and the context's
+    // uriReadBytesLimit of four stops it after five; the second is offered
+    // the four left, and the recorded refusal keeps its read from starting.
+    // That Reference transferred nothing, so the core is told nothing and
+    // reports no overrun of its own total for it.
+    own_process();
+    let references = format!(
+        "{}{}",
+        detached_reference("test:payload"),
+        detached_reference("test:other")
+    );
+    // SAFETY: the library, a document, keys and contexts set up and torn
+    // down here, on this thread alone.
+    unsafe {
+        let (doc, root) = faulty_template(&references);
+        let sign = (xmlSecDSigCtxSign as _, Side::Sign);
+        assert_eq!(faulty_run(sign, root, None, None).0.0, 0);
+        crate::ffi::policy::republish(
+            |verification| {
+                // Room for the 32-octet HMAC key file; the total makes the
+                // offers nine and four.
+                verification.resources.max_external_resource_bytes = 32;
+                verification.resources.max_external_resource_total_bytes = 9;
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        faulty_served();
+        let ((returned, served), _) = reported(|| {
+            let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+            (*ctx).sign_key = hmac_key(ctx);
+            (*ctx).enabled_reference_uris = 0xFFFF;
+            (*ctx).transform_ctx.uri_read_bytes_limit = 4;
+            let returned = xmlSecDSigCtxVerify(ctx, root);
+            xmlSecDSigCtxDestroy(ctx);
+            (returned, faulty_served())
+        });
+        assert_eq!((returned, served.other), (-1, 5), "{served:?}");
+        let messages = reported_messages();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("uriReadBytesLimit")),
+            "{messages:?}"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message.contains("external resource bytes")),
+            "{messages:?}"
+        );
+        faulty_teardown(doc);
+    }
+}
+
+#[test]
 fn a_context_read_limit_ends_the_stylesheets_reads() {
     // A Reference read the context's uriReadBytesLimit refused ends the
     // operation's reads, as a refusal of the core's own limits does: a later

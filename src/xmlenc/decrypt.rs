@@ -941,7 +941,10 @@ impl<'a> DecryptContext<'a> {
     /// separately) read some of the external resources supplied up front, as
     /// its `reservation` records them: their octets were charged there, so
     /// this decryption does not reserve them again from the total its
-    /// stylesheets read within.
+    /// stylesheets read within. The reservation records which resources were
+    /// read, not how many octets: this decryption counts its reads from zero
+    /// against its policy's total, so a continuation is given a policy whose
+    /// total is what the earlier part left of the operation's.
     ///
     /// # Examples
     ///

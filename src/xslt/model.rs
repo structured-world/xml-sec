@@ -653,11 +653,9 @@ impl Document {
         Ok((document, meter, initial_owned))
     }
 
-    /// Build the document another reader has read from text of `source_bytes`
-    /// bytes at `base_uri`, whose prolog (what precedes the first construct
-    /// that is no comment, instruction or white space) is `prolog_bytes` long,
-    /// describing its constructs to `construct`, within `budget`; also reports
-    /// the parser work admitted.
+    /// Build the document another reader has read from `source` at
+    /// `base_uri`, describing its constructs to `construct`, within `budget`;
+    /// also reports the parser work admitted.
     ///
     /// The checks and charges are those of [`Self::parse_with_budget_reported`]
     /// for that text, which has no document type declaration, in the same
@@ -666,17 +664,11 @@ impl Document {
     pub fn build_with_budget_reported(
         base_uri: Option<&str>,
         budget: ParseBudget,
-        (prolog_bytes, source_bytes): (usize, usize),
+        source: SourceText,
         construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> Result<()>,
     ) -> Reported<Self, ParseUsage> {
         let mut work = ParseWork::of(budget.parse_work_bytes, budget.xml_base, budget.work_bytes);
-        let outcome = Self::build_bounded(
-            base_uri,
-            budget,
-            (prolog_bytes, source_bytes),
-            &mut work,
-            construct,
-        );
+        let outcome = Self::build_bounded(base_uri, budget, source, &mut work, construct);
         Reported {
             outcome,
             usage: work.usage(),
@@ -686,13 +678,14 @@ impl Document {
     fn build_bounded(
         base_uri: Option<&str>,
         budget: ParseBudget,
-        (prolog_bytes, source_bytes): (usize, usize),
+        source: SourceText,
         work: &mut ParseWork,
         construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> Result<()>,
     ) -> Result<Self> {
+        let source_bytes = source.bytes;
         let (mut document, mut meter, _) =
             Self::bounded_start(base_uri, budget, source_bytes, work)?;
-        prolog_read_admitted(prolog_bytes, source_bytes, work)?;
+        prolog_read_admitted(source, work)?;
         meter.entity_expansion.parse_work = Some(work);
         meter.entity_expansion.workspace = budget.owned_bytes;
         // The one parser pass over text without a document type declaration.
@@ -2738,6 +2731,42 @@ fn finished(open: usize, phase: DocumentPhase) -> Result<()> {
     Ok(())
 }
 
+/// The text a [`DocumentBuilder`] stands for, as far as the checks a parse
+/// makes before reading it depend on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceText {
+    /// The text's length in bytes.
+    pub bytes: usize,
+    /// The length of its prolog: what precedes the first construct that is
+    /// no comment, instruction or white space, a leading U+FEFF included.
+    pub prolog_bytes: usize,
+    /// What follows the prolog.
+    pub after_prolog: AfterProlog,
+}
+
+/// What follows a text's prolog, which tells how many bytes past it a parse's
+/// prolog scan reads before it knows no document type follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterProlog {
+    /// An element's start tag: `<` and the first byte of its name decide.
+    Element,
+    /// Character data or a reference: its first byte decides.
+    Text,
+    /// Nothing: the text ends with its prolog.
+    End,
+}
+
+impl AfterProlog {
+    /// The bytes past the prolog the scan reads to decide.
+    const fn deciding_bytes(self) -> usize {
+        match self {
+            Self::Element => "<r".len(),
+            Self::Text => 1,
+            Self::End => 0,
+        }
+    }
+}
+
 /// Builds a source [`Document`] from markup another reader has already read,
 /// such as the canonical form of an XML node-set, so its text is not parsed
 /// again.
@@ -2756,12 +2785,17 @@ fn finished(open: usize, phase: DocumentPhase) -> Result<()> {
 /// ```
 /// # #[cfg(not(feature = "embedded"))]
 /// # {
-/// use xml_sec_xslt::{Document, ParseBudget};
+/// use xml_sec_xslt::{AfterProlog, Document, ParseBudget, SourceText};
 ///
 /// let budget = ParseBudget::new(1024, 16, 8, 0, 0, 64 * 1024);
 /// let text = r#"<doc a="1">x &amp; y</doc>"#;
 /// // The text starts with its document element: its prolog is empty.
-/// let built = Document::build_with_budget_reported(None, budget, (0, text.len()), |builder| {
+/// let source = SourceText {
+///     bytes: text.len(),
+///     prolog_bytes: 0,
+///     after_prolog: AfterProlog::Element,
+/// };
+/// let built = Document::build_with_budget_reported(None, budget, source, |builder| {
 ///     builder.start_element((None, "doc"), [], [(None, "a", "1")], 1)?;
 ///     builder.text(&["x "], 1)?;
 ///     builder.character_reference('&', 1)?;
@@ -5564,7 +5598,11 @@ fn doctype_span_admitted(xml: &str, work: &mut ParseWork) -> Result<Option<Docty
     while !xml.is_char_boundary(scanned) {
         scanned -= 1;
     }
+    // A window ending inside the byte order mark has read nothing past it,
+    // so nothing has ended the prolog yet.
+    let in_mark = xml.starts_with('\u{feff}') && window < '\u{feff}'.len_utf8();
     let prolog = match scan_prolog(&xml[..scanned]) {
+        Ok(_) if truncated && in_mark => None,
         // A prolog cut short by the window cannot tell a document type from
         // the markup that would follow it while what it holds past the prolog
         // could still begin one; markup it already tells apart ends the scan.
@@ -5599,10 +5637,6 @@ fn prolog_markup_undecided(tail: &str) -> bool {
         .any(|markup| markup.starts_with(tail))
 }
 
-/// The bytes past a prolog that tell the root element's start tag from a
-/// document type: `<` and the first character of its name.
-const ROOT_START_DECIDES: usize = "<r".len();
-
 /// The refusal of a prolog the work still admitted ends before: the window
 /// was read, and the whole text's work is what the refusal names.
 fn refuse_prolog_window(window: usize, len: usize, work: &mut ParseWork) -> Error {
@@ -5615,22 +5649,22 @@ fn refuse_prolog_window(window: usize, len: usize, work: &mut ParseWork) -> Erro
     }
 }
 
-/// The charge [`doctype_span_admitted`] makes for text of `len` bytes without
-/// a document type whose prolog is `prolog` bytes long: the prolog it read
-/// when the work still admitted reaches past it far enough to show no
-/// document type follows, otherwise the window read and a refusal for the
-/// whole text's work. The prolog of such text ends at its root element's
-/// start tag, whose first bytes show that.
-fn prolog_read_admitted(prolog: usize, len: usize, work: &mut ParseWork) -> Result<()> {
+/// The charge [`doctype_span_admitted`] makes for `source`, which has no
+/// document type: the prolog it read when the work still admitted reaches
+/// past it far enough to show no document type follows, which the first
+/// bytes of what follows show, otherwise the window read and a refusal for
+/// the whole text's work.
+fn prolog_read_admitted(source: SourceText, work: &mut ParseWork) -> Result<()> {
+    let len = source.bytes;
     let window = len.min(work.remaining());
     if window < len
         && window
-            .checked_sub(prolog)
-            .is_none_or(|rest| rest < ROOT_START_DECIDES)
+            .checked_sub(source.prolog_bytes)
+            .is_none_or(|rest| rest < source.after_prolog.deciding_bytes())
     {
         return Err(refuse_prolog_window(window, len, work));
     }
-    work.charge(prolog)
+    work.charge(source.prolog_bytes)
 }
 
 /// The bytes a parse's prolog scan reads of `xml`, `None` when it fails.

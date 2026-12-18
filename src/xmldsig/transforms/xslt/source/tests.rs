@@ -290,13 +290,21 @@ fn the_tape_holds_the_prolog_a_parse_of_the_canonical_form_reads() {
             ) else {
                 continue;
             };
+            let source = tape.source;
             assert_eq!(
-                Some(tape.prolog_bytes),
+                Some(source.prolog_bytes),
                 crate::xslt::prolog_read(text),
                 "{text:?}"
             );
+            // What follows the prolog is what the octets past it begin.
+            let after = match text.as_bytes().get(source.prolog_bytes) {
+                None => crate::xslt::AfterProlog::End,
+                Some(b'<') => crate::xslt::AfterProlog::Element,
+                Some(_) => crate::xslt::AfterProlog::Text,
+            };
+            assert_eq!(source.after_prolog, after, "{text:?}");
             compared += 1;
-            with_prolog += usize::from(tape.prolog_bytes > 0);
+            with_prolog += usize::from(source.prolog_bytes > 0);
             after_mark += usize::from(text.starts_with("\u{feff}<?"));
         }
     }

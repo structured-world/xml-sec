@@ -633,7 +633,11 @@ caller running a chain on its own hands it `UriReferenceResolver::chain_usage`, 
 chain starts: the octets read and the resources still reserved at that point. A caller that runs
 an operation's chains in parts builds the reservation once with `SuppliedReservation::reserving`,
 releases a resource it reads outside the chains with `SuppliedReservation::release`, and hands the
-same reservation to every part; the C API does this for the bytes added to a context. Key material
+same reservation to every part; the C API does this for the bytes added to a context. The
+reservation records only which resources are still unread: each part also takes the whole
+`ChainUsage` the earlier parts left, whose `external_resource_bytes` counts the octets read and
+whose `reads_ended` says whether a refusal ended the reads, and a read outside the chains adds its
+octets to that count and records its refusal there as well. Key material
 an external `KeyInfoReference` or `RetrievalMethod` names is read before the signature is
 checked, so it never comes from that source. The two sources are alternatives, and the one set
 last replaces the other: a verifier that needs external key material supplies every resource,
@@ -851,9 +855,11 @@ Reference `ReferencePolicyViolation` and verification goes on, though the octets
 are charged to the operation's external-resource total and leave less of it to later References.
 An exhausted shared limit fails the verification. A `document()` resource the source reports missing is an empty node-set (XSLT 1.0 section
 12.1), and a missing imported or included module makes its Reference `ReferenceUnavailable`
-(`TransformError::ExternalResourceUnavailable` from a standalone chain). A read resource that
-fails XML admission (for example a document type declaration while `xml.allow_internal_dtd` is
-off) is `TransformError::XmlParse`; invalid stylesheets or execution failures are
+(`TransformError::ExternalResourceUnavailable` from a standalone chain). A read resource past an
+XML input limit the policy sets (its node, depth or namespace-binding limit) is
+`TransformError::Policy` with `PolicyViolation::ResourceLimit`; one that fails XML admission
+otherwise (for example a document type declaration while `xml.allow_internal_dtd` is off) is
+`TransformError::XmlParse`; invalid stylesheets or execution failures are
 `TransformError::Xslt`. None of them is a digest mismatch.
 
 ## Current Scope

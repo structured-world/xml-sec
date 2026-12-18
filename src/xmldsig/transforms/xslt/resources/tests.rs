@@ -36,8 +36,11 @@ impl Catalog {
         }
     }
 
-    /// The record of the last read. Only the catalog's own reads take the
-    /// lock, and none panics while holding it, so it is never poisoned.
+    /// The record of the last read.
+    #[expect(
+        clippy::expect_used,
+        reason = "only the catalog's own reads take the lock, and none panics while holding it, so it is never poisoned"
+    )]
     fn last(
         &self,
     ) -> std::sync::MutexGuard<'_, Option<(String, StylesheetResourcePurpose, usize)>> {

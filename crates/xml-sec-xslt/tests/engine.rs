@@ -559,6 +559,56 @@ fn a_filter_reads_its_items_documents_in_one_pass() {
     );
 }
 
+/// The `XPath` operations a filter spends over `groups` groups of one item
+/// each, every item linking its own document.
+fn grouped_documents_filter_operations(groups: usize) -> usize {
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(/doc/group/item[document(string(@href))/*])"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let resolver = Arc::new(MemoryResolver::default());
+    let mut source = String::from("<doc>");
+    for group in 0..groups {
+        resolver
+            .resources
+            .lock()
+            .expect("test resolver mutex is not poisoned")
+            .insert(format!("g{group}.xml"), "<d/>".into());
+        write!(source, "<group><item href='g{group}.xml'/></group>")
+            .expect("a String takes writes");
+    }
+    source.push_str("</doc>");
+    let mut budget = execution_budget(source.len());
+    budget.external_documents = groups;
+    let reported = stylesheet.execute_reported(
+        &Document::parse(&source, None).expect("source parses"),
+        &Parameters::new(),
+        ExecutionEnvironment::new(resolver),
+        ExecutionOptions {
+            budget,
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    let result = reported.outcome.expect("the filter runs");
+    assert_eq!(result.serialized.bytes, groups.to_string().into_bytes());
+    reported.usage.xpath_operations
+}
+
+#[test]
+fn a_filter_reads_every_groups_documents_in_one_pass() {
+    // A step's predicate runs per group of candidates, each group with its
+    // own positions; a group waiting for a read leaves the later groups to
+    // run on and find theirs, so the reads of every group are queued in one
+    // pass: doubling the groups doubles the work, where evaluating the step
+    // again from its start at each group's read quadrupled it.
+    let hundred = grouped_documents_filter_operations(100);
+    let two_hundred = grouped_documents_filter_operations(200);
+    assert!(
+        two_hundred < 3 * hundred,
+        "100 groups: {hundred} operations, 200 groups: {two_hundred}"
+    );
+}
+
 #[test]
 fn a_candidates_refusal_is_not_lost_to_anothers_pending_read() {
     // One candidate of a predicate waits for an unloaded document, the next
@@ -2063,6 +2113,51 @@ fn result_tree_fragments_preserve_binding_and_xml_base_uris() {
         )
         .expect("fragment-relative documents resolve");
     assert_eq!(result.serialized.bytes, b"root|item");
+}
+
+#[test]
+fn a_literal_xml_base_template_refines_the_base_by_its_value() {
+    // A literal result element's xml:base that is an attribute value template
+    // gives the result element the URI its evaluated value resolves to: `{'dir/'}`
+    // is `dir/`, so `part.xml` read from that element resolves under `dir/`,
+    // not against the template's text.
+    let resolver = Arc::new(ContextResolver::default());
+    resolver
+        .resources
+        .lock()
+        .expect("test resolver mutex is not poisoned")
+        .insert(
+            ("part.xml".into(), Some("https://example.test/dir/".into())),
+            ResolvedResource {
+                canonical_uri: "https://example.test/dir/part.xml".into(),
+                identity: ResourceIdentity("templated-base-part".into()),
+                bytes: b"<doc>part</doc>".to_vec(),
+                media_type: None,
+                encoding: Some("UTF-8".into()),
+            },
+        );
+    let stylesheet = Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:exsl="http://exslt.org/common"><xsl:output method="text"/><xsl:template match="/"><xsl:variable name="v"><out xml:base="{'dir/'}">part.xml</out></xsl:variable><xsl:value-of select="document(exsl:node-set($v)/out)/doc"/></xsl:template></xsl:stylesheet>"#,
+        Some("https://example.test/style.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let result = stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver,
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the document resolves under the evaluated base");
+    assert_eq!(result.serialized.bytes, b"part");
 }
 
 #[test]
@@ -9274,6 +9369,24 @@ fn a_pattern_sees_a_global_its_dynamic_evaluation_names() {
 }
 
 #[test]
+fn a_patterns_key_index_builds_apart_from_the_globals_it_awaits() {
+    // The pattern's dynamic evaluation asks for the key's index and, its
+    // provisional key() being empty, for $g in one attempt; $g reads the same
+    // key. The index is built without the pending $g leaking into the key's
+    // own pattern, so $g initializes once the index exists and no cyclic key
+    // dependency is reported. The expression is built at run time, so the
+    // pattern's text names no key() whose index would be built beforehand,
+    // and the items are matched while the first global initializes, before
+    // $g is.
+    let stylesheet = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic"><xsl:output method="text"/><xsl:key name="k" match="item[@flag]" use="@flag"/><xsl:variable name="matched"><xsl:apply-templates select="/root/item"/></xsl:variable><xsl:variable name="g" select="boolean(key('k','v'))"/><xsl:template match="/"><xsl:value-of select="$matched"/></xsl:template><xsl:template match="item[dyn:evaluate(concat('boolean(ke', &quot;y('k','v')) or $g&quot;))]">Y</xsl:template><xsl:template match="item">N</xsl:template></xsl:stylesheet>"#;
+
+    assert_eq!(
+        execute(stylesheet, r#"<root><item flag="v"/><item/></root>"#),
+        "YY"
+    );
+}
+
+#[test]
 fn a_pattern_retried_with_globals_keeps_the_callers_bindings() {
     // The count pattern's dynamic evaluation sees the template's local $l
     // and the global $g, which is not initialized yet when the first
@@ -10690,6 +10803,8 @@ fn a_stylesheet_function_waits_for_an_earlier_candidates_read() {
     // resolver refuses; the second calls my:f(), which reads b.xml. Read in
     // order, the refusal ends the transform before my:f() runs, so b.xml is
     // never asked for.
+    // Both callbacks are recorded, so an acquisition of b.xml made before the
+    // refusal is seen as well as an authorization of it.
     #[derive(Default)]
     struct Recording(Mutex<Vec<String>>);
     impl Resolver for Recording {
@@ -10700,7 +10815,7 @@ fn a_stylesheet_function_waits_for_an_earlier_candidates_read() {
                 self.0
                     .lock()
                     .expect("the resolver's own record")
-                    .push(request.uri.to_owned());
+                    .push(format!("authorize {}", request.uri));
                 if request.uri == "a.xml" {
                     return Err(access.denied(AccessDenialReason::NotGranted));
                 }
@@ -10708,6 +10823,10 @@ fn a_stylesheet_function_waits_for_an_earlier_candidates_read() {
             Ok(())
         }
         fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            self.0
+                .lock()
+                .expect("the resolver's own record")
+                .push(format!("resolve {}", request.uri));
             Ok(ResolvedResource {
                 canonical_uri: format!("memory:{}", request.uri),
                 identity: ResourceIdentity(request.uri.into()),
@@ -10755,8 +10874,7 @@ fn a_stylesheet_function_waits_for_an_earlier_candidates_read() {
         .lock()
         .expect("the resolver's own record")
         .clone();
-    assert!(asked.iter().all(|uri| uri == "a.xml"), "{asked:?}");
-    assert!(!asked.is_empty(), "a.xml was asked for");
+    assert_eq!(asked, ["authorize a.xml"]);
 }
 
 #[test]

@@ -175,6 +175,25 @@ struct KeptCall {
     custom_calls: Range<usize>,
 }
 
+impl KeptCall {
+    /// Adds the call to the attempt's `kept` list. The list and the name the
+    /// call copies are held until the attempt ends, so their storage is
+    /// charged to the attempt's reservation, which it releases however it
+    /// ends.
+    fn record(
+        self,
+        kept: &mut Vec<Self>,
+        (meter, reserved_owned_bytes): (&mut Meter, &mut usize),
+    ) -> Result<()> {
+        reserve_temporary_vec_slot(kept, meter, reserved_owned_bytes)?;
+        let name_bytes = expanded_name_owned_bytes(&self.name);
+        meter.charge(BudgetKind::OwnedBytes, name_bytes)?;
+        *reserved_owned_bytes += name_bytes;
+        kept.push(self);
+        Ok(())
+    }
+}
+
 impl VariableBindings for VariableOverlay<'_> {
     fn get(&self, name: &ExpandedName) -> Option<&Value> {
         self.additions.get(name).or_else(|| self.base.get(name))
@@ -973,25 +992,25 @@ impl CustomCallSession {
     /// which a later attempt passes over instead of preparing it again.
     fn keep_replays(&self, from: usize, meter: &mut Meter) -> Result<Range<usize>> {
         let mut state = self.state.borrow_mut();
+        let state = &mut *state;
         let start = state.kept_replays.len();
-        // A preparation that replayed no call keeps none: the completed
-        // calls are not scanned for it.
+        // A preparation that replayed no call keeps none.
         if from >= state.replays {
             return Ok(start..start);
         }
-        for index in 0..state.completed.len() {
-            if state.completed[index]
-                .replayed
-                .is_some_and(|order| order >= from)
-            {
-                let old_capacity = state.kept_replays.capacity();
-                reserve_retained_vec_slot(&mut state.kept_replays, meter)?;
-                let growth =
-                    (state.kept_replays.capacity() - old_capacity) * std::mem::size_of::<usize>();
-                state.retained_bytes += growth;
-                state.kept_replays.push(index);
-            }
+        // The calls replayed from the `from`th on are the replay order's tail
+        // from there: only they are visited, not every completed call.
+        for position in from..state.replay_order.len() {
+            let old_capacity = state.kept_replays.capacity();
+            reserve_retained_vec_slot(&mut state.kept_replays, meter)?;
+            let growth =
+                (state.kept_replays.capacity() - old_capacity) * std::mem::size_of::<usize>();
+            state.retained_bytes += growth;
+            state.kept_replays.push(state.replay_order[position]);
         }
+        // Passed over in the order the calls completed, as a later attempt
+        // usually makes them.
+        state.kept_replays[start..].sort_unstable();
         Ok(start..state.kept_replays.len())
     }
 
@@ -2340,11 +2359,12 @@ impl Evaluator {
                     reserve_retained_vec_slot(kept, meter)?;
                     kept.push(None);
                 }
-                attempt_kept.push(KeptCall {
+                KeptCall {
                     index,
                     name: name.clone(),
                     custom_calls: custom_replayed,
-                });
+                }
+                .record(&mut attempt_kept, (meter, reserved_owned_bytes))?;
             }
             augmented.insert(name.clone(), value);
             if is_stored_expression {

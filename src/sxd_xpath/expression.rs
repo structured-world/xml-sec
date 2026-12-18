@@ -1098,14 +1098,30 @@ fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
 ) -> Result<Nodeset<'d>, Error> {
     use crate::runtime::Set;
     let mut unique = runtime.set();
-    for node in runtime.nodes(starting_nodes).context(FunctionEvaluation)? {
+    // Each starting node's candidates form a group with its own positions
+    // (XPath 1.0 section 2.4). A group waiting for a resource leaves the later
+    // groups reached: they run on to find their own waits, and the step ends
+    // with the first wait once every group was tried, publishing nothing. A
+    // group that fails ends the step with its own error.
+    let mut pending = None;
+    'groups: for node in runtime.nodes(starting_nodes).context(FunctionEvaluation)? {
         let node = runtime
             .clone_node(context, node)
             .context(FunctionEvaluation)?;
         let child_context = context.new_context_for(node);
         let mut nodes = axis.select_nodes_in(&child_context, test, runtime)?;
         for expression in (*predicates).clone() {
-            nodes = Predicate { expression }.select_in::<R>(context, nodes)?;
+            nodes = match (Predicate { expression }).select_in::<R>(context, nodes) {
+                Ok(nodes) => nodes,
+                Err(error) if error.is_pending() => {
+                    pending.get_or_insert(error);
+                    continue 'groups;
+                }
+                Err(error) => return Err(error),
+            };
+        }
+        if pending.is_some() {
+            continue;
         }
         // Preserve axis order while moving candidates out of admitted slots.
         for index in 0..nodes.len() {
@@ -1113,6 +1129,9 @@ fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
             let node = core::mem::replace(&mut nodes[index], vacant);
             unique.insert(context, node).context(FunctionEvaluation)?;
         }
+    }
+    if let Some(error) = pending {
+        return Err(error);
     }
     Ok(unique.finish())
 }

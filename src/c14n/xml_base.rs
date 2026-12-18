@@ -247,7 +247,10 @@ fn fold_xml_bases_in<'v, S: Scratch>(
         Outermost::Resolved(Some(document)) => {
             resolve_uri_with_budget_in(document, first, budget, scratch)?
         }
-        Outermost::Resolved(None) if has_scheme(first) => {
+        // A network-path or absolute-path value is no less a URI reference:
+        // its dot segments go before a child merges under it, as they do in
+        // the XSLT engine's resolution of the same value.
+        Outermost::Resolved(None) if has_scheme(first) || first.starts_with('/') => {
             resolve_uri_with_budget_in("", first, budget, scratch)?
         }
         Outermost::Resolved(None) | Outermost::Written => {
@@ -594,7 +597,9 @@ fn resolve_uri_in<S: Scratch>(
     scratch.charge(base_path.len().saturating_mul(2))?;
     let clean_base_path = strip_query_fragment(base_path);
     let merged = merge_paths_in(clean_base_path, ref_path, authority.is_some(), scratch)?;
-    let cleaned = remove_dot_segments_in(merged.view()?, true, scratch)?;
+    // A base with a scheme makes the merged path the target's: section 5.2.4
+    // drops the parents above its start and keeps the slash of `a/..`.
+    let cleaned = remove_dot_segments_in(merged.view()?, false, scratch)?;
     recompose_in(scheme, authority, cleaned.view()?, ref_suffix, scratch)
 }
 
@@ -1302,5 +1307,39 @@ mod tests {
         assert_eq!(resolved, "https://example.test/sub/part.xsl");
         let joined = compute_effective_xml_base(b, None);
         assert_eq!(joined.as_deref(), Some("https://example.test/a/sub/"));
+    }
+
+    // A network-path or absolute-path outermost value has no scheme, yet it is
+    // a URI reference whose dot segments go before a child merges under it, as
+    // a scheme-bearing one's do: `//example.test/a/..` is the host's root, so
+    // `sub/` lands at `//example.test/sub/`, not in place of the `..`.
+    #[cfg(feature = "xmldsig")]
+    #[test]
+    fn a_schemeless_outermost_path_base_is_normalized_before_its_children() {
+        for (outer, expected) in [
+            ("//example.test/a/..", "//example.test/sub/part.xsl"),
+            ("/a/..", "/sub/part.xsl"),
+        ] {
+            let xml = format!(r#"<a xml:base="{outer}"><b xml:base="sub/"/></a>"#);
+            let doc = Document::parse(&xml).unwrap();
+            let b = doc.root_element().first_element_child().unwrap();
+            let resolved = resolve_uri_from_node_with_document_base_with_budget(
+                b,
+                "part.xsl",
+                None,
+                &XmlBaseResolutionBudget::default(),
+            )
+            .expect("within the ceilings");
+            assert_eq!(resolved, expected, "{outer}");
+        }
+    }
+
+    // RFC 3986 section 5.2.4 leaves `/` of `a/..` once a scheme makes the
+    // path final: `s:a/b` and `..` resolve to `s:/`. Only a schemeless
+    // relative path awaiting a later merge stays empty.
+    #[test]
+    fn a_scheme_bearing_path_emptied_by_dot_segments_keeps_its_slash() {
+        assert_eq!(resolve_uri("s:a/b", ".."), "s:/");
+        assert_eq!(resolve_uri("a/", ".."), "");
     }
 }

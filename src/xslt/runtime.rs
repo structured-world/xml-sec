@@ -1443,6 +1443,13 @@ impl<'a> Execution<'a> {
             // index is built and the pattern matched again, each attempt paid
             // as an evaluation.
             if let Some((key_slot, logical_root)) = self.evaluator.take_dynamic_key_request() {
+                // The variables the provisional attempt named are not this
+                // build's: left pending, the key's own patterns would take
+                // them and initialize a global that reads the key being
+                // built. The retry names them again.
+                self.evaluator
+                    .take_dynamic_variable_requests()
+                    .release(&mut self.meter);
                 if let Err(error) = self
                     .build_key_slot(key_slot, logical_root)
                     .and_then(|()| self.meter.charge(BudgetKind::PatternEvaluations, 1))
@@ -1475,20 +1482,20 @@ impl<'a> Execution<'a> {
                 .names
                 .iter()
                 .all(|name| self.scopes[0].contains_key(name));
-            requested.release(&mut self.meter);
             if let Err(error) = initialized {
+                requested.release(&mut self.meter);
                 break Err(error);
             }
             if !visible {
                 // A name bound by no global: the attempt is the answer.
+                requested.release(&mut self.meter);
                 break attempt;
             }
             // Each retry sees at least one global the attempt before it could
             // not, so the retries end once every global it names is visible.
-            if let Some((_, reserved_owned_bytes)) = globals.take() {
-                self.meter.release_owned_bytes(reserved_owned_bytes);
-            }
-            match self.global_variables(variables) {
+            let extended = self.with_requested_globals(globals.take(), variables, &requested.names);
+            requested.release(&mut self.meter);
+            match extended {
                 Ok(view) => globals = Some(view),
                 Err(error) => break Err(error),
             }
@@ -1502,26 +1509,42 @@ impl<'a> Execution<'a> {
         outcome
     }
 
-    /// The bindings a pattern's dynamic evaluation sees once globals are
-    /// initialized: the caller's `variables`, and the stylesheet's
-    /// initialized globals they do not shadow, with the owned bytes the
-    /// snapshot holds.
-    fn global_variables(
+    /// The bindings a pattern's dynamic evaluation retries with: `view`, the
+    /// bindings of the retry before, or the caller's `variables`, and the
+    /// initialized globals among `requested` they do not shadow, with the
+    /// owned bytes the view holds. Only the globals an attempt named are
+    /// copied, so an unrelated global's value is not copied per retry. A
+    /// refusal releases what `view` held.
+    fn with_requested_globals(
         &mut self,
+        view: Option<(HashMap<ExpandedName, Value>, usize)>,
         variables: &HashMap<ExpandedName, Value>,
+        requested: &HashSet<ExpandedName>,
     ) -> Result<(HashMap<ExpandedName, Value>, usize)> {
-        let globals = &self.scopes[..1];
-        let bindings = || {
-            visible_variable_bindings(globals)
-                .filter(|(name, _)| !variables.contains_key(*name))
-                .chain(variables.iter())
+        let (mut view, held) = if let Some(view) = view {
+            view
+        } else {
+            let (_, reserved_owned_bytes) = variable_snapshot_size(variables.iter());
+            self.meter
+                .charge(BudgetKind::OwnedBytes, reserved_owned_bytes)?;
+            (variables.clone(), reserved_owned_bytes)
         };
-        let (capacity, reserved_owned_bytes) = variable_snapshot_size(bindings());
-        self.meter
-            .charge(BudgetKind::OwnedBytes, reserved_owned_bytes)?;
-        let mut snapshot = HashMap::with_capacity(capacity);
-        snapshot.extend(bindings().map(|(name, value)| (name.clone(), value.clone())));
-        Ok((snapshot, reserved_owned_bytes))
+        let globals = &self.scopes[0];
+        let added = || {
+            requested
+                .iter()
+                .filter(|name| !view.contains_key(*name))
+                .filter_map(|name| globals.get_key_value(name))
+        };
+        let (count, added_bytes) = variable_snapshot_size(added());
+        if let Err(error) = self.meter.charge(BudgetKind::OwnedBytes, added_bytes) {
+            self.meter.release_owned_bytes(held);
+            return Err(error);
+        }
+        let mut copies = Vec::with_capacity(count);
+        copies.extend(added().map(|(name, value)| (name.clone(), value.clone())));
+        view.extend(copies);
+        Ok((view, held + added_bytes))
     }
 
     fn initialize_globals(
@@ -3010,10 +3033,12 @@ impl<'a> Execution<'a> {
             let value = self.evaluate_avt(&attribute.value, node, position, size)?;
             let (name, prefix) =
                 self.alias_attribute_name(&attribute.name, attribute.prefix.as_deref());
-            // The compiler counted only a literal xml:base in the element's
-            // static base; one an alias makes refines the creating base, as
-            // a computed xml:base does.
-            let counted = is_base(&attribute.name) && is_base(&name);
+            // The compiler counted only a literal xml:base whose value is its
+            // text in the element's static base; a template's value, or one an
+            // alias makes, refines the creating base, as a computed xml:base
+            // does.
+            let counted =
+                is_base(&attribute.name) && is_base(&name) && attribute.value.is_its_text();
             // The last xml:base written is the element's: the literal one the
             // static base counts, or one an alias made after it.
             if is_base(&name) {

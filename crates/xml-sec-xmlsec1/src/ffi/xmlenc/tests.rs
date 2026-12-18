@@ -2806,6 +2806,112 @@ fn a_nested_encrypted_key_shares_the_operations_allowance() {
 }
 
 #[test]
+fn a_nested_key_read_releases_its_added_bytes_for_the_stylesheets() {
+    // The nested EncryptedKey reads the wrapped key the caller added; once
+    // charged, those bytes leave the operation's reservation, so the
+    // stylesheet of the ciphertext's reference reads its added document
+    // within what the total has left: the wrapped key and the document fill
+    // it exactly, and one octet less refuses the document.
+    own_process();
+    let plaintext = b"released for the stylesheet";
+    // SAFETY: the library, documents, contexts, keys and a manager set up and
+    // released here, on this thread alone.
+    unsafe {
+        start_up();
+        serve_by_uri(Vec::new());
+        let (_, wrapped) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x5a; 16]);
+        let (_, cipher) = encrypted(aes128_cbc(), plaintext);
+        // The document carries the ciphertext the stylesheet hands on.
+        let side = format!(
+            "<r>{}</r>",
+            structured_base64::STANDARD
+                .encode(&cipher)
+                .expect("test encoding")
+        );
+        let side = side.as_bytes();
+        // The stylesheet may read local resources.
+        crate::ffi::tests::set_default_check(
+            xml_sec_libxslt::security::SecurityOption::ReadFile,
+            Some(xml_sec_libxslt::security::SecurityCheck::Allow),
+        );
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+            "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
+            "<CipherData><CipherReference URI=\"test:wrapped\"/></CipherData>",
+            "</EncryptedKey>",
+            "</KeyInfo>",
+            "<CipherData><CipherReference URI=\"\"><Transforms>",
+            "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
+            "Algorithm=\"http://www.w3.org/TR/1999/REC-xslt-19991116\">",
+            "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"1.0\">",
+            "<xsl:output method=\"text\"/>",
+            "<xsl:template match=\"/\"><xsl:value-of select=\"document('test:side.xml')/r\"/>",
+            "</xsl:template></xsl:stylesheet></Transform>",
+            "<Transform xmlns=\"http://www.w3.org/2000/09/xmldsig#\" ",
+            "Algorithm=\"http://www.w3.org/2000/09/xmldsig#base64\"/>",
+            "</Transforms></CipherReference></CipherData>",
+            "</EncryptedData>"
+        ));
+        let mngr = xmlSecKeysMngrCreate();
+        (*mngr).get_key = Some(kek_or_read);
+        let exact = wrapped.len() + side.len();
+        for (total, admitted) in [(exact - 1, false), (exact, true)] {
+            xml_sec_libxml2::policy::republish_encryption(
+                |_| {},
+                |decryption| decryption.resources.max_external_resource_total_bytes = total,
+            )
+            .expect("the library policy compiles");
+            let ctx = xmlSecEncCtxCreate(mngr);
+            (*ctx).transform_ctx.enabled_uris = 0xFFFF;
+            let read = &raw mut (*ctx).key_info_read_ctx;
+            assert_eq!(encrypted_key::xmlSecKeyInfoCtxCreateEncCtx(read), 0);
+            (*(*read).enc_ctx.cast::<XmlSecEncCtx>())
+                .transform_ctx
+                .enabled_uris = 0xFFFF;
+            for (key, bytes) in [
+                (c"test:wrapped", wrapped.as_slice()),
+                (c"test:side.xml", side),
+            ] {
+                assert_eq!(
+                    crate::ffi::resources::xsEncCtxAddResource(
+                        ctx,
+                        key.as_ptr().cast(),
+                        bytes.as_ptr(),
+                        bytes.len(),
+                    ),
+                    0
+                );
+            }
+            let (result, reasons) = reported(|| {
+                xmlSecEncCtxDecryptToBuffer(
+                    ctx,
+                    xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
+                )
+            });
+            if admitted {
+                assert!(!result.is_null(), "both reads fit in {total}: {reasons:?}");
+                assert_eq!(
+                    std::slice::from_raw_parts(
+                        xmlSecBufferGetData(result),
+                        xmlSecBufferGetSize(result)
+                    ),
+                    plaintext
+                );
+            } else {
+                assert!(result.is_null(), "the reads passed the limit {total}");
+            }
+            xmlSecEncCtxDestroy(ctx);
+        }
+        xmlSecKeysMngrDestroy(mngr);
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
+#[test]
 fn a_cipher_reference_is_found_under_the_uri_the_core_resolves() {
     // `test:dir/../cipher` resolves to `test:cipher` (RFC 3986 section
     // 5.2.2): the callback is asked for the URI as written, as libxmlsec1

@@ -56,6 +56,31 @@ fn path_like_resolution_preserves_root_absolute_references() {
 }
 
 #[test]
+fn a_root_relative_path_its_dot_segments_double_slash_stays_a_path() {
+    // `/parts/..//notes.xml` loses `parts/..` and starts with two slashes,
+    // which would read as an authority (RFC 3986 section 3.3): the path keeps
+    // a `/.` before them, so a base made of it resolves `next.xml` beside
+    // `notes.xml`, not under a host `notes.xml`. A network path keeps its
+    // authority as written.
+    assert_eq!(
+        resolve_uri_reference(None, "/parts/..//notes.xml"),
+        "/.//notes.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("/parts/..//notes.xml"), "next.xml"),
+        "/.//next.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("/styles/main.xsl"), "/parts/..//notes.xml"),
+        "/.//notes.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(None, "//example.test/a/../b.xml"),
+        "//example.test/b.xml"
+    );
+}
+
+#[test]
 fn path_like_resolution_removes_dot_segments() {
     // RFC 3986 section 5.2.4: a parent-relative reference names the same resource as a direct
     // one, so a source keyed by the resolved URI finds it under either. A relative base keeps

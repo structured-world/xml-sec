@@ -1338,6 +1338,17 @@ pub(crate) struct LiteralAttribute {
 }
 #[derive(Debug, Clone)]
 pub(crate) struct AttributeValueTemplate(pub Vec<AvtPart>);
+
+impl AttributeValueTemplate {
+    /// Whether the template's value is its text: no expression, and no
+    /// doubled brace, which would leave one brace in the literal.
+    pub(crate) fn is_its_text(&self) -> bool {
+        self.0.iter().all(|part| match part {
+            AvtPart::Literal(text) => !text.contains(['{', '}']),
+            AvtPart::Expression(_) => false,
+        })
+    }
+}
 #[derive(Debug, Clone)]
 pub(crate) enum AvtPart {
     Literal(String),
@@ -3994,6 +4005,10 @@ impl StaticBases {
             }
             let inherited = inherited.clone();
             let own = match element.attribute((XML_NS, "base")) {
+                // A literal result element's xml:base whose value is computed
+                // gives the result element its base when it is evaluated; the
+                // stylesheet element keeps the base it inherits.
+                Some(reference) if computed_literal_xml_base(element, reference) => inherited,
                 Some(reference) => Some(self.resolve_declaration(
                     element.id(),
                     reference,
@@ -4115,6 +4130,18 @@ fn push_frame<'a, 'input>(
 
 /// Opens `document` for compilation under `module_base`: its static bases are
 /// resolved first and are the current ones until `compile` returns.
+/// Whether `element`'s xml:base `reference` is an attribute value template of
+/// a literal result element whose value differs from its text: an element
+/// outside the XSLT namespace that is no top-level element (XSLT 1.0 sections
+/// 2.2 and 7.1.1), whose text holds a brace (section 7.6.2), whether opening
+/// an expression or doubled as a literal one.
+fn computed_literal_xml_base(element: roxmltree::Node<'_, '_>, reference: &str) -> bool {
+    let top_level = element.parent_element().is_some_and(|parent| {
+        parent.has_tag_name((XSLT_NS, "stylesheet")) || parent.has_tag_name((XSLT_NS, "transform"))
+    });
+    element.tag_name().namespace() != Some(XSLT_NS) && !top_level && reference.contains(['{', '}'])
+}
+
 fn with_static_bases<T>(
     document: &roxmltree::Document<'_>,
     module_base: Option<&str>,
