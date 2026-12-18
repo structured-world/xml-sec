@@ -37,7 +37,10 @@ typedef enum {
     XSLT_SECPREF_WRITE_NETWORK
 } xsltSecurityOption;
 
-/* A check of a path or URL: 1 allows, 0 forbids, -1 is an error. */
+/* A check of a path or URL: 0 forbids and any other value allows, as in
+ * libxslt, so -1 (an error) allows the read too; a check that must refuse on
+ * an error returns 0. The context is always NULL, so a check cannot tell a
+ * stylesheet module load from a runtime document() read. */
 typedef int (*xsltSecurityCheck)(xsltSecurityPrefsPtr sec, xsltTransformContextPtr ctxt,
                                  const char *value);
 #endif /* __XML_XSLT_SECURITY_H__ */

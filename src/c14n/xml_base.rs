@@ -50,7 +50,24 @@ impl XmlBaseResolutionBudget {
         }
     }
 
-    fn check_components(&self, actual: usize) -> Result<(), XmlBaseResolutionError> {
+    /// The engine-neutral limits still admissible: the components of one
+    /// resolution, and what remains of the bytes.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn remaining(&self) -> crate::xslt::XmlBaseBudget {
+        crate::xslt::XmlBaseBudget {
+            components: self.max_components,
+            bytes: self.remaining_bytes.get(),
+        }
+    }
+
+    /// The bytes charged so far, of the maximum.
+    #[cfg(feature = "xmldsig")]
+    pub(crate) fn consumed(&self) -> usize {
+        // The remainder only shrinks from the maximum.
+        self.max_bytes - self.remaining_bytes.get()
+    }
+
+    pub(crate) fn check_components(&self, actual: usize) -> Result<(), XmlBaseResolutionError> {
         if actual > self.max_components {
             return Err(XmlBaseResolutionError::Components {
                 maximum: self.max_components,
@@ -60,7 +77,7 @@ impl XmlBaseResolutionBudget {
         Ok(())
     }
 
-    fn charge_bytes(&self, bytes: usize) -> Result<(), XmlBaseResolutionError> {
+    pub(crate) fn charge_bytes(&self, bytes: usize) -> Result<(), XmlBaseResolutionError> {
         let remaining = self.remaining_bytes.get();
         let Some(next) = remaining.checked_sub(bytes) else {
             self.remaining_bytes.set(0);
@@ -122,12 +139,176 @@ pub(crate) fn compute_effective_xml_base_with_budget(
         .map_err(|error| native_policy_error(&error))
 }
 
+/// The effective `xml:base` of `element`, from its own attribute and its
+/// ancestors' resolved in order from `document_base`, the base URI of the
+/// document they were read from (XML Base section 4.2), within `budget` and
+/// stored in `scratch`, with the number of values it resolved; `None` when
+/// neither a value nor the document gives one.
+#[cfg(feature = "xslt")]
+pub(crate) fn effective_xml_base_in<S: Scratch>(
+    element: Node<'_, '_>,
+    document_base: Option<&str>,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<(S::Text, usize)>, C14nError> {
+    let outermost = Outermost::Resolved(document_base);
+    let effective =
+        compute_effective_xml_base_counted_in(element, None, outermost, budget, scratch)?;
+    or_document_base(effective, document_base, budget, scratch)
+}
+
+/// `effective`, or the document's base itself, held in `scratch`, when no
+/// `xml:base` value applies; the document's base is no value, so its count
+/// is none.
+#[cfg(feature = "xslt")]
+fn or_document_base<S: Scratch>(
+    effective: Option<(S::Text, usize)>,
+    document_base: Option<&str>,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<(S::Text, usize)>, C14nError> {
+    match (effective, document_base) {
+        (None, Some(document)) => {
+            budget
+                .charge_bytes(document.len())
+                .map_err(super::serialize::map_xml_base_error)?;
+            Ok(Some((scratch.text(&[document])?, 0)))
+        }
+        (effective, _) => Ok(effective),
+    }
+}
+
+/// The non-empty `xml:base` `element` declares itself.
+#[cfg(feature = "xslt")]
+pub(crate) fn own_xml_base<'a>(element: Node<'a, '_>) -> Option<&'a str> {
+    xml_base_value(element)
+}
+
+/// The effective base of the `xml:base` values `bases`, outermost first, as
+/// [`effective_xml_base_in`] resolves the same values read from the tree, with
+/// the same charges to `budget` and `scratch` and the same count; `None` when
+/// neither a value nor `document_base` gives one.
+#[cfg(feature = "xslt")]
+pub(crate) fn resolve_xml_base_chain_in<S: Scratch>(
+    bases: &[String],
+    document_base: Option<&str>,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<(S::Text, usize)>, C14nError> {
+    for (count, base) in bases.iter().rev().enumerate() {
+        budget
+            .check_components(count + 1)
+            .map_err(super::serialize::map_xml_base_error)?;
+        budget
+            .charge_bytes(base.len())
+            .map_err(super::serialize::map_xml_base_error)?;
+    }
+    let effective = fold_xml_bases_in(
+        Outermost::Resolved(document_base),
+        bases.iter().map(String::as_str),
+        budget,
+        scratch,
+    )?
+    .map(|effective| (effective, bases.len()));
+    or_document_base(effective, document_base, budget, scratch)
+}
+
+/// How the outermost `xml:base` value starts a fold.
+#[derive(Clone, Copy)]
+enum Outermost<'a> {
+    /// As written: the C14N 1.1 fixup joins the values from it (C14N 1.1
+    /// section 2.4).
+    Written,
+    /// Resolved as a URI reference (XML Base section 4.2): against the base
+    /// URI of the document the values were read from, or, without one, an
+    /// absolute value to its target (RFC 3986 section 5.2.2); a relative
+    /// value without one stands as written.
+    #[cfg_attr(
+        not(any(feature = "xslt", feature = "xmldsig")),
+        expect(dead_code, reason = "only XML Base resolution of URIs reads it")
+    )]
+    Resolved(Option<&'a str>),
+}
+
+/// The base `values`, outermost first, resolve to in order, each against the
+/// base before it, the outermost as `outermost` starts it; `None` when there
+/// are no values. The document's base is resolved against in place, never
+/// copied.
+fn fold_xml_bases_in<'v, S: Scratch>(
+    outermost: Outermost<'_>,
+    mut values: impl Iterator<Item = &'v str>,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<S::Text>, C14nError> {
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    let mut effective = match outermost {
+        Outermost::Resolved(Some(document)) => {
+            resolve_uri_with_budget_in(document, first, budget, scratch)?
+        }
+        Outermost::Resolved(None) if has_scheme(first) => {
+            resolve_uri_with_budget_in("", first, budget, scratch)?
+        }
+        Outermost::Resolved(None) | Outermost::Written => {
+            budget
+                .charge_bytes(first.len())
+                .map_err(super::serialize::map_xml_base_error)?;
+            scratch.text(&[first])?
+        }
+    };
+    for relative in values {
+        effective = resolve_uri_with_budget_in(effective.view()?, relative, budget, scratch)?;
+    }
+    Ok(Some(effective))
+}
+
+/// The policy refusal an XML Base resolution reported, if it was one.
+#[cfg(feature = "xslt")]
+pub(crate) const fn xml_base_policy_error(error: &C14nError) -> Option<XmlBaseResolutionError> {
+    match *error {
+        C14nError::XmlBaseComponentsTooLarge { max, actual } => {
+            Some(XmlBaseResolutionError::Components {
+                maximum: max,
+                actual,
+            })
+        }
+        C14nError::XmlBaseResolutionTooLarge { max_bytes, actual } => {
+            Some(XmlBaseResolutionError::Bytes {
+                maximum: max_bytes,
+                actual,
+            })
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn compute_effective_xml_base_in<S: Scratch, D: DomStorage>(
     start: Node<'_, '_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,
     budget: &XmlBaseResolutionBudget,
     scratch: &S,
 ) -> Result<Option<S::Text>, C14nError> {
+    Ok(compute_effective_xml_base_counted_in(
+        start,
+        visibility,
+        Outermost::Written,
+        budget,
+        scratch,
+    )?
+    .map(|(base, _)| base))
+}
+
+/// [`compute_effective_xml_base_in`] with its outermost value started as
+/// `outermost` (see [`fold_xml_bases_in`]), with the number of values it
+/// resolved.
+fn compute_effective_xml_base_counted_in<S: Scratch, D: DomStorage>(
+    start: Node<'_, '_, D>,
+    visibility: Option<&dyn NodeVisibility<D>>,
+    outermost: Outermost<'_>,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<(S::Text, usize)>, C14nError> {
     let mut bases = scratch.values();
     let mut current = Some(start);
     while let Some(node) = current {
@@ -156,17 +337,11 @@ pub(super) fn compute_effective_xml_base_in<S: Scratch, D: DomStorage>(
         current = node.parent();
     }
 
-    let Some(first) = bases.pop() else {
-        return Ok(None);
-    };
-    budget
-        .charge_bytes(first.len())
-        .map_err(super::serialize::map_xml_base_error)?;
-    let mut effective = scratch.text(&[first])?;
-    for relative in bases.iter().rev() {
-        effective = resolve_uri_with_budget_in(effective.view()?, relative, budget, scratch)?;
-    }
-    Ok(Some(effective))
+    let components = bases.len();
+    Ok(
+        fold_xml_bases_in(outermost, bases.iter().rev().copied(), budget, scratch)?
+            .map(|effective| (effective, components)),
+    )
 }
 
 pub(super) fn resolve_uri_with_budget_in<S: Scratch>(
@@ -251,20 +426,12 @@ pub(crate) fn resolve_uri_from_node_in<S: Scratch, D: DomStorage>(
     if has_scheme(reference) {
         return resolve_uri_with_budget_in("", reference, budget, scratch);
     }
-    let inherited_base = compute_effective_xml_base_in(origin, None, budget, scratch)?;
-    match (document_base, inherited_base) {
-        (Some(document_base), Some(xml_base)) => {
-            let base =
-                resolve_uri_with_budget_in(document_base, xml_base.view()?, budget, scratch)?;
-            resolve_uri_with_budget_in(base.view()?, reference, budget, scratch)
-        }
-        (Some(document_base), None) => {
-            resolve_uri_with_budget_in(document_base, reference, budget, scratch)
-        }
-        (None, Some(xml_base)) => {
-            resolve_uri_with_budget_in(xml_base.view()?, reference, budget, scratch)
-        }
-        (None, None) => resolve_uri_with_budget_in("", reference, budget, scratch),
+    // The inherited values resolve in order from the document's base (XML
+    // Base section 4.2), not folded alone and then placed under it.
+    let outermost = Outermost::Resolved(document_base);
+    match compute_effective_xml_base_counted_in(origin, None, outermost, budget, scratch)? {
+        Some((base, _)) => resolve_uri_with_budget_in(base.view()?, reference, budget, scratch),
+        None => resolve_uri_with_budget_in(document_base.unwrap_or(""), reference, budget, scratch),
     }
 }
 
@@ -650,8 +817,17 @@ fn remove_dot_segments_in<S: Scratch>(
         result.append(segment)?;
     }
 
-    // If the input path ended with /. or /.., ensure trailing slash
-    if (path.ends_with("/.") || path.ends_with("/..")) && result.last_byte() != Some(b'/') {
+    // If the input path ended with /. or /.., ensure trailing slash. A
+    // relative path awaiting a later merge that its dot segments emptied
+    // names the directory it started in and stays relative: a slash alone
+    // would make it the root. A scheme's path is final, as section 5.2.4
+    // writes it.
+    let directory = path.ends_with("/.") || path.ends_with("/..");
+    let unterminated = match result.last_byte() {
+        Some(last) => last != b'/',
+        None => is_absolute || !preserve_unmatched_parents,
+    };
+    if directory && unterminated {
         result.append("/")?;
     }
 
@@ -973,6 +1149,21 @@ mod tests {
         assert_eq!(remove_dot_segments("foo/../../bar"), "../bar");
     }
 
+    #[test]
+    fn a_relative_path_popped_to_nothing_stays_relative() {
+        // `a/` refined by `..` names the directory the chain started in,
+        // which is no root: a module named relative to it keeps its relative
+        // key rather than becoming `/module.xsl`.
+        assert_eq!(remove_dot_segments("a/.."), "");
+        assert_eq!(resolve_uri("a/", ".."), "");
+        assert_eq!(
+            resolve_uri(&resolve_uri("a/", ".."), "module.xsl"),
+            "module.xsl"
+        );
+        assert_eq!(remove_dot_segments("a/b/../x"), "a/x");
+        assert_eq!(remove_dot_segments("/a/.."), "/");
+    }
+
     // ── has_scheme tests ─────────────────────────────────────────────
 
     #[test]
@@ -1049,5 +1240,67 @@ mod tests {
         // "http://example.com/a/b/" + "../c/" = "http://example.com/a/c/"
         let base = compute_effective_xml_base(d.parent().unwrap(), None);
         assert_eq!(base.as_deref(), Some("http://example.com/a/c/"));
+    }
+
+    // Without an inherited value a reference resolves against the document's
+    // base directly: the resolution is charged its inputs and its result, and
+    // no copy of the base, so it fits the bytes it fit before.
+    #[cfg(feature = "xmldsig")]
+    #[test]
+    fn a_reference_without_inherited_bases_resolves_without_a_copy() {
+        let doc = Document::parse("<a/>").unwrap();
+        let (base, reference) = ("keys/recipient.xml", "cipher.xml");
+        let exact = base.len() + reference.len() + 1 + "keys/cipher.xml".len();
+        let resolved = resolve_uri_from_node_with_document_base_with_budget(
+            doc.root_element(),
+            reference,
+            Some(base),
+            &XmlBaseResolutionBudget::with_limits(8, exact),
+        )
+        .expect("the resolution fits its inputs and result");
+        assert_eq!(resolved, "keys/cipher.xml");
+    }
+
+    // A reference in a retrieved document resolves its inherited values in
+    // order from the document's base (XML Base section 4.2): `..` climbs from
+    // `keys/` to the root and `keys/` comes back. Folding the values alone
+    // first lets `keys/` replace the `..` segment and names `keys/keys/`.
+    #[cfg(feature = "xmldsig")]
+    #[test]
+    fn a_retrieved_references_bases_resolve_from_the_documents_base() {
+        let xml = r#"<a xml:base=".."><b xml:base="keys/"/></a>"#;
+        let doc = Document::parse(xml).unwrap();
+        let b = doc.root_element().first_element_child().unwrap();
+        let resolved = resolve_uri_from_node_with_document_base_with_budget(
+            b,
+            "cipher.xml",
+            Some("https://example.test/keys/recipient.xml"),
+            &XmlBaseResolutionBudget::default(),
+        )
+        .expect("within the ceilings");
+        assert_eq!(resolved, "https://example.test/keys/cipher.xml");
+    }
+
+    // Without a document base an absolute outermost value is a URI reference
+    // resolved to its target (XML Base section 4.2, RFC 3986 section 5.2.2),
+    // as it is against a document's base: `/a/..` is the root before `sub/`
+    // merges under it. The C14N 1.1 fixup joins the values as written
+    // (C14N 1.1 section 2.4), so its fold keeps `/a/sub/`.
+    #[cfg(feature = "xmldsig")]
+    #[test]
+    fn an_absolute_outermost_base_is_resolved_before_its_children() {
+        let xml = r#"<a xml:base="https://example.test/a/.."><b xml:base="sub/"/></a>"#;
+        let doc = Document::parse(xml).unwrap();
+        let b = doc.root_element().first_element_child().unwrap();
+        let resolved = resolve_uri_from_node_with_document_base_with_budget(
+            b,
+            "part.xsl",
+            None,
+            &XmlBaseResolutionBudget::default(),
+        )
+        .expect("within the ceilings");
+        assert_eq!(resolved, "https://example.test/sub/part.xsl");
+        let joined = compute_effective_xml_base(b, None);
+        assert_eq!(joined.as_deref(), Some("https://example.test/a/sub/"));
     }
 }

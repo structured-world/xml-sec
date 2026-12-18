@@ -364,6 +364,27 @@ fn reads_of_one_operation_share_its_total_allowance() {
     );
 }
 
+/// A chunk a limit refuses after the callback transferred it is left out of
+/// the operation's count but kept as rejected, so a caller telling the core
+/// what was transferred can include it; a read refused before the callback
+/// runs rejects nothing.
+#[test]
+fn a_refused_chunk_is_kept_as_rejected() {
+    own_process();
+    let pinned = pinned_with(|pinned| {
+        std::sync::Arc::make_mut(&mut pinned.verification)
+            .resources
+            .max_external_resource_total_bytes = 24;
+    });
+    let mut scope = ResourceScope::new(&pinned, policy::Side::Verify, policy::Spent::default());
+    assert_eq!(read_for(&mut scope, 16), Some(16));
+    assert_eq!(read_for(&mut scope, 16), None);
+    // Eight octets were left, so the reader asked for nine and got them.
+    assert_eq!((scope.spent.external_resources, scope.rejected), (16, 9));
+    assert_eq!(read_for(&mut scope, 16), None);
+    assert_eq!(scope.rejected, 0, "nothing transferred after the refusal");
+}
+
 /// A read runs under the revision its operation pinned: a republish after
 /// the operation began, here one that refuses external references, does not
 /// change what the operation's reads admit.

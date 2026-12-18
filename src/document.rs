@@ -245,6 +245,12 @@ pub(crate) struct XmlParseWorkBudget {
     remaining: Cell<usize>,
     #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
     maximum: usize,
+    /// Work the parser shares with other passes over the same text, which
+    /// every charge also takes, so together they stop at its limit before
+    /// any of them runs past it, with the operation's work before that
+    /// share was offered.
+    #[cfg(feature = "xslt")]
+    shared: Option<(structured_asn1::memory::Memory, usize)>,
     /// Only XML Security operations own a budget; DOM and C14N graphs have none.
     #[cfg(not(any(feature = "xmldsig", feature = "xmlenc")))]
     uninhabited: core::convert::Infallible,
@@ -256,30 +262,72 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(resources.max_xml_parse_work_bytes),
             maximum: resources.max_xml_parse_work_bytes,
+            #[cfg(feature = "xslt")]
+            shared: None,
         }
     }
 
     /// The allowance of an operation that has `remaining` of its `maximum`
     /// left, so a refusal reports the operation's whole consumption.
-    #[cfg(all(feature = "xmldsig", feature = "owned-tree"))]
+    #[cfg(any(all(feature = "xmldsig", feature = "owned-tree"), feature = "xslt"))]
     pub(crate) fn within(maximum: usize, remaining: usize) -> Self {
         Self {
             remaining: Cell::new(remaining.min(maximum)),
             maximum,
+            #[cfg(feature = "xslt")]
+            shared: None,
+        }
+    }
+
+    /// [`Self::within`] for a parser whose work `shared` also meters with
+    /// other passes over the same text: each charge takes both, so the
+    /// passes and the parser together stop at `shared`'s work limit.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn within_shared(
+        maximum: usize,
+        remaining: usize,
+        shared: structured_asn1::memory::Memory,
+    ) -> Self {
+        let budget = Self::within(maximum, remaining);
+        Self {
+            // The operation's work before the offer: what its maximum
+            // exceeds the remainder by.
+            shared: Some((shared, maximum - budget.remaining.get())),
+            ..budget
         }
     }
 
     #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
     pub(crate) fn charge_policy(&self, bytes: usize) -> Result<(), crate::policy::PolicyViolation> {
         let consumed = self.maximum.saturating_sub(self.remaining.get());
+        let refused = || crate::policy::PolicyViolation::ResourceLimit {
+            resource: crate::policy::resource_name::XML_PARSE_WORK_BYTES,
+            maximum: self.maximum,
+            actual: consumed.saturating_add(bytes),
+        };
         let Some(remaining) = self.remaining.get().checked_sub(bytes) else {
             self.remaining.set(0);
-            return Err(crate::policy::PolicyViolation::ResourceLimit {
-                resource: crate::policy::resource_name::XML_PARSE_WORK_BYTES,
-                maximum: self.maximum,
-                actual: consumed.saturating_add(bytes),
-            });
+            return Err(refused());
         };
+        #[cfg(feature = "xslt")]
+        if let Some((shared, earlier)) = &self.shared {
+            // A count past `u64` is past any work limit.
+            let charged = u64::try_from(bytes).is_ok_and(|work| shared.charge_work(work).is_ok());
+            if !charged {
+                self.remaining.set(0);
+                // The other passes spent part of the offer this allowance
+                // counts as remaining: the refusal names the operation's
+                // whole count, its earlier work and everything the offer
+                // took, which is past the maximum.
+                return Err(crate::policy::PolicyViolation::ResourceLimit {
+                    resource: crate::policy::resource_name::XML_PARSE_WORK_BYTES,
+                    maximum: self.maximum,
+                    actual: earlier
+                        .saturating_add(shared.work_used())
+                        .saturating_add(bytes),
+                });
+            }
+        }
         self.remaining.set(remaining);
         Ok(())
     }
@@ -314,11 +362,19 @@ impl XmlParseWorkBudget {
         self.remaining.get()
     }
 
+    /// The operation's whole allowance.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn maximum(&self) -> usize {
+        self.maximum
+    }
+
     #[cfg(all(test, any(feature = "xmldsig", feature = "xmlenc")))]
     fn with_limit(maximum: usize) -> Self {
         Self {
             remaining: Cell::new(maximum),
             maximum,
+            #[cfg(feature = "xslt")]
+            shared: None,
         }
     }
 
@@ -328,6 +384,8 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(usize::MAX),
             maximum: usize::MAX,
+            #[cfg(feature = "xslt")]
+            shared: None,
         }
     }
 
@@ -4138,10 +4196,14 @@ impl<S: NameStorage> LimitRun<'_, S> {
             match event {
                 PreflightEvent::DocType(doctype) => {
                     self.counter.markup();
-                    if collect_doctype
-                        && self.settings.allow_dtd
-                        && let Some(doctype) = doctype
-                    {
+                    // A document's own declaration is refused where the input
+                    // policy refuses DTDs, as its parse would refuse it.
+                    if collect_doctype && !self.settings.allow_dtd {
+                        return Err(XmlDocumentError::Parse(
+                            crate::xml::dom::ParseError::DtdDetected,
+                        ));
+                    }
+                    if collect_doctype && let Some(doctype) = doctype {
                         return Ok(Some(doctype));
                     }
                 }

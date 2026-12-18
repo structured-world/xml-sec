@@ -8,6 +8,11 @@
  * those resources itself and add their bytes to the context, which uses them
  * before asking the input callbacks, in its KeyInfo work as well.
  *
+ * An XSLT stylesheet's xsl:import, xsl:include and document() resources are
+ * read the same way, under the library's XSLT read checks, by the URI the
+ * stylesheet resolves. They are not listed: which one a stylesheet reads
+ * is known only while it runs.
+ *
  * Bytes an operation reads cannot change under it: adding bytes from a
  * callback of a running operation of the same context fails.
  */

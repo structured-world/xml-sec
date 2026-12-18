@@ -716,24 +716,36 @@ const VERDICTS: [(&str, &str, &str); 8] = [
 
 /// A signature DSS produced, the instant and level to validate it at, and what
 /// the adapter must report. Every token here omits accuracy, so the probe states
-/// it; the chains carry their own ends as test anchors.
-const DSS_SIGNATURES: [(&str, &str, &str, &str); 7] = [
+/// it; the chains carry their own ends as test anchors. DSS regenerates some of
+/// these files between releases: the LTA pair 6.5.2 carries was stamped on
+/// 2026-12-01 and 2026-12-02, and is validated on 2026-12-03, after both
+/// tokens were generated and within their signers' validity.
+const DSS_SIGNATURES: [(&str, &str, &str, &str); 8] = [
+    // EN 319 132-1 §5.1.3: an unmarked token is DER, and the certificates SET OF
+    // of this one's tokens is unsorted.
+    ("xades-lta-valid.xml", "1796256000", "t", "SetOrder"),
+    // The RFC 5652 reading admits the same tokens.
     (
         "xades-lta-valid.xml",
-        "1628861300",
-        "t",
+        "1796256000",
+        "t cms",
         "Ok(Assessed(true))",
     ),
     // EN 319 132-1 §6.3(x): the last archive's TSA has no status in the document.
     (
         "xades-lta-valid.xml",
-        "1628861300",
-        "lta",
+        "1796256000",
+        "lta cms",
         "Ok(Status(NoSource))",
     ),
     // A token copied from elsewhere covers other bytes.
     ("xades-t-copied-sigtst.xml", "1701944000", "t", "Rejected"),
-    ("xades-lta-copied-atst.xml", "1628861300", "t", "Rejected"),
+    (
+        "xades-lta-copied-atst.xml",
+        "1796256000",
+        "t cms",
+        "Rejected",
+    ),
     (
         "xades-two-sig-copied-tst.xml",
         "1701960000",
@@ -753,40 +765,27 @@ const DSS_SIGNATURES: [(&str, &str, &str, &str); 7] = [
 ];
 
 /// Checks the adapter's report on every signature of `DSS_SIGNATURES`, read at
-/// run time from the tag of the DSS `release` the probes were built against.
-/// They stay outside the repository.
+/// run time from the test JAR of the DSS `release` the probes were built
+/// against. They stay outside the repository.
 fn dss_signatures(
     corpus: &super::Corpus,
     results: &std::path::Path,
-    release: &str,
+    release: &super::dss::Release,
 ) -> Result<(), String> {
     // Per release: another release's files are other inputs under the same names.
-    let directory = results.join("dss-signatures").join(release);
+    let directory = results.join("dss-signatures").join(&release.dss);
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let names: Vec<&str> = DSS_SIGNATURES.iter().map(|(file, ..)| *file).collect();
+    super::dss::unpack_validation_resources(
+        corpus,
+        release,
+        &names,
+        &directory,
+        &directory.join("unpack"),
+    )?;
     let mut failures = Vec::new();
     for (file, at, level, expected) in DSS_SIGNATURES {
-        let target = directory.join(file);
-        if !target.exists() {
-            let url = format!(
-                "https://raw.githubusercontent.com/esig/dss/{release}/dss-xades/src/test/resources/validation/{file}"
-            );
-            // A failed fetch leaves no `target`, so the next run fetches again
-            // instead of reading a truncated file.
-            let partial = directory.join(format!("{file}.part"));
-            let fetch = super::line(&[
-                &"curl",
-                &"--fail",
-                &"--silent",
-                &"--show-error",
-                &"--retry",
-                &"5",
-                &"--output",
-                &partial,
-                &url,
-            ]);
-            corpus.require(&fetch, &directory.join(format!("{file}-fetch")))?;
-            std::fs::rename(&partial, &target).map_err(|error| error.to_string())?;
-        }
+        let target = directory.join("validation").join(file);
         let mut probe = super::line(&[
             &"cargo",
             &"run",
@@ -869,7 +868,7 @@ pub(crate) fn execute(corpus: &super::Corpus, results: &std::path::Path) -> Resu
     if !failures.is_empty() {
         return Err(format!("DSS verdict mismatch: {failures:?}"));
     }
-    dss_signatures(corpus, results, &release.dss)
+    dss_signatures(corpus, results, &release)
 }
 
 /// The signed payload: a short text, or `units` elements for a sized document.

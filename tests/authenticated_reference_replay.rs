@@ -1152,6 +1152,67 @@ fn only_admitted_missing_external_data_is_unavailable() {
     }
 }
 
+/// A stylesheet source that has no resource, counting the reads asked of it.
+#[cfg(feature = "xslt")]
+#[derive(Default)]
+struct EmptySource(std::sync::atomic::AtomicUsize);
+
+#[cfg(feature = "xslt")]
+impl xml_sec::xmldsig::StylesheetResources for EmptySource {
+    fn read(
+        &self,
+        _uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(xml_sec::xmldsig::StylesheetResource::Missing { read: 0 })
+    }
+}
+
+#[cfg(feature = "xslt")]
+#[test]
+fn a_stylesheet_module_the_source_lacks_leaves_the_replay_unavailable() {
+    // A module the caller's source does not have is unavailable to the
+    // Reference, as verification reports it: the replay says so instead of
+    // failing, and the receiver sees nothing.
+    let transforms = concat!(
+        r#"<ds:Transforms><ds:Transform Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116">"#,
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">"#,
+        r#"<xsl:include href="https://example.test/module.xsl"/>"#,
+        r#"<xsl:template match="/"><out/></xsl:template>"#,
+        r#"</xsl:stylesheet></ds:Transform></ds:Transforms>"#
+    );
+    let (xml, key) = signed_manifest(
+        "#target",
+        "http://www.w3.org/2001/04/xmlenc#sha256",
+        transforms,
+    );
+    let document = XmlDocument::parse(xml).unwrap();
+    let mut policy = xml_sec::policy::VerificationPolicy::default();
+    policy.uris.stylesheet_resources = UriTypeSet::NONE.with_external_locations(true, true);
+    let empty = Arc::new(EmptySource::default());
+    let source: Arc<dyn xml_sec::xmldsig::StylesheetResources> = empty.clone();
+    let context = VerifyContext::new()
+        .policy(policy)
+        .key(&key)
+        .process_manifests(true)
+        .stylesheet_resources(&source);
+    with_verified_request(&document, &context, &VerificationRequest::default(), &account(), |session| {
+        let asked = empty.0.load(std::sync::atomic::Ordering::SeqCst);
+        let selected = session.select_signature(session.evidence().signatures()[0].identity())?;
+        let reference = session.view().node_for_id("inside", &[]).unwrap();
+        let result = selected.replay_reference(reference, ReplayMode::ReferenceOutput, &mut |_: &[u8]| -> Result<(), ()> { panic!("no bytes available"); });
+        assert!(
+            matches!(&result, Ok(ReplayOutcome::Unavailable(cause)) if cause.reference == reference),
+            "{result:?}"
+        );
+        assert!(empty.0.load(std::sync::atomic::Ordering::SeqCst) > asked, "the replay asked for the module");
+        Ok(())
+    }).unwrap();
+}
+
 #[test]
 fn missing_id_replay_retains_diagnostic_capacity_until_error_drop() {
     // A signed Manifest authenticates its instruction even when its ID is

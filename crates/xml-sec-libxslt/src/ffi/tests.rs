@@ -75,6 +75,72 @@ fn the_fixed_checks_answer_one_and_zero() {
     }
 }
 
+/// The value a recording check last received, and the block it was given.
+static SEEN: std::sync::Mutex<Option<(usize, Option<Vec<u8>>)>> = std::sync::Mutex::new(None);
+
+unsafe extern "C" fn recording(sec: *mut c_void, ctxt: *mut c_void, value: *const c_char) -> c_int {
+    assert!(ctxt.is_null(), "no transformation context is passed");
+    let value = (!value.is_null()).then(|| {
+        // SAFETY: a NUL-terminated value, by check_read's contract.
+        unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_bytes()
+            .to_vec()
+    });
+    let refuse = value.as_deref() == Some(b"/secret.xml".as_slice());
+    *SEEN.lock().unwrap() = Some((sec.addr(), value));
+    c_int::from(!refuse)
+}
+
+// check_read decides as xsltCheckRead: an unset option allows, the fixed
+// checks allow or refuse, a failed parse fails, and a caller's function gets
+// the block, no context and the value (cut at a NUL); only its 0 refuses.
+#[test]
+fn check_read_follows_xslt_check_read() {
+    let mut prefs = SecurityPrefs::default();
+    let sec = std::ptr::from_mut(&mut prefs);
+    let decide = |prefs: &SecurityPrefs, url| {
+        // SAFETY: `sec` is the block `prefs` copies; the checks are ours.
+        unsafe { check_read(prefs, sec, url) }
+    };
+    assert_eq!(decide(&prefs, "a.xml"), ReadDecision::Allowed);
+    let mut copy = prefs;
+    copy.set(SecurityOption::ReadFile, Some(SecurityCheck::Forbid));
+    copy.set(SecurityOption::ReadNetwork, Some(SecurityCheck::Allow));
+    assert_eq!(
+        decide(&copy, "a.xml"),
+        ReadDecision::Refused(SecurityOption::ReadFile)
+    );
+    assert_eq!(decide(&copy, "https://e/a.xml"), ReadDecision::Allowed);
+    assert_eq!(decide(&copy, "https://e/a b.xml"), ReadDecision::Failed);
+
+    copy.set(
+        SecurityOption::ReadFile,
+        Some(SecurityCheck::Custom(recording)),
+    );
+    assert_eq!(
+        decide(&copy, "file:///secret.xml"),
+        ReadDecision::Refused(SecurityOption::ReadFile)
+    );
+    assert_eq!(
+        *SEEN.lock().unwrap(),
+        Some((sec.addr(), Some(b"/secret.xml".to_vec())))
+    );
+    assert_eq!(decide(&copy, "file:///a%00b.xml"), ReadDecision::Allowed);
+    assert_eq!(
+        *SEEN.lock().unwrap(),
+        Some((sec.addr(), Some(b"/a".to_vec())))
+    );
+    assert_eq!(decide(&copy, "file://host"), ReadDecision::Allowed);
+    assert_eq!(*SEEN.lock().unwrap(), Some((sec.addr(), None)));
+
+    // -1 is not a refusal for libxslt.
+    copy.set(
+        SecurityOption::ReadFile,
+        Some(SecurityCheck::Custom(custom)),
+    );
+    assert_eq!(decide(&copy, "a.xml"), ReadDecision::Allowed);
+}
+
 // The default is the pointer set, not a copy.
 #[test]
 fn the_default_is_the_pointer_set() {
