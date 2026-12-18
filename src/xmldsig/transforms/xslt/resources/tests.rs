@@ -357,6 +357,40 @@ fn resume(
     )
 }
 
+// The source serves names.xml, then panics on the next read. A caller that
+// catches the panic and goes on with the operation carries the usage the
+// part left: the octets read before the panic stay spent in it, so the
+// resumed part is not handed back the allowance they took.
+#[test]
+fn reads_before_a_source_panic_stay_in_the_resumed_usage() {
+    struct NamesThenPanic;
+    impl StylesheetResources for NamesThenPanic {
+        fn read(
+            &self,
+            uri: &str,
+            _purpose: StylesheetResourcePurpose,
+            _most: usize,
+        ) -> Result<StylesheetResource, StylesheetResourceRefused> {
+            assert_eq!(uri, "names.xml", "the source fails on {uri}");
+            Ok(StylesheetResource::Found(NAMES.as_bytes().to_vec()))
+        }
+    }
+    let stylesheet = Transform::Xslt(
+        XsltStylesheet::new(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><out><xsl:copy-of select="document('names.xml')//name"/><xsl:value-of select="count(document('other.xml'))"/></out></xsl:template></xsl:stylesheet>"#,
+        )
+        .expect("a valid stylesheet"),
+    );
+    let source: Arc<dyn StylesheetResources> = Arc::new(NamesThenPanic);
+    let policy = granting(EXTERNAL);
+    let mut spent = ChainUsage::default();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        resume(stylesheet, &policy, &mut spent, &source).map(drop)
+    }));
+    assert!(unwound.is_err(), "the source panicked");
+    assert_eq!(spent.external_resource_bytes, NAMES.len());
+}
+
 // A source that refuses after transferring octets has them spent as a failed
 // read's are: the refusal stays the caller's, and the usage the operation
 // carries on with counts them, so a later read gets only what remains.

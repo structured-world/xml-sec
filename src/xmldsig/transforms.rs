@@ -2319,6 +2319,13 @@ pub fn execute_transforms_resuming<'a>(
         .map_err(super::uri::map_xml_base_resolution_error)?;
     #[cfg(feature = "xslt")]
     budget.xslt.resume(&spent.xslt)?;
+    // What the part spent is the operation's whether it succeeded, failed
+    // or unwound from a caller's panic the caller then catches.
+    let settled = SettleChainUsage {
+        spent,
+        external: &external,
+        budget: &budget,
+    };
     let output = execute_transforms_with_options_and_budget(
         signature_node,
         initial_data,
@@ -2326,20 +2333,34 @@ pub fn execute_transforms_resuming<'a>(
         options,
         &budget,
     );
-    // What the part spent is the operation's whether it succeeded or not;
-    // the reservation it shared stays the operation's.
-    *spent = ChainUsage {
-        xml_parse_work_bytes: budget.xml_parse_work.consumed(),
-        #[cfg(feature = "xslt")]
-        xslt: budget.xslt.spent(),
-        #[cfg(not(feature = "xslt"))]
-        xslt: spent.xslt,
-        external_resource_bytes: external.used_total(),
-        supplied_reservation: core::mem::take(&mut spent.supplied_reservation),
-        xml_base_bytes: budget.xml_base_resolution.consumed(),
-        reads_ended: external.ended(),
-    };
+    drop(settled);
     output
+}
+
+/// Writes what a resumed part spent into the operation's usage when it is
+/// dropped, on return and on unwinding alike.
+struct SettleChainUsage<'a> {
+    spent: &'a mut ChainUsage,
+    external: &'a super::uri::ExternalResourceBudget,
+    budget: &'a TransformExecutionBudget,
+}
+
+impl Drop for SettleChainUsage<'_> {
+    fn drop(&mut self) {
+        let (external, budget) = (self.external, self.budget);
+        // The reservation the part shared stays the operation's.
+        *self.spent = ChainUsage {
+            xml_parse_work_bytes: budget.xml_parse_work.consumed(),
+            #[cfg(feature = "xslt")]
+            xslt: budget.xslt.spent(),
+            #[cfg(not(feature = "xslt"))]
+            xslt: self.spent.xslt,
+            external_resource_bytes: external.used_total(),
+            supplied_reservation: core::mem::take(&mut self.spent.supplied_reservation),
+            xml_base_bytes: budget.xml_base_resolution.consumed(),
+            reads_ended: external.ended(),
+        };
+    }
 }
 
 pub(crate) fn execute_transforms_with_options_and_budget<'a>(
