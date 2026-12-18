@@ -153,9 +153,10 @@ fn parsing_and_xml_base_spend_one_work_ceiling() {
         ),
         "{refused:?}"
     );
-    // The input was admitted, the output was not.
-    assert_eq!(work.usage().xml_base_bytes, 29);
-    assert_eq!(work.remaining(), 21);
+    // The input was admitted; the output was built before its refusal, so
+    // the work it took spends what the ceiling had left.
+    assert_eq!(work.usage().xml_base_bytes, 50);
+    assert_eq!(work.remaining(), 0);
 }
 
 #[test]

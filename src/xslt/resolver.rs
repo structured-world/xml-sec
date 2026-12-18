@@ -163,13 +163,16 @@ pub(crate) fn resolved_uri_bound(base: Option<&str>, reference: &str) -> Option<
 }
 
 pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> String {
+    // A parsed URL hands over its serialization rather than a copy of it, so
+    // no more than the parsed base and the result are live at once.
     if let Ok(absolute) = url::Url::parse(reference) {
-        return absolute.to_string();
+        return absolute.into();
     }
     if let Some(base) = base {
         if let Ok(base_url) = url::Url::parse(base) {
             if let Ok(joined) = base_url.join(reference) {
-                return joined.to_string();
+                drop(base_url);
+                return joined.into();
             }
             if base_url.cannot_be_a_base()
                 && let Some(joined) = resolve_rootless_absolute_uri(&base_url, reference)
@@ -286,14 +289,15 @@ fn without_dot_segments(uri: &str) -> String {
         normalized.push('/');
     }
     // RFC 3986 section 4.2: a relative path whose first segment holds a colon
-    // keeps a leading `./`, or it reads as a scheme. Such a path reached here
-    // only by losing a dot segment of at least that length, so the result
-    // still holds no more than `uri`.
+    // keeps a leading `./`, or it reads as a scheme; one whose first segment
+    // its dot segments emptied keeps it too, or it reads as root-relative.
+    // Such a path reached here only by losing a dot segment of at least that
+    // length, so the result still holds no more than `uri`.
     if !absolute
         && normalized
             .split('/')
             .next()
-            .is_some_and(|first| first.contains(':'))
+            .is_some_and(|first| first.contains(':') || (first.is_empty() && kept > 1))
     {
         normalized.insert_str(0, "./");
     }

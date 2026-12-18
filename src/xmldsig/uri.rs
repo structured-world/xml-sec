@@ -1059,9 +1059,14 @@ impl ExternalResourceBudget {
     #[cfg(feature = "xslt")]
     pub(crate) fn refuse_stylesheet_resource(&self, bytes: usize) -> TransformError {
         // The room left the reserved octets aside, so they join the overrun.
-        // A read refused before the source was asked transferred nothing;
-        // the refusal names one octet past the room in its place.
-        self.refuse_beside(bytes.max(1), self.reserved(), bytes)
+        // A read refused before the source was asked transferred nothing:
+        // only the total stopped it, and the refusal names one octet past
+        // its room.
+        if bytes == 0 {
+            let refusal = self.total_refusal(self.reserved(), 1);
+            return self.record_refusal(refusal, 0);
+        }
+        self.refuse_beside(bytes, self.reserved(), bytes)
     }
 
     /// Records the refusal of a resource of `bytes` octets past the
@@ -1082,16 +1087,32 @@ impl ExternalResourceBudget {
                 bytes,
             )
         } else {
-            // The reported total is a diagnostic, capped at the largest value
-            // it can name.
-            (
-                crate::policy::resource_name::AGGREGATE_EXTERNAL_RESOURCE_BYTES,
-                self.total,
-                self.used_total()
-                    .saturating_add(aside)
-                    .saturating_add(bytes),
-            )
+            self.total_refusal(aside, bytes)
         };
+        self.record_refusal(refusal, transferred)
+    }
+
+    /// The total's refusal of `bytes` more octets beside `aside` and what
+    /// was spent.
+    fn total_refusal(&self, aside: usize, bytes: usize) -> (&'static str, usize, usize) {
+        // The reported total is a diagnostic, capped at the largest value it
+        // can name.
+        (
+            crate::policy::resource_name::AGGREGATE_EXTERNAL_RESOURCE_BYTES,
+            self.total,
+            self.used_total()
+                .saturating_add(aside)
+                .saturating_add(bytes),
+        )
+    }
+
+    /// Records `refusal` of a resource `transferred` of whose octets were
+    /// read, which ends the operation's fetching.
+    fn record_refusal(
+        &self,
+        refusal: (&'static str, usize, usize),
+        transferred: usize,
+    ) -> TransformError {
         // The refused resource's octets were transferred too: they count as
         // read up to the total, which the closed remainder then stands for.
         let room = self.total - self.spent.get();

@@ -133,17 +133,27 @@ impl<'a> VariableOverlay<'a> {
     }
 }
 
-/// Takes the value kept for call `index` out of `cache`: it leaves its charge
-/// in `meter` with the cache, and the attempt holds it from here as one it
-/// prepared.
-fn take_kept(
+/// The value kept for call `index`, taken out of `cache` for an attempt to
+/// reuse: its storage stays charged, now as the attempt's own reservation
+/// in `reserved_owned_bytes`, which the attempt releases when it ends. A
+/// value whose stylesheet function calls cannot be passed over is dropped
+/// with its charge, and the call is prepared again.
+fn reuse_kept(
     cache: &mut [Option<KeptExtensionValue>],
     index: usize,
-    meter: &mut Meter,
-) -> Option<KeptExtensionValue> {
-    let taken = cache.get_mut(index).and_then(Option::take)?;
-    meter.release_owned_bytes(taken.payload_bytes);
-    Some(taken)
+    custom_calls: Option<&CustomCallSession>,
+    (meter, reserved_owned_bytes): (&mut Meter, &mut usize),
+) -> Result<Option<KeptExtensionValue>> {
+    let Some(reused) = cache.get_mut(index).and_then(Option::take) else {
+        return Ok(None);
+    };
+    *reserved_owned_bytes += reused.payload_bytes;
+    if passes_over(custom_calls, &reused, meter)? {
+        return Ok(Some(reused));
+    }
+    meter.release_owned_bytes(reused.payload_bytes);
+    *reserved_owned_bytes -= reused.payload_bytes;
+    Ok(None)
 }
 
 /// An extension call's value whose preparation completed, kept across the
@@ -680,6 +690,10 @@ struct CustomCallState {
     cursor: usize,
     /// The calls this attempt replayed so far.
     replays: usize,
+    /// The completed calls this attempt replayed, in the order it replayed
+    /// them, so taking back a suffix visits that suffix alone. Its room for
+    /// every completed call is charged as each is recorded.
+    replay_order: Vec<usize>,
     pending: Option<Rc<DeferredCustomCall>>,
     last_requested: Option<Rc<DeferredCustomCall>>,
     completed: Vec<CompletedCustomCall>,
@@ -798,23 +812,35 @@ impl CustomCallState {
 
     fn mark_replayed(&mut self, index: usize) {
         self.completed[index].replayed = Some(self.replays);
+        // Each completed call is replayed at most once per attempt, and the
+        // order has room for all of them: this push never reallocates.
+        debug_assert!(self.replay_order.len() < self.replay_order.capacity());
+        self.replay_order.push(index);
         // Within the completed calls recorded, a count far below the space.
         self.replays += 1;
         self.cursor = index + 1;
     }
 
     /// Takes back the replays from the `from`th on: their calls are made
-    /// again by the attempt starting there.
+    /// again by the attempt starting there. Only those replays are visited.
     fn release_replays(&mut self, from: usize) {
-        self.replays = from;
-        self.cursor = 0;
-        for (index, completed) in self.completed.iter_mut().enumerate() {
-            match completed.replayed {
-                Some(order) if order >= from => completed.replayed = None,
-                Some(order) if order + 1 == from => self.cursor = index + 1,
-                _ => {}
+        // The order is ascending, so the replays taken back are its tail.
+        while let Some(&index) = self.replay_order.last() {
+            if self.completed[index]
+                .replayed
+                .is_none_or(|order| order < from)
+            {
+                break;
             }
+            self.completed[index].replayed = None;
+            self.replay_order.pop();
         }
+        self.replays = from;
+        // The call after the one replayed just before `from`, if any was.
+        self.cursor = match self.replay_order.last() {
+            Some(&index) if self.completed[index].replayed == from.checked_sub(1) => index + 1,
+            _ => 0,
+        };
     }
 
     fn reserve_completed_slot(&mut self, meter: &mut Meter) -> Result<()> {
@@ -826,6 +852,24 @@ impl CustomCallState {
             .saturating_sub(old_capacity)
             .saturating_mul(std::mem::size_of::<CompletedCustomCall>());
         self.retained_bytes = self.retained_bytes.saturating_add(capacity_growth);
+        // The replay order holds room for every completed call, the one this
+        // slot is for included.
+        let wanted = self.completed.len() + 1;
+        if self.replay_order.capacity() < wanted {
+            let old_capacity = self.replay_order.capacity();
+            let growth = (self.completed.capacity() - old_capacity)
+                .saturating_mul(std::mem::size_of::<usize>());
+            meter.charge(BudgetKind::OwnedBytes, growth)?;
+            self.replay_order
+                .reserve_exact(self.completed.capacity() - self.replay_order.len());
+            let actual = (self.replay_order.capacity() - old_capacity)
+                .saturating_mul(std::mem::size_of::<usize>());
+            // An allocator may round the room up: the excess is charged too.
+            if let Some(excess) = actual.checked_sub(growth) {
+                meter.charge(BudgetKind::OwnedBytes, excess)?;
+            }
+            self.retained_bytes = self.retained_bytes.saturating_add(actual);
+        }
         Ok(())
     }
 }
@@ -1298,10 +1342,10 @@ pub(crate) struct Evaluator {
     pending_dynamic_key_request: Rc<RefCell<Option<(usize, usize)>>>,
     unparsed_entity_index: Rc<RefCell<Vec<HashMap<String, String>>>>,
     decimal_formats: Arc<[DecimalFormat]>,
-    /// The stylesheet's global variables and parameters: a dynamic
-    /// evaluation naming one not initialized yet waits for it, while a name
-    /// bound nowhere is an error of that evaluation.
-    globals: Arc<[super::compiler::GlobalVariable]>,
+    /// The names of the stylesheet's global variables and parameters: a
+    /// dynamic evaluation naming one not initialized yet waits for it, while
+    /// a name bound nowhere is an error of that evaluation.
+    global_names: Arc<HashSet<ExpandedName>>,
     stylesheet_functions: Arc<HashSet<ExpandedName>>,
     resolver: Arc<dyn Resolver>,
     documents: HashMap<DocumentRequest, Vec<SourceNode>>,
@@ -1485,7 +1529,7 @@ impl Evaluator {
             pending_dynamic_key_request: Rc::new(RefCell::new(None)),
             unparsed_entity_index: Rc::new(RefCell::new(unparsed_entity_index)),
             decimal_formats: Arc::from([]),
-            globals: Arc::from([]),
+            global_names: Arc::new(HashSet::new()),
             stylesheet_functions: Arc::new(HashSet::new()),
             resolver,
             documents,
@@ -1514,7 +1558,7 @@ impl Evaluator {
     /// Shares the declarations of `stylesheet` the evaluation consults.
     pub(crate) fn initialize_xslt(&mut self, stylesheet: &super::compiler::Stylesheet) {
         self.decimal_formats = Arc::clone(&stylesheet.decimal_formats);
-        self.globals = Arc::clone(&stylesheet.globals);
+        self.global_names = Arc::clone(&stylesheet.global_names);
         self.stylesheet_functions = Arc::clone(&stylesheet.function_names);
         self.key_declarations = Arc::clone(&stylesheet.keys);
         self.key_name_indices = Arc::clone(&stylesheet.key_name_indices);
@@ -2250,10 +2294,7 @@ impl Evaluator {
             // completed value is this call's.
             // A kept value whose stylesheet function calls another occurrence
             // already replayed is prepared again, so each occurrence runs.
-            let reused = match take_kept(kept, index, meter) {
-                Some(reused) if passes_over(custom_calls, &reused, meter)? => Some(reused),
-                _ => None,
-            };
+            let reused = reuse_kept(kept, index, custom_calls, (meter, reserved_owned_bytes))?;
             let (value, custom_replayed, keepable) = if let Some(reused) = reused {
                 (reused.value, reused.custom_calls, true)
             } else {
@@ -2684,10 +2725,7 @@ impl Evaluator {
                     // waits for it.
                     if augmented.get(name).is_some()
                         || self.pending_dynamic_variables.contains(name)
-                        || !self
-                            .globals
-                            .iter()
-                            .any(|global| global.variable.name == *name)
+                        || !self.global_names.contains(name)
                     {
                         continue;
                     }
@@ -3367,17 +3405,6 @@ impl Evaluator {
                 },
             );
         }
-        // A prepared expression's generated namespace is its last binding.
-        if let Some((_, namespace)) = expression.namespaces.last()
-            && namespace.starts_with(EXTENSION_CONTEXT_NS)
-        {
-            context.set_function(
-                (namespace.as_str(), DEFERRED_EXTENSION_CALL),
-                DeferredExtensionCall {
-                    reached: &self.extension_deferral.reached,
-                },
-            );
-        }
         if let Some(custom_calls) = custom_calls {
             for name in self.stylesheet_functions.iter() {
                 let qname: sxd_xpath_no_unsafe::OwnedQName = name.namespace.as_deref().map_or_else(
@@ -3394,6 +3421,21 @@ impl Evaluator {
                     },
                 );
             }
+        }
+        // A prepared expression's generated namespace is its last binding.
+        // It is registered after the stylesheet functions: one declared under
+        // that namespace with a prefix local to its declaration is no
+        // function the expression can name, and must not take the deferred
+        // call's place.
+        if let Some((_, namespace)) = expression.namespaces.last()
+            && namespace.starts_with(EXTENSION_CONTEXT_NS)
+        {
+            context.set_function(
+                (namespace.as_str(), DEFERRED_EXTENSION_CALL),
+                DeferredExtensionCall {
+                    reached: &self.extension_deferral.reached,
+                },
+            );
         }
         debug_assert!(
             context.function_count()
@@ -5940,14 +5982,8 @@ fn preserve_xinclude_base(
         .saturating_add("xml".len())
         .saturating_add(acquired_base.len());
     meter.charge(BudgetKind::OwnedBytes, bytes)?;
-    output.add_default_attribute(
-        target,
-        Attribute {
-            name: ExpandedName::new(Some("http://www.w3.org/XML/1998/namespace"), "base"),
-            prefix: Some("xml".into()),
-            value: acquired_base.to_owned(),
-        },
-    )?;
+    // The copy kept the acquired base, so the attribute only names it.
+    output.add_xml_base_fixup(target, acquired_base.to_owned());
     Ok(RetainedBytesDelta {
         added: bytes,
         removed: 0,

@@ -1167,6 +1167,25 @@ impl Document {
         Ok(())
     }
 
+    /// Adds to `owner`, which has none, the `xml:base` attribute naming the
+    /// base URI it already has, as the base fixup of an inclusion writes it
+    /// (`XInclude` 1.0 section 4.5.5): the owner and the nodes beneath it keep the bases
+    /// they were copied with, so nothing is resolved again.
+    pub(crate) fn add_xml_base_fixup(&mut self, owner: NodeId, value: String) {
+        let node = self
+            .node_mut(owner)
+            .expect("XInclude fixup target remains present");
+        debug_assert_eq!(node.base_uri.as_deref(), Some(value.as_str()));
+        let NodeKind::Element { attributes, .. } = &mut node.kind else {
+            unreachable!("XInclude base fixup target was checked as an element");
+        };
+        attributes.push(Attribute {
+            name: ExpandedName::new(Some(XML_NS), "base"),
+            prefix: Some("xml".into()),
+            value,
+        });
+    }
+
     /// The base URI and the `xml:base` values it resolved of `owner` and of
     /// each node beneath it, once `owner` gains the `xml:base` `reference`:
     /// both are committed together, as a parse of the same attributes
@@ -5547,8 +5566,9 @@ fn doctype_span_admitted(xml: &str, work: &mut ParseWork) -> Result<Option<Docty
     }
     let prolog = match scan_prolog(&xml[..scanned]) {
         // A prolog cut short by the window cannot tell a document type from
-        // the markup that would follow it.
-        Ok((None, read)) if truncated && window - read < "<!DOCTYPE".len() => None,
+        // the markup that would follow it while what it holds past the prolog
+        // could still begin one; markup it already tells apart ends the scan.
+        Ok((None, read)) if truncated && prolog_markup_undecided(&xml[read..scanned]) => None,
         Ok((span, read)) => Some((span, read)),
         Err(_) if truncated => None,
         // Every unterminated construct is found at the end of the text, so the
@@ -5564,6 +5584,18 @@ fn doctype_span_admitted(xml: &str, work: &mut ParseWork) -> Result<Option<Docty
     work.charge(read)?;
     Ok(span)
 }
+
+/// Whether `tail`, the text a cut window holds where the prolog scan stopped,
+/// could still begin a comment, an instruction or a document type.
+fn prolog_markup_undecided(tail: &str) -> bool {
+    ["<!DOCTYPE", "<!--", "<?"]
+        .iter()
+        .any(|markup| markup.starts_with(tail))
+}
+
+/// The bytes past a prolog that tell the root element's start tag from a
+/// document type: `<` and the first character of its name.
+const ROOT_START_DECIDES: usize = "<r".len();
 
 /// The refusal of a prolog the work still admitted ends before: the window
 /// was read, and the whole text's work is what the refusal names.
@@ -5581,13 +5613,14 @@ fn refuse_prolog_window(window: usize, len: usize, work: &mut ParseWork) -> Erro
 /// a document type whose prolog is `prolog` bytes long: the prolog it read
 /// when the work still admitted reaches past it far enough to show no
 /// document type follows, otherwise the window read and a refusal for the
-/// whole text's work.
+/// whole text's work. The prolog of such text ends at its root element's
+/// start tag, whose first bytes show that.
 fn prolog_read_admitted(prolog: usize, len: usize, work: &mut ParseWork) -> Result<()> {
     let window = len.min(work.remaining());
     if window < len
         && window
             .checked_sub(prolog)
-            .is_none_or(|rest| rest < "<!DOCTYPE".len())
+            .is_none_or(|rest| rest < ROOT_START_DECIDES)
     {
         return Err(refuse_prolog_window(window, len, work));
     }

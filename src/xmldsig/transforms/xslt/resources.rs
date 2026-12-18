@@ -281,9 +281,9 @@ impl Resolver for Access {
                 kind: crate::xslt::BudgetKind::ParseWorkBytes,
                 limit: offered,
                 // `within` counts the operation's earlier work, which is
-                // what its maximum exceeds the offered remainder by; a
-                // charge the passes' share refused is past the offer too.
-                actual: (actual - (self.parse_maximum - offered)).max(offered.saturating_add(1)),
+                // what its maximum exceeds the offered remainder by; what
+                // is left is past the offer, the passes' share included.
+                actual: actual - (self.parse_maximum - offered),
             },
             error => {
                 self.refuse_xml(error);
@@ -371,7 +371,10 @@ impl Resolver for Access {
                 let read = bytes.len();
                 (Some(bytes), read)
             }
-            Err(StylesheetResourceRefused { read }) if read <= most && self.covers(read) => {
+            // Within what the source was offered, the refusal is the caller's;
+            // past it the resource is too long, and the size checks below
+            // refuse it, its octets charged.
+            Err(StylesheetResourceRefused { read }) if read <= offered && self.covers(read) => {
                 // The octets transferred before the refusal are spent as a
                 // failed read's are; the refusal ends the reads after them.
                 self.remaining.fetch_sub(read, Ordering::AcqRel);

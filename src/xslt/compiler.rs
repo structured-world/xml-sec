@@ -524,10 +524,13 @@ impl<R: Resolver> Compiler<R> {
                 "stylesheet module fragment identifier must not be empty".into(),
             ));
         }
-        let effective_base = state.static_base(node).uri.map(|base| base.to_string());
+        // The shared base is borrowed until the request is charged: a copy
+        // is owned only by a request the workspace admitted.
+        let static_base = state.static_base(node).uri;
+        let effective_base = static_base.as_deref();
         if let Some(fragment) = fragment
             && resource_href.is_empty()
-            && effective_base.as_deref() == base_uri
+            && effective_base == base_uri
         {
             // Includes are visited once for imports and again for declarations;
             // account for them during the first pass, before nested expansion.
@@ -541,21 +544,16 @@ impl<R: Resolver> Compiler<R> {
             }
             return Ok(ResolvedModule::Local { fragment });
         }
-        let request_owned_bytes =
-            resolve_request_retained_bytes(resource_href, effective_base.as_deref());
+        let request_owned_bytes = resolve_request_retained_bytes(resource_href, effective_base);
         state.charge_owned(request_owned_bytes)?;
         let request = ResolveRequest {
             href: resource_href.to_owned(),
-            base_uri: effective_base.clone(),
+            base_uri: effective_base.map(str::to_owned),
             purpose,
         };
         if let Some(resource) = state.resolved_requests.get(&request) {
             self.resolver.authorize(super::ResourceAccess::Retained {
-                request: super::ResolveRequest::new(
-                    resource_href,
-                    effective_base.as_deref(),
-                    purpose,
-                ),
+                request: super::ResolveRequest::new(resource_href, effective_base, purpose),
                 identity: &resource.identity,
             })?;
             let resource = Arc::clone(resource);
@@ -571,12 +569,12 @@ impl<R: Resolver> Compiler<R> {
         self.resolver
             .authorize(super::ResourceAccess::Request(super::ResolveRequest::new(
                 resource_href,
-                effective_base.as_deref(),
+                effective_base,
                 purpose,
             )))?;
         let resolved = match self.resolver.resolve(super::ResolveRequest::new(
             resource_href,
-            effective_base.as_deref(),
+            effective_base,
             purpose,
         )) {
             Ok(resource) => resource,
@@ -586,7 +584,7 @@ impl<R: Resolver> Compiler<R> {
             }
         };
         self.resolver.authorize(super::ResourceAccess::Retained {
-            request: super::ResolveRequest::new(resource_href, effective_base.as_deref(), purpose),
+            request: super::ResolveRequest::new(resource_href, effective_base, purpose),
             identity: &resolved.identity,
         })?;
         let (resource, document_id, new_identity) =
@@ -1052,6 +1050,8 @@ pub struct Stylesheet {
     pub(crate) templates: Arc<[Template]>,
     pub(crate) named_template_index: Arc<HashMap<ExpandedName, usize>>,
     pub(crate) globals: Arc<[GlobalVariable]>,
+    /// The names [`Self::globals`] bind.
+    pub(crate) global_names: Arc<HashSet<ExpandedName>>,
     pub(crate) output: OutputDefinition,
     pub(crate) whitespace: Arc<[(NameTest, bool, usize, usize)]>,
     pub(crate) keys: Arc<[KeyDeclaration]>,
@@ -2707,6 +2707,34 @@ impl CompileState {
             .collect())
     }
 
+    /// The names the globals bind, each once, charged as kept: a dynamic
+    /// evaluation looks a name up here rather than scanning the globals.
+    fn global_names(&mut self) -> Result<HashSet<ExpandedName>> {
+        let index_bytes = self.globals.iter().fold(
+            self.globals
+                .len()
+                .saturating_mul(hash_entry_storage::<ExpandedName, ()>()),
+            |total, global| {
+                total
+                    .saturating_add(global.variable.name.local.len())
+                    .saturating_add(
+                        global
+                            .variable
+                            .name
+                            .namespace
+                            .as_ref()
+                            .map_or(0, String::len),
+                    )
+            },
+        );
+        self.charge_owned(index_bytes)?;
+        Ok(self
+            .globals
+            .iter()
+            .map(|global| global.variable.name.clone())
+            .collect())
+    }
+
     fn finish(mut self) -> Result<Stylesheet> {
         let named_template_index = self.named_template_index()?;
         let key_name_workspace = self
@@ -2749,6 +2777,7 @@ impl CompileState {
         self.release_owned(global_validation_workspace);
         global_validation?;
         let function_names = self.function_names()?;
+        let global_names = self.global_names()?;
         let named_alias_count = self
             .namespace_aliases
             .iter()
@@ -2784,6 +2813,7 @@ impl CompileState {
             templates: self.templates.into(),
             named_template_index: Arc::new(named_template_index),
             globals: self.globals.into(),
+            global_names: Arc::new(global_names),
             output: self.output,
             whitespace: self.whitespace.into(),
             keys: self.keys.into(),

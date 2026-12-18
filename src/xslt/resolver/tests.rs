@@ -123,6 +123,27 @@ fn a_reference_without_a_base_still_removes_dot_segments() {
 }
 
 #[test]
+fn a_relative_path_emptied_to_a_slash_stays_relative() {
+    // A relative reference whose dot segments leave an empty first segment
+    // keeps a leading `./` (RFC 3986 section 4.2): a bare leading slash would
+    // make it root-relative, a different resource. A root-relative reference
+    // stays one.
+    assert_eq!(
+        resolve_uri_reference(None, "parts/..//notes.xml"),
+        ".//notes.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "parts/..//notes.xml"),
+        ".//notes.xml"
+    );
+    assert_eq!(resolve_uri_reference(None, "/notes.xml"), "/notes.xml");
+    assert_eq!(
+        resolve_uri_reference(Some("styles/main.xsl"), "/notes.xml"),
+        "/notes.xml"
+    );
+}
+
+#[test]
 fn a_relative_first_segment_with_a_colon_keeps_its_dot() {
     // RFC 3986 section 4.2: a relative path whose first segment holds a colon
     // must start with `./`, or it reads as a scheme and leaves the class of a

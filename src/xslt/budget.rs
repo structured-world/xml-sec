@@ -341,9 +341,25 @@ impl ParseWork {
             .and_then(|bytes| bytes.checked_add(1))
             .unwrap_or(usize::MAX);
         self.charge_xml_base_to(input, limit)?;
+        // The resolution is built whole before its length is known: host
+        // normalization and percent-encoding decide it as they go, within
+        // `resolved_uri_bound` of the admitted input. A result past the
+        // limits was built all the same, so its refusal spends what they
+        // had left.
         let resolved = super::resolver::resolve_uri_reference(base, reference);
-        self.charge_xml_base_to(resolved.len(), limit)?;
+        if let Err(refused) = self.charge_xml_base_to(resolved.len(), limit) {
+            self.spend_xml_base_room(resolved.len(), limit);
+            return Err(refused);
+        }
         Ok(resolved)
+    }
+
+    /// Spends up to `bytes` of `xml:base` work past its admission, as much
+    /// as `limit` and the work ceiling still hold.
+    fn spend_xml_base_room(&mut self, bytes: usize, limit: usize) {
+        // Each charge kept the count within the limit.
+        let room = (limit - self.xml_base_used.min(limit)).min(self.work_remaining());
+        self.xml_base_used += bytes.min(room);
     }
 
     /// The count of an `xml:base` value refining a URI resolved from

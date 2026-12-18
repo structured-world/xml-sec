@@ -2168,6 +2168,33 @@ unsafe fn list_decryption(
 ///
 /// # Safety
 /// `node` is a live node; the context's method and key are set.
+/// The decryption policy of the revision `pinned` for the rest of the
+/// operation the key read began: the context's relationship edition, and
+/// only what the operation left unspent of its budgets; `None` once that
+/// failed, reported.
+///
+/// # Safety
+/// The context's transform context is initialized.
+unsafe fn remaining_decryption_policy(
+    ctx: &mut XmlSecEncCtx,
+    pinned: &crate::ffi::policy::Pinned,
+    here: errors::Here,
+) -> Option<std::sync::Arc<xml_sec::policy::DecryptionPolicy>> {
+    let mut policy = std::sync::Arc::clone(&pinned.decryption);
+    if !select_relationship_edition(&mut policy, transform_context(ctx), here) {
+        return None;
+    }
+    // SAFETY: by the caller's contract.
+    let left = unsafe {
+        leave_unspent(
+            &raw mut ctx.transform_ctx,
+            &mut std::sync::Arc::make_mut(&mut policy).resources,
+            here,
+        )
+    };
+    left.then_some(policy)
+}
+
 unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut XmlSecBuffer {
     let here = here!("xmlSecEncCtxDecryptToBuffer");
     // The revision the key was read under (`read_method_and_key`).
@@ -2185,21 +2212,10 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
         errors::internal(here, std::ptr::null(), c"node identity");
         return std::ptr::null_mut();
     };
-    // The core's run is the rest of the operation the key read began.
-    let mut policy = std::sync::Arc::clone(&pinned.decryption);
-    if !select_relationship_edition(&mut policy, transform_context(ctx), here) {
-        return std::ptr::null_mut();
-    }
     // SAFETY: the context's own transform context.
-    if !unsafe {
-        leave_unspent(
-            &raw mut ctx.transform_ctx,
-            &mut std::sync::Arc::make_mut(&mut policy).resources,
-            here,
-        )
-    } {
+    let Some(policy) = (unsafe { remaining_decryption_policy(ctx, &pinned, here) }) else {
         return std::ptr::null_mut();
-    }
+    };
     let (document, _) = match xml_sec_libxml2::document::snapshot(node, &*policy) {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -2260,19 +2276,16 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     // How the operation's nested key reads ended its reads carries on here.
     // SAFETY: the context's own transform context.
     let ended = unsafe { external_spent(&raw mut ctx.transform_ctx) }.reads_ended;
-    // The supplied bytes the nested key reads took were charged there, and
-    // are not reserved again.
-    // SAFETY: the context's own transform context, whose operation holds the
-    // reservation while it runs.
-    let earlier = unsafe { crate::ffi::transforms::ctx::run_spent(&raw mut ctx.transform_ctx) }
-        .supplied
-        .and_then(|supplied| unsafe { supplied.reservation() });
     let mut context = DecryptContext::new(&resolver)
         .shared_policy(policy)
         .external_resources(&resources)
         .stylesheet_resources(&stylesheets)
         .reads_ended(ended);
-    if let Some(earlier) = earlier {
+    // SAFETY: the context's own transform context, whose operation holds the
+    // reading while it runs.
+    if let Some(earlier) = unsafe {
+        crate::ffi::transforms::ctx::earlier_supplied_reservation(&raw mut ctx.transform_ctx)
+    } {
         context = context.supplied_read_in(earlier);
     }
     if !callers.is_empty() {

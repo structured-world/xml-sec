@@ -227,6 +227,28 @@ fn a_failed_read_past_the_document_size_is_refused_for_its_size() {
     assert_eq!(usage.external_resource_bytes, 1000);
 }
 
+// A source that refuses after transferring more than it was offered sent a
+// resource past the document size: it is refused for its size, as a failed
+// read past it is, not taken as the caller's refusal, which would end the
+// operation's stylesheet reads.
+#[test]
+fn a_refusal_past_the_document_size_is_refused_for_its_size() {
+    let mut policy = granting(EXTERNAL);
+    policy.resources.max_xml_document_bytes = 1000;
+    policy.resources.max_external_resource_bytes = 4096;
+    policy.resources.max_external_resource_total_bytes = 4096;
+    let source: Arc<dyn StylesheetResources> = Arc::new(Catalog {
+        refuse: true,
+        refused_after: 1001,
+        ..Catalog::default()
+    });
+    let mut spent = ChainUsage::default();
+    let error = resume(reading("names.xml"), &policy, &mut spent, &source)
+        .expect_err("the refused read passed the document size");
+    assert!(document_size_refusal(&error), "{error:?}");
+    assert_eq!(spent.external_resource_bytes, 1001);
+}
+
 // Without the policy's grant the source is never asked and the transform is
 // refused with the typed URI refusal; without a source the same.
 #[test]
@@ -768,7 +790,18 @@ fn the_checks_parser_and_passes_share_one_count() {
     let memory = Memory::new(Arc::new(MemoryAccount::new(usize::MAX, 10)));
     let budget = crate::document::XmlParseWorkBudget::within_shared(100, 10, memory.clone());
     memory.charge_work(6).expect("a pass within the offer");
-    assert!(budget.charge(5).is_err(), "six and five are past ten");
+    // The refusal names the operation's whole count past its maximum: the
+    // ninety it spent before the offer, the six the passes took and the five
+    // refused.
+    assert_eq!(
+        budget.charge_policy(5),
+        Err(crate::policy::PolicyViolation::ResourceLimit {
+            resource: resource_name::XML_PARSE_WORK_BYTES,
+            maximum: 100,
+            actual: 101,
+        }),
+        "six and five are past ten"
+    );
     assert_eq!(memory.work_used(), 6);
     let memory = Memory::new(Arc::new(MemoryAccount::new(usize::MAX, 10)));
     let budget = crate::document::XmlParseWorkBudget::within_shared(100, 10, memory.clone());
@@ -984,6 +1017,36 @@ fn nothing_is_asked_for_once_the_total_is_spent() {
         "{error:?}"
     );
     assert_eq!(catalog.reads.load(Ordering::SeqCst), 1);
+}
+
+// A read refused because nothing remains of the total transferred nothing:
+// it is the total's refusal, even when the per-resource limit is as small,
+// and a later lookup repeats that limit.
+#[test]
+fn a_read_never_asked_for_is_refused_for_the_total() {
+    let catalog = Arc::new(Catalog::with("names.xml", NAMES));
+    let source: Arc<dyn StylesheetResources> = catalog.clone();
+    let mut policy = granting(EXTERNAL);
+    policy.resources.max_external_resource_bytes = 0;
+    policy.resources.max_external_resource_total_bytes = 0;
+    let error = run(
+        reading("names.xml"),
+        &policy,
+        ChainUsage::default(),
+        Some(&source),
+    )
+    .expect_err("nothing remains of the total");
+    assert!(
+        matches!(
+            error,
+            TransformError::Policy(PolicyViolation::ResourceLimit {
+                resource: resource_name::AGGREGATE_EXTERNAL_RESOURCE_BYTES,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(catalog.reads.load(Ordering::SeqCst), 0);
 }
 
 // Octets a source transferred before its read failed are spent: the missing

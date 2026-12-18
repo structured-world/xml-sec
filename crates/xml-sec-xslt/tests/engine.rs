@@ -9274,6 +9274,17 @@ fn a_pattern_sees_a_global_its_dynamic_evaluation_names() {
 }
 
 #[test]
+fn a_pattern_sees_a_global_its_retry_names() {
+    // The global the first retry reveals names a second one, which that
+    // retry could not see either: it is initialized and the pattern matched
+    // again, so the match does not rest on an answer given without it.
+    // The first global matches the pattern before either is initialized.
+    let stylesheet = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic"><xsl:output method="text"/><xsl:variable name="matched"><xsl:apply-templates select="/root"/></xsl:variable><xsl:variable name="e" select="'$f'"/><xsl:variable name="f" select="true()"/><xsl:template match="/"><xsl:value-of select="$matched"/></xsl:template><xsl:template match="root[boolean(dyn:evaluate(string(dyn:evaluate(/root/@expr))))]">Y</xsl:template><xsl:template match="root">N</xsl:template></xsl:stylesheet>"#;
+
+    assert_eq!(execute(stylesheet, r#"<root expr="$e"/>"#), "Y");
+}
+
+#[test]
 fn a_kept_extension_value_stays_charged_while_a_function_runs() {
     // The string dyn:evaluate() returns is kept while my:f() runs, and the
     // evaluation that resumes after it reuses that string: it is live while
@@ -9317,6 +9328,55 @@ fn a_kept_extension_value_stays_charged_while_a_function_runs() {
     assert!(
         long >= short + 4000,
         "kept 4010 octets: {long}, kept 10: {short}"
+    );
+}
+
+#[test]
+fn a_reused_extension_value_stays_charged_while_the_attempt_holds_it() {
+    // The attempt made after the document() read reuses the string
+    // dyn:evaluate() returned in the first one. While it builds a longer
+    // string, the value the attempt holds is live beside the two copies its
+    // evaluation charges. That is the run's peak, so a reused string longer
+    // by some octets needs a workspace larger by three times as many; without
+    // the held value charged, twice as many would do.
+    let least_owned = |kept: usize| {
+        let stylesheet = compile(&format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic" xmlns:str="http://exslt.org/strings"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="string-length(dyn:evaluate(&quot;str:padding({kept}, 'x')&quot;)) + count(document('a.xml')) + string-length(str:padding(200000, 'z'))"/></xsl:template></xsl:stylesheet>"#
+        ));
+        let source = Document::parse("<source/>", None).expect("source parses");
+        let runs = |owned: usize| {
+            let mut budget = execution_budget(1 << 20);
+            budget.owned_bytes = owned;
+            stylesheet
+                .execute(
+                    &source,
+                    &Parameters::new(),
+                    granted_documents(),
+                    ExecutionOptions {
+                        budget,
+                        initial_mode: None,
+                        initial_template: None,
+                    },
+                )
+                .is_ok()
+        };
+        let (mut low, mut high) = (0, 8 << 20);
+        assert!(runs(high), "the expression runs in a large workspace");
+        while low + 1 < high {
+            let middle = low + (high - low) / 2;
+            if runs(middle) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        high
+    };
+    let short = least_owned(10);
+    let long = least_owned(4010);
+    assert!(
+        long >= short + 3 * 4000,
+        "reused 4010 octets: {long}, reused 10: {short}"
     );
 }
 
@@ -10666,13 +10726,26 @@ fn a_stylesheet_function_waits_for_an_earlier_candidates_read() {
             initial_template: None,
         },
     );
-    assert!(result.is_err(), "the refused read ends the transform");
+    // The transform ends on a.xml's refusal, not on an earlier failure that
+    // would also leave b.xml unasked.
+    assert!(
+        matches!(
+            result,
+            Err(Error::ResourceAccessDenied {
+                reason: AccessDenialReason::NotGranted,
+                ref resource,
+            }) if resource == "a.xml"
+        ),
+        "the refused read ends the transform: {:?}",
+        result.map(drop)
+    );
     let asked = resolver
         .0
         .lock()
         .expect("the resolver's own record")
         .clone();
-    assert!(!asked.iter().any(|uri| uri == "b.xml"), "{asked:?}");
+    assert!(asked.iter().all(|uri| uri == "a.xml"), "{asked:?}");
+    assert!(!asked.is_empty(), "a.xml was asked for");
 }
 
 #[test]
@@ -11484,6 +11557,36 @@ fn a_read_waits_for_the_variables_a_dynamic_evaluation_asked_for() {
         .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
     assert_eq!(value.ok().as_deref(), Some("false"));
     assert_eq!(resolver.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_stylesheet_function_cannot_take_the_deferred_calls_binding() {
+    // A stylesheet function declared under the namespace the engine binds a
+    // deferred extension call to, with a prefix local to its declaration,
+    // is no function the expression can name: the deferred call still
+    // resumes exsl:object-type() rather than calling it.
+    let stylesheet = Compiler::new(
+        granted_documents(),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:exsl="http://exslt.org/common" extension-element-prefixes="func"><func:function name="my:f"><func:result select="'text'"/></func:function><func:function xmlns:x="urn:structured-world:xml-sec:xslt:extensions" name="x:deferred"><func:result select="'taken'"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="exsl:object-type(my:f())"/></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let value = stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            granted_documents(),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+    assert_eq!(value.ok().as_deref(), Some("string"));
 }
 
 #[test]

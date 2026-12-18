@@ -247,9 +247,10 @@ pub(crate) struct XmlParseWorkBudget {
     maximum: usize,
     /// Work the parser shares with other passes over the same text, which
     /// every charge also takes, so together they stop at its limit before
-    /// any of them runs past it.
+    /// any of them runs past it, with the operation's work before that
+    /// share was offered.
     #[cfg(feature = "xslt")]
-    shared: Option<structured_asn1::memory::Memory>,
+    shared: Option<(structured_asn1::memory::Memory, usize)>,
     /// Only XML Security operations own a budget; DOM and C14N graphs have none.
     #[cfg(not(any(feature = "xmldsig", feature = "xmlenc")))]
     uninhabited: core::convert::Infallible,
@@ -287,9 +288,12 @@ impl XmlParseWorkBudget {
         remaining: usize,
         shared: structured_asn1::memory::Memory,
     ) -> Self {
+        let budget = Self::within(maximum, remaining);
         Self {
-            shared: Some(shared),
-            ..Self::within(maximum, remaining)
+            // The operation's work before the offer: what its maximum
+            // exceeds the remainder by.
+            shared: Some((shared, maximum - budget.remaining.get())),
+            ..budget
         }
     }
 
@@ -306,12 +310,22 @@ impl XmlParseWorkBudget {
             return Err(refused());
         };
         #[cfg(feature = "xslt")]
-        if let Some(shared) = &self.shared {
+        if let Some((shared, earlier)) = &self.shared {
             // A count past `u64` is past any work limit.
             let charged = u64::try_from(bytes).is_ok_and(|work| shared.charge_work(work).is_ok());
             if !charged {
                 self.remaining.set(0);
-                return Err(refused());
+                // The other passes spent part of the offer this allowance
+                // counts as remaining: the refusal names the operation's
+                // whole count, its earlier work and everything the offer
+                // took, which is past the maximum.
+                return Err(crate::policy::PolicyViolation::ResourceLimit {
+                    resource: crate::policy::resource_name::XML_PARSE_WORK_BYTES,
+                    maximum: self.maximum,
+                    actual: earlier
+                        .saturating_add(shared.work_used())
+                        .saturating_add(bytes),
+                });
             }
         }
         self.remaining.set(remaining);

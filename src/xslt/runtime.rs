@@ -1479,9 +1479,14 @@ impl<'a> Execution<'a> {
             if let Err(error) = initialized {
                 break Err(error);
             }
-            if !visible || globals.is_some() {
+            if !visible {
                 // A name bound by no global: the attempt is the answer.
                 break attempt;
+            }
+            // Each retry sees at least one global the attempt before it could
+            // not, so the retries end once every global it names is visible.
+            if let Some((_, reserved_owned_bytes)) = globals.take() {
+                self.meter.release_owned_bytes(reserved_owned_bytes);
             }
             match self.global_variables() {
                 Ok(view) => globals = Some(view),

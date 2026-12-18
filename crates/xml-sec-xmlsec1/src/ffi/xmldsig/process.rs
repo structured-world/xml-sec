@@ -1489,9 +1489,9 @@ unsafe fn run_verification(
     // the operation's KeyInfo reads already took and charged.
     // SAFETY: the context's own transform context, whose operation holds the
     // reservation while it runs.
-    let earlier = unsafe { run_spent(&raw mut ctx.transform_ctx) }
-        .supplied
-        .and_then(|supplied| unsafe { supplied.reservation() });
+    let earlier = unsafe {
+        crate::ffi::transforms::ctx::earlier_supplied_reservation(&raw mut ctx.transform_ctx)
+    };
     let resources = match (reading.as_ref(), earlier) {
         (Some(reading), Some(earlier)) => resources
             .with_supplied(reading.map())
@@ -1610,7 +1610,7 @@ impl ReferenceReads<'_> {
                 // The core knows only a missing resource; the stylesheets'
                 // source is told the reads ended.
                 self.ended.store(true, std::sync::atomic::Ordering::Release);
-                Err(read.checked_add(scope.rejected).unwrap_or(usize::MAX))
+                Err(read.saturating_add(scope.rejected))
             }
             // The reader stopped on an octet past the offer, which its count
             // leaves out: the core is told the transfer passed the offer, so
@@ -2085,9 +2085,9 @@ unsafe fn run_signing(
     let ended = unsafe { external_spent(&raw mut ctx.transform_ctx) }.reads_ended;
     // SAFETY: the context's own transform context, whose operation holds the
     // reservation while it runs.
-    let earlier = unsafe { run_spent(&raw mut ctx.transform_ctx) }
-        .supplied
-        .and_then(|supplied| unsafe { supplied.reservation() });
+    let earlier = unsafe {
+        crate::ffi::transforms::ctx::earlier_supplied_reservation(&raw mut ctx.transform_ctx)
+    };
     let here = here!("xmlSecDSigCtxSign");
     // SAFETY: the method was read.
     let Some(algorithm) = (unsafe { algorithm(ctx) }) else {

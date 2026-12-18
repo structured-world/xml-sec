@@ -249,6 +249,35 @@ fn building_charges_the_prolog_read_its_parse_charges() {
 }
 
 #[test]
+fn a_window_that_rules_out_a_document_type_charges_only_the_prolog() {
+    // `<r` cannot begin a document type, so a window of eight bytes decides
+    // the scan after reading no prolog: the whole-text pass is refused, but
+    // it never ran and spends nothing. The builder standing for that text
+    // charges the same.
+    let text = "<r>abcdef</r>";
+    let budget = BUDGET.with_parse_work_bytes(8);
+    let parsed = Document::parse_with_budget_reported(text, None, budget);
+    assert_eq!(parsed.usage.parse_work_bytes, 0);
+    assert!(
+        matches!(
+            parsed.outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::ParseWorkBytes,
+                ..
+            })
+        ),
+        "{:?}",
+        parsed.outcome.map(drop)
+    );
+    let built = Document::build_with_budget_reported(None, budget, (0, text.len()), |builder| {
+        builder.start_element((None, "r"), [], [], 1)?;
+        builder.text(&["abcdef"], 1)?;
+        builder.end_element()
+    });
+    assert_eq!(built.usage, parsed.usage);
+}
+
+#[test]
 fn a_prolog_scan_refused_past_its_window_reports_the_window_it_read() {
     // A prolog longer than the work still admitted is read up to that limit
     // before it is refused: the read is reported, and the refusal still names

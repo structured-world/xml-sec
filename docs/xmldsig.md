@@ -846,9 +846,10 @@ the engine's own parse included, charged to `max_xml_parse_work_bytes` and to th
 and the check held within the XSLT workspace the engine still has. A location outside the grant,
 no source, a source's refusal or an exhausted limit fails with `PolicyViolation::Uri` or
 `PolicyViolation::ResourceLimit`, and a refusal by the source ends the operation's stylesheet
-reads. A resource past the document size spends no limit the other References share, so it makes
-its Reference `ReferencePolicyViolation` and verification goes on; an exhausted shared limit fails
-the verification. A `document()` resource the source reports missing is an empty node-set (XSLT 1.0 section
+reads. A resource past the document size is refused for its Reference alone: it makes that
+Reference `ReferencePolicyViolation` and verification goes on, though the octets it transferred
+are charged to the operation's external-resource total and leave less of it to later References.
+An exhausted shared limit fails the verification. A `document()` resource the source reports missing is an empty node-set (XSLT 1.0 section
 12.1), and a missing imported or included module makes its Reference `ReferenceUnavailable`
 (`TransformError::ExternalResourceUnavailable` from a standalone chain). A read resource that
 fails XML admission (for example a document type declaration while `xml.allow_internal_dtd` is

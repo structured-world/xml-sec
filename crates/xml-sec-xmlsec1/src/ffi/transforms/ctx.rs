@@ -338,6 +338,20 @@ pub(crate) unsafe fn run_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spent {
     }
 }
 
+/// The reservation of the bytes the caller added to the operation `ctx`
+/// runs, recording those its earlier parts (its `KeyInfo` reads) already
+/// read and charged, so the core does not reserve them again.
+///
+/// # Safety
+/// `ctx` is an initialized context whose operation holds the reading of the
+/// added bytes for as long as the reservation is used.
+pub(crate) unsafe fn earlier_supplied_reservation<'a>(
+    ctx: *mut XmlSecTransformCtx,
+) -> Option<&'a xml_sec::xmldsig::SuppliedReservation> {
+    // SAFETY: by the caller's contract.
+    unsafe { run_spent(ctx).supplied?.reservation() }
+}
+
 /// Takes into the run of `ctx`, the chain of an operation, what the
 /// operation has spent of its per-operation budgets and key candidates once
 /// its `KeyInfo` read or write is done, held in the pin in that `KeyInfo` context's slot
