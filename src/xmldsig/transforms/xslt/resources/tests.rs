@@ -417,6 +417,57 @@ fn work_before_a_source_panic_stays_in_the_resumed_usage() {
     );
 }
 
+// The same while compiling: the source serves module.xsl, then panics on the
+// next include. The parse of module.xsl stays spent in the usage the caller
+// resumes with, beyond a source that panics on its first include.
+#[test]
+fn compile_work_before_a_source_panic_stays_in_the_resumed_usage() {
+    const MODULE: &str = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template name="m"><m/></xsl:template></xsl:stylesheet>"#;
+    /// Serves module.xsl unless `first` panics, and panics on any other read.
+    struct ServesModule {
+        first: bool,
+    }
+    impl StylesheetResources for ServesModule {
+        fn read(
+            &self,
+            uri: &str,
+            _purpose: StylesheetResourcePurpose,
+            _most: usize,
+        ) -> Result<StylesheetResource, StylesheetResourceRefused> {
+            assert!(
+                !self.first && uri == "module.xsl",
+                "the source fails on {uri}"
+            );
+            Ok(StylesheetResource::Found(MODULE.as_bytes().to_vec()))
+        }
+    }
+    let policy = granting(EXTERNAL);
+    let unwound_usage = |first| {
+        let stylesheet = Transform::Xslt(
+            XsltStylesheet::new(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="module.xsl"/><xsl:include href="other.xsl"/><xsl:template match="/"><out/></xsl:template></xsl:stylesheet>"#,
+            )
+            .expect("a valid stylesheet"),
+        );
+        let source: Arc<dyn StylesheetResources> = Arc::new(ServesModule { first });
+        let mut spent = ChainUsage::default();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            resume(stylesheet, &policy, &mut spent, &source).map(drop)
+        }));
+        assert!(unwound.is_err(), "the source panicked");
+        spent
+    };
+    let baseline = unwound_usage(true);
+    let spent = unwound_usage(false);
+    assert_eq!(spent.external_resource_bytes, MODULE.len());
+    assert!(
+        spent.xml_parse_work_bytes >= baseline.xml_parse_work_bytes + MODULE.len(),
+        "module.xsl's parse stays spent: {} after {}",
+        spent.xml_parse_work_bytes,
+        baseline.xml_parse_work_bytes
+    );
+}
+
 // A source that refuses after transferring octets has them spent as a failed
 // read's are: the refusal stays the caller's, and the usage the operation
 // carries on with counts them, so a later read gets only what remains.

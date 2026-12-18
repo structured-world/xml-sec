@@ -519,31 +519,60 @@ pub struct ExecutionUsage {
     pub xml_base_bytes: usize,
 }
 
-/// The work an execution admitted, recorded when a panic from the caller's
+/// The work one compilation ([`ParseUsage`]) or execution
+/// ([`ExecutionUsage`]) admitted, recorded when a panic from the caller's
 /// resolver unwinds it, for a caller that catches the panic and goes on
-/// spending the allowance the execution drew on.
-#[derive(Debug, Default)]
-pub struct UnwoundUsage(std::sync::OnceLock<ExecutionUsage>);
+/// spending the allowance it drew on. A run that returns reports its work
+/// instead and records nothing here; a recorder that already holds a record
+/// is refused before the run does any work.
+#[derive(Debug)]
+pub struct UnwoundUsage<T>(std::sync::OnceLock<T>);
 
-impl UnwoundUsage {
+impl<T> Default for UnwoundUsage<T> {
+    fn default() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+}
+
+impl<T: Copy> UnwoundUsage<T> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The work the execution admitted before it unwound; `None` while no
-    /// execution recording here has unwound.
+    /// The work the run admitted before it unwound; `None` while no run
+    /// recording here has unwound.
     #[must_use]
-    pub fn get(&self) -> Option<ExecutionUsage> {
+    pub fn get(&self) -> Option<T> {
         self.0.get().copied()
     }
+
+    /// Records `usage` of a run that unwound.
+    pub(crate) fn record(&self, usage: T) {
+        // A recorder serves one run, checked before it starts.
+        self.0.get_or_init(|| usage);
+    }
+
+    /// Refuses a recorder that already holds another run's record.
+    pub(crate) fn ensure_empty(&self) -> Result<()> {
+        if self.0.get().is_some() {
+            return Err(Error::Dynamic(
+                "the unwound-usage recorder already holds another run's work".into(),
+            ));
+        }
+        Ok(())
+    }
 }
+
+/// Where a run's meter leaves its admitted work when it is dropped, read
+/// only when the run unwound.
+pub(crate) type DroppedUsage = std::sync::Arc<std::sync::OnceLock<ExecutionUsage>>;
 
 #[derive(Debug)]
 pub(crate) struct Meter {
     limits: ExecutionBudget,
-    /// Where the admitted work is recorded if the execution unwinds.
-    unwound: Option<std::sync::Arc<UnwoundUsage>>,
+    /// Where the admitted work is left when the meter is dropped.
+    dropped: Option<DroppedUsage>,
     xpath_evaluations: usize,
     xpath_operations: usize,
     extension_operations: usize,
@@ -590,11 +619,9 @@ impl BudgetKind {
 impl Drop for Meter {
     fn drop(&mut self) {
         // A resolver's panic skips the report a returning execution makes;
-        // the work admitted until then is recorded for the caller instead.
-        if let Some(unwound) = &self.unwound
-            && std::thread::panicking()
-        {
-            unwound.0.get_or_init(|| self.admitted_work());
+        // the run that owns the slot reads it only when it unwound.
+        if let Some(dropped) = &self.dropped {
+            dropped.get_or_init(|| self.admitted_work());
         }
     }
 }
@@ -605,7 +632,7 @@ impl Meter {
         ensure(BudgetKind::OwnedBytes, limits.owned_bytes, source_bytes)?;
         Ok(Self {
             limits,
-            unwound: None,
+            dropped: None,
             xpath_evaluations: 0,
             xpath_operations: 0,
             extension_operations: 0,
@@ -624,9 +651,9 @@ impl Meter {
         })
     }
 
-    /// Record the admitted work in `unwound` if the execution unwinds.
-    pub(crate) fn with_unwound(mut self, unwound: Option<std::sync::Arc<UnwoundUsage>>) -> Self {
-        self.unwound = unwound;
+    /// Leave the admitted work in `dropped` when the meter is dropped.
+    pub(crate) fn with_dropped(mut self, dropped: Option<DroppedUsage>) -> Self {
+        self.dropped = dropped;
         self
     }
 

@@ -649,6 +649,117 @@ fn an_execution_a_resolver_panic_unwinds_records_its_admitted_work() {
         },
     ));
     assert_eq!(returned.get(), None);
+    // A recorder holds one run: the one above, holding its record, is
+    // refused before another execution does any work.
+    let reused = stylesheet.execute_reported(
+        &source,
+        &Parameters::new(),
+        ExecutionEnvironment::new(Arc::new(NoResolver)).with_unwound_usage(Arc::clone(&unwound)),
+        ExecutionOptions {
+            budget: execution_budget(1 << 16),
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    assert!(
+        matches!(reused.outcome, Err(Error::Dynamic(_))),
+        "{:?}",
+        reused.outcome.map(drop)
+    );
+    assert_eq!(reused.usage, xml_sec_xslt::ExecutionUsage::default());
+    assert_eq!(unwound.get(), Some(usage));
+}
+
+#[test]
+fn an_execution_returning_while_another_panic_unwinds_records_nothing() {
+    // A destructor running during an unrelated panic executes a stylesheet
+    // that returns: its work is reported, and the recorder stays empty.
+    /// Whether the execution returned, and whether its recorder stayed empty;
+    /// asserted after the unwind, as a failed assertion in a destructor
+    /// running during one would abort.
+    static RECORDED: Mutex<Option<(bool, bool)>> = Mutex::new(None);
+    struct RunsOnDrop;
+    impl Drop for RunsOnDrop {
+        fn drop(&mut self) {
+            let stylesheet = Compiler::new(
+                Arc::new(NoResolver),
+                CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+            )
+            .compile(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/">ok</xsl:template></xsl:stylesheet>"#,
+                None,
+            )
+            .expect("stylesheet compiles");
+            let unwound = Arc::new(xml_sec_xslt::UnwoundUsage::new());
+            let reported = stylesheet.execute_reported(
+                &Document::parse("<source/>", None).expect("source parses"),
+                &Parameters::new(),
+                ExecutionEnvironment::new(Arc::new(NoResolver))
+                    .with_unwound_usage(Arc::clone(&unwound)),
+                ExecutionOptions {
+                    budget: execution_budget(1 << 16),
+                    initial_mode: None,
+                    initial_template: None,
+                },
+            );
+            *RECORDED.lock().expect("one test thread") =
+                Some((reported.outcome.is_ok(), unwound.get().is_none()));
+        }
+    }
+    let unwound = std::panic::catch_unwind(|| {
+        let _runs = RunsOnDrop;
+        panic!("an unrelated panic");
+    });
+    assert!(unwound.is_err());
+    assert_eq!(
+        *RECORDED.lock().expect("one test thread"),
+        Some((true, true))
+    );
+}
+
+#[test]
+fn a_compilation_a_resolver_panic_unwinds_records_its_parser_work() {
+    // The resolver serves a.xsl, then panics on b.xsl. The compilation
+    // returns no report; its parser work, a.xsl's parse included, is
+    // recorded where the caller asked.
+    const MODULE: &str =
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#;
+    struct ThenPanic;
+    impl Resolver for ThenPanic {
+        fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+            Ok(())
+        }
+        fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+            assert!(
+                request.uri.ends_with("a.xsl"),
+                "the resolver fails on {}",
+                request.uri
+            );
+            Ok(ResolvedResource {
+                canonical_uri: "memory:a.xsl".into(),
+                identity: ResourceIdentity("a.xsl".into()),
+                bytes: MODULE.as_bytes().to_vec(),
+                media_type: None,
+                encoding: Some("UTF-8".into()),
+            })
+        }
+    }
+    let unwound = Arc::new(xml_sec_xslt::UnwoundUsage::new());
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Compiler::new(Arc::new(ThenPanic), CompileBudget::new(1 << 20, 8, 256, 1 << 20))
+            .with_unwound_usage(Arc::clone(&unwound))
+            .compile_reported(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="a.xsl"/><xsl:include href="b.xsl"/></xsl:stylesheet>"#,
+                Some("memory:main.xsl"),
+            )
+            .outcome
+            .map(drop)
+    }));
+    assert!(panicked.is_err(), "the resolver panicked");
+    let usage = unwound
+        .get()
+        .expect("the unwound compilation recorded its work");
+    assert!(usage.parse_work_bytes >= MODULE.len(), "{usage:?}");
 }
 
 #[test]

@@ -62,7 +62,7 @@ pub struct ExecutionEnvironment<R: Resolver + 'static> {
     pub(crate) work_ceiling: usize,
     pub(crate) parse_work_bytes: usize,
     pub(crate) xml_base: super::XmlBaseBudget,
-    pub(crate) unwound: Option<Arc<super::UnwoundUsage>>,
+    pub(crate) unwound: Option<Arc<super::UnwoundUsage<super::ExecutionUsage>>>,
 }
 
 impl<R: Resolver + 'static> ExecutionEnvironment<R> {
@@ -81,9 +81,13 @@ impl<R: Resolver + 'static> ExecutionEnvironment<R> {
 
     /// Record in `unwound` the work the execution admitted if a panic from
     /// the resolver unwinds it, when no
-    /// [`Reported`](super::Reported) usage is returned.
+    /// [`Reported`](super::Reported) usage is returned. A recorder that
+    /// already holds a record is refused before the execution starts.
     #[must_use]
-    pub fn with_unwound_usage(mut self, unwound: Arc<super::UnwoundUsage>) -> Self {
+    pub fn with_unwound_usage(
+        mut self,
+        unwound: Arc<super::UnwoundUsage<super::ExecutionUsage>>,
+    ) -> Self {
         self.unwound = Some(unwound);
         self
     }

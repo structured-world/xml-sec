@@ -239,8 +239,50 @@ impl Stylesheet {
         environment: ExecutionEnvironment<R>,
         options: &ExecutionOptions,
     ) -> Reported<TransformResult, ExecutionUsage> {
+        let Some(recorder) = environment.unwound.clone() else {
+            return self.run_metered(source, parameters, environment, options, None);
+        };
+        if let Err(error) = recorder.ensure_empty() {
+            return Reported {
+                outcome: Err(error),
+                usage: ExecutionUsage::default(),
+            };
+        }
+        // The meter leaves its work here when it is dropped; it is recorded
+        // only when the run unwound, so a run that returns records nothing,
+        // also while an unrelated panic unwinds the thread.
+        let dropped = super::budget::DroppedUsage::default();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run_metered(
+                source,
+                parameters,
+                environment,
+                options,
+                Some(Arc::clone(&dropped)),
+            )
+        }));
+        match run {
+            Ok(reported) => reported,
+            Err(panic) => {
+                if let Some(usage) = dropped.get() {
+                    recorder.record(*usage);
+                }
+                std::panic::resume_unwind(panic)
+            }
+        }
+    }
+
+    /// [`Self::run_reported`], the meter leaving its work in `dropped`.
+    fn run_metered<R: Resolver + 'static>(
+        &self,
+        source: Cow<'_, Document>,
+        parameters: &Parameters,
+        environment: ExecutionEnvironment<R>,
+        options: &ExecutionOptions,
+        dropped: Option<super::budget::DroppedUsage>,
+    ) -> Reported<TransformResult, ExecutionUsage> {
         let Reported { outcome, usage } =
-            self.start_execution(source, parameters, environment, options);
+            self.start_execution(source, parameters, environment, options, dropped);
         let mut state = match outcome {
             Ok(state) => state,
             Err(error) => {
@@ -269,10 +311,11 @@ impl Stylesheet {
         parameters: &Parameters,
         environment: ExecutionEnvironment<R>,
         options: &ExecutionOptions,
+        dropped: Option<super::budget::DroppedUsage>,
     ) -> Reported<Execution<'_>, ExecutionUsage> {
         let mut meter = match Meter::new(options.budget, source.source_bytes()) {
             Ok(meter) => meter
-                .with_unwound(environment.unwound.clone())
+                .with_dropped(dropped)
                 .with_work_ceiling(environment.work_ceiling)
                 .with_parse_work(environment.parse_work_bytes)
                 .with_xml_base(environment.xml_base),
@@ -429,7 +472,13 @@ impl Stylesheet {
     ) -> Result<MeasuredTree<'_>> {
         let options = options.borrow();
         let mut state = self
-            .start_execution(Cow::Borrowed(source), parameters, environment, options)
+            .start_execution(
+                Cow::Borrowed(source),
+                parameters,
+                environment,
+                options,
+                None,
+            )
             .outcome?;
         state.run_tree(options)?;
         Ok(MeasuredTree {

@@ -48,6 +48,7 @@ pub struct Compiler<R> {
     budget: CompileBudget,
     prefix_lists: UnboundPrefixLists,
     base_components: usize,
+    unwound: Option<Arc<super::UnwoundUsage<ParseUsage>>>,
 }
 
 impl<R: Resolver> Compiler<R> {
@@ -58,7 +59,18 @@ impl<R: Resolver> Compiler<R> {
             budget,
             prefix_lists: UnboundPrefixLists::Reject,
             base_components: 0,
+            unwound: None,
         }
+    }
+
+    /// Record in `unwound` the parser work a compilation admitted if a panic
+    /// from the resolver unwinds it, when no [`Reported`] usage is returned.
+    /// A recorder that already holds a record is refused before the
+    /// compilation starts.
+    #[must_use]
+    pub fn with_unwound_usage(mut self, unwound: Arc<super::UnwoundUsage<ParseUsage>>) -> Self {
+        self.unwound = Some(unwound);
+        self
     }
 
     /// Select how unbound prefixes in namespace prefix lists are handled.
@@ -114,9 +126,17 @@ impl<R: Resolver> Compiler<R> {
                 usage: ParseUsage::default(),
             };
         }
+        if let Some(recorder) = &self.unwound
+            && let Err(error) = recorder.ensure_empty()
+        {
+            return Reported {
+                outcome: Err(error),
+                usage: ParseUsage::default(),
+            };
+        }
         let mut state = CompileState::new(self.budget, xml.len());
         state.principal_base_components = self.base_components;
-        let outcome = (|| {
+        let mut compile = || {
             state.charge_owned(decoded_workspace)?;
             self.compile_module(xml, base_uri, None, None, &mut state, 1)?;
             // The principal's semantic parse resolves its xml:base values within
@@ -132,7 +152,23 @@ impl<R: Resolver> Compiler<R> {
             };
             let principal_base_uri = clone_compile_string(base_uri, &mut state)?;
             Ok((principal_document, principal_base_uri))
-        })();
+        };
+        let outcome = match &self.unwound {
+            None => compile(),
+            // A resolver's panic skips the report below; the parser work the
+            // compilation admitted until then is recorded for the caller, and
+            // only for a compilation that unwound.
+            Some(recorder) => {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut compile)) {
+                    Ok(outcome) => outcome,
+                    Err(panic) => {
+                        drop(compile);
+                        recorder.record(state.parse_work.usage());
+                        std::panic::resume_unwind(panic)
+                    }
+                }
+            }
+        };
         let usage = state.parse_work.usage();
         let outcome = outcome.and_then(|(principal_document, principal_base_uri)| {
             let mut stylesheet = state.finish()?;
