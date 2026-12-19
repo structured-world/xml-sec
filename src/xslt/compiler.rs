@@ -611,13 +611,7 @@ impl<R: Resolver> Compiler<R> {
                 effective_base,
                 purpose,
             )))?;
-        // The module's octets are held to what is left of the stylesheet size
-        // and of the workspace before the resolver transfers them.
-        let most_bytes = state
-            .budget
-            .stylesheet_bytes
-            .saturating_sub(state.stylesheet_bytes)
-            .min(state.remaining_owned_bytes());
+        let most_bytes = state.module_offer();
         let resolved = match self.resolver.resolve(
             super::ResolveRequest::new(resource_href, effective_base, purpose)
                 .holding_at_most(most_bytes),
@@ -628,20 +622,7 @@ impl<R: Resolver> Compiler<R> {
                 return Err(error);
             }
         };
-        // A response past the offer is refused whatever its identity: one the
-        // operation already read under another URI is held to it too.
-        if resolved.bytes.len() > most_bytes {
-            state.release_owned(request_owned_bytes);
-            state.check_stylesheet(resolved.bytes.len())?;
-            return Err(Error::Budget {
-                kind: BudgetKind::OwnedBytes,
-                limit: state.budget.owned_bytes,
-                actual: state
-                    .owned_bytes
-                    .saturating_add(state.xpath_owned_bytes.get())
-                    .saturating_add(resolved.bytes.len()),
-            });
-        }
+        state.admit_offered(resolved.bytes.len(), most_bytes, request_owned_bytes)?;
         self.resolver.authorize(super::ResourceAccess::Retained {
             request: super::ResolveRequest::new(resource_href, effective_base, purpose),
             identity: &resolved.identity,
@@ -2577,6 +2558,39 @@ impl CompileState {
             self.stylesheet_bytes,
         )
     }
+    /// The most octets a module may be read with: what is left of the
+    /// stylesheet size and of the workspace before the resolver transfers it.
+    fn module_offer(&self) -> usize {
+        self.budget
+            .stylesheet_bytes
+            .saturating_sub(self.stylesheet_bytes)
+            .min(self.remaining_owned_bytes())
+    }
+
+    /// Refuses a response of `bytes` past `offered`, whatever its identity:
+    /// one the operation already read under another URI is held to its
+    /// offer too. A refusal releases the request's `request_owned_bytes`.
+    fn admit_offered(
+        &mut self,
+        bytes: usize,
+        offered: usize,
+        request_owned_bytes: usize,
+    ) -> Result<()> {
+        if bytes <= offered {
+            return Ok(());
+        }
+        self.release_owned(request_owned_bytes);
+        self.check_stylesheet(bytes)?;
+        Err(Error::Budget {
+            kind: BudgetKind::OwnedBytes,
+            limit: self.budget.owned_bytes,
+            actual: self
+                .owned_bytes
+                .saturating_add(self.xpath_owned_bytes.get())
+                .saturating_add(bytes),
+        })
+    }
+
     fn check_stylesheet(&self, amount: usize) -> Result<()> {
         ensure(
             BudgetKind::StylesheetBytes,

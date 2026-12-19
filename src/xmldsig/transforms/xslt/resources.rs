@@ -232,6 +232,22 @@ impl Access {
     }
 }
 
+/// The outcome of a read of `uri` that gave no resource after transferring
+/// `read` octets, the engine having offered `offered`: a miss within the
+/// offer selects nothing; past it the read is refused for the engine's
+/// workspace, its octets charged all the same. A found resource past the
+/// offer the engine refuses as it charges the bytes.
+fn missing(read: usize, offered: usize, uri: String) -> Error {
+    if read > offered {
+        return Error::Budget {
+            kind: crate::xslt::BudgetKind::OwnedBytes,
+            limit: offered,
+            actual: read,
+        };
+    }
+    Error::ResourceNotFound { uri }
+}
+
 impl Resolver for Access {
     /// The operation's XML input rules over a resource's decoded text, run
     /// within what the engine still has: its parser work, which the engine
@@ -442,18 +458,7 @@ impl Resolver for Access {
             return Err(denied());
         }
         let Some(bytes) = bytes else {
-            // A failed read past what the engine could hold is refused for
-            // its workspace, its octets charged above; only a miss within the
-            // offer selects nothing. A found resource past it the engine
-            // refuses as it charges the bytes.
-            if read > request.most_bytes {
-                return Err(Error::Budget {
-                    kind: crate::xslt::BudgetKind::OwnedBytes,
-                    limit: request.most_bytes,
-                    actual: read,
-                });
-            }
-            return Err(Error::ResourceNotFound { uri });
+            return Err(missing(read, request.most_bytes, uri));
         };
         Ok(ResolvedResource {
             canonical_uri: uri.clone(),

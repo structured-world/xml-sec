@@ -1193,3 +1193,54 @@ fn a_refused_retrieval_class_fails_as_verification_does() {
         "{error:?}"
     );
 }
+
+#[cfg(feature = "xmldsig-sign")]
+#[test]
+fn a_signing_continuation_preflights_only_the_supplied_bytes_left_unread() {
+    // An earlier part of the operation read the three supplied octets and
+    // left two of a five-octet total: the signing that continues it, which
+    // reads nothing more, holds only the unread resources to that remainder,
+    // with or without XSLT in the build.
+    use xml_sec::c14n::{C14nAlgorithm, C14nMode};
+    use xml_sec::policy::SigningPolicy;
+    use xml_sec::xmldsig::{
+        DigestAlgorithm, HmacSigningKey, ReferenceBuilder, SignContext, SignatureAlgorithm,
+        SignatureBuilder, SigningError, SuppliedReservation, Transform,
+    };
+    let supplied = BTreeMap::from([("urn:read".to_owned(), b"abc".to_vec())]);
+    let builder = SignatureBuilder::new(
+        C14nAlgorithm::new(C14nMode::Exclusive1_0, false),
+        SignatureAlgorithm::HmacSha256,
+    )
+    .add_reference(
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("")
+            .transform(Transform::Enveloped),
+    );
+    let signing_key = HmacSigningKey::new(vec![7; 32]).expect("an HMAC key");
+    let mut signing = SigningPolicy::default();
+    signing.resources.max_external_resource_total_bytes = 2;
+    let read = SuppliedReservation::reserving(&supplied);
+    read.release("urn:read");
+    SignContext::new(&signing_key)
+        .policy(signing.clone())
+        .external_resources(&supplied)
+        .supplied_read_in(&read)
+        .sign_with_builder("<root/>", &builder)
+        .expect("the read resource was charged by the earlier part");
+    // A resource the earlier part did not read still counts toward it.
+    let unread = SuppliedReservation::reserving(&supplied);
+    let error = SignContext::new(&signing_key)
+        .policy(signing)
+        .external_resources(&supplied)
+        .supplied_read_in(&unread)
+        .sign_with_builder("<root/>", &builder)
+        .expect_err("the unread resource is past the remainder");
+    assert!(
+        matches!(
+            error,
+            SigningError::Policy(PolicyViolation::ResourceLimit { .. })
+        ),
+        "{error:?}"
+    );
+}

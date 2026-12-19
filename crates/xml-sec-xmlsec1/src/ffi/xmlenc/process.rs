@@ -2220,6 +2220,22 @@ unsafe fn remaining_decryption_policy(
     left.then_some(policy)
 }
 
+/// Keeps a failed `CipherReference` read charged: the octets it
+/// `transferred` join the run's, and a limit that refused it ends the
+/// operation's reads.
+///
+/// # Safety
+/// `transforms` is an initialized context.
+unsafe fn charge_failed_read(
+    transforms: *mut crate::ffi::transforms::XmlSecTransformCtx,
+    (octets, refused_by): (usize, Option<crate::ffi::transforms::ctx::Limit>),
+) {
+    // SAFETY: by the caller's contract.
+    let run = unsafe { run_budget(transforms) };
+    run.external_resources += octets;
+    run.refused_by = run.refused_by.or(refused_by);
+}
+
 unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut XmlSecBuffer {
     let here = here!("xmlSecEncCtxDecryptToBuffer");
     // The revision the key was read under (`read_method_and_key`).
@@ -2269,24 +2285,17 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     let Some(read) = (unsafe {
         cipher_reference_resources(ctx, node, &pinned, (&document, supplied), &mut transferred)
     }) else {
-        // A failed read stays charged, and a limit that refused it ends the
-        // operation's reads.
         // SAFETY: the context's own transform context.
-        let run = unsafe { run_budget(&raw mut ctx.transform_ctx) };
-        run.external_resources += transferred.0;
-        run.refused_by = run.refused_by.or(transferred.1);
+        unsafe { charge_failed_read(&raw mut ctx.transform_ctx, transferred) };
         errors::internal(here, std::ptr::null(), c"xmlSecTransformCtxUriExecute");
         return std::ptr::null_mut();
     };
     let read = match read.into_keyed(&document, &policy.resources) {
         Ok(keyed) => keyed,
         Err(error) => {
-            // The read transferred its octets before keying failed: they
-            // stay charged, as a failed read's do.
+            // The read transferred its octets before keying failed.
             // SAFETY: the context's own transform context.
-            let run = unsafe { run_budget(&raw mut ctx.transform_ctx) };
-            run.external_resources += transferred.0;
-            run.refused_by = run.refused_by.or(transferred.1);
+            unsafe { charge_failed_read(&raw mut ctx.transform_ctx, transferred) };
             errors::invalid_data(here, std::ptr::null(), &error);
             return std::ptr::null_mut();
         }

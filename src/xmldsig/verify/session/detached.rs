@@ -571,7 +571,7 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
         // refused; an unavailable one no payload can complete keeps its result.
         let mut awaiting = self.work.vector();
         if completion == DetachedCompletion::FailFast {
-            for target in self.detached_targets(DetachedCompletion::Complete)?.iter() {
+            for target in &self.detached_targets(DetachedCompletion::Complete)? {
                 awaiting.try_push((target.signature, target.set, target.ordinal))?;
             }
         }

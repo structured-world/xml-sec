@@ -2075,7 +2075,7 @@ pub struct ReadsEnded {
 /// for all of them.
 #[derive(Clone, Default)]
 pub struct SuppliedReservation {
-    #[cfg(feature = "xslt")]
+    #[cfg(feature = "std")]
     pub(crate) shared: Option<super::uri::SharedReservation>,
 }
 
@@ -2108,20 +2108,18 @@ impl SuppliedReservation {
     #[must_use]
     pub fn reserving(
         #[cfg_attr(
-            not(feature = "xslt"),
-            expect(unused_variables, reason = "only stylesheet reads keep a reservation")
+            not(feature = "std"),
+            expect(unused_variables, reason = "an alloc-only build keeps no reservation")
         )]
         resources: &BTreeMap<String, Vec<u8>>,
     ) -> Self {
-        #[cfg(feature = "xslt")]
-        {
-            let budget = super::uri::ExternalResourceBudget::default();
-            budget.reserve_supplied(resources);
-            Self {
-                shared: Some(budget.reservation()),
-            }
-        }
-        #[cfg(not(feature = "xslt"))]
+        #[cfg(feature = "std")]
+        return Self {
+            shared: Some(alloc::sync::Arc::new(std::sync::Mutex::new(
+                super::uri::Reservation::of(resources),
+            ))),
+        };
+        #[cfg(not(feature = "std"))]
         Self::default()
     }
 
@@ -2130,21 +2128,21 @@ impl SuppliedReservation {
     pub fn release(
         &self,
         #[cfg_attr(
-            not(feature = "xslt"),
-            expect(unused_variables, reason = "only stylesheet reads keep a reservation")
+            not(feature = "std"),
+            expect(unused_variables, reason = "an alloc-only build keeps no reservation")
         )]
         key: &str,
     ) {
-        #[cfg(feature = "xslt")]
+        #[cfg(feature = "std")]
         if let Some(shared) = &self.shared {
             super::uri::release_reserved(shared, key);
         }
     }
 
     /// Whether a part of the operation read the supplied resource `key`, so
-    /// its octets were charged there. Only stylesheet reads keep a
-    /// reservation, so a build without XSLT records none.
-    #[cfg(all(feature = "xslt", feature = "xmldsig-sign"))]
+    /// its octets were charged there: a stylesheet's read records it, and so
+    /// does the caller's [`Self::release`] of a read made outside the chains.
+    #[cfg(feature = "xmldsig-sign")]
     pub(crate) fn was_read(&self, key: &str) -> bool {
         self.shared
             .as_ref()
@@ -2154,7 +2152,7 @@ impl SuppliedReservation {
     /// The octets still reserved.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        #[cfg(feature = "xslt")]
+        #[cfg(feature = "std")]
         if let Some(shared) = &self.shared {
             return super::uri::reserved_bytes(shared);
         }
@@ -2165,12 +2163,12 @@ impl SuppliedReservation {
 /// Two parts hold the same reservation when they share it.
 impl PartialEq for SuppliedReservation {
     fn eq(&self, other: &Self) -> bool {
-        #[cfg(feature = "xslt")]
+        #[cfg(feature = "std")]
         return match (&self.shared, &other.shared) {
             (Some(left), Some(right)) => alloc::sync::Arc::ptr_eq(left, right),
             (left, right) => left.is_none() && right.is_none(),
         };
-        #[cfg(not(feature = "xslt"))]
+        #[cfg(not(feature = "std"))]
         {
             let _ = other;
             true
@@ -2235,7 +2233,7 @@ impl XsltUsage {
 
     /// What was spent after `earlier`, a usage this one continued from kind
     /// by kind, so each count is at least the earlier one.
-    #[cfg(feature = "xmlenc")]
+    #[cfg(all(feature = "xmlenc", feature = "xslt"))]
     pub(crate) fn since(&self, earlier: &Self) -> Self {
         let mut work = [0; XSLT_WORK_COUNTERS];
         for (part, (total, earlier)) in work.iter_mut().zip(self.work.iter().zip(&earlier.work)) {

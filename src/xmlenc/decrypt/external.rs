@@ -89,7 +89,7 @@ impl DecryptContext<'_> {
             };
             let recipients = Recipients::of_resolver(self.resolver);
             let references = self
-                .cipher_references(operation.policy(), &gate, recipients, None)?
+                .cipher_references(&operation, &gate, recipients)?
                 .listing();
             operation.run(plan.document, || Ok::<_, XmlEncError>(()))?;
             operation.run(plan.ciphertext, || {

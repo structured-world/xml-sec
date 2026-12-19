@@ -698,46 +698,6 @@ fn a_supplied_resource_a_stylesheet_reads_is_counted_once() {
 }
 
 #[test]
-fn a_signing_continuation_preflights_only_the_supplied_bytes_left_unread() {
-    // An earlier part of the operation read the three supplied octets and
-    // left two of a five-octet total: the signing that continues it, which
-    // reads nothing more, holds only the unread resources to that remainder.
-    use xml_sec::xmldsig::{HmacSigningKey, SuppliedReservation};
-    let supplied = std::collections::BTreeMap::from([("urn:read".to_owned(), b"abc".to_vec())]);
-    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
-        .add_reference(
-            ReferenceBuilder::new(DigestAlgorithm::Sha256)
-                .uri("")
-                .transform(Transform::Enveloped),
-        );
-    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
-    let mut signing = SigningPolicy::default();
-    signing.resources.max_external_resource_total_bytes = 2;
-    let read = SuppliedReservation::reserving(&supplied);
-    read.release("urn:read");
-    SignContext::new(&signing_key)
-        .policy(signing.clone())
-        .external_resources(&supplied)
-        .supplied_read_in(&read)
-        .sign_with_builder(ITEMS, &builder)
-        .expect("the read resource was charged by the earlier part");
-    // A resource the earlier part did not read still counts toward it.
-    let unread = SuppliedReservation::reserving(&supplied);
-    let error = policy_error(
-        SignContext::new(&signing_key)
-            .policy(signing)
-            .external_resources(&supplied)
-            .supplied_read_in(&unread)
-            .sign_with_builder(ITEMS, &builder)
-            .expect_err("the unread resource is past the remainder"),
-    );
-    assert!(
-        matches!(error, PolicyViolation::ResourceLimit { .. }),
-        "{error:?}"
-    );
-}
-
-#[test]
 fn an_oversized_read_of_a_supplied_resource_reports_its_octets_once() {
     // The operation reserves the supplied names.xml; the stylesheet source
     // gives a longer names.xml, past the total. The refusal reports what the

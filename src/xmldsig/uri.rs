@@ -638,13 +638,16 @@ pub(crate) struct ExternalResourceBudget {
     reservation: SharedReservation,
 }
 
-/// The [`Reservation`] an operation shares with the resolvers of its
-/// stylesheets, which the XSLT engine requires to be shareable.
-#[cfg(feature = "xslt")]
+/// The [`Reservation`] the parts of an operation share, and with the
+/// resolvers of its stylesheets, which the XSLT engine requires to be
+/// shareable. A build without XSLT keeps one for the caller's own record of
+/// the resources an earlier part read ([`super::SuppliedReservation`]).
+// no-std: spin::Mutex
+#[cfg(feature = "std")]
 pub(crate) type SharedReservation = alloc::sync::Arc<std::sync::Mutex<Reservation>>;
 
 /// Releases `key` from `shared`, the first time only.
-#[cfg(feature = "xslt")]
+#[cfg(feature = "std")]
 pub(crate) fn release_reserved(shared: &SharedReservation, key: &str) {
     // A poisoned lock only follows a panic, which the reservation's updates
     // never leave half done.
@@ -676,7 +679,7 @@ pub(crate) fn release_read_by(shared: &SharedReservation, part: &SharedReservati
 }
 
 /// Whether `shared` records the supplied resource `key` as read.
-#[cfg(all(feature = "xslt", feature = "xmldsig-sign"))]
+#[cfg(feature = "xmldsig-sign")]
 pub(crate) fn was_released(shared: &SharedReservation, key: &str) -> bool {
     // A poisoned lock only follows a panic, which the reservation's updates
     // never leave half done.
@@ -688,7 +691,7 @@ pub(crate) fn was_released(shared: &SharedReservation, key: &str) -> bool {
 }
 
 /// The octets `shared` still holds.
-#[cfg(feature = "xslt")]
+#[cfg(feature = "std")]
 pub(crate) fn reserved_bytes(shared: &SharedReservation) -> usize {
     // A poisoned lock only follows a panic, which the reservation's updates
     // never leave half done.
@@ -701,7 +704,7 @@ pub(crate) fn reserved_bytes(shared: &SharedReservation) -> usize {
 /// Octets supplied up front that the operation has not charged yet: they are
 /// its input from the start, so a stylesheet reads within what they leave of
 /// the total.
-#[cfg(feature = "xslt")]
+#[cfg(feature = "std")]
 #[derive(Clone, Default)]
 pub(crate) struct Reservation {
     /// The octets of the pending resources.
@@ -715,8 +718,28 @@ pub(crate) struct Reservation {
     released: alloc::collections::BTreeSet<String>,
 }
 
-#[cfg(feature = "xslt")]
+#[cfg(feature = "std")]
 impl Reservation {
+    /// The reservation of `resources`, supplied up front, none read yet.
+    pub(crate) fn of(resources: &BTreeMap<String, Vec<u8>>) -> Self {
+        // A map past the total is refused before it is used; a reservation
+        // past it leaves no room, so it may stop at the largest value.
+        let reserved = resources
+            .values()
+            .fold(0_usize, |sum, bytes| sum.saturating_add(bytes.len()));
+        // The keys are copied once per operation: the reservation is shared
+        // across the parts and resolvers of the operation and borrows no map.
+        let pending = resources
+            .iter()
+            .map(|(key, bytes)| (key.clone(), bytes.len()))
+            .collect();
+        Self {
+            reserved,
+            pending,
+            released: alloc::collections::BTreeSet::new(),
+        }
+    }
+
     /// Moves the supplied resource `key`, now read, out of the reservation,
     /// the first time only.
     pub(crate) fn release(&mut self, key: &str) {
@@ -732,6 +755,7 @@ impl Reservation {
 
     /// Releases every resource `earlier` records as read, for a part of the
     /// operation that reserved the bytes again.
+    #[cfg(feature = "xslt")]
     pub(crate) fn release_read_in(&mut self, earlier: &Self) {
         for key in &earlier.released {
             self.release(key);
@@ -739,6 +763,7 @@ impl Reservation {
     }
 
     /// The reserved octets held for resources other than `key`.
+    #[cfg(feature = "xslt")]
     pub(crate) fn held_beside(&self, key: &str) -> usize {
         let own = self.pending.get(key).copied().unwrap_or(0);
         // The reservation holds `key` unless it stopped at the largest value,
@@ -981,24 +1006,8 @@ impl ExternalResourceBudget {
     /// total: they are charged as they are read.
     #[cfg(feature = "xslt")]
     pub(crate) fn reserve_supplied(&self, resources: &BTreeMap<String, Vec<u8>>) {
-        // A map past the total is refused before it is used; a reservation
-        // past it leaves no room, so it may stop at the largest value.
-        let supplied = resources
-            .values()
-            .fold(0_usize, |sum, bytes| sum.saturating_add(bytes.len()));
-        // The keys are copied once per operation: the budget is shared across
-        // the resolvers of the operation and borrows no map.
-        let pending = resources
-            .iter()
-            .map(|(key, bytes)| (key.clone(), bytes.len()))
-            .collect();
-        self.with_reservation(|reservation| {
-            *reservation = Reservation {
-                reserved: supplied,
-                pending,
-                released: alloc::collections::BTreeSet::new(),
-            };
-        });
+        let supplied = Reservation::of(resources);
+        self.with_reservation(|reservation| *reservation = supplied);
     }
 
     /// Releases the supplied resources an earlier part of the operation read,

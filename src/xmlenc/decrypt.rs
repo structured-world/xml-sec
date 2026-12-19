@@ -1460,21 +1460,16 @@ impl<'a> DecryptContext<'a> {
     /// `policy` through `gate`.
     fn cipher_references<'r>(
         &'r self,
-        policy: &'r crate::policy::DecryptionPolicy,
+        operation: &'r DecryptionExecution,
         gate: &'r dyn super::cipher_reference::ReferenceOperationGate,
         recipients: Recipients,
-        #[cfg_attr(
-            not(feature = "xslt"),
-            expect(unused_variables, reason = "only stylesheets continue an operation")
-        )]
-        budgets: Option<&'r DecryptionOperationBudgets>,
     ) -> Result<super::CipherReferenceContext<'r>, XmlEncError> {
         #[cfg(feature = "xslt")]
-        let continues = budgets.and_then(|budgets| budgets.continues.as_ref());
+        let continues = operation.budgets().continues.as_ref();
         #[cfg(not(feature = "xslt"))]
         let continues = None;
         let references = super::CipherReferenceContext::new(
-            policy,
+            operation.policy(),
             self.external_resources,
             self.xml_backend,
             self.id_attributes,
@@ -1490,9 +1485,7 @@ impl<'a> DecryptContext<'a> {
         .with_supplied_read_in(continues.or(self.supplied_read_in));
         // The stylesheets count on from what the earlier parts spent.
         #[cfg(feature = "xslt")]
-        if let Some(budgets) = budgets {
-            references.resume_xslt(&budgets.xslt_before)?;
-        }
+        references.resume_xslt(&operation.budgets().xslt_before)?;
         Ok(references)
     }
 
@@ -1522,12 +1515,7 @@ impl<'a> DecryptContext<'a> {
             ciphertext: plan_nodes.ciphertext,
         };
         let recipients = Recipients::of_resolver(self.resolver);
-        let reference_context = self.cipher_references(
-            operation.policy(),
-            &reference_gate,
-            recipients,
-            Some(operation.budgets()),
-        )?;
+        let reference_context = self.cipher_references(&operation, &reference_gate, recipients)?;
         // Recorded even when a caller's source panics through the decryption.
         let recording = RecordSpentOnDrop(&operation, &reference_context);
         let output = (|| {

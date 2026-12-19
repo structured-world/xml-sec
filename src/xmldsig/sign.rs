@@ -2200,15 +2200,12 @@ impl<'a> SignContext<'a> {
         document.validate_operation_policy(self.policy.xml, &self.policy.resources)?;
         if let Some(resources) = self.external_resources {
             // A continuation's total is what the earlier part left, which
-            // already holds the supplied octets that part read. Only
-            // stylesheet reads keep a reservation, so without XSLT none was.
-            #[cfg(feature = "xslt")]
+            // already holds the supplied octets that part read, whether a
+            // stylesheet's read or the caller's release recorded them.
             let read_earlier = |key: &str| {
                 self.supplied_read_in
                     .is_some_and(|reservation| reservation.was_read(key))
             };
-            #[cfg(not(feature = "xslt"))]
-            let read_earlier = |_: &str| false;
             validate_external_resource_map(
                 resources,
                 self.policy.resources.max_external_resource_bytes,
