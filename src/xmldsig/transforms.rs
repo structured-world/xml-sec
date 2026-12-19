@@ -2148,7 +2148,8 @@ impl SuppliedReservation {
     ///
     /// # Examples
     ///
-    /// ```
+    #[cfg_attr(feature = "std", doc = "```")]
+    #[cfg_attr(not(feature = "std"), doc = "```ignore")]
     /// use std::collections::BTreeMap;
     /// use xml_sec::xmldsig::SuppliedReservation;
     ///

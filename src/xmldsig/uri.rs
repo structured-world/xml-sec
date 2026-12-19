@@ -761,6 +761,7 @@ impl Reservation {
 
     /// Releases every resource `earlier` records as read, for a part of the
     /// operation that reserved the bytes again.
+    #[cfg(any(feature = "xmldsig-sign", feature = "xslt", feature = "xmlenc"))]
     pub(crate) fn release_read_in(&mut self, earlier: &Self) {
         for key in &earlier.released {
             self.release(key);
@@ -1036,7 +1037,7 @@ impl ExternalResourceBudget {
     /// Releases the supplied resources an earlier part of the operation read,
     /// as its reservation `earlier` records them: their octets were charged
     /// there, so reserving them again would count them twice.
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", any(feature = "xmldsig-sign", feature = "xslt")))]
     pub(crate) fn release_read_earlier(&self, earlier: &SharedReservation) {
         // Sharing one reservation, the parts already agree.
         if alloc::sync::Arc::ptr_eq(earlier, self.shared()) {
