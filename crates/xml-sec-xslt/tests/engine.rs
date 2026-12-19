@@ -9438,6 +9438,44 @@ fn each_row_of_a_dynamic_map_builds_its_own_extension_values() {
     assert_eq!(result.serialized.bytes, b"2:ab");
 }
 
+#[test]
+fn every_nested_evaluation_waiting_for_a_function_keeps_its_call() {
+    // Two dynamic evaluations of one expression (two dyn:map rows, or two
+    // dyn:evaluate calls) each call a stylesheet function that has not run
+    // yet. The second must not drop the call the first waits for: each
+    // call runs once and every row or evaluation gets its result.
+    let header = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:str="http://exslt.org/strings" xmlns:dyn="http://exslt.org/dynamic" extension-element-prefixes="func dyn"><func:function name="my:id"><xsl:param name="s"/><xsl:message>called</xsl:message><func:result select="$s"/></func:function><func:function name="my:count"><xsl:param name="n"/><xsl:message>called</xsl:message><func:result select="count($n)"/></func:function><xsl:output method="text"/><xsl:template match="/">"#;
+    for (body, expected, calls) in [
+        (
+            r#"<xsl:for-each select="dyn:map(root/item, &quot;str:split(my:id(string(.)), ' ')&quot;)"><xsl:value-of select="."/></xsl:for-each>"#,
+            &b"ab"[..],
+            2,
+        ),
+        (
+            r#"<xsl:value-of select="dyn:evaluate(&quot;my:count(str:split('a b', ' '))&quot;) + dyn:evaluate(&quot;my:count(str:split('c d e', ' '))&quot;)"/>"#,
+            &b"5"[..],
+            2,
+        ),
+    ] {
+        let stylesheet = compile(&format!("{header}{body}</xsl:template></xsl:stylesheet>"));
+        let source = Document::parse("<root><item>a</item><item>b</item></root>", None)
+            .expect("source parses");
+        let reported = stylesheet.execute_reported(
+            &source,
+            &Parameters::new(),
+            ExecutionEnvironment::new(Arc::new(NoResolver)),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        );
+        let result = reported.outcome.expect("the evaluation completes");
+        assert_eq!(result.serialized.bytes, expected, "{body}");
+        assert_eq!(reported.usage.messages, calls, "each call ran once: {body}");
+    }
+}
+
 /// Serves `<d/>` for every URI and records the order of the reads.
 #[derive(Default)]
 struct OrderRecordingResolver {
@@ -9539,12 +9577,29 @@ fn a_later_groups_failure_reads_nothing_an_earlier_group_queued() {
     // Without the failing group the read is made: the predicate reaches it.
     let (outcome, reads) = run(r#"<root><g><i h="r.xml"/></g></root>"#);
     assert_eq!((outcome.ok(), reads), (Some(b"1".to_vec()), 1));
+    // The failing group alone, with nothing waiting, gives the type error
+    // the combined runs must report.
+    let (alone, reads) = run(r#"<root><g><i f="x"/></g></root>"#);
+    assert_eq!(reads, 0);
+    let expected = match alone {
+        Err(error @ Error::Dynamic(_)) => error.to_string(),
+        alone => panic!("the type error alone: {alone:?}"),
+    };
     for xml in [
         r#"<root><g><i h="r.xml"/></g><g><i f="x"/></g></root>"#,
         r#"<root><g><i f="x"/></g><g><i h="r.xml"/></g></root>"#,
     ] {
         let (outcome, reads) = run(xml);
-        assert!(outcome.is_err(), "the type error is the outcome: {xml}");
+        match outcome {
+            Err(error @ Error::Dynamic(_)) => {
+                assert_eq!(
+                    error.to_string(),
+                    expected,
+                    "the type error is the outcome: {xml}"
+                );
+            }
+            outcome => panic!("the type error is the outcome: {xml}: {outcome:?}"),
+        }
         assert_eq!(reads, 0, "a failed evaluation reads nothing: {xml}");
     }
 }

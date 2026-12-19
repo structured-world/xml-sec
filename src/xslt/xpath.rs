@@ -995,11 +995,20 @@ impl DeferredXPathValue {
 impl CustomCallSession {
     /// Starts an attempt replaying the completed calls from `from`: the start
     /// for an expression, the position a nested evaluation was entered at
-    /// for one evaluated inside it.
-    fn begin_attempt(&self, from: usize) {
+    /// for one evaluated inside it. The call waiting goes back to `waiting`:
+    /// none for an expression, and for a nested evaluation the one the
+    /// enclosing attempt waited for when it entered, which an earlier
+    /// dynamic evaluation of that attempt (an earlier dyn:map row) left and
+    /// which must still run.
+    fn begin_attempt(&self, from: usize, waiting: Option<Rc<DeferredCustomCall>>) {
         let mut state = self.state.borrow_mut();
         state.release_replays(from);
-        state.pending = None;
+        state.pending = waiting;
+    }
+
+    /// The call this attempt waits for, if any.
+    fn waiting(&self) -> Option<Rc<DeferredCustomCall>> {
+        self.state.borrow().pending.clone()
     }
 
     /// Whether a call of this attempt waits for its result.
@@ -1923,13 +1932,15 @@ impl Evaluator {
     ) -> Result<XPathValue> {
         // A dynamic evaluation runs inside an attempt of the expression that
         // called it, so its attempts replay from where it was entered.
-        let entry = match custom_calls {
-            Some(custom_calls) if self.dynamic_evaluation_depth > 0 => custom_calls.replayed(),
-            _ => 0,
+        let (entry, waiting) = match custom_calls {
+            Some(custom_calls) if self.dynamic_evaluation_depth > 0 => {
+                (custom_calls.replayed(), custom_calls.waiting())
+            }
+            _ => (0, None),
         };
         loop {
             if let Some(custom_calls) = custom_calls {
-                custom_calls.begin_attempt(entry);
+                custom_calls.begin_attempt(entry, waiting.clone());
             }
             let prepared = match self.prepare_extension_calls(
                 expression,
