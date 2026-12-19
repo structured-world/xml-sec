@@ -671,8 +671,11 @@ impl TransformExecutionBudget {
 
     /// Starts the stylesheets' allowance from what an earlier part of the
     /// operation spent, kind by kind.
-    #[cfg(all(feature = "xslt", feature = "xmlenc"))]
-    pub(crate) fn resume_xslt(&self, spent: &XsltUsage) -> Result<(), TransformError> {
+    #[cfg(feature = "xslt")]
+    pub(crate) fn resume_xslt(
+        &self,
+        spent: &XsltUsage,
+    ) -> Result<(), crate::policy::PolicyViolation> {
         self.xslt.resume(spent)
     }
 

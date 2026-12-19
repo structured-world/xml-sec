@@ -541,7 +541,7 @@ impl<'a> CipherReferenceContext<'a> {
     pub(super) fn resume_xslt(
         &self,
         spent: &crate::xmldsig::XsltUsage,
-    ) -> Result<(), crate::xmldsig::TransformError> {
+    ) -> Result<(), crate::policy::PolicyViolation> {
         self.transforms.resume_xslt(spent)
     }
 

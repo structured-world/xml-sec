@@ -1397,14 +1397,11 @@ impl Allowance {
 
     /// Starts this allowance from what an earlier part of the operation
     /// spent, kind by kind, so each kind keeps its own total across parts.
-    pub(crate) fn resume(&self, spent: &super::XsltUsage) -> Result<(), TransformError> {
-        let refuse = |resource, maximum, actual| -> TransformError {
-            PolicyViolation::ResourceLimit {
-                resource,
-                maximum,
-                actual,
-            }
-            .into()
+    pub(crate) fn resume(&self, spent: &super::XsltUsage) -> Result<(), PolicyViolation> {
+        let refuse = |resource, maximum, actual| PolicyViolation::ResourceLimit {
+            resource,
+            maximum,
+            actual,
         };
         let work = spent.work();
         if work > self.max_work {

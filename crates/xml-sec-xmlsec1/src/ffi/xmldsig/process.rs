@@ -393,11 +393,18 @@ unsafe fn run_operation(
             );
             return -1;
         }
-        // The core's run is the rest of the operation the key read began.
+        // The core's run is the rest of the operation the key read began. A
+        // verification is handed the run's XSLT usage kind by kind
+        // (`verify_with`), so its XSLT limits stay whole; a signing counts
+        // its own from zero within what the most-spent kind left.
+        let xslt = match &policies {
+            OperationPolicies::Verify(_) => crate::ffi::transforms::ctx::XsltCarry::ResumedByKind,
+            OperationPolicies::Sign(_) => crate::ffi::transforms::ctx::XsltCarry::Reduced,
+        };
         if !leave_unspent(
             &raw mut ctx.transform_ctx,
             policies.resources_mut(),
-            crate::ffi::transforms::ctx::XsltCarry::Reduced,
+            xslt,
             here!("xmlSecDSigCtxProcessSignatureNode"),
         ) {
             return -1;
@@ -1673,6 +1680,10 @@ unsafe fn verify_with(
             Arc::clone(reads_stopped),
         )
     };
+    // The verification's stylesheets count on from the XSLT work the
+    // operation's KeyInfo read spent, kind by kind.
+    // SAFETY: the context's own transform context.
+    let xslt = unsafe { crate::ffi::transforms::ctx::run_spent(&raw mut ctx.transform_ctx) }.xslt;
     let mut context = VerifyContext::new()
         .shared_policy(policy)
         .key(key)
@@ -1681,6 +1692,7 @@ unsafe fn verify_with(
         .stylesheet_resources(&stylesheets)
         // How the operation's KeyInfo read ended its reads carries on here.
         .reads_ended(ended)
+        .xslt_spent(xslt)
         .keep_inputs(kept);
     if !callers.is_empty() {
         context = context.caller_transforms(&callers);

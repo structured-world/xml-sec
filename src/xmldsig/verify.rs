@@ -746,6 +746,10 @@ pub struct VerifyContext<'a> {
     caller_transforms: Option<&'a dyn super::caller::CallerTransforms>,
     stylesheet_resources: Option<&'a Arc<dyn super::StylesheetResources>>,
     reads_ended: super::ReadsEnded,
+    /// The stylesheets' work an earlier part of the operation spent, which
+    /// this verification's stylesheets count on from kind by kind.
+    #[cfg(feature = "xslt")]
+    xslt_spent: super::XsltUsage,
 }
 
 impl<'a> VerifyContext<'a> {
@@ -776,6 +780,8 @@ impl<'a> VerifyContext<'a> {
             caller_transforms: None,
             stylesheet_resources: None,
             reads_ended: super::ReadsEnded::default(),
+            #[cfg(feature = "xslt")]
+            xslt_spent: super::XsltUsage::default(),
         }
     }
 
@@ -785,6 +791,27 @@ impl<'a> VerifyContext<'a> {
     pub fn reads_ended(mut self, ended: super::ReadsEnded) -> Self {
         self.reads_ended = ended;
         self
+    }
+
+    /// Continue an operation whose earlier part (a key's `KeyInfo` read run
+    /// separately) spent `spent` of its stylesheets' work: this
+    /// verification's stylesheets count on from it kind by kind, so each
+    /// kind keeps one total, as it would in one call. A kind that part used
+    /// up leaves this verification none of it; the others stay whole.
+    #[cfg(feature = "xslt")]
+    pub fn xslt_spent(mut self, spent: super::XsltUsage) -> Self {
+        self.xslt_spent = spent;
+        self
+    }
+
+    /// The operation's transform budget, its stylesheets counting on from
+    /// what an earlier part spent ([`Self::xslt_spent`]).
+    fn transform_budget(&self) -> Result<TransformExecutionBudget, crate::policy::PolicyViolation> {
+        let budget = TransformExecutionBudget::from_resources(&self.policy.resources)
+            .with_xml_backend(self.xml_backend);
+        #[cfg(feature = "xslt")]
+        budget.resume_xslt(&self.xslt_spent)?;
+        Ok(budget)
     }
 
     /// Run the transforms `callers` implements as steps of the signature's
@@ -2774,8 +2801,7 @@ fn verify_signature_with_context(
     ctx.policy.validate()?;
     ctx.policy.signature_constraints.require_targets(false)?;
     ctx.policy.resources.validate_xml_document_len(xml.len())?;
-    let execution_budget = TransformExecutionBudget::from_resources(&ctx.policy.resources)
-        .with_xml_backend(ctx.xml_backend);
+    let execution_budget = ctx.transform_budget()?;
     let settings = DocumentParseSettings::from_policy(ctx.policy.xml, &ctx.policy.resources)
         .with_backend(ctx.xml_backend);
     let document = XmlDocument::parse_with_settings_and_budget(
@@ -2803,12 +2829,7 @@ fn verify_signature_document_with_context(
     ctx: &VerifyContext<'_>,
 ) -> Result<VerifyResult, SignatureVerificationPipelineError> {
     document.validate_operation_policy(ctx.policy.xml, &ctx.policy.resources)?;
-    verify_signature_document_with_context_and_transforms(
-        document,
-        ctx,
-        TransformExecutionBudget::from_resources(&ctx.policy.resources)
-            .with_xml_backend(ctx.xml_backend),
-    )
+    verify_signature_document_with_context_and_transforms(document, ctx, ctx.transform_budget()?)
 }
 
 fn verify_signature_parsed_with_context(
@@ -2816,8 +2837,7 @@ fn verify_signature_parsed_with_context(
     ctx: &VerifyContext<'_>,
 ) -> Result<VerifyResult, SignatureVerificationPipelineError> {
     document.validate_operation_policy(ctx.policy.xml, &ctx.policy.resources)?;
-    let budget = TransformExecutionBudget::from_resources(&ctx.policy.resources)
-        .with_xml_backend(ctx.xml_backend);
+    let budget = ctx.transform_budget()?;
     // max_xml_parse_work_bytes is cumulative over the whole operation, whose
     // initial parse the caller ran on its behalf.
     budget
@@ -3163,10 +3183,7 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
     } else {
         ctx
     };
-    let budgets = ctx.operation_budgets(
-        TransformExecutionBudget::from_resources(&ctx.policy.resources)
-            .with_xml_backend(ctx.xml_backend),
-    );
+    let budgets = ctx.operation_budgets(ctx.transform_budget()?);
     document.with_view(|view| {
         validate_verification_request(view, request, &ctx.policy)?;
         let is_signature = |node: &Node<'_, '_>| node.has_tag_name((XMLDSIG_NS, "Signature"));

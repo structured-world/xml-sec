@@ -46,11 +46,11 @@ fn a_resumed_allowance_keeps_each_kind_apart() {
     spent.work[0] = 11;
     assert!(matches!(
         earlier.resume(&spent),
-        Err(TransformError::Policy(PolicyViolation::ResourceLimit {
+        Err(PolicyViolation::ResourceLimit {
             resource: resource_name::XSLT_WORK,
             maximum: 10,
             actual: 11,
-        }))
+        })
     ));
 }
 
