@@ -118,17 +118,52 @@ pub(crate) fn newest_release(listing: &str, tags: Tags) -> Option<(String, Strin
         .map(|((major, minor, patch), commit)| (format!("{major}.{minor}.{patch}"), commit))
 }
 
+/// How many times a listing is asked for before its failure is reported.
+const LISTING_ATTEMPTS: usize = 3;
+/// The pause before a listing is asked for again.
+const LISTING_PAUSE: std::time::Duration = std::time::Duration::from_secs(15);
+
 fn query(run: &mut impl Run, step: &Step) -> Result<String, String> {
-    let (status, output) = run.stdout(step)?;
-    if status.success() {
-        Ok(output)
-    } else {
-        Err(format!(
-            "{} failed: {}",
-            step.label,
-            crate::repo::describe(status)
-        ))
+    query_retrying(run, step, std::thread::sleep)
+}
+
+/// [`query`], asking again after `wait`ing [`LISTING_PAUSE`] when the remote
+/// fails: a connection GitHub drops or never answers fails one attempt, and
+/// the next one usually reaches it.
+fn query_retrying(
+    run: &mut impl Run,
+    step: &Step,
+    mut wait: impl FnMut(std::time::Duration),
+) -> Result<String, String> {
+    let mut failure = String::new();
+    for attempt in 0..LISTING_ATTEMPTS {
+        if attempt > 0 {
+            wait(LISTING_PAUSE);
+        }
+        match run.stdout(step) {
+            Ok((status, output)) if status.success() => return Ok(output),
+            Ok((status, _)) => {
+                failure = format!("{} failed: {}", step.label, crate::repo::describe(status));
+            }
+            Err(error) => failure = error,
+        }
     }
+    Err(failure)
+}
+
+/// `git ls-remote` with `arguments`, giving up on a transfer that stalls
+/// below a kilobyte a second for half a minute rather than waiting out the
+/// connection's own timeout.
+fn ls_remote(label: &str, arguments: &[&str]) -> Step {
+    let mut args = vec![
+        "-c",
+        "http.lowSpeedLimit=1000",
+        "-c",
+        "http.lowSpeedTime=30",
+        "ls-remote",
+    ];
+    args.extend_from_slice(arguments);
+    Step::new(label, "git", &args)
 }
 
 /// The head commit of `branch` in `repository` now.
@@ -138,10 +173,7 @@ pub(crate) fn head(
     repository: &str,
     branch: &str,
 ) -> Result<String, String> {
-    let listed = query(
-        run,
-        &Step::new(label, "git", &["ls-remote", repository, branch]),
-    )?;
+    let listed = query(run, &ls_remote(label, &[repository, branch]))?;
     // `<commit>\t<ref>`, one line for the one ref asked for.
     match listed.split_whitespace().collect::<Vec<_>>().as_slice() {
         [commit, listed] if *listed == branch && object_id(commit) => Ok((*commit).to_owned()),
@@ -157,10 +189,7 @@ fn release(
     repository: &str,
     tags: Tags,
 ) -> Result<(String, String), String> {
-    let listed = query(
-        run,
-        &Step::new(label, "git", &["ls-remote", "--tags", repository]),
-    )?;
+    let listed = query(run, &ls_remote(label, &["--tags", repository]))?;
     newest_release(&listed, tags).ok_or_else(|| format!("{label}: no release tag listed"))
 }
 
