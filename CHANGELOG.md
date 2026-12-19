@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/structured-world/xml-sec/compare/v0.10.1...v0.11.0) - 2026-12-19
+
+### Fixed
+
+- *(xml-input)* bound UTF-8 and US-ASCII input before validating it ([#589](https://github.com/structured-world/xml-sec/pull/589))
+- *(xmldsig)* [**breaking**] follow libxmlsec1 master and RFC 9231bis v12 ([#580](https://github.com/structured-world/xml-sec/pull/580))
+
 ## [0.10.1](https://github.com/structured-world/xml-sec/compare/v0.10.0...v0.10.1) - 2026-12-12
 
 ### Added
