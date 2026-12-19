@@ -517,6 +517,16 @@ impl<'a> CipherReferenceContext<'a> {
         self.transforms.xslt_spent()
     }
 
+    /// Starts the references' stylesheets from what an earlier part of the
+    /// operation spent, kind by kind.
+    #[cfg(feature = "xslt")]
+    pub(super) fn resume_xslt(
+        &self,
+        spent: &crate::xmldsig::XsltUsage,
+    ) -> Result<(), crate::xmldsig::TransformError> {
+        self.transforms.resume_xslt(spent)
+    }
+
     /// Lists the external resources the operation needs rather than failing
     /// on the first one the caller did not supply.
     pub(super) fn listing(mut self) -> Self {

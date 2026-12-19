@@ -669,6 +669,13 @@ impl TransformExecutionBudget {
         self.xslt.spent()
     }
 
+    /// Starts the stylesheets' allowance from what an earlier part of the
+    /// operation spent, kind by kind.
+    #[cfg(all(feature = "xslt", feature = "xmlenc"))]
+    pub(crate) fn resume_xslt(&self, spent: &XsltUsage) -> Result<(), TransformError> {
+        self.xslt.resume(spent)
+    }
+
     pub(crate) fn xml_parse_work(&self) -> &XmlParseWorkBudget {
         &self.xml_parse_work
     }
@@ -2224,6 +2231,22 @@ impl XsltUsage {
             work,
             output: self.output.checked_add(later.output)?,
         })
+    }
+
+    /// What was spent after `earlier`, a usage this one continued from kind
+    /// by kind, so each count is at least the earlier one.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) fn since(&self, earlier: &Self) -> Self {
+        let mut work = [0; XSLT_WORK_COUNTERS];
+        for (part, (total, earlier)) in work.iter_mut().zip(self.work.iter().zip(&earlier.work)) {
+            debug_assert!(total >= earlier, "a resumed count only grows");
+            *part = total - earlier;
+        }
+        debug_assert!(self.output >= earlier.output, "a resumed count only grows");
+        Self {
+            work,
+            output: self.output - earlier.output,
+        }
     }
 }
 

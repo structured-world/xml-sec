@@ -745,6 +745,10 @@ struct DecryptionOperationBudgets {
     /// which the supplied resources it reads are released.
     #[cfg(feature = "xslt")]
     continues: Option<crate::xmldsig::SuppliedReservation>,
+    /// The XSLT work an earlier part of the operation spent, kind by kind,
+    /// which the references' stylesheets count on from.
+    #[cfg(feature = "xslt")]
+    xslt_before: crate::xmldsig::XsltUsage,
 }
 
 /// What one decryption spent of the budgets an operation continuing after it
@@ -790,15 +794,9 @@ impl DecryptionOperationBudgets {
             spent: alloc::rc::Rc::default(),
             #[cfg(feature = "xslt")]
             continues: None,
+            #[cfg(feature = "xslt")]
+            xslt_before: crate::xmldsig::XsltUsage::default(),
         }
-    }
-
-    /// The reservation of the operation the decryption continues, if any.
-    const fn continues(&self) -> Option<&crate::xmldsig::SuppliedReservation> {
-        #[cfg(feature = "xslt")]
-        return self.continues.as_ref();
-        #[cfg(not(feature = "xslt"))]
-        None
     }
 }
 
@@ -811,8 +809,12 @@ fn record_spent(operation: &DecryptionExecution, references: &super::CipherRefer
         external_resource_bytes,
         reads_ended,
         xml_base_bytes: references.xml_base_spent(),
+        // This part's work alone: its stylesheets counted on from the earlier
+        // parts' (`DecryptionOperationBudgets::xslt_before`).
         #[cfg(feature = "xslt")]
-        xslt: references.xslt_spent(),
+        xslt: references
+            .xslt_spent()
+            .since(&operation.budgets().xslt_before),
     });
     // The octets of the supplied resources it read are in its count, so the
     // operation it continues holds them reserved no longer.
@@ -1204,7 +1206,10 @@ impl<'a> DecryptContext<'a> {
     /// external resources (the octets its reads transferred, and how they
     /// ended, the operation's earlier ending included), and its references'
     /// XSLT work and `xml:base` resolution, whether it succeeded or not, for
-    /// the caller to add to what its operation spent before it.
+    /// the caller to add to what its operation spent before it. The XSLT
+    /// work `spent` holds on entry is what the operation's earlier parts
+    /// spent: this decryption's stylesheets count on from it kind by kind,
+    /// so each kind keeps one total, and it is left out of the report.
     ///
     /// # Errors
     /// As for [`Self::decrypt_in_document`].
@@ -1228,6 +1233,9 @@ impl<'a> DecryptContext<'a> {
                 Some(read_in) if spent.supplied_reservation.shared.is_none() => read_in.clone(),
                 _ => spent.supplied_reservation.clone(),
             });
+            // The XSLT work the earlier parts spent, which this part's
+            // stylesheets count on from and the report leaves out.
+            budgets.xslt_before = spent.xslt;
         }
         // A refusal before anything is read still reports how the operation's
         // reads had ended.
@@ -1455,9 +1463,17 @@ impl<'a> DecryptContext<'a> {
         policy: &'r crate::policy::DecryptionPolicy,
         gate: &'r dyn super::cipher_reference::ReferenceOperationGate,
         recipients: Recipients,
-        continues: Option<&'r crate::xmldsig::SuppliedReservation>,
+        #[cfg_attr(
+            not(feature = "xslt"),
+            expect(unused_variables, reason = "only stylesheets continue an operation")
+        )]
+        budgets: Option<&'r DecryptionOperationBudgets>,
     ) -> Result<super::CipherReferenceContext<'r>, XmlEncError> {
-        Ok(super::CipherReferenceContext::new(
+        #[cfg(feature = "xslt")]
+        let continues = budgets.and_then(|budgets| budgets.continues.as_ref());
+        #[cfg(not(feature = "xslt"))]
+        let continues = None;
+        let references = super::CipherReferenceContext::new(
             policy,
             self.external_resources,
             self.xml_backend,
@@ -1471,7 +1487,13 @@ impl<'a> DecryptContext<'a> {
         .with_reads_ended(self.reads_ended)
         // The reservation a counted decryption settles its reads in is the
         // one it takes the earlier reads on from.
-        .with_supplied_read_in(continues.or(self.supplied_read_in)))
+        .with_supplied_read_in(continues.or(self.supplied_read_in));
+        // The stylesheets count on from what the earlier parts spent.
+        #[cfg(feature = "xslt")]
+        if let Some(budgets) = budgets {
+            references.resume_xslt(&budgets.xslt_before)?;
+        }
+        Ok(references)
     }
 
     #[expect(
@@ -1504,7 +1526,7 @@ impl<'a> DecryptContext<'a> {
             operation.policy(),
             &reference_gate,
             recipients,
-            operation.budgets().continues(),
+            Some(operation.budgets()),
         )?;
         // Recorded even when a caller's source panics through the decryption.
         let recording = RecordSpentOnDrop(&operation, &reference_context);
@@ -3995,6 +4017,64 @@ mod tests {
         // The ciphertext's four octets and the module's were transferred.
         assert!(spent.external_resource_bytes > 4, "{spent:?}");
         assert!(spent.xml_parse_work_bytes > 0, "{spent:?}");
+    }
+
+    // A counted decryption continues the XSLT work an earlier part of its
+    // operation spent kind by kind: a kind that part used up refuses this
+    // part's stylesheet when it needs that kind, one it did not touch leaves
+    // the whole maximum, and the report holds this part's work alone.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn a_counted_decryption_continues_the_earlier_xslt_work_by_kind() {
+        let xml = r#"<xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#" xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><xenc:CipherData><xenc:CipherReference URI="urn:cipher"><xenc:Transforms><ds:Transform Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116"><xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><o/></xsl:template></xsl:stylesheet></ds:Transform></xenc:Transforms></xenc:CipherReference></xenc:CipherData></xenc:EncryptedData>"#;
+        let document = crate::XmlDocument::parse(xml).expect("owned XML fixture parses");
+        let root = document.with_view(|view| {
+            view.identity_of(view.document().root_element())
+                .expect("a node of the view")
+        });
+        let resources =
+            std::collections::BTreeMap::from([("urn:cipher".to_owned(), b"<c/>".to_vec())]);
+        let resolver = super::SymmetricKeyDecryptor::new(vec![0x5a; 16]);
+        let maximum = crate::policy::DecryptionPolicy::default()
+            .resources
+            .max_xslt_work;
+        let run = |prior: crate::xmldsig::XsltUsage| {
+            let mut policy = crate::policy::DecryptionPolicy::default();
+            policy.uris.references = crate::xmldsig::UriTypeSet::ALL;
+            let mut spent = crate::xmldsig::ChainUsage {
+                xslt: prior,
+                ..crate::xmldsig::ChainUsage::default()
+            };
+            let outcome = super::DecryptContext::new(&resolver)
+                .shared_policy(std::sync::Arc::new(policy))
+                .external_resources(&resources)
+                .decrypt_in_document_counting(&document, root, &mut spent);
+            (outcome, spent.xslt)
+        };
+        // The template applications an earlier part used up refuse the
+        // stylesheet, which applies one.
+        let mut used_up = crate::xmldsig::XsltUsage::default();
+        used_up.work[4] = maximum;
+        let (refused, _) = run(used_up);
+        assert!(
+            matches!(
+                refused,
+                Err(super::XmlEncError::Transform(
+                    crate::xmldsig::TransformError::Policy(
+                        crate::policy::PolicyViolation::ResourceLimit { .. }
+                    )
+                ))
+            ),
+            "{refused:?}"
+        );
+        // Messages it never sends leave the stylesheet its whole maximum; the
+        // ciphertext is no valid one, so the decryption fails after it ran,
+        // and the report holds this part's work, not the earlier messages.
+        let mut messages = crate::xmldsig::XsltUsage::default();
+        messages.work[8] = maximum;
+        let (_, reported) = run(messages);
+        assert_eq!(reported.work[8], 0, "{reported:?}");
+        assert!(reported.work[4] > 0, "the stylesheet ran: {reported:?}");
     }
 
     #[test]

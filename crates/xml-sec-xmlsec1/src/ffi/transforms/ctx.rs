@@ -451,21 +451,39 @@ pub(crate) unsafe fn charge_key_info(
     spent.refused_by.is_none()
 }
 
+/// How a core operation takes on the XSLT work the run already spent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum XsltCarry {
+    /// The core counts its XSLT work from zero, so its `max_xslt_work` is
+    /// reduced by the most-spent kind and its output limit by the output.
+    Reduced,
+    /// The core is handed the run's XSLT usage and counts on from it kind by
+    /// kind (a counted decryption), so the XSLT limits stay whole.
+    ResumedByKind,
+}
+
 /// Takes what the run of `ctx` has spent of the per-operation budgets off
 /// the operation's `resources`, the policy a core operation is handed: the
 /// core counts its own work from zero, so the allowance it receives is what
-/// the operation's earlier parts (its `KeyInfo` read) left. `false` after a
-/// report at `here` when one is already spent past its limit.
+/// the operation's earlier parts (its `KeyInfo` read) left, its XSLT limits
+/// as `xslt` carries them. `false` after a report at `here` when one is
+/// already spent past its limit.
 ///
 /// # Safety
 /// `ctx` is an initialized context.
 pub(crate) unsafe fn leave_unspent(
     ctx: *mut XmlSecTransformCtx,
     resources: &mut xml_sec::policy::ResourcePolicy,
+    xslt: XsltCarry,
     here: errors::Here,
 ) -> bool {
     // SAFETY: by the caller's contract.
     let spent = unsafe { run_spent(ctx) };
+    // A core resuming the XSLT usage holds each kind to the whole limit.
+    let (xslt_work, xslt_output) = match xslt {
+        XsltCarry::Reduced => (spent.xslt.work(), spent.xslt.output_bytes()),
+        XsltCarry::ResumedByKind => (0, 0),
+    };
     for (limit, name, value) in [
         (
             &mut resources.max_external_resource_total_bytes,
@@ -497,18 +515,15 @@ pub(crate) unsafe fn leave_unspent(
             "max_xpath_expressions",
             spent.xpath_expressions,
         ),
-        // A core operation takes one `max_xslt_work` for each work kind, so
-        // it receives what the most-spent kind left: no kind can pass the
-        // limit, at the cost of a stricter allowance for the others.
-        (
-            &mut resources.max_xslt_work,
-            "max_xslt_work",
-            spent.xslt.work(),
-        ),
+        // A core operation counting from zero takes one `max_xslt_work` for
+        // each work kind, so it receives what the most-spent kind left: no
+        // kind can pass the limit, at the cost of a stricter allowance for
+        // the others. One resuming the usage needs no reduction.
+        (&mut resources.max_xslt_work, "max_xslt_work", xslt_work),
         (
             &mut resources.max_xslt_output_bytes,
             "max_xslt_output_bytes",
-            spent.xslt.output_bytes(),
+            xslt_output,
         ),
     ] {
         let Some(left) = limit.checked_sub(value) else {

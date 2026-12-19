@@ -2212,6 +2212,8 @@ unsafe fn remaining_decryption_policy(
         leave_unspent(
             &raw mut ctx.transform_ctx,
             &mut std::sync::Arc::make_mut(&mut policy).resources,
+            // The counted decryption is handed the run's XSLT usage.
+            crate::ffi::transforms::ctx::XsltCarry::ResumedByKind,
             here,
         )
     };
@@ -2332,7 +2334,13 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     if ctx.enc_method_node.is_null() {
         context = context.default_encryption_method(algorithm);
     }
-    let mut spent = xml_sec::xmldsig::ChainUsage::default();
+    // The decryption's stylesheets count on from the XSLT work the
+    // operation's key read spent, kind by kind; its report leaves that out.
+    let mut spent = xml_sec::xmldsig::ChainUsage {
+        // SAFETY: the context's own transform context.
+        xslt: unsafe { crate::ffi::transforms::ctx::run_spent(&raw mut ctx.transform_ctx) }.xslt,
+        ..xml_sec::xmldsig::ChainUsage::default()
+    };
     let decrypted = context.decrypt_in_document_counting(&document, target, &mut spent);
     // SAFETY: the context's own transform context.
     unsafe { settle_decryption(&raw mut ctx.transform_ctx, &spent, transferred.0) };

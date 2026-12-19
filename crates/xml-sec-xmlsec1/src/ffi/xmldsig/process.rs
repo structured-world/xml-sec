@@ -397,6 +397,7 @@ unsafe fn run_operation(
         if !leave_unspent(
             &raw mut ctx.transform_ctx,
             policies.resources_mut(),
+            crate::ffi::transforms::ctx::XsltCarry::Reduced,
             here!("xmlSecDSigCtxProcessSignatureNode"),
         ) {
             return -1;

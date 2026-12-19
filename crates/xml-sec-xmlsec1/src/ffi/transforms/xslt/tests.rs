@@ -327,7 +327,12 @@ fn a_runs_xml_base_bytes_pass_the_budget_handoffs() {
         take_spent(later, run_spent(earlier));
         let mut resources = xml_sec::policy::ResourcePolicy::default();
         let maximum = resources.max_xml_base_resolution_bytes;
-        let left = leave_unspent(later, &mut resources, here!("test"));
+        let left = leave_unspent(
+            later,
+            &mut resources,
+            super::super::ctx::XsltCarry::Reduced,
+            here!("test"),
+        );
         let handed = run_budget(later).xml_base;
         xmlSecTransformCtxDestroy(earlier);
         xmlSecTransformCtxDestroy(later);
