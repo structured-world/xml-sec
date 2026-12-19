@@ -31,6 +31,7 @@ mod caller_nodes;
 mod parameters;
 mod relationship;
 mod source;
+mod stylesheet;
 #[cfg(feature = "xslt")]
 mod xslt;
 pub(crate) use parameters::ParseStorage;
@@ -39,6 +40,9 @@ pub(super) use parameters::{Expression as ExpressionParameter, Filter as FilterP
 use parameters::{Instruction, View as InstructionView};
 pub(crate) use relationship::validate_edition as validate_relationship_chain;
 pub use relationship::{RELATIONSHIP_TRANSFORM_URI, RelationshipSelector};
+pub use stylesheet::{
+    StylesheetResource, StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
+};
 #[cfg(feature = "xslt")]
 pub use xslt::XsltStylesheet;
 
@@ -193,7 +197,75 @@ pub(crate) struct TransformOptions<'r> {
     /// The transforms the operation's policy admits, for a conversion the
     /// chain decides only while it runs.
     admission: crate::policy::TransformAdmission<'r>,
+    #[cfg(feature = "xslt")]
+    stylesheets: StylesheetBinding<'r>,
 }
+
+/// What a stylesheet of the operation may read: the caller's source, the
+/// external locations the policy admits, and the operation's external
+/// resource budget its reads are charged to. Without all three it reads
+/// nothing.
+#[cfg(feature = "xslt")]
+#[derive(Clone, Copy)]
+pub(crate) struct StylesheetBinding<'r> {
+    pub(crate) source: Option<&'r alloc::sync::Arc<dyn StylesheetResources>>,
+    pub(crate) locations: super::UriTypeSet,
+    pub(crate) budget: Option<&'r super::uri::ExternalResourceBudget>,
+    /// The base URI of the document the chain's `<Transform>` elements were
+    /// read from, when it was retrieved from one: the base a stylesheet
+    /// inherits before any `xml:base` (XML Base section 4.2).
+    pub(crate) document_base: Option<&'r str>,
+}
+
+#[cfg(feature = "xslt")]
+impl Default for StylesheetBinding<'_> {
+    fn default() -> Self {
+        Self {
+            source: None,
+            locations: super::UriTypeSet::NONE,
+            budget: None,
+            document_base: None,
+        }
+    }
+}
+
+#[cfg(feature = "xslt")]
+impl core::fmt::Debug for StylesheetBinding<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("StylesheetBinding")
+            .field("source", &self.source.is_some())
+            .field("locations", &self.locations)
+            .field("budget", &self.budget.is_some())
+            .field("document_base", &self.document_base)
+            .finish()
+    }
+}
+
+// Two bindings are the same request input when they name the same source and
+// budget under the same locations.
+#[cfg(feature = "xslt")]
+impl PartialEq for StylesheetBinding<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        let same_source = match (self.source, other.source) {
+            (Some(left), Some(right)) => alloc::sync::Arc::ptr_eq(left, right),
+            (None, None) => true,
+            _ => false,
+        };
+        let same_budget = match (self.budget, other.budget) {
+            (Some(left), Some(right)) => core::ptr::eq(left, right),
+            (None, None) => true,
+            _ => false,
+        };
+        same_source
+            && same_budget
+            && self.locations == other.locations
+            && self.document_base == other.document_base
+    }
+}
+
+#[cfg(feature = "xslt")]
+impl Eq for StylesheetBinding<'_> {}
 
 /// The operation's caller transforms, if it has any.
 #[derive(Clone, Copy, Default)]
@@ -337,6 +409,10 @@ impl C14nOutputBudget {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the fixture document parses and fits the node-set ceiling; a failure is the test's failure"
+)]
 mod c14n_budget_regression_tests {
     use super::*;
     use crate::c14n::C14nMode;
@@ -586,6 +662,23 @@ impl TransformExecutionBudget {
         &self.xml_base_resolution
     }
 
+    /// What the stylesheets run within this budget spent, which a decryption
+    /// reports for its references.
+    #[cfg(all(feature = "xslt", any(feature = "xmlenc", test)))]
+    pub(crate) fn xslt_spent(&self) -> XsltUsage {
+        self.xslt.spent()
+    }
+
+    /// Starts the stylesheets' allowance from what an earlier part of the
+    /// operation spent, kind by kind.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn resume_xslt(
+        &self,
+        spent: &XsltUsage,
+    ) -> Result<(), crate::policy::PolicyViolation> {
+        self.xslt.resume(spent)
+    }
+
     pub(crate) fn xml_parse_work(&self) -> &XmlParseWorkBudget {
         &self.xml_parse_work
     }
@@ -652,6 +745,43 @@ impl<'r> TransformOptions<'r> {
     ) -> Self {
         self.callers = CallerBinding(callers);
         self
+    }
+    /// Lets the chains' stylesheets read from `source` at the external
+    /// locations `locations` admits, once an external-resource budget is
+    /// bound with [`Self::external_resource_budget`].
+    #[cfg(feature = "xslt")]
+    pub(crate) fn stylesheet_resources(
+        mut self,
+        source: Option<&'r alloc::sync::Arc<dyn StylesheetResources>>,
+        locations: super::UriTypeSet,
+    ) -> Self {
+        self.stylesheets.source = source;
+        self.stylesheets.locations = locations;
+        self
+    }
+    /// Charges the chains' stylesheet reads to `budget`, the operation's
+    /// external-resource budget its references are read within.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn external_resource_budget(
+        mut self,
+        budget: &'r super::uri::ExternalResourceBudget,
+    ) -> Self {
+        self.stylesheets.budget = Some(budget);
+        self
+    }
+    /// Gives the chains' stylesheets `base`, the base URI of the document
+    /// their `<Transform>` elements were retrieved in, under the
+    /// specification semantics. Only a decryption retrieves documents whose
+    /// transforms run in them.
+    #[cfg(all(feature = "xslt", feature = "xmlenc"))]
+    pub(crate) fn stylesheet_document_base(mut self, base: Option<&'r str>) -> Self {
+        self.stylesheets.document_base = base;
+        self
+    }
+    /// What the chains' stylesheets may read.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn stylesheets(self) -> StylesheetBinding<'r> {
+        self.stylesheets
     }
     /// Whether a Reference with no data is digested, for its [`DigestRequest`].
     pub(crate) fn empty_digest_decision(&self) -> crate::policy::EmptyDigestInput {
@@ -769,6 +899,36 @@ struct TransformExecutionContext<'a, S: Scratch = Native> {
     // Original XML context survives loss/remapping of the Signature in a
     // later parsed transform result; absence in those two trees is not equal.
     source_has_signature: bool,
+    /// The external resource whose parse a fragment chain runs on, as the
+    /// address of that parsed document and the resource's URI: its nodes
+    /// have that URI as their base (XML Base section 4.2).
+    #[cfg_attr(
+        not(feature = "xslt"),
+        expect(dead_code, reason = "only an XSLT step reads a node set's base")
+    )]
+    resource_base: Option<(usize, &'a str)>,
+}
+
+impl<S: Scratch> TransformExecutionContext<'_, S> {
+    /// This context for the chain over `document`, a parse of the external
+    /// resource `uri`, whose nodes have that URI as their base (XML Base
+    /// section 4.2); a parse of octets a transform produced has none.
+    fn over_parse<'b, D>(
+        &'b self,
+        document: &D,
+        uri: Option<&'b str>,
+    ) -> TransformExecutionContext<'b, S> {
+        TransformExecutionContext {
+            document: self.document,
+            scratch: self.scratch,
+            options: self.options,
+            budget: self.budget,
+            state: self.state,
+            xml_parse: self.xml_parse,
+            source_has_signature: self.source_has_signature,
+            resource_base: uri.map(|uri| (core::ptr::from_ref(document).addr(), uri)),
+        }
+    }
 }
 
 /// An `XPath` 1.0 expression and the namespace bindings in scope where it was declared.
@@ -918,8 +1078,12 @@ pub enum Transform {
     ///
     /// Node-set input is first converted by inclusive C14N 1.0, as for any
     /// octet-consuming transform. The output is the serialized result tree.
-    /// The stylesheet cannot reach external resources, and every execution in
-    /// an operation shares the XSLT limits of its `ResourcePolicy`.
+    /// The core opens no file or URL itself: the stylesheet reads an external
+    /// resource (`xsl:import`, `xsl:include`, `document()`) only at a location
+    /// [`UriPolicy::stylesheet_resources`](crate::policy::UriPolicy::stylesheet_resources)
+    /// admits and only from the [`StylesheetResources`] source the request
+    /// supplies, within its external-resource limits. Every execution in an
+    /// operation shares the XSLT limits of its `ResourcePolicy`.
     ///
     /// Input: `NodeSet` or `Binary` → Output: `Binary`
     #[cfg(feature = "xslt")]
@@ -1031,6 +1195,7 @@ fn apply_transform_with_options_and_state<'s, 'd>(
         state,
         xml_parse,
         source_has_signature: true,
+        resource_base: None,
     };
     apply_transform_with_context(signature_node, transform, input.into(), None, &context)
         .map(ExecutionData::into_native)
@@ -1038,6 +1203,10 @@ fn apply_transform_with_options_and_state<'s, 'd>(
 
 /// Execute an OPC Relationship transform over octets, rendering a node-set
 /// input with implicit inclusive C14N first.
+#[expect(
+    clippy::expect_used,
+    reason = "execution data without bytes holds nodes, and the implicit C14N URI is a known constant"
+)]
 fn apply_relationship_transform<'d, S: TransformScratch, D: DomStorage>(
     selectors: &[impl parameters::Selector],
     input: &ExecutionData<'d, S, D>,
@@ -1178,6 +1347,23 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
         ExecutionData::Nodes(nodes) => xslt::Input::Nodes {
             document: nodes.document(),
             visibility: nodes,
+            // The nodes of a parsed external resource have its URI as their
+            // base, and those of the document the chain was read from have
+            // that document's, when it was retrieved (XML Base section 4.2);
+            // any other node set has none.
+            base_uri: {
+                let selected = core::ptr::from_ref(nodes.document()).addr();
+                context
+                    .resource_base
+                    .filter(|(document, _)| *document == selected)
+                    .map(|(_, uri)| uri)
+                    .or_else(|| {
+                        context
+                            .document
+                            .filter(|document| core::ptr::from_ref(*document).addr() == selected)
+                            .and(context.options.stylesheets().document_base)
+                    })
+            },
         },
     };
     xslt::execute(
@@ -1185,6 +1371,7 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
         input,
         context.options.xslt_stylesheet_semantics,
         context.options.internal_dtd_allowed(),
+        context.options.stylesheets(),
         context.budget,
         context.xml_parse,
         context.scratch,
@@ -1196,6 +1383,10 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
 /// set it gives lands on `caller_tree`, the operation's document, which an
 /// earlier step giving octets does not take away; without one, on the
 /// document of `input`.
+#[expect(
+    clippy::expect_used,
+    reason = "the implicit C14N URI is a known constant"
+)]
 fn apply_caller_transform<'d, S: TransformScratch, D: DomStorage>(
     step: parameters::CallerStep<'_>,
     input: &ExecutionData<'d, S, D>,
@@ -1760,6 +1951,9 @@ pub trait TransformChainPolicy: chain_policy_sealed::Sealed {
 
     #[doc(hidden)]
     fn resources_policy(&self) -> &crate::policy::ResourcePolicy;
+
+    #[doc(hidden)]
+    fn uri_policy(&self) -> &crate::policy::UriPolicy;
 }
 
 macro_rules! impl_chain_policy {
@@ -1781,6 +1975,10 @@ macro_rules! impl_chain_policy {
 
             fn resources_policy(&self) -> &crate::policy::ResourcePolicy {
                 &self.resources
+            }
+
+            fn uri_policy(&self) -> &crate::policy::UriPolicy {
+                &self.uris
             }
         }
     };
@@ -1817,20 +2015,209 @@ pub fn execute_transforms_with_policy<'a>(
         initial_data,
         transforms,
         policy,
-        ChainUsage::default(),
+        &mut ChainUsage::default(),
+        None,
     )
-    .map(|(output, _)| output)
 }
 
 /// What one operation's standalone chain has spent of the allowances its
 /// policy sets for the whole operation, for a caller that runs the chain in
 /// several calls (one per transform object, as a C transform chain does).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+///
+/// Not `Clone`: its counters and its [`SuppliedReservation`] move on together,
+/// and a copy would keep the counters while sharing the reservation a later
+/// part releases, so resuming from it would see neither state.
+///
+/// ```compile_fail
+/// fn copies<T: Clone>() {}
+/// copies::<xml_sec::xmldsig::ChainUsage>();
+/// ```
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct ChainUsage {
     /// Octets handed to the XML parser, of `max_xml_parse_work_bytes`.
     pub xml_parse_work_bytes: usize,
     /// What the operation's stylesheets spent.
     pub xslt: XsltUsage,
+    /// Octets of external resources the operation read, its stylesheets'
+    /// reads included, of `max_external_resource_total_bytes`. It stops at
+    /// that total: a read past it is refused, and the refusal's `actual`
+    /// names the overrun, while a later part resumed from this usage still
+    /// runs, without reading.
+    pub external_resource_bytes: usize,
+    /// The resources the caller supplied up front that the operation has not
+    /// read yet: the total holds them, so a stylesheet of a later part reads
+    /// within what they leave, or takes one's own room when it reads it, as
+    /// it would in one call.
+    pub supplied_reservation: SuppliedReservation,
+    /// Octets the operation's `xml:base` resolutions produced, of
+    /// `max_xml_base_resolution_bytes`.
+    pub xml_base_bytes: usize,
+    /// How the operation's external reads ended, in one part for every later
+    /// part as in one call: an external-resource limit refusal ends every
+    /// later read, a Reference's and a stylesheet's; the caller's refusal of a
+    /// stylesheet's read ends the later stylesheet reads, while a Reference
+    /// the policy admits is still read. A refusal of one resource (its
+    /// location, or its size as XML input) ends no other read.
+    pub reads_ended: ReadsEnded,
+}
+
+/// Whether an operation's external reads ended, and why: a resource limit
+/// refused one, or the caller refused a stylesheet's read. Opaque: an
+/// operation hands it from one part to the next in [`ChainUsage`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadsEnded {
+    /// The limit that refused a read, as `(resource, maximum, actual)`.
+    pub(crate) limit: Option<(&'static str, usize, usize)>,
+    /// The caller refused a stylesheet's read.
+    #[cfg(feature = "xslt")]
+    pub(crate) stylesheets: bool,
+}
+
+/// The reservation an operation holds for the resources the caller supplied
+/// up front and the operation has not read yet. Opaque: the parts of one
+/// operation share it, so a read in any part releases that resource's room
+/// for all of them.
+#[derive(Clone, Default)]
+pub struct SuppliedReservation {
+    #[cfg(feature = "std")]
+    pub(crate) shared: Option<super::uri::SharedReservation>,
+}
+
+impl core::fmt::Debug for SuppliedReservation {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("SuppliedReservation")
+            .field("bytes", &self.bytes())
+            .finish()
+    }
+}
+
+impl SuppliedReservation {
+    /// The reservation of an operation whose caller supplied `resources` up
+    /// front, none read yet: a caller that runs the operation's chains in
+    /// parts hands it to each of them in [`ChainUsage::supplied_reservation`].
+    ///
+    /// # Examples
+    ///
+    #[cfg_attr(feature = "std", doc = "```")]
+    #[cfg_attr(not(feature = "std"), doc = "```ignore")]
+    /// use std::collections::BTreeMap;
+    /// use xml_sec::xmldsig::SuppliedReservation;
+    ///
+    /// let supplied = BTreeMap::from([("doc.xml".to_owned(), b"<doc/>".to_vec())]);
+    /// let reservation = SuppliedReservation::reserving(&supplied);
+    /// assert_eq!(reservation.bytes(), 6);
+    /// // A reference of the operation read doc.xml outside its chains.
+    /// reservation.release("doc.xml");
+    /// assert_eq!(reservation.bytes(), 0);
+    /// ```
+    #[must_use]
+    pub fn reserving(
+        #[cfg_attr(
+            not(feature = "std"),
+            expect(unused_variables, reason = "an alloc-only build keeps no reservation")
+        )]
+        resources: &BTreeMap<String, Vec<u8>>,
+    ) -> Self {
+        #[cfg(feature = "std")]
+        return Self {
+            shared: Some(alloc::sync::Arc::new(std::sync::Mutex::new(
+                super::uri::Reservation::of(resources),
+            ))),
+        };
+        #[cfg(not(feature = "std"))]
+        Self::default()
+    }
+
+    /// Releases the reservation of the supplied resource `key`, which the
+    /// operation read outside its chains, the first time only.
+    pub fn release(
+        &self,
+        #[cfg_attr(
+            not(feature = "std"),
+            expect(unused_variables, reason = "an alloc-only build keeps no reservation")
+        )]
+        key: &str,
+    ) {
+        #[cfg(feature = "std")]
+        if let Some(shared) = &self.shared {
+            super::uri::release_reserved(shared, key);
+        }
+    }
+
+    /// Whether a part of the operation read the resource `key`, so its
+    /// octets were charged there: a read of a part that hands its reads on
+    /// to this reservation records it, a resource the reservation never held
+    /// included, and so does the caller's [`Self::release`] of a read made
+    /// outside the chains. An alloc-only build keeps no record.
+    ///
+    /// # Examples
+    ///
+    #[cfg_attr(feature = "std", doc = "```")]
+    #[cfg_attr(not(feature = "std"), doc = "```ignore")]
+    /// use std::collections::BTreeMap;
+    /// use xml_sec::xmldsig::SuppliedReservation;
+    ///
+    /// let reservation = SuppliedReservation::reserving(&BTreeMap::new());
+    /// assert!(!reservation.was_read("cipher.bin"));
+    /// reservation.release("cipher.bin");
+    /// assert!(reservation.was_read("cipher.bin"));
+    /// ```
+    #[must_use]
+    pub fn was_read(
+        &self,
+        #[cfg_attr(
+            not(feature = "std"),
+            expect(unused_variables, reason = "an alloc-only build keeps no reservation")
+        )]
+        key: &str,
+    ) -> bool {
+        #[cfg(feature = "std")]
+        return self
+            .shared
+            .as_ref()
+            .is_some_and(|shared| super::uri::was_released(shared, key));
+        #[cfg(not(feature = "std"))]
+        false
+    }
+
+    /// The octets still reserved.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        #[cfg(feature = "std")]
+        if let Some(shared) = &self.shared {
+            return super::uri::reserved_bytes(shared);
+        }
+        0
+    }
+}
+
+/// Two parts hold the same reservation when they share it.
+impl PartialEq for SuppliedReservation {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "std")]
+        return match (&self.shared, &other.shared) {
+            (Some(left), Some(right)) => alloc::sync::Arc::ptr_eq(left, right),
+            (left, right) => left.is_none() && right.is_none(),
+        };
+        #[cfg(not(feature = "std"))]
+        {
+            let _ = other;
+            true
+        }
+    }
+}
+
+impl Eq for SuppliedReservation {}
+
+impl ReadsEnded {
+    /// The limit that refused one of the operation's reads, as the resource
+    /// its [`PolicyViolation::ResourceLimit`](crate::policy::PolicyViolation::ResourceLimit)
+    /// names and its maximum; `None` when no limit did.
+    #[must_use]
+    pub fn limit(&self) -> Option<(&'static str, usize)> {
+        self.limit.map(|(resource, maximum, _)| (resource, maximum))
+    }
 }
 
 /// What an operation's stylesheets spent: each kind of XSLT work, which
@@ -1860,23 +2247,65 @@ impl XsltUsage {
     pub fn output_bytes(&self) -> usize {
         self.output
     }
+
+    /// What an operation spent with `later`, a part that counted its own
+    /// work from zero after this; `None` when a count passes the address
+    /// space.
+    #[must_use]
+    pub fn checked_add(&self, later: &Self) -> Option<Self> {
+        let mut work = [0; XSLT_WORK_COUNTERS];
+        for (sum, (earlier, later)) in work.iter_mut().zip(self.work.iter().zip(&later.work)) {
+            *sum = earlier.checked_add(*later)?;
+        }
+        Some(Self {
+            work,
+            output: self.output.checked_add(later.output)?,
+        })
+    }
+
+    /// What was spent after `earlier`, a usage this one continued from kind
+    /// by kind, so each count is at least the earlier one.
+    #[cfg(all(feature = "xmlenc", feature = "xslt"))]
+    pub(crate) fn since(&self, earlier: &Self) -> Self {
+        let mut work = [0; XSLT_WORK_COUNTERS];
+        for (part, (total, earlier)) in work.iter_mut().zip(self.work.iter().zip(&earlier.work)) {
+            debug_assert!(total >= earlier, "a resumed count only grows");
+            *part = total - earlier;
+        }
+        debug_assert!(self.output >= earlier.output, "a resumed count only grows");
+        Self {
+            work,
+            output: self.output - earlier.output,
+        }
+    }
 }
 
 /// [`execute_transforms_with_policy`] for one part of an operation that has
 /// already spent `spent`: the part receives only what remains of each
-/// allowance, and the operation's total after it comes back with the output.
+/// allowance, and `spent` becomes the operation's total after it, whether the
+/// part succeeds or fails once it has run, so later parts of the operation
+/// count what a failed one spent. The chain's stylesheets read from
+/// `stylesheets` at the locations the policy's
+/// [`UriPolicy::stylesheet_resources`](crate::policy::UriPolicy::stylesheet_resources)
+/// admits, within what remains of the external-resource limits. An input a
+/// [`UriReferenceResolver`](super::uri::UriReferenceResolver) dereferenced was
+/// read by that resolver: the operation's first part starts from its
+/// [`chain_usage`](super::uri::UriReferenceResolver::chain_usage), so the input
+/// counts toward the aggregate limit with the stylesheets' reads.
 ///
 /// # Errors
 ///
 /// As [`execute_transforms_with_policy`]; a `spent` past a limit is refused
-/// as that limit's [`PolicyViolation::ResourceLimit`](crate::policy::PolicyViolation::ResourceLimit).
+/// as that limit's [`PolicyViolation::ResourceLimit`](crate::policy::PolicyViolation::ResourceLimit),
+/// and leaves `spent` as it was.
 pub fn execute_transforms_resuming<'a>(
     signature_node: Node<'a, 'a>,
     initial_data: TransformData<'a>,
     transforms: &[Transform],
     policy: &impl TransformChainPolicy,
-    spent: ChainUsage,
-) -> Result<(Vec<u8>, ChainUsage), TransformError> {
+    spent: &mut ChainUsage,
+    stylesheets: Option<&alloc::sync::Arc<dyn StylesheetResources>>,
+) -> Result<Vec<u8>, TransformError> {
     policy.validate_snapshot()?;
     let resources = policy.resources_policy();
     if transforms.len() > resources.max_transforms_per_reference {
@@ -1908,36 +2337,94 @@ pub fn execute_transforms_resuming<'a>(
         "transform execution",
     )?;
     let permissions = policy.transform_policy();
+    // The part reads within what the operation's earlier parts left of the
+    // external-resource total.
+    #[cfg_attr(
+        not(feature = "xslt"),
+        expect(unused_mut, reason = "only XSLT shares a reservation")
+    )]
+    let mut external = super::uri::ExternalResourceBudget::with_limits(
+        resources.max_external_resource_bytes,
+        resources.max_external_resource_total_bytes,
+    );
+    if spent.external_resource_bytes > resources.max_external_resource_total_bytes {
+        return Err(transform_resource_limit(
+            crate::policy::resource_name::AGGREGATE_EXTERNAL_RESOURCE_BYTES,
+            resources.max_external_resource_total_bytes,
+            spent.external_resource_bytes,
+        ));
+    }
+    external.charge_total(spent.external_resource_bytes);
+    external.resume_ended(spent.reads_ended);
+    #[cfg(feature = "xslt")]
+    if let Some(shared) = &spent.supplied_reservation.shared {
+        external.share_reservation(shared);
+    }
     let options = TransformOptions::default()
         .opc_relationship_edition(permissions.opc_relationship_edition)
         .relationship_target_mode_semantics(permissions.relationship_target_mode_semantics)
         .xpath_here_semantics(permissions.xpath_here_semantics)
         .xslt_stylesheet_semantics(permissions.xslt_stylesheet_semantics)
         .allow_internal_dtd(policy.xml_policy().allow_internal_dtd);
+    #[cfg(feature = "xslt")]
+    let options = options
+        .stylesheet_resources(stylesheets, policy.uri_policy().stylesheet_resources)
+        .external_resource_budget(&external);
+    // Without XSLT no chain reads a stylesheet resource.
+    #[cfg(not(feature = "xslt"))]
+    let _ = stylesheets;
     let budget = TransformExecutionBudget::from_resources(resources);
     budget
         .xml_parse_work
         .charge_policy(spent.xml_parse_work_bytes)?;
+    budget
+        .xml_base_resolution
+        .charge_bytes(spent.xml_base_bytes)
+        .map_err(super::uri::map_xml_base_resolution_error)?;
     #[cfg(feature = "xslt")]
     budget.xslt.resume(&spent.xslt)?;
+    // What the part spent is the operation's whether it succeeded, failed
+    // or unwound from a caller's panic the caller then catches.
+    let settled = SettleChainUsage {
+        spent,
+        external: &external,
+        budget: &budget,
+    };
     let output = execute_transforms_with_options_and_budget(
         signature_node,
         initial_data,
         transforms,
         options,
         &budget,
-    )?;
-    #[cfg(feature = "xslt")]
-    let xslt = budget.xslt.spent();
-    #[cfg(not(feature = "xslt"))]
-    let xslt = spent.xslt;
-    Ok((
-        output,
-        ChainUsage {
+    );
+    drop(settled);
+    output
+}
+
+/// Writes what a resumed part spent into the operation's usage when it is
+/// dropped, on return and on unwinding alike.
+struct SettleChainUsage<'a> {
+    spent: &'a mut ChainUsage,
+    external: &'a super::uri::ExternalResourceBudget,
+    budget: &'a TransformExecutionBudget,
+}
+
+impl Drop for SettleChainUsage<'_> {
+    fn drop(&mut self) {
+        let (external, budget) = (self.external, self.budget);
+        // The reservation the part shared stays the operation's.
+        *self.spent = ChainUsage {
             xml_parse_work_bytes: budget.xml_parse_work.consumed(),
-            xslt,
-        },
-    ))
+            #[cfg(feature = "xslt")]
+            xslt: budget.xslt.spent(),
+            #[cfg(not(feature = "xslt"))]
+            xslt: self.spent.xslt,
+            external_resource_bytes: external.used_total(),
+            supplied_reservation: core::mem::take(&mut self.spent.supplied_reservation),
+            xml_base_bytes: budget.xml_base_resolution.consumed(),
+            reads_ended: external.ended(),
+        };
+    }
 }
 
 pub(crate) fn execute_transforms_with_options_and_budget<'a>(
@@ -1980,6 +2467,7 @@ pub(crate) fn execute_reference_transforms_with_budget<'a>(
         state: &budget.state,
         xml_parse,
         source_has_signature: enveloped_signature.is_some(),
+        resource_base: None,
     };
     execute_transform_chain::<false, _, _, _, _, _, _>(
         source_node,
@@ -2042,8 +2530,14 @@ where
             ExecutionData::from_resource(bytes, uri)
         }
         super::uri::ReferenceInput::Fragment {
-            bytes, selection, ..
-        } => ExecutionData::ResourceFragment { bytes, selection },
+            bytes,
+            uri,
+            selection,
+        } => ExecutionData::ResourceFragment {
+            bytes,
+            uri,
+            selection,
+        },
     };
     let context = TransformExecutionContext {
         document: Some(source.document()),
@@ -2053,6 +2547,7 @@ where
         state: &budget.state,
         xml_parse: budget.xml_parse_work(),
         source_has_signature: signature.is_some(),
+        resource_base: None,
     };
     execute_transform_chain::<true, _, _, _, _, _, _>(
         source,
@@ -2205,6 +2700,10 @@ impl TransformScratch for Native {
         text.capacity()
     }
     #[cfg(feature = "xslt")]
+    #[expect(
+        clippy::expect_used,
+        reason = "the decoder appends only valid UTF-8 fragments"
+    )]
     fn decoded_text(bytes: Vec<u8>) -> Result<String, TransformError> {
         Ok(String::from_utf8(bytes).expect("decoder appended valid UTF-8 fragments"))
     }
@@ -2351,6 +2850,8 @@ pub(crate) enum ExecutionData<'a, S: TransformScratch, D: DomStorage = NativeDom
     /// transform or terminal ever receives this.
     ResourceFragment {
         bytes: &'a [u8],
+        /// The resource's URI without the fragment, the base of its nodes.
+        uri: &'a str,
         selection: super::uri::ResourceSelection,
     },
 }
@@ -2363,8 +2864,14 @@ impl<'a> From<TransformData<'a>> for ExecutionData<'a, Native> {
             TransformData::BorrowedBinary(bytes) => Self::BorrowedBinary(bytes),
             TransformData::Resource { bytes, uri } => Self::from_resource(bytes, uri),
             TransformData::ResourceFragment {
-                bytes, selection, ..
-            } => Self::ResourceFragment { bytes, selection },
+                bytes,
+                uri,
+                selection,
+            } => Self::ResourceFragment {
+                bytes,
+                uri,
+                selection,
+            },
         }
     }
 }
@@ -2394,6 +2901,14 @@ impl<'a, S: TransformScratch, D: DomStorage> ExecutionData<'a, S, D> {
             Self::Accounted(bytes) | Self::Canonical(bytes) => Some(bytes),
             // Its octets are not what the fragment selects.
             Self::Nodes(_) | Self::ResourceFragment { .. } => None,
+        }
+    }
+    /// The URI of the external resource these octets are, as read.
+    fn resource_uri(&self) -> Option<&'a str> {
+        match self {
+            #[cfg(feature = "xslt")]
+            Self::Resource { uri, .. } => Some(uri),
+            _ => None,
         }
     }
     fn into_nodes(self) -> Result<Projection<'a, S::NodeKeys, D>, TransformError> {
@@ -2450,6 +2965,10 @@ struct CollectTerminal;
 impl TransformTerminal<Native> for CollectTerminal {
     type Output = Vec<u8>;
     type Error = TransformError;
+    #[expect(
+        clippy::expect_used,
+        reason = "the implicit C14N URI is a known constant"
+    )]
     fn finish<D: DomStorage>(
         self,
         data: ExecutionData<'_, Native, D>,
@@ -2702,6 +3221,10 @@ struct DigestTerminal<'p>(DigestRequest<'p>);
 impl TransformTerminal<Native> for DigestTerminal<'_> {
     type Output = ReferenceDigest;
     type Error = ReferenceDigestError;
+    #[expect(
+        clippy::expect_used,
+        reason = "execution data without bytes holds nodes, and the implicit C14N URI is a known constant"
+    )]
     fn finish<D: DomStorage>(
         self,
         data: ExecutionData<'_, Native, D>,
@@ -2839,6 +3362,7 @@ pub(crate) fn digest_reference_transforms_with_budget<'a>(
         state: &budget.state,
         xml_parse,
         source_has_signature: enveloped_signature.is_some(),
+        resource_base: None,
     };
     execute_transform_chain::<true, _, _, _, _, _, _>(
         source_node,
@@ -3204,6 +3728,7 @@ pub(crate) fn execute_transforms_with_dependency_nodes<'a>(
         state: &budget.state,
         xml_parse: budget.xml_parse_work(),
         source_has_signature: true,
+        resource_base: None,
     };
     let output = execute_transform_chain::<true, _, _, _, _, _, _>(
         signature_node,
@@ -3507,11 +4032,13 @@ where
     } = step;
     let data = match data {
         ExecutionData::ResourceFragment {
-            bytes, selection, ..
+            bytes,
+            uri,
+            selection,
         } => {
             return resource_fragment_chain::<STREAM_FINAL_C14N, _, _, _, _, _>(
                 source_signature,
-                bytes,
+                (bytes, uri),
                 &selection,
                 transforms,
                 dependency_tracking,
@@ -3575,7 +4102,7 @@ fn resource_fragment_chain<
     I: Instruction,
 >(
     source_signature: Node<'_, '_>,
-    bytes: &[u8],
+    (bytes, uri): (&[u8], &str),
     selection: &super::uri::ResourceSelection,
     transforms: &[I],
     mut dependency_tracking: Option<DependencyTracking>,
@@ -3626,6 +4153,7 @@ where
         tracking.active_nodes.clear();
         tracking.dormant_indexes.clear();
     }
+    let context = context.over_parse(&document, Some(uri));
     run_transform_chain::<STREAM_FINAL_C14N, _, _, _, _, _, _>(
         source_signature,
         ChainStep::untracked(None, ExecutionData::Nodes(nodes)),
@@ -3633,7 +4161,7 @@ where
         dependency_tracking,
         // A parse of external octets holds no node of a caller's tree.
         None,
-        context,
+        &context,
         finalize,
     )
 }
@@ -3710,9 +4238,10 @@ where
             transforms,
             dependency_tracking,
             // The chain left the caller's tree for a parse of its octets,
-            // whose nodes no caller node set names.
+            // whose nodes no caller node set names; a parsed resource's nodes
+            // keep its URI as their base.
             None,
-            context,
+            &context.over_parse(&document, data.resource_uri()),
             finalize,
         );
     }
@@ -4326,7 +4855,7 @@ fn parse_xslt_transform<'a, S: ParseStorage<'a>>(
     // Child source ranges may point backward into the DTD, so capture/execute
     // that tree, never a slice between the first and last child's offsets.
     // https://www.w3.org/TR/2008/REC-xml-20081126/#entproc
-    scratch.xslt(transform_node, &budget.xslt)
+    scratch.xslt(transform_node, &budget.xslt, budget.xslt_semantics)
 }
 
 /// Validate transforms whose XML syntax does not define parameter content.
@@ -4608,6 +5137,10 @@ pub(crate) struct XPathSignatureParseBudget {
     max_relationship_source_ids: usize,
     /// The policy's reading of an `InclusiveNamespaces` without `PrefixList`.
     absent_prefix_list: crate::policy::AbsentPrefixList,
+    /// The semantics the operation compiles its stylesheets under, which
+    /// decides what reading one copies from its `<Transform>`.
+    #[cfg(feature = "xslt")]
+    xslt_semantics: crate::policy::XsltStylesheetSemantics,
     /// The operation's caller transforms.
     callers: AdmittedCallers,
 }
@@ -4794,6 +5327,8 @@ impl Default for XPathSignatureParseBudget {
             max_filters: MAX_XPATH_FILTERS,
             max_relationship_source_ids: crate::hard_limits::RELATIONSHIP_SOURCE_ID_CEILING,
             absent_prefix_list: crate::policy::AbsentPrefixList::default(),
+            #[cfg(feature = "xslt")]
+            xslt_semantics: crate::policy::XsltStylesheetSemantics::default(),
             callers: AdmittedCallers::default(),
         }
     }
@@ -4812,13 +5347,18 @@ impl XPathSignatureParseBudget {
         )
     }
 
+    /// The parse budget of an operation that compiles its stylesheets under
+    /// `semantics`, which decides what reading one copies from its
+    /// `<Transform>`, so verification reads them as signing did.
     pub(crate) fn from_resources(
         resources: &crate::policy::ResourcePolicy,
         xml: crate::policy::XmlInputPolicy,
+        semantics: crate::policy::XsltStylesheetSemantics,
     ) -> Self {
         Self::from_resource_parts(
             resources,
             xml,
+            semantics,
             #[cfg(feature = "xslt")]
             Rc::new(xslt::Allowance::new(resources)),
         )
@@ -4827,8 +5367,11 @@ impl XPathSignatureParseBudget {
     fn from_resource_parts(
         resources: &crate::policy::ResourcePolicy,
         xml: crate::policy::XmlInputPolicy,
+        semantics: crate::policy::XsltStylesheetSemantics,
         #[cfg(feature = "xslt")] xslt: Rc<xslt::Allowance>,
     ) -> Self {
+        #[cfg(not(feature = "xslt"))]
+        let _ = semantics;
         Self {
             #[cfg(feature = "xslt")]
             xslt,
@@ -4844,6 +5387,8 @@ impl XPathSignatureParseBudget {
             max_filters: resources.max_xpath_filters,
             max_relationship_source_ids: resources.max_relationship_source_ids,
             absent_prefix_list: xml.absent_prefix_list,
+            #[cfg(feature = "xslt")]
+            xslt_semantics: semantics,
             callers: AdmittedCallers::default(),
         }
     }
@@ -4866,9 +5411,12 @@ impl XPathSignatureParseBudget {
         &self.callers
     }
 
+    /// The parse budget of an operation that runs its chains within
+    /// `execution` and compiles its stylesheets under `semantics`.
     pub(crate) fn for_execution(
         resources: &crate::policy::ResourcePolicy,
         xml: crate::policy::XmlInputPolicy,
+        semantics: crate::policy::XsltStylesheetSemantics,
         execution: &TransformExecutionBudget,
     ) -> Self {
         #[cfg(not(feature = "xslt"))]
@@ -4876,6 +5424,7 @@ impl XPathSignatureParseBudget {
         Self::from_resource_parts(
             resources,
             xml,
+            semantics,
             #[cfg(feature = "xslt")]
             Rc::clone(&execution.xslt),
         )
@@ -5133,6 +5682,10 @@ fn parse_inclusive_prefixes<'a, S: ParseStorage<'a>>(
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "tests use trusted XML fixtures")]
+#[expect(
+    clippy::expect_used,
+    reason = "the XML fixtures and chains these tests run are valid; an unexpected outcome is the test's failure"
+)]
 mod tests {
     #[test]
     fn scoped_empty_transform_pays_for_parameter_text_validation() {
@@ -5247,6 +5800,7 @@ mod tests {
             state: &budget.state,
             xml_parse: budget.xml_parse_work(),
             source_has_signature: false,
+            resource_base: None,
         };
         let result = apply_transform_with_context(
             document.root_element(),
@@ -5320,6 +5874,7 @@ mod tests {
             state: &budget.state,
             xml_parse: budget.xml_parse_work(),
             source_has_signature: true,
+            resource_base: None,
         };
         let algorithm = C14nAlgorithm::new(C14nMode::Exclusive1_0, false);
         let result: Result<TransformChainOutput<()>, TerminalError> =
@@ -6975,6 +7530,7 @@ mod tests {
             let mut budget = XPathSignatureParseBudget::from_resources(
                 &crate::policy::ResourcePolicy::default(),
                 no_prefix,
+                crate::policy::XsltStylesheetSemantics::default(),
             );
             let chain =
                 parse_transforms_with_budget(doc.root_element(), &mut budget).expect(inclusive);
@@ -7133,6 +7689,7 @@ mod tests {
         let mut budget = XPathSignatureParseBudget::from_resources(
             &resources,
             crate::policy::XmlInputPolicy::default(),
+            crate::policy::XsltStylesheetSemantics::default(),
         );
 
         let transforms = parse_transforms_with_budget(doc.root_element(), &mut budget)

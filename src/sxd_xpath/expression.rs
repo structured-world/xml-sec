@@ -69,6 +69,18 @@ pub enum Error {
     FunctionEvaluation { source: function::Error },
 }
 
+impl Error {
+    /// Whether a function's result waits for a resource the embedding loads.
+    pub(crate) fn is_pending(&self) -> bool {
+        matches!(
+            self,
+            Self::FunctionEvaluation {
+                source: function::Error::Pending { .. }
+            }
+        )
+    }
+}
+
 impl From<function::Error> for Error {
     fn from(source: function::Error) -> Self {
         Self::FunctionEvaluation { source }
@@ -354,6 +366,10 @@ fn compare_equality_values<'d>(
     compare_equality_values_in(context, left, right, comparison, crate::runtime::Native)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the arms before the last ones take node-sets, booleans and numbers, so the scalars left are text"
+)]
 fn compare_equality_values_in<'d, R: crate::runtime::Runtime>(
     context: &context::Evaluation<'_, 'd>,
     left: &Value<'d>,
@@ -973,6 +989,13 @@ impl<E: Expression> Predicate<E> {
         use crate::runtime::List;
         let size = nodes.len();
         let mut kept = 0;
+        // XPath 1.0 section 2.4 evaluates a predicate for every candidate, each
+        // with its own context, so a candidate waiting for a resource leaves the
+        // others reached: they run on to find their own waits, and the pass ends
+        // with the first wait once every candidate was tried. A candidate that
+        // fails ends it with its own error, which the evaluation would reach
+        // past the loads too: the waits found so far are not loaded for it.
+        let mut pending = None;
         for index in 0..size {
             // Move the candidate into its context instead of cloning namespace
             // strings. The root handle only initializes the vacated slot and
@@ -982,10 +1005,20 @@ impl<E: Expression> Predicate<E> {
             let mut child = context.new_context_for(node);
             child.position = index + 1;
             child.size = size;
-            if self.matches(&child)? {
-                nodes[kept] = child.node;
-                kept += 1;
+            match self.matches(&child) {
+                Ok(true) if pending.is_none() => {
+                    nodes[kept] = child.node;
+                    kept += 1;
+                }
+                Ok(_) => {}
+                Err(error) if error.is_pending() => {
+                    pending.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
             }
+        }
+        if let Some(error) = pending {
+            return Err(error);
         }
         nodes.truncate(kept);
         Ok(nodes)
@@ -1059,6 +1092,64 @@ where
     }
 }
 
+/// Sorts `items` in place, asking `admit` to admit each comparison's work
+/// before making it: a refusal stops the sort at once, with no comparison
+/// made past it. A heapsort, so it needs no storage beyond `items` and
+/// makes at most about 2 n log2 n comparisons; the order is total, so the
+/// result does not depend on the input order.
+fn sort_admitting<T: Ord, E>(
+    items: &mut [T],
+    mut admit: impl FnMut(&T, &T) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut less = |items: &[T], left: usize, right: usize| -> Result<bool, E> {
+        admit(&items[left], &items[right])?;
+        Ok(items[left] < items[right])
+    };
+    // Moves the item at `root` down the max-heap held in `items[..end]`.
+    let mut sift_down = |items: &mut [T], mut root: usize, end: usize| -> Result<(), E> {
+        loop {
+            // Children of a node of a slice held in memory: no overflow.
+            let mut child = 2 * root + 1;
+            if child >= end {
+                return Ok(());
+            }
+            if child + 1 < end && less(items, child, child + 1)? {
+                child += 1;
+            }
+            if !less(items, root, child)? {
+                return Ok(());
+            }
+            items.swap(root, child);
+            root = child;
+        }
+    };
+    let len = items.len();
+    for root in (0..len / 2).rev() {
+        sift_down(items, root, len)?;
+    }
+    for end in (1..len).rev() {
+        items.swap(0, end);
+        sift_down(items, 0, end)?;
+    }
+    Ok(())
+}
+
+/// What comparing two nodes reads: their identities, and for two namespace
+/// nodes their prefixes and URIs up to the shorter of each.
+fn node_comparison_cost(
+    left: &crate::nodeset::Node<'_>,
+    right: &crate::nodeset::Node<'_>,
+) -> usize {
+    use crate::nodeset::Node;
+    match (left, right) {
+        (Node::Namespace(left), Node::Namespace(right)) => {
+            1 + left.prefix().len().min(right.prefix().len())
+                + left.uri().len().min(right.uri().len())
+        }
+        _ => 1,
+    }
+}
+
 fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
     context: &context::Evaluation<'_, 'd>,
     axis: &impl AxisLike,
@@ -1067,16 +1158,32 @@ fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
     starting_nodes: &Nodeset<'d>,
     runtime: R,
 ) -> Result<Nodeset<'d>, Error> {
-    use crate::runtime::Set;
+    use crate::runtime::{List as _, Set};
     let mut unique = runtime.set();
-    for node in runtime.nodes(starting_nodes).context(FunctionEvaluation)? {
+    // Each starting node's candidates form a group with its own positions
+    // (XPath 1.0 section 2.4). A group waiting for a resource leaves the later
+    // groups reached: they run on to find their own waits, and the step ends
+    // with the first wait once every group was tried, publishing nothing. A
+    // group that fails ends the step with its own error.
+    let mut pending = None;
+    let mut group = |node: &crate::nodeset::Node<'d>| -> Result<(), Error> {
         let node = runtime
             .clone_node(context, node)
             .context(FunctionEvaluation)?;
         let child_context = context.new_context_for(node);
         let mut nodes = axis.select_nodes_in(&child_context, test, runtime)?;
         for expression in (*predicates).clone() {
-            nodes = Predicate { expression }.select_in::<R>(context, nodes)?;
+            nodes = match (Predicate { expression }).select_in::<R>(context, nodes) {
+                Ok(nodes) => nodes,
+                Err(error) if error.is_pending() => {
+                    pending.get_or_insert(error);
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            };
+        }
+        if pending.is_some() {
+            return Ok(());
         }
         // Preserve axis order while moving candidates out of admitted slots.
         for index in 0..nodes.len() {
@@ -1084,6 +1191,35 @@ fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
             let node = core::mem::replace(&mut nodes[index], vacant);
             unique.insert(context, node).context(FunctionEvaluation)?;
         }
+        Ok(())
+    };
+    // The set's iteration order follows a randomly seeded hash. Groups whose
+    // predicates can read resources are taken in node identity order, so
+    // each run asks for the same reads in the same order and fails with the
+    // same group's error; a step without predicates, or with one group,
+    // keeps the set's order, which nothing observes.
+    if starting_nodes.size() > 1 && predicates.clone().next().is_some() {
+        let mut groups = runtime.list();
+        runtime.reserve(context, &mut groups, starting_nodes.size())?;
+        for node in runtime.nodes(starting_nodes).context(FunctionEvaluation)? {
+            groups.push(node).context(FunctionEvaluation)?;
+        }
+        // Each comparison, which reads a namespace node's text, is admitted
+        // before it is made.
+        sort_admitting(&mut groups, |left, right| {
+            context.charge_work(node_comparison_cost(left, right))
+        })
+        .context(FunctionEvaluation)?;
+        for node in groups.iter().copied() {
+            group(node)?;
+        }
+    } else {
+        for node in runtime.nodes(starting_nodes).context(FunctionEvaluation)? {
+            group(node)?;
+        }
+    }
+    if let Some(error) = pending {
+        return Err(error);
     }
     Ok(unique.finish())
 }
@@ -1350,7 +1486,34 @@ impl<R: crate::runtime::Runtime> Expression for ArenaExpression<'_, '_, R> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the fixture expressions parse and fit their budgets; a refusal is the test's failure"
+)]
 mod test {
+    #[test]
+    fn an_admitting_sort_stops_at_the_first_refused_comparison() {
+        // Every comparison is admitted before it is made: the sort orders
+        // the ranks, and a refusal ends it with no comparison past it.
+        let mut ranks = [5, 7, 6, 4, 3, 0, 2, 1];
+        let mut made = 0usize;
+        super::sort_admitting(&mut ranks, |_, _| {
+            made += 1;
+            Ok::<(), ()>(())
+        })
+        .expect("every comparison admitted");
+        assert_eq!(ranks, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert!(made > 0);
+        let mut ranks = [5, 7, 6, 4, 3, 0, 2, 1];
+        let mut asked = 0usize;
+        let refused = super::sort_admitting(&mut ranks, |_, _| {
+            asked += 1;
+            if asked > 3 { Err(asked) } else { Ok(()) }
+        });
+        assert_eq!(refused, Err(4));
+        assert_eq!(asked, 4, "no comparison is asked for after the refusal");
+    }
+
     #[cfg(feature = "embedded")]
     #[test]
     fn current_predicate_compacts_original_slots_without_a_second_allocation() {

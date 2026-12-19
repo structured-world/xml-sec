@@ -50,7 +50,24 @@ impl XmlBaseResolutionBudget {
         }
     }
 
-    fn check_components(&self, actual: usize) -> Result<(), XmlBaseResolutionError> {
+    /// The engine-neutral limits still admissible: the components of one
+    /// resolution, and what remains of the bytes.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn remaining(&self) -> crate::xslt::XmlBaseBudget {
+        crate::xslt::XmlBaseBudget {
+            components: self.max_components,
+            bytes: self.remaining_bytes.get(),
+        }
+    }
+
+    /// The bytes charged so far, of the maximum.
+    #[cfg(feature = "xmldsig")]
+    pub(crate) fn consumed(&self) -> usize {
+        // The remainder only shrinks from the maximum.
+        self.max_bytes - self.remaining_bytes.get()
+    }
+
+    pub(crate) fn check_components(&self, actual: usize) -> Result<(), XmlBaseResolutionError> {
         if actual > self.max_components {
             return Err(XmlBaseResolutionError::Components {
                 maximum: self.max_components,
@@ -60,7 +77,7 @@ impl XmlBaseResolutionBudget {
         Ok(())
     }
 
-    fn charge_bytes(&self, bytes: usize) -> Result<(), XmlBaseResolutionError> {
+    pub(crate) fn charge_bytes(&self, bytes: usize) -> Result<(), XmlBaseResolutionError> {
         let remaining = self.remaining_bytes.get();
         let Some(next) = remaining.checked_sub(bytes) else {
             self.remaining_bytes.set(0);
@@ -103,6 +120,10 @@ pub(crate) enum XmlBaseResolutionError {
 /// Returns `None` if the considered ancestor chain has no non-empty
 /// `xml:base` attribute.
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "test XML Base fixtures stay within the default implementation ceilings"
+)]
 pub(crate) fn compute_effective_xml_base(
     start: Node<'_, '_>,
     visibility: Option<&dyn NodeVisibility>,
@@ -122,12 +143,196 @@ pub(crate) fn compute_effective_xml_base_with_budget(
         .map_err(|error| native_policy_error(&error))
 }
 
+/// The effective `xml:base` of `element`, from its own attribute and its
+/// ancestors' resolved in order from `document_base`, the base URI of the
+/// document they were read from (XML Base section 4.2), within `budget` and
+/// stored in `scratch`, with the number of values it resolved; `None` when
+/// neither a value nor the document gives one.
+#[cfg(feature = "xslt")]
+pub(crate) fn effective_xml_base_in<S: Scratch>(
+    element: Node<'_, '_>,
+    document_base: Option<&str>,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<(S::Text, usize)>, C14nError> {
+    let outermost = Outermost::Resolved(document_base);
+    let effective =
+        compute_effective_xml_base_counted_in(element, None, outermost, budget, scratch)?;
+    or_document_base(effective, document_base, budget, scratch)
+}
+
+/// `effective`, or the document's base itself, held in `scratch`, when no
+/// `xml:base` value applies; the document's base is no value, so its count
+/// is none.
+#[cfg(feature = "xslt")]
+fn or_document_base<S: Scratch>(
+    effective: Option<(S::Text, usize)>,
+    document_base: Option<&str>,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<(S::Text, usize)>, C14nError> {
+    match (effective, document_base) {
+        (None, Some(document)) => {
+            budget
+                .charge_bytes(document.len())
+                .map_err(super::serialize::map_xml_base_error)?;
+            Ok(Some((scratch.text(&[document])?, 0)))
+        }
+        (effective, _) => Ok(effective),
+    }
+}
+
+/// The non-empty `xml:base` `element` declares itself.
+#[cfg(feature = "xslt")]
+pub(crate) fn own_xml_base<'a>(element: Node<'a, '_>) -> Option<&'a str> {
+    xml_base_value(element)
+}
+
+/// The effective base of the `xml:base` values `bases`, outermost first, as
+/// [`effective_xml_base_in`] resolves the same values read from the tree, with
+/// the same charges to `budget` and `scratch` and the same count; `None` when
+/// neither a value nor `document_base` gives one.
+#[cfg(feature = "xslt")]
+pub(crate) fn resolve_xml_base_chain_in<S: Scratch>(
+    bases: &[String],
+    document_base: Option<&str>,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<(S::Text, usize)>, C14nError> {
+    for (count, base) in bases.iter().rev().enumerate() {
+        budget
+            .check_components(count + 1)
+            .map_err(super::serialize::map_xml_base_error)?;
+        budget
+            .charge_bytes(base.len())
+            .map_err(super::serialize::map_xml_base_error)?;
+    }
+    let effective = fold_xml_bases_in(
+        Outermost::Resolved(document_base),
+        bases.iter().map(String::as_str),
+        budget,
+        scratch,
+    )?
+    .map(|effective| (effective, bases.len()));
+    or_document_base(effective, document_base, budget, scratch)
+}
+
+/// How the outermost `xml:base` value starts a fold.
+#[derive(Clone, Copy)]
+enum Outermost<'a> {
+    /// As written: the C14N 1.1 fixup joins the values from it (C14N 1.1
+    /// section 2.4).
+    Written,
+    /// Resolved as a URI reference (XML Base section 4.2): against the base
+    /// URI of the document the values were read from, or, without one, an
+    /// absolute value to its target (RFC 3986 section 5.2.2); a relative
+    /// value without one stands as written.
+    #[cfg_attr(
+        not(any(feature = "xslt", feature = "xmldsig")),
+        expect(dead_code, reason = "only XML Base resolution of URIs reads it")
+    )]
+    Resolved(Option<&'a str>),
+}
+
+/// The base `values`, outermost first, resolve to in order, each against the
+/// base before it, the outermost as `outermost` starts it; `None` when there
+/// are no values. The document's base is resolved against in place, never
+/// copied.
+fn fold_xml_bases_in<'v, S: Scratch>(
+    outermost: Outermost<'_>,
+    mut values: impl Iterator<Item = &'v str>,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<S::Text>, C14nError> {
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    let merge = match outermost {
+        Outermost::Written => UriMerge::C14nJoin,
+        Outermost::Resolved(_) => UriMerge::Resolution,
+    };
+    let mut effective = match outermost {
+        Outermost::Resolved(Some(document)) => {
+            resolve_uri_with_budget_in(document, first, merge, budget, scratch)?
+        }
+        // A network-path or absolute-path value is no less a URI reference:
+        // its dot segments go before a child merges under it, as they do in
+        // the XSLT engine's resolution of the same value.
+        Outermost::Resolved(None) if has_scheme(first) || first.starts_with('/') => {
+            resolve_uri_with_budget_in("", first, merge, budget, scratch)?
+        }
+        Outermost::Resolved(None) | Outermost::Written => {
+            budget
+                .charge_bytes(first.len())
+                .map_err(super::serialize::map_xml_base_error)?;
+            scratch.text(&[first])?
+        }
+    };
+    for relative in values {
+        effective =
+            resolve_uri_with_budget_in(effective.view()?, relative, merge, budget, scratch)?;
+    }
+    Ok(Some(effective))
+}
+
+/// What a merge of a reference with a base is for, which decides the parent
+/// segments the merged path keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UriMerge {
+    /// The C14N 1.1 joining of `xml:base` values (C14N 1.1 section 2.4),
+    /// which keeps the leading `../` segments it cannot remove.
+    C14nJoin,
+    /// RFC 3986 section 5.2 resolution to a target, whose path drops them
+    /// once a scheme makes it final.
+    Resolution,
+}
+
+/// The policy refusal an XML Base resolution reported, if it was one.
+#[cfg(feature = "xslt")]
+pub(crate) const fn xml_base_policy_error(error: &C14nError) -> Option<XmlBaseResolutionError> {
+    match *error {
+        C14nError::XmlBaseComponentsTooLarge { max, actual } => {
+            Some(XmlBaseResolutionError::Components {
+                maximum: max,
+                actual,
+            })
+        }
+        C14nError::XmlBaseResolutionTooLarge { max_bytes, actual } => {
+            Some(XmlBaseResolutionError::Bytes {
+                maximum: max_bytes,
+                actual,
+            })
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn compute_effective_xml_base_in<S: Scratch, D: DomStorage>(
     start: Node<'_, '_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,
     budget: &XmlBaseResolutionBudget,
     scratch: &S,
 ) -> Result<Option<S::Text>, C14nError> {
+    Ok(compute_effective_xml_base_counted_in(
+        start,
+        visibility,
+        Outermost::Written,
+        budget,
+        scratch,
+    )?
+    .map(|(base, _)| base))
+}
+
+/// [`compute_effective_xml_base_in`] with its outermost value started as
+/// `outermost` (see [`fold_xml_bases_in`]), with the number of values it
+/// resolved.
+fn compute_effective_xml_base_counted_in<S: Scratch, D: DomStorage>(
+    start: Node<'_, '_, D>,
+    visibility: Option<&dyn NodeVisibility<D>>,
+    outermost: Outermost<'_>,
+    budget: &XmlBaseResolutionBudget,
+    scratch: &S,
+) -> Result<Option<(S::Text, usize)>, C14nError> {
     let mut bases = scratch.values();
     let mut current = Some(start);
     while let Some(node) = current {
@@ -156,22 +361,17 @@ pub(super) fn compute_effective_xml_base_in<S: Scratch, D: DomStorage>(
         current = node.parent();
     }
 
-    let Some(first) = bases.pop() else {
-        return Ok(None);
-    };
-    budget
-        .charge_bytes(first.len())
-        .map_err(super::serialize::map_xml_base_error)?;
-    let mut effective = scratch.text(&[first])?;
-    for relative in bases.iter().rev() {
-        effective = resolve_uri_with_budget_in(effective.view()?, relative, budget, scratch)?;
-    }
-    Ok(Some(effective))
+    let components = bases.len();
+    Ok(
+        fold_xml_bases_in(outermost, bases.iter().rev().copied(), budget, scratch)?
+            .map(|effective| (effective, components)),
+    )
 }
 
 pub(super) fn resolve_uri_with_budget_in<S: Scratch>(
     base: &str,
     reference: &str,
+    merge: UriMerge,
     budget: &XmlBaseResolutionBudget,
     scratch: &S,
 ) -> Result<S::Text, C14nError> {
@@ -188,7 +388,7 @@ pub(super) fn resolve_uri_with_budget_in<S: Scratch>(
     budget
         .charge_bytes(input_bytes)
         .map_err(super::serialize::map_xml_base_error)?;
-    let resolved = resolve_uri_in(base, reference, scratch)?;
+    let resolved = resolve_uri_in(base, reference, merge, scratch)?;
     budget
         .charge_bytes(resolved.view()?.len())
         .map_err(super::serialize::map_xml_base_error)?;
@@ -248,23 +448,24 @@ pub(crate) fn resolve_uri_from_node_in<S: Scratch, D: DomStorage>(
     scratch: &S,
 ) -> Result<S::Text, C14nError> {
     scratch.charge(reference.len())?;
+    let merge = UriMerge::Resolution;
     if has_scheme(reference) {
-        return resolve_uri_with_budget_in("", reference, budget, scratch);
+        return resolve_uri_with_budget_in("", reference, merge, budget, scratch);
     }
-    let inherited_base = compute_effective_xml_base_in(origin, None, budget, scratch)?;
-    match (document_base, inherited_base) {
-        (Some(document_base), Some(xml_base)) => {
-            let base =
-                resolve_uri_with_budget_in(document_base, xml_base.view()?, budget, scratch)?;
-            resolve_uri_with_budget_in(base.view()?, reference, budget, scratch)
+    // The inherited values resolve in order from the document's base (XML
+    // Base section 4.2), not folded alone and then placed under it.
+    let outermost = Outermost::Resolved(document_base);
+    match compute_effective_xml_base_counted_in(origin, None, outermost, budget, scratch)? {
+        Some((base, _)) => {
+            resolve_uri_with_budget_in(base.view()?, reference, merge, budget, scratch)
         }
-        (Some(document_base), None) => {
-            resolve_uri_with_budget_in(document_base, reference, budget, scratch)
-        }
-        (None, Some(xml_base)) => {
-            resolve_uri_with_budget_in(xml_base.view()?, reference, budget, scratch)
-        }
-        (None, None) => resolve_uri_with_budget_in("", reference, budget, scratch),
+        None => resolve_uri_with_budget_in(
+            document_base.unwrap_or(""),
+            reference,
+            merge,
+            budget,
+            scratch,
+        ),
     }
 }
 
@@ -310,18 +511,92 @@ fn xml_base_value<'a, D: DomStorage>(node: Node<'a, '_, D>) -> Option<&'a str> {
 /// still performed so that chained relative `xml:base` values collapse
 /// correctly (e.g. `a/b/` + `c/` → `a/b/c/`). The result remains relative.
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "native scratch storage is unmetered, so the resolution cannot be refused"
+)]
 pub(crate) fn resolve_uri(base: &str, reference: &str) -> String {
-    resolve_uri_in(base, reference, &Native).expect("native URI storage is unmetered")
+    resolve_uri_in(base, reference, UriMerge::Resolution, &Native)
+        .expect("native URI storage is unmetered")
 }
 
+/// [`resolve_uri_in`] under a base without a scheme: an ordinary relative
+/// path or a network-path reference, whose authority is kept apart while the
+/// same RFC 3986 path merge and normalization rules apply.
+fn resolve_under_schemeless_base_in<S: Scratch>(
+    base: &str,
+    reference: &str,
+    merge: UriMerge,
+    scratch: &S,
+) -> Result<S::Text, C14nError> {
+    scratch.charge(reference.len().saturating_mul(2))?;
+    let (ref_path, ref_suffix) = split_path_suffix(reference);
+    if let Some((authority, path)) = parse_network_path(ref_path) {
+        let path = normalized_path_in(path, (true, false), merge, scratch)?;
+        return scratch.text(&["//", authority, path.view()?, ref_suffix]);
+    }
+    scratch.charge(base.len().saturating_mul(2))?;
+    let (base_path_with_authority, _) = split_path_suffix(base);
+    let network_base = parse_network_path(base_path_with_authority);
+    if ref_path.starts_with('/') {
+        let path = normalized_path_in(ref_path, (true, false), merge, scratch)?;
+        return match network_base {
+            Some((authority, _)) => scratch.text(&["//", authority, path.view()?, ref_suffix]),
+            None => scratch.text(&[
+                schemeless_path_lead(path.view()?, scratch)?,
+                path.view()?,
+                ref_suffix,
+            ]),
+        };
+    }
+    let (base_path, authority) = match network_base {
+        Some((authority, path)) => (path, Some(authority)),
+        None => (base_path_with_authority, None),
+    };
+    let joined = joined_base_in(base_path, merge, scratch)?;
+    let base_path = match &joined {
+        Some(joined) => joined.view()?,
+        None => base_path,
+    };
+    let merged = merge_paths_in(base_path, ref_path, authority.is_some(), scratch)?;
+    let cleaned = normalized_path_in(merged.view()?, (true, false), merge, scratch)?;
+    match authority {
+        Some(authority) => scratch.text(&["//", authority, cleaned.view()?, ref_suffix]),
+        None => scratch.text(&[
+            schemeless_path_lead(cleaned.view()?, scratch)?,
+            cleaned.view()?,
+            ref_suffix,
+        ]),
+    }
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "has_scheme accepted the reference, so parse_base finds its scheme"
+)]
 fn resolve_uri_in<S: Scratch>(
     base: &str,
     reference: &str,
+    merge: UriMerge,
     scratch: &S,
 ) -> Result<S::Text, C14nError> {
+    // The C14N 1.1 join ignores the reference's fragment: "After parsing R
+    // set R.fragment = null" (C14N 1.1 section 2.4).
+    let reference = match merge {
+        UriMerge::C14nJoin => {
+            scratch.charge(reference.len())?;
+            reference
+                .split_once('#')
+                .map_or(reference, |(kept, _)| kept)
+        }
+        UriMerge::Resolution => reference,
+    };
     // Empty reference → base URI
     if reference.is_empty() {
-        return scratch.text(&[base]);
+        return match merge {
+            UriMerge::Resolution => scratch.text(&[base]),
+            UriMerge::C14nJoin => c14n_join_empty_in(base, scratch),
+        };
     }
 
     // A scheme-bearing reference supplies every target component, but RFC 3986
@@ -335,7 +610,7 @@ fn resolve_uri_in<S: Scratch>(
         // delimiter searches in the authority. Admit before those scans.
         scratch.charge(absolute.len().saturating_mul(6))?;
         let parts = parse_base(absolute).expect("has_scheme accepted the absolute reference");
-        let path = remove_dot_segments_in(parts.path, false, scratch)?;
+        let path = remove_dot_segments_in(parts.path, (false, true), scratch)?;
         return recompose_in(parts.scheme, parts.authority, path.view()?, suffix, scratch);
     }
 
@@ -353,35 +628,7 @@ fn resolve_uri_in<S: Scratch>(
     // Parse base URI components
     scratch.charge(base.len().saturating_mul(6))?;
     let Some(base_parts) = parse_base(base) else {
-        // Schemeless bases include both ordinary relative paths and
-        // network-path references. Preserve the latter's authority while
-        // applying the same RFC 3986 path merge and normalization rules.
-        scratch.charge(reference.len().saturating_mul(2))?;
-        let (ref_path, ref_suffix) = split_path_suffix(reference);
-        if let Some((authority, path)) = parse_network_path(ref_path) {
-            let path = remove_dot_segments_in(path, true, scratch)?;
-            return scratch.text(&["//", authority, path.view()?, ref_suffix]);
-        }
-        scratch.charge(base.len().saturating_mul(2))?;
-        let (base_path_with_authority, _) = split_path_suffix(base);
-        let network_base = parse_network_path(base_path_with_authority);
-        if ref_path.starts_with('/') {
-            let path = remove_dot_segments_in(ref_path, true, scratch)?;
-            return match network_base {
-                Some((authority, _)) => scratch.text(&["//", authority, path.view()?, ref_suffix]),
-                None => scratch.text(&[path.view()?, ref_suffix]),
-            };
-        }
-        let (base_path, authority) = match network_base {
-            Some((authority, path)) => (path, Some(authority)),
-            None => (base_path_with_authority, None),
-        };
-        let merged = merge_paths_in(base_path, ref_path, authority.is_some(), scratch)?;
-        let cleaned = remove_dot_segments_in(merged.view()?, true, scratch)?;
-        return match authority {
-            Some(authority) => scratch.text(&["//", authority, cleaned.view()?, ref_suffix]),
-            None => scratch.text(&[cleaned.view()?, ref_suffix]),
-        };
+        return resolve_under_schemeless_base_in(base, reference, merge, scratch);
     };
     let scheme = base_parts.scheme;
     let authority = base_parts.authority;
@@ -406,7 +653,7 @@ fn resolve_uri_in<S: Scratch>(
             }
         }
         let new_authority = &rest[..auth_end];
-        let new_path = remove_dot_segments_in(&rest[auth_end..], true, scratch)?;
+        let new_path = normalized_path_in(&rest[auth_end..], (true, false), merge, scratch)?;
         return recompose_in(
             scheme,
             Some(new_authority),
@@ -418,7 +665,7 @@ fn resolve_uri_in<S: Scratch>(
 
     // Reference starts with / → absolute path
     if ref_path.starts_with('/') {
-        let cleaned = remove_dot_segments_in(ref_path, true, scratch)?;
+        let cleaned = normalized_path_in(ref_path, (true, false), merge, scratch)?;
         return recompose_in(scheme, authority, cleaned.view()?, ref_suffix, scratch);
     }
 
@@ -426,8 +673,17 @@ fn resolve_uri_in<S: Scratch>(
     // base_path first, since merge operates on the path component only).
     scratch.charge(base_path.len().saturating_mul(2))?;
     let clean_base_path = strip_query_fragment(base_path);
+    let joined = joined_base_in(clean_base_path, merge, scratch)?;
+    let clean_base_path = match &joined {
+        Some(joined) => joined.view()?,
+        None => clean_base_path,
+    };
     let merged = merge_paths_in(clean_base_path, ref_path, authority.is_some(), scratch)?;
-    let cleaned = remove_dot_segments_in(merged.view()?, true, scratch)?;
+    // A base with a scheme makes the merged path final, so `a/..` keeps its
+    // slash (section 5.2.4). A resolution drops the parents above its start;
+    // the C14N 1.1 joining keeps them (C14N 1.1 section 2.4).
+    let keep_parents = merge == UriMerge::C14nJoin;
+    let cleaned = normalized_path_in(merged.view()?, (keep_parents, true), merge, scratch)?;
     recompose_in(scheme, authority, cleaned.view()?, ref_suffix, scratch)
 }
 
@@ -516,8 +772,123 @@ fn recompose_in<S: Scratch>(
 ) -> Result<S::Text, C14nError> {
     match authority {
         Some(auth) => scratch.text(&[scheme, "://", auth, path, suffix]),
-        None => scratch.text(&[scheme, ":", path, suffix]),
+        None => scratch.text(&[scheme, ":", path_lead(path), path, suffix]),
     }
+}
+
+/// `path` with its dot segments removed for `merge` (RFC 3986 section
+/// 5.2.4, `flags` as [`remove_dot_segments_in`] takes them). The C14N 1.1
+/// joining first replaces each run of `/` with a single `/`, and appends a
+/// `/` to a trailing `..` segment it keeps (C14N 1.1 section 2.4).
+fn normalized_path_in<S: Scratch>(
+    path: &str,
+    flags: (bool, bool),
+    merge: UriMerge,
+    scratch: &S,
+) -> Result<S::Text, C14nError> {
+    if merge != UriMerge::C14nJoin {
+        return remove_dot_segments_in(path, flags, scratch);
+    }
+    let cleaned = collapsed_dot_segments_in(path, flags, scratch)?;
+    let view = cleaned.view()?;
+    if view == ".." || view.ends_with("/..") {
+        return scratch.text(&[view, "/"]);
+    }
+    Ok(cleaned)
+}
+
+/// `path` with each run of `/` replaced by a single `/` and its dot
+/// segments then removed (C14N 1.1 section 2.4).
+fn collapsed_dot_segments_in<S: Scratch>(
+    path: &str,
+    flags: (bool, bool),
+    scratch: &S,
+) -> Result<S::Text, C14nError> {
+    // The search for a run of `/` reads the path once, charged before it.
+    scratch.charge(path.len())?;
+    if !path.contains("//") {
+        return remove_dot_segments_in(path, flags, scratch);
+    }
+    scratch.charge(path.len())?;
+    let mut collapsed = scratch.builder();
+    collapsed.reserve(path.len())?;
+    if path.starts_with('/') {
+        collapsed.append("/")?;
+    }
+    let mut segments = 0usize;
+    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+        if segments > 0 {
+            collapsed.append("/")?;
+        }
+        collapsed.append(segment)?;
+        segments += 1;
+    }
+    if segments > 0 && path.ends_with('/') {
+        collapsed.append("/")?;
+    }
+    let collapsed = collapsed.finish()?;
+    remove_dot_segments_in(collapsed.view()?, flags, scratch)
+}
+
+/// The base path `base` a `merge` joins a reference under: the C14N 1.1
+/// joining reads a trailing `..` segment as `../` (C14N 1.1 section 2.4),
+/// so the reference merges after it rather than replacing it. `None` when
+/// the base stands as written.
+/// The C14N 1.1 join of an empty reference: the base's path and query, its
+/// fragment dropped (the target takes the reference's, which the join
+/// cleared; RFC 3986 section 5.2.2, C14N 1.1 section 2.4), a path ending in
+/// ".." read as "../" as for any other join.
+fn c14n_join_empty_in<S: Scratch>(base: &str, scratch: &S) -> Result<S::Text, C14nError> {
+    // The fragment and query searches, and the scheme check.
+    scratch.charge(base.len().saturating_mul(3))?;
+    let without_fragment = base.split_once('#').map_or(base, |(kept, _)| kept);
+    let (path, query) = without_fragment
+        .find('?')
+        .map_or((without_fragment, ""), |at| without_fragment.split_at(at));
+    // A scheme is not part of the path whose last segment is classified.
+    let path_part = if has_scheme(path) {
+        path.split_once(':').map_or(path, |(_, rest)| rest)
+    } else {
+        path
+    };
+    let directory = if path_part == ".." || path_part.ends_with("/..") {
+        "/"
+    } else {
+        ""
+    };
+    scratch.text(&[path, directory, query])
+}
+
+fn joined_base_in<S: Scratch>(
+    base: &str,
+    merge: UriMerge,
+    scratch: &S,
+) -> Result<Option<S::Text>, C14nError> {
+    if merge == UriMerge::C14nJoin && (base == ".." || base.ends_with("/..")) {
+        return scratch.text(&[base, "/"]).map(Some);
+    }
+    Ok(None)
+}
+
+/// What a path without an authority is written after: a path cannot begin
+/// with `//` without one (RFC 3986 section 3.3), so one whose dot segments
+/// exposed two slashes (`/a/..//b`) keeps a `/.` before them, which names
+/// the same path and leaves the second segment a segment, not a host.
+fn path_lead(path: &str) -> &'static str {
+    if path.starts_with("//") { "/." } else { "" }
+}
+
+/// [`path_lead`] for a reference written without a scheme: a relative path
+/// whose first segment holds a colon would read as one, so it is written
+/// after "./" (RFC 3986 section 4.2). Charges the scans of `path` it makes.
+fn schemeless_path_lead<S: Scratch>(path: &str, scratch: &S) -> Result<&'static str, C14nError> {
+    scratch.charge(path.len().saturating_mul(2))?;
+    let first = path.split('/').next().unwrap_or(path);
+    Ok(if first.contains(':') {
+        "./"
+    } else {
+        path_lead(path)
+    })
 }
 
 /// Split a reference into (path, suffix) where suffix is `?query#fragment`
@@ -551,6 +922,10 @@ fn strip_query_fragment(s: &str) -> &str {
 /// schemeless base does not. Keeping that distinction explicit prevents a
 /// relative XML Base from changing the reference kind.
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "native scratch storage is unmetered, so the merge cannot be refused"
+)]
 fn merge_paths(base_path: &str, reference: &str, base_has_authority: bool) -> String {
     merge_paths_in(base_path, reference, base_has_authority, &Native).expect("native storage")
 }
@@ -592,21 +967,32 @@ mod merge_tests {
 /// For absolute paths (starting with `/`), `..` at the root is a no-op.
 /// For relative paths, unresolved leading `..` segments are preserved.
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "native scratch storage is unmetered, so the removal cannot be refused"
+)]
 fn remove_dot_segments(path: &str) -> String {
-    remove_dot_segments_in(path, true, &Native).expect("native storage")
+    remove_dot_segments_in(path, (true, false), &Native).expect("native storage")
 }
 
-/// Apply RFC 3986 section 5.2.4 to a reference that already supplied a scheme.
-/// Such a reference is the final target, so unresolved leading parents are
-/// discarded rather than retained for a later base-path merge.
+/// Apply RFC 3986 section 5.2.4 to `path`. `preserve_unmatched_parents`
+/// keeps the leading `..` segments of a relative path, for a later merge or
+/// for the C14N 1.1 joining; a final target discards them. `under_scheme`
+/// marks a path a scheme makes final, so one its dot segments empty is the
+/// root `/`, as section 5.2.4 writes it.
 fn remove_dot_segments_in<S: Scratch>(
     path: &str,
-    preserve_unmatched_parents: bool,
+    (preserve_unmatched_parents, under_scheme): (bool, bool),
     scratch: &S,
 ) -> Result<S::Text, C14nError> {
     scratch.charge(path.len())?;
     let is_absolute = path.starts_with('/');
     let mut segments = scratch.values();
+    // Rule 2C replaces "/../" with "/" and drops the segment before it, so a
+    // final path whose first segment a ".." removed keeps that slash:
+    // "a/../entry" is "/entry". A path kept for a later merge or join drops
+    // it with the segment.
+    let mut rooted = false;
 
     for segment in path.split('/') {
         scratch.charge(4)?;
@@ -623,6 +1009,9 @@ fn remove_dot_segments_in<S: Scratch>(
                 let can_pop =
                     segments.len() > root_segments && !matches!(segments.last(), Some(&".."));
                 if can_pop {
+                    if !is_absolute && !preserve_unmatched_parents && segments.len() == 1 {
+                        rooted = true;
+                    }
                     segments.pop();
                 } else if !is_absolute && preserve_unmatched_parents {
                     segments.push("..")?;
@@ -642,7 +1031,16 @@ fn remove_dot_segments_in<S: Scratch>(
             max_bytes: usize::MAX,
         })?;
     let mut result = scratch.builder();
-    result.reserve(capacity)?;
+    result.reserve(
+        capacity
+            .checked_add(1)
+            .ok_or(C14nError::OutputLimitExceeded {
+                max_bytes: usize::MAX,
+            })?,
+    )?;
+    if rooted {
+        result.append("/")?;
+    }
     for (index, segment) in segments.iter().enumerate() {
         if index != 0 {
             result.append("/")?;
@@ -650,8 +1048,16 @@ fn remove_dot_segments_in<S: Scratch>(
         result.append(segment)?;
     }
 
-    // If the input path ended with /. or /.., ensure trailing slash
-    if (path.ends_with("/.") || path.ends_with("/..")) && result.last_byte() != Some(b'/') {
+    // If the input path ended with /. or /.., ensure trailing slash. A
+    // schemeless relative path its dot segments emptied names the directory
+    // it started in and stays relative: a slash alone would make it the
+    // root. A scheme's path is final, as section 5.2.4 writes it.
+    let directory = path.ends_with("/.") || path.ends_with("/..");
+    let unterminated = match result.last_byte() {
+        Some(last) => last != b'/',
+        None => is_absolute || under_scheme,
+    };
+    if directory && unterminated {
         result.append("/")?;
     }
 
@@ -660,6 +1066,13 @@ fn remove_dot_segments_in<S: Scratch>(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
+#[cfg_attr(
+    feature = "xmldsig",
+    expect(
+        clippy::expect_used,
+        reason = "the resolutions these fixtures make fit their ceilings; a refusal is the test's failure"
+    )
+)]
 mod tests {
     use super::*;
     use crate::xml::dom::Document;
@@ -672,6 +1085,71 @@ mod tests {
             resolve_uri("http://a.com/b", "http://other.com/c"),
             "http://other.com/c"
         );
+    }
+
+    /// The C14N 1.1 joining of `reference` under `base`.
+    #[expect(
+        clippy::expect_used,
+        reason = "native scratch storage is unmetered, so the join cannot be refused"
+    )]
+    fn c14n_join(base: &str, reference: &str) -> String {
+        resolve_uri_in(base, reference, UriMerge::C14nJoin, &Native)
+            .expect("native storage")
+            .view()
+            .expect("native storage")
+            .to_owned()
+    }
+
+    #[test]
+    fn the_c14n_join_follows_its_modified_rfc_3986_steps() {
+        // C14N 1.1 section 2.4 modifies RFC 3986: a base ending in ".." is
+        // read as "../", the merge keeps leading "../" segments, collapses
+        // runs of "/" into one and ends a trailing ".." with "/". The
+        // expected values are the specification's own examples.
+        assert_eq!(c14n_join("..", ".."), "../../");
+        assert_eq!(c14n_join("../", "../"), "../../");
+        assert_eq!(c14n_join("abc/", "../"), "");
+        assert_eq!(c14n_join("..", "x/.."), "../");
+        assert_eq!(c14n_join("leaf", ".."), "../");
+        assert_eq!(c14n_join("a/", ".."), "");
+        // "After parsing R set R.fragment = null": the join keeps no
+        // fragment of the reference, whatever else it joins.
+        assert_eq!(c14n_join("a/", "..#part"), "");
+        assert_eq!(c14n_join("a/", "#part"), "a/");
+        assert_eq!(c14n_join("http://ex/a/", "..#part"), "http://ex/");
+        assert_eq!(c14n_join("a/", "b?q#part"), "a/b?q");
+        // An empty reference takes the base's path and query, not its
+        // fragment (RFC 3986 section 5.2.2), and a base ending in ".."
+        // still reads as "../".
+        assert_eq!(c14n_join("a/#old", "#new"), "a/");
+        assert_eq!(c14n_join("a/?q#old", ""), "a/?q");
+        assert_eq!(c14n_join("..", ""), "../");
+        assert_eq!(c14n_join("x/..#old", ""), "x/../");
+        // The path after a scheme is what ends in "..".
+        assert_eq!(c14n_join("s:..", ""), "s:../");
+        assert_eq!(c14n_join("//..", ""), "//../");
+        // A relative path whose first segment holds a colon would read as
+        // a scheme, so it is written after "./" (RFC 3986 section 4.2).
+        assert_eq!(c14n_join("a//", "../b:c"), "./b:c");
+        assert_eq!(
+            c14n_join("", "no/..//.///pseudo-netpath/seg/file.ext"),
+            "pseudo-netpath/seg/file.ext"
+        );
+        assert_eq!(c14n_join("/start/", "/parts/..//notes.xml"), "/notes.xml");
+    }
+
+    #[test]
+    fn a_path_whose_dot_segments_expose_two_slashes_stays_a_path() {
+        // Without an authority a path cannot begin with `//` (RFC 3986
+        // section 3.3): removing `parts/..` from `/parts/..//notes.xml` must
+        // not turn `notes.xml` into a host, nor `part.xsl` resolved under it.
+        assert_eq!(resolve_uri("", "/parts/..//notes.xml"), "/.//notes.xml");
+        assert_eq!(resolve_uri("/.//notes.xml", "part.xsl"), "/.//part.xsl");
+        assert_eq!(resolve_uri("/parts/x", "..//y"), "/.//y");
+        // A path under a scheme without an authority keeps the same form.
+        assert_eq!(resolve_uri("tag:/a/..//b", "c"), "tag:/.//c");
+        // An authority keeps the two slashes in its path.
+        assert_eq!(resolve_uri("https://h/a/..//b", "c"), "https://h//c");
     }
 
     #[test]
@@ -852,6 +1330,16 @@ mod tests {
             resolve_uri("https://example.test/base", "urn:./payload"),
             "urn:payload"
         );
+        // Rule 2C of section 5.2.4 replaces "/../" with "/" and drops the
+        // segment before it, so the slash stays: "a/../entry" is "/entry".
+        assert_eq!(
+            resolve_uri("https://example.test/base", "tag:a/../entry"),
+            "tag:/entry"
+        );
+        assert_eq!(
+            resolve_uri("https://example.test/base", "tag:entry"),
+            "tag:entry"
+        );
     }
 
     #[test]
@@ -973,6 +1461,21 @@ mod tests {
         assert_eq!(remove_dot_segments("foo/../../bar"), "../bar");
     }
 
+    #[test]
+    fn a_relative_path_popped_to_nothing_stays_relative() {
+        // `a/` refined by `..` names the directory the chain started in,
+        // which is no root: a module named relative to it keeps its relative
+        // key rather than becoming `/module.xsl`.
+        assert_eq!(remove_dot_segments("a/.."), "");
+        assert_eq!(resolve_uri("a/", ".."), "");
+        assert_eq!(
+            resolve_uri(&resolve_uri("a/", ".."), "module.xsl"),
+            "module.xsl"
+        );
+        assert_eq!(remove_dot_segments("a/b/../x"), "a/x");
+        assert_eq!(remove_dot_segments("/a/.."), "/");
+    }
+
     // ── has_scheme tests ─────────────────────────────────────────────
 
     #[test]
@@ -1049,5 +1552,119 @@ mod tests {
         // "http://example.com/a/b/" + "../c/" = "http://example.com/a/c/"
         let base = compute_effective_xml_base(d.parent().unwrap(), None);
         assert_eq!(base.as_deref(), Some("http://example.com/a/c/"));
+    }
+
+    // Without an inherited value a reference resolves against the document's
+    // base directly: the resolution is charged its inputs and its result, and
+    // no copy of the base, so it fits the bytes it fit before.
+    #[cfg(feature = "xmldsig")]
+    #[test]
+    fn a_reference_without_inherited_bases_resolves_without_a_copy() {
+        let doc = Document::parse("<a/>").unwrap();
+        let (base, reference) = ("keys/recipient.xml", "cipher.xml");
+        let exact = base.len() + reference.len() + 1 + "keys/cipher.xml".len();
+        let resolved = resolve_uri_from_node_with_document_base_with_budget(
+            doc.root_element(),
+            reference,
+            Some(base),
+            &XmlBaseResolutionBudget::with_limits(8, exact),
+        )
+        .expect("the resolution fits its inputs and result");
+        assert_eq!(resolved, "keys/cipher.xml");
+    }
+
+    // A reference in a retrieved document resolves its inherited values in
+    // order from the document's base (XML Base section 4.2): `..` climbs from
+    // `keys/` to the root and `keys/` comes back. Folding the values alone
+    // first lets `keys/` replace the `..` segment and names `keys/keys/`.
+    #[cfg(feature = "xmldsig")]
+    #[test]
+    fn a_retrieved_references_bases_resolve_from_the_documents_base() {
+        let xml = r#"<a xml:base=".."><b xml:base="keys/"/></a>"#;
+        let doc = Document::parse(xml).unwrap();
+        let b = doc.root_element().first_element_child().unwrap();
+        let resolved = resolve_uri_from_node_with_document_base_with_budget(
+            b,
+            "cipher.xml",
+            Some("https://example.test/keys/recipient.xml"),
+            &XmlBaseResolutionBudget::default(),
+        )
+        .expect("within the ceilings");
+        assert_eq!(resolved, "https://example.test/keys/cipher.xml");
+    }
+
+    // Without a document base an absolute outermost value is a URI reference
+    // resolved to its target (XML Base section 4.2, RFC 3986 section 5.2.2),
+    // as it is against a document's base: `/a/..` is the root before `sub/`
+    // merges under it. The C14N 1.1 fixup joins the values as written, but
+    // reads a base ending in `..` as `../` (C14N 1.1 section 2.4), so its
+    // fold reaches the root too.
+    #[cfg(feature = "xmldsig")]
+    #[test]
+    fn an_absolute_outermost_base_is_resolved_before_its_children() {
+        let xml = r#"<a xml:base="https://example.test/a/.."><b xml:base="sub/"/></a>"#;
+        let doc = Document::parse(xml).unwrap();
+        let b = doc.root_element().first_element_child().unwrap();
+        let resolved = resolve_uri_from_node_with_document_base_with_budget(
+            b,
+            "part.xsl",
+            None,
+            &XmlBaseResolutionBudget::default(),
+        )
+        .expect("within the ceilings");
+        assert_eq!(resolved, "https://example.test/sub/part.xsl");
+        let joined = compute_effective_xml_base(b, None);
+        assert_eq!(joined.as_deref(), Some("https://example.test/sub/"));
+    }
+
+    // A network-path or absolute-path outermost value has no scheme, yet it is
+    // a URI reference whose dot segments go before a child merges under it, as
+    // a scheme-bearing one's do: `//example.test/a/..` is the host's root, so
+    // `sub/` lands at `//example.test/sub/`, not in place of the `..`.
+    #[cfg(feature = "xmldsig")]
+    #[test]
+    fn a_schemeless_outermost_path_base_is_normalized_before_its_children() {
+        for (outer, expected) in [
+            ("//example.test/a/..", "//example.test/sub/part.xsl"),
+            ("/a/..", "/sub/part.xsl"),
+        ] {
+            let xml = format!(r#"<a xml:base="{outer}"><b xml:base="sub/"/></a>"#);
+            let doc = Document::parse(&xml).unwrap();
+            let b = doc.root_element().first_element_child().unwrap();
+            let resolved = resolve_uri_from_node_with_document_base_with_budget(
+                b,
+                "part.xsl",
+                None,
+                &XmlBaseResolutionBudget::default(),
+            )
+            .expect("within the ceilings");
+            assert_eq!(resolved, expected, "{outer}");
+        }
+    }
+
+    // RFC 3986 section 5.2.4 leaves `/` of `a/..` once a scheme makes the
+    // path final: `s:a/b` and `..` resolve to `s:/`. Only a schemeless
+    // relative path awaiting a later merge stays empty.
+    // The C14N 1.1 joining of omitted ancestors' values (C14N 1.1 section
+    // 2.4) keeps the leading `../` segments a final resolution drops, under
+    // a scheme too: `s:a/b` and `../../c` join to `s:../c`.
+    #[test]
+    fn c14n_joining_keeps_leading_parents_under_a_scheme() {
+        let xml = r#"<a xml:base="s:a/b"><b xml:base="../../c"><c/></b></a>"#;
+        let doc = Document::parse(xml).unwrap();
+        let c = doc
+            .root_element()
+            .first_element_child()
+            .unwrap()
+            .first_element_child()
+            .unwrap();
+        let joined = compute_effective_xml_base(c, None);
+        assert_eq!(joined.as_deref(), Some("s:../c"));
+    }
+
+    #[test]
+    fn a_scheme_bearing_path_emptied_by_dot_segments_keeps_its_slash() {
+        assert_eq!(resolve_uri("s:a/b", ".."), "s:/");
+        assert_eq!(resolve_uri("a/", ".."), "");
     }
 }

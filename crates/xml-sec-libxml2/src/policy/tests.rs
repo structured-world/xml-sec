@@ -1,6 +1,10 @@
 //! Republishing keeps one complete pair of snapshots published whatever an
 //! edit does, and loses no concurrent edit. Each test changes process-global
 //! state and relies on cargo nextest's process per test.
+#![expect(
+    clippy::expect_used,
+    reason = "republishing compiles the library's own profiles; a refusal is the test's failure"
+)]
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -23,6 +27,24 @@ fn own_process() {
         std::env::var("NEXTEST_EXECUTION_MODE").as_deref(),
         Ok("process-per-test"),
         "this test changes the process-global policy and needs a process of its own: run it with cargo nextest"
+    );
+}
+
+#[test]
+fn the_library_selects_the_cores_libxmlsec1_caller_resources() {
+    // The library reads external resources as the core's named selection
+    // grants them, in every direction, and grants nothing of its own.
+    let snapshots = super::snapshots().expect("the library policy compiles");
+    let uris = snapshots.verification.uris;
+    assert_eq!(uris, uris.with_xmlsec1_caller_resources());
+    assert_eq!(
+        uris.retrieval_methods,
+        xml_sec::policy::UriPolicy::default().retrieval_methods
+    );
+    assert_eq!(snapshots.signing.uris.references, uris.references);
+    assert_eq!(
+        snapshots.decryption.uris.stylesheet_resources,
+        uris.stylesheet_resources
     );
 }
 

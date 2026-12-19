@@ -2,6 +2,10 @@
 //! order, klass lookups, object sizes, binary chains through the default
 //! push and pop methods, and refusals. Chains over trees are compared with
 //! libxmlsec1 by the differential C programs.
+#![expect(
+    clippy::expect_used,
+    reason = "the chains and fixtures these tests build are valid; a failure is the test's failure"
+)]
 
 use super::builtin::{base64, mem_buf};
 use super::ctx::{
@@ -796,6 +800,56 @@ fn a_fragment_needs_the_xpointer_transform_enabled() {
         assert_eq!(set(&[super::xpath::xpath()]), -1);
         xml_sec_libxml2::document::free(doc);
     }
+}
+
+/// Chains [`rejecting`] was asked about.
+static REJECTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A pre-execute callback that rejects the chain, counting each.
+unsafe extern "C" fn rejecting(_: *mut super::ctx::XmlSecTransformCtx) -> std::ffi::c_int {
+    REJECTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    -1
+}
+
+/// Bytes the caller added for a resource keep their reservation until a run
+/// reads them: a chain its pre-execute callback rejects before reading reads
+/// nothing, so a stylesheet still reads around them.
+#[test]
+fn supplied_bytes_stay_reserved_until_read() {
+    crate::ffi::tests::own_process();
+    let xml = b"<r/>";
+    let supplied = crate::ffi::resources::Supplied::from([("doc.xml".to_owned(), vec![b' '; 6])]);
+    let reservation = xml_sec::xmldsig::SuppliedReservation::reserving(&supplied);
+    let pinned = crate::ffi::policy::Pinned::current(crate::ffi::transforms::here!("test"))
+        .expect("the library policy compiles");
+    // SAFETY: the document, context, bytes and reservation are used while live.
+    unsafe {
+        let doc = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        assert!(!doc.is_null());
+        let ctx = xmlSecTransformCtxCreate();
+        (*ctx).enabled_uris = 0xFFFF;
+        super::ctx::pin_run(ctx, &pinned);
+        super::ctx::run_budget(ctx).supplied = Some(
+            crate::ffi::resources::SuppliedBytes::of_map_reserved(&supplied, &reservation),
+        );
+        assert_eq!(
+            super::ctx::xmlSecTransformCtxSetUri(
+                ctx,
+                c"doc.xml".as_ptr().cast(),
+                nodes::first_child(doc)
+            ),
+            0
+        );
+        (*ctx).pre_exec_callback = Some(rejecting);
+        REJECTED.store(0, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(super::ctx::xmlSecTransformCtxExecute(ctx, doc), -1);
+        // The chain reached its callback with the added bytes found, rather
+        // than failing earlier for want of a source.
+        assert_eq!(REJECTED.load(std::sync::atomic::Ordering::Relaxed), 1);
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::document::free(doc);
+    }
+    assert_eq!(reservation.bytes(), 6);
 }
 
 /// A bare-name fragment is an id inside an `id('...')` literal, so a name

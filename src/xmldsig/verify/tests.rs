@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the signatures and keys these tests verify are valid; an unexpected outcome is the test's failure"
+)]
+
 use super::*;
 
 fn document_root_identity(view: DocumentView<'_>) -> NodeIdentity {
@@ -73,6 +78,38 @@ fn an_encoded_separator_starts_a_unc_path() {
     ] {
         assert_eq!(starts_with_two_separators(path.as_bytes()), unc, "{path}");
     }
+}
+
+// A verification continuing an operation counts its stylesheets on from the
+// work an earlier part spent, kind by kind: a kind that part used up leaves
+// none of it, while the other kinds keep the whole limit, and a kind past
+// the limit refuses the verification before it starts.
+#[cfg(feature = "xslt")]
+#[test]
+fn a_verification_counts_its_stylesheets_on_from_an_earlier_parts_work() {
+    let mut policy = crate::policy::VerificationPolicy::default();
+    policy.resources.max_xslt_work = 10;
+    let mut spent = crate::xmldsig::XsltUsage::default();
+    // Messages, the last work kind, used up.
+    spent.work[8] = 10;
+    let budget = VerifyContext::new()
+        .policy(policy.clone())
+        .xslt_spent(spent)
+        .transform_budget()
+        .expect("each kind within the limit");
+    assert_eq!(budget.xslt_spent(), spent);
+    spent.work[8] = 11;
+    assert!(matches!(
+        VerifyContext::new()
+            .policy(policy)
+            .xslt_spent(spent)
+            .transform_budget(),
+        Err(crate::policy::PolicyViolation::ResourceLimit {
+            maximum: 10,
+            actual: 11,
+            ..
+        })
+    ));
 }
 
 // A reader that opens a scheme-less reference as written (a file name, as
@@ -259,7 +296,7 @@ fn lazy_external_resources_are_fetched_only_after_the_signature_value_verifies()
     let fetched = core::cell::Cell::new(0_usize);
     let fetch = |uri: &str, _: usize| {
         fetched.set(fetched.get() + 1);
-        (uri == "urn:payload").then(|| b"payload".to_vec())
+        (uri == "urn:payload").then(|| b"payload".to_vec()).ok_or(0)
     };
 
     let resources =
@@ -290,7 +327,7 @@ fn lazy_external_resources_are_fetched_only_after_the_signature_value_verifies()
 
     // A listed resource its source does not supply is unavailable, and no
     // bytes are claimed resident for it.
-    let nothing = |_: &str, _: usize| None;
+    let nothing = |_: &str, _: usize| Err(0);
     let resources =
         super::super::uri::LazyExternalResources::new(["urn:payload".to_owned()], &nothing);
     let unavailable = VerifyContext::new()
@@ -743,25 +780,31 @@ fn verification_policy_bounds_detached_xml_nodes() {
         ..crate::policy::VerificationPolicy::default()
     };
 
-    let error = VerifyContext::new()
+    // The node limit bounds each document on its own, so the refusal is
+    // this Reference's alone, as the document size's is.
+    let refused = VerifyContext::new()
         .key(&AcceptingKey)
         .policy(policy)
         .external_resources(&resources)
         .verify(&xml)
-        .expect_err("detached XML must inherit the policy node ceiling");
-
+        .expect("a refused Reference is a verdict, not an error");
+    assert_eq!(
+        refused.status,
+        DsigStatus::Invalid(FailureReason::ReferencePolicyViolation { ref_index: 0 })
+    );
     assert!(
-        matches!(
-            error,
-            SignatureVerificationPipelineError::Policy(
+        refused.policy.decisions.iter().any(|decision| matches!(
+            decision,
+            crate::policy::PolicyDecision::Rejected(
                 crate::policy::PolicyViolation::ResourceLimit {
                     resource: crate::policy::resource_name::XML_NODES,
                     maximum: 24,
                     ..
                 }
             )
-        ),
-        "unexpected error: {error:?}"
+        )),
+        "detached XML must inherit the policy node ceiling: {:?}",
+        refused.policy.decisions
     );
 }
 
@@ -2062,7 +2105,7 @@ fn lazy_resources_are_fetched_one_by_one_within_the_aggregate_allowance() {
     let fetched = core::cell::RefCell::new(Vec::new());
     let fetch = |uri: &str, _: usize| {
         fetched.borrow_mut().push(uri.to_owned());
-        Some(payload.to_vec())
+        Ok(payload.to_vec())
     };
     let resources = super::super::uri::LazyExternalResources::new(
         ["urn:one", "urn:two", "urn:three"].map(str::to_owned),
@@ -2124,7 +2167,7 @@ fn a_lazy_resource_past_its_limit_is_neither_kept_nor_followed_by_more_work() {
     let asked = core::cell::RefCell::new(Vec::new());
     let fetch = |uri: &str, most: usize| {
         asked.borrow_mut().push((uri.to_owned(), most));
-        Some(payload.to_vec())
+        Ok(payload.to_vec())
     };
     let resources = super::super::uri::LazyExternalResources::new(
         ["urn:one", "urn:two"].map(str::to_owned),
@@ -2189,7 +2232,7 @@ fn a_key_info_reference_never_fetches_from_lazy_resources() {
     let fetched = core::cell::Cell::new(0_usize);
     let fetch = |_: &str, _: usize| {
         fetched.set(fetched.get() + 1);
-        Some(key_info.clone().into_bytes())
+        Ok(key_info.clone().into_bytes())
     };
     let resources = super::super::uri::LazyExternalResources::new(["urn:key".to_owned()], &fetch);
     let mut policy = crate::policy::VerificationPolicy::default();
@@ -3052,7 +3095,7 @@ fn only_a_reference_that_obtained_its_bytes_has_resident_evidence() {
             1,
         )
     });
-    let fetch = |_: &str, _: usize| Some(payload.to_vec());
+    let fetch = |_: &str, _: usize| Ok(payload.to_vec());
     let resources = super::super::uri::LazyExternalResources::new(["urn:one".to_owned()], &fetch);
     let result = VerifyContext::new()
         .key(&AcceptingKey)
@@ -4062,7 +4105,11 @@ fn raw_certificate_retrieval_retains_spent_operation_work() {
         .memory()
         .charge_work(1)
         .expect("spend allowance");
-    let mut xpath = XPathSignatureParseBudget::from_resources(&policy.resources, policy.xml);
+    let mut xpath = XPathSignatureParseBudget::from_resources(
+        &policy.resources,
+        policy.xml,
+        policy.transforms.xslt_stylesheet_semantics,
+    );
     let execution = TransformExecutionBudget::from_resources(&policy.resources);
     let mut budgets = RetrievalMaterializationBudgets {
         key_info_parse: &usage,
@@ -5115,6 +5162,23 @@ fn unavailable_detached_payload_does_not_hide_a_valid_signature() {
     assert_eq!(
         result.signed_info_references[1].status,
         DsigStatus::Invalid(FailureReason::ReferenceUnavailable { ref_index: 1 })
+    );
+}
+
+#[test]
+fn a_missing_stylesheet_module_of_a_manifest_reference_is_unavailable() {
+    // A module the caller's source lacks makes a Manifest Reference
+    // unavailable, as a SignedInfo Reference without caller bytes is, not a
+    // processing failure of its content.
+    assert_eq!(
+        manifest_reference_failure_reason(
+            ReferenceProcessingError::Transform(TransformError::ExternalResourceUnavailable(
+                "module.xsl".into()
+            )),
+            3
+        )
+        .ok(),
+        Some(FailureReason::ReferenceUnavailable { ref_index: 3 })
     );
 }
 

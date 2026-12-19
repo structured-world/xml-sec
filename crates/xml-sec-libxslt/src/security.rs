@@ -6,6 +6,10 @@
 
 use std::ffi::{c_char, c_int, c_void};
 
+use uri::parse_uri;
+
+mod uri;
+
 /// A kind of access a stylesheet may ask for, libxslt's `xsltSecurityOption`
 /// with its values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -68,7 +72,8 @@ impl TryFrom<c_int> for SecurityOption {
 
 /// A caller's check function, libxslt's `xsltSecurityCheck`: it receives the
 /// preference block, the transformation context and the path or URL, and
-/// returns 1 to allow, 0 to forbid and -1 on error.
+/// returns 0 to forbid. Any other value allows, as in libxslt, so a check
+/// that must refuse on an error returns 0 rather than -1.
 pub type CheckFunction =
     unsafe extern "C" fn(sec: *mut c_void, ctxt: *mut c_void, value: *const c_char) -> c_int;
 
@@ -123,6 +128,37 @@ impl SecurityPrefs {
     pub const fn get(&self, option: SecurityOption) -> Option<SecurityCheck> {
         self.checks[option.index()]
     }
+}
+
+/// What libxslt's `xsltCheckRead` asks before a stylesheet reads `url`: the
+/// option that decides it and the value its check receives, `None` standing
+/// for a null pointer. A URL without `://` is a local file named by the URL
+/// itself; otherwise the URL is parsed as a URI, and one without a scheme or
+/// with the scheme `file` (compared exactly, as libxslt compares it) is a
+/// local file named by its unescaped path, any other a network resource named
+/// by the URL. `None` when the URL holds `://` but is no URI, which
+/// `xsltCheckRead` reports as an error.
+#[must_use]
+pub fn read_target(url: &str) -> Option<(SecurityOption, Option<Vec<u8>>)> {
+    if !url.contains("://") {
+        return Some((SecurityOption::ReadFile, Some(url.as_bytes().to_vec())));
+    }
+    let (scheme, path) = parse_uri(url)?;
+    Some(match scheme {
+        None | Some("file") => (SecurityOption::ReadFile, path),
+        Some(_) => (SecurityOption::ReadNetwork, Some(url.as_bytes().to_vec())),
+    })
+}
+
+/// What libxslt's `xsltCheckRead` decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadDecision {
+    /// The read may go ahead (1).
+    Allowed,
+    /// The check of the option refused it (0).
+    Refused(SecurityOption),
+    /// The URL could not be parsed (-1).
+    Failed,
 }
 
 #[cfg(test)]

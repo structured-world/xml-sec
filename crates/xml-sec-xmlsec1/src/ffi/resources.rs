@@ -179,12 +179,42 @@ impl Drop for Reading {
 /// the operation's state to the runs it drives, nested `KeyInfo` work
 /// included, which take them in place of the input callbacks.
 #[derive(Clone, Copy)]
-pub(crate) struct SuppliedBytes(std::ptr::NonNull<Supplied>);
+pub(crate) struct SuppliedBytes {
+    map: std::ptr::NonNull<Supplied>,
+    /// The core's reservation of the bytes the operation has not read yet,
+    /// when the operation runs its chains in parts.
+    reservation: Option<std::ptr::NonNull<xml_sec::xmldsig::SuppliedReservation>>,
+}
 
 impl SuppliedBytes {
     /// The bytes `reading` reads, for runs of the operation holding it.
     pub(crate) fn of(reading: &Reading) -> Self {
-        Self(std::ptr::NonNull::from(reading.map()))
+        Self {
+            map: std::ptr::NonNull::from(reading.map()),
+            reservation: None,
+        }
+    }
+
+    /// The bytes of `map`, which outlives every use of them.
+    #[cfg(test)]
+    pub(crate) fn of_map(map: &Supplied) -> Self {
+        Self {
+            map: std::ptr::NonNull::from(map),
+            reservation: None,
+        }
+    }
+
+    /// The bytes of `map` with the core's `reservation` of them, both
+    /// outliving every use.
+    #[cfg(test)]
+    pub(crate) fn of_map_reserved(
+        map: &Supplied,
+        reservation: &xml_sec::xmldsig::SuppliedReservation,
+    ) -> Self {
+        Self {
+            map: std::ptr::NonNull::from(map),
+            reservation: Some(std::ptr::NonNull::from(reservation)),
+        }
     }
 
     /// The bytes.
@@ -193,7 +223,20 @@ impl SuppliedBytes {
     /// The operation that handed them on still holds its reading.
     pub(crate) unsafe fn map<'a>(self) -> &'a Supplied {
         // SAFETY: by the caller's contract.
-        unsafe { self.0.as_ref() }
+        unsafe { self.map.as_ref() }
+    }
+
+    /// The core's reservation of the bytes the operation has not read yet.
+    ///
+    /// # Safety
+    /// The operation that handed them on still holds its reading.
+    pub(crate) unsafe fn reservation<'a>(
+        self,
+    ) -> Option<&'a xml_sec::xmldsig::SuppliedReservation> {
+        // SAFETY: by the caller's contract; the operation owns the
+        // reservation for as long as it holds its reading.
+        self.reservation
+            .map(|reservation| unsafe { reservation.as_ref() })
     }
 }
 
@@ -201,6 +244,8 @@ impl SuppliedBytes {
 /// bytes until it ends, and its runs see the bytes it handed them until then.
 pub(crate) struct Handed {
     _reading: Reading,
+    /// The core's reservation of the bytes, which the runs point at.
+    _reservation: Option<Box<xml_sec::xmldsig::SuppliedReservation>>,
     transforms: *mut super::transforms::ctx::XmlSecTransformCtx,
     /// The operation handed its runs bytes of its own.
     installed: bool,
@@ -232,6 +277,10 @@ impl Drop for Handed {
 /// # Safety
 /// `slot` holds null or a context's supplied slot; `transforms` is an
 /// initialized context that outlives the result.
+#[expect(
+    clippy::expect_used,
+    reason = "ensure_slot has just found or boxed the slot, so it holds a reading"
+)]
 pub(crate) unsafe fn hand_to_run(
     slot: &mut *mut c_void,
     transforms: *mut super::transforms::ctx::XmlSecTransformCtx,
@@ -240,15 +289,24 @@ pub(crate) unsafe fn hand_to_run(
     // SAFETY: a slot `ensure_slot` boxed or found.
     let reading = unsafe { supplied(held) }.expect("the slot exists");
     let installed = !reading.map().is_empty();
-    let previous = if installed {
+    // The core reserves the bytes from the operation's total; a run reading
+    // one releases it, so a stylesheet reads within what the rest leave.
+    let reservation = installed.then(|| {
+        Box::new(xml_sec::xmldsig::SuppliedReservation::reserving(
+            reading.map(),
+        ))
+    });
+    let previous = reservation.as_ref().and_then(|reservation| {
         // SAFETY: by the caller's contract.
         let run = unsafe { super::transforms::ctx::run_budget(transforms) };
-        run.supplied.replace(SuppliedBytes::of(&reading))
-    } else {
-        None
-    };
+        run.supplied.replace(SuppliedBytes {
+            reservation: Some(std::ptr::NonNull::from(&**reservation)),
+            ..SuppliedBytes::of(&reading)
+        })
+    });
     Handed {
         _reading: reading,
+        _reservation: reservation,
         transforms,
         installed,
         previous,

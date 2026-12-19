@@ -566,6 +566,15 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
                 break;
             }
         }
+        // The References a fail-fast stop leaves unprocessed are those still
+        // awaiting a payload, listed now while every listing can still be
+        // refused; an unavailable one no payload can complete keeps its result.
+        let mut awaiting = self.work.vector();
+        if completion == DetachedCompletion::FailFast {
+            for target in &self.detached_targets(DetachedCompletion::Complete)? {
+                awaiting.try_push((target.signature, target.set, target.ordinal))?;
+            }
+        }
         let mut failed = false;
         for ((target, status), &digest_node) in results.iter().zip(&*digest_nodes) {
             let retained = &self.operations[target.signature];
@@ -595,7 +604,7 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
             failed |= !accepted;
         }
         if failed && completion == DetachedCompletion::FailFast {
-            self.stop_detached();
+            self.stop_detached(&awaiting);
         }
         // A Signature whose completed core validation is refused while it
         // processes its Manifests records that failure as its result. Every
@@ -619,24 +628,23 @@ impl<'view, 'scope, 'inputs, W: Work> VerifiedSession<'view, 'scope, 'inputs, W>
         )
     }
 
-    /// Fail-fast: every Reference still waiting for bytes is left unprocessed.
-    fn stop_detached(&mut self) {
+    /// Fail-fast: every Reference of `awaiting` still waiting for bytes is
+    /// left unprocessed; one this completion recorded keeps its result.
+    fn stop_detached(&mut self, awaiting: &[(usize, ReferenceSet, usize)]) {
         self.detached_stopped = true;
-        for entry in &mut self.evidence.signatures {
-            let Ok(result) = &mut entry.result else {
+        for &(signature, set, ordinal) in awaiting {
+            let Ok(result) = &mut self.evidence.signatures[signature].result else {
                 continue;
             };
-            for reference in result
-                .signed_info_references
-                .iter_mut()
-                .chain(result.manifest_references.iter_mut())
-            {
-                if matches!(
-                    reference.status,
-                    DsigStatus::Invalid(FailureReason::ReferenceUnavailable { .. })
-                ) {
-                    reference.status = DsigStatus::NotProcessed;
-                }
+            let reference = match set {
+                ReferenceSet::SignedInfo => &mut result.signed_info_references[ordinal],
+                ReferenceSet::Manifest => &mut result.manifest_references[ordinal],
+            };
+            if matches!(
+                reference.status,
+                DsigStatus::Invalid(FailureReason::ReferenceUnavailable { .. })
+            ) {
+                reference.status = DsigStatus::NotProcessed;
             }
         }
     }

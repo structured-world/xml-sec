@@ -130,6 +130,63 @@ fn immutable_stylesheet_reuse_is_concurrent_and_execution_limits_are_isolated() 
     );
 }
 
+/// Panics on every resource request.
+struct Panicking;
+impl Resolver for Panicking {
+    fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+        Ok(())
+    }
+    fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+        panic!("the resolver fails on {}", request.uri)
+    }
+}
+
+#[test]
+fn a_measured_tree_honors_the_unwound_usage_recorder() {
+    // Building the measured tree runs under the caller's recorder as an
+    // execution does: a resolver panic records the work admitted until then,
+    // and a recorder holding that record refuses the next tree before any
+    // work.
+    let sheet = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><r><xsl:value-of select="count(document('a.xml'))"/></r></xsl:template></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .expect("stylesheet compiles");
+    let source = Document::parse("<source/>", None).expect("source parses");
+    let unwound = Arc::new(xml_sec_xslt::UnwoundUsage::new());
+    let mut options = support::options();
+    options.budget.external_documents = 1;
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        sheet
+            .measure_tree(
+                &source,
+                &Parameters::new(),
+                ExecutionEnvironment::new(Arc::new(Panicking))
+                    .with_unwound_usage(Arc::clone(&unwound)),
+                options.clone(),
+            )
+            .map(drop)
+    }));
+    assert!(panicked.is_err(), "the resolver panicked");
+    let usage = unwound.get().expect("the unwound tree recorded its work");
+    assert_eq!(usage.external_documents, 1);
+    let reused = sheet.measure_tree(
+        &source,
+        &Parameters::new(),
+        ExecutionEnvironment::new(Arc::new(NoResolver)).with_unwound_usage(Arc::clone(&unwound)),
+        options,
+    );
+    assert!(
+        matches!(&reused, Err(xml_sec_xslt::Error::Dynamic(_))),
+        "{:?}",
+        reused.map(drop)
+    );
+}
+
 struct VersionedModule(Mutex<u8>);
 impl Resolver for VersionedModule {
     fn authorize(&self, access: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {

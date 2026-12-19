@@ -162,15 +162,16 @@ fn a_local_file_is_read_up_to_one_past_the_limit() {
     std::fs::write(&file, b"0123456789").unwrap();
     let key = file_uri(&file);
     let read = |key: &str, most: usize| read_local(key, most, most);
-    assert_eq!(read(&key, 64).as_deref(), Some(&b"0123456789"[..]));
+    assert_eq!(read(&key, 64).as_deref(), Ok(&b"0123456789"[..]));
     // One octet past the limit, which the operation refuses.
-    assert_eq!(read(&key, 4).map(|bytes| bytes.len()), Some(5));
+    assert_eq!(read(&key, 4).map(|bytes| bytes.len()), Ok(5));
     // The buffer holds no more capacity than those octets, so charging the
     // octets read charges what was allocated.
-    assert!(read(&key, 4).is_some_and(|bytes| bytes.capacity() <= 5));
-    assert!(read(&key, 64).is_some_and(|bytes| bytes.capacity() <= 11));
-    assert_eq!(read(&key.replace("a%20b", "missing"), 64), None);
-    assert_eq!(read("https://example.org/a", 64), None);
+    assert!(read(&key, 4).is_ok_and(|bytes| bytes.capacity() <= 5));
+    assert!(read(&key, 64).is_ok_and(|bytes| bytes.capacity() <= 11));
+    // Nothing opened, nothing transferred.
+    assert_eq!(read(&key.replace("a%20b", "missing"), 64), Err(0));
+    assert_eq!(read("https://example.org/a", 64), Err(0));
 }
 
 /// A file that gives more than its metadata said (here a FIFO, which reports
@@ -202,14 +203,18 @@ fn growing_a_local_buffer_holds_both_allocations_to_the_room() {
         })
     };
     let key = pipe.to_str().unwrap().to_owned();
-    assert_eq!(read_local(&key, 50_000, 50_000), None);
+    // The refused read reports the octets it had taken from the pipe.
+    assert!(matches!(
+        read_local(&key, 50_000, 50_000),
+        Err(transferred) if transferred > 0 && transferred <= 40_000
+    ));
     writer.join().unwrap();
 
     let file = directory.path().join("part.xml");
     std::fs::write(&file, vec![b'a'; 40_000]).unwrap();
     assert_eq!(
         read_local(file.to_str().unwrap(), 50_000, 50_000).map(|bytes| bytes.len()),
-        Some(40_000)
+        Ok(40_000)
     );
 }
 
@@ -226,15 +231,17 @@ fn local_files_share_the_external_material_budget() {
     let mapped = std::collections::BTreeMap::from([("urn:m".to_owned(), b"mapped".to_vec())]);
     let left = std::cell::Cell::new(15);
     let fetch = |key: &str| fetch_with_budget((&mapped, &left, None), key, 1 << 20);
-    assert_eq!(fetch(&key).map(|b| b.len()), Some(10));
+    assert_eq!(fetch(&key).map(|b| b.len()), Ok(10));
     assert_eq!(left.get(), 5);
-    assert_eq!(fetch(&key), None);
-    assert_eq!(left.get(), 5);
-    // Six mapped octets do not fit in the five left.
-    assert_eq!(fetch("urn:m"), None);
-    assert_eq!(left.get(), 5);
+    // The read stops one octet past the five left, and reports those six
+    // octets for the core to charge; they moved, so the remainder is spent.
+    assert_eq!(fetch(&key), Err(6));
+    assert_eq!(left.get(), 0);
+    // Six mapped octets do not fit in what is left; nothing was moved.
+    assert_eq!(fetch("urn:m"), Err(0));
+    assert_eq!(left.get(), 0);
     left.set(8);
-    assert_eq!(fetch("urn:m").as_deref(), Some(&b"mapped"[..]));
+    assert_eq!(fetch("urn:m").as_deref(), Ok(&b"mapped"[..]));
     assert_eq!(left.get(), 2);
 }
 
@@ -252,7 +259,7 @@ fn a_local_file_past_the_operation_limit_is_not_charged() {
     for _ in 0..2 {
         assert_eq!(
             fetch_with_budget((&mapped, &left, None), &key, 4).map(|b| b.len()),
-            Some(5)
+            Ok(5)
         );
         assert_eq!(left.get(), 1 << 20);
     }
@@ -262,7 +269,10 @@ fn a_local_file_past_the_operation_limit_is_not_charged() {
 fn a_local_file_is_held_to_the_uri_read_limit() {
     // --uri-read-bytes-limit 5 lets one URI give four octets: a ten-octet
     // local file is unavailable, as a mapped one is left out, even though
-    // the budget and the operation's limit would take it.
+    // the budget and the operation's limit would take it. The read stops one
+    // octet past the four and reports those five octets, which the core
+    // charges to the operation and the command to its own remainder, so a
+    // later Reference cannot use them.
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("part.xml");
     std::fs::write(&file, b"0123456789").unwrap();
@@ -271,12 +281,35 @@ fn a_local_file_is_held_to_the_uri_read_limit() {
     let left = std::cell::Cell::new(1 << 20);
     assert_eq!(
         fetch_with_budget((&mapped, &left, Some(4)), &key, 1 << 20),
-        None
+        Err(5)
     );
-    assert_eq!(left.get(), 1 << 20);
+    assert_eq!(left.get(), (1 << 20) - 5);
     assert_eq!(
         fetch_with_budget((&mapped, &left, Some(10)), &key, 1 << 20).map(|b| b.len()),
-        Some(10)
+        Ok(10)
+    );
+}
+
+#[test]
+fn a_failed_verification_read_spends_the_commands_remainder() {
+    // Ten octets are left and one URI may give six: a seven-octet file is
+    // refused after its read moved seven octets, which leaves three, so a
+    // five-octet file no longer fits.
+    let directory = tempfile::tempdir().unwrap();
+    let long = directory.path().join("long.xml");
+    std::fs::write(&long, b"0123456").unwrap();
+    let short = directory.path().join("short.xml");
+    std::fs::write(&short, b"01234").unwrap();
+    let mapped = std::collections::BTreeMap::new();
+    let left = std::cell::Cell::new(10);
+    assert_eq!(
+        fetch_with_budget((&mapped, &left, Some(6)), &file_uri(&long), 1 << 20),
+        Err(7)
+    );
+    assert_eq!(left.get(), 3);
+    assert!(
+        fetch_with_budget((&mapped, &left, Some(6)), &file_uri(&short), 1 << 20).is_err(),
+        "the command's remainder no longer holds the file"
     );
 }
 
@@ -346,6 +379,44 @@ fn a_mapped_uri_is_never_read_from_disk() {
     let context = xml_sec::xmldsig::VerifyContext::new().policy(policy);
     let keys = super::local_reference_keys((uris, &request), &context, &document).unwrap();
     assert_eq!(keys, ["other.bin"]);
+}
+
+#[test]
+fn a_signing_read_left_out_for_the_uri_limit_stays_charged() {
+    // The read of a file past --uri-read-bytes-limit transferred one octet
+    // past the limit before it was left out; those octets are charged, as a
+    // verification's read of it is, so later reads see what is left.
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("part.bin");
+    std::fs::write(&file, b"0123456789").unwrap();
+    let key = file_uri(&file);
+    let template = format!(
+        concat!(
+            r#"<root><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+            r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+            r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+            r#"<Reference URI="{key}"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+            r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"#
+        ),
+        key = key
+    );
+    let document = xml_sec::XmlDocument::parse(template).unwrap();
+    let mut policy = xml_sec::policy::SigningPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    let resources = policy.resources.clone();
+    let listing = xml_sec::xmldsig::SignContext::without_key().policy(policy);
+    let request = invocation(&["sign", "in.xml"]);
+    let mut mapped = std::collections::BTreeMap::new();
+    let mut budget = super::super::ExternalMaterialBudget::new(1 << 20);
+    super::add_signing_local_resources(
+        (listing, &request),
+        &document,
+        (&resources, Some(4)),
+        (&mut mapped, &mut budget),
+    )
+    .unwrap();
+    assert!(mapped.is_empty(), "the file is left out");
+    assert_eq!(budget.remaining(), (1 << 20) - 5);
 }
 
 #[test]
