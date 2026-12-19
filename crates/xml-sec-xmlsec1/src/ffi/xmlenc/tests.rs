@@ -3441,6 +3441,49 @@ fn a_refused_cipher_reference_fragment_keeps_the_read_charged() {
     }
 }
 
+#[test]
+fn a_cipher_reference_chunk_past_the_read_limit_stays_charged() {
+    // The callback hands over a chunk that crosses the context's read limit:
+    // the read is refused, and the octets it transferred stay in the run's
+    // count, as a read the core refuses afterwards does.
+    own_process();
+    // SAFETY: the library, document, context and key set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let (_, cipher) = encrypted(aes128_cbc(), b"read past the limit");
+        serve_by_uri(vec![("test:cipher", cipher)]);
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<CipherData><CipherReference URI=\"test:cipher\"/></CipherData>",
+            "</EncryptedData>"
+        ));
+        let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        (*ctx).enc_key = aes_key();
+        (*ctx).transform_ctx.enabled_uris = 0xFFFF;
+        (*ctx).transform_ctx.uri_read_bytes_limit = 4;
+        assert!(
+            xmlSecEncCtxDecryptToBuffer(
+                ctx,
+                xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
+            )
+            .is_null(),
+            "the read limit refuses the read"
+        );
+        // The callback was asked for one octet past the limit and gave it.
+        assert_eq!(
+            crate::ffi::transforms::ctx::run_spent(&raw mut (*ctx).transform_ctx)
+                .external_resources,
+            5,
+            "the chunk that crossed the limit stays charged"
+        );
+        xmlSecEncCtxDestroy(ctx);
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
 /// Chains [`veto`] refused so far.
 static VETOES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

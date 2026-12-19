@@ -1716,8 +1716,14 @@ unsafe fn cipher_reference_resources(
             xsNodeGetDoc(node),
             &mut scope,
         );
-        // The read only adds to the count it started from.
-        *transferred = (scope.spent.external_resources - start, scope.refused_by);
+        // The read only adds to the count it started from; a chunk that
+        // crossed a limit was transferred all the same and is charged with
+        // the refusal, as a Reference's read charges it. A successful read
+        // rejected nothing.
+        *transferred = (
+            scope.spent.external_resources - start + scope.rejected,
+            scope.refused_by,
+        );
         resources.push(origin, uri, bytes?);
     }
     Some(resources)
@@ -2273,6 +2279,12 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     let read = match read.into_keyed(&document, &policy.resources) {
         Ok(keyed) => keyed,
         Err(error) => {
+            // The read transferred its octets before keying failed: they
+            // stay charged, as a failed read's do.
+            // SAFETY: the context's own transform context.
+            let run = unsafe { run_budget(&raw mut ctx.transform_ctx) };
+            run.external_resources += transferred.0;
+            run.refused_by = run.refused_by.or(transferred.1);
             errors::invalid_data(here, std::ptr::null(), &error);
             return std::ptr::null_mut();
         }
