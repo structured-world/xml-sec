@@ -541,6 +541,48 @@ fn a_computed_literal_base_in_a_function_is_no_compile_time_component() {
 }
 
 #[test]
+fn an_ignored_extension_list_leaves_a_literal_base_computed() {
+    // In a forwards-compatible stylesheet the compiler, rejecting unbound
+    // prefixes, ignores an extension list naming one as a whole (XSLT 1.0
+    // section 2.5), so p:out is a literal result element and its braced
+    // xml:base is computed: no compile-time component under a limit the
+    // stylesheet's base already fills.
+    let compiled = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20).with_xml_base(xml_sec_xslt::XmlBaseBudget {
+            components: 1,
+            bytes: 1 << 20,
+        }),
+    )
+    .base_components(1)
+    .compile(
+        r#"<xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:p" extension-element-prefixes="p missing"><xsl:output method="text"/><xsl:template match="/">ok</xsl:template><xsl:template name="unused"><p:out xml:base="{'child/'}"/></xsl:template></xsl:stylesheet>"#,
+        Some("https://example.test/style.xsl"),
+    );
+    assert!(compiled.is_ok(), "{:?}", compiled.map(drop));
+}
+
+#[test]
+fn an_embedded_module_under_metadata_is_stylesheet_code() {
+    // A local reference selects a stylesheet inside a foreign top-level
+    // wrapper whose own xml:base fills the component limit. The selected
+    // module is stylesheet code, so a literal result element's braced
+    // xml:base in it is computed and is no compile-time component.
+    let compiled = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20).with_xml_base(xml_sec_xslt::XmlBaseBudget {
+            components: 1,
+            bytes: 1 << 20,
+        }),
+    )
+    .compile(
+        r##"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:ext="urn:ext"><xsl:include href="#target"/><xsl:output method="text"/><xsl:template match="/">ok</xsl:template><ext:modules xml:base="dir/"><xsl:stylesheet id="target" version="1.0"><xsl:template name="unused"><out xml:base="{'child/'}"/></xsl:template></xsl:stylesheet></ext:modules></xsl:stylesheet>"##,
+        Some("https://example.test/style.xsl"),
+    );
+    assert!(compiled.is_ok(), "{:?}", compiled.map(drop));
+}
+
+#[test]
 fn a_function_result_elements_computed_base_refines_its_static_base() {
     // The computed xml:base of a literal result element in a function body
     // refines the stylesheet's base once, when the element is built: a
@@ -673,26 +715,21 @@ fn an_execution_a_resolver_panic_unwinds_records_its_admitted_work() {
 #[test]
 fn an_execution_returning_while_another_panic_unwinds_records_nothing() {
     // A destructor running during an unrelated panic executes a stylesheet
-    // that returns: its work is reported, and the recorder stays empty.
-    /// Whether the execution returned, and whether its recorder stayed empty;
-    /// asserted after the unwind, as a failed assertion in a destructor
-    /// running during one would abort.
-    static RECORDED: Mutex<Option<(bool, bool)>> = Mutex::new(None);
-    struct RunsOnDrop;
-    impl Drop for RunsOnDrop {
+    // that returns: its work is reported, and the recorder stays empty. The
+    // fixtures are prepared before the panic and the outcome kept in a cell,
+    // as a failed expectation in a destructor running during one would abort.
+    struct RunsOnDrop<'a> {
+        stylesheet: &'a xml_sec_xslt::Stylesheet,
+        source: &'a Document,
+        /// Whether the execution returned, and whether its recorder stayed
+        /// empty.
+        outcome: &'a std::cell::Cell<Option<(bool, bool)>>,
+    }
+    impl Drop for RunsOnDrop<'_> {
         fn drop(&mut self) {
-            let stylesheet = Compiler::new(
-                Arc::new(NoResolver),
-                CompileBudget::new(1 << 20, 8, 256, 1 << 20),
-            )
-            .compile(
-                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/">ok</xsl:template></xsl:stylesheet>"#,
-                None,
-            )
-            .expect("stylesheet compiles");
             let unwound = Arc::new(xml_sec_xslt::UnwoundUsage::new());
-            let reported = stylesheet.execute_reported(
-                &Document::parse("<source/>", None).expect("source parses"),
+            let reported = self.stylesheet.execute_reported(
+                self.source,
                 &Parameters::new(),
                 ExecutionEnvironment::new(Arc::new(NoResolver))
                     .with_unwound_usage(Arc::clone(&unwound)),
@@ -702,64 +739,173 @@ fn an_execution_returning_while_another_panic_unwinds_records_nothing() {
                     initial_template: None,
                 },
             );
-            *RECORDED.lock().expect("one test thread") =
-                Some((reported.outcome.is_ok(), unwound.get().is_none()));
+            self.outcome
+                .set(Some((reported.outcome.is_ok(), unwound.get().is_none())));
         }
     }
-    let unwound = std::panic::catch_unwind(|| {
-        let _runs = RunsOnDrop;
+    let stylesheet = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/">ok</xsl:template></xsl:stylesheet>"#,
+        None,
+    )
+    .expect("stylesheet compiles");
+    let source = Document::parse("<source/>", None).expect("source parses");
+    let outcome = std::cell::Cell::new(None);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _runs = RunsOnDrop {
+            stylesheet: &stylesheet,
+            source: &source,
+            outcome: &outcome,
+        };
         panic!("an unrelated panic");
-    });
+    }));
     assert!(unwound.is_err());
-    assert_eq!(
-        *RECORDED.lock().expect("one test thread"),
-        Some((true, true))
-    );
+    assert_eq!(outcome.get(), Some((true, true)));
+}
+
+/// Serves a module for every include until `panic_on`, then panics naming the
+/// request, so a test can tell which read ended the compilation.
+struct ModulesThenPanic {
+    panic_on: &'static str,
+}
+
+impl ModulesThenPanic {
+    const MODULE: &'static str =
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#;
+}
+
+impl Resolver for ModulesThenPanic {
+    fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+        Ok(())
+    }
+    fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+        assert!(
+            !request.uri.ends_with(self.panic_on),
+            "panic on {}",
+            request.uri
+        );
+        Ok(ResolvedResource {
+            canonical_uri: format!("memory:{}", request.uri),
+            identity: ResourceIdentity(request.uri.into()),
+            bytes: Self::MODULE.as_bytes().to_vec(),
+            media_type: None,
+            encoding: Some("UTF-8".into()),
+        })
+    }
+}
+
+/// What a compilation of two includes recorded when its resolver panicked on
+/// `panic_on`, after checking the panic was that request's.
+fn unwound_compile_usage(panic_on: &'static str) -> xml_sec_xslt::ParseUsage {
+    let unwound = Arc::new(xml_sec_xslt::UnwoundUsage::new());
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Compiler::new(
+            Arc::new(ModulesThenPanic { panic_on }),
+            CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+        )
+        .with_unwound_usage(Arc::clone(&unwound))
+        .compile_reported(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="a.xsl"/><xsl:include href="b.xsl"/></xsl:stylesheet>"#,
+            Some("memory:main.xsl"),
+        )
+        .outcome
+        .map(drop)
+    }));
+    let panic = panicked.expect_err("the resolver panicked");
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(message.contains(panic_on), "{message}");
+    unwound
+        .get()
+        .expect("the unwound compilation recorded its work")
 }
 
 #[test]
 fn a_compilation_a_resolver_panic_unwinds_records_its_parser_work() {
-    // The resolver serves a.xsl, then panics on b.xsl. The compilation
-    // returns no report; its parser work, a.xsl's parse included, is
-    // recorded where the caller asked.
-    const MODULE: &str =
-        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#;
-    struct ThenPanic;
-    impl Resolver for ThenPanic {
+    // The resolver serves a.xsl, then panics on b.xsl: the compilation
+    // returns no report, and the parser work it recorded holds a.xsl's parse
+    // beyond what a compilation panicking on a.xsl itself recorded.
+    let baseline = unwound_compile_usage("a.xsl");
+    let usage = unwound_compile_usage("b.xsl");
+    assert!(
+        usage.parse_work_bytes >= baseline.parse_work_bytes + ModulesThenPanic::MODULE.len(),
+        "{usage:?} after {baseline:?}"
+    );
+}
+
+#[test]
+fn a_recorder_another_run_holds_is_refused() {
+    // A recorder serves one run at a time: while one compilation holds it,
+    // waiting in its resolver, another compilation given the same recorder
+    // is refused before any work, and the first one's record is its own.
+    struct Waits {
+        entered: std::sync::mpsc::Sender<()>,
+        go: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl Resolver for Waits {
         fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
             Ok(())
         }
         fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
-            assert!(
-                request.uri.ends_with("a.xsl"),
-                "the resolver fails on {}",
-                request.uri
-            );
-            Ok(ResolvedResource {
-                canonical_uri: "memory:a.xsl".into(),
-                identity: ResourceIdentity("a.xsl".into()),
-                bytes: MODULE.as_bytes().to_vec(),
-                media_type: None,
-                encoding: Some("UTF-8".into()),
-            })
+            self.entered.send(()).expect("the test listens");
+            self.go
+                .lock()
+                .expect("one reader")
+                .recv()
+                .expect("the test answers");
+            panic!("panic on {}", request.uri);
         }
     }
     let unwound = Arc::new(xml_sec_xslt::UnwoundUsage::new());
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        Compiler::new(Arc::new(ThenPanic), CompileBudget::new(1 << 20, 8, 256, 1 << 20))
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let (release, go) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            Compiler::new(
+                Arc::new(Waits {
+                    entered,
+                    go: Mutex::new(go),
+                }),
+                CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+            )
             .with_unwound_usage(Arc::clone(&unwound))
             .compile_reported(
-                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="a.xsl"/><xsl:include href="b.xsl"/></xsl:stylesheet>"#,
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="a.xsl"/></xsl:stylesheet>"#,
                 Some("memory:main.xsl"),
             )
             .outcome
             .map(drop)
-    }));
-    assert!(panicked.is_err(), "the resolver panicked");
-    let usage = unwound
-        .get()
-        .expect("the unwound compilation recorded its work");
-    assert!(usage.parse_work_bytes >= MODULE.len(), "{usage:?}");
+        });
+        waiting
+            .recv()
+            .expect("the first compilation reads its module");
+        let second = Compiler::new(
+            Arc::new(NoResolver),
+            CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+        )
+        .with_unwound_usage(Arc::clone(&unwound))
+        .compile_reported(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#,
+            None,
+        );
+        // The first compilation is released before any assertion, so a
+        // failed one cannot leave it waiting with the scope joined on it.
+        release.send(()).expect("the first compilation waits");
+        assert!(holder.join().is_err(), "the first compilation unwound");
+        assert!(
+            matches!(second.outcome, Err(Error::Dynamic(_))),
+            "{:?}",
+            second.outcome.map(drop)
+        );
+        assert_eq!(second.usage, xml_sec_xslt::ParseUsage::default());
+    });
+    assert!(unwound.get().is_some(), "the first compilation recorded");
 }
 
 #[test]
@@ -2021,7 +2167,7 @@ fn minimum_execution_owned_bytes_with_parameters(
     parameters: &Parameters,
 ) -> usize {
     let source = Document::parse("<source/>", None).expect("source parses");
-    let succeeds = |owned_bytes| {
+    minimum_owned_bytes_of(|owned_bytes| {
         let mut budget = execution_budget(1024);
         budget.messages = usize::MAX;
         budget.owned_bytes = owned_bytes;
@@ -2036,20 +2182,29 @@ fn minimum_execution_owned_bytes_with_parameters(
                     initial_template: Some(ExpandedName::new(None::<String>, initial_template)),
                 },
             )
-            .is_ok()
-    };
-    let mut rejected = 0;
-    let mut accepted = 1;
-    while !succeeds(accepted) {
-        rejected = accepted;
-        accepted *= 2;
+            .map(drop)
+    })
+}
+
+/// The smallest owned-byte ceiling `run` succeeds under. The run must
+/// succeed with ample room, and every refusal below it must be the owned-byte
+/// limit's: any other outcome is the fixture's failure, reported as it is
+/// rather than read as a request for more memory.
+fn minimum_owned_bytes_of(run: impl Fn(usize) -> Result<(), Error>) -> usize {
+    const AMPLE: usize = 1 << 30;
+    if let Err(error) = run(AMPLE) {
+        panic!("the fixture fails with ample room: {error:?}");
     }
+    let (mut rejected, mut accepted) = (0, AMPLE);
     while rejected + 1 < accepted {
         let candidate = rejected + (accepted - rejected) / 2;
-        if succeeds(candidate) {
-            accepted = candidate;
-        } else {
-            rejected = candidate;
+        match run(candidate) {
+            Ok(()) => accepted = candidate,
+            Err(Error::Budget {
+                kind: BudgetKind::OwnedBytes,
+                ..
+            }) => rejected = candidate,
+            Err(error) => panic!("refused with {candidate} owned bytes: {error:?}"),
         }
     }
     accepted
@@ -2069,7 +2224,7 @@ fn minimum_owned_bytes_within(
     source: &Document,
     limits: ExecutionBudget,
 ) -> usize {
-    let succeeds = |owned_bytes| {
+    minimum_owned_bytes_of(|owned_bytes| {
         let mut budget = limits;
         budget.owned_bytes = owned_bytes;
         stylesheet
@@ -2083,23 +2238,8 @@ fn minimum_owned_bytes_within(
                     initial_template: None,
                 },
             )
-            .is_ok()
-    };
-    let mut rejected = 0;
-    let mut accepted = 1;
-    while !succeeds(accepted) {
-        rejected = accepted;
-        accepted *= 2;
-    }
-    while rejected + 1 < accepted {
-        let candidate = rejected + (accepted - rejected) / 2;
-        if succeeds(candidate) {
-            accepted = candidate;
-        } else {
-            rejected = candidate;
-        }
-    }
-    accepted
+            .map(drop)
+    })
 }
 
 fn minimum_execution_owned_bytes_for_named_source(
@@ -2108,7 +2248,7 @@ fn minimum_execution_owned_bytes_for_named_source(
     source_bytes: usize,
     initial_template: &str,
 ) -> usize {
-    let succeeds = |owned_bytes| {
+    minimum_owned_bytes_of(|owned_bytes| {
         let mut budget = execution_budget(source_bytes);
         budget.owned_bytes = owned_bytes;
         stylesheet
@@ -2122,23 +2262,8 @@ fn minimum_execution_owned_bytes_for_named_source(
                     initial_template: Some(ExpandedName::new(None::<String>, initial_template)),
                 },
             )
-            .is_ok()
-    };
-    let mut rejected = 0;
-    let mut accepted = 1;
-    while !succeeds(accepted) {
-        rejected = accepted;
-        accepted *= 2;
-    }
-    while rejected + 1 < accepted {
-        let candidate = rejected + (accepted - rejected) / 2;
-        if succeeds(candidate) {
-            accepted = candidate;
-        } else {
-            rejected = candidate;
-        }
-    }
-    accepted
+            .map(drop)
+    })
 }
 
 fn execute(stylesheet: &str, source: &str) -> String {
@@ -9399,6 +9524,72 @@ fn format_number_localizes_generated_digits_without_rewriting_literals() {
     assert_eq!(execute(stylesheet, "<source/>"), "2١3|١2٢٣٤");
 }
 
+/// Records how many octets each acquisition could hold.
+#[derive(Default)]
+struct HoldingResolver {
+    asked: std::sync::Mutex<Vec<(ResolvePurpose, usize)>>,
+}
+
+impl Resolver for HoldingResolver {
+    fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+        Ok(())
+    }
+    fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+        self.asked
+            .lock()
+            .expect("only this test takes the record")
+            .push((request.purpose, request.most_bytes));
+        let bytes: &[u8] = if request.purpose == ResolvePurpose::Include {
+            br#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#
+        } else {
+            b"<d/>"
+        };
+        Ok(ResolvedResource {
+            canonical_uri: request.uri.into(),
+            identity: ResourceIdentity(request.uri.into()),
+            bytes: bytes.to_vec(),
+            media_type: None,
+            encoding: None,
+        })
+    }
+}
+
+#[test]
+fn an_acquisition_asks_for_no_more_than_the_run_can_hold() {
+    // A module is held to what is left of the stylesheet size and workspace,
+    // a document to what is left of the execution's workspace, so a resolver
+    // never needs to transfer octets the engine would refuse.
+    let resolver = Arc::new(HoldingResolver::default());
+    let compile = CompileBudget::new(4096, 8, 256, 1 << 20);
+    let principal = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="m.xsl"/><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(document('d.xml'))"/></xsl:template></xsl:stylesheet>"#;
+    let stylesheet = Compiler::new(resolver.clone(), compile)
+        .compile(principal, Some("memory:main.xsl"))
+        .expect("the stylesheet compiles");
+    let budget = execution_budget(1024);
+    stylesheet
+        .execute(
+            &Document::parse("<source/>", None).expect("source parses"),
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget,
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the stylesheet executes");
+    let asked = resolver.asked.lock().expect("the runs finished").clone();
+    let [
+        (ResolvePurpose::Include, module),
+        (ResolvePurpose::Document, document),
+    ] = asked[..]
+    else {
+        panic!("{asked:?}");
+    };
+    assert!(module > 0 && module <= 4096 - principal.len(), "{module}");
+    assert!(document > 0 && document < budget.owned_bytes, "{document}");
+}
+
 struct EncodedStylesheetResolver;
 
 impl Resolver for EncodedStylesheetResolver {
@@ -10261,11 +10452,13 @@ fn zero_argument_exslt_date_components_use_the_current_datetime() {
 #[derive(Default)]
 struct CountingResolver {
     calls: AtomicUsize,
+    authorizations: AtomicUsize,
     resources: Mutex<HashMap<String, String>>,
 }
 
 impl Resolver for CountingResolver {
     fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+        self.authorizations.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
     fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
@@ -11149,6 +11342,12 @@ fn reads_with_granted_documents(select: &str) -> (Result<String, Error>, usize) 
 
 /// As [`reads_with_granted_documents`], under `budget`.
 fn reads_within(select: &str, budget: ExecutionBudget) -> (Result<String, Error>, usize) {
+    let (value, reads, _) = asks_within(select, budget);
+    (value, reads)
+}
+
+/// As [`reads_within`], with the number of authorizations asked for too.
+fn asks_within(select: &str, budget: ExecutionBudget) -> (Result<String, Error>, usize, usize) {
     let resolver = Arc::new(CountingResolver::default());
     {
         let mut resources = resolver.resources.lock().expect("resolver mutex");
@@ -11178,7 +11377,11 @@ fn reads_within(select: &str, budget: ExecutionBudget) -> (Result<String, Error>
     );
     let value = result
         .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
-    (value, resolver.calls.load(Ordering::Relaxed))
+    (
+        value,
+        resolver.calls.load(Ordering::Relaxed),
+        resolver.authorizations.load(Ordering::Relaxed),
+    )
 }
 
 /// Runs `stylesheet` over two `item` elements with a resolver that refuses
@@ -12524,26 +12727,28 @@ fn each_occurrence_of_a_repeated_stylesheet_function_runs_its_body() {
 #[test]
 fn an_extension_argument_in_a_skipped_branch_reads_nothing() {
     // An extension call's argument is read only when the evaluation reaches
-    // the call: a branch the expression skips asks for no resource.
+    // the call: a branch the expression skips asks for no resource, neither
+    // its acquisition nor its authorization.
     for select in [
         "true() or count(exsl:node-set(document('a.xml')))",
         "false() and count(exsl:node-set(document('a.xml')))",
         "true() or dyn:evaluate(&quot;count(document('a.xml'))&quot;)",
         "true() or count(exsl:node-set(exsl:node-set(document('a.xml'))))",
     ] {
-        let (value, reads) = reads_with_granted_documents(select);
-        assert_eq!(reads, 0, "{select}: {value:?}");
+        let (value, reads, authorizations) = asks_within(select, execution_budget(1024));
+        assert_eq!((reads, authorizations), (0, 0), "{select}: {value:?}");
         assert!(value.is_ok(), "{select}: {value:?}");
     }
-    // A reached call still reads and sees the loaded nodes.
+    // A reached call still authorizes, reads and sees the loaded nodes.
     for select in [
         "false() or count(exsl:node-set(document('a.xml'))/a) = 1",
         "false() or dyn:evaluate(&quot;count(document('a.xml')/a)&quot;) = 1",
         "false() or count(exsl:node-set(exsl:node-set(document('a.xml')))/a) = 1",
     ] {
-        let (value, reads) = reads_with_granted_documents(select);
+        let (value, reads, authorizations) = asks_within(select, execution_budget(1024));
         assert_eq!(value.ok().as_deref(), Some("true"), "{select}");
         assert_eq!(reads, 1, "{select}");
+        assert!(authorizations > 0, "{select}");
     }
 }
 
@@ -18315,36 +18520,7 @@ fn exslt_replace_reserves_node_set_string_materialization() {
     let literal = compile(
         r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:str="http://exslt.org/strings"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="str:replace('', '', '')"/></xsl:template></xsl:stylesheet>"#,
     );
-    let succeeds = |stylesheet: &xml_sec_xslt::Stylesheet, owned_bytes| {
-        let mut budget = execution_budget(1 << 20);
-        budget.owned_bytes = owned_bytes;
-        stylesheet
-            .execute(
-                &source,
-                &Parameters::new(),
-                Arc::new(NoResolver),
-                ExecutionOptions {
-                    budget,
-                    initial_mode: None,
-                    initial_template: None,
-                },
-            )
-            .is_ok()
-    };
-    let mut rejected = 0;
-    let mut accepted = 1;
-    while !succeeds(&literal, accepted) {
-        rejected = accepted;
-        accepted *= 2;
-    }
-    while rejected + 1 < accepted {
-        let candidate = rejected + (accepted - rejected) / 2;
-        if succeeds(&literal, candidate) {
-            accepted = candidate;
-        } else {
-            rejected = candidate;
-        }
-    }
+    let accepted = minimum_owned_bytes_within(&literal, &source, execution_budget(1 << 20));
     let nodes = compile(
         r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:str="http://exslt.org/strings"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="str:replace('', root/search, root/replacement)"/></xsl:template></xsl:stylesheet>"#,
     );

@@ -50,6 +50,33 @@ fn terminating_message_prefix_accounts_for_peak_string_capacity() {
 }
 
 #[test]
+fn a_binding_snapshot_charges_its_table_as_allocated() {
+    // A table built for a few bindings allocates a small table's capacity,
+    // more than the bindings; the snapshot's charge must cover the table as
+    // allocated, not one slot pair per binding.
+    for count in [1usize, 2, 4, 9, 40] {
+        let bindings: Vec<_> = (0..count)
+            .map(|index| {
+                (
+                    ExpandedName::new(None::<String>, format!("v{index}")),
+                    Value::Boolean(true),
+                )
+            })
+            .collect();
+        let (_, charged) = super::variable_snapshot_size(bindings.iter().map(|(n, v)| (n, v)));
+        let (_, payload) = super::binding_payload(bindings.iter().map(|(n, v)| (n, v)));
+        let table: std::collections::HashMap<ExpandedName, Value> =
+            std::collections::HashMap::with_capacity(count);
+        assert!(
+            charged - payload >= super::binding_table_bytes(&table),
+            "{count}: {} < {}",
+            charged - payload,
+            super::binding_table_bytes(&table)
+        );
+    }
+}
+
+#[test]
 fn variable_scope_retains_its_hash_storage_charge() {
     // Scope payload accounting must include the backing table until the scope is dropped.
     let mut scope = super::VariableScope::default();

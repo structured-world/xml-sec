@@ -242,12 +242,16 @@ impl Stylesheet {
         let Some(recorder) = environment.unwound.clone() else {
             return self.run_metered(source, parameters, environment, options, None);
         };
-        if let Err(error) = recorder.ensure_empty() {
-            return Reported {
-                outcome: Err(error),
-                usage: ExecutionUsage::default(),
-            };
-        }
+        // Held for the whole execution, a returned error included.
+        let held = match recorder.hold() {
+            Ok(held) => held,
+            Err(error) => {
+                return Reported {
+                    outcome: Err(error),
+                    usage: ExecutionUsage::default(),
+                };
+            }
+        };
         // The meter leaves its work here when it is dropped; it is recorded
         // only when the run unwound, so a run that returns records nothing,
         // also while an unrelated panic unwinds the thread.
@@ -265,7 +269,7 @@ impl Stylesheet {
             Ok(reported) => reported,
             Err(panic) => {
                 if let Some(usage) = dropped.get() {
-                    recorder.record(*usage);
+                    held.record(*usage);
                 }
                 std::panic::resume_unwind(panic)
             }
@@ -1598,27 +1602,51 @@ impl<'a> Execution<'a> {
         let (mut view, held) = if let Some(view) = view {
             view
         } else {
-            let (_, reserved_owned_bytes) = variable_snapshot_size(variables.iter());
+            // A clone allocates the table its source has.
+            let (_, payload) = binding_payload(variables.iter());
+            let reserved_owned_bytes = payload.saturating_add(binding_table_bytes(variables));
             self.meter
                 .charge(BudgetKind::OwnedBytes, reserved_owned_bytes)?;
             (variables.clone(), reserved_owned_bytes)
         };
-        let globals = &self.scopes[0];
-        let added = || {
+        let (count, added_payload) = binding_payload(
             requested
                 .iter()
                 .filter(|name| !view.contains_key(*name))
-                .filter_map(|name| globals.get_key_value(name))
-        };
-        let (count, added_bytes) = variable_snapshot_size(added());
-        if let Err(error) = self.meter.charge(BudgetKind::OwnedBytes, added_bytes) {
+                .filter_map(|name| self.scopes[0].get_key_value(name)),
+        );
+        // A table that must grow allocates its replacement while it still
+        // holds its own, so both are charged until the move frees the old one.
+        let table = binding_table_bytes(&view);
+        let grown = view
+            .len()
+            .checked_add(count)
+            .filter(|&required| required > view.capacity())
+            .map_or(0, binding_table_bound);
+        if let Err(error) = self
+            .meter
+            .charge(BudgetKind::OwnedBytes, added_payload.saturating_add(grown))
+        {
             self.meter.release_owned_bytes(held);
             return Err(error);
         }
+        let held = held + added_payload + grown;
+        if let Err(error) = view.try_reserve(count) {
+            self.meter.release_owned_bytes(held);
+            return Err(Error::Dynamic(format!(
+                "failed to reserve variable bindings: {error}"
+            )));
+        }
+        let held = if grown == 0 {
+            held
+        } else {
+            self.meter.release_owned_bytes(table);
+            self.settle_binding_table(&view, grown, held - table)?
+        };
         // Inserted one by one, as each is checked against the bindings the
         // view holds, so no staging copy of the added bindings is live
         // beside the table their charge covers.
-        view.reserve(count);
+        let globals = &self.scopes[0];
         for name in requested {
             if view.contains_key(name) {
                 continue;
@@ -1627,7 +1655,7 @@ impl<'a> Execution<'a> {
                 view.insert(name.clone(), value.clone());
             }
         }
-        Ok((view, held + added_bytes))
+        Ok((view, held))
     }
 
     fn initialize_globals(
@@ -1749,7 +1777,32 @@ impl<'a> Execution<'a> {
             visible_variable_bindings(&self.scopes)
                 .map(|(name, value)| (name.clone(), value.clone())),
         );
-        Ok((variables, reserved_owned_bytes))
+        // The snapshot holds its table as allocated, which the bound covered.
+        let bound = binding_table_bound(capacity);
+        let held = self.settle_binding_table(&variables, bound, reserved_owned_bytes)?;
+        Ok((variables, held))
+    }
+
+    /// Settles `table`'s charge from `charged`, what its table was charged
+    /// within `held`, to what it allocated, and returns what `held` becomes.
+    /// A table past its charge is charged the rest; one it refuses releases
+    /// all of `held`.
+    fn settle_binding_table(
+        &mut self,
+        table: &HashMap<ExpandedName, Value>,
+        charged: usize,
+        held: usize,
+    ) -> Result<usize> {
+        let actual = binding_table_bytes(table);
+        if actual <= charged {
+            self.meter.release_owned_bytes(charged - actual);
+            return Ok(held - (charged - actual));
+        }
+        if let Err(error) = self.meter.charge(BudgetKind::OwnedBytes, actual - charged) {
+            self.meter.release_owned_bytes(held);
+            return Err(error);
+        }
+        Ok(held + (actual - charged))
     }
 
     #[expect(
@@ -7943,8 +7996,17 @@ fn visible_variable_snapshot_size(scopes: &[VariableScope]) -> (usize, usize) {
     variable_snapshot_size(visible_variable_bindings(scopes))
 }
 
-/// The bindings a snapshot of `bindings` holds, and the owned bytes it takes.
+/// The bindings a snapshot of `bindings` holds, and the owned bytes it takes
+/// at most: the cloned payloads and [`binding_table_bound`] of their table.
 fn variable_snapshot_size<'v>(
+    bindings: impl Iterator<Item = (&'v ExpandedName, &'v Value)>,
+) -> (usize, usize) {
+    let (count, payload) = binding_payload(bindings);
+    (count, payload.saturating_add(binding_table_bound(count)))
+}
+
+/// The count of `bindings` and the owned bytes of their cloned names and values.
+fn binding_payload<'v>(
     bindings: impl Iterator<Item = (&'v ExpandedName, &'v Value)>,
 ) -> (usize, usize) {
     let mut count = 0usize;
@@ -7955,12 +8017,29 @@ fn variable_snapshot_size<'v>(
             .saturating_add(expanded_name_owned_bytes(name))
             .saturating_add(value_owned_bytes(value));
     }
-    // Account conservatively for hash-table control bytes and spare capacity in addition to
-    // cloned key/value payloads. The reservation is transient and released after XPath returns.
-    let table = count
-        .saturating_mul(std::mem::size_of::<(ExpandedName, Value)>())
-        .saturating_mul(2);
-    (count, payload.saturating_add(table))
+    (count, payload)
+}
+
+/// The bytes `table` holds, by its capacity as allocated, as every retained
+/// table is charged ([`super::budget::retained_hash_storage`]).
+fn binding_table_bytes(table: &HashMap<ExpandedName, Value>) -> usize {
+    super::budget::retained_hash_storage::<(ExpandedName, Value)>(table.capacity())
+}
+
+/// At least what [`binding_table_bytes`] gives for a table allocated for
+/// `count` bindings: a small table's capacity is at least three, and a power
+/// of two buckets keeps less than twice the bindings asked for. A caller
+/// settles the table's actual charge once it is allocated.
+fn binding_table_bound(count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    // A count past the largest table is past every limit, which refuses it.
+    super::budget::retained_hash_storage::<(ExpandedName, Value)>(
+        count
+            .checked_mul(2)
+            .map_or(usize::MAX, |capacity| capacity.max(3)),
+    )
 }
 
 // Reservation and construction must use exactly the same visibility rule. Copying outer

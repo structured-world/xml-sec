@@ -439,6 +439,9 @@ impl ParseWork {
     /// for passing the offered remainder as this counter's own refusal.
     pub(crate) fn charge_reported<T>(&mut self, reported: Reported<T, ParseUsage>) -> Result<T> {
         let offered = self.remaining();
+        // Whichever of the parser limit and the work ceiling left less set
+        // the offer; charges take from both alike, so it stays the one.
+        let offered_by_work = self.work_remaining() < self.limit - self.used;
         let offered_xml_base = self.xml_base_remaining().bytes;
         self.charge(reported.usage.parse_work_bytes)?;
         self.charge_xml_base(reported.usage.xml_base_bytes)?;
@@ -448,13 +451,22 @@ impl ParseWork {
                 actual,
                 ..
             }) if actual > offered => {
-                // What the check needed past the offer is past this limit too.
-                self.charge(self.remaining() + (actual - offered))
-                    .and(Err(Error::Budget {
+                // What the check needed past the offer is past the limit that
+                // set it, which refuses it.
+                let needed = self.remaining() + (actual - offered);
+                if offered_by_work {
+                    self.admit_work(needed).and(Err(Error::Budget {
+                        kind: BudgetKind::AggregateWork,
+                        limit: self.work,
+                        actual: usize::MAX,
+                    }))
+                } else {
+                    self.charge(needed).and(Err(Error::Budget {
                         kind: BudgetKind::ParseWorkBytes,
                         limit: self.limit,
                         actual: usize::MAX,
                     }))
+                }
             }
             Err(Error::Budget {
                 kind: BudgetKind::XmlBaseBytes,
@@ -523,14 +535,41 @@ pub struct ExecutionUsage {
 /// ([`ExecutionUsage`]) admitted, recorded when a panic from the caller's
 /// resolver unwinds it, for a caller that catches the panic and goes on
 /// spending the allowance it drew on. A run that returns reports its work
-/// instead and records nothing here; a recorder that already holds a record
-/// is refused before the run does any work.
+/// instead and records nothing here. A recorder serves one run at a time:
+/// one that another run holds, or that already holds a record, is refused
+/// before the run does any work.
 #[derive(Debug)]
-pub struct UnwoundUsage<T>(std::sync::OnceLock<T>);
+pub struct UnwoundUsage<T> {
+    record: std::sync::OnceLock<T>,
+    /// Set while a run holds the recorder.
+    held: std::sync::atomic::AtomicBool,
+}
 
 impl<T> Default for UnwoundUsage<T> {
     fn default() -> Self {
-        Self(std::sync::OnceLock::new())
+        Self {
+            record: std::sync::OnceLock::new(),
+            held: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+/// A run's hold on an [`UnwoundUsage`], released when the run ends.
+pub(crate) struct HeldRecorder<'a, T>(&'a UnwoundUsage<T>);
+
+impl<T> Drop for HeldRecorder<'_, T> {
+    fn drop(&mut self) {
+        self.0
+            .held
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl<T: Copy> HeldRecorder<'_, T> {
+    /// Records `usage` of the run that unwound.
+    pub(crate) fn record(&self, usage: T) {
+        // The hold admits one run, which records at most once.
+        self.0.record.get_or_init(|| usage);
     }
 }
 
@@ -544,23 +583,30 @@ impl<T: Copy> UnwoundUsage<T> {
     /// recording here has unwound.
     #[must_use]
     pub fn get(&self) -> Option<T> {
-        self.0.get().copied()
+        self.record.get().copied()
     }
 
-    /// Records `usage` of a run that unwound.
-    pub(crate) fn record(&self, usage: T) {
-        // A recorder serves one run, checked before it starts.
-        self.0.get_or_init(|| usage);
-    }
-
-    /// Refuses a recorder that already holds another run's record.
-    pub(crate) fn ensure_empty(&self) -> Result<()> {
-        if self.0.get().is_some() {
-            return Err(Error::Dynamic(
-                "the unwound-usage recorder already holds another run's work".into(),
-            ));
+    /// Holds the recorder for one run; refused while another run holds it
+    /// or once it holds a record.
+    pub(crate) fn hold(&self) -> Result<HeldRecorder<'_, T>> {
+        let refused = || {
+            Error::Dynamic(
+                "the unwound-usage recorder is held by another run or holds its work".into(),
+            )
+        };
+        self.held
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::Acquire,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .map_err(|_| refused())?;
+        let held = HeldRecorder(self);
+        if self.record.get().is_some() {
+            return Err(refused());
         }
-        Ok(())
+        Ok(held)
     }
 }
 

@@ -30,6 +30,11 @@ pub struct ResolveRequest<'a> {
     pub accept: Option<&'a str>,
     /// Preferred languages from `XInclude`'s `accept-language` attribute, when present.
     pub accept_language: Option<&'a str>,
+    /// The most octets of the resource the run can still hold: the engine
+    /// refuses a longer one whatever the resolver returns, so a resolver need
+    /// not transfer more. `usize::MAX` where nothing is acquired (an
+    /// authorization).
+    pub most_bytes: usize,
 }
 
 impl<'a> ResolveRequest<'a> {
@@ -44,7 +49,14 @@ impl<'a> ResolveRequest<'a> {
             purpose,
             accept: None,
             accept_language: None,
+            most_bytes: usize::MAX,
         }
+    }
+
+    /// This request for an acquisition of which the run can hold `most_bytes`.
+    pub(crate) const fn holding_at_most(mut self, most_bytes: usize) -> Self {
+        self.most_bytes = most_bytes;
+        self
     }
 }
 

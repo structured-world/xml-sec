@@ -1338,11 +1338,22 @@ fn apply_xslt_transform<'d, S: TransformScratch, D: DomStorage>(
             document: nodes.document(),
             visibility: nodes,
             // The nodes of a parsed external resource have its URI as their
-            // base; any other node set is the operation's own document's.
-            base_uri: context
-                .resource_base
-                .filter(|(document, _)| *document == core::ptr::from_ref(nodes.document()).addr())
-                .map(|(_, uri)| uri),
+            // base, and those of the document the chain was read from have
+            // that document's, when it was retrieved (XML Base section 4.2);
+            // any other node set has none.
+            base_uri: {
+                let selected = core::ptr::from_ref(nodes.document()).addr();
+                context
+                    .resource_base
+                    .filter(|(document, _)| *document == selected)
+                    .map(|(_, uri)| uri)
+                    .or_else(|| {
+                        context
+                            .document
+                            .filter(|document| core::ptr::from_ref(*document).addr() == selected)
+                            .and(context.options.stylesheets().document_base)
+                    })
+            },
         },
     };
     xslt::execute(

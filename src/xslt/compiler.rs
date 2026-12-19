@@ -126,16 +126,20 @@ impl<R: Resolver> Compiler<R> {
                 usage: ParseUsage::default(),
             };
         }
-        if let Some(recorder) = &self.unwound
-            && let Err(error) = recorder.ensure_empty()
-        {
-            return Reported {
-                outcome: Err(error),
-                usage: ParseUsage::default(),
-            };
-        }
+        // Held for the whole compilation, a returned error included.
+        let held = match self.unwound.as_deref().map(super::UnwoundUsage::hold) {
+            None => None,
+            Some(Ok(held)) => Some(held),
+            Some(Err(error)) => {
+                return Reported {
+                    outcome: Err(error),
+                    usage: ParseUsage::default(),
+                };
+            }
+        };
         let mut state = CompileState::new(self.budget, xml.len());
         state.principal_base_components = self.base_components;
+        state.prefix_lists = self.prefix_lists;
         let mut compile = || {
             state.charge_owned(decoded_workspace)?;
             self.compile_module(xml, base_uri, None, None, &mut state, 1)?;
@@ -153,17 +157,16 @@ impl<R: Resolver> Compiler<R> {
             let principal_base_uri = clone_compile_string(base_uri, &mut state)?;
             Ok((principal_document, principal_base_uri))
         };
-        let outcome = match &self.unwound {
+        let outcome = match &held {
             None => compile(),
             // A resolver's panic skips the report below; the parser work the
             // compilation admitted until then is recorded for the caller, and
             // only for a compilation that unwound.
-            Some(recorder) => {
+            Some(held) => {
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut compile)) {
                     Ok(outcome) => outcome,
                     Err(panic) => {
-                        drop(compile);
-                        recorder.record(state.parse_work.usage());
+                        held.record(state.parse_work.usage());
                         std::panic::resume_unwind(panic)
                     }
                 }
@@ -608,11 +611,17 @@ impl<R: Resolver> Compiler<R> {
                 effective_base,
                 purpose,
             )))?;
-        let resolved = match self.resolver.resolve(super::ResolveRequest::new(
-            resource_href,
-            effective_base,
-            purpose,
-        )) {
+        // The module's octets are held to what is left of the stylesheet size
+        // and of the workspace before the resolver transfers them.
+        let most_bytes = state
+            .budget
+            .stylesheet_bytes
+            .saturating_sub(state.stylesheet_bytes)
+            .min(state.remaining_owned_bytes());
+        let resolved = match self.resolver.resolve(
+            super::ResolveRequest::new(resource_href, effective_base, purpose)
+                .holding_at_most(most_bytes),
+        ) {
             Ok(resource) => resource,
             Err(error) => {
                 state.release_owned(request_owned_bytes);
@@ -2347,6 +2356,9 @@ struct CompileState {
     static_bases: Vec<Rc<StaticBases>>,
     /// The `xml:base` values the principal's base URI already resolved.
     principal_base_components: usize,
+    /// How the compiler handles an unbound prefix in a namespace prefix list,
+    /// which the `xml:base` walks classify elements by too.
+    prefix_lists: UnboundPrefixLists,
     precedence: usize,
     order: usize,
 }
@@ -2412,6 +2424,7 @@ impl CompileState {
             parse_work: ParseWork::of(budget.parse_work_bytes, budget.xml_base, budget.work_bytes),
             static_bases: Vec::new(),
             principal_base_components: 0,
+            prefix_lists: UnboundPrefixLists::Reject,
             precedence: 0,
             order: 0,
         }
@@ -4109,10 +4122,10 @@ impl StaticBases {
                 continue;
             }
             let inherited = inherited.clone();
-            let scope = scope.of(element)?;
+            let scope = scope.of(element, state)?;
             let declared = element.attribute((XML_NS, "base"));
             let computed = match declared {
-                Some(reference) => computed_literal_xml_base(element, reference, scope)?,
+                Some(reference) => computed_literal_xml_base(element, reference, scope, state)?,
                 None => false,
             };
             let own = match declared {
@@ -4244,8 +4257,20 @@ struct LiteralScope {
 
 impl LiteralScope {
     /// The scope of `element`, a child of the element this scope is of.
-    fn of(self, element: roxmltree::Node<'_, '_>) -> Result<Self> {
+    fn of(self, element: roxmltree::Node<'_, '_>, state: &mut CompileState) -> Result<Self> {
         let foreign = element.tag_name().namespace() != Some(XSLT_NS);
+        // A stylesheet element starts a module: one a local reference selects
+        // inside a foreign top-level wrapper is stylesheet code, not the
+        // wrapper's ignored content, and keeps the XML Base it inherits.
+        if element.has_tag_name((XSLT_NS, "stylesheet"))
+            || element.has_tag_name((XSLT_NS, "transform"))
+        {
+            return Ok(Self {
+                metadata: false,
+                extensions: self.extensions
+                    || element.attribute("extension-element-prefixes").is_some(),
+            });
+        }
         let top_level = element.parent_element().is_some_and(|parent| {
             parent.has_tag_name((XSLT_NS, "stylesheet"))
                 || parent.has_tag_name((XSLT_NS, "transform"))
@@ -4261,12 +4286,38 @@ impl LiteralScope {
         let ignored = !self.metadata
             && foreign
             && top_level
-            && !is_exslt_function_declaration(element, UnboundPrefixLists::Ignore)?;
+            && !(element.has_tag_name((EXSLT_FUNCTIONS_NS, "function"))
+                && extension_element_in_walk(element, state)?);
         Ok(Self {
             metadata: self.metadata || ignored,
             extensions: self.extensions || declares,
         })
     }
+}
+
+/// Whether `element` is an extension element (XSLT 1.0 section 14.1) as the
+/// compiler reads it under its handling of unbound prefixes, for an
+/// `xml:base` walk. The ancestors it searches and the prefix lists it reads
+/// are charged to the parse work. A list the compiler rejects declares
+/// nothing here: compiling the element reports it, and a forwards-compatible
+/// stylesheet ignores it as a whole (section 2.5).
+fn extension_element_in_walk(
+    element: roxmltree::Node<'_, '_>,
+    state: &mut CompileState,
+) -> Result<bool> {
+    let read: usize = element
+        .ancestors()
+        .filter(roxmltree::Node::is_element)
+        .map(|ancestor| {
+            ancestor
+                .attribute((XSLT_NS, "extension-element-prefixes"))
+                .or_else(|| ancestor.attribute("extension-element-prefixes"))
+                .map_or(0, str::len)
+                .saturating_add(1)
+        })
+        .fold(0, usize::saturating_add);
+    state.parse_work.charge(read)?;
+    Ok(is_extension_element(element, state.prefix_lists).unwrap_or(false))
 }
 
 /// Pushes `frame`, charging the walk's storage as it grows.
@@ -4295,14 +4346,15 @@ fn push_frame<'a, 'input>(
 /// one outside the XSLT namespace, which is ignored with its content (XSLT 1.0
 /// sections 2.2 and 7.1.1), nor an extension element (section 14.1), whose
 /// text holds a brace (section 7.6.2), whether opening an expression or
-/// doubled as a literal one. An unbound prefix in an extension list is left
-/// to the element's compilation to report under the compiler's handling.
-/// `scope` is what the element's ancestors decide: only an element under an
-/// extension declaration searches its ancestors, as its compilation does.
+/// doubled as a literal one. Extension lists are read as the compiler reads
+/// them ([`extension_element_in_walk`]). `scope` is what the element's
+/// ancestors decide: only an element under an extension declaration searches
+/// its ancestors, as its compilation does.
 fn computed_literal_xml_base(
     element: roxmltree::Node<'_, '_>,
     reference: &str,
     scope: LiteralScope,
+    state: &mut CompileState,
 ) -> Result<bool> {
     if element.tag_name().namespace() == Some(XSLT_NS)
         || scope.metadata
@@ -4310,7 +4362,7 @@ fn computed_literal_xml_base(
     {
         return Ok(false);
     }
-    Ok(!(scope.extensions && is_extension_element(element, UnboundPrefixLists::Ignore)?))
+    Ok(!(scope.extensions && extension_element_in_walk(element, state)?))
 }
 
 /// The places, in document order among the elements of `document`, of those
@@ -4354,9 +4406,9 @@ fn computed_xml_base_places(
             if !element.is_element() {
                 continue;
             }
-            let scope = scope.of(element)?;
+            let scope = scope.of(element, state)?;
             if let Some(reference) = element.attribute((XML_NS, "base"))
-                && computed_literal_xml_base(element, reference, scope)?
+                && computed_literal_xml_base(element, reference, scope, state)?
             {
                 if places.len() == places.capacity() {
                     let additional = places.capacity().max(4);

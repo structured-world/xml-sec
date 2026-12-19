@@ -1003,6 +1003,50 @@ mod tests {
         );
     }
 
+    // A same-document reference in a retrieved document selects nodes whose
+    // base is that document's URI (XML Base section 4.2): a relative
+    // `document()` with such a node as its second argument resolves beside
+    // the retrieved document, not as a bare relative name.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn same_document_nodes_of_a_retrieved_document_have_its_base() {
+        let xml = reference(
+            "",
+            r#"<Transforms><ds:Transform Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116"><xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><xsl:copy-of select="document('part.xsl', /*)"/></xsl:template></xsl:stylesheet></ds:Transform></Transforms>"#,
+        );
+        let document = Document::parse(&xml).expect("reference XML");
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.uris.stylesheet_resources = UriTypeSet::ALL;
+        let module = alloc::sync::Arc::new(Module {
+            uri: "https://example.test/keys/part.xsl",
+            asked: std::sync::Mutex::default(),
+        });
+        let source: alloc::sync::Arc<dyn crate::xmldsig::StylesheetResources> = module.clone();
+        let context = CipherReferenceContext::new(&policy, None, crate::XmlBackend::default(), &[])
+            .expect("context")
+            .with_stylesheet_resources(Some(&source));
+        let node = document.root_element();
+        let (uri, transforms) =
+            parse_reference(node, &policy.resources, &mut context.parse.borrow_mut())
+                .expect("the reference parses");
+        let output = context
+            .bind_document_with_base(&document, Some("https://example.test/keys/recipient.xml"))
+            .resolve_parsed(node, uri, &transforms, context.transforms.xml_parse_work())
+            .expect("the transform runs");
+        assert_eq!(
+            *module
+                .asked
+                .lock()
+                .expect("only this test takes the record"),
+            ["https://example.test/keys/part.xsl"]
+        );
+        assert!(
+            String::from_utf8_lossy(&output).contains("<included/>"),
+            "{}",
+            String::from_utf8_lossy(&output)
+        );
+    }
+
     fn reference(uri: &str, children: &str) -> String {
         format!(
             "<CipherReference xmlns='{XMLENC_NS}' xmlns:ds='{DS}' URI='{uri}'>{children}</CipherReference>"

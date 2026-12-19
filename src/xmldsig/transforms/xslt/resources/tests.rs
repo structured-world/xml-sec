@@ -1726,6 +1726,29 @@ fn an_unread_refused_resource_keeps_its_reservation() {
     assert_eq!(held.bytes(), 8);
 }
 
+// The source is offered no more than the engine can still hold of the
+// resource, even where the external-resource and document limits admit more:
+// a longer resource would be refused after its octets were transferred.
+#[test]
+fn a_source_is_offered_no_more_than_the_engine_can_hold() {
+    use crate::xslt::{ResolvePurpose, ResolveRequest, Resolver as _};
+    let catalog = Arc::new(Catalog::with("b.xml", "<b/>"));
+    let access = super::Access::new(
+        Arc::clone(&catalog) as Arc<dyn StylesheetResources>,
+        EXTERNAL,
+        (usize::MAX, usize::MAX),
+        Arc::default(),
+        super::XmlInput {
+            settings: crate::document::DocumentParseSettings::default(),
+            maximum: usize::MAX,
+        },
+    );
+    access
+        .resolve(ResolveRequest::new("b.xml", None, ResolvePurpose::Document).holding_at_most(64))
+        .expect("b.xml fits what the engine holds");
+    assert_eq!(catalog.last().as_ref().map(|(_, _, most)| *most), Some(64));
+}
+
 // Checking a resource holds what it stores within what the engine still has
 // of its workspace: the check of a document with many namespace bindings is
 // refused with a workspace that only its text fits, and admitted with room.
@@ -1748,19 +1771,42 @@ fn a_resource_check_holds_its_storage_in_the_engines_free_workspace() {
             maximum: usize::MAX,
         },
     );
-    let admit = |owned_bytes| {
+    // A document of the same length with one binding, whose text alone sets
+    // the storage its check needs.
+    let plain = format!(
+        r#"<names a="{}"><name/></names>"#,
+        "x".repeat(xml.len() - r#"<names a=""><name/></names>"#.len())
+    );
+    assert_eq!(plain.len(), xml.len());
+    let admit = |xml: &str, owned_bytes| {
         access.admit_xml(
-            &xml,
+            xml,
             XmlAdmissionLimits {
                 parse_work_bytes: usize::MAX,
                 owned_bytes,
             },
         )
     };
-    let roomy = admit(1 << 24);
+    let roomy = admit(&xml, 1 << 24);
     assert!(roomy.outcome.is_ok(), "{:?}", roomy.outcome);
     assert!(roomy.usage.parse_work_bytes >= xml.len());
-    assert!(admit(16).outcome.is_err(), "the bindings do not fit");
+    // The least workspace the plain document's check fits in.
+    let (mut refused, mut fits) = (0usize, 1usize << 24);
+    while refused + 1 < fits {
+        let candidate = refused + (fits - refused) / 2;
+        if admit(&plain, candidate).outcome.is_ok() {
+            fits = candidate;
+        } else {
+            refused = candidate;
+        }
+    }
+    // There the bindings' storage is refused, not the text's parser work.
+    let tight = admit(&xml, fits);
+    assert!(
+        matches!(tight.outcome, Err(crate::xslt::Error::Resolver { .. })),
+        "the bindings do not fit: {:?}",
+        tight.outcome
+    );
 }
 
 // A document() read the evaluation would skip is never asked for: with a.xml

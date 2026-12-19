@@ -32,6 +32,52 @@ fn serialized_bytes_are_admitted_before_output_work() {
 }
 
 #[test]
+fn a_refusal_past_the_offer_names_the_limit_that_set_it() {
+    // Six parser bytes and five work bytes are left, so a check is offered
+    // five. One that needs seven is refused by the work ceiling, which set
+    // the offer, not by the parser limit, which would still have admitted six.
+    let mut parse = ParseWork::of(6, XmlBaseBudget::UNBOUNDED, 5);
+    let refused = parse.charge_reported(Reported::<(), _> {
+        outcome: Err(Error::Budget {
+            kind: BudgetKind::ParseWorkBytes,
+            limit: 5,
+            actual: 7,
+        }),
+        usage: ParseUsage::default(),
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    // Where the parser limit set the offer, its refusal is reported.
+    let mut parse = ParseWork::of(5, XmlBaseBudget::UNBOUNDED, 6);
+    let refused = parse.charge_reported(Reported::<(), _> {
+        outcome: Err(Error::Budget {
+            kind: BudgetKind::ParseWorkBytes,
+            limit: 5,
+            actual: 7,
+        }),
+        usage: ParseUsage::default(),
+    });
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Budget {
+                kind: BudgetKind::ParseWorkBytes,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn a_pass_whose_parts_sum_past_any_count_is_refused() {
     // A reported pass's parser work and xml:base bytes are each held only to
     // their own limit; their sum past the largest count is past the ceiling,

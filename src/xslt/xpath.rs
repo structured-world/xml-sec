@@ -3753,11 +3753,16 @@ impl Evaluator {
             }
         } else {
             meter.charge(BudgetKind::ExternalDocuments, 1)?;
-            let resource = match self.resolver.resolve(ResolveRequest::new(
-                resource_uri,
-                request.base_uri.as_deref(),
-                ResolvePurpose::Document,
-            )) {
+            // The resource's octets are held in the workspace before they
+            // are decoded, so no more than what is left of it is asked for.
+            let resource = match self.resolver.resolve(
+                ResolveRequest::new(
+                    resource_uri,
+                    request.base_uri.as_deref(),
+                    ResolvePurpose::Document,
+                )
+                .holding_at_most(meter.remaining_owned_bytes()),
+            ) {
                 Ok(resource) => resource,
                 Err(Error::ResourceNotFound { .. }) => {
                     self.cache_document(resource_request.clone(), Vec::new(), None, meter)?;
@@ -6582,6 +6587,8 @@ impl XIncludeExecution<'_, '_> {
             purpose: ResolvePurpose::XInclude,
             accept: syntax.attribute("accept"),
             accept_language: syntax.attribute("accept-language"),
+            // The included resource is held in the workspace as a document's is.
+            most_bytes: meter.remaining_owned_bytes(),
         };
         resolver
             .authorize(super::ResourceAccess::Request(request))
