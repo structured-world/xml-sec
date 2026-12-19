@@ -186,6 +186,60 @@ fn a_listing_without_a_release_is_refused() {
     assert!(error.contains("no release tag"), "{error}");
 }
 
+/// Fails its first `failures` listings, then answers with `listing`.
+struct Flaky {
+    failures: usize,
+    listing: String,
+    asked: usize,
+}
+
+impl Run for Flaky {
+    fn status(&mut self, step: &Step) -> Result<ExitStatus, String> {
+        Err(format!("unexpected run: {}", step.label))
+    }
+
+    fn stdout(&mut self, _: &Step) -> Result<(ExitStatus, String), String> {
+        self.asked += 1;
+        if self.asked <= self.failures {
+            // git's exit status for an unreachable remote.
+            return Ok((ExitStatus::from_raw(128 << 8), String::new()));
+        }
+        Ok((ExitStatus::from_raw(0), self.listing.clone()))
+    }
+
+    fn combined(&mut self, step: &Step) -> Result<(ExitStatus, String), String> {
+        Err(format!("unexpected run: {}", step.label))
+    }
+}
+
+#[test]
+fn a_listing_the_remote_fails_is_asked_again_after_a_pause() {
+    // A remote that times out or refuses a connection once is asked again,
+    // after a pause, so one dropped connection does not fail the run; one
+    // that fails every attempt is reported with the last failure.
+    let step = Step::new("OpenSSL releases", "git", &["ls-remote", "--tags", "repo"]);
+    let mut flaky = Flaky {
+        failures: 2,
+        listing: format!("{A}\trefs/tags/openssl-4.1.1\n"),
+        asked: 0,
+    };
+    let mut paused = Vec::new();
+    let listed = super::query_retrying(&mut flaky, &step, |pause| paused.push(pause))
+        .expect("the third attempt answers");
+    assert_eq!(listed, format!("{A}\trefs/tags/openssl-4.1.1\n"));
+    assert_eq!(flaky.asked, 3);
+    assert_eq!(paused, [super::LISTING_PAUSE; 2]);
+
+    let mut down = Flaky {
+        failures: usize::MAX,
+        listing: String::new(),
+        asked: 0,
+    };
+    let error = super::query_retrying(&mut down, &step, |_| {}).unwrap_err();
+    assert_eq!(down.asked, super::LISTING_ATTEMPTS);
+    assert!(error.contains("OpenSSL releases failed"), "{error}");
+}
+
 #[test]
 fn the_build_is_release_or_main() {
     assert_eq!(Build::parse("release"), Some(Build::Release));

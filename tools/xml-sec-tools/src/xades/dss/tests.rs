@@ -1,4 +1,39 @@
-use super::{fetch, newest_release_of};
+use super::{Release, fetch, newest_release_of, unpack_arguments};
+
+#[test]
+fn validation_resources_are_unpacked_into_every_results_directory() {
+    // The dependency plugin keeps its unpack marker beside the probe project
+    // and keys it on the artifact and the include patterns, not on the
+    // destination, so a run into a new results directory would find the
+    // marker and unpack nothing there: the unpack overwrites instead.
+    let release = Release {
+        dss: "6.5.2".into(),
+        maven: "3.9.9".into(),
+        slf4j: "2.0.17".into(),
+        dependency_plugin: "3.9.0".into(),
+    };
+    let arguments = unpack_arguments(
+        &release,
+        &["a.xml", "b.xml"],
+        std::path::Path::new("/results/second"),
+    );
+    let text: Vec<String> = arguments
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        text.contains(&"-Dmdep.overWriteReleases=true".to_owned()),
+        "{text:?}"
+    );
+    assert!(
+        text.contains(&"-DoutputDirectory=/results/second".to_owned()),
+        "{text:?}"
+    );
+    assert!(
+        text.contains(&"-Dmdep.unpack.includes=validation/a.xml,validation/b.xml".to_owned()),
+        "{text:?}"
+    );
+}
 
 #[test]
 fn a_fetch_waits_out_a_burst_of_maven_central_rate_limits() {

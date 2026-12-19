@@ -252,16 +252,24 @@ fn report_update_failure(
     errors::internal(here, std::ptr::null(), c"xmlSecBase64CtxDecode");
 }
 
-/// Reports a failed finish with the reports libxmlsec1 makes for it: an
-/// unfinished decoder group, or an encoder whose output does not fit.
+/// Reports a failed finish with the reports libxmlsec1 master makes for it:
+/// an unfinished decoder group, or an encoder whose output does not fit,
+/// each from its own final step, which `here` then names with its room.
 fn report_final_failure(here: errors::Here, encode: bool, error: Base64Error, out_size: usize) {
     if !encode {
+        let decode_final = c"xmlSecBase64CtxDecodeFinal";
         errors::report(
-            here,
+            here!("xmlSecBase64CtxDecodeFinal"),
             std::ptr::null(),
             std::ptr::null(),
             errors::R_INVALID_SIZE,
             "invalid size: Base64 data is incomplete",
+        );
+        errors::internal_with(
+            here,
+            std::ptr::null(),
+            decode_final,
+            &format!("outSize={out_size}"),
         );
         return;
     }
@@ -531,15 +539,8 @@ pub(crate) unsafe extern "C" fn xmlSecBase64CtxFinal_ex(
             c"outWritten != NULL",
             -1
         );
-        // An encoder writes its pending group, so it needs room for it.
-        // SAFETY: a non-null context by the caller's contract.
-        let (encode, pending) = unsafe { ((*ctx).encode != 0, (*ctx).in_pos) };
-        check!(
-            !encode || pending == 0 || out_size > 0,
-            "xmlSecBase64CtxFinal_ex",
-            c"(ctx->inPos == 0) || (outSize > 0)",
-            -1
-        );
+        // An encoder's pending group without room is its too-small output,
+        // reported by the finish below, as libxmlsec1 master reports it.
         // SAFETY: by the caller's contract.
         unsafe {
             match finish(&mut *ctx, out_slice(out, out_size)) {
