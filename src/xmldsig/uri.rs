@@ -638,6 +638,12 @@ pub(crate) struct ExternalResourceBudget {
     /// first use, so an operation that reads nothing allocates none.
     #[cfg(feature = "std")]
     reservation: core::cell::OnceCell<SharedReservation>,
+    /// Whether a read is recorded although no reservation holds it: only an
+    /// operation that hands its reads on asks after them
+    /// ([`ExternalResourceContext::recording_reads`]); any other keeps no
+    /// history of what it read.
+    #[cfg(feature = "std")]
+    records_reads: Cell<bool>,
 }
 
 /// The [`Reservation`] the parts of an operation share, and with the
@@ -759,12 +765,26 @@ impl Reservation {
         }
     }
 
-    /// Releases every resource `earlier` records as read, for a part of the
-    /// operation that reserved the bytes again.
-    #[cfg(any(feature = "xmldsig-sign", feature = "xslt", feature = "xmlenc"))]
-    pub(crate) fn release_read_in(&mut self, earlier: &Self) {
-        for key in &earlier.released {
+    /// Records every resource `part`, a part of the operation, read: they
+    /// leave this reservation as this reservation's own reads do.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) fn release_read_in(&mut self, part: &Self) {
+        for key in &part.released {
             self.release(key);
+        }
+    }
+
+    /// Leaves out every resource `earlier`, an earlier part of the
+    /// operation, read: their octets were charged there, so this part does
+    /// not reserve them again. They are not this part's reads, so they are
+    /// not recorded as its own: what it hands on is what it read.
+    #[cfg(any(feature = "xmldsig-sign", feature = "xslt"))]
+    pub(crate) fn leave_out_read_in(&mut self, earlier: &Self) {
+        for key in &earlier.released {
+            if let Some(length) = self.pending.remove(key) {
+                // As in `release`, the remainder only shrinks toward zero.
+                self.reserved = self.reserved.saturating_sub(length);
+            }
         }
     }
 
@@ -903,6 +923,15 @@ impl<'a> ExternalResourceContext<'a> {
         (self.budget.used_total(), self.budget.ended())
     }
 
+    /// Records every resource the operation reads, held in its reservation or
+    /// not, for a part that hands its reads on to the operation it continues
+    /// ([`Self::release_read_from`]).
+    #[cfg(all(feature = "xmlenc", feature = "std"))]
+    pub(crate) fn recording_reads(self) -> Self {
+        self.budget.records_reads.set(true);
+        self
+    }
+
     /// Releases from `shared`, the reservation of the operation this part
     /// continues, the supplied resources this part read.
     #[cfg(all(feature = "xmlenc", feature = "std"))]
@@ -991,6 +1020,8 @@ impl ExternalResourceBudget {
             stylesheet_refused: Cell::new(false),
             #[cfg(feature = "std")]
             reservation: core::cell::OnceCell::new(),
+            #[cfg(feature = "std")]
+            records_reads: Cell::new(false),
         }
     }
 
@@ -1021,9 +1052,17 @@ impl ExternalResourceBudget {
     /// goes on from this point: later reads here do not change it.
     #[cfg(feature = "xslt")]
     fn reservation_now(&self) -> SharedReservation {
-        alloc::sync::Arc::new(std::sync::Mutex::new(
-            self.with_reservation(|reservation| reservation.clone()),
-        ))
+        // A reservation never made holds nothing; reading it makes none.
+        let now = self
+            .reservation
+            .get()
+            .map_or_else(Reservation::default, |shared| {
+                shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            });
+        alloc::sync::Arc::new(std::sync::Mutex::new(now))
     }
 
     /// Reserves the octets of `resources`, supplied up front, from the
@@ -1039,8 +1078,12 @@ impl ExternalResourceBudget {
     /// there, so reserving them again would count them twice.
     #[cfg(all(feature = "std", any(feature = "xmldsig-sign", feature = "xslt")))]
     pub(crate) fn release_read_earlier(&self, earlier: &SharedReservation) {
+        // Nothing reserved here, so nothing to leave out.
+        let Some(own) = self.reservation.get() else {
+            return;
+        };
         // Sharing one reservation, the parts already agree.
-        if alloc::sync::Arc::ptr_eq(earlier, self.shared()) {
+        if alloc::sync::Arc::ptr_eq(earlier, own) {
             return;
         }
         // A poisoned lock only follows a panic, which the reservation's
@@ -1049,13 +1092,18 @@ impl ExternalResourceBudget {
         let earlier = earlier
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.with_reservation(|reservation| reservation.release_read_in(&earlier));
+        self.with_reservation(|reservation| reservation.leave_out_read_in(&earlier));
     }
 
     /// Moves the supplied resource `key`, now read, out of the reservation,
     /// the first time only.
     #[cfg(feature = "std")]
     pub(crate) fn release(&self, key: &str) {
+        // Without a reservation nothing is held, and an operation that hands
+        // no reads on keeps no record of them.
+        if self.reservation.get().is_none() && !self.records_reads.get() {
+            return;
+        }
         self.with_reservation(|reservation| reservation.release(key));
     }
 
@@ -1070,7 +1118,13 @@ impl ExternalResourceBudget {
     /// The octets supplied up front and not read yet.
     #[cfg(feature = "xslt")]
     fn reserved(&self) -> usize {
-        self.with_reservation(|reservation| reservation.reserved)
+        // A reservation never made holds nothing; reading it makes none.
+        self.reservation.get().map_or(0, |shared| {
+            shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reserved
+        })
     }
 
     /// What remains of the total.
@@ -1840,10 +1894,17 @@ impl<'a> UriReferenceResolver<'a> {
         key: &str,
         bytes: &[u8],
     ) -> Result<(), TransformError> {
-        self.external_resource_budget.charge(bytes.len())?;
         #[cfg(feature = "std")]
-        self.external_resource_budget.release(key);
-        Ok(())
+        let before = self.external_resource_budget.used_total();
+        let charged = self.external_resource_budget.charge(bytes.len());
+        // A refusal counts the octets as read up to the total: a resource it
+        // counted whole leaves the reservation as a read one does, so what
+        // the operation charged and what it holds reserved agree.
+        #[cfg(feature = "std")]
+        if charged.is_ok() || self.external_resource_budget.used_total() - before == bytes.len() {
+            self.external_resource_budget.release(key);
+        }
+        charged
     }
 
     /// The identity of the resource `uri` names, planned without reading or
@@ -3383,6 +3444,15 @@ mod tests {
             .dereference("urn:payload")
             .expect("the payload fits");
         assert_eq!(resolver.chain_usage().external_resource_bytes, 6);
+        // Nothing is handed on, so the read leaves no history: the
+        // reservation is never made and no key is copied.
+        assert!(
+            resolver
+                .external_resource_budget()
+                .reservation
+                .get()
+                .is_none()
+        );
         #[cfg(feature = "xmldsig-sign")]
         {
             let context = ExternalResourceContext::new(Some(&resources), 8, 10);

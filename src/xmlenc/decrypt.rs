@@ -1211,6 +1211,13 @@ impl<'a> DecryptContext<'a> {
     /// spent: this decryption's stylesheets count on from it kind by kind,
     /// so each kind keeps one total, and it is left out of the report.
     ///
+    /// The supplied resources it reads are recorded in
+    /// `spent.supplied_reservation`, or, without one, in the reservation
+    /// [`Self::supplied_read_in`] handed in. The earlier reads it leaves out
+    /// come from both, and are not recorded as its own: a caller that hands
+    /// in the operation's reservation through the builder and a fresh one in
+    /// `spent` learns which resources this decryption itself read.
+    ///
     /// # Errors
     /// As for [`Self::decrypt_in_document`].
     pub fn decrypt_in_document_counting(
@@ -1224,9 +1231,9 @@ impl<'a> DecryptContext<'a> {
             expect(unused_mut, reason = "an alloc-only build keeps no reservation")
         )]
         let mut budgets = DecryptionOperationBudgets::from_policy(&self.policy);
-        // A handle on the operation's reservation, shared, not copied: the
-        // report's, or else the one the builder handed in, so the resources
-        // taken on as read and those settled are one record.
+        // A handle on the reservation the decryption records its reads in,
+        // shared, not copied: the report's, or else the one the builder
+        // handed in.
         #[cfg(feature = "std")]
         {
             budgets.continues = Some(match self.supplied_read_in {
@@ -1471,7 +1478,11 @@ impl<'a> DecryptContext<'a> {
         let continues = operation.budgets().continues.as_ref();
         #[cfg(not(feature = "std"))]
         let continues = None;
-        let references = super::CipherReferenceContext::new(
+        #[cfg_attr(
+            not(feature = "std"),
+            expect(unused_mut, reason = "an alloc-only build keeps no reservation")
+        )]
+        let mut references = super::CipherReferenceContext::new(
             operation.policy(),
             self.external_resources,
             self.xml_backend,
@@ -1482,10 +1493,28 @@ impl<'a> DecryptContext<'a> {
         .declining_recipients(recipients == Recipients::Skipped)
         .with_callers(self.caller_transforms)
         .with_stylesheet_resources(self.stylesheet_resources)
-        .with_reads_ended(self.reads_ended)
-        // The reservation a counted decryption settles its reads in is the
-        // one it takes the earlier reads on from.
-        .with_supplied_read_in(continues.or(self.supplied_read_in));
+        .with_reads_ended(self.reads_ended);
+        // The supplied resources are reserved only where stylesheets may
+        // read beside them; the map is otherwise looked up resource by
+        // resource and no key is copied.
+        #[cfg(feature = "xslt")]
+        if self.stylesheet_resources.is_some()
+            && operation.policy().uris.stylesheet_resources != crate::xmldsig::UriTypeSet::NONE
+        {
+            references = references.reserving_supplied();
+        }
+        // A counted decryption hands what it read on to the operation it
+        // continues, so it records each read.
+        #[cfg(feature = "std")]
+        if continues.is_some() {
+            references = references.recording_reads();
+        }
+        // The earlier reads are taken on from the reservation the decryption
+        // settles its own reads in and from the one the builder handed in,
+        // which a caller sets apart when it asks after this call's reads.
+        let references = references
+            .with_supplied_read_in(continues)
+            .with_supplied_read_in(self.supplied_read_in);
         // The stylesheets count on from what the earlier parts spent.
         #[cfg(feature = "xslt")]
         references.resume_xslt(&operation.budgets().xslt_before)?;
@@ -3952,6 +3981,41 @@ mod tests {
             .decrypt_in_document_counting(&document, root, &mut spent);
         assert_eq!(spent.external_resource_bytes, 32);
         assert_eq!(reservation.bytes(), 4);
+    }
+
+    // A supplied ciphertext past the per-resource limit is refused, and the
+    // refusal charges all its octets within the total: the report and the
+    // operation's reservation agree, so the reservation holds it no longer.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_counted_decryption_settles_a_refused_read_it_charged() {
+        let xml = r#"<xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><xenc:CipherData><xenc:CipherReference URI="urn:cipher"/></xenc:CipherData></xenc:EncryptedData>"#;
+        let document = crate::XmlDocument::parse(xml).expect("owned XML fixture parses");
+        let root = document.with_view(|view| {
+            view.identity_of(view.document().root_element())
+                .expect("a node of the view")
+        });
+        let resources = std::collections::BTreeMap::from([("urn:cipher".to_owned(), vec![0; 9])]);
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.uris.references = crate::xmldsig::UriTypeSet::ALL;
+        policy.resources.max_external_resource_bytes = 8;
+        policy.resources.max_external_resource_total_bytes = 10;
+        let resolver = super::SymmetricKeyDecryptor::new(vec![0x5a; 16]);
+        let mut spent = crate::xmldsig::ChainUsage {
+            supplied_reservation: crate::xmldsig::SuppliedReservation::reserving(&resources),
+            ..crate::xmldsig::ChainUsage::default()
+        };
+        let outcome = super::DecryptContext::new(&resolver)
+            .shared_policy(std::sync::Arc::new(policy))
+            .external_resources(&resources)
+            .decrypt_in_document_counting(&document, root, &mut spent);
+        assert!(
+            outcome.is_err(),
+            "the ciphertext passes the per-resource limit"
+        );
+        assert_eq!(spent.external_resource_bytes, 9);
+        assert_eq!(spent.supplied_reservation.bytes(), 0);
+        assert!(spent.supplied_reservation.was_read("urn:cipher"));
     }
 
     // A stylesheet source that panics after the ciphertext and an included

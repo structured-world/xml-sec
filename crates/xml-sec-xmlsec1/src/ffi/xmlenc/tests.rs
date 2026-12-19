@@ -3503,6 +3503,44 @@ fn a_key_read_before_the_cipher_reference_adds_to_its_prefetch() {
 }
 
 #[test]
+fn a_prefetch_is_settled_by_this_decryptions_own_reads() {
+    // An earlier part of the operation read the CipherReference's URI (as a
+    // stylesheet's read would), so the operation's reservation records it.
+    // This decryption's core refuses the fragment before it reads the
+    // prefetched octets: they are this call's to add, whatever the
+    // operation recorded earlier.
+    let xml = r#"<xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><xenc:CipherData><xenc:CipherReference URI="urn:c#part"/></xenc:CipherData></xenc:EncryptedData>"#;
+    let document = xml_sec::XmlDocument::parse(xml).expect("the fixture parses");
+    let target = document.with_view(|view| {
+        view.identity_of(view.document().root_element())
+            .expect("a node of the view")
+    });
+    let resources = std::collections::BTreeMap::from([("urn:c".to_owned(), vec![0; 40])]);
+    let mut policy = xml_sec::policy::DecryptionPolicy::default();
+    policy.uris.references = xml_sec::xmldsig::UriTypeSet::ALL;
+    policy.transforms.external_resource_fragments =
+        xml_sec::policy::ExternalResourceFragments::Refuse;
+    let resolver = xml_sec::xmlenc::SymmetricKeyDecryptor::new(vec![0x5a; 16]);
+    let context = xml_sec::xmlenc::DecryptContext::new(&resolver)
+        .shared_policy(std::sync::Arc::new(policy))
+        .external_resources(&resources);
+    let earlier =
+        xml_sec::xmldsig::SuppliedReservation::reserving(&std::collections::BTreeMap::new());
+    earlier.release("urn:c");
+    let prefetched = ["urn:c".to_owned()];
+    let (decrypted, spent, unread) = super::process::counted_decryption(
+        context,
+        (&document, target),
+        (Some(&earlier), xml_sec::xmldsig::XsltUsage::default()),
+        (&prefetched, 40),
+        resources.keys().map(String::as_str),
+    );
+    assert!(decrypted.is_err(), "the core refuses the fragment");
+    assert_eq!(spent.external_resource_bytes, 0, "the core read nothing");
+    assert_eq!(unread, 40, "the prefetched octets stay this call's to add");
+}
+
+#[test]
 fn a_cipher_reference_chunk_past_the_read_limit_stays_charged() {
     // The callback hands over a chunk that crosses the context's read limit:
     // the read is refused, and the octets it transferred stay in the run's

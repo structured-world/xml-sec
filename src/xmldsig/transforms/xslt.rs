@@ -2526,7 +2526,9 @@ fn run_stylesheet<S: TransformScratch>(
                 || TransformError::Xslt("XSLT work exceeded the query's remainder".into()),
                 TransformError::from,
             )),
-            // The engine's owned-byte total includes the opening charge `held` already counts.
+            // The engine's owned-byte total includes the opening charge `held` already counts:
+            // it reports a resolver's workspace refusal, which counts the read's own octets,
+            // in the run's units too, so the total is never below that charge.
             Err(Error::Budget {
                 kind: BudgetKind::OwnedBytes,
                 limit,

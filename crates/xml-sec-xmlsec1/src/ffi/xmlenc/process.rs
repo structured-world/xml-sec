@@ -1733,49 +1733,86 @@ unsafe fn cipher_reference_resources(
 /// what it spent into the operation whose chain is `transforms`, the
 /// `prefetched` reads of `transferred` octets it never dereferenced included.
 /// It continues the reservation of the operation's supplied resources, if
-/// the operation holds one.
+/// the operation holds one, and the resources of `keys` it read leave it.
 ///
 /// # Safety
 /// `transforms` is an initialized context whose operation holds the reading
 /// of the supplied resources while the decryption runs.
-unsafe fn decrypt_settled(
+unsafe fn decrypt_settled<'k>(
     transforms: *mut super::super::transforms::ctx::XmlSecTransformCtx,
-    mut context: DecryptContext<'_>,
+    context: DecryptContext<'_>,
     (document, target): (&xml_sec::XmlDocument, xml_sec::NodeIdentity),
     (prefetched, transferred): (&[String], usize),
+    keys: impl IntoIterator<Item = &'k str>,
 ) -> Result<xml_sec::policy::Audited<DecryptedContent>, xml_sec::xmlenc::XmlEncError> {
     // SAFETY: by the caller's contract.
     let earlier = unsafe { crate::ffi::transforms::ctx::earlier_supplied_reservation(transforms) };
+    // The decryption's stylesheets count on from the XSLT work the
+    // operation's key read spent, kind by kind; its report leaves that out.
+    // SAFETY: by the caller's contract.
+    let xslt = unsafe { crate::ffi::transforms::ctx::run_spent(transforms) }.xslt;
+    let (decrypted, spent, unread) = counted_decryption(
+        context,
+        (document, target),
+        (earlier, xslt),
+        (prefetched, transferred),
+        keys,
+    );
+    // SAFETY: by the caller's contract.
+    unsafe { settle_decryption(transforms, &spent, unread) };
+    decrypted
+}
+
+/// `context`'s counted decryption of `target` in `document`, continuing an
+/// operation that holds the reservation `earlier`, if any, and spent `xslt`
+/// already: what it gives, what it spent, and the octets of the
+/// `prefetched` reads (`transferred` together) it never dereferenced. The
+/// supplied resources of `keys` it read leave `earlier` as the operation's.
+pub(super) fn counted_decryption<'c, 'k>(
+    mut context: DecryptContext<'c>,
+    (document, target): (&xml_sec::XmlDocument, xml_sec::NodeIdentity),
+    (earlier, xslt): (
+        Option<&'c xml_sec::xmldsig::SuppliedReservation>,
+        xml_sec::xmldsig::XsltUsage,
+    ),
+    (prefetched, transferred): (&[String], usize),
+    keys: impl IntoIterator<Item = &'k str>,
+) -> (
+    Result<xml_sec::policy::Audited<DecryptedContent>, xml_sec::xmlenc::XmlEncError>,
+    xml_sec::xmldsig::ChainUsage,
+    usize,
+) {
     if let Some(earlier) = earlier {
         context = context.supplied_read_in(earlier);
     }
-    // The decryption's stylesheets count on from the XSLT work the
-    // operation's key read spent, kind by kind; its report leaves that out.
-    // Without an operation's reservation the core reports its reads into one
-    // of its own, which records the prefetched keys it read.
+    // The core records this call's own reads apart, in a reservation of its
+    // own: the operation's records reads of earlier parts too, a stylesheet's
+    // read of the same URI among them.
     let mut spent = xml_sec::xmldsig::ChainUsage {
-        // SAFETY: by the caller's contract.
-        xslt: unsafe { crate::ffi::transforms::ctx::run_spent(transforms) }.xslt,
-        supplied_reservation: if earlier.is_some() {
-            xml_sec::xmldsig::SuppliedReservation::default()
-        } else {
-            xml_sec::xmldsig::SuppliedReservation::reserving(&std::collections::BTreeMap::new())
-        },
+        xslt,
+        supplied_reservation: xml_sec::xmldsig::SuppliedReservation::reserving(
+            &std::collections::BTreeMap::new(),
+        ),
         ..xml_sec::xmldsig::ChainUsage::default()
     };
     let decrypted = context.decrypt_in_document_counting(document, target, &mut spent);
+    let read_here = &spent.supplied_reservation;
     // The core charges a prefetched read when it dereferences its
     // CipherReference; one it never reached is left to add, as the callbacks
     // transferred it all the same.
-    let read_in = earlier.unwrap_or(&spent.supplied_reservation);
-    let unread = if prefetched.iter().all(|key| read_in.was_read(key)) {
+    let unread = if prefetched.iter().all(|key| read_here.was_read(key)) {
         0
     } else {
         transferred
     };
-    // SAFETY: by the caller's contract.
-    unsafe { settle_decryption(transforms, &spent, unread) };
-    decrypted
+    if let Some(earlier) = earlier {
+        for key in keys {
+            if read_here.was_read(key) {
+                earlier.release(key);
+            }
+        }
+    }
+    (decrypted, spent, unread)
 }
 
 /// Takes what the core's decryption `spent` into the operation whose chain
@@ -2401,6 +2438,7 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
             context,
             (&document, target),
             prefetched,
+            resources.keys().map(String::as_str),
         )
     };
     let plaintext = match decrypted.map(|audited| audited.output) {

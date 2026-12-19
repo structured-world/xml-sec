@@ -443,11 +443,6 @@ impl<'a> CipherReferenceContext<'a> {
             policy.resources.max_external_resource_bytes,
             policy.resources.max_external_resource_total_bytes,
         );
-        // A decryption records in its reservation the supplied resources it
-        // reads, which a counted decryption hands on to the operation it
-        // continues, so it keeps one whether its own stylesheets read or not.
-        #[cfg(feature = "xslt")]
-        let external = external.reserving_supplied();
         Ok(Self {
             policy,
             external,
@@ -486,6 +481,23 @@ impl<'a> CipherReferenceContext<'a> {
     /// Continues an operation whose earlier part ended its reads as `ended`.
     pub(super) fn with_reads_ended(mut self, ended: crate::xmldsig::ReadsEnded) -> Self {
         self.external = self.external.with_reads_ended(ended);
+        self
+    }
+
+    /// Reserves the supplied resources from the total, for a decryption whose
+    /// stylesheets may read them: they read within what the rest leave. Set
+    /// before the reads an earlier part made are taken on.
+    #[cfg(feature = "xslt")]
+    pub(super) fn reserving_supplied(mut self) -> Self {
+        self.external = self.external.reserving_supplied();
+        self
+    }
+
+    /// Records the resources the decryption reads, for a counted decryption
+    /// that hands them on to the operation it continues.
+    #[cfg(feature = "std")]
+    pub(super) fn recording_reads(mut self) -> Self {
+        self.external = self.external.recording_reads();
         self
     }
 
@@ -1140,6 +1152,7 @@ mod tests {
             &[],
         )
         .expect("context")
+        .reserving_supplied()
         .with_supplied_read_in(Some(&earlier));
         assert_eq!(context.external.stylesheet_room(), 7);
     }
