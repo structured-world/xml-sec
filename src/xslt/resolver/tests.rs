@@ -1,4 +1,27 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the resources these tests decode are valid; an unexpected outcome is the test's failure"
+)]
+
 use super::{decode_resource, resolve_uri_reference};
+
+#[test]
+fn a_reference_keeping_a_relative_bases_path_gets_its_normal_form() {
+    // A query-only, fragment-only or empty reference keeps the base's path
+    // (RFC 3986 section 5.2.2), and a relative-path reference merges with
+    // it; under a relative base with dot segments every form names the
+    // resource by one normal path, so a source finds it under one key.
+    let base = Some("dir/../main.xml");
+    assert_eq!(resolve_uri_reference(base, "other.xml"), "other.xml");
+    assert_eq!(resolve_uri_reference(base, "?q"), "main.xml?q");
+    assert_eq!(resolve_uri_reference(base, "#f"), "main.xml#f");
+    assert_eq!(resolve_uri_reference(base, ""), "main.xml");
+    // The base's query is replaced by a query-only reference and kept by a
+    // fragment-only one.
+    let base = Some("dir/../main.xml?old#gone");
+    assert_eq!(resolve_uri_reference(base, "?new"), "main.xml?new");
+    assert_eq!(resolve_uri_reference(base, "#f"), "main.xml?old#f");
+}
 
 #[test]
 fn default_denials_preserve_the_policy_error_category() {
@@ -52,6 +75,176 @@ fn path_like_resolution_preserves_root_absolute_references() {
     assert_eq!(
         resolve_uri_reference(Some("tmp/styles/main.xsl"), "/shared/base.xsl"),
         "/shared/base.xsl"
+    );
+}
+
+#[test]
+fn a_root_relative_path_its_dot_segments_double_slash_stays_a_path() {
+    // `/parts/..//notes.xml` loses `parts/..` and starts with two slashes,
+    // which would read as an authority (RFC 3986 section 3.3): the path keeps
+    // a `/.` before them, so a base made of it resolves `next.xml` beside
+    // `notes.xml`, not under a host `notes.xml`. A network path keeps its
+    // authority as written.
+    assert_eq!(
+        resolve_uri_reference(None, "/parts/..//notes.xml"),
+        "/.//notes.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("/parts/..//notes.xml"), "next.xml"),
+        "/.//next.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("/styles/main.xsl"), "/parts/..//notes.xml"),
+        "/.//notes.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(None, "//example.test/a/../b.xml"),
+        "//example.test/b.xml"
+    );
+}
+
+#[test]
+fn path_like_resolution_removes_dot_segments() {
+    // RFC 3986 section 5.2.4: a parent-relative reference names the same resource as a direct
+    // one, so a source keyed by the resolved URI finds it under either. A relative base keeps
+    // the `..` segments that climb above it, as libxml2's path normalization does.
+    assert_eq!(
+        resolve_uri_reference(Some("/styles/main.xsl"), "../common.xsl"),
+        resolve_uri_reference(Some("/styles/main.xsl"), "/common.xsl"),
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("/styles/"), "./sub/../common.xsl"),
+        "/styles/common.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("/styles/"), "../../common.xsl"),
+        "/common.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("/styles/"), "/a/./b/../c.xsl"),
+        "/a/c.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("styles/main.xsl"), "../../common.xsl"),
+        "../common.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("styles/main.xsl"), "sub/..?q=../x#../y"),
+        "styles/?q=../x#../y"
+    );
+}
+
+#[test]
+fn a_slashless_base_still_removes_dot_segments() {
+    // RFC 3986 section 5.2.3: a base path without a slash merges to the
+    // reference alone, whose dot segments section 5.2.4 then removes.
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "./part.xsl"),
+        "part.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "sub/../part.xsl"),
+        "part.xsl"
+    );
+    assert_eq!(resolve_uri_reference(Some("main.xsl"), "sub/.."), "");
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "../part.xsl"),
+        "../part.xsl"
+    );
+}
+
+#[test]
+fn a_reference_without_a_base_still_removes_dot_segments() {
+    // A source keyed by the resolved URI finds a dotted spelling with no base
+    // as it does with one (RFC 3986 section 5.2.4); a network path keeps its
+    // authority apart from the path.
+    assert_eq!(
+        resolve_uri_reference(None, "/styles/./part.xsl"),
+        "/styles/part.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(None, "//server/a/../x.xml"),
+        "//server/x.xml"
+    );
+    assert_eq!(resolve_uri_reference(None, "sub/../part.xsl"), "part.xsl");
+    assert_eq!(resolve_uri_reference(None, "#part"), "#part");
+}
+
+#[test]
+fn a_relative_path_emptied_to_a_slash_stays_relative() {
+    // A relative reference whose dot segments leave an empty first segment
+    // keeps a leading `./` (RFC 3986 section 4.2): a bare leading slash would
+    // make it root-relative, a different resource. A root-relative reference
+    // stays one.
+    assert_eq!(
+        resolve_uri_reference(None, "parts/..//notes.xml"),
+        ".//notes.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "parts/..//notes.xml"),
+        ".//notes.xml"
+    );
+    assert_eq!(resolve_uri_reference(None, "/notes.xml"), "/notes.xml");
+    assert_eq!(
+        resolve_uri_reference(Some("styles/main.xsl"), "/notes.xml"),
+        "/notes.xml"
+    );
+    // The empty segment alone, as a directory, is no root either: what is
+    // resolved against it stays relative.
+    assert_eq!(resolve_uri_reference(None, ".//."), ".//");
+    assert_eq!(
+        resolve_uri_reference(Some(&resolve_uri_reference(None, ".//.")), "part.xsl"),
+        ".//part.xsl"
+    );
+    assert_eq!(resolve_uri_reference(None, "/./"), "/");
+}
+
+#[test]
+fn a_relative_first_segment_with_a_colon_keeps_its_dot() {
+    // RFC 3986 section 4.2: a relative path whose first segment holds a colon
+    // must start with `./`, or it reads as a scheme and leaves the class of a
+    // relative reference.
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "./notes:2026.xml"),
+        "./notes:2026.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "sub/../notes:2026.xml"),
+        "./notes:2026.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "./part.xsl"),
+        "part.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "./sub/a:b.xml"),
+        "sub/a:b.xml"
+    );
+}
+
+#[test]
+fn a_network_path_keeps_its_authority() {
+    // RFC 3986 sections 5.2.2 and 5.2.4: the authority of a scheme-less base
+    // or reference is no path segment; only the path loses its dot segments.
+    assert_eq!(
+        resolve_uri_reference(Some("styles/main.xsl"), "//server/../common.xsl"),
+        "//server/common.xsl"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("//catalog.example/parts/"), "/names.xml"),
+        "//catalog.example/names.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("//catalog.example/parts/"), "../../names.xml"),
+        "//catalog.example/names.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("//catalog.example/parts/"), "//other.example/x.xml"),
+        "//other.example/x.xml"
+    );
+    assert_eq!(
+        resolve_uri_reference(Some("//catalog.example"), "names.xml"),
+        "//catalog.example/names.xml"
     );
 }
 

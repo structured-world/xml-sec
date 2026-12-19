@@ -22,6 +22,12 @@ impl DecryptContext<'_> {
     /// call. A resolver that supplies the content key itself consults no
     /// `EncryptedKey`, so none of theirs is listed.
     ///
+    /// The listing discards ciphertext and runs no `CipherReference`
+    /// transform, so the modules and `document()` resources a stylesheet in
+    /// those transforms reads are not listed: the caller supplies them through
+    /// [`Self::stylesheet_resources`], and a module that source lacks still
+    /// fails the decryption after an empty listing.
+    ///
     /// # Errors
     /// The refusal decryption would report before reading ciphertext: an
     /// identity of another document or generation, a node that is no
@@ -83,7 +89,7 @@ impl DecryptContext<'_> {
             };
             let recipients = Recipients::of_resolver(self.resolver);
             let references = self
-                .cipher_references(operation.policy(), &gate, recipients)?
+                .cipher_references(&operation, &gate, recipients)?
                 .listing();
             operation.run(plan.document, || Ok::<_, XmlEncError>(()))?;
             operation.run(plan.ciphertext, || {
@@ -100,19 +106,22 @@ impl DecryptContext<'_> {
                 // refused here: nothing is offered for fetching in vain.
                 self.validate_decryption_metadata(&encrypted, operation.policy())?;
                 let bound = references.bind_document(source);
-                let parse = &operation.budgets().xml_parse;
+                // The listing discards every ciphertext, so each reference to
+                // one is checked and listed, not read.
                 if let super::super::CipherData::Reference { uri, transforms } =
                     &encrypted.cipher_data
                 {
-                    bound.resolve_parsed(cipher_reference_node(node)?, uri, transforms, parse)?;
+                    bound.check_parsed(cipher_reference_node(node)?, uri, transforms)?;
                 }
                 if recipients == Recipients::Consulted {
+                    // A listing context checks the keys' references; it reads
+                    // none of their ciphertext.
                     resolve_key_cipher_references(
                         &mut encrypted.to_mut().encrypted_keys,
                         source,
                         &origins,
                         &bound,
-                        parse,
+                        &operation.budgets().xml_parse,
                     )?;
                 }
                 Ok::<_, XmlEncError>(())

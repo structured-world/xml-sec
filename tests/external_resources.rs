@@ -3,6 +3,10 @@
 //! A verified signature's `Reference`s are never listed here: they are read
 //! only after the signature value verified.
 #![cfg(feature = "xmldsig")]
+#![expect(
+    clippy::expect_used,
+    reason = "the documents, keys and resources these tests supply are valid; an unexpected outcome is the test's failure"
+)]
 
 use std::collections::BTreeMap;
 
@@ -492,9 +496,109 @@ mod decryption {
         assert_eq!(listed[0].uri, None);
     }
 
+    /// A retrieved recipient's `CipherReference` is checked, not read, by the
+    /// listing, which discards its ciphertext: a stylesheet in its
+    /// transforms that includes a module, which no source serves here, fails
+    /// nothing.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn a_retrieved_recipients_ciphertext_transforms_are_not_run_by_the_listing() {
+        let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+            .direct_key([0x31; 16])
+            .encrypt_binary(b"retrieved recipient")
+            .expect("encryption succeeds");
+        let xml = encrypted.encrypted_data_xml.replacen(
+            "<xenc:CipherData>",
+            &format!(
+                "<ds:KeyInfo xmlns:ds='{DS}'><ds:RetrievalMethod URI='urn:recipient' \
+                 Type='{ENC}EncryptedKey'/></ds:KeyInfo><xenc:CipherData>"
+            ),
+            1,
+        );
+        let document = XmlDocument::parse(xml).expect("the document parses");
+        let resources = BTreeMap::from([
+            (
+                "urn:recipient".to_owned(),
+                format!(
+                    "<xenc:EncryptedKey xmlns:xenc='{ENC}' xmlns:ds='{DS}'>\
+                     <xenc:EncryptionMethod Algorithm='{ENC}kw-aes128'/><xenc:CipherData>\
+                     <xenc:CipherReference URI='urn:wrapped'><xenc:Transforms>\
+                     <ds:Transform Algorithm='http://www.w3.org/TR/1999/REC-xslt-19991116'>\
+                     <xsl:stylesheet xmlns:xsl='http://www.w3.org/1999/XSL/Transform' \
+                     version='1.0'><xsl:include href='module.xsl'/></xsl:stylesheet>\
+                     </ds:Transform></xenc:Transforms></xenc:CipherReference>\
+                     </xenc:CipherData></xenc:EncryptedKey>"
+                )
+                .into_bytes(),
+            ),
+            ("urn:wrapped".to_owned(), b"<wrapped/>".to_vec()),
+        ]);
+        let listed = DecryptContext::new(&KekDecryptor::new(KEK))
+            .policy(policy())
+            .external_resources(&resources)
+            .needed_resources(&document, root(&document))
+            .expect("the listing completes");
+        assert!(listed.is_empty(), "{listed:?}");
+    }
+
+    /// The listing checks a recipient's `CipherReference` as decryption does
+    /// before it runs the transforms: a same-document target that does not
+    /// exist and supplied ciphertext past the per-resource limit fail the
+    /// listing, as they fail decryption, instead of listing nothing.
+    #[test]
+    fn the_listing_refuses_what_decryption_refuses_before_the_transforms() {
+        let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+            .direct_key([0x31; 16])
+            .encrypt_binary(b"retrieved recipient")
+            .expect("encryption succeeds");
+        let xml = encrypted.encrypted_data_xml.replacen(
+            "<xenc:CipherData>",
+            &format!(
+                "<ds:KeyInfo xmlns:ds='{DS}'><ds:RetrievalMethod URI='urn:recipient' \
+                 Type='{ENC}EncryptedKey'/></ds:KeyInfo><xenc:CipherData>"
+            ),
+            1,
+        );
+        let document = XmlDocument::parse(xml).expect("the document parses");
+        let recipient = |uri: &str| {
+            format!(
+                "<xenc:EncryptedKey xmlns:xenc='{ENC}'><xenc:EncryptionMethod \
+                 Algorithm='{ENC}kw-aes128'/><xenc:CipherData><xenc:CipherReference \
+                 URI='{uri}'/></xenc:CipherData></xenc:EncryptedKey>"
+            )
+            .into_bytes()
+        };
+        let resolver = KekDecryptor::new(KEK);
+
+        let missing = BTreeMap::from([("urn:recipient".to_owned(), recipient("#missing"))]);
+        DecryptContext::new(&resolver)
+            .policy(policy())
+            .external_resources(&missing)
+            .needed_resources(&document, root(&document))
+            .expect_err("the same-document target does not exist");
+
+        // The recipient fits the per-resource limit exactly; the ciphertext
+        // is one octet past it.
+        let wrapping = recipient("urn:wrapped");
+        let limit = wrapping.len();
+        let long = BTreeMap::from([
+            ("urn:recipient".to_owned(), wrapping),
+            ("urn:wrapped".to_owned(), vec![b'x'; limit + 1]),
+        ]);
+        let mut limited = policy();
+        limited.resources.max_external_resource_bytes = limit;
+        limited.resources.max_external_resource_total_bytes = 1 << 20;
+        let error = DecryptContext::new(&resolver)
+            .policy(limited)
+            .external_resources(&long)
+            .needed_resources(&document, root(&document))
+            .expect_err("the ciphertext is past the per-resource limit");
+        assert!(format!("{error:?}").contains("ResourceLimit"), "{error:?}");
+    }
+
     /// The merlin vector whose `CipherReference` selects ciphertext of its
     /// own document through transforms needs nothing from outside: the
-    /// listing runs that reference as decryption does and lists none.
+    /// listing checks that reference as decryption does and lists none.
     #[cfg(feature = "legacy-algorithms")]
     #[test]
     fn the_merlin_same_document_cipher_reference_needs_nothing() {
@@ -1085,6 +1189,57 @@ fn a_refused_retrieval_class_fails_as_verification_does() {
                 reason: "retrieval method URI class is not permitted",
                 ..
             })
+        ),
+        "{error:?}"
+    );
+}
+
+#[cfg(feature = "xmldsig-sign")]
+#[test]
+fn a_signing_continuation_preflights_only_the_supplied_bytes_left_unread() {
+    // An earlier part of the operation read the three supplied octets and
+    // left two of a five-octet total: the signing that continues it, which
+    // reads nothing more, holds only the unread resources to that remainder,
+    // with or without XSLT in the build.
+    use xml_sec::c14n::{C14nAlgorithm, C14nMode};
+    use xml_sec::policy::SigningPolicy;
+    use xml_sec::xmldsig::{
+        DigestAlgorithm, HmacSigningKey, ReferenceBuilder, SignContext, SignatureAlgorithm,
+        SignatureBuilder, SigningError, SuppliedReservation, Transform,
+    };
+    let supplied = BTreeMap::from([("urn:read".to_owned(), b"abc".to_vec())]);
+    let builder = SignatureBuilder::new(
+        C14nAlgorithm::new(C14nMode::Exclusive1_0, false),
+        SignatureAlgorithm::HmacSha256,
+    )
+    .add_reference(
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("")
+            .transform(Transform::Enveloped),
+    );
+    let signing_key = HmacSigningKey::new(vec![7; 32]).expect("an HMAC key");
+    let mut signing = SigningPolicy::default();
+    signing.resources.max_external_resource_total_bytes = 2;
+    let read = SuppliedReservation::reserving(&supplied);
+    read.release("urn:read");
+    SignContext::new(&signing_key)
+        .policy(signing.clone())
+        .external_resources(&supplied)
+        .supplied_read_in(&read)
+        .sign_with_builder("<root/>", &builder)
+        .expect("the read resource was charged by the earlier part");
+    // A resource the earlier part did not read still counts toward it.
+    let unread = SuppliedReservation::reserving(&supplied);
+    let error = SignContext::new(&signing_key)
+        .policy(signing)
+        .external_resources(&supplied)
+        .supplied_read_in(&unread)
+        .sign_with_builder("<root/>", &builder)
+        .expect_err("the unread resource is past the remainder");
+    assert!(
+        matches!(
+            error,
+            SigningError::Policy(PolicyViolation::ResourceLimit { .. })
         ),
         "{error:?}"
     );

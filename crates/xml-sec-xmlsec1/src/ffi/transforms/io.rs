@@ -11,6 +11,7 @@
 //! (or appends it to a buffer); reading from an input buffer pops it.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ptr::NonNull;
 
 use xml_sec::xmldsig::UriTypeSet;
 
@@ -200,39 +201,117 @@ pub(crate) unsafe extern "C" fn xmlSecIORegisterCallbacks(
     })
 }
 
-/// The most recently registered set whose match callback accepts `uri`.
+/// The registered sets whose match callback accepts `uri`, the most recently
+/// registered first; `None` ends the walk on a broken list, as
+/// `xmlSecIOCallbackPtrListFind` reports it.
 ///
 /// # Safety
-/// `uri` is NUL-terminated; the list is initialized.
-unsafe fn find_callbacks(uri: *const c_char) -> *mut IoCallbacks {
+/// `uri` is NUL-terminated; the list is initialized and not changed while
+/// the walk runs.
+unsafe fn matching_callbacks(uri: *const c_char) -> impl Iterator<Item = *mut IoCallbacks> {
     let here = here!("xmlSecIOCallbackPtrListFind");
     // SAFETY: the list has a fixed address.
     let list = unsafe { &*IO_CALLBACKS.get() };
-    if !std::ptr::eq(list.id, &raw const IO_CALLBACK_LIST) {
+    let items: &[*mut IoCallbacks] = if !std::ptr::eq(list.id, &raw const IO_CALLBACK_LIST) {
         errors::assertion(
             here,
             c"xmlSecPtrListCheckId(list, xmlSecIOCallbackPtrListId)",
         );
-        return std::ptr::null_mut();
-    }
-    let items: &[*mut IoCallbacks] = if list.used == 0 || list.data.is_null() {
+        &[]
+    } else if list.used == 0 || list.data.is_null() {
         &[]
     } else {
         // SAFETY: a list's first `used` items are its entries.
         unsafe { std::slice::from_raw_parts(list.data.cast(), list.used) }
     };
-    for &item in items.iter().rev() {
-        // SAFETY: the list holds the sets `xmlSecIORegisterCallbacks` made.
-        let Some(callbacks) = (unsafe { item.as_ref() }) else {
-            errors::assertion(here, c"callbacks != NULL");
-            return std::ptr::null_mut();
-        };
-        // SAFETY: the caller's match callback, given a NUL-terminated URI.
-        if unsafe { (callbacks.matches)(uri) } != 0 {
-            return item;
-        }
+    items
+        .iter()
+        .rev()
+        .map_while(move |&item| {
+            // SAFETY: the list holds the sets `xmlSecIORegisterCallbacks` made.
+            if unsafe { item.as_ref() }.is_none() {
+                errors::assertion(here, c"callbacks != NULL");
+                return None;
+            }
+            Some(item)
+        })
+        // SAFETY: a non-null set of the list; the caller's match callback,
+        // given a NUL-terminated URI.
+        .filter(move |&item| unsafe { ((*item).matches)(uri) } != 0)
+}
+
+/// The most recently registered set whose match callback accepts `uri`.
+///
+/// # Safety
+/// `uri` is NUL-terminated; the list is initialized.
+unsafe fn find_callbacks(uri: *const c_char) -> *mut IoCallbacks {
+    // SAFETY: by the caller's contract.
+    unsafe { matching_callbacks(uri) }
+        .next()
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// The octets of `uri` read through the most recently registered callbacks
+/// that match and open it, at most `most` and one more, so a longer resource
+/// shows as longer without being read to its end. A matching set whose open
+/// fails yields to the next one, as libxml2's loader (which libxslt reads
+/// through) tries them; `Err` with the octets transferred before it failed
+/// when none opens or a read fails, as that loader then loads nothing.
+///
+/// # Safety
+/// Called while the callback list is not changed (libxmlsec1 registers
+/// callbacks only during initialization).
+pub(crate) unsafe fn read_bounded(uri: &str, most: usize) -> Result<Vec<u8>, usize> {
+    if !callbacks_live() {
+        return Err(0);
     }
-    std::ptr::null_mut()
+    let text = std::ffi::CString::new(uri).map_err(|_| 0usize)?;
+    // SAFETY: a NUL-terminated URI over the unchanged list. An opened set is
+    // a registered one, copied so a later change of the list leaves this
+    // read alone; registration requires every callback.
+    let (read, close, context) = unsafe { matching_callbacks(text.as_ptr()) }
+        .find_map(|item| {
+            // SAFETY: a non-null set of the list.
+            let set = unsafe { *item };
+            let (Some(open), Some(read), Some(close)) = (set.open, set.read, set.close) else {
+                return None;
+            };
+            // SAFETY: the caller's open callback, given the NUL-terminated URI.
+            let context = unsafe { open(text.as_ptr()) };
+            (!context.is_null()).then_some((read, close, context))
+        })
+        .ok_or(0usize)?;
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let outcome = loop {
+        if bytes.len() > most {
+            break Some(());
+        }
+        // `bytes.len() <= most`, so the sum is at most `most + 1` octets
+        // still wanted and at most the chunk, without overflow.
+        let wanted = (most - bytes.len()).min(chunk.len() - 1) + 1;
+        // At most the chunk's 4096 octets.
+        let Ok(len) = c_int::try_from(wanted) else {
+            break None;
+        };
+        // SAFETY: the caller's read callback with its context and `wanted`
+        // writable octets.
+        let got = unsafe { read(context, chunk.as_mut_ptr().cast(), len) };
+        match usize::try_from(got) {
+            Ok(0) => break Some(()),
+            Ok(got) if got <= wanted => bytes.extend_from_slice(&chunk[..got]),
+            // A negative count is the callback's failure; a count past what
+            // was asked for is a broken one.
+            _ => break None,
+        }
+    };
+    // SAFETY: the context the open callback returned, closed once. Its
+    // failure loses no octet already read.
+    unsafe { close(context) };
+    match outcome {
+        Some(()) => Ok(bytes),
+        None => Err(bytes.len()),
+    }
 }
 
 /// The state of an input-URI transform: its own copy of the callbacks
@@ -402,6 +481,17 @@ struct AddedResource {
     data: *const u8,
     len: usize,
     sent: usize,
+    /// The operation's reservation of the bytes and their key, released at
+    /// the first read: a run that fails before it read nothing and leaves
+    /// them reserved.
+    reserved: Option<(NonNull<xml_sec::xmldsig::SuppliedReservation>, String)>,
+}
+
+/// The reservation of bytes the caller added, and the key it holds them
+/// under, which their first read releases.
+pub(crate) struct AddedReservation<'a> {
+    pub(crate) reservation: &'a xml_sec::xmldsig::SuppliedReservation,
+    pub(crate) key: String,
 }
 
 unsafe extern "C" fn added_matches(_uri: *const c_char) -> c_int {
@@ -412,6 +502,13 @@ unsafe extern "C" fn added_read(context: *mut c_void, buffer: *mut c_char, len: 
     // SAFETY: the resource `open_bytes` boxed, its bytes live while the
     // operation that added them reads them.
     let resource = unsafe { &mut *context.cast::<AddedResource>() };
+    // The bytes are read from here, so their room leaves the reservation
+    // before the transforms after the read run over them.
+    if let Some((reservation, key)) = resource.reserved.take() {
+        // SAFETY: the operation that added the bytes holds the reservation
+        // while it reads them.
+        unsafe { reservation.as_ref() }.release(&key);
+    }
     let wanted = usize::try_from(len).unwrap_or(0);
     let count = (resource.len - resource.sent).min(wanted);
     // SAFETY: `count` bytes of the resource and of the caller's buffer.
@@ -431,15 +528,18 @@ unsafe extern "C" fn added_close(context: *mut c_void) -> c_int {
 
 /// [`open`] over `bytes`, which the caller added for `uri`, in place of the
 /// callbacks: the URI is admitted under `classes` as an opened one is, and
-/// the bytes are read within the same per-resource and per-run limits.
+/// the bytes are read within the same per-resource and per-run limits. The
+/// first read releases them from `reserved`, the operation's reservation.
 ///
 /// # Safety
-/// As for [`open`]; `bytes` live until the transform is closed.
+/// As for [`open`]; `bytes` and `reserved` live until the transform is
+/// closed.
 pub(crate) unsafe fn open_bytes(
     transform: *mut XmlSecTransform,
     uri: *const u8,
     classes: UriTypeSet,
     bytes: &[u8],
+    reserved: Option<AddedReservation<'_>>,
 ) -> c_int {
     contain(-1, || {
         let state = input_uri_or!(transform, "xmlSecTransformInputURIOpen", -1);
@@ -466,6 +566,7 @@ pub(crate) unsafe fn open_bytes(
             data: bytes.as_ptr(),
             len: bytes.len(),
             sent: 0,
+            reserved: reserved.map(|reserved| (NonNull::from(reserved.reservation), reserved.key)),
         }))
         .cast();
         state.callbacks = Box::into_raw(Box::new(IoCallbacks {
@@ -679,10 +780,12 @@ unsafe extern "C" fn input_uri_pop_bin(
     }
     if charge(&mut state.read, got, per_resource, here, name).is_none() {
         budget.refused_by.get_or_insert(per_resource);
+        budget.rejected = got;
         return -1;
     }
     if charge(&mut budget.external_resources, got, per_run, here, name).is_none() {
         budget.refused_by.get_or_insert(per_run);
+        budget.rejected = got;
         return -1;
     }
     // SAFETY: `size` is writable.
@@ -778,6 +881,10 @@ unsafe extern "C" fn transform_write(
     len
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a pop returns at most the `len` octets asked for, which fit `c_int`"
+)]
 unsafe extern "C" fn transform_read(context: *mut c_void, data: *mut c_char, len: c_int) -> c_int {
     let here = here!("xmlSecTransformIOBufferRead");
     // SAFETY: libxml2 passes the state it was created with.

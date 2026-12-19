@@ -246,6 +246,9 @@ fn uris(p: &mut UriPolicy, v: &Value) -> Result<(), Error> {
             "references" => p.references = set,
             "retrieval_methods" => p.retrieval_methods = set,
             "key_info_references" => p.key_info_references = set,
+            // A stylesheet reads only external resources: its own document
+            // is no resource, so the other classes name nothing here.
+            "stylesheet_resources" if !empty && !same => p.stylesheet_resources = set,
             _ => return Err(invalid(key)),
         }
     }
@@ -910,6 +913,10 @@ pub(super) fn apply(profile: &Profile, set: &mut PolicySet) -> Result<(), Error>
 fn text(v: impl Into<String>) -> Value {
     Value::String(v.into())
 }
+#[expect(
+    clippy::expect_used,
+    reason = "a validated policy ceiling fits a TOML integer"
+)]
 fn int(v: usize) -> Value {
     Value::Integer(i64::try_from(v).expect("validated policy ceiling fits TOML integer"))
 }
@@ -1000,6 +1007,7 @@ fn uri_snapshot(p: UriPolicy) -> Value {
         ("references".into(), one(p.references)),
         ("retrieval_methods".into(), one(p.retrieval_methods)),
         ("key_info_references".into(), one(p.key_info_references)),
+        ("stylesheet_resources".into(), one(p.stylesheet_resources)),
     ]))
 }
 fn request_selections_snapshot(p: &RequestSelections) -> Value {

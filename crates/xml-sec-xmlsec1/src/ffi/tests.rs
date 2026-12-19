@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the library calls these tests make succeed on their fixtures; a failure is the test's failure"
+)]
+
 use super::buffer::XmlSecBuffer;
 use super::list::{XmlSecPtrList, XmlSecPtrListKlass};
 use super::nodeset::{self, XmlSecNodeSet};
@@ -133,6 +138,20 @@ pub(super) fn own_process() {
         Ok("process-per-test"),
         "this test sets process-global state and needs a process of its own: run it with cargo nextest"
     );
+}
+
+/// Sets the check of `option` in the libxslt-compatible default preference
+/// block, which the library's XSLT transform reads; `None` leaves the option
+/// unrestricted. The block is set up by the library's initialization.
+pub(super) fn set_default_check(
+    option: xml_sec_libxslt::security::SecurityOption,
+    check: Option<xml_sec_libxslt::security::SecurityCheck>,
+) {
+    let block = xml_sec_libxslt::ffi::xsGetDefaultSecurityPrefs();
+    // SAFETY: null or the library's live default block, which only the
+    // calling test's process changes.
+    let prefs = unsafe { block.as_mut() }.expect("the library is initialized");
+    prefs.set(option, check);
 }
 
 /// Publishes the verification and signing snapshots under an authorization

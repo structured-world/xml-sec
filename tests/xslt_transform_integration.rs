@@ -1,4 +1,8 @@
 //! `XMLDSig` XSLT transform through the public signing and verification API.
+#![expect(
+    clippy::expect_used,
+    reason = "the stylesheets, keys and documents these tests sign and verify are valid; an unexpected outcome is the test's failure"
+)]
 
 use std::fmt::Write as _;
 use std::fs;
@@ -571,6 +575,593 @@ fn stylesheets_cannot_reach_external_resources() {
             "{body}: {error:?}"
         );
     }
+}
+
+/// A source holding one names document, counting its reads.
+struct Names(std::sync::atomic::AtomicUsize);
+
+impl xml_sec::xmldsig::StylesheetResources for Names {
+    fn read(
+        &self,
+        uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(names_at(uri, "names.xml"))
+    }
+}
+
+#[test]
+fn granted_stylesheets_read_the_operations_source_when_signing_and_verifying() {
+    // With the policy's grant and the caller's source, document() reads the
+    // resource in both directions and the signature verifies over what it read;
+    // a verifier without the source refuses the reference rather than digest a
+    // document() that selected nothing.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let local = UriTypeSet::NONE.with_external_locations(true, false);
+    let names = Arc::new(Names(std::sync::atomic::AtomicUsize::new(0)));
+    let source: Arc<dyn StylesheetResources> = names.clone();
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(stylesheet(
+            r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+        )));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = local;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&source)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("the stylesheet reads its document through the source")
+        .output;
+    let reads = names.0.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(reads > 0);
+
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = local;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification.clone())
+        .stylesheet_resources(&source)
+        .store_pre_digest(true)
+        .verify(&signed)
+        .expect("verification runs");
+    assert_eq!(result.status, DsigStatus::Valid);
+    assert_eq!(
+        result.signed_info_references[0].pre_digest_data.as_deref(),
+        Some(b"<?xml version=\"1.0\"?>\n<r><name>a</name></r>\n".as_slice())
+    );
+    assert!(names.0.load(std::sync::atomic::Ordering::SeqCst) > reads);
+
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .verify(&signed)
+        .expect("verification runs");
+    assert_eq!(
+        result.status,
+        DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferencePolicyViolation {
+            ref_index: 0
+        })
+    );
+    assert!(
+        result.policy.decisions.iter().any(|decision| matches!(
+            decision,
+            xml_sec::policy::PolicyDecision::Rejected(PolicyViolation::Uri {
+                operation: "XSLT transform",
+                ..
+            })
+        )),
+        "{:?}",
+        result.policy
+    );
+}
+
+#[test]
+fn a_supplied_resource_a_stylesheet_reads_is_counted_once() {
+    // The operation's supplied resources and its stylesheet source hold the
+    // same names.xml, as the C library's added bytes do. The total admits it
+    // once: the stylesheet's read takes the room its reservation held rather
+    // than finding that room set aside for it.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, StylesheetResources, UriTypeSet};
+    const NAMES: &[u8] = b"<names><name>a</name></names>";
+    let names: Arc<dyn StylesheetResources> =
+        Arc::new(Names(std::sync::atomic::AtomicUsize::new(0)));
+    let supplied = std::collections::BTreeMap::from([("names.xml".to_owned(), NAMES.to_vec())]);
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(stylesheet(
+            r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+        )));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = UriTypeSet::NONE.with_external_locations(true, false);
+    signing.resources.max_external_resource_total_bytes = NAMES.len();
+    SignContext::new(&signing_key)
+        .policy(signing)
+        .external_resources(&supplied)
+        .stylesheet_resources(&names)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("the supplied resource fits the total once");
+}
+
+#[test]
+fn an_oversized_read_of_a_supplied_resource_reports_its_octets_once() {
+    // The operation reserves the supplied names.xml; the stylesheet source
+    // gives a longer names.xml, past the total. The refusal reports what the
+    // read transferred: the resource's own reservation is what that read
+    // replaced, so it is not counted beside it.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, StylesheetResources, UriTypeSet};
+    const SUPPLIED: &[u8] = b"<names/>";
+    const READ: usize = b"<names><name>a</name></names>".len();
+    let names: Arc<dyn StylesheetResources> =
+        Arc::new(Names(std::sync::atomic::AtomicUsize::new(0)));
+    let supplied = std::collections::BTreeMap::from([("names.xml".to_owned(), SUPPLIED.to_vec())]);
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(stylesheet(
+            r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+        )));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = UriTypeSet::NONE.with_external_locations(true, false);
+    signing.resources.max_external_resource_total_bytes = SUPPLIED.len();
+    let error = policy_error(
+        SignContext::new(&signing_key)
+            .policy(signing)
+            .external_resources(&supplied)
+            .stylesheet_resources(&names)
+            .sign_with_builder(ITEMS, &builder)
+            .expect_err("the read is past the total"),
+    );
+    assert!(
+        matches!(
+            error,
+            PolicyViolation::ResourceLimit {
+                resource: "aggregate external resource bytes",
+                maximum,
+                actual,
+            } if maximum == SUPPLIED.len() && actual == READ
+        ),
+        "{error:?}"
+    );
+}
+
+/// A source that transfers 30 octets of every resource and then reports it
+/// missing.
+struct MissingAfterTransfer;
+
+impl xml_sec::xmldsig::StylesheetResources for MissingAfterTransfer {
+    fn read(
+        &self,
+        _uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        Ok(xml_sec::xmldsig::StylesheetResource::Missing { read: 30 })
+    }
+}
+
+#[test]
+fn an_oversized_failed_read_of_a_supplied_resource_keeps_its_reservation() {
+    // The operation reserves the supplied names.xml; the stylesheet source
+    // transfers more octets than the total and then finds the resource
+    // missing. A failed read supplies none of the reserved bytes, so it
+    // releases nothing: the refusal reports the reservation beside the
+    // octets the read transferred.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, StylesheetResources, UriTypeSet};
+    const SUPPLIED: &[u8] = b"<names/>";
+    let names: Arc<dyn StylesheetResources> = Arc::new(MissingAfterTransfer);
+    let supplied = std::collections::BTreeMap::from([("names.xml".to_owned(), SUPPLIED.to_vec())]);
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(stylesheet(
+            r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+        )));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = UriTypeSet::NONE.with_external_locations(true, false);
+    signing.resources.max_external_resource_total_bytes = SUPPLIED.len();
+    let error = policy_error(
+        SignContext::new(&signing_key)
+            .policy(signing)
+            .external_resources(&supplied)
+            .stylesheet_resources(&names)
+            .sign_with_builder(ITEMS, &builder)
+            .expect_err("the read is past the total"),
+    );
+    assert!(
+        matches!(
+            error,
+            PolicyViolation::ResourceLimit {
+                resource: "aggregate external resource bytes",
+                maximum,
+                actual,
+            } if maximum == SUPPLIED.len() && actual == SUPPLIED.len() + 30
+        ),
+        "{error:?}"
+    );
+}
+
+/// A source refusing every read, counting them.
+struct Refusing(std::sync::atomic::AtomicUsize);
+
+impl xml_sec::xmldsig::StylesheetResources for Refusing {
+    fn read(
+        &self,
+        _uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(xml_sec::xmldsig::StylesheetResourceRefused { read: 0 })
+    }
+}
+
+#[test]
+fn a_callers_refusal_ends_the_operations_stylesheet_reads() {
+    // The caller's refusal is not attempted again: a later Reference's
+    // stylesheet of the same verification is refused by it without asking the
+    // source, and reports the same refusal.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let local = UriTypeSet::NONE.with_external_locations(true, false);
+    let reading = || {
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("")
+            .transform(Transform::Enveloped)
+            .transform(Transform::Xslt(stylesheet(
+                r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+            )))
+    };
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reading())
+        .add_reference(reading());
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let names: Arc<dyn StylesheetResources> =
+        Arc::new(Names(std::sync::atomic::AtomicUsize::new(0)));
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = local;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&names)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("both stylesheets read their document when signing")
+        .output;
+    let refusing = Arc::new(Refusing(std::sync::atomic::AtomicUsize::new(0)));
+    let source: Arc<dyn StylesheetResources> = refusing.clone();
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = local;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .stylesheet_resources(&source)
+        .verify(&signed)
+        .expect("verification runs");
+    let refused = DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferencePolicyViolation {
+        ref_index: 0,
+    });
+    assert_eq!(result.status, refused);
+    assert_eq!(
+        result.signed_info_references[1].status,
+        DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferencePolicyViolation {
+            ref_index: 1
+        })
+    );
+    assert_eq!(refusing.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A source holding `big.xml`, a names document `.0` octets long, and the
+/// names document `names.xml`.
+struct Sized(usize);
+
+impl xml_sec::xmldsig::StylesheetResources for Sized {
+    fn read(
+        &self,
+        uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        if uri == "big.xml" {
+            let names = "<names><name>a</name></names>";
+            let padding = "x".repeat(self.0 - names.len() - "<!---->".len());
+            return Ok(xml_sec::xmldsig::StylesheetResource::Found(
+                format!("<!--{padding}-->{names}").into_bytes(),
+            ));
+        }
+        Ok(names_at(uri, "names.xml"))
+    }
+}
+
+#[test]
+fn a_resource_past_the_document_size_fails_only_its_reference() {
+    // The document size bounds each XML document on its own: a resource past
+    // it, read within the external-resource limits, spends nothing the other
+    // References share, so it fails its Reference alone (XMLDSig 1.1 section
+    // 3.2.1 validates each Reference on its own) and the next one verifies.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let local = UriTypeSet::NONE.with_external_locations(true, false);
+    let reading = |href: &str| {
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("")
+            .transform(Transform::Enveloped)
+            .transform(Transform::Xslt(stylesheet(&format!(
+                r#"<xsl:template match="/"><r><xsl:copy-of select="document('{href}')//name"/></r></xsl:template>"#
+            ))))
+    };
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reading("big.xml"))
+        .add_reference(reading("names.xml"));
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let big = 1 << 16;
+    let source: Arc<dyn StylesheetResources> = Arc::new(Sized(big));
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = local;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&source)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("both stylesheets read their document when signing")
+        .output;
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = local;
+    verification.resources.max_xml_document_bytes = big / 2;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .stylesheet_resources(&source)
+        .verify(&signed)
+        .expect("the oversized document fails its Reference, not the verification");
+    assert_eq!(
+        result.signed_info_references[0].status,
+        DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferencePolicyViolation {
+            ref_index: 0
+        })
+    );
+    assert_eq!(result.signed_info_references[1].status, DsigStatus::Valid);
+}
+
+/// A source holding `deep.xml`, a names document `.0` elements deep, and the
+/// names document `names.xml`.
+struct Deep(usize);
+
+impl xml_sec::xmldsig::StylesheetResources for Deep {
+    fn read(
+        &self,
+        uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        if uri == "deep.xml" {
+            return Ok(xml_sec::xmldsig::StylesheetResource::Found(
+                format!(
+                    "<names>{}<name>a</name>{}</names>",
+                    "<d>".repeat(self.0),
+                    "</d>".repeat(self.0)
+                )
+                .into_bytes(),
+            ));
+        }
+        Ok(names_at(uri, "names.xml"))
+    }
+}
+
+#[test]
+fn a_resource_past_a_per_document_structure_limit_fails_only_its_reference() {
+    // The depth, node and namespace-binding limits bound each XML document on
+    // its own, as the document size does: a resource past one spends nothing
+    // the other References share, so it fails its Reference alone and the
+    // next one verifies.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let local = UriTypeSet::NONE.with_external_locations(true, false);
+    let reading = |href: &str| {
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("")
+            .transform(Transform::Enveloped)
+            .transform(Transform::Xslt(stylesheet(&format!(
+                r#"<xsl:template match="/"><r><xsl:copy-of select="document('{href}')//name"/></r></xsl:template>"#
+            ))))
+    };
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reading("deep.xml"))
+        .add_reference(reading("names.xml"));
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let source: Arc<dyn StylesheetResources> = Arc::new(Deep(64));
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = local;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&source)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("both stylesheets read their document when signing")
+        .output;
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = local;
+    verification.resources.max_xml_depth = 32;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .stylesheet_resources(&source)
+        .verify(&signed)
+        .expect("the deep document fails its Reference, not the verification");
+    assert_eq!(
+        result.signed_info_references[0].status,
+        DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferencePolicyViolation {
+            ref_index: 0
+        })
+    );
+    assert_eq!(result.signed_info_references[1].status, DsigStatus::Valid);
+}
+
+/// A source holding the module `module.xsl` when `.0` is true.
+struct Module(bool);
+
+impl xml_sec::xmldsig::StylesheetResources for Module {
+    fn read(
+        &self,
+        uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        Ok(if self.0 && uri == "module.xsl" {
+            xml_sec::xmldsig::StylesheetResource::Found(
+                format!(
+                    r#"<xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:template match="/"><imported/></xsl:template></xsl:stylesheet>"#
+                )
+                .into_bytes(),
+            )
+        } else {
+            xml_sec::xmldsig::StylesheetResource::Missing { read: 0 }
+        })
+    }
+}
+
+#[test]
+fn a_missing_stylesheet_module_fails_only_its_reference() {
+    // A module the verifier's source lacks is unavailable to that Reference
+    // alone (XMLDSig 1.1 section 3.2.1 validates each Reference on its own),
+    // as an external Reference without caller bytes is: the verification
+    // completes with the Reference unavailable instead of failing outright.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let local = UriTypeSet::NONE.with_external_locations(true, false);
+    let importing = XsltStylesheet::new(format!(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="{XSL}"><xsl:import href="module.xsl"/></xsl:stylesheet>"#
+    ))
+    .expect("a valid stylesheet");
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(importing));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let with_module: Arc<dyn StylesheetResources> = Arc::new(Module(true));
+    let without_module: Arc<dyn StylesheetResources> = Arc::new(Module(false));
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = local;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&with_module)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("the module is read when signing")
+        .output;
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = local;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .stylesheet_resources(&without_module)
+        .verify(&signed)
+        .expect("a missing module is the Reference's own outcome");
+    assert_eq!(
+        result.status,
+        DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferenceUnavailable { ref_index: 0 })
+    );
+}
+
+/// A source holding one names document at the absolute URI `.0`.
+struct NamesAt(&'static str);
+
+impl xml_sec::xmldsig::StylesheetResources for NamesAt {
+    fn read(
+        &self,
+        uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        Ok(names_at(uri, self.0))
+    }
+}
+
+/// The names document when `uri` is `at`, otherwise a missing resource.
+fn names_at(uri: &str, at: &str) -> xml_sec::xmldsig::StylesheetResource {
+    if uri == at {
+        xml_sec::xmldsig::StylesheetResource::Found(b"<names><name>a</name></names>".to_vec())
+    } else {
+        xml_sec::xmldsig::StylesheetResource::Missing { read: 0 }
+    }
+}
+
+#[test]
+fn a_stylesheet_resolves_its_reads_against_the_base_of_its_transform() {
+    // XSLT 1.0 section 12.1 resolves a relative document() reference against
+    // the base URI of the stylesheet node; read as the element of the signed
+    // document it is, the stylesheet's base is the effective xml:base of its
+    // Transform, so the source is asked for the resolved URI in both
+    // directions and the signature covers what it holds there.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let remote = UriTypeSet::NONE.with_external_locations(false, true);
+    let source: Arc<dyn StylesheetResources> =
+        Arc::new(NamesAt("https://example.org/data/names.xml"));
+    let reference = ReferenceBuilder::new(DigestAlgorithm::Sha256)
+        .uri("")
+        .transform(Transform::Enveloped)
+        .transform(Transform::Xslt(stylesheet(
+            r#"<xsl:template match="/"><r><xsl:copy-of select="document('names.xml')//name"/></r></xsl:template>"#,
+        )));
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reference);
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = remote;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&source)
+        .sign_with_builder(
+            r#"<root xml:base="https://example.org/data/"><item>b</item></root>"#,
+            &builder,
+        )
+        .expect("the stylesheet reads its document at the resolved URI")
+        .output;
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = remote;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .stylesheet_resources(&source)
+        .store_pre_digest(true)
+        .verify(&signed)
+        .expect("verification runs");
+    assert_eq!(result.status, DsigStatus::Valid);
+    assert_eq!(
+        result.signed_info_references[0].pre_digest_data.as_deref(),
+        Some(b"<?xml version=\"1.0\"?>\n<r><name>a</name></r>\n".as_slice())
+    );
 }
 
 #[test]

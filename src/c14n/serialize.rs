@@ -931,12 +931,19 @@ fn collect_start_tag_attributes<
                 if raw.is_empty() {
                     AttributeValue::Borrowed(raw)
                 } else {
-                    AttributeValue::Owned(super::xml_base::resolve_uri_with_budget_in(
+                    let joined = super::xml_base::resolve_uri_with_budget_in(
                         base.view()?,
                         raw,
+                        super::xml_base::UriMerge::C14nJoin,
                         output.xml_base_resolution,
                         output.scratch,
-                    )?)
+                    )?;
+                    // A join that leaves nothing "MUST NOT be rendered"
+                    // (C14N 1.1 section 2.4).
+                    if joined.view()?.is_empty() {
+                        continue;
+                    }
+                    AttributeValue::Owned(joined)
                 }
             } else {
                 AttributeValue::Borrowed(attr.value())
@@ -955,6 +962,9 @@ fn collect_start_tag_attributes<
         let resolved_value = if config.fixup_xml_base && name == "base" {
             // C14N 1.1: inherited xml:base uses the resolved effective value
             match effective_parent_base.as_ref() {
+                // An inherited join that leaves nothing is omitted as an own
+                // one is (C14N 1.1 section 2.4).
+                Some(base) if base.view()?.is_empty() => continue,
                 Some(base) => AttributeValue::Owned(output.scratch.text(&[base.view()?])?),
                 None => AttributeValue::Borrowed(value),
             }
@@ -2144,6 +2154,87 @@ mod tests {
             String::from_utf8(out).unwrap(),
             r#"<a xml:base="http://ex/"><b><d xml:base="hidden/leaf">text</d></b></a>"#
         );
+    }
+
+    #[test]
+    fn c14n11_omits_an_xml_base_whose_join_is_empty() {
+        // C14N 1.1 section 2.4 joins the omitted ancestors' xml:base values
+        // with the element's own; a join that leaves nothing (`a/` then `..`)
+        // is not rendered, whether the element declares it or only inherits
+        // it.
+        for xml in [
+            r#"<a xml:base="a/"><b xml:base=".."/></a>"#,
+            r#"<a xml:base="a/"><m xml:base=".."><b/></m></a>"#,
+        ] {
+            let doc = Document::parse(xml).unwrap();
+            let b = doc
+                .root_element()
+                .descendants()
+                .find(|node| node.has_tag_name("b"))
+                .unwrap();
+            let visibility = HiddenXmlBaseVisibility {
+                included: HashSet::from([b.id()]),
+                hidden_base_owner: doc.root_element().id(),
+            };
+            let mut out = Vec::new();
+            serialize_canonical_visible_with_position(
+                &doc,
+                Some(&visibility),
+                false,
+                &InclusiveNsRenderer,
+                C14nConfig {
+                    inherit_xml_attrs: true,
+                    fixup_xml_base: true,
+                },
+                None,
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), "<b></b>", "{xml}");
+        }
+    }
+
+    #[test]
+    fn c14n11_reads_an_omitted_parent_base_ending_in_dot_dot_as_a_directory() {
+        // C14N 1.1 section 2.4 reads a base ending in ".." as "../" before
+        // the join, so `x/..` under an omitted `..` leaves "../", whether the
+        // selected element declares it or only inherits it.
+        for (xml, expected) in [
+            (
+                r#"<a xml:base=".."><b xml:base="x/.."/></a>"#,
+                r#"<b xml:base="../"></b>"#,
+            ),
+            (
+                r#"<a xml:base=".."><m xml:base="x/.."><b/></m></a>"#,
+                r#"<b xml:base="../"></b>"#,
+            ),
+        ] {
+            let doc = Document::parse(xml).unwrap();
+            let b = doc
+                .root_element()
+                .descendants()
+                .find(|node| node.has_tag_name("b"))
+                .unwrap();
+            let visibility = HiddenXmlBaseVisibility {
+                included: HashSet::from([b.id()]),
+                hidden_base_owner: doc.root_element().id(),
+            };
+            let mut out = Vec::new();
+            serialize_canonical_visible_with_position(
+                &doc,
+                Some(&visibility),
+                false,
+                &InclusiveNsRenderer,
+                C14nConfig {
+                    inherit_xml_attrs: true,
+                    fixup_xml_base: true,
+                },
+                None,
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), expected, "{xml}");
+        }
     }
 
     #[test]
