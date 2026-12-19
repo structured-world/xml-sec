@@ -792,6 +792,14 @@ impl DecryptionOperationBudgets {
             continues: None,
         }
     }
+
+    /// The reservation of the operation the decryption continues, if any.
+    const fn continues(&self) -> Option<&crate::xmldsig::SuppliedReservation> {
+        #[cfg(feature = "xslt")]
+        return self.continues.as_ref();
+        #[cfg(not(feature = "xslt"))]
+        None
+    }
 }
 
 /// Records what `operation`'s references read and its parses took, which is
@@ -1213,8 +1221,13 @@ impl<'a> DecryptContext<'a> {
         let mut budgets = DecryptionOperationBudgets::from_policy(&self.policy);
         #[cfg(feature = "xslt")]
         {
-            // A handle on the operation's reservation, shared, not copied.
-            budgets.continues = Some(spent.supplied_reservation.clone());
+            // A handle on the operation's reservation, shared, not copied:
+            // the report's, or else the one the builder handed in, so the
+            // resources taken on as read and those settled are one record.
+            budgets.continues = Some(match self.supplied_read_in {
+                Some(read_in) if spent.supplied_reservation.shared.is_none() => read_in.clone(),
+                _ => spent.supplied_reservation.clone(),
+            });
         }
         // A refusal before anything is read still reports how the operation's
         // reads had ended.
@@ -1442,6 +1455,7 @@ impl<'a> DecryptContext<'a> {
         policy: &'r crate::policy::DecryptionPolicy,
         gate: &'r dyn super::cipher_reference::ReferenceOperationGate,
         recipients: Recipients,
+        continues: Option<&'r crate::xmldsig::SuppliedReservation>,
     ) -> Result<super::CipherReferenceContext<'r>, XmlEncError> {
         Ok(super::CipherReferenceContext::new(
             policy,
@@ -1455,7 +1469,9 @@ impl<'a> DecryptContext<'a> {
         .with_callers(self.caller_transforms)
         .with_stylesheet_resources(self.stylesheet_resources)
         .with_reads_ended(self.reads_ended)
-        .with_supplied_read_in(self.supplied_read_in))
+        // The reservation a counted decryption settles its reads in is the
+        // one it takes the earlier reads on from.
+        .with_supplied_read_in(continues.or(self.supplied_read_in)))
     }
 
     #[expect(
@@ -1484,8 +1500,12 @@ impl<'a> DecryptContext<'a> {
             ciphertext: plan_nodes.ciphertext,
         };
         let recipients = Recipients::of_resolver(self.resolver);
-        let reference_context =
-            self.cipher_references(operation.policy(), &reference_gate, recipients)?;
+        let reference_context = self.cipher_references(
+            operation.policy(),
+            &reference_gate,
+            recipients,
+            operation.budgets().continues(),
+        )?;
         // Recorded even when a caller's source panics through the decryption.
         let recording = RecordSpentOnDrop(&operation, &reference_context);
         let output = (|| {
@@ -3904,6 +3924,20 @@ mod tests {
             .decrypt_in_document_counting(&document, root, &mut spent);
         assert_eq!(spent.external_resource_bytes, 32);
         assert_eq!(spent.supplied_reservation.bytes(), 4);
+
+        // The reservation handed in through the builder alone, with a fresh
+        // report, is the one the decryption settles its reads in too.
+        let reservation = crate::xmldsig::SuppliedReservation::reserving(&resources);
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.uris.references = crate::xmldsig::UriTypeSet::ALL;
+        let mut spent = crate::xmldsig::ChainUsage::default();
+        let _ = super::DecryptContext::new(&resolver)
+            .shared_policy(std::sync::Arc::new(policy))
+            .external_resources(&resources)
+            .supplied_read_in(&reservation)
+            .decrypt_in_document_counting(&document, root, &mut spent);
+        assert_eq!(spent.external_resource_bytes, 32);
+        assert_eq!(reservation.bytes(), 4);
     }
 
     // A stylesheet source that panics after the ciphertext and an included
