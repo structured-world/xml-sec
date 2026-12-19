@@ -440,6 +440,26 @@ impl ParseWork {
         }
     }
 
+    /// The refusal of `bytes` more parser work past what is left, named by
+    /// the limit that left less: the work ceiling when it binds before the
+    /// parser limit, so a pass stopped at the ceiling's window names it.
+    pub(crate) fn refusal_past_remaining(&self, bytes: usize) -> Error {
+        if self.work_remaining() < self.limit - self.used {
+            return Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: self.work,
+                actual: (self.used + self.xml_base_used)
+                    .checked_add(bytes)
+                    .unwrap_or(usize::MAX),
+            };
+        }
+        Error::Budget {
+            kind: BudgetKind::ParseWorkBytes,
+            limit: self.limit,
+            actual: self.used.checked_add(bytes).unwrap_or(usize::MAX),
+        }
+    }
+
     /// What the limit and the work ceiling still admit; a charge never passes either.
     pub(crate) const fn remaining(&self) -> usize {
         let parse = self.limit - self.used;

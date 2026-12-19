@@ -329,6 +329,45 @@ fn unparsed_entities_are_charged_to_the_parse() {
 }
 
 #[test]
+fn resolving_unparsed_entity_uris_is_parser_work() {
+    // Each unparsed entity's system identifier is resolved against the
+    // document's base, a pass over both: with 256 relative identifiers, a
+    // base longer by L costs at least 256 * L more parser work.
+    let unbounded = ParseBudget::new(
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    )
+    .with_owned_bytes(usize::MAX);
+    let mut declarations = String::new();
+    for index in 0..256 {
+        write!(
+            declarations,
+            r#"<!ENTITY u{index:04} SYSTEM "e{index:04}.png" NDATA n>"#
+        )
+        .expect("writing to String cannot fail");
+    }
+    let xml = format!(r#"<!DOCTYPE r [<!NOTATION n SYSTEM "urn:n">{declarations}]><r/>"#);
+    let work = |base: &str| {
+        Document::parse_with_budget_reported(&xml, Some(base), unbounded)
+            .usage
+            .parse_work_bytes
+    };
+    let short = "https://example.test/";
+    let long = format!("https://example.test/{}", "d/".repeat(512));
+    let extra = long.len() - short.len();
+    let (short_work, long_work) = (work(short), work(&long));
+    assert!(
+        long_work >= short_work + 256 * extra,
+        "{long_work} < {short_work} + {}",
+        256 * extra
+    );
+}
+
+#[test]
 fn reading_the_prolog_for_a_document_type_is_parser_work() {
     // Finding whether a document declares a document type reads its prolog
     // before the scanner reads the text again: a pass of its own, charged for
@@ -746,7 +785,15 @@ fn an_execution_a_resolver_panic_unwinds_records_its_admitted_work() {
             },
         )
     }));
-    assert!(panicked.is_err(), "the resolver panicked");
+    // The panic is the resolver's on b.xml, after a.xml was served, so no
+    // other request can stand for the second load below.
+    let panic = panicked.expect_err("the resolver panicked");
+    assert!(
+        panic
+            .downcast_ref::<String>()
+            .is_some_and(|message| message.contains("the resolver fails on b.xml")),
+        "the resolver panicked on b.xml"
+    );
     let usage = unwound
         .get()
         .expect("the unwound execution recorded its work");
@@ -959,25 +1006,36 @@ fn a_recorder_another_run_holds_is_refused() {
         waiting
             .recv()
             .expect("the first compilation reads its module");
-        let second = Compiler::new(
-            Arc::new(NoResolver),
-            CompileBudget::new(1 << 20, 8, 256, 1 << 20),
-        )
-        .with_unwound_usage(Arc::clone(&unwound))
-        .compile_reported(
-            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#,
-            None,
-        );
+        // The contender reports from its own thread, so one that waited for
+        // the recorder instead of being refused fails the deadline below
+        // rather than hanging the test.
+        let (reported, report) = std::sync::mpsc::channel();
+        let shared = Arc::clone(&unwound);
+        let contender = scope.spawn(move || {
+            let second = Compiler::new(
+                Arc::new(NoResolver),
+                CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+            )
+            .with_unwound_usage(shared)
+            .compile_reported(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#,
+                None,
+            );
+            reported
+                .send((second.outcome.map(drop), second.usage))
+                .expect("the test listens");
+        });
+        // Taken while the first compilation still holds the recorder.
+        let second = report.recv_timeout(std::time::Duration::from_secs(30));
         // The first compilation is released before any assertion, so a
         // failed one cannot leave it waiting with the scope joined on it.
         release.send(()).expect("the first compilation waits");
+        let (outcome, usage) =
+            second.expect("the contender was refused while the recorder was held");
+        assert!(contender.join().is_ok(), "the contender returned");
         assert!(holder.join().is_err(), "the first compilation unwound");
-        assert!(
-            matches!(second.outcome, Err(Error::Dynamic(_))),
-            "{:?}",
-            second.outcome.map(drop)
-        );
-        assert_eq!(second.usage, xml_sec_xslt::ParseUsage::default());
+        assert!(matches!(outcome, Err(Error::Dynamic(_))), "{outcome:?}");
+        assert_eq!(usage, xml_sec_xslt::ParseUsage::default());
     });
     assert!(unwound.get().is_some(), "the first compilation recorded");
 }

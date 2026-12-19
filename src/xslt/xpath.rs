@@ -1954,7 +1954,12 @@ impl Evaluator {
             meter.release_owned_bytes(requested_owned_bytes);
             return Err(error);
         }
+        let table_owned_bytes =
+            retained_hash_storage::<(DocumentRequest, usize)>(requested.items.capacity());
         let mut ordered: Vec<(DocumentRequest, usize)> = requested.items.into_iter().collect();
+        // The queue's table is gone once its requests are listed: its room
+        // goes back before the resolver is offered what the workspace has.
+        meter.release_owned_bytes(table_owned_bytes);
         ordered.sort_unstable_by_key(|&(_, place)| place);
         let prepared_count = self.documents.len();
         let prepared = self.prepare_document_requests(
@@ -1963,7 +1968,7 @@ impl Evaluator {
             meter,
         );
         meter.release_owned_bytes(ordered_owned_bytes);
-        meter.release_owned_bytes(requested_owned_bytes);
+        meter.release_owned_bytes(requested_owned_bytes - table_owned_bytes);
         prepared?;
         if self.documents.len() == prepared_count {
             return Err(Error::Dynamic(

@@ -364,6 +364,30 @@ fn a_prolog_scan_refused_past_its_window_reports_the_window_it_read() {
 }
 
 #[test]
+fn a_prolog_scan_stopped_by_the_work_ceiling_names_the_ceiling() {
+    // The parser limit admits 2000 bytes, the shared work ceiling 1000: the
+    // scan stops at the ceiling's window, which the refusal names, not the
+    // parser limit that would have admitted more.
+    let text = format!("<!--{}", "c".repeat(4000));
+    let mut budget = BUDGET.with_parse_work_bytes(2000);
+    budget.work_bytes = 1000;
+    let reported = Document::parse_with_budget_reported(&text, None, budget);
+    assert_eq!(reported.usage.parse_work_bytes, 1000);
+    assert!(
+        matches!(
+            reported.outcome,
+            Err(Error::Budget {
+                kind: BudgetKind::AggregateWork,
+                limit: 1000,
+                ..
+            })
+        ),
+        "{:?}",
+        reported.outcome.map(drop)
+    );
+}
+
+#[test]
 fn building_text_charges_the_parser_work_its_parse_charges() {
     // Copying character data into the tree is parser work: a budget that
     // admits only one pass over the text refuses the parse at the copy, and

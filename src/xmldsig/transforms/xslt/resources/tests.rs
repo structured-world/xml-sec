@@ -495,15 +495,21 @@ fn octets_a_refused_read_transferred_are_spent() {
 // ask the source again, as one call running both stylesheets would.
 #[test]
 fn a_refusal_carries_into_a_resumed_part() {
-    let catalog = Arc::new(Catalog {
-        refuse: true,
+    // The resumed part reads another resource the source would serve, so
+    // a refusal remembered for the refused URI alone would let it through.
+    let mut catalog = Catalog {
+        refused: Some("names.xml".to_owned()),
         ..Catalog::with("names.xml", NAMES)
-    });
+    };
+    catalog
+        .resources
+        .insert("other.xml".to_owned(), NAMES.as_bytes().to_vec());
+    let catalog = Arc::new(catalog);
     let source: Arc<dyn StylesheetResources> = catalog.clone();
     let policy = granting(EXTERNAL);
     let mut spent = ChainUsage::default();
     resume(reading("names.xml"), &policy, &mut spent, &source).expect_err("the read is refused");
-    let error = resume(reading("names.xml"), &policy, &mut spent, &source)
+    let error = resume(reading("other.xml"), &policy, &mut spent, &source)
         .expect_err("the resumed part is refused too");
     assert_eq!(
         uri_refusal(&error),
@@ -516,14 +522,20 @@ fn a_refusal_carries_into_a_resumed_part() {
 // the resumed part reports the first refusal without reading.
 #[test]
 fn a_limit_refusal_carries_into_a_resumed_part() {
-    let catalog = Arc::new(Catalog::with("names.xml", NAMES));
+    // The resumed part reads a resource within every limit, so only the
+    // operation's ended reads refuse it.
+    let mut catalog = Catalog::with("names.xml", NAMES);
+    catalog
+        .resources
+        .insert("short.xml".to_owned(), b"<names/>".to_vec());
+    let catalog = Arc::new(catalog);
     let source: Arc<dyn StylesheetResources> = catalog.clone();
     let mut policy = granting(EXTERNAL);
     policy.resources.max_external_resource_bytes = NAMES.len() - 1;
     let mut spent = ChainUsage::default();
     let first = resume(reading("names.xml"), &policy, &mut spent, &source)
         .expect_err("the resource is past the limit");
-    let resumed = resume(reading("names.xml"), &policy, &mut spent, &source)
+    let resumed = resume(reading("short.xml"), &policy, &mut spent, &source)
         .expect_err("the resumed part is refused too");
     assert_eq!(resumed.to_string(), first.to_string());
     assert_eq!(catalog.reads.load(Ordering::SeqCst), 1);
@@ -1707,8 +1719,9 @@ fn an_unread_refused_resource_keeps_its_reservation() {
     budget.reserve_supplied(&supplied);
     let reservation = budget.reservation();
     // What remains of the total is c.xml's reservation alone.
+    let catalog = Arc::new(Catalog::with("b.xml", "<b/>"));
     let access = super::Access::new(
-        Arc::new(Catalog::with("b.xml", "<b/>")),
+        Arc::clone(&catalog) as Arc<dyn StylesheetResources>,
         EXTERNAL,
         (usize::MAX, 4),
         Arc::clone(&reservation),
@@ -1720,6 +1733,9 @@ fn an_unread_refused_resource_keeps_its_reservation() {
     access
         .resolve(ResolveRequest::new("b.xml", None, ResolvePurpose::Document))
         .expect_err("nothing is left for b.xml beside c.xml");
+    // The source was never asked: a read discarded after transferring its
+    // octets would have been charged.
+    assert_eq!(catalog.reads.load(Ordering::SeqCst), 0);
     let held = crate::xmldsig::transforms::SuppliedReservation {
         shared: Some(reservation),
     };

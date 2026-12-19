@@ -826,6 +826,13 @@ impl Document {
     ) -> Result<()> {
         let unparsed = std::mem::take(&mut declarations.unparsed);
         for (name, system_identifier) in unparsed {
+            // Each resolution reads the base and the identifier again, so it
+            // is parser work, admitted before it runs; resolving a system
+            // identifier fetches nothing. Both are strings held in memory,
+            // so their lengths and a separator sum without overflow.
+            meter
+                .entity_expansion
+                .charge_parse_work(base_uri.map_or(0, str::len) + system_identifier.len() + 1)?;
             let uri = super::resolver::resolve_uri_reference(base_uri, &system_identifier);
             // Transfer the name's existing admission rather than charging its allocation twice.
             let name_bytes = name.capacity();
@@ -5766,15 +5773,10 @@ fn prolog_markup_undecided(tail: &str) -> bool {
 }
 
 /// The refusal of a prolog the work still admitted ends before: the window
-/// was read, and the whole text's work is what the refusal names.
-#[expect(
-    clippy::expect_used,
-    reason = "the caller refuses a window shorter than the text, whose whole work the remaining work cannot admit"
-)]
+/// was read, and the whole text's work is what the refusal names, as the
+/// limit that set the window refuses it.
 fn refuse_prolog_window(window: usize, len: usize, work: &mut ParseWork) -> Error {
-    let refusal = work
-        .charge(len)
-        .expect_err("the text is longer than the work still admitted");
+    let refusal = work.refusal_past_remaining(len);
     match work.charge(window) {
         Ok(()) => refusal,
         Err(error) => error,
