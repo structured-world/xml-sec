@@ -733,6 +733,12 @@ struct CustomCallState {
     /// suspends: the evaluation run after the call completes neither defers
     /// a reached call again nor builds a kept value twice.
     progress: EvaluationProgress,
+    /// The same, for each dynamic evaluation nested in the expression, by the
+    /// path of extension calls it is the value of (each call numbered in
+    /// preparation order, which every attempt repeats): a run after the call
+    /// re-enters each with the values it built, the nodes an extension made
+    /// included, and replays its calls on them.
+    nested_progress: Vec<(Vec<usize>, EvaluationProgress)>,
 }
 
 /// What an evaluation learned about its extension calls: which deferred ones
@@ -1129,6 +1135,72 @@ impl CustomCallSession {
         state.retained_bytes += progress.owned_bytes();
         state.progress = progress;
     }
+
+    /// Enters the dynamic evaluation that is the value of the extension
+    /// calls `path`: the progress it kept in an earlier attempt, whose
+    /// storage is the taker's to release; its key's storage goes back to
+    /// `meter`.
+    fn enter_nested(&self, path: &[usize], meter: &mut Meter) -> EvaluationProgress {
+        let mut state = self.state.borrow_mut();
+        let Some(at) = state
+            .nested_progress
+            .iter()
+            .position(|(key, _)| key == path)
+        else {
+            return EvaluationProgress::default();
+        };
+        let (key, progress) = state.nested_progress.swap_remove(at);
+        let key_bytes = key.capacity() * std::mem::size_of::<usize>();
+        state.retained_bytes -= progress.owned_bytes() + key_bytes;
+        meter.release_owned_bytes(key_bytes);
+        progress
+    }
+
+    /// Keeps the progress of the dynamic evaluation at `path` for a later
+    /// attempt of the expression; the session retains its storage, the key
+    /// and the list's slot charged to `meter`.
+    fn keep_nested(
+        &self,
+        path: &[usize],
+        progress: EvaluationProgress,
+        meter: &mut Meter,
+    ) -> Result<()> {
+        let key_bytes = std::mem::size_of_val(path);
+        meter.charge(BudgetKind::OwnedBytes, key_bytes)?;
+        let mut state = self.state.borrow_mut();
+        let capacity = state.nested_progress.capacity();
+        if let Err(error) = reserve_retained_vec_slot(&mut state.nested_progress, meter) {
+            meter.release_owned_bytes(key_bytes);
+            return Err(error);
+        }
+        let growth = (state.nested_progress.capacity() - capacity)
+            .saturating_mul(std::mem::size_of::<(Vec<usize>, EvaluationProgress)>());
+        state.retained_bytes = state
+            .retained_bytes
+            .saturating_add(growth)
+            .saturating_add(key_bytes)
+            .saturating_add(progress.owned_bytes());
+        // The key holds exactly the path's length, as charged.
+        let mut key = Vec::with_capacity(path.len());
+        key.extend_from_slice(path);
+        state.nested_progress.push((key, progress));
+        Ok(())
+    }
+
+    /// Releases to `meter` the progress the dynamic evaluations kept, once
+    /// the expression completed and no attempt re-enters them.
+    fn discard_nested(&self, meter: &mut Meter) {
+        let mut state = self.state.borrow_mut();
+        let kept: usize = state
+            .nested_progress
+            .drain(..)
+            .map(|(key, progress)| {
+                key.capacity() * std::mem::size_of::<usize>() + progress.owned_bytes()
+            })
+            .sum();
+        state.retained_bytes -= kept;
+        meter.release_owned_bytes(kept);
+    }
 }
 
 /// A deferred extension call the evaluation reached: it stops the evaluation,
@@ -1431,6 +1503,11 @@ pub(crate) struct Evaluator {
     result_tree_fragment_index_bytes: usize,
     node_base_uri_index_bytes: usize,
     dynamic_evaluation_depth: usize,
+    /// The extension calls being prepared, each by its number in its
+    /// expression's preparation order, outermost first: the path naming the
+    /// dynamic evaluation one of them runs. Its length is bounded by the
+    /// dynamic evaluations' recursion limit.
+    extension_path: Vec<usize>,
     extension_deferral: ExtensionDeferral,
     process_xinclude: bool,
     whitespace: Arc<[(NameTest, bool, usize, usize)]>,
@@ -1612,6 +1689,7 @@ impl Evaluator {
             result_tree_fragment_index_bytes: 0,
             node_base_uri_index_bytes,
             dynamic_evaluation_depth: 0,
+            extension_path: Vec::new(),
             extension_deferral: ExtensionDeferral::default(),
             process_xinclude: source_options.process_xinclude,
             whitespace: source_options.whitespace,
@@ -1771,11 +1849,16 @@ impl Evaluator {
         custom_calls: Option<&CustomCallSession>,
     ) -> Result<XPathValue> {
         // The session belongs to the expression evaluated at the top: a
-        // dynamic evaluation nested in it has calls of its own expression.
+        // dynamic evaluation nested in it has calls of its own expression,
+        // and progress of its own, kept by the path of extension calls it
+        // is the value of.
         let session = custom_calls.filter(|_| self.dynamic_evaluation_depth == 0);
-        let mut progress = session
-            .map(CustomCallSession::take_progress)
-            .unwrap_or_default();
+        let nested = custom_calls.filter(|_| self.dynamic_evaluation_depth > 0);
+        let mut progress = match (session, nested) {
+            (Some(session), _) => session.take_progress(),
+            (None, Some(nested)) => nested.enter_nested(&self.extension_path, meter),
+            (None, None) => EvaluationProgress::default(),
+        };
         let result = self.evaluate_reaching(
             expression,
             node,
@@ -1790,9 +1873,25 @@ impl Evaluator {
         // again, whether it failed at the call or succeeded around it (a
         // dynamic evaluation gives an empty value for a call it waits for):
         // the values it built are kept for that run.
-        match session {
-            Some(session) if session.suspended() => {
+        match (session, nested) {
+            (Some(session), _) if session.suspended() => {
                 session.keep_progress(progress);
+            }
+            (Some(session), _) => {
+                meter.release_owned_bytes(progress.owned_bytes());
+                session.discard_nested(meter);
+            }
+            // A dynamic evaluation's progress outlives it: the expression it
+            // is nested in may still run again for a later call, and then
+            // re-enters it with the values it built.
+            // The preparations it ran pushed and popped their calls, so the
+            // path is the one it was entered at.
+            (None, Some(nested)) => {
+                let bytes = progress.owned_bytes();
+                if let Err(error) = nested.keep_nested(&self.extension_path, progress, meter) {
+                    meter.release_owned_bytes(bytes);
+                    return Err(error);
+                }
             }
             _ => meter.release_owned_bytes(progress.owned_bytes()),
         }
@@ -2403,7 +2502,8 @@ impl Evaluator {
                     custom_calls,
                 };
                 let start = custom_calls.map(CustomCallSession::replayed);
-                match self.prepare_extension_call(
+                match self.prepare_extension_call_at(
+                    index,
                     (kind, &call),
                     &evaluation,
                     &stored_expressions,
@@ -2459,6 +2559,25 @@ impl Evaluator {
             reserved_owned_bytes: *reserved_owned_bytes,
             kept: attempt_kept,
         })
+    }
+
+    /// [`Self::prepare_extension_call`] for the call numbered `index` in its
+    /// expression's preparation order, which names a dynamic evaluation it
+    /// runs ([`Self::extension_path`]) the same in every attempt.
+    fn prepare_extension_call_at(
+        &mut self,
+        index: usize,
+        call: (ExtensionCallKind, &super::expression::FunctionCall),
+        evaluation: &ExtensionEvaluation<'_>,
+        stored_expressions: &HashSet<ExpandedName>,
+        budget: (&mut Meter, &mut usize),
+        unreached: bool,
+    ) -> Result<Option<(Value, Range<usize>, bool)>> {
+        self.extension_path.push(index);
+        let prepared =
+            self.prepare_extension_call(call, evaluation, stored_expressions, budget, unreached);
+        self.extension_path.pop();
+        prepared
     }
 
     /// Prepares an extension call `unreached` or not by the evaluation yet:

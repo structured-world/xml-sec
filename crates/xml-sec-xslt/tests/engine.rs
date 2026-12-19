@@ -9355,6 +9355,31 @@ fn xinclude_fallback_releases_failed_xpointer_parse_storage() {
     assert_eq!(result.serialized.bytes, b"4");
 }
 
+#[test]
+fn a_function_called_on_an_extensions_nodes_in_a_dynamic_evaluation_runs_once() {
+    // dyn:evaluate evaluates my:count(str:split(...)): the call suspends the
+    // evaluation for the function to run, and the retry builds the split's
+    // tokens again. The recorded call is still the one the retry makes, so
+    // the function runs once and its result is the count of the tokens.
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:str="http://exslt.org/strings" xmlns:dyn="http://exslt.org/dynamic" extension-element-prefixes="func dyn"><func:function name="my:count"><xsl:param name="n"/><xsl:message>called</xsl:message><func:result select="count($n)"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="dyn:evaluate(&quot;my:count(str:split('a b', ' '))&quot;)"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let source = Document::parse("<root/>", None).expect("source parses");
+    let reported = stylesheet.execute_reported(
+        &source,
+        &Parameters::new(),
+        ExecutionEnvironment::new(Arc::new(NoResolver)),
+        ExecutionOptions {
+            budget: execution_budget(1024),
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    let result = reported.outcome.expect("the evaluation completes");
+    assert_eq!(result.serialized.bytes, b"2");
+    assert_eq!(reported.usage.messages, 1, "the function ran once");
+}
+
 /// Serves `<d/>` for every URI and records the order of the reads.
 #[derive(Default)]
 struct OrderRecordingResolver {
