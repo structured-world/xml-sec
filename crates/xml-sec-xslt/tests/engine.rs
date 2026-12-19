@@ -9414,6 +9414,30 @@ fn a_function_called_on_an_extensions_nodes_in_a_dynamic_evaluation_runs_once() 
     assert_eq!(reported.usage.messages, 1, "the function ran once");
 }
 
+#[test]
+fn each_row_of_a_dynamic_map_builds_its_own_extension_values() {
+    // dyn:map evaluates str:split for each item: each row builds its own
+    // token, so the two rows give two distinct nodes.
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:str="http://exslt.org/strings" xmlns:dyn="http://exslt.org/dynamic" extension-element-prefixes="dyn"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(dyn:map(root/item, &quot;str:split(string(.), ' ')&quot;))"/>:<xsl:for-each select="dyn:map(root/item, &quot;str:split(string(.), ' ')&quot;)"><xsl:value-of select="."/></xsl:for-each></xsl:template></xsl:stylesheet>"#,
+    );
+    let source =
+        Document::parse("<root><item>a</item><item>b</item></root>", None).expect("source parses");
+    let result = stylesheet
+        .execute(
+            &source,
+            &Parameters::new(),
+            Arc::new(NoResolver),
+            ExecutionOptions {
+                budget: execution_budget(1024),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+        .expect("the map completes");
+    assert_eq!(result.serialized.bytes, b"2:ab");
+}
+
 /// Serves `<d/>` for every URI and records the order of the reads.
 #[derive(Default)]
 struct OrderRecordingResolver {
@@ -9478,6 +9502,50 @@ fn a_steps_groups_read_their_resources_in_one_order() {
     let first = order();
     for _ in 0..16 {
         assert_eq!(order(), first);
+    }
+}
+
+#[test]
+fn a_later_groups_failure_reads_nothing_an_earlier_group_queued() {
+    // The first g's predicate waits for r.xml, the second fails with a type
+    // error: the evaluation's outcome is that error, and the read queued
+    // before it is never made. Both layouts run, so one of them has the
+    // waiting group taken first whatever order the groups are taken in.
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(//g/i[(@h and document(@h)) or (@f and count(string(@f)))])"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let run = |xml: &str| {
+        let source = Document::parse(xml, None).expect("source parses");
+        let mut budget = execution_budget(4096);
+        budget.external_documents = 4;
+        let resolver = Arc::new(OrderRecordingResolver::default());
+        let outcome = stylesheet.execute(
+            &source,
+            &Parameters::new(),
+            resolver.clone(),
+            ExecutionOptions {
+                budget,
+                initial_mode: None,
+                initial_template: None,
+            },
+        );
+        let reads = resolver
+            .reads
+            .lock()
+            .expect("test resolver mutex is not poisoned")
+            .len();
+        (outcome.map(|result| result.serialized.bytes), reads)
+    };
+    // Without the failing group the read is made: the predicate reaches it.
+    let (outcome, reads) = run(r#"<root><g><i h="r.xml"/></g></root>"#);
+    assert_eq!((outcome.ok(), reads), (Some(b"1".to_vec()), 1));
+    for xml in [
+        r#"<root><g><i h="r.xml"/></g><g><i f="x"/></g></root>"#,
+        r#"<root><g><i f="x"/></g><g><i h="r.xml"/></g></root>"#,
+    ] {
+        let (outcome, reads) = run(xml);
+        assert!(outcome.is_err(), "the type error is the outcome: {xml}");
+        assert_eq!(reads, 0, "a failed evaluation reads nothing: {xml}");
     }
 }
 
@@ -9596,6 +9664,100 @@ fn a_failed_xinclude_expansion_returns_its_workspace() {
             SourceProcessing::XInclude,
         )
         .expect("each failed expansion returns its workspace");
+    assert_eq!(result.serialized.bytes, "0".repeat(40).as_bytes());
+}
+
+#[test]
+fn a_documents_namespace_scopes_past_the_workspace_report_the_runs_total() {
+    // ns.xml declares many long namespaces, which each child re-materializes
+    // with one more: the parser refuses its namespace scopes past what the
+    // run has left of its workspace. The refusal names the run's workspace,
+    // its limit and a total past it, as any workspace refusal does.
+    let declarations = (0..40).fold(String::new(), |mut out, index| {
+        write!(out, r#" xmlns:n{index}="urn:{}""#, "u".repeat(200)).expect("writing to a string");
+        out
+    });
+    let children = (0..400).fold(String::new(), |mut out, index| {
+        write!(out, r#"<c xmlns:z{index}="urn:z"/>"#).expect("writing to a string");
+        out
+    });
+    let resolver = Arc::new(MemoryResolver::default());
+    resolver.resources.lock().expect("resolver mutex").insert(
+        "ns.xml".into(),
+        format!("<root{declarations}>{children}</root>"),
+    );
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(document('ns.xml'))"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let source = Document::parse("<root/>", Some("memory:source.xml")).expect("source parses");
+    let mut budget = execution_budget(1024);
+    budget.external_documents = 4;
+    budget.owned_bytes = 1024 * 1024;
+    let limit = budget.owned_bytes;
+    let outcome = stylesheet.execute(
+        &source,
+        &Parameters::new(),
+        resolver,
+        ExecutionOptions {
+            budget,
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    match outcome {
+        Err(Error::Budget {
+            kind: BudgetKind::OwnedBytes,
+            limit: reported_limit,
+            actual,
+        }) => {
+            assert_eq!(reported_limit, limit);
+            assert!(actual > limit, "{actual} <= {limit}");
+        }
+        outcome => panic!("{:?}", outcome.map(drop)),
+    }
+}
+
+#[test]
+fn an_inclusion_whose_ids_collide_returns_its_copys_workspace() {
+    // dup.xml includes a.xml and b.xml, which declare the same xml:id: the
+    // second inclusion fails as its IDs merge, after its copy was charged,
+    // and dyn:evaluate recovers. The copy and its scratch go back each time,
+    // so repeated attempts fit the allowance one of them needs.
+    let resolver = Arc::new(MemoryResolver::default());
+    {
+        let mut resources = resolver.resources.lock().expect("resolver mutex");
+        resources.insert(
+            "dup.xml".into(),
+            r#"<doc xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="a.xml"/><xi:include href="b.xml"/></doc>"#.into(),
+        );
+        for name in ["a.xml", "b.xml"] {
+            resources.insert(
+                name.into(),
+                format!(r#"<part xml:id="same">{}</part>"#, "x".repeat(32 * 1024)),
+            );
+        }
+    }
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic" extension-element-prefixes="dyn"><xsl:output method="text"/><xsl:template match="/"><xsl:for-each select="root/i"><xsl:value-of select="count(dyn:evaluate(&quot;document('dup.xml')&quot;))"/></xsl:for-each></xsl:template></xsl:stylesheet>"#,
+    );
+    let source_xml = format!("<root>{}</root>", "<i/>".repeat(40));
+    let source = Document::parse(&source_xml, Some("memory:source.xml")).expect("source parses");
+    let mut budget = execution_budget(source_xml.len());
+    budget.external_documents = 512;
+    budget.owned_bytes = 1024 * 1024;
+    let result = stylesheet
+        .execute_with_source_processing(
+            &source,
+            &Parameters::new(),
+            resolver,
+            ExecutionOptions {
+                budget,
+                initial_mode: None,
+                initial_template: None,
+            },
+            SourceProcessing::XInclude,
+        )
+        .expect("each failed inclusion returns its workspace");
     assert_eq!(result.serialized.bytes, "0".repeat(40).as_bytes());
 }
 

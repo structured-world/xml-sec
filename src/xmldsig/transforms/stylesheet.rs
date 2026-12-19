@@ -117,10 +117,13 @@ pub enum StylesheetResource {
     /// The resource's octets; more than `most` refuses it.
     Found(Vec<u8>),
     /// The source has no such resource, or its read failed after
-    /// transferring `read` octets. Those octets count against the
-    /// operation's external-resource limits as a found resource's do, so
-    /// the operation ends once failing reads have transferred what the
-    /// limits allow; more than `most` refuses the resource as too long.
+    /// transferring `read` octets. Those octets are spent from the
+    /// operation's external-resource allowance as a found resource's are,
+    /// so later reads are offered less. Up to `most` the resource is only
+    /// missing (an empty `document()` node-set, an unavailable module) and
+    /// the operation goes on; more than `most` refuses the resource as too
+    /// long, and a read past what the allowance holds ends the operation's
+    /// external reads, which may still finish work needing no more of them.
     Missing {
         /// Octets transferred before the read failed.
         read: usize,

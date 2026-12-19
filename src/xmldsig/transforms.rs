@@ -664,7 +664,7 @@ impl TransformExecutionBudget {
 
     /// What the stylesheets run within this budget spent, which a decryption
     /// reports for its references.
-    #[cfg(all(feature = "xslt", feature = "xmlenc"))]
+    #[cfg(all(feature = "xslt", any(feature = "xmlenc", test)))]
     pub(crate) fn xslt_spent(&self) -> XsltUsage {
         self.xslt.spent()
     }

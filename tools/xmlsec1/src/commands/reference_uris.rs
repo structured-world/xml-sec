@@ -179,8 +179,8 @@ pub(super) fn with_verification_resources<R>(
 /// one from `mapped` (held to the URI limit when the map was read), or a
 /// local one from disk, either charged to `left`, the shared budget's
 /// remainder, since the lazy set keeps its own copy beside the map; `Err`
-/// with the octets transferred, which the core charges, for one past it, or
-/// a local file past `uri_most`. Each bound is checked on its own, so a file
+/// with the octets transferred, which `left` and the core both charge, for
+/// one past it, or a local file past `uri_most`. Each bound is checked on its own, so a file
 /// one octet past a smaller bound is never passed on under the larger limit
 /// `most` of the operation.
 fn fetch_with_budget(
@@ -198,10 +198,19 @@ fn fetch_with_budget(
         return Ok(bytes.clone());
     }
     let bound = uri_most.map_or(left.get(), |uri| uri.min(left.get()));
-    let bytes = read_local(key, most.min(bound), left.get())?;
+    // A failed or refused read moved its octets all the same: they are spent
+    // from the command's remainder, as a signing read's are, besides the
+    // core's charge to its own total. A read stops one octet past the
+    // remainder at most, which then is spent whole: stopping at zero is the
+    // rule, an exhausted remainder, not a masked overflow.
+    let spend = |transferred: usize| {
+        left.set(left.get().saturating_sub(transferred));
+        transferred
+    };
+    let bytes = read_local(key, most.min(bound), left.get()).map_err(spend)?;
     if bytes.len() > bound {
         // The read stopped one octet past the bound; those octets moved.
-        return Err(bytes.len());
+        return Err(spend(bytes.len()));
     }
     // A probe past `most` is refused by the operation and never kept, so it
     // is passed on uncharged for the core to report its typed size refusal.

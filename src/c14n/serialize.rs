@@ -2229,6 +2229,10 @@ mod tests {
                 r#"<b xml:base="../"></b>"#,
             ),
             (
+                r#"<a xml:base=".."><b xml:base=""/></a>"#,
+                r#"<b xml:base="../"></b>"#,
+            ),
+            (
                 r#"<a xml:base=".."><m xml:base="x/.."><b/></m></a>"#,
                 r#"<b xml:base="../"></b>"#,
             ),

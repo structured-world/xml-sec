@@ -1504,10 +1504,15 @@ pub(crate) struct Evaluator {
     node_base_uri_index_bytes: usize,
     dynamic_evaluation_depth: usize,
     /// The extension calls being prepared, each by its number in its
-    /// expression's preparation order, outermost first: the path naming the
-    /// dynamic evaluation one of them runs. Its length is bounded by the
+    /// expression's preparation order, followed by the number of the dynamic
+    /// evaluation it runs (a `dyn:map` runs one per row), outermost first:
+    /// the path naming a dynamic evaluation. Its length is bounded by the
     /// dynamic evaluations' recursion limit.
     extension_path: Vec<usize>,
+    /// For each extension call being prepared, the dynamic evaluations it
+    /// has run so far in this attempt, which every attempt runs in the same
+    /// order.
+    dynamic_evaluations_run: Vec<usize>,
     extension_deferral: ExtensionDeferral,
     process_xinclude: bool,
     whitespace: Arc<[(NameTest, bool, usize, usize)]>,
@@ -1690,6 +1695,7 @@ impl Evaluator {
             node_base_uri_index_bytes,
             dynamic_evaluation_depth: 0,
             extension_path: Vec::new(),
+            dynamic_evaluations_run: Vec::new(),
             extension_deferral: ExtensionDeferral::default(),
             process_xinclude: source_options.process_xinclude,
             whitespace: source_options.whitespace,
@@ -1969,7 +1975,9 @@ impl Evaluator {
                         // extension call, stopped the evaluation; it is
                         // resumed below and evaluated again. Requests an
                         // evaluation queued before another error ended it are
-                        // not a stop: that error is the outcome.
+                        // not a stop: that error is the outcome, and
+                        // `execute_cached_xpath` already dropped them with the
+                        // stop, so it is not resumed here.
                         Err(_)
                             if self.pending_document_requests.borrow().stopped
                                 || self.extension_deferral.reached.get().is_some() =>
@@ -2574,8 +2582,10 @@ impl Evaluator {
         unreached: bool,
     ) -> Result<Option<(Value, Range<usize>, bool)>> {
         self.extension_path.push(index);
+        self.dynamic_evaluations_run.push(0);
         let prepared =
             self.prepare_extension_call(call, evaluation, stored_expressions, budget, unreached);
+        self.dynamic_evaluations_run.pop();
         self.extension_path.pop();
         prepared
     }
@@ -3227,6 +3237,15 @@ impl Evaluator {
         custom_calls: Option<&CustomCallSession>,
     ) -> Result<XPathValue> {
         validate_dynamic_expression(&expression.source, &expression.namespaces)?;
+        // Numbered among the dynamic evaluations the extension call being
+        // prepared runs, so each row of a dyn:map keeps progress of its own.
+        let number = self.dynamic_evaluations_run.last_mut().map_or(0, |run| {
+            let number = *run;
+            // At most one per row of a node-set held in memory.
+            *run += 1;
+            number
+        });
+        self.extension_path.push(number);
         self.dynamic_evaluation_depth = self.dynamic_evaluation_depth.saturating_add(1);
         let depth = self.dynamic_evaluation_depth;
         let result = meter.recursion(depth.saturating_mul(32)).and_then(|()| {
@@ -3241,6 +3260,7 @@ impl Evaluator {
             )
         });
         self.dynamic_evaluation_depth -= 1;
+        self.extension_path.pop();
         result
     }
 
@@ -5835,12 +5855,14 @@ struct XIncludeTraversal<'a> {
     chain: &'a mut XIncludeChain,
 }
 
-/// `error` from a resolver, in the run's units: a read refused past the
-/// workspace it was offered reports the octets of that read alone, so it is
-/// charged to the run, whose refusal names the run's total and limit.
+/// `error` from a resolver or a parser, in the run's units: a read or a
+/// parse refused past the workspace it was offered (its own storage, or its
+/// namespace scopes, offered from the same remainder) reports the octets of
+/// that read alone, so it is charged to the run, whose refusal names the
+/// run's total and limit.
 fn workspace_refusal(error: Error, meter: &mut Meter) -> Error {
     if let Error::Budget {
-        kind: BudgetKind::OwnedBytes,
+        kind: BudgetKind::OwnedBytes | BudgetKind::NamespaceScopeBytes,
         actual,
         ..
     } = error
@@ -5991,7 +6013,41 @@ impl XIncludeOutput<'_> {
             BudgetKind::OwnedBytes,
             copied_bytes.saturating_add(remap_bytes),
         )?;
-        let mut included_mapping = HashMap::with_capacity(included_nodes);
+        let copied = self.copy_included(included, target_parent, meter);
+        if let Err(error) = copied {
+            // The output is dropped with the inclusion: its copy, the copy's
+            // scratch and the included document's own reservations go back.
+            meter.release_owned_bytes(
+                copied_bytes
+                    .saturating_add(remap_bytes)
+                    .saturating_add(included.retained_owned_bytes),
+            );
+            return Err(error);
+        }
+        let disposable_bytes = included
+            .retained_owned_bytes
+            .saturating_sub(included.retained_namespace_bytes);
+        meter.release_owned_bytes(remap_bytes.saturating_add(disposable_bytes));
+        *self.retained_owned_bytes = self
+            .retained_owned_bytes
+            .saturating_add(copied_bytes)
+            .saturating_add(included.retained_namespace_bytes);
+        *self.retained_namespace_bytes = self
+            .retained_namespace_bytes
+            .saturating_add(included.retained_namespace_bytes);
+        Ok(())
+    }
+
+    /// Copies `included` under `target_parent` and merges its IDs and
+    /// unparsed entities into the output, within the reservation
+    /// [`Self::append_xml`] made for it.
+    fn copy_included(
+        &mut self,
+        included: &ExpandedXIncludeDocument,
+        target_parent: NodeId,
+        meter: &mut Meter,
+    ) -> Result<()> {
+        let mut included_mapping = HashMap::with_capacity(included.document.node_count());
         if let Some(root) = included.document.node(included.document.root()) {
             for child in root.children.iter().copied() {
                 let target = self.document.append_subtree_from(
@@ -6015,19 +6071,7 @@ impl XIncludeOutput<'_> {
         self.document
             .remap_ids_from(&included.document, &included_mapping)?;
         self.document
-            .merge_unparsed_entities_from(&included.document, self.document.root())?;
-        let disposable_bytes = included
-            .retained_owned_bytes
-            .saturating_sub(included.retained_namespace_bytes);
-        meter.release_owned_bytes(remap_bytes.saturating_add(disposable_bytes));
-        *self.retained_owned_bytes = self
-            .retained_owned_bytes
-            .saturating_add(copied_bytes)
-            .saturating_add(included.retained_namespace_bytes);
-        *self.retained_namespace_bytes = self
-            .retained_namespace_bytes
-            .saturating_add(included.retained_namespace_bytes);
-        Ok(())
+            .merge_unparsed_entities_from(&included.document, self.document.root())
     }
 }
 

@@ -542,7 +542,11 @@ fn resolve_under_schemeless_base_in<S: Scratch>(
         let path = normalized_path_in(ref_path, (true, false), merge, scratch)?;
         return match network_base {
             Some((authority, _)) => scratch.text(&["//", authority, path.view()?, ref_suffix]),
-            None => scratch.text(&[schemeless_path_lead(path.view()?), path.view()?, ref_suffix]),
+            None => scratch.text(&[
+                schemeless_path_lead(path.view()?, scratch)?,
+                path.view()?,
+                ref_suffix,
+            ]),
         };
     }
     let (base_path, authority) = match network_base {
@@ -559,7 +563,7 @@ fn resolve_under_schemeless_base_in<S: Scratch>(
     match authority {
         Some(authority) => scratch.text(&["//", authority, cleaned.view()?, ref_suffix]),
         None => scratch.text(&[
-            schemeless_path_lead(cleaned.view()?),
+            schemeless_path_lead(cleaned.view()?, scratch)?,
             cleaned.view()?,
             ref_suffix,
         ]),
@@ -579,14 +583,20 @@ fn resolve_uri_in<S: Scratch>(
     // The C14N 1.1 join ignores the reference's fragment: "After parsing R
     // set R.fragment = null" (C14N 1.1 section 2.4).
     let reference = match merge {
-        UriMerge::C14nJoin => reference
-            .split_once('#')
-            .map_or(reference, |(kept, _)| kept),
+        UriMerge::C14nJoin => {
+            scratch.charge(reference.len())?;
+            reference
+                .split_once('#')
+                .map_or(reference, |(kept, _)| kept)
+        }
         UriMerge::Resolution => reference,
     };
     // Empty reference → base URI
     if reference.is_empty() {
-        return scratch.text(&[base]);
+        return match merge {
+            UriMerge::Resolution => scratch.text(&[base]),
+            UriMerge::C14nJoin => c14n_join_empty_in(base, scratch),
+        };
     }
 
     // A scheme-bearing reference supplies every target component, but RFC 3986
@@ -824,6 +834,24 @@ fn collapsed_dot_segments_in<S: Scratch>(
 /// joining reads a trailing `..` segment as `../` (C14N 1.1 section 2.4),
 /// so the reference merges after it rather than replacing it. `None` when
 /// the base stands as written.
+/// The C14N 1.1 join of an empty reference: the base's path and query, its
+/// fragment dropped (the target takes the reference's, which the join
+/// cleared; RFC 3986 section 5.2.2, C14N 1.1 section 2.4), a path ending in
+/// ".." read as "../" as for any other join.
+fn c14n_join_empty_in<S: Scratch>(base: &str, scratch: &S) -> Result<S::Text, C14nError> {
+    scratch.charge(base.len().saturating_mul(2))?;
+    let without_fragment = base.split_once('#').map_or(base, |(kept, _)| kept);
+    let (path, query) = without_fragment
+        .find('?')
+        .map_or((without_fragment, ""), |at| without_fragment.split_at(at));
+    let directory = if path == ".." || path.ends_with("/..") {
+        "/"
+    } else {
+        ""
+    };
+    scratch.text(&[path, directory, query])
+}
+
 fn joined_base_in<S: Scratch>(
     base: &str,
     merge: UriMerge,
@@ -845,14 +873,15 @@ fn path_lead(path: &str) -> &'static str {
 
 /// [`path_lead`] for a reference written without a scheme: a relative path
 /// whose first segment holds a colon would read as one, so it is written
-/// after "./" (RFC 3986 section 4.2).
-fn schemeless_path_lead(path: &str) -> &'static str {
+/// after "./" (RFC 3986 section 4.2). Charges the scans of `path` it makes.
+fn schemeless_path_lead<S: Scratch>(path: &str, scratch: &S) -> Result<&'static str, C14nError> {
+    scratch.charge(path.len().saturating_mul(2))?;
     let first = path.split('/').next().unwrap_or(path);
-    if first.contains(':') {
+    Ok(if first.contains(':') {
         "./"
     } else {
         path_lead(path)
-    }
+    })
 }
 
 /// Split a reference into (path, suffix) where suffix is `?query#fragment`
@@ -1082,6 +1111,13 @@ mod tests {
         assert_eq!(c14n_join("a/", "#part"), "a/");
         assert_eq!(c14n_join("http://ex/a/", "..#part"), "http://ex/");
         assert_eq!(c14n_join("a/", "b?q#part"), "a/b?q");
+        // An empty reference takes the base's path and query, not its
+        // fragment (RFC 3986 section 5.2.2), and a base ending in ".."
+        // still reads as "../".
+        assert_eq!(c14n_join("a/#old", "#new"), "a/");
+        assert_eq!(c14n_join("a/?q#old", ""), "a/?q");
+        assert_eq!(c14n_join("..", ""), "../");
+        assert_eq!(c14n_join("x/..#old", ""), "x/../");
         // A relative path whose first segment holds a colon would read as
         // a scheme, so it is written after "./" (RFC 3986 section 4.2).
         assert_eq!(c14n_join("a//", "../b:c"), "./b:c");

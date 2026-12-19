@@ -1092,17 +1092,34 @@ where
     }
 }
 
-/// The most comparisons sorting `count` items takes: one per item and level,
-/// `count * ceil(log2(count))`, at most the largest count.
-fn sort_comparisons(count: usize) -> usize {
-    // ceil(log2(count)): the exponent of the next power of two.
-    let levels = count
-        .checked_next_power_of_two()
-        .map_or(usize::BITS, usize::trailing_zeros);
-    // A count of items held in memory times at most the word size in bits
-    // can overflow only for counts no allocation reaches; the charge then
-    // refuses the sort whatever it names.
-    count.saturating_mul(levels as usize)
+/// Sorts `items` and returns the work its comparisons did, counted as they
+/// are made: `cost` of each pair compared. The standard sort documents no
+/// exact comparison count, so the work is counted rather than bounded.
+fn sort_counting<T: Ord>(items: &mut [T], cost: impl Fn(&T, &T) -> usize) -> usize {
+    let work = core::cell::Cell::new(0usize);
+    items.sort_unstable_by(|left, right| {
+        // A sort makes O(n log n) comparisons of items held in memory, each
+        // costing at most their text: far below the address space.
+        work.set(work.get() + cost(left, right));
+        left.cmp(right)
+    });
+    work.get()
+}
+
+/// What comparing two nodes reads: their identities, and for two namespace
+/// nodes their prefixes and URIs up to the shorter of each.
+fn node_comparison_cost(
+    left: &crate::nodeset::Node<'_>,
+    right: &crate::nodeset::Node<'_>,
+) -> usize {
+    use crate::nodeset::Node;
+    match (left, right) {
+        (Node::Namespace(left), Node::Namespace(right)) => {
+            1 + left.prefix().len().min(right.prefix().len())
+                + left.uri().len().min(right.uri().len())
+        }
+        _ => 1,
+    }
 }
 
 fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
@@ -1159,11 +1176,10 @@ fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
         for node in runtime.nodes(starting_nodes).context(FunctionEvaluation)? {
             groups.push(node).context(FunctionEvaluation)?;
         }
-        // At most one identity comparison per group and level of the sort.
-        context
-            .charge_work(sort_comparisons(groups.len()))
-            .context(FunctionEvaluation)?;
-        groups.sort_unstable();
+        // Charged by the comparisons the sort made, which read a namespace
+        // node's text, not by a bound on their number.
+        let work = sort_counting(&mut groups, |left, right| node_comparison_cost(left, right));
+        context.charge_work(work).context(FunctionEvaluation)?;
         for node in groups.iter().copied() {
             group(node)?;
         }
@@ -1445,6 +1461,21 @@ impl<R: crate::runtime::Runtime> Expression for ArenaExpression<'_, '_, R> {
     reason = "the fixture expressions parse and fit their budgets; a refusal is the test's failure"
 )]
 mod test {
+    #[test]
+    fn a_counted_sort_charges_every_comparison_it_makes() {
+        // The ranks below take more comparisons than n * ceil(log2 n) = 24:
+        // the sort is charged what it did, counted independently here.
+        let mut ranks = [5, 7, 6, 4, 3, 0, 2, 1];
+        let made = core::cell::Cell::new(0usize);
+        let work = super::sort_counting(&mut ranks, |_, _| {
+            made.set(made.get() + 1);
+            1
+        });
+        assert_eq!(ranks, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(work, made.get());
+        assert!(work > 24, "{work}");
+    }
+
     #[cfg(feature = "embedded")]
     #[test]
     fn current_predicate_compacts_original_slots_without_a_second_allocation() {

@@ -724,6 +724,10 @@ pub(crate) struct Reservation {
     /// The supplied resources read so far, whose octets the operation charged:
     /// a later part that reserves the bytes again leaves these out.
     released: alloc::collections::BTreeSet<String>,
+    /// The supplied resources earlier parts read, taken on from them: not
+    /// this part's reads, yet carried on with them, so a part continuing
+    /// from this one leaves them out too.
+    read_earlier: alloc::collections::BTreeSet<String>,
 }
 
 #[cfg(feature = "std")]
@@ -745,6 +749,7 @@ impl Reservation {
             reserved,
             pending,
             released: alloc::collections::BTreeSet::new(),
+            read_earlier: alloc::collections::BTreeSet::new(),
         }
     }
 
@@ -777,13 +782,17 @@ impl Reservation {
     /// Leaves out every resource `earlier`, an earlier part of the
     /// operation, read: their octets were charged there, so this part does
     /// not reserve them again. They are not this part's reads, so they are
-    /// not recorded as its own: what it hands on is what it read.
+    /// not recorded as its own: what it hands on as its reads is what it
+    /// read. A part continuing from this one leaves them out as well.
     #[cfg(any(feature = "xmldsig-sign", feature = "xslt"))]
     pub(crate) fn leave_out_read_in(&mut self, earlier: &Self) {
-        for key in &earlier.released {
+        for key in earlier.released.iter().chain(&earlier.read_earlier) {
             if let Some(length) = self.pending.remove(key) {
                 // As in `release`, the remainder only shrinks toward zero.
                 self.reserved = self.reserved.saturating_sub(length);
+            }
+            if !self.released.contains(key) && !self.read_earlier.contains(key) {
+                self.read_earlier.insert(key.clone());
             }
         }
     }
@@ -3360,6 +3369,37 @@ mod tests {
             .with_external_resource_limits(8, 10)
             .with_lazy_external_resources(&resources);
         assert_eq!(resolver.external_resource_budget().stylesheet_room(), 7);
+    }
+
+    // A chain's usage carries every supplied resource the operation read,
+    // the earlier parts' reads it took on included: a third part continuing
+    // from the second's usage reserves neither resource again.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn a_chains_usage_carries_the_reads_it_took_on() {
+        let supplied = BTreeMap::from([
+            ("urn:key".to_owned(), vec![0; 6]),
+            ("urn:payload".to_owned(), vec![0; 4]),
+        ]);
+        let first = super::super::SuppliedReservation::reserving(&supplied);
+        first.release("urn:key");
+        let fetch = |uri: &str, _: usize| supplied.get(uri).cloned().ok_or(0);
+        let doc = Document::parse("<root/>").unwrap();
+        let second_set = LazyExternalResources::new(["urn:payload".to_owned()], &fetch)
+            .with_supplied(&supplied)
+            .with_supplied_read_in(&first);
+        let second = UriReferenceResolver::new(&doc)
+            .with_external_resource_limits(16, 32)
+            .with_lazy_external_resources(&second_set);
+        second.dereference("urn:payload").expect("the payload fits");
+        let usage = second.chain_usage();
+        let third_set = LazyExternalResources::new(["urn:payload".to_owned()], &fetch)
+            .with_supplied(&supplied)
+            .with_supplied_read_in(&usage.supplied_reservation);
+        let third = UriReferenceResolver::new(&doc)
+            .with_external_resource_limits(16, 32)
+            .with_lazy_external_resources(&third_set);
+        assert_eq!(third.external_resource_budget().stylesheet_room(), 32);
     }
 
     // A lazy set that declares no supplied bytes replacing a resource map

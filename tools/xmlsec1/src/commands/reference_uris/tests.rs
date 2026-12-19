@@ -234,12 +234,12 @@ fn local_files_share_the_external_material_budget() {
     assert_eq!(fetch(&key).map(|b| b.len()), Ok(10));
     assert_eq!(left.get(), 5);
     // The read stops one octet past the five left, and reports those six
-    // octets for the core to charge.
+    // octets for the core to charge; they moved, so the remainder is spent.
     assert_eq!(fetch(&key), Err(6));
-    assert_eq!(left.get(), 5);
-    // Six mapped octets do not fit in the five left; nothing was moved.
+    assert_eq!(left.get(), 0);
+    // Six mapped octets do not fit in what is left; nothing was moved.
     assert_eq!(fetch("urn:m"), Err(0));
-    assert_eq!(left.get(), 5);
+    assert_eq!(left.get(), 0);
     left.set(8);
     assert_eq!(fetch("urn:m").as_deref(), Ok(&b"mapped"[..]));
     assert_eq!(left.get(), 2);
@@ -271,7 +271,8 @@ fn a_local_file_is_held_to_the_uri_read_limit() {
     // local file is unavailable, as a mapped one is left out, even though
     // the budget and the operation's limit would take it. The read stops one
     // octet past the four and reports those five octets, which the core
-    // charges to the operation, so a later Reference cannot use them.
+    // charges to the operation and the command to its own remainder, so a
+    // later Reference cannot use them.
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("part.xml");
     std::fs::write(&file, b"0123456789").unwrap();
@@ -282,10 +283,33 @@ fn a_local_file_is_held_to_the_uri_read_limit() {
         fetch_with_budget((&mapped, &left, Some(4)), &key, 1 << 20),
         Err(5)
     );
-    assert_eq!(left.get(), 1 << 20);
+    assert_eq!(left.get(), (1 << 20) - 5);
     assert_eq!(
         fetch_with_budget((&mapped, &left, Some(10)), &key, 1 << 20).map(|b| b.len()),
         Ok(10)
+    );
+}
+
+#[test]
+fn a_failed_verification_read_spends_the_commands_remainder() {
+    // Ten octets are left and one URI may give six: a seven-octet file is
+    // refused after its read moved seven octets, which leaves three, so a
+    // five-octet file no longer fits.
+    let directory = tempfile::tempdir().unwrap();
+    let long = directory.path().join("long.xml");
+    std::fs::write(&long, b"0123456").unwrap();
+    let short = directory.path().join("short.xml");
+    std::fs::write(&short, b"01234").unwrap();
+    let mapped = std::collections::BTreeMap::new();
+    let left = std::cell::Cell::new(10);
+    assert_eq!(
+        fetch_with_budget((&mapped, &left, Some(6)), &file_uri(&long), 1 << 20),
+        Err(7)
+    );
+    assert_eq!(left.get(), 3);
+    assert!(
+        fetch_with_budget((&mapped, &left, Some(6)), &file_uri(&short), 1 << 20).is_err(),
+        "the command's remainder no longer holds the file"
     );
 }
 
