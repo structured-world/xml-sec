@@ -174,6 +174,12 @@ pub(crate) fn resolved_uri_bound(base: Option<&str>, reference: &str) -> Option<
         .checked_mul(3)
 }
 
+/// Whether [`resolve_uri_reference`] reads the base to resolve `reference`:
+/// an absolute URI is its own target, and its resolution parses it alone.
+pub(crate) fn resolution_reads_base(reference: &str) -> bool {
+    url::Url::parse(reference).is_err()
+}
+
 pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> String {
     // A parsed URL hands over its serialization rather than a copy of it, so
     // no more than the parsed base and the result are live at once.

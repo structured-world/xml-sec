@@ -2195,6 +2195,49 @@ mod tests {
     }
 
     #[test]
+    fn c14n11_reads_an_omitted_parent_base_ending_in_dot_dot_as_a_directory() {
+        // C14N 1.1 section 2.4 reads a base ending in ".." as "../" before
+        // the join, so `x/..` under an omitted `..` leaves "../", whether the
+        // selected element declares it or only inherits it.
+        for (xml, expected) in [
+            (
+                r#"<a xml:base=".."><b xml:base="x/.."/></a>"#,
+                r#"<b xml:base="../"></b>"#,
+            ),
+            (
+                r#"<a xml:base=".."><m xml:base="x/.."><b/></m></a>"#,
+                r#"<b xml:base="../"></b>"#,
+            ),
+        ] {
+            let doc = Document::parse(xml).unwrap();
+            let b = doc
+                .root_element()
+                .descendants()
+                .find(|node| node.has_tag_name("b"))
+                .unwrap();
+            let visibility = HiddenXmlBaseVisibility {
+                included: HashSet::from([b.id()]),
+                hidden_base_owner: doc.root_element().id(),
+            };
+            let mut out = Vec::new();
+            serialize_canonical_visible_with_position(
+                &doc,
+                Some(&visibility),
+                false,
+                &InclusiveNsRenderer,
+                C14nConfig {
+                    inherit_xml_attrs: true,
+                    fixup_xml_base: true,
+                },
+                None,
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), expected, "{xml}");
+        }
+    }
+
+    #[test]
     fn c14n11_inherits_hidden_base_past_selected_owner() {
         // Unlike the fixup case above, d has no base of its own. Its inherited
         // base must still cross selected b because b's base attribute is hidden.

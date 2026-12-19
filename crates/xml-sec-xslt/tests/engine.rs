@@ -352,9 +352,9 @@ fn resolving_unparsed_entity_uris_is_parser_work() {
     }
     let xml = format!(r#"<!DOCTYPE r [<!NOTATION n SYSTEM "urn:n">{declarations}]><r/>"#);
     let work = |base: &str| {
-        Document::parse_with_budget_reported(&xml, Some(base), unbounded)
-            .usage
-            .parse_work_bytes
+        let reported = Document::parse_with_budget_reported(&xml, Some(base), unbounded);
+        assert!(reported.outcome.is_ok(), "the document parses");
+        reported.usage.parse_work_bytes
     };
     let short = "https://example.test/";
     let long = format!("https://example.test/{}", "d/".repeat(512));
@@ -365,6 +365,38 @@ fn resolving_unparsed_entity_uris_is_parser_work() {
         "{long_work} < {short_work} + {}",
         256 * extra
     );
+}
+
+#[test]
+fn an_absolute_unparsed_entity_uri_reads_no_base() {
+    // An absolute system identifier is its own target: resolving it reads
+    // no base, so a longer document base costs it no more parser work.
+    let unbounded = ParseBudget::new(
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+        usize::MAX,
+    )
+    .with_owned_bytes(usize::MAX);
+    let mut declarations = String::new();
+    for index in 0..256 {
+        write!(
+            declarations,
+            r#"<!ENTITY u{index:04} SYSTEM "https://example.test/e{index:04}.png" NDATA n>"#
+        )
+        .expect("writing to String cannot fail");
+    }
+    let xml = format!(r#"<!DOCTYPE r [<!NOTATION n SYSTEM "urn:n">{declarations}]><r/>"#);
+    let work = |base: &str| {
+        let reported = Document::parse_with_budget_reported(&xml, Some(base), unbounded);
+        assert!(reported.outcome.is_ok(), "the document parses");
+        reported.usage.parse_work_bytes
+    };
+    let short = work("https://example.test/");
+    let long = work(&format!("https://example.test/{}", "d/".repeat(512)));
+    assert!(long < short + 256 * 512, "{long} vs {short}");
 }
 
 #[test]
@@ -673,6 +705,86 @@ fn classifying_a_literal_base_charges_each_version_search() {
         "{braced} < {plain} + {}",
         DEPTH * DEPTH / 2
     );
+}
+
+#[test]
+fn classifying_a_literal_base_charges_each_version_it_parses() {
+    // Each of 64 nested declarations searches up to the stylesheet's version
+    // and parses its text: a version 4000 characters longer costs at least
+    // 64 * 4000 more parse work for the one braced xml:base it classifies.
+    const DECLARATIONS: usize = 64;
+    let stylesheet = |version: &str| {
+        format!(
+            r#"<xsl:stylesheet version="{version}" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:p" xmlns:q="urn:q"><xsl:template name="t">{}<p:x xml:base="{{'dir/'}}"/>{}</xsl:template></xsl:stylesheet>"#,
+            r#"<r xsl:extension-element-prefixes="q">"#.repeat(DECLARATIONS),
+            "</r>".repeat(DECLARATIONS)
+        )
+    };
+    let least_parse_work = |xml: &str| {
+        let compiles = |parse_work_bytes| {
+            let mut budget = CompileBudget::new(1 << 22, 8, 1024, 1 << 26);
+            budget.parse_work_bytes = parse_work_bytes;
+            Compiler::new(Arc::new(NoResolver), budget)
+                .compile(xml, Some("https://example.test/style.xsl"))
+                .map(drop)
+        };
+        let (mut refused, mut fits) = (0usize, 1usize << 26);
+        compiles(fits).expect("the stylesheet compiles with room");
+        while refused + 1 < fits {
+            let candidate = refused + (fits - refused) / 2;
+            match compiles(candidate) {
+                Ok(()) => fits = candidate,
+                Err(Error::Budget { .. }) => refused = candidate,
+                Err(error) => panic!("{candidate}: {error:?}"),
+            }
+        }
+        fits
+    };
+    let short = least_parse_work(&stylesheet("1.0"));
+    let long = least_parse_work(&stylesheet(&format!("1.0{}", "0".repeat(4000))));
+    assert!(
+        long >= short + DECLARATIONS * 4000,
+        "{long} < {short} + {}",
+        DECLARATIONS * 4000
+    );
+}
+
+#[test]
+fn classifying_a_literal_base_charges_only_the_lists_it_reads() {
+    // An unqualified extension-element-prefixes on an element outside the
+    // XSLT namespace is no declaration (XSLT 1.0 section 14.1): classifying
+    // the braced xml:base values under it does not read it, so it costs no
+    // more parse work than an attribute of another name and the same length.
+    let stylesheet = |attribute: &str| {
+        format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:p" xmlns:q="urn:q" extension-element-prefixes="q"><xsl:template name="t"><r {attribute}="{}">{}</r></xsl:template></xsl:stylesheet>"#,
+            "q ".repeat(4096),
+            r#"<p:x xml:base="{'dir/'}"/>"#.repeat(64)
+        )
+    };
+    let least_parse_work = |xml: &str| {
+        let compiles = |parse_work_bytes| {
+            let mut budget = CompileBudget::new(1 << 22, 8, 1024, 1 << 26);
+            budget.parse_work_bytes = parse_work_bytes;
+            Compiler::new(Arc::new(NoResolver), budget)
+                .compile(xml, Some("https://example.test/style.xsl"))
+                .map(drop)
+        };
+        let (mut refused, mut fits) = (0usize, 1usize << 26);
+        compiles(fits).expect("the stylesheet compiles with room");
+        while refused + 1 < fits {
+            let candidate = refused + (fits - refused) / 2;
+            match compiles(candidate) {
+                Ok(()) => fits = candidate,
+                Err(Error::Budget { .. }) => refused = candidate,
+                Err(error) => panic!("{candidate}: {error:?}"),
+            }
+        }
+        fits
+    };
+    let unread = least_parse_work(&stylesheet("extension-element-prefixes"));
+    let other = least_parse_work(&stylesheet("other-attribute-nameXXXXX"));
+    assert!(unread <= other + 1024, "{unread} vs {other}");
 }
 
 #[test]

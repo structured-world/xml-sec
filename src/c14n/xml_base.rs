@@ -570,14 +570,14 @@ fn resolve_uri_in<S: Scratch>(
         scratch.charge(reference.len().saturating_mul(2))?;
         let (ref_path, ref_suffix) = split_path_suffix(reference);
         if let Some((authority, path)) = parse_network_path(ref_path) {
-            let path = remove_dot_segments_in(path, (true, false), scratch)?;
+            let path = normalized_path_in(path, (true, false), merge, scratch)?;
             return scratch.text(&["//", authority, path.view()?, ref_suffix]);
         }
         scratch.charge(base.len().saturating_mul(2))?;
         let (base_path_with_authority, _) = split_path_suffix(base);
         let network_base = parse_network_path(base_path_with_authority);
         if ref_path.starts_with('/') {
-            let path = remove_dot_segments_in(ref_path, (true, false), scratch)?;
+            let path = normalized_path_in(ref_path, (true, false), merge, scratch)?;
             return match network_base {
                 Some((authority, _)) => scratch.text(&["//", authority, path.view()?, ref_suffix]),
                 None => scratch.text(&[path_lead(path.view()?), path.view()?, ref_suffix]),
@@ -587,8 +587,13 @@ fn resolve_uri_in<S: Scratch>(
             Some((authority, path)) => (path, Some(authority)),
             None => (base_path_with_authority, None),
         };
+        let joined = joined_base_in(base_path, merge, scratch)?;
+        let base_path = match &joined {
+            Some(joined) => joined.view()?,
+            None => base_path,
+        };
         let merged = merge_paths_in(base_path, ref_path, authority.is_some(), scratch)?;
-        let cleaned = remove_dot_segments_in(merged.view()?, (true, false), scratch)?;
+        let cleaned = normalized_path_in(merged.view()?, (true, false), merge, scratch)?;
         return match authority {
             Some(authority) => scratch.text(&["//", authority, cleaned.view()?, ref_suffix]),
             None => scratch.text(&[path_lead(cleaned.view()?), cleaned.view()?, ref_suffix]),
@@ -617,7 +622,7 @@ fn resolve_uri_in<S: Scratch>(
             }
         }
         let new_authority = &rest[..auth_end];
-        let new_path = remove_dot_segments_in(&rest[auth_end..], (true, false), scratch)?;
+        let new_path = normalized_path_in(&rest[auth_end..], (true, false), merge, scratch)?;
         return recompose_in(
             scheme,
             Some(new_authority),
@@ -629,7 +634,7 @@ fn resolve_uri_in<S: Scratch>(
 
     // Reference starts with / → absolute path
     if ref_path.starts_with('/') {
-        let cleaned = remove_dot_segments_in(ref_path, (true, false), scratch)?;
+        let cleaned = normalized_path_in(ref_path, (true, false), merge, scratch)?;
         return recompose_in(scheme, authority, cleaned.view()?, ref_suffix, scratch);
     }
 
@@ -637,12 +642,17 @@ fn resolve_uri_in<S: Scratch>(
     // base_path first, since merge operates on the path component only).
     scratch.charge(base_path.len().saturating_mul(2))?;
     let clean_base_path = strip_query_fragment(base_path);
+    let joined = joined_base_in(clean_base_path, merge, scratch)?;
+    let clean_base_path = match &joined {
+        Some(joined) => joined.view()?,
+        None => clean_base_path,
+    };
     let merged = merge_paths_in(clean_base_path, ref_path, authority.is_some(), scratch)?;
     // A base with a scheme makes the merged path final, so `a/..` keeps its
     // slash (section 5.2.4). A resolution drops the parents above its start;
     // the C14N 1.1 joining keeps them (C14N 1.1 section 2.4).
     let keep_parents = merge == UriMerge::C14nJoin;
-    let cleaned = remove_dot_segments_in(merged.view()?, (keep_parents, true), scratch)?;
+    let cleaned = normalized_path_in(merged.view()?, (keep_parents, true), merge, scratch)?;
     recompose_in(scheme, authority, cleaned.view()?, ref_suffix, scratch)
 }
 
@@ -733,6 +743,55 @@ fn recompose_in<S: Scratch>(
         Some(auth) => scratch.text(&[scheme, "://", auth, path, suffix]),
         None => scratch.text(&[scheme, ":", path_lead(path), path, suffix]),
     }
+}
+
+/// `path` with its dot segments removed for `merge` (RFC 3986 section
+/// 5.2.4, `flags` as [`remove_dot_segments_in`] takes them). The C14N 1.1
+/// joining first replaces each run of `/` with a single `/` (C14N 1.1
+/// section 2.4).
+fn normalized_path_in<S: Scratch>(
+    path: &str,
+    flags: (bool, bool),
+    merge: UriMerge,
+    scratch: &S,
+) -> Result<S::Text, C14nError> {
+    if merge != UriMerge::C14nJoin || !path.contains("//") {
+        return remove_dot_segments_in(path, flags, scratch);
+    }
+    scratch.charge(path.len())?;
+    let mut collapsed = scratch.builder();
+    collapsed.reserve(path.len())?;
+    if path.starts_with('/') {
+        collapsed.append("/")?;
+    }
+    let mut segments = 0usize;
+    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+        if segments > 0 {
+            collapsed.append("/")?;
+        }
+        collapsed.append(segment)?;
+        segments += 1;
+    }
+    if segments > 0 && path.ends_with('/') {
+        collapsed.append("/")?;
+    }
+    let collapsed = collapsed.finish()?;
+    remove_dot_segments_in(collapsed.view()?, flags, scratch)
+}
+
+/// The base path `base` a `merge` joins a reference under: the C14N 1.1
+/// joining reads a trailing `..` segment as `../` (C14N 1.1 section 2.4),
+/// so the reference merges after it rather than replacing it. `None` when
+/// the base stands as written.
+fn joined_base_in<S: Scratch>(
+    base: &str,
+    merge: UriMerge,
+    scratch: &S,
+) -> Result<Option<S::Text>, C14nError> {
+    if merge == UriMerge::C14nJoin && (base == ".." || base.ends_with("/..")) {
+        return scratch.text(&[base, "/"]).map(Some);
+    }
+    Ok(None)
 }
 
 /// What a path without an authority is written after: a path cannot begin
@@ -920,6 +979,36 @@ mod tests {
             resolve_uri("http://a.com/b", "http://other.com/c"),
             "http://other.com/c"
         );
+    }
+
+    /// The C14N 1.1 joining of `reference` under `base`.
+    #[expect(
+        clippy::expect_used,
+        reason = "native scratch storage is unmetered, so the join cannot be refused"
+    )]
+    fn c14n_join(base: &str, reference: &str) -> String {
+        resolve_uri_in(base, reference, UriMerge::C14nJoin, &Native)
+            .expect("native storage")
+            .view()
+            .expect("native storage")
+            .to_owned()
+    }
+
+    #[test]
+    fn the_c14n_join_follows_its_modified_rfc_3986_steps() {
+        // C14N 1.1 section 2.4 modifies RFC 3986: a base ending in ".." is
+        // read as "../", the merge keeps leading "../" segments, collapses
+        // runs of "/" into one and ends a trailing ".." with "/". The
+        // expected values are the specification's own examples.
+        assert_eq!(c14n_join("..", ".."), "../../");
+        assert_eq!(c14n_join("../", "../"), "../../");
+        assert_eq!(c14n_join("abc/", "../"), "");
+        assert_eq!(c14n_join("..", "x/.."), "../");
+        assert_eq!(
+            c14n_join("", "no/..//.///pseudo-netpath/seg/file.ext"),
+            "pseudo-netpath/seg/file.ext"
+        );
+        assert_eq!(c14n_join("/start/", "/parts/..//notes.xml"), "/notes.xml");
     }
 
     #[test]
@@ -1370,8 +1459,9 @@ mod tests {
     // Without a document base an absolute outermost value is a URI reference
     // resolved to its target (XML Base section 4.2, RFC 3986 section 5.2.2),
     // as it is against a document's base: `/a/..` is the root before `sub/`
-    // merges under it. The C14N 1.1 fixup joins the values as written
-    // (C14N 1.1 section 2.4), so its fold keeps `/a/sub/`.
+    // merges under it. The C14N 1.1 fixup joins the values as written, but
+    // reads a base ending in `..` as `../` (C14N 1.1 section 2.4), so its
+    // fold reaches the root too.
     #[cfg(feature = "xmldsig")]
     #[test]
     fn an_absolute_outermost_base_is_resolved_before_its_children() {
@@ -1387,7 +1477,7 @@ mod tests {
         .expect("within the ceilings");
         assert_eq!(resolved, "https://example.test/sub/part.xsl");
         let joined = compute_effective_xml_base(b, None);
-        assert_eq!(joined.as_deref(), Some("https://example.test/a/sub/"));
+        assert_eq!(joined.as_deref(), Some("https://example.test/sub/"));
     }
 
     // A network-path or absolute-path outermost value has no scheme, yet it is

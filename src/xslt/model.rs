@@ -826,13 +826,21 @@ impl Document {
     ) -> Result<()> {
         let unparsed = std::mem::take(&mut declarations.unparsed);
         for (name, system_identifier) in unparsed {
-            // Each resolution reads the base and the identifier again, so it
-            // is parser work, admitted before it runs; resolving a system
-            // identifier fetches nothing. Both are strings held in memory,
-            // so their lengths and a separator sum without overflow.
+            // Each resolution reads the identifier again, and the base too
+            // unless the identifier is absolute, so it is parser work,
+            // admitted before it runs: the identifier before it is parsed
+            // (to find whether it is absolute, then to resolve it), the base
+            // before a resolution that reads it. Resolving a system
+            // identifier fetches nothing. The lengths are of strings held in
+            // memory, so they sum without overflow.
             meter
                 .entity_expansion
-                .charge_parse_work(base_uri.map_or(0, str::len) + system_identifier.len() + 1)?;
+                .charge_parse_work(2 * system_identifier.len() + 1)?;
+            if super::resolver::resolution_reads_base(&system_identifier) {
+                meter
+                    .entity_expansion
+                    .charge_parse_work(base_uri.map_or(0, str::len))?;
+            }
             let uri = super::resolver::resolve_uri_reference(base_uri, &system_identifier);
             // Transfer the name's existing admission rather than charging its allocation twice.
             let name_bytes = name.capacity();

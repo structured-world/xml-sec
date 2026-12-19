@@ -2579,16 +2579,21 @@ impl CompileState {
         if bytes <= offered {
             return Ok(());
         }
+        // Measured while the request's storage still counts, as it did when
+        // the offer was made, so the refusal names a total past the limit.
+        let refusal = self
+            .check_stylesheet(bytes)
+            .err()
+            .unwrap_or_else(|| Error::Budget {
+                kind: BudgetKind::OwnedBytes,
+                limit: self.budget.owned_bytes,
+                actual: self
+                    .owned_bytes
+                    .saturating_add(self.xpath_owned_bytes.get())
+                    .saturating_add(bytes),
+            });
         self.release_owned(request_owned_bytes);
-        self.check_stylesheet(bytes)?;
-        Err(Error::Budget {
-            kind: BudgetKind::OwnedBytes,
-            limit: self.budget.owned_bytes,
-            actual: self
-                .owned_bytes
-                .saturating_add(self.xpath_owned_bytes.get())
-                .saturating_add(bytes),
-        })
+        Err(refusal)
     }
 
     fn check_stylesheet(&self, amount: usize) -> Result<()> {
@@ -4341,22 +4346,30 @@ fn extension_element_in_walk(
     let mut read = 0usize;
     let mut searching = 0usize;
     for ancestor in element.ancestors().filter(roxmltree::Node::is_element) {
+        // The declaration `is_extension_element` reads: the qualified
+        // attribute anywhere, the unqualified one on an XSLT element only.
         if let Some(list) = ancestor
             .attribute((XSLT_NS, "extension-element-prefixes"))
-            .or_else(|| ancestor.attribute("extension-element-prefixes"))
+            .or_else(|| {
+                (ancestor.tag_name().namespace() == Some(XSLT_NS))
+                    .then(|| ancestor.attribute("extension-element-prefixes"))
+                    .flatten()
+            })
         {
             read = read.saturating_add(list.len());
             searching += 1;
         }
         read = read.saturating_add(1).saturating_add(searching);
-        let versioned = if ancestor.has_tag_name((XSLT_NS, "stylesheet"))
+        let version = if ancestor.has_tag_name((XSLT_NS, "stylesheet"))
             || ancestor.has_tag_name((XSLT_NS, "transform"))
         {
-            ancestor.has_attribute("version")
+            ancestor.attribute("version")
         } else {
-            ancestor.has_attribute((XSLT_NS, "version"))
+            ancestor.attribute((XSLT_NS, "version"))
         };
-        if versioned {
+        // Each search that reaches a version parses its text.
+        if let Some(version) = version {
+            read = read.saturating_add(searching.saturating_mul(version.len()));
             searching = 0;
         }
     }
