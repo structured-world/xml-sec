@@ -2144,9 +2144,16 @@ unsafe fn list_decryption(
     // The snapshot leaves the tree readable for the klasses' objects.
     // SAFETY: the chain read from this tree.
     let callers = unsafe { KlassTransforms::reading(std::iter::once(chain)) };
+    // A supplied key document is read as decryption reads it, its
+    // transforms' stylesheets through the same source, so the listing does
+    // not fail where the decryption would find a module.
+    // SAFETY: used by this listing alone, which holds `reading`.
+    let stylesheets =
+        unsafe { crate::ffi::transforms::xslt::resources::source_reading(reading.as_ref()) };
     let mut context = DecryptContext::new(&resolver)
         .shared_policy(policy)
-        .external_resources(supplied);
+        .external_resources(supplied)
+        .stylesheet_resources(&stylesheets);
     if !callers.is_empty() {
         context = context.caller_transforms(&callers);
     }

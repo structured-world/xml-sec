@@ -444,19 +444,19 @@ impl ParseWork {
     /// the limit that left less: the work ceiling when it binds before the
     /// parser limit, so a pass stopped at the ceiling's window names it.
     pub(crate) fn refusal_past_remaining(&self, bytes: usize) -> Error {
+        // The refusal names a count past its limit; one past the largest
+        // value names that value, which is past every limit too.
         if self.work_remaining() < self.limit - self.used {
             return Error::Budget {
                 kind: BudgetKind::AggregateWork,
                 limit: self.work,
-                actual: (self.used + self.xml_base_used)
-                    .checked_add(bytes)
-                    .unwrap_or(usize::MAX),
+                actual: (self.used + self.xml_base_used).saturating_add(bytes),
             };
         }
         Error::Budget {
             kind: BudgetKind::ParseWorkBytes,
             limit: self.limit,
-            actual: self.used.checked_add(bytes).unwrap_or(usize::MAX),
+            actual: self.used.saturating_add(bytes),
         }
     }
 
