@@ -3129,15 +3129,27 @@ impl<'a> SignContext<'a> {
     /// The signing's external resources, within the policy's limits, as an
     /// earlier part of the operation left them.
     fn external_resource_context(&self) -> ExternalResourceContext<'a> {
-        ExternalResourceContext::new(
+        let context = ExternalResourceContext::new(
             self.external_resources,
             self.policy.resources.max_external_resource_bytes,
             self.policy.resources.max_external_resource_total_bytes,
-        )
-        .with_reference_locations(self.policy.uris.references)
-        .with_plain_path_reading(self.plain_path_reading)
-        .with_reads_ended(self.reads_ended)
-        .with_supplied_read_in(self.supplied_read_in)
+        );
+        // Only a stylesheet's read is offered less for the supplied
+        // resources, and signing hands no reservation on: without a source
+        // and a grant to read through, it keeps none.
+        #[cfg(feature = "xslt")]
+        let context = if self.stylesheet_resources.is_some()
+            && self.policy.uris.stylesheet_resources != super::UriTypeSet::NONE
+        {
+            context.reserving_supplied()
+        } else {
+            context
+        };
+        context
+            .with_reference_locations(self.policy.uris.references)
+            .with_plain_path_reading(self.plain_path_reading)
+            .with_reads_ended(self.reads_ended)
+            .with_supplied_read_in(self.supplied_read_in)
     }
 
     fn sign_template_at_index_with_budgets<O: SignedOutput>(

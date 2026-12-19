@@ -3296,7 +3296,19 @@ fn verification_resolver<'v, 'a: 'v>(
         .with_same_document_id_semantics(ctx.policy.transforms.same_document_id_semantics)
         .with_external_resource_fragments(ctx.policy.transforms.external_resource_fragments)
         .with_reference_locations(ctx.policy.uris.references)
-        .with_plain_path_reading(ctx.plain_path_reading)
+        .with_plain_path_reading(ctx.plain_path_reading);
+    // Only a stylesheet's read is offered less for the supplied resources,
+    // and verification hands no reservation on: without a source and a
+    // grant to read through, it keeps none and copies none of their keys.
+    #[cfg(feature = "xslt")]
+    let resolver = if ctx.stylesheet_resources.is_none()
+        || ctx.policy.uris.stylesheet_resources == UriTypeSet::NONE
+    {
+        resolver.without_supplied_reservation()
+    } else {
+        resolver
+    };
+    let resolver = resolver
         .with_external_resource_limits(
             ctx.policy.resources.max_external_resource_bytes,
             ctx.policy.resources.max_external_resource_total_bytes,

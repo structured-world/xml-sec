@@ -438,13 +438,19 @@ impl<'a> CipherReferenceContext<'a> {
             policy.transforms.xslt_stylesheet_semantics,
             &transforms,
         );
+        let external = ExternalResourceContext::new(
+            resources,
+            policy.resources.max_external_resource_bytes,
+            policy.resources.max_external_resource_total_bytes,
+        );
+        // A decryption records in its reservation the supplied resources it
+        // reads, which a counted decryption hands on to the operation it
+        // continues, so it keeps one whether its own stylesheets read or not.
+        #[cfg(feature = "xslt")]
+        let external = external.reserving_supplied();
         Ok(Self {
             policy,
-            external: ExternalResourceContext::new(
-                resources,
-                policy.resources.max_external_resource_bytes,
-                policy.resources.max_external_resource_total_bytes,
-            ),
+            external,
             transforms,
             parse: std::cell::RefCell::new(parse),
             id_attributes,

@@ -6,6 +6,24 @@
 use super::{decode_resource, resolve_uri_reference};
 
 #[test]
+fn a_reference_keeping_a_relative_bases_path_gets_its_normal_form() {
+    // A query-only, fragment-only or empty reference keeps the base's path
+    // (RFC 3986 section 5.2.2), and a relative-path reference merges with
+    // it; under a relative base with dot segments every form names the
+    // resource by one normal path, so a source finds it under one key.
+    let base = Some("dir/../main.xml");
+    assert_eq!(resolve_uri_reference(base, "other.xml"), "other.xml");
+    assert_eq!(resolve_uri_reference(base, "?q"), "main.xml?q");
+    assert_eq!(resolve_uri_reference(base, "#f"), "main.xml#f");
+    assert_eq!(resolve_uri_reference(base, ""), "main.xml");
+    // The base's query is replaced by a query-only reference and kept by a
+    // fragment-only one.
+    let base = Some("dir/../main.xml?old#gone");
+    assert_eq!(resolve_uri_reference(base, "?new"), "main.xml?new");
+    assert_eq!(resolve_uri_reference(base, "#f"), "main.xml?old#f");
+}
+
+#[test]
 fn default_denials_preserve_the_policy_error_category() {
     // Missing capabilities are not missing resources: neither fallback nor transport retry
     // may reinterpret the default denial, irrespective of request or retained provenance.

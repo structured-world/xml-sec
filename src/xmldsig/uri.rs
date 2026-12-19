@@ -837,14 +837,12 @@ impl<'a> ExternalResourceContext<'a> {
         max_resource_bytes: usize,
         max_total_bytes: usize,
     ) -> Self {
-        let budget = ExternalResourceBudget::with_limits(max_resource_bytes, max_total_bytes);
-        #[cfg(feature = "xslt")]
-        if let Some(resources) = resources {
-            budget.reserve_supplied(resources);
-        }
         Self {
             resources,
-            budget: Rc::new(budget),
+            budget: Rc::new(ExternalResourceBudget::with_limits(
+                max_resource_bytes,
+                max_total_bytes,
+            )),
             reference_locations: super::UriTypeSet::ALL,
             plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
@@ -853,6 +851,19 @@ impl<'a> ExternalResourceContext<'a> {
     /// Takes on how an earlier part of the operation ended its reads.
     pub(crate) fn with_reads_ended(self, ended: super::transforms::ReadsEnded) -> Self {
         self.budget.resume_ended(ended);
+        self
+    }
+
+    /// Reserves the supplied resources from the total, for an operation
+    /// whose stylesheets may read, or that hands its reservation on to a
+    /// later part that may: they read within what the reservation leaves.
+    /// One whose stylesheets cannot read and that hands nothing on keeps no
+    /// reservation, so it copies none of the resources' keys.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn reserving_supplied(self) -> Self {
+        if let Some(resources) = self.resources {
+            self.budget.reserve_supplied(resources);
+        }
         self
     }
 
@@ -1247,6 +1258,11 @@ pub struct UriReferenceResolver<'a> {
     /// How the caller's reader opens a reference without a scheme, which
     /// decides that location.
     plain_path_reading: super::PlainPathReading,
+    /// Whether the supplied resources are reserved from the total for the
+    /// stylesheets' reads: an operation none of whose stylesheets can read,
+    /// and that hands no reservation on, keeps none.
+    #[cfg(feature = "xslt")]
+    reserves_supplied: bool,
 }
 
 enum ResolverIdIndex<'a> {
@@ -1328,6 +1344,8 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_budget: Rc::new(ExternalResourceBudget::default()),
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
+            #[cfg(feature = "xslt")]
+            reserves_supplied: true,
             reference_locations: super::UriTypeSet::ALL,
             plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
@@ -1353,6 +1371,8 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_budget: Rc::new(ExternalResourceBudget::default()),
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
+            #[cfg(feature = "xslt")]
+            reserves_supplied: true,
             reference_locations: super::UriTypeSet::ALL,
             plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
@@ -1373,6 +1393,8 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_budget: Rc::new(ExternalResourceBudget::default()),
             same_document_id_semantics: SameDocumentIdSemantics::Specification,
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
+            #[cfg(feature = "xslt")]
+            reserves_supplied: true,
             reference_locations: super::UriTypeSet::ALL,
             plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
@@ -1451,6 +1473,8 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_fragments: self.external_resource_fragments,
             reference_locations: self.reference_locations,
             plain_path_reading: self.plain_path_reading,
+            #[cfg(feature = "xslt")]
+            reserves_supplied: self.reserves_supplied,
         }
     }
 
@@ -1555,6 +1579,15 @@ impl<'a> UriReferenceResolver<'a> {
         self
     }
 
+    /// Keeps no reservation of the supplied resources, for an operation none
+    /// of whose stylesheets can read and that hands no reservation on: it
+    /// copies none of their keys. Set before the resources are attached.
+    #[cfg(feature = "xslt")]
+    pub(crate) fn without_supplied_reservation(mut self) -> Self {
+        self.reserves_supplied = false;
+        self
+    }
+
     /// Takes on how an earlier part of the operation ended its reads: a
     /// refusal there ends this part's reads too.
     pub(crate) fn with_reads_ended(self, ended: super::transforms::ReadsEnded) -> Self {
@@ -1567,6 +1600,9 @@ impl<'a> UriReferenceResolver<'a> {
     /// around them.
     #[cfg(feature = "xslt")]
     fn reserve_supplied(&self) {
+        if !self.reserves_supplied {
+            return;
+        }
         match self
             .external_resources
             .and_then(ExternalResourceSet::reserved)
@@ -3309,9 +3345,36 @@ mod tests {
         assert_eq!(resolver.external_resource_budget().stylesheet_room(), 4);
         #[cfg(feature = "xmldsig-sign")]
         {
-            let context = ExternalResourceContext::new(Some(&resources), 8, 10);
+            let context =
+                ExternalResourceContext::new(Some(&resources), 8, 10).reserving_supplied();
             let bound = context.bind(&doc, &[], SameDocumentIdSemantics::default());
             assert_eq!(bound.external_resource_budget().stylesheet_room(), 4);
+        }
+    }
+
+    // An operation none of whose stylesheets can read keeps no reservation:
+    // nothing is set aside and no key is copied, while its References are
+    // still held to the same total.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn an_operation_without_stylesheet_reads_reserves_nothing() {
+        let resources = BTreeMap::from([("urn:payload".to_owned(), vec![0; 6])]);
+        let doc = Document::parse("<root/>").unwrap();
+        let resolver = UriReferenceResolver::new(&doc)
+            .without_supplied_reservation()
+            .with_external_resources(&resources)
+            .with_external_resource_limits(8, 10);
+        assert_eq!(resolver.external_resource_budget().stylesheet_room(), 10);
+        assert_eq!(resolver.chain_usage().supplied_reservation.bytes(), 0);
+        resolver
+            .dereference("urn:payload")
+            .expect("the payload fits");
+        assert_eq!(resolver.chain_usage().external_resource_bytes, 6);
+        #[cfg(feature = "xmldsig-sign")]
+        {
+            let context = ExternalResourceContext::new(Some(&resources), 8, 10);
+            let bound = context.bind(&doc, &[], SameDocumentIdSemantics::default());
+            assert_eq!(bound.external_resource_budget().stylesheet_room(), 10);
         }
     }
 

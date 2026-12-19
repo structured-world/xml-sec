@@ -192,19 +192,21 @@ pub(crate) fn resolve_uri_reference(base: Option<&str>, reference: &str) -> Stri
                 return joined;
             }
         }
-        if reference.is_empty() {
-            return base
-                .split_once('#')
-                .map_or(base, |(document, _)| document)
-                .to_owned();
-        }
-        if reference.starts_with('#') {
+        // An empty, fragment-only or query-only reference keeps the base's
+        // path (RFC 3986 section 5.2.2), in the normal form a relative-path
+        // reference merged with it gets, so every form of one resource is
+        // looked up under one key.
+        if reference.is_empty() || reference.starts_with('#') {
             let document = base.split_once('#').map_or(base, |(document, _)| document);
-            return format!("{document}{reference}");
+            let mut target = normalized_reference(document);
+            target.push_str(reference);
+            return target;
         }
         if reference.starts_with('?') {
             let document = base.split(['?', '#']).next().unwrap_or(base);
-            return format!("{document}{reference}");
+            let mut target = normalized_reference(document);
+            target.push_str(reference);
+            return target;
         }
         if reference.starts_with("//") {
             return normalized_reference(reference);
