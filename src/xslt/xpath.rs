@@ -5938,15 +5938,19 @@ impl XIncludeOutput<'_> {
             return Ok(());
         };
         if preserve_context {
-            preserve_xinclude_context(
+            let mut delta = RetainedBytesDelta::default();
+            let preserved = preserve_xinclude_context(
                 source,
                 source_id,
                 self.document,
-                target_parent,
-                target,
+                (target_parent, target),
+                &mut delta,
                 meter,
-            )?
-            .apply(self.retained_owned_bytes);
+            );
+            // What the steps that completed changed is the output's, also
+            // when a later step failed: its cleanup releases it.
+            delta.apply(self.retained_owned_bytes);
+            preserved?;
         }
         self.principal_mapping.insert(source_id, target);
         self.pending
@@ -6024,12 +6028,18 @@ impl XIncludeOutput<'_> {
             BudgetKind::OwnedBytes,
             copied_bytes.saturating_add(remap_bytes),
         )?;
-        let copied = self.copy_included(included, target_parent, meter);
+        let mut delta = RetainedBytesDelta::default();
+        let copied = self.copy_included(included, target_parent, &mut delta, meter);
+        // The copy's storage: what was charged for it, changed by its
+        // fixups. A replaced xml:base was a value of the copy, released when
+        // it was replaced, so it leaves the copy's count, not the output's.
+        let mut copy_bytes = copied_bytes;
+        delta.apply(&mut copy_bytes);
         if let Err(error) = copied {
             // The output is dropped with the inclusion: its copy, the copy's
             // scratch and the included document's own reservations go back.
             meter.release_owned_bytes(
-                copied_bytes
+                copy_bytes
                     .saturating_add(remap_bytes)
                     .saturating_add(included.retained_owned_bytes),
             );
@@ -6041,7 +6051,7 @@ impl XIncludeOutput<'_> {
         meter.release_owned_bytes(remap_bytes.saturating_add(disposable_bytes));
         *self.retained_owned_bytes = self
             .retained_owned_bytes
-            .saturating_add(copied_bytes)
+            .saturating_add(copy_bytes)
             .saturating_add(included.retained_namespace_bytes);
         *self.retained_namespace_bytes = self
             .retained_namespace_bytes
@@ -6051,11 +6061,13 @@ impl XIncludeOutput<'_> {
 
     /// Copies `included` under `target_parent` and merges its IDs and
     /// unparsed entities into the output, within the reservation
-    /// [`Self::append_xml`] made for it.
+    /// [`Self::append_xml`] made for it; what its fixups changed of the
+    /// copy's storage goes to `delta`, whether it completes or fails.
     fn copy_included(
         &mut self,
         included: &ExpandedXIncludeDocument,
         target_parent: NodeId,
+        delta: &mut RetainedBytesDelta,
         meter: &mut Meter,
     ) -> Result<()> {
         let mut included_mapping = HashMap::with_capacity(included.document.node_count());
@@ -6072,11 +6084,10 @@ impl XIncludeOutput<'_> {
                     &included.document,
                     child,
                     self.document,
-                    target_parent,
-                    target,
+                    (target_parent, target),
+                    delta,
                     meter,
-                )?
-                .apply(self.retained_owned_bytes);
+                )?;
             }
         }
         self.document
@@ -6247,25 +6258,24 @@ impl RetainedBytesDelta {
     }
 }
 
+/// Fixes up the `xml:base` and `xml:lang` of the top-level included `target`,
+/// adding to `delta` what each step changed of the output's storage as it
+/// completes, so a step that fails leaves the earlier one's change counted.
 fn preserve_xinclude_context(
     source: &Document,
     source_id: NodeId,
     output: &mut Document,
-    target_parent: NodeId,
-    target: NodeId,
+    (target_parent, target): (NodeId, NodeId),
+    delta: &mut RetainedBytesDelta,
     meter: &mut Meter,
-) -> Result<RetainedBytesDelta> {
-    let mut delta =
-        preserve_xinclude_base(source, source_id, output, target_parent, target, meter)?;
-    delta.added = delta.added.saturating_add(preserve_xinclude_language(
-        source,
-        source_id,
-        output,
-        target_parent,
-        target,
-        meter,
-    )?);
-    Ok(delta)
+) -> Result<()> {
+    let base = preserve_xinclude_base(source, source_id, output, target_parent, target, meter)?;
+    // Each sum is storage charged to the meter: far below the address space.
+    delta.added += base.added;
+    delta.removed += base.removed;
+    delta.added +=
+        preserve_xinclude_language(source, source_id, output, target_parent, target, meter)?;
+    Ok(())
 }
 
 #[expect(

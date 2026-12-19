@@ -9773,11 +9773,52 @@ fn a_documents_namespace_scopes_past_the_workspace_report_the_runs_total() {
 }
 
 #[test]
+fn an_included_elements_replaced_base_is_settled_within_its_copy() {
+    // a.xml's root carries a long xml:base of its own, which XInclude
+    // replaces with the acquired base on the copy. The replaced value
+    // belongs to the copy, not to the little the including document held
+    // before it: the inclusion completes rather than miscount it.
+    let resolver = Arc::new(MemoryResolver::default());
+    resolver.resources.lock().expect("resolver mutex").insert(
+        "a.xml".into(),
+        format!(
+            r#"<part xml:base="memory:{}/">t</part>"#,
+            "d".repeat(64 * 1024)
+        ),
+    );
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(//part)"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let source_xml =
+        r#"<root xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include href="a.xml"/></root>"#;
+    let source = Document::parse(source_xml, Some("memory:source.xml")).expect("source parses");
+    let mut budget = execution_budget(source_xml.len());
+    budget.external_documents = 4;
+    budget.owned_bytes = 4 * 1024 * 1024;
+    let result = stylesheet
+        .execute_with_source_processing(
+            &source,
+            &Parameters::new(),
+            resolver,
+            ExecutionOptions {
+                budget,
+                initial_mode: None,
+                initial_template: None,
+            },
+            SourceProcessing::XInclude,
+        )
+        .expect("the inclusion completes");
+    assert_eq!(result.serialized.bytes, b"1");
+}
+
+#[test]
 fn an_inclusion_whose_ids_collide_returns_its_copys_workspace() {
     // dup.xml includes a.xml and b.xml, which declare the same xml:id: the
     // second inclusion fails as its IDs merge, after its copy was charged,
     // and dyn:evaluate recovers. The copy and its scratch go back each time,
-    // so repeated attempts fit the allowance one of them needs.
+    // so repeated attempts fit the allowance one of them needs. Each part
+    // carries an xml:base of its own, which the copy's fixup replaces: the
+    // replaced value is released once, with the copy.
     let resolver = Arc::new(MemoryResolver::default());
     {
         let mut resources = resolver.resources.lock().expect("resolver mutex");
@@ -9788,7 +9829,11 @@ fn an_inclusion_whose_ids_collide_returns_its_copys_workspace() {
         for name in ["a.xml", "b.xml"] {
             resources.insert(
                 name.into(),
-                format!(r#"<part xml:id="same">{}</part>"#, "x".repeat(32 * 1024)),
+                format!(
+                    r#"<part xml:id="same" xml:base="memory:{}/">{}</part>"#,
+                    "d".repeat(4 * 1024),
+                    "x".repeat(32 * 1024)
+                ),
             );
         }
     }

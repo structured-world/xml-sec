@@ -1092,18 +1092,46 @@ where
     }
 }
 
-/// Sorts `items` and returns the work its comparisons did, counted as they
-/// are made: `cost` of each pair compared. The standard sort documents no
-/// exact comparison count, so the work is counted rather than bounded.
-fn sort_counting<T: Ord>(items: &mut [T], cost: impl Fn(&T, &T) -> usize) -> usize {
-    let work = core::cell::Cell::new(0usize);
-    items.sort_unstable_by(|left, right| {
-        // A sort makes O(n log n) comparisons of items held in memory, each
-        // costing at most their text: far below the address space.
-        work.set(work.get() + cost(left, right));
-        left.cmp(right)
-    });
-    work.get()
+/// Sorts `items` in place, asking `admit` to admit each comparison's work
+/// before making it: a refusal stops the sort at once, with no comparison
+/// made past it. A heapsort, so it needs no storage beyond `items` and
+/// makes at most about 2 n log2 n comparisons; the order is total, so the
+/// result does not depend on the input order.
+fn sort_admitting<T: Ord, E>(
+    items: &mut [T],
+    mut admit: impl FnMut(&T, &T) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut less = |items: &[T], left: usize, right: usize| -> Result<bool, E> {
+        admit(&items[left], &items[right])?;
+        Ok(items[left] < items[right])
+    };
+    // Moves the item at `root` down the max-heap held in `items[..end]`.
+    let mut sift_down = |items: &mut [T], mut root: usize, end: usize| -> Result<(), E> {
+        loop {
+            // Children of a node of a slice held in memory: no overflow.
+            let mut child = 2 * root + 1;
+            if child >= end {
+                return Ok(());
+            }
+            if child + 1 < end && less(items, child, child + 1)? {
+                child += 1;
+            }
+            if !less(items, root, child)? {
+                return Ok(());
+            }
+            items.swap(root, child);
+            root = child;
+        }
+    };
+    let len = items.len();
+    for root in (0..len / 2).rev() {
+        sift_down(items, root, len)?;
+    }
+    for end in (1..len).rev() {
+        items.swap(0, end);
+        sift_down(items, 0, end)?;
+    }
+    Ok(())
 }
 
 /// What comparing two nodes reads: their identities, and for two namespace
@@ -1176,10 +1204,12 @@ fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
         for node in runtime.nodes(starting_nodes).context(FunctionEvaluation)? {
             groups.push(node).context(FunctionEvaluation)?;
         }
-        // Charged by the comparisons the sort made, which read a namespace
-        // node's text, not by a bound on their number.
-        let work = sort_counting(&mut groups, |left, right| node_comparison_cost(left, right));
-        context.charge_work(work).context(FunctionEvaluation)?;
+        // Each comparison, which reads a namespace node's text, is admitted
+        // before it is made.
+        sort_admitting(&mut groups, |left, right| {
+            context.charge_work(node_comparison_cost(left, right))
+        })
+        .context(FunctionEvaluation)?;
         for node in groups.iter().copied() {
             group(node)?;
         }
@@ -1462,18 +1492,26 @@ impl<R: crate::runtime::Runtime> Expression for ArenaExpression<'_, '_, R> {
 )]
 mod test {
     #[test]
-    fn a_counted_sort_charges_every_comparison_it_makes() {
-        // The ranks below take more comparisons than n * ceil(log2 n) = 24:
-        // the sort is charged what it did, counted independently here.
+    fn an_admitting_sort_stops_at_the_first_refused_comparison() {
+        // Every comparison is admitted before it is made: the sort orders
+        // the ranks, and a refusal ends it with no comparison past it.
         let mut ranks = [5, 7, 6, 4, 3, 0, 2, 1];
-        let made = core::cell::Cell::new(0usize);
-        let work = super::sort_counting(&mut ranks, |_, _| {
-            made.set(made.get() + 1);
-            1
-        });
+        let mut made = 0usize;
+        super::sort_admitting(&mut ranks, |_, _| {
+            made += 1;
+            Ok::<(), ()>(())
+        })
+        .expect("every comparison admitted");
         assert_eq!(ranks, [0, 1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(work, made.get());
-        assert!(work > 24, "{work}");
+        assert!(made > 0);
+        let mut ranks = [5, 7, 6, 4, 3, 0, 2, 1];
+        let mut asked = 0usize;
+        let refused = super::sort_admitting(&mut ranks, |_, _| {
+            asked += 1;
+            if asked > 3 { Err(asked) } else { Ok(()) }
+        });
+        assert_eq!(refused, Err(4));
+        assert_eq!(asked, 4, "no comparison is asked for after the refusal");
     }
 
     #[cfg(feature = "embedded")]

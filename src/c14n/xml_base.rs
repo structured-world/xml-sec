@@ -839,12 +839,19 @@ fn collapsed_dot_segments_in<S: Scratch>(
 /// cleared; RFC 3986 section 5.2.2, C14N 1.1 section 2.4), a path ending in
 /// ".." read as "../" as for any other join.
 fn c14n_join_empty_in<S: Scratch>(base: &str, scratch: &S) -> Result<S::Text, C14nError> {
-    scratch.charge(base.len().saturating_mul(2))?;
+    // The fragment and query searches, and the scheme check.
+    scratch.charge(base.len().saturating_mul(3))?;
     let without_fragment = base.split_once('#').map_or(base, |(kept, _)| kept);
     let (path, query) = without_fragment
         .find('?')
         .map_or((without_fragment, ""), |at| without_fragment.split_at(at));
-    let directory = if path == ".." || path.ends_with("/..") {
+    // A scheme is not part of the path whose last segment is classified.
+    let path_part = if has_scheme(path) {
+        path.split_once(':').map_or(path, |(_, rest)| rest)
+    } else {
+        path
+    };
+    let directory = if path_part == ".." || path_part.ends_with("/..") {
         "/"
     } else {
         ""
@@ -1118,6 +1125,9 @@ mod tests {
         assert_eq!(c14n_join("a/?q#old", ""), "a/?q");
         assert_eq!(c14n_join("..", ""), "../");
         assert_eq!(c14n_join("x/..#old", ""), "x/../");
+        // The path after a scheme is what ends in "..".
+        assert_eq!(c14n_join("s:..", ""), "s:../");
+        assert_eq!(c14n_join("//..", ""), "//../");
         // A relative path whose first segment holds a colon would read as
         // a scheme, so it is written after "./" (RFC 3986 section 4.2).
         assert_eq!(c14n_join("a//", "../b:c"), "./b:c");
