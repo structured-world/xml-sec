@@ -617,10 +617,7 @@ impl<R: Resolver> Compiler<R> {
                 .holding_at_most(most_bytes),
         ) {
             Ok(resource) => resource,
-            Err(error) => {
-                state.release_owned(request_owned_bytes);
-                return Err(error);
-            }
+            Err(error) => return Err(state.failed_read(error, most_bytes, request_owned_bytes)),
         };
         state.admit_offered(resolved.bytes.len(), most_bytes, request_owned_bytes)?;
         self.resolver.authorize(super::ResourceAccess::Retained {
@@ -2567,6 +2564,24 @@ impl CompileState {
             .min(self.remaining_owned_bytes())
     }
 
+    /// The refusal of a module read that failed with `error`, its request's
+    /// `request_owned_bytes` released. A read refused past its offer counts
+    /// its own octets, so it is refused as a response of that length would
+    /// be, in compiling's units.
+    fn failed_read(&mut self, error: Error, offered: usize, request_owned_bytes: usize) -> Error {
+        if let Error::Budget {
+            kind: BudgetKind::OwnedBytes,
+            actual,
+            ..
+        } = error
+            && let Err(refusal) = self.admit_offered(actual, offered, request_owned_bytes)
+        {
+            return refusal;
+        }
+        self.release_owned(request_owned_bytes);
+        error
+    }
+
     /// Refuses a response of `bytes` past `offered`, whatever its identity:
     /// one the operation already read under another URI is held to its
     /// offer too. A refusal releases the request's `request_owned_bytes`.
@@ -2684,7 +2699,19 @@ impl CompileState {
                 owned_bytes: self.remaining_owned_bytes(),
             },
         );
-        self.parse_work.charge_reported(admitted)?;
+        let admitted = self.parse_work.charge_reported(admitted);
+        // The check's storage refusal counts from the workspace it was
+        // offered; compiling's counts what it already holds too.
+        if let Err(Error::Budget {
+            kind: BudgetKind::OwnedBytes,
+            actual,
+            ..
+        }) = admitted
+        {
+            self.charge_owned(actual)?;
+            self.release_owned(actual);
+        }
+        admitted?;
         let document =
             // A fetched module's base is its own URI, which no xml:base resolved.
             parse_semantic_document_metered(

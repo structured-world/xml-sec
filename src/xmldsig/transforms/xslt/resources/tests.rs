@@ -1858,10 +1858,19 @@ fn a_resource_check_holds_its_storage_in_the_engines_free_workspace() {
             refused = candidate;
         }
     }
-    // There the bindings' storage is refused, not the text's parser work.
+    // There the bindings' storage is refused for the engine's workspace, as
+    // the engine's own storage is, not the text's parser work, and no XML
+    // input refusal is recorded.
     let tight = admit(&xml, fits);
     assert!(
-        matches!(tight.outcome, Err(crate::xslt::Error::Resolver { .. })),
+        matches!(
+            tight.outcome,
+            Err(crate::xslt::Error::Budget {
+                kind: crate::xslt::BudgetKind::OwnedBytes,
+                limit,
+                actual,
+            }) if limit == fits && actual > fits
+        ),
         "the bindings do not fit: {:?}",
         tight.outcome
     );

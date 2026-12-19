@@ -520,6 +520,52 @@ pub(crate) fn resolve_uri(base: &str, reference: &str) -> String {
         .expect("native URI storage is unmetered")
 }
 
+/// [`resolve_uri_in`] under a base without a scheme: an ordinary relative
+/// path or a network-path reference, whose authority is kept apart while the
+/// same RFC 3986 path merge and normalization rules apply.
+fn resolve_under_schemeless_base_in<S: Scratch>(
+    base: &str,
+    reference: &str,
+    merge: UriMerge,
+    scratch: &S,
+) -> Result<S::Text, C14nError> {
+    scratch.charge(reference.len().saturating_mul(2))?;
+    let (ref_path, ref_suffix) = split_path_suffix(reference);
+    if let Some((authority, path)) = parse_network_path(ref_path) {
+        let path = normalized_path_in(path, (true, false), merge, scratch)?;
+        return scratch.text(&["//", authority, path.view()?, ref_suffix]);
+    }
+    scratch.charge(base.len().saturating_mul(2))?;
+    let (base_path_with_authority, _) = split_path_suffix(base);
+    let network_base = parse_network_path(base_path_with_authority);
+    if ref_path.starts_with('/') {
+        let path = normalized_path_in(ref_path, (true, false), merge, scratch)?;
+        return match network_base {
+            Some((authority, _)) => scratch.text(&["//", authority, path.view()?, ref_suffix]),
+            None => scratch.text(&[schemeless_path_lead(path.view()?), path.view()?, ref_suffix]),
+        };
+    }
+    let (base_path, authority) = match network_base {
+        Some((authority, path)) => (path, Some(authority)),
+        None => (base_path_with_authority, None),
+    };
+    let joined = joined_base_in(base_path, merge, scratch)?;
+    let base_path = match &joined {
+        Some(joined) => joined.view()?,
+        None => base_path,
+    };
+    let merged = merge_paths_in(base_path, ref_path, authority.is_some(), scratch)?;
+    let cleaned = normalized_path_in(merged.view()?, (true, false), merge, scratch)?;
+    match authority {
+        Some(authority) => scratch.text(&["//", authority, cleaned.view()?, ref_suffix]),
+        None => scratch.text(&[
+            schemeless_path_lead(cleaned.view()?),
+            cleaned.view()?,
+            ref_suffix,
+        ]),
+    }
+}
+
 #[expect(
     clippy::expect_used,
     reason = "has_scheme accepted the reference, so parse_base finds its scheme"
@@ -530,6 +576,14 @@ fn resolve_uri_in<S: Scratch>(
     merge: UriMerge,
     scratch: &S,
 ) -> Result<S::Text, C14nError> {
+    // The C14N 1.1 join ignores the reference's fragment: "After parsing R
+    // set R.fragment = null" (C14N 1.1 section 2.4).
+    let reference = match merge {
+        UriMerge::C14nJoin => reference
+            .split_once('#')
+            .map_or(reference, |(kept, _)| kept),
+        UriMerge::Resolution => reference,
+    };
     // Empty reference → base URI
     if reference.is_empty() {
         return scratch.text(&[base]);
@@ -564,40 +618,7 @@ fn resolve_uri_in<S: Scratch>(
     // Parse base URI components
     scratch.charge(base.len().saturating_mul(6))?;
     let Some(base_parts) = parse_base(base) else {
-        // Schemeless bases include both ordinary relative paths and
-        // network-path references. Preserve the latter's authority while
-        // applying the same RFC 3986 path merge and normalization rules.
-        scratch.charge(reference.len().saturating_mul(2))?;
-        let (ref_path, ref_suffix) = split_path_suffix(reference);
-        if let Some((authority, path)) = parse_network_path(ref_path) {
-            let path = normalized_path_in(path, (true, false), merge, scratch)?;
-            return scratch.text(&["//", authority, path.view()?, ref_suffix]);
-        }
-        scratch.charge(base.len().saturating_mul(2))?;
-        let (base_path_with_authority, _) = split_path_suffix(base);
-        let network_base = parse_network_path(base_path_with_authority);
-        if ref_path.starts_with('/') {
-            let path = normalized_path_in(ref_path, (true, false), merge, scratch)?;
-            return match network_base {
-                Some((authority, _)) => scratch.text(&["//", authority, path.view()?, ref_suffix]),
-                None => scratch.text(&[path_lead(path.view()?), path.view()?, ref_suffix]),
-            };
-        }
-        let (base_path, authority) = match network_base {
-            Some((authority, path)) => (path, Some(authority)),
-            None => (base_path_with_authority, None),
-        };
-        let joined = joined_base_in(base_path, merge, scratch)?;
-        let base_path = match &joined {
-            Some(joined) => joined.view()?,
-            None => base_path,
-        };
-        let merged = merge_paths_in(base_path, ref_path, authority.is_some(), scratch)?;
-        let cleaned = normalized_path_in(merged.view()?, (true, false), merge, scratch)?;
-        return match authority {
-            Some(authority) => scratch.text(&["//", authority, cleaned.view()?, ref_suffix]),
-            None => scratch.text(&[path_lead(cleaned.view()?), cleaned.view()?, ref_suffix]),
-        };
+        return resolve_under_schemeless_base_in(base, reference, merge, scratch);
     };
     let scheme = base_parts.scheme;
     let authority = base_parts.authority;
@@ -773,6 +794,8 @@ fn collapsed_dot_segments_in<S: Scratch>(
     flags: (bool, bool),
     scratch: &S,
 ) -> Result<S::Text, C14nError> {
+    // The search for a run of `/` reads the path once, charged before it.
+    scratch.charge(path.len())?;
     if !path.contains("//") {
         return remove_dot_segments_in(path, flags, scratch);
     }
@@ -818,6 +841,18 @@ fn joined_base_in<S: Scratch>(
 /// the same path and leaves the second segment a segment, not a host.
 fn path_lead(path: &str) -> &'static str {
     if path.starts_with("//") { "/." } else { "" }
+}
+
+/// [`path_lead`] for a reference written without a scheme: a relative path
+/// whose first segment holds a colon would read as one, so it is written
+/// after "./" (RFC 3986 section 4.2).
+fn schemeless_path_lead(path: &str) -> &'static str {
+    let first = path.split('/').next().unwrap_or(path);
+    if first.contains(':') {
+        "./"
+    } else {
+        path_lead(path)
+    }
 }
 
 /// Split a reference into (path, suffix) where suffix is `?query#fragment`
@@ -917,6 +952,11 @@ fn remove_dot_segments_in<S: Scratch>(
     scratch.charge(path.len())?;
     let is_absolute = path.starts_with('/');
     let mut segments = scratch.values();
+    // Rule 2C replaces "/../" with "/" and drops the segment before it, so a
+    // final path whose first segment a ".." removed keeps that slash:
+    // "a/../entry" is "/entry". A path kept for a later merge or join drops
+    // it with the segment.
+    let mut rooted = false;
 
     for segment in path.split('/') {
         scratch.charge(4)?;
@@ -933,6 +973,9 @@ fn remove_dot_segments_in<S: Scratch>(
                 let can_pop =
                     segments.len() > root_segments && !matches!(segments.last(), Some(&".."));
                 if can_pop {
+                    if !is_absolute && !preserve_unmatched_parents && segments.len() == 1 {
+                        rooted = true;
+                    }
                     segments.pop();
                 } else if !is_absolute && preserve_unmatched_parents {
                     segments.push("..")?;
@@ -952,7 +995,16 @@ fn remove_dot_segments_in<S: Scratch>(
             max_bytes: usize::MAX,
         })?;
     let mut result = scratch.builder();
-    result.reserve(capacity)?;
+    result.reserve(
+        capacity
+            .checked_add(1)
+            .ok_or(C14nError::OutputLimitExceeded {
+                max_bytes: usize::MAX,
+            })?,
+    )?;
+    if rooted {
+        result.append("/")?;
+    }
     for (index, segment) in segments.iter().enumerate() {
         if index != 0 {
             result.append("/")?;
@@ -1024,6 +1076,15 @@ mod tests {
         assert_eq!(c14n_join("..", "x/.."), "../");
         assert_eq!(c14n_join("leaf", ".."), "../");
         assert_eq!(c14n_join("a/", ".."), "");
+        // "After parsing R set R.fragment = null": the join keeps no
+        // fragment of the reference, whatever else it joins.
+        assert_eq!(c14n_join("a/", "..#part"), "");
+        assert_eq!(c14n_join("a/", "#part"), "a/");
+        assert_eq!(c14n_join("http://ex/a/", "..#part"), "http://ex/");
+        assert_eq!(c14n_join("a/", "b?q#part"), "a/b?q");
+        // A relative path whose first segment holds a colon would read as
+        // a scheme, so it is written after "./" (RFC 3986 section 4.2).
+        assert_eq!(c14n_join("a//", "../b:c"), "./b:c");
         assert_eq!(
             c14n_join("", "no/..//.///pseudo-netpath/seg/file.ext"),
             "pseudo-netpath/seg/file.ext"
@@ -1222,6 +1283,16 @@ mod tests {
         assert_eq!(
             resolve_uri("https://example.test/base", "urn:./payload"),
             "urn:payload"
+        );
+        // Rule 2C of section 5.2.4 replaces "/../" with "/" and drops the
+        // segment before it, so the slash stays: "a/../entry" is "/entry".
+        assert_eq!(
+            resolve_uri("https://example.test/base", "tag:a/../entry"),
+            "tag:/entry"
+        );
+        assert_eq!(
+            resolve_uri("https://example.test/base", "tag:entry"),
+            "tag:entry"
         );
     }
 

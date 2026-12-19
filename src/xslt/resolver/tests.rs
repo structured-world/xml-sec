@@ -146,7 +146,19 @@ fn a_slashless_base_still_removes_dot_segments() {
         resolve_uri_reference(Some("main.xsl"), "sub/../part.xsl"),
         "part.xsl"
     );
-    assert_eq!(resolve_uri_reference(Some("main.xsl"), "sub/.."), "");
+    // A directory its dot segments emptied stays a directory, "./", and is
+    // not read as the empty reference to the document itself, with or
+    // without a query or fragment after it.
+    assert_eq!(resolve_uri_reference(Some("main.xsl"), "sub/.."), "./");
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "sub/..#part"),
+        "./#part"
+    );
+    assert_eq!(resolve_uri_reference(Some("main.xsl"), ""), "main.xsl");
+    assert_eq!(
+        resolve_uri_reference(Some("main.xsl"), "#part"),
+        "main.xsl#part"
+    );
     assert_eq!(
         resolve_uri_reference(Some("main.xsl"), "../part.xsl"),
         "../part.xsl"

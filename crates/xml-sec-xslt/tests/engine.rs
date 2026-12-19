@@ -1501,6 +1501,51 @@ fn the_work_ceiling_bounds_every_kind_together() {
 }
 
 #[test]
+fn an_xml_base_written_after_children_is_refused_for_its_place() {
+    // An xml:base attribute after the element's children cannot be stored,
+    // so it is refused for its place, without resolving the base first: a
+    // ceiling the resolution would pass reports the placement, and the run
+    // spends no xml:base work.
+    let stylesheet = compile(&format!(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:template match="/"><out><child/><xsl:attribute name="xml:base">{}</xsl:attribute></out></xsl:template>
+           </xsl:stylesheet>"#,
+        "segment/".repeat(25)
+    ));
+    let source = Document::parse("<root/>", None).expect("source parses");
+    let run = |ceiling: usize| {
+        stylesheet.execute_reported(
+            &source,
+            &Parameters::new(),
+            ExecutionEnvironment::new(Arc::new(NoResolver)).with_work_ceiling(ceiling),
+            ExecutionOptions {
+                budget: execution_budget(7),
+                initial_mode: None,
+                initial_template: None,
+            },
+        )
+    };
+    let unbounded = run(usize::MAX);
+    assert!(
+        matches!(&unbounded.outcome, Err(Error::Dynamic(message)) if message.contains("after result children")),
+        "{:?}",
+        unbounded.outcome
+    );
+    assert_eq!(unbounded.usage.xml_base_bytes, 0);
+    let other = unbounded.usage.xpath_evaluations
+        + unbounded.usage.xpath_operations
+        + unbounded.usage.template_applications
+        + unbounded.usage.result_nodes
+        + unbounded.usage.parse_work_bytes;
+    let tight = run(other + 1);
+    assert!(
+        matches!(&tight.outcome, Err(Error::Dynamic(message)) if message.contains("after result children")),
+        "{:?}",
+        tight.outcome
+    );
+}
+
+#[test]
 fn the_work_ceiling_bounds_xml_base_resolution_too() {
     // Resolving xml:base is work the caller pays for from the same remainder
     // as executing: an execution whose other work alone fits the ceiling is
@@ -3666,6 +3711,8 @@ fn xinclude_preserves_xpath_text_node_boundaries() {
 #[derive(Default)]
 struct XIncludeNegotiationResolver {
     requests: Mutex<Vec<XIncludeNegotiationRequest>>,
+    /// The `most_bytes` of each authorization asked for.
+    authorized_most_bytes: Mutex<Vec<usize>>,
 }
 
 #[test]
@@ -3745,7 +3792,14 @@ struct XIncludeNegotiationRequest {
 }
 
 impl Resolver for XIncludeNegotiationResolver {
-    fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+    fn authorize(&self, access: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+        if let ResourceAccess::Request(request) | ResourceAccess::Retained { request, .. } = access
+        {
+            self.authorized_most_bytes
+                .lock()
+                .expect("test resolver mutex is not poisoned")
+                .push(request.most_bytes);
+        }
         // The immutable negotiation fixture is explicitly available to this test.
         Ok(())
     }
@@ -3809,6 +3863,13 @@ fn xinclude_passes_http_negotiation_metadata_to_the_resolver() {
             accept_language: Some("ro, en;q=0.5".into()),
         }]
     );
+    // An authorization acquires nothing, so it is asked with usize::MAX
+    // (ResolveRequest::most_bytes); only the read is bounded.
+    let authorized = resolver
+        .authorized_most_bytes
+        .lock()
+        .expect("test resolver mutex is not poisoned");
+    assert_eq!(*authorized, [usize::MAX, usize::MAX]);
 }
 
 #[test]
@@ -9292,6 +9353,124 @@ fn xinclude_fallback_releases_failed_xpointer_parse_storage() {
         )
         .expect("recoverable XPointer parses release their temporary reservations");
     assert_eq!(result.serialized.bytes, b"4");
+}
+
+/// Refuses every read as past its offer, in the read's own units, as a
+/// source whose failed read transferred one octet too many reports it.
+struct RefusesPastTheOffer;
+
+impl Resolver for RefusesPastTheOffer {
+    fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+        Ok(())
+    }
+    fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+        Err(Error::Budget {
+            kind: BudgetKind::OwnedBytes,
+            limit: request.most_bytes,
+            actual: request.most_bytes + 1,
+        })
+    }
+}
+
+#[test]
+fn a_read_refused_past_its_offer_reports_the_runs_workspace() {
+    // The resolver refuses a document() read in the read's own units; the
+    // engine reports it as its own workspace refusal, the run's total past
+    // the run's limit, so a caller can take what the run already held off
+    // it.
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><xsl:value-of select="count(document('a.xml'))"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let source = Document::parse("<root/>", None).expect("source parses");
+    let budget = execution_budget(1024);
+    let limit = budget.owned_bytes;
+    let reported = stylesheet.execute_reported(
+        &source,
+        &Parameters::new(),
+        ExecutionEnvironment::new(Arc::new(RefusesPastTheOffer)),
+        ExecutionOptions {
+            budget,
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    match reported.outcome {
+        Err(Error::Budget {
+            kind: BudgetKind::OwnedBytes,
+            limit: reported_limit,
+            actual,
+        }) => {
+            assert_eq!(reported_limit, limit);
+            assert!(actual > limit, "{actual} <= {limit}");
+        }
+        outcome => panic!("{outcome:?}"),
+    }
+}
+
+#[test]
+fn a_module_read_refused_past_its_offer_reports_compilings_workspace() {
+    // As for document(), a module read the resolver refuses in its own
+    // units is reported as compiling's workspace refusal: its limit, and a
+    // total past it.
+    let owned_bytes = 1 << 20;
+    let compiled = Compiler::new(
+        Arc::new(RefusesPastTheOffer),
+        CompileBudget::new(1 << 20, 8, 256, owned_bytes),
+    )
+    .compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:import href="m.xsl"/></xsl:stylesheet>"#,
+        Some("memory:main.xsl"),
+    )
+    .map(drop);
+    match compiled {
+        Err(Error::Budget {
+            kind: BudgetKind::OwnedBytes,
+            limit,
+            actual,
+        }) => {
+            assert_eq!(limit, owned_bytes);
+            assert!(actual > limit, "{actual} <= {limit}");
+        }
+        outcome => panic!("{outcome:?}"),
+    }
+}
+
+#[test]
+fn a_failed_xinclude_expansion_returns_its_workspace() {
+    // A document() target that parses but holds an xi:fallback outside
+    // xi:include fails its XInclude expansion; dyn:evaluate recovers from
+    // the error. The workspace the expansion reserved goes back each time,
+    // so repeated attempts fit the allowance one of them needs.
+    let resolver = Arc::new(MemoryResolver::default());
+    resolver.resources.lock().expect("resolver mutex").insert(
+        "bad.xml".into(),
+        format!(
+            r#"<doc xmlns:xi="http://www.w3.org/2001/XInclude"><payload>{}</payload><xi:fallback/></doc>"#,
+            "x".repeat(64 * 1024)
+        ),
+    );
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic" extension-element-prefixes="dyn"><xsl:output method="text"/><xsl:template match="/"><xsl:for-each select="root/i"><xsl:value-of select="count(dyn:evaluate(&quot;document('bad.xml')&quot;))"/></xsl:for-each></xsl:template></xsl:stylesheet>"#,
+    );
+    let source_xml = format!("<root>{}</root>", "<i/>".repeat(40));
+    let source = Document::parse(&source_xml, Some("memory:source.xml")).expect("source parses");
+    let mut budget = execution_budget(source_xml.len());
+    budget.external_documents = 64;
+    budget.owned_bytes = 1024 * 1024;
+    let result = stylesheet
+        .execute_with_source_processing(
+            &source,
+            &Parameters::new(),
+            resolver,
+            ExecutionOptions {
+                budget,
+                initial_mode: None,
+                initial_template: None,
+            },
+            SourceProcessing::XInclude,
+        )
+        .expect("each failed expansion returns its workspace");
+    assert_eq!(result.serialized.bytes, "0".repeat(40).as_bytes());
 }
 
 #[test]

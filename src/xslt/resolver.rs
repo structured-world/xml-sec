@@ -323,6 +323,12 @@ fn without_dot_segments(uri: &str) -> String {
     if directory && kept > 0 {
         normalized.push('/');
     }
+    // A relative directory its dot segments emptied names its start, "./",
+    // not the empty reference to the document itself. It lost a segment and
+    // a `..` of at least that length, so the result still fits `uri`.
+    if directory && kept == 0 && !absolute && normalized.is_empty() {
+        normalized.push_str("./");
+    }
     // RFC 3986 section 4.2: a relative path whose first segment holds a colon
     // keeps a leading `./`, or it reads as a scheme; one whose first segment
     // its dot segments emptied keeps it too, or it reads as root-relative,

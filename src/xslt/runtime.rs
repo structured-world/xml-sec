@@ -5944,6 +5944,9 @@ impl<'a> Execution<'a> {
         let (effective_base, components) = if attribute.name.namespace.as_deref() == Some(XML_NS)
             && attribute.name.local == "base"
         {
+            // An attribute that cannot be stored is refused for its place
+            // before its base is resolved and charged.
+            self.check_attribute_place(parent)?;
             self.result_xml_base(parent, &attribute.value, element_base_includes_attribute)?
                 .unzip()
         } else {
@@ -5960,6 +5963,26 @@ impl<'a> Execution<'a> {
             (Ok(()), None) => {}
         }
         stored
+    }
+
+    /// Whether the result node `parent` can still take an attribute: an
+    /// element without children.
+    fn check_attribute_place(&self, parent: NodeId) -> Result<()> {
+        let node = self
+            .result
+            .node(parent)
+            .ok_or_else(|| Error::Dynamic("attribute has no result parent".into()))?;
+        if !matches!(node.kind, NodeKind::Element { .. }) {
+            return Err(Error::Dynamic(
+                "attribute cannot be added after a non-element result".into(),
+            ));
+        }
+        if !node.children.is_empty() {
+            return Err(Error::Dynamic(
+                "attribute cannot be added after result children".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Adds `attribute` to the result element `parent` at `position`, with

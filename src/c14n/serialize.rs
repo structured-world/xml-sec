@@ -924,27 +924,22 @@ fn collect_start_tag_attributes<
         }
         let value = if let Some(base) = effective_parent_base.as_ref() {
             if attr.namespace() == Some(XML_NS) && attr.name() == "base" {
-                // C14N 1.1: resolve the element's xml:base against the
-                // parent's effective base when non-empty. For xml:base="",
-                // emit the attribute value unchanged (do not resolve it).
-                let raw = attr.value();
-                if raw.is_empty() {
-                    AttributeValue::Borrowed(raw)
-                } else {
-                    let joined = super::xml_base::resolve_uri_with_budget_in(
-                        base.view()?,
-                        raw,
-                        super::xml_base::UriMerge::C14nJoin,
-                        output.xml_base_resolution,
-                        output.scratch,
-                    )?;
-                    // A join that leaves nothing "MUST NOT be rendered"
-                    // (C14N 1.1 section 2.4).
-                    if joined.view()?.is_empty() {
-                        continue;
-                    }
-                    AttributeValue::Owned(joined)
+                // C14N 1.1: the element's own xml:base is the last value
+                // the fixup joins with the omitted ancestors' (C14N 1.1
+                // section 2.4); an empty one joins to their base.
+                let joined = super::xml_base::resolve_uri_with_budget_in(
+                    base.view()?,
+                    attr.value(),
+                    super::xml_base::UriMerge::C14nJoin,
+                    output.xml_base_resolution,
+                    output.scratch,
+                )?;
+                // A join that leaves nothing "MUST NOT be rendered"
+                // (C14N 1.1 section 2.4).
+                if joined.view()?.is_empty() {
+                    continue;
                 }
+                AttributeValue::Owned(joined)
             } else {
                 AttributeValue::Borrowed(attr.value())
             }
@@ -2192,6 +2187,35 @@ mod tests {
             .unwrap();
             assert_eq!(String::from_utf8(out).unwrap(), "<b></b>", "{xml}");
         }
+    }
+
+    #[test]
+    fn c14n11_joins_an_empty_xml_base_with_the_omitted_parent_base() {
+        // The selected element's own xml:base is one of the values the
+        // fixup combines (C14N 1.1 section 2.4), and an empty reference
+        // joins to its base (RFC 3986 section 5.2.2), so "" under an
+        // omitted "a/" renders "a/".
+        let doc = Document::parse(r#"<a xml:base="a/"><b xml:base=""/></a>"#).unwrap();
+        let b = doc.root_element().first_element_child().unwrap();
+        let visibility = HiddenXmlBaseVisibility {
+            included: HashSet::from([b.id()]),
+            hidden_base_owner: doc.root_element().id(),
+        };
+        let mut out = Vec::new();
+        serialize_canonical_visible_with_position(
+            &doc,
+            Some(&visibility),
+            false,
+            &InclusiveNsRenderer,
+            C14nConfig {
+                inherit_xml_attrs: true,
+                fixup_xml_base: true,
+            },
+            None,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), r#"<b xml:base="a/"></b>"#);
     }
 
     #[test]

@@ -2096,12 +2096,14 @@ impl SuppliedReservation {
     ///
     /// # Examples
     ///
-    /// ```
+    #[cfg_attr(feature = "std", doc = "```")]
+    #[cfg_attr(not(feature = "std"), doc = "```ignore")]
     /// use std::collections::BTreeMap;
     /// use xml_sec::xmldsig::SuppliedReservation;
     ///
     /// let supplied = BTreeMap::from([("doc.xml".to_owned(), b"<doc/>".to_vec())]);
     /// let reservation = SuppliedReservation::reserving(&supplied);
+    /// assert_eq!(reservation.bytes(), 6);
     /// // A reference of the operation read doc.xml outside its chains.
     /// reservation.release("doc.xml");
     /// assert_eq!(reservation.bytes(), 0);

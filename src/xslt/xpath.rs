@@ -3779,7 +3779,7 @@ impl Evaluator {
                     self.cache_document(resource_request.clone(), Vec::new(), None, meter)?;
                     return Ok(None);
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(workspace_refusal(error, meter)),
             };
             // A response past the offer is refused whatever its identity, one
             // read already under another URI included: past what is left of
@@ -3834,7 +3834,9 @@ impl Evaluator {
                 owned_bytes: meter.remaining_owned_bytes(),
             },
         );
-        meter.charge_reported_parse_work(admitted)?;
+        meter
+            .charge_reported_parse_work(admitted)
+            .map_err(|error| workspace_refusal(error, meter))?;
         let (document, parsed_reservation) =
             parse_external_document_metered(xml, Some(&resource.canonical_uri), meter)?;
         let imported = (|| {
@@ -5684,6 +5686,25 @@ struct XIncludeTraversal<'a> {
     chain: &'a mut XIncludeChain,
 }
 
+/// `error` from a resolver, in the run's units: a read refused past the
+/// workspace it was offered reports the octets of that read alone, so it is
+/// charged to the run, whose refusal names the run's total and limit.
+fn workspace_refusal(error: Error, meter: &mut Meter) -> Error {
+    if let Error::Budget {
+        kind: BudgetKind::OwnedBytes,
+        actual,
+        ..
+    } = error
+    {
+        match meter.charge(BudgetKind::OwnedBytes, actual) {
+            Err(refusal) => return refusal,
+            // Within what the run has left, the read took nothing either.
+            Ok(()) => meter.release_owned_bytes(actual),
+        }
+    }
+    error
+}
+
 fn expand_xinclude_document(
     source: &Document,
     source_identity: &XIncludeDocumentIdentity,
@@ -5921,6 +5942,39 @@ fn expand_xinclude_document_in_chain(
         retained_owned_bytes: &mut retained_owned_bytes,
         retained_namespace_bytes: &mut retained_namespace_bytes,
     };
+    let expanded = expand_pending_xinclude_nodes(
+        source, resolver, meter, identities, traversal, depth, &mut state,
+    )
+    .and_then(|()| {
+        output.remap_ids_from(source, &principal_mapping)?;
+        output.merge_unparsed_entities_from(source, output.root())
+    });
+    if let Err(error) = expanded {
+        // The output and its scratch are dropped, so their workspace goes
+        // back; resources the operation caches keep their own charge.
+        meter.release_owned_bytes(retained_owned_bytes.saturating_add(pending_bytes));
+        return Err(error);
+    }
+    meter.release_owned_bytes(pending_bytes);
+    Ok(ExpandedXIncludeDocument {
+        document: output,
+        principal_mapping: Some(principal_mapping),
+        principal_mapping_owned_bytes: mapping_bytes,
+        retained_owned_bytes,
+        retained_namespace_bytes,
+    })
+}
+
+/// Expands the nodes `state` has pending, in document order.
+fn expand_pending_xinclude_nodes(
+    source: &Document,
+    resolver: &dyn Resolver,
+    meter: &mut Meter,
+    identities: &mut HashMap<ResourceIdentity, ResolvedResource>,
+    traversal: &mut XIncludeTraversal<'_>,
+    depth: usize,
+    state: &mut XIncludeOutput<'_>,
+) -> Result<()> {
     while let Some(pending_node) = state.pending.pop() {
         let source_id = pending_node.source;
         let node = source
@@ -5952,16 +6006,7 @@ fn expand_xinclude_document_in_chain(
         );
         state.append_content(source, pending_node.target_parent, fallback, result, meter)?;
     }
-    output.remap_ids_from(source, &principal_mapping)?;
-    output.merge_unparsed_entities_from(source, output.root())?;
-    meter.release_owned_bytes(pending_bytes);
-    Ok(ExpandedXIncludeDocument {
-        document: output,
-        principal_mapping: Some(principal_mapping),
-        principal_mapping_owned_bytes: mapping_bytes,
-        retained_owned_bytes,
-        retained_namespace_bytes,
-    })
+    Ok(())
 }
 
 fn effective_xml_language(document: &Document, mut id: NodeId) -> Option<&str> {
@@ -6599,23 +6644,26 @@ impl XIncludeExecution<'_, '_> {
         // XInclude 1.0 section 3.1 defines these values as HTTP content-negotiation inputs.
         // Preserve them without interpreting transport semantics.
         // https://www.w3.org/TR/2006/REC-xinclude-20061115/#include_element
+        // An authorization acquires nothing, so it carries no bound
+        // (`ResolveRequest::most_bytes`).
         let request = ResolveRequest {
             uri: syntax.href,
             base_uri: node.base_uri.as_deref(),
             purpose: ResolvePurpose::XInclude,
             accept: syntax.attribute("accept"),
             accept_language: syntax.attribute("accept-language"),
-            // The included resource is held in the workspace as a document's is.
-            most_bytes: meter.remaining_owned_bytes(),
+            most_bytes: usize::MAX,
         };
         resolver
             .authorize(super::ResourceAccess::Request(request))
             .map_err(XIncludeFailure::Fatal)?;
-        let resource = resolver.resolve(request).map_err(|error| match error {
+        // The included resource is held in the workspace as a document's is.
+        let read = request.holding_at_most(meter.remaining_owned_bytes());
+        let resource = resolver.resolve(read).map_err(|error| match error {
             Error::ResourceNotFound { .. } | Error::Resolver { .. } => {
                 XIncludeFailure::Resource(error)
             }
-            error => XIncludeFailure::Fatal(error),
+            error => XIncludeFailure::Fatal(workspace_refusal(error, meter)),
         })?;
         resolver
             .authorize(super::ResourceAccess::Retained {
@@ -7030,6 +7078,9 @@ fn parse_external_document_metered(
     let document = match meter.charge_reported_parse_work(reported) {
         Ok(document) => document,
         Err(error) => {
+            // The parser's workspace refusal counts from what it was offered;
+            // the run's counts the reservation held beside it too.
+            let error = workspace_refusal(error, meter);
             meter.release_owned_bytes(workspace_reservation);
             return Err(error);
         }

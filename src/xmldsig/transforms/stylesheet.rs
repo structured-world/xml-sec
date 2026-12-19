@@ -94,6 +94,12 @@ pub trait StylesheetResources: Send + Sync {
     /// empty node-set (XSLT 1.0 section 12.1); a missing module fails the
     /// stylesheet.
     ///
+    /// The operation counts what the source reports after the read returns,
+    /// so it can refuse a result past `most` but cannot stop a transfer that
+    /// already happened: a source bounds its own I/O to `most` octets (one
+    /// more tells it the resource is too long) and reports every octet it
+    /// transferred.
+    ///
     /// # Errors
     /// [`StylesheetResourceRefused`] when the caller refuses the read, with
     /// the octets it transferred before refusing.
@@ -113,8 +119,8 @@ pub enum StylesheetResource {
     /// The source has no such resource, or its read failed after
     /// transferring `read` octets. Those octets count against the
     /// operation's external-resource limits as a found resource's do, so
-    /// failing reads cannot transfer more than the limits allow; more than
-    /// `most` refuses the resource as too long.
+    /// the operation ends once failing reads have transferred what the
+    /// limits allow; more than `most` refuses the resource as too long.
     Missing {
         /// Octets transferred before the read failed.
         read: usize,

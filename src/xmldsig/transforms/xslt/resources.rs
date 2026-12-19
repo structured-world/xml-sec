@@ -283,6 +283,20 @@ impl Resolver for Access {
                     usage,
                 };
             }
+            // Storage past the workspace the engine offered is the engine's
+            // workspace refusal, counted from that offer as its own reads are.
+            Err(TransformError::C14n(crate::c14n::C14nError::SharedExecution(
+                structured_asn1::memory::MemoryError::LimitExceeded,
+            ))) => {
+                return Reported {
+                    outcome: Err(Error::Budget {
+                        kind: crate::xslt::BudgetKind::OwnedBytes,
+                        limit: limits.owned_bytes,
+                        actual: limits.owned_bytes.saturating_add(1),
+                    }),
+                    usage,
+                };
+            }
             checked => checked,
         };
         let outcome = checked.map_err(|error| match error {
