@@ -350,13 +350,24 @@ pub(crate) fn unpack_validation_resources(
     directory: &Path,
     log: &Path,
 ) -> Result<(), String> {
+    let mut unpack = probe_maven(corpus, release);
+    unpack.extend(unpack_arguments(release, names, directory));
+    corpus.require(&unpack, log).map(drop)
+}
+
+/// The dependency plugin's goal and parameters that unpack `names` of the
+/// test JAR of `release` into `directory`.
+fn unpack_arguments(
+    release: &Release,
+    names: &[&str],
+    directory: &Path,
+) -> Vec<std::ffi::OsString> {
     let includes = names
         .iter()
         .map(|name| format!("validation/{name}"))
         .collect::<Vec<_>>()
         .join(",");
-    let mut unpack = probe_maven(corpus, release);
-    unpack.extend(line(&[
+    line(&[
         &release.dependency("unpack"),
         &format!(
             "-Dartifact=eu.europa.ec.joinup.sd-dss:dss-xades:{}:jar:tests",
@@ -364,8 +375,11 @@ pub(crate) fn unpack_validation_resources(
         ),
         &format!("-DoutputDirectory={}", directory.display()),
         &format!("-Dmdep.unpack.includes={includes}"),
-    ]));
-    corpus.require(&unpack, log).map(drop)
+        // The plugin's unpack marker lives beside the probe project and is
+        // keyed on the artifact and the includes, not on the destination: a
+        // run into another results directory would find it and unpack nothing.
+        &"-Dmdep.overWriteReleases=true",
+    ])
 }
 
 /// The Maven of `release` over the probe project, with its local repository

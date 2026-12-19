@@ -82,8 +82,10 @@ unsafe extern "C" fn record(
         .push([text(func), text(subject), text(message)]);
 }
 
-/// `run`'s result and the reports made while it ran.
+/// `run`'s result and the reports made while it ran. The report callback is
+/// process-global, so the calling test runs in a process of its own.
 fn reports_of<T>(run: impl FnOnce() -> T) -> (T, Vec<[String; 3]>) {
+    crate::ffi::tests::own_process();
     REPORTS.lock().expect("one test thread").clear();
     // SAFETY: the callback has the callback's signature.
     unsafe {
