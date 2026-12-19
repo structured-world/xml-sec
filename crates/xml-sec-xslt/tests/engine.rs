@@ -9476,6 +9476,32 @@ fn every_nested_evaluation_waiting_for_a_function_keeps_its_call() {
     }
 }
 
+#[test]
+fn a_later_row_deferring_an_extension_keeps_the_call_an_earlier_row_waits_for() {
+    // The first dyn:map row reaches str:split and waits for my:id. The
+    // second row never reaches its str:split, which is deferred; deferring
+    // it must not drop the first row's call, which runs once and gives the
+    // first row its value.
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:func="http://exslt.org/functions" xmlns:my="urn:my" xmlns:str="http://exslt.org/strings" xmlns:dyn="http://exslt.org/dynamic" extension-element-prefixes="func dyn"><func:function name="my:id"><xsl:param name="s"/><xsl:message>called</xsl:message><func:result select="$s"/></func:function><xsl:output method="text"/><xsl:template match="/"><xsl:for-each select="dyn:map(root/item, &quot;substring('yes', 1, 3 * (. = 'a' and boolean(str:split(my:id(string(.)), ' '))))&quot;)"><xsl:value-of select="."/>;</xsl:for-each></xsl:template></xsl:stylesheet>"#,
+    );
+    let source =
+        Document::parse("<root><item>a</item><item>b</item></root>", None).expect("source parses");
+    let reported = stylesheet.execute_reported(
+        &source,
+        &Parameters::new(),
+        ExecutionEnvironment::new(Arc::new(NoResolver)),
+        ExecutionOptions {
+            budget: execution_budget(1024),
+            initial_mode: None,
+            initial_template: None,
+        },
+    );
+    let result = reported.outcome.expect("the map completes");
+    assert_eq!(result.serialized.bytes, b"yes;;");
+    assert_eq!(reported.usage.messages, 1, "the first row's call ran once");
+}
+
 /// Serves `<d/>` for every URI and records the order of the reads.
 #[derive(Default)]
 struct OrderRecordingResolver {

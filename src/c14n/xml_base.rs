@@ -689,18 +689,27 @@ fn resolve_uri_in<S: Scratch>(
 
 /// Check if a URI string has a scheme (e.g., `http:`, `urn:`).
 pub(crate) fn has_scheme(uri: &str) -> bool {
-    // scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
-    // A scheme is followed by ":"
-    if let Some(colon_pos) = uri.find(':') {
-        // Must have at least one char before colon, all scheme-chars
-        colon_pos > 0
-            && uri.as_bytes()[0].is_ascii_alphabetic()
-            && uri[..colon_pos]
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
-    } else {
-        false
+    scheme_end(uri).is_some()
+}
+
+/// The position of the `:` ending `uri`'s scheme, if it has one, found in
+/// one pass that stops at the first byte a scheme cannot hold.
+fn scheme_end(uri: &str) -> Option<usize> {
+    // scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), followed by ":"
+    // (RFC 3986 section 3.1).
+    let bytes = uri.as_bytes();
+    if !bytes.first()?.is_ascii_alphabetic() {
+        return None;
     }
+    for (index, &byte) in bytes.iter().enumerate().skip(1) {
+        if byte == b':' {
+            return Some(index);
+        }
+        if !(byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')) {
+            return None;
+        }
+    }
+    None
 }
 
 /// Parsed base URI components.
@@ -839,18 +848,15 @@ fn collapsed_dot_segments_in<S: Scratch>(
 /// cleared; RFC 3986 section 5.2.2, C14N 1.1 section 2.4), a path ending in
 /// ".." read as "../" as for any other join.
 fn c14n_join_empty_in<S: Scratch>(base: &str, scratch: &S) -> Result<S::Text, C14nError> {
-    // The fragment and query searches, and the scheme check.
+    // The fragment and query searches, and the scheme scan, which finds
+    // the scheme's end in the same pass that checks it.
     scratch.charge(base.len().saturating_mul(3))?;
     let without_fragment = base.split_once('#').map_or(base, |(kept, _)| kept);
     let (path, query) = without_fragment
         .find('?')
         .map_or((without_fragment, ""), |at| without_fragment.split_at(at));
     // A scheme is not part of the path whose last segment is classified.
-    let path_part = if has_scheme(path) {
-        path.split_once(':').map_or(path, |(_, rest)| rest)
-    } else {
-        path
-    };
+    let path_part = scheme_end(path).map_or(path, |colon| &path[colon + 1..]);
     let directory = if path_part == ".." || path_part.ends_with("/..") {
         "/"
     } else {

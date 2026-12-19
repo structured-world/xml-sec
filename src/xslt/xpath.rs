@@ -728,6 +728,10 @@ struct CustomCallState {
     /// its value is built and leaves each completed record to the reached
     /// occurrence that makes the call.
     replays_withheld: bool,
+    /// The stylesheet function calls that stopped an evaluation so far, so
+    /// a preparation tells its own stop from a call an earlier dynamic
+    /// evaluation left waiting.
+    stops: usize,
     /// The expression's deferred extension calls it reached and the values
     /// it kept, carried across the evaluations a stylesheet function call
     /// suspends: the evaluation run after the call completes neither defers
@@ -1032,13 +1036,19 @@ impl CustomCallSession {
         self.state.borrow().replays
     }
 
+    /// The stylesheet function calls that stopped an evaluation so far.
+    fn stops(&self) -> usize {
+        self.state.borrow().stops
+    }
+
     /// Takes back what an extension call deferred after replaying `from`
     /// calls did: its replays, and the call it waits for, which runs when
-    /// the evaluation reaches it.
-    fn defer_from(&self, from: usize) {
+    /// the evaluation reaches it. The call the attempt waited for before
+    /// (`waiting`, one an earlier dyn:map row left) still waits.
+    fn defer_from(&self, from: usize, waiting: Option<Rc<DeferredCustomCall>>) {
         let mut state = self.state.borrow_mut();
         state.release_replays(from);
-        state.pending = None;
+        state.pending = waiting;
     }
 
     /// Records the calls replayed from the `from`th on for a kept value,
@@ -1301,6 +1311,7 @@ impl function::Function for DeferredStylesheetFunction<'_> {
         {
             return restore_sxd_value(&state.completed[index].result, context);
         }
+        state.stops += 1;
         if state.pending.is_some() {
             return Err(function::Error::Other {
                 what: "multiple pending stylesheet function calls".into(),
@@ -2520,7 +2531,7 @@ impl Evaluator {
                     variables: &augmented,
                     custom_calls,
                 };
-                let start = custom_calls.map(CustomCallSession::replayed);
+                let start = custom_calls.map(|calls| (calls.replayed(), calls.waiting()));
                 match self.prepare_extension_call_at(
                     index,
                     (kind, &call),
@@ -2533,8 +2544,9 @@ impl Evaluator {
                     // Deferred until the evaluation reaches it, which
                     // makes its calls then.
                     Ok(None) => {
-                        if let (Some(custom_calls), Some(start)) = (custom_calls, start) {
-                            custom_calls.defer_from(start);
+                        if let (Some(custom_calls), Some((start, waiting))) = (custom_calls, start)
+                        {
+                            custom_calls.defer_from(start, waiting);
                         }
                         source.replace_range(
                             call.start..call.end,
@@ -2622,6 +2634,10 @@ impl Evaluator {
         let replayed = custom_calls.map_or(0, CustomCallSession::replayed);
         let reserved = *reserved_owned_bytes;
         let document_uses = self.document_uses.get();
+        // A call an earlier dyn:map row left waiting is not this
+        // preparation's stop: only a call stopping during it defers it.
+        let stops = custom_calls.map_or(0, CustomCallSession::stops);
+        let stopped = || custom_calls.is_some_and(|calls| calls.stops() != stops);
         // An unreached call replaying a completed stylesheet function call
         // would take a record a reached occurrence may need, and build a
         // value that is dropped when the call is deferred: its calls suspend
@@ -2649,7 +2665,7 @@ impl Evaluator {
             // A suspended call whose stop the value recovered from (a
             // dyn:evaluate() giving its empty result) leaves the value
             // provisional: deferred like the stop itself.
-            Ok(_) if unreached && custom_calls.is_some_and(CustomCallSession::suspended) => {
+            Ok(_) if unreached && stopped() => {
                 return Ok(None);
             }
             Ok(value) => value,
@@ -2661,7 +2677,7 @@ impl Evaluator {
                     && (self
                         .extension_deferral
                         .take_stop(&self.pending_document_requests)
-                        || custom_calls.is_some_and(CustomCallSession::suspended)) =>
+                        || stopped()) =>
             {
                 return Ok(None);
             }
