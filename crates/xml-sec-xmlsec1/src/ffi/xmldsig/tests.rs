@@ -2375,10 +2375,12 @@ fn a_reference_callback_reads_no_more_than_the_core_can_take() {
         (*ctx).enabled_reference_uris = 0xFFFF;
         add_resource(ctx, c"test:supplied", supplied);
         assert_eq!(xmlSecDSigCtxVerify(ctx, xsDocGetRootElement(doc)), -1);
-        assert!(
-            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed) <= remainder + 1,
-            "the callbacks served {} octets past a remainder of {remainder}",
-            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed)
+        // The read reached the limit: one octet past the remainder, no
+        // fewer (an open with no read) and no more.
+        assert_eq!(
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed),
+            remainder + 1,
+            "the callbacks served past a remainder of {remainder}"
         );
         xmlSecDSigCtxDestroy(ctx);
         xsFreeDoc(doc);
@@ -2453,10 +2455,12 @@ fn a_signing_stylesheet_reads_no_more_than_the_references_read_first_leave() {
             ["test:payload", "test:names"],
             "the Reference is read first, the stylesheet's resource after it"
         );
-        assert!(
-            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed) <= left + 1,
-            "the stylesheet's callbacks served {} octets with {left} left",
-            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed)
+        // The stylesheet's read reached the limit: one octet past what was
+        // left, no fewer (an open with no read) and no more.
+        assert_eq!(
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed),
+            left + 1,
+            "the stylesheet's callbacks served past {left} left"
         );
         xmlSecDSigCtxDestroy(ctx);
         xsFreeDoc(doc);
@@ -2522,10 +2526,12 @@ fn a_reference_callback_after_a_key_read_reads_no_more_than_the_core_can_take() 
         (*ctx).enabled_reference_uris = 0xFFFF;
         add_resource(ctx, c"test:supplied", supplied);
         assert_eq!(xmlSecDSigCtxVerify(ctx, xsDocGetRootElement(doc)), -1);
-        assert!(
-            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed) <= remainder + 1,
-            "the callbacks served {} octets past a remainder of {remainder}",
-            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed)
+        // The read reached the limit: one octet past the remainder, no
+        // fewer (an open with no read) and no more.
+        assert_eq!(
+            CONSTANT_SENT.load(std::sync::atomic::Ordering::Relaxed),
+            remainder + 1,
+            "the callbacks served past a remainder of {remainder}"
         );
         xmlSecDSigCtxDestroy(ctx);
         crate::ffi::keysmngr::xmlSecKeysMngrDestroy(mngr);

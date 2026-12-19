@@ -84,11 +84,15 @@ unsafe extern "C" fn failing_read(
 
 /// Gives the first ten octets of [`NAMES`], then fails.
 unsafe extern "C" fn breaking_read(context: *mut c_void, buffer: *mut c_char, len: c_int) -> c_int {
-    if AT.load(Ordering::Relaxed) >= 10 {
+    let at = AT.load(Ordering::Relaxed);
+    if at >= 10 {
         return -1;
     }
+    // Capped by what is left of the ten, so the failure comes after exactly
+    // ten octets whatever the reader's chunk size.
+    let left = c_int::try_from(10 - at).expect("fewer than ten octets left");
     // SAFETY: as `read`'s contract.
-    unsafe { read(context, buffer, len.min(10)) }
+    unsafe { read(context, buffer, len.min(left)) }
 }
 
 unsafe extern "C" fn close(_context: *mut c_void) -> c_int {

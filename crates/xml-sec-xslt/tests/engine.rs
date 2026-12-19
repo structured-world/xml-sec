@@ -1073,6 +1073,40 @@ fn a_compilation_a_resolver_panic_unwinds_records_its_parser_work() {
 }
 
 #[test]
+fn a_held_recorder_refuses_stylesheet_bytes_before_decoding_them() {
+    // Decoding is the compilation's work: a recorder holding an earlier
+    // run's record refuses compile_bytes before it, so bytes that would not
+    // decode report the recorder, not a decoding error.
+    let unwound = Arc::new(xml_sec_xslt::UnwoundUsage::new());
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Compiler::new(
+            Arc::new(ModulesThenPanic { panic_on: "a.xsl" }),
+            CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+        )
+        .with_unwound_usage(Arc::clone(&unwound))
+        .compile_reported(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="a.xsl"/></xsl:stylesheet>"#,
+            Some("memory:main.xsl"),
+        )
+        .outcome
+        .map(drop)
+    }));
+    assert!(panicked.is_err(), "the resolver panicked");
+    assert!(unwound.get().is_some(), "the recorder holds a record");
+    let refused = Compiler::new(
+        Arc::new(NoResolver),
+        CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+    )
+    .with_unwound_usage(unwound)
+    .compile_bytes(b"\xff\xfe\xff\xfe\x00\xd8", None);
+    assert!(
+        matches!(&refused, Err(Error::Dynamic(_))),
+        "{:?}",
+        refused.map(drop)
+    );
+}
+
+#[test]
 fn a_recorder_another_run_holds_is_refused() {
     // A recorder serves one run at a time: while one compilation holds it,
     // waiting in its resolver, another compilation given the same recorder
@@ -10103,6 +10137,25 @@ fn an_acquisition_asks_for_no_more_than_the_run_can_hold() {
     };
     assert!(module > 0 && module <= 4096 - principal.len(), "{module}");
     assert!(document > 0 && document < budget.owned_bytes, "{document}");
+    // With room for stylesheet bytes to spare, the workspace sets the
+    // module's offer: no more than what compiling still holds.
+    let workspace = 1 << 16;
+    let resolver = Arc::new(HoldingResolver::default());
+    Compiler::new(
+        resolver.clone(),
+        CompileBudget::new(1 << 20, 8, 256, workspace),
+    )
+    .compile(principal, Some("memory:main.xsl"))
+    .expect("the stylesheet compiles in the workspace");
+    let asked = resolver
+        .asked
+        .lock()
+        .expect("the compilation finished")
+        .clone();
+    let [(ResolvePurpose::Include, module)] = asked[..] else {
+        panic!("{asked:?}");
+    };
+    assert!(module > 0 && module < workspace, "{module}");
 }
 
 /// Serves one module under every URI, as one immutable resource.
@@ -13404,6 +13457,8 @@ fn a_skipped_extension_operand_does_not_authorize_a_cached_document() {
     #[derive(Default)]
     struct Revoking {
         revoked: std::sync::atomic::AtomicBool,
+        /// Authorizations of a.xml asked for after its revocation.
+        asked_after: AtomicUsize,
     }
     impl Resolver for Revoking {
         fn authorize(&self, access: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
@@ -13414,6 +13469,7 @@ fn a_skipped_extension_operand_does_not_authorize_a_cached_document() {
                 ResourceAccess::Dependency(identity) => identity.0.clone(),
             };
             if uri == "a.xml" && self.revoked.load(Ordering::Relaxed) {
+                self.asked_after.fetch_add(1, Ordering::Relaxed);
                 return Err(access.denied(xml_sec_xslt::AccessDenialReason::Revoked));
             }
             Ok(())
@@ -13433,7 +13489,7 @@ fn a_skipped_extension_operand_does_not_authorize_a_cached_document() {
     }
     let run = |guarded: &str| {
         let resolver = Arc::new(Revoking::default());
-        Compiler::new(
+        let outcome = Compiler::new(
             resolver.clone(),
             CompileBudget::new(1 << 20, 8, 256, 1 << 20),
         )
@@ -13447,22 +13503,22 @@ fn a_skipped_extension_operand_does_not_authorize_a_cached_document() {
         .execute(
             &Document::parse("<source/>", None).expect("source parses"),
             &Parameters::new(),
-            resolver,
+            resolver.clone(),
             ExecutionOptions {
                 budget: execution_budget(1024),
                 initial_mode: None,
                 initial_template: None,
             },
         )
-        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"))
+        .map(|result| String::from_utf8(result.serialized.bytes).expect("text output is UTF-8"));
+        (outcome, resolver.asked_after.load(Ordering::Relaxed))
     };
-    assert_eq!(
-        run("true() or count(exsl:node-set(document('a.xml')))")
-            .ok()
-            .as_deref(),
-        Some("11true")
-    );
-    let reached = run("false() or count(exsl:node-set(document('a.xml')))");
+    // The skipped operand never asks for a.xml again: no denial is asked
+    // for and dropped.
+    let (skipped, asked) = run("true() or count(exsl:node-set(document('a.xml')))");
+    assert_eq!(skipped.ok().as_deref(), Some("11true"));
+    assert_eq!(asked, 0, "the skipped operand authorized a.xml");
+    let (reached, _) = run("false() or count(exsl:node-set(document('a.xml')))");
     assert!(
         matches!(
             &reached,

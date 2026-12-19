@@ -2021,6 +2021,7 @@ fn a_refused_encryption_keeps_the_template_nodes_the_caller_holds() {
         )
         .expect("the library policy compiles");
         let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        assert!(!ctx.is_null(), "the encryption context is created");
         (*ctx).enc_key = aes_key();
         let content = b"refused after writing";
         let (status, reasons) =
@@ -2231,6 +2232,7 @@ fn decrypted_xml_is_parsed_under_the_decryption_policy() {
         )
         .expect("the library policy compiles");
         let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        assert!(!ctx.is_null(), "the encryption context is created");
         (*ctx).enc_key = aes_key();
         assert_eq!(
             xmlSecEncCtxDecrypt(ctx, tmpl),
@@ -2884,6 +2886,7 @@ fn a_nested_keys_stylesheet_releases_its_added_document_for_the_operation() {
             )
             .expect("the library policy compiles");
             let ctx = xmlSecEncCtxCreate(mngr);
+            assert!(!ctx.is_null(), "the encryption context is created");
             (*ctx).transform_ctx.enabled_uris = 0xFFFF;
             let read = &raw mut (*ctx).key_info_read_ctx;
             assert_eq!(encrypted_key::xmlSecKeyInfoCtxCreateEncCtx(read), 0);
@@ -2987,6 +2990,7 @@ fn a_nested_key_read_releases_its_added_bytes_for_the_stylesheets() {
             )
             .expect("the library policy compiles");
             let ctx = xmlSecEncCtxCreate(mngr);
+            assert!(!ctx.is_null(), "the encryption context is created");
             (*ctx).transform_ctx.enabled_uris = 0xFFFF;
             let read = &raw mut (*ctx).key_info_read_ctx;
             assert_eq!(encrypted_key::xmlSecKeyInfoCtxCreateEncCtx(read), 0);
@@ -3194,6 +3198,7 @@ fn a_listing_runs_no_stylesheet_of_the_ciphertext_reference() {
         ));
         let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
         let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        assert!(!ctx.is_null(), "the encryption context is created");
         (*ctx).enc_key = aes_key();
         (*ctx).transform_ctx.enabled_uris = 0xFFFF;
         let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
@@ -3237,6 +3242,7 @@ fn added_bytes_are_held_to_the_enabled_uri_types() {
         ));
         let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
         let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        assert!(!ctx.is_null(), "the encryption context is created");
         (*ctx).enc_key = aes_key();
         let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
         assert_eq!(
@@ -3358,6 +3364,7 @@ fn a_key_read_and_the_cipher_reference_share_one_allowance() {
             )
             .expect("the library policy compiles");
             let ctx = xmlSecEncCtxCreate(mngr);
+            assert!(!ctx.is_null(), "the encryption context is created");
             (*ctx).transform_ctx.enabled_uris = 0xFFFF;
             let (result, reasons) = reported(|| {
                 xmlSecEncCtxDecryptToBuffer(
@@ -3419,6 +3426,7 @@ fn a_refused_cipher_reference_fragment_keeps_the_read_charged() {
         )
         .expect("the library policy compiles");
         let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        assert!(!ctx.is_null(), "the encryption context is created");
         (*ctx).enc_key = aes_key();
         (*ctx).transform_ctx.enabled_uris = 0xFFFF;
         assert!(
@@ -3471,6 +3479,7 @@ fn a_key_read_before_the_cipher_reference_adds_to_its_prefetch() {
         )
         .expect("the library policy compiles");
         let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        assert!(!ctx.is_null(), "the encryption context is created");
         (*ctx).enc_key = aes_key();
         (*ctx).transform_ctx.enabled_uris = 0xFFFF;
         assert_eq!(

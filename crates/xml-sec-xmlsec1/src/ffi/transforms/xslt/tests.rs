@@ -116,6 +116,7 @@ fn run_chain(
         );
         assert!(!doc.is_null());
         let ctx = xmlSecTransformCtxCreate();
+        assert!(!ctx.is_null(), "the transform context is created");
         pin_run(ctx, &pinned);
         (*ctx).binary_chunk_size = chunk;
         let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc);
@@ -222,6 +223,7 @@ fn reading_a_stylesheet_leaves_the_chain_side_open() {
             0,
         );
         let ctx = xmlSecTransformCtxCreate();
+        assert!(!ctx.is_null(), "the transform context is created");
         let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc);
         assert_eq!(
             xmlSecTransformCtxNodesListRead(ctx, root, USAGE_DSIG_TRANSFORM),
@@ -320,9 +322,11 @@ fn a_runs_xml_base_bytes_pass_the_budget_handoffs() {
     // SAFETY: two contexts, used and released here.
     unsafe {
         let earlier = xmlSecTransformCtxCreate();
+        assert!(!earlier.is_null(), "the transform context is created");
         pin_run(earlier, &pinned);
         run_budget(earlier).xml_base = 10;
         let later = xmlSecTransformCtxCreate();
+        assert!(!later.is_null(), "the transform context is created");
         pin_run(later, &pinned);
         take_spent(later, run_spent(earlier));
         let mut resources = xml_sec::policy::ResourcePolicy::default();
@@ -419,6 +423,7 @@ fn a_failed_stylesheet_keeps_its_reads_charged_to_the_run() {
         crate::ffi::tests::set_default_check(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
         let spent = |test: &str| {
             let ctx = xmlSecTransformCtxCreate();
+            assert!(!ctx.is_null(), "the transform context is created");
             pin_run(ctx, &pinned);
             assert_eq!(process(&stopping(test), b"<in/>", ctx), None);
             let run = run_budget(ctx);
@@ -436,6 +441,7 @@ fn a_failed_stylesheet_keeps_its_reads_charged_to_the_run() {
             .resources
             .max_external_resource_bytes = NAMES.len() - 1;
         let ctx = xmlSecTransformCtxCreate();
+        assert!(!ctx.is_null(), "the transform context is created");
         pin_run(ctx, &narrow);
         assert_eq!(process(&stopping("1=1"), b"<in/>", ctx), None);
         let refused = run_budget(ctx).refused_by.map(|limit| limit.name);
@@ -470,6 +476,7 @@ fn a_run_refused_by_a_limit_reads_no_stylesheet_resource() {
         assert_eq!(initialize(), 0);
         crate::ffi::tests::set_default_check(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
         let ctx = xmlSecTransformCtxCreate();
+        assert!(!ctx.is_null(), "the transform context is created");
         pin_run(ctx, &pinned);
         run_budget(ctx).refused_by = Some(super::super::ctx::Limit {
             name: "uriReadBytesLimit",
@@ -506,6 +513,7 @@ fn a_stylesheet_reads_beside_the_unread_supplied_bytes() {
         assert_eq!(initialize(), 0);
         crate::ffi::tests::set_default_check(SecurityOption::ReadFile, Some(SecurityCheck::Allow));
         let ctx = xmlSecTransformCtxCreate();
+        assert!(!ctx.is_null(), "the transform context is created");
         pin_run(ctx, &tight);
         run_budget(ctx).supplied = Some(crate::ffi::resources::SuppliedBytes::of_map_reserved(
             &supplied,
@@ -552,6 +560,7 @@ fn a_pump_refused_before_reading_keeps_the_inputs_reservation() {
         assert!(!doc.is_null());
         let transform = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc);
         let ctx = xmlSecTransformCtxCreate();
+        assert!(!ctx.is_null(), "the transform context is created");
         (*ctx).enabled_uris = 0xFFFF;
         (*ctx).binary_chunk_size = 0;
         pin_run(ctx, &pinned);
@@ -609,6 +618,7 @@ fn a_chains_supplied_input_leaves_its_room_before_the_stylesheet_reads() {
         assert!(!doc.is_null());
         let transform = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc);
         let ctx = xmlSecTransformCtxCreate();
+        assert!(!ctx.is_null(), "the transform context is created");
         (*ctx).enabled_uris = 0xFFFF;
         pin_run(ctx, &exact);
         run_budget(ctx).supplied = Some(crate::ffi::resources::SuppliedBytes::of_map_reserved(

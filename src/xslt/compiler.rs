@@ -107,7 +107,27 @@ impl<R: Resolver> Compiler<R> {
         xml: &str,
         base_uri: Option<&str>,
     ) -> Reported<Stylesheet, ParseUsage> {
-        self.compile_with_workspace(xml, base_uri, 0)
+        let held = match self.hold_recorder() {
+            Ok(held) => held,
+            Err(error) => {
+                return Reported {
+                    outcome: Err(error),
+                    usage: ParseUsage::default(),
+                };
+            }
+        };
+        self.compile_with_workspace(xml, base_uri, 0, held.as_ref())
+    }
+
+    /// The unwound-usage recorder, held from a public entry point to the
+    /// compilation's end, a returned error included: a run holding it
+    /// refuses a competing one before that one does any work, decoding
+    /// included.
+    fn hold_recorder(&self) -> Result<Option<super::budget::HeldRecorder<'_, ParseUsage>>> {
+        self.unwound
+            .as_deref()
+            .map(super::UnwoundUsage::hold)
+            .transpose()
     }
 
     fn compile_with_workspace(
@@ -115,6 +135,7 @@ impl<R: Resolver> Compiler<R> {
         xml: &str,
         base_uri: Option<&str>,
         decoded_workspace: usize,
+        held: Option<&super::budget::HeldRecorder<'_, ParseUsage>>,
     ) -> Reported<Stylesheet, ParseUsage> {
         if let Err(error) = ensure(
             BudgetKind::StylesheetBytes,
@@ -126,17 +147,6 @@ impl<R: Resolver> Compiler<R> {
                 usage: ParseUsage::default(),
             };
         }
-        // Held for the whole compilation, a returned error included.
-        let held = match self.unwound.as_deref().map(super::UnwoundUsage::hold) {
-            None => None,
-            Some(Ok(held)) => Some(held),
-            Some(Err(error)) => {
-                return Reported {
-                    outcome: Err(error),
-                    usage: ParseUsage::default(),
-                };
-            }
-        };
         let mut state = CompileState::new(self.budget, xml.len());
         state.principal_base_components = self.base_components;
         state.prefix_lists = self.prefix_lists;
@@ -157,7 +167,7 @@ impl<R: Resolver> Compiler<R> {
             let principal_base_uri = clone_compile_string(base_uri, &mut state)?;
             Ok((principal_document, principal_base_uri))
         };
-        let outcome = match &held {
+        let outcome = match held {
             None => compile(),
             // A resolver's panic skips the report below; the parser work the
             // compilation admitted until then is recorded for the caller, and
@@ -187,6 +197,8 @@ impl<R: Resolver> Compiler<R> {
     /// # Errors
     /// Returns decoding/XML/static failures, resolver refusals or compile-budget exhaustion.
     pub fn compile_bytes(&self, bytes: &[u8], base_uri: Option<&str>) -> Result<Stylesheet> {
+        // Held before decoding, which is the compilation's work too.
+        let held = self.hold_recorder()?;
         ensure(
             BudgetKind::StylesheetBytes,
             self.budget.stylesheet_bytes,
@@ -214,7 +226,7 @@ impl<R: Resolver> Compiler<R> {
                 }
             })?;
         let (xml, decoded_workspace) = classify_decoded_workspace(xml);
-        self.compile_with_workspace(&xml, base_uri, decoded_workspace)
+        self.compile_with_workspace(&xml, base_uri, decoded_workspace, held.as_ref())
             .outcome
     }
 

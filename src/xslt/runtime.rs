@@ -239,41 +239,10 @@ impl Stylesheet {
         environment: ExecutionEnvironment<R>,
         options: &ExecutionOptions,
     ) -> Reported<TransformResult, ExecutionUsage> {
-        let Some(recorder) = environment.unwound.clone() else {
-            return self.run_metered(source, parameters, environment, options, None);
-        };
-        // Held for the whole execution, a returned error included.
-        let held = match recorder.hold() {
-            Ok(held) => held,
-            Err(error) => {
-                return Reported {
-                    outcome: Err(error),
-                    usage: ExecutionUsage::default(),
-                };
-            }
-        };
-        // The meter leaves its work here when it is dropped; it is recorded
-        // only when the run unwound, so a run that returns records nothing,
-        // also while an unrelated panic unwinds the thread.
-        let dropped = super::budget::DroppedUsage::default();
-        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.run_metered(
-                source,
-                parameters,
-                environment,
-                options,
-                Some(Arc::clone(&dropped)),
-            )
-        }));
-        match run {
-            Ok(reported) => reported,
-            Err(panic) => {
-                if let Some(usage) = dropped.get() {
-                    held.record(*usage);
-                }
-                std::panic::resume_unwind(panic)
-            }
-        }
+        let recorder = environment.unwound.clone();
+        recording_unwound(recorder, |dropped| {
+            self.run_metered(source, parameters, environment, options, dropped)
+        })
     }
 
     /// [`Self::run_reported`], the meter leaving its work in `dropped`.
@@ -418,6 +387,42 @@ impl Stylesheet {
     }
 }
 
+/// Runs `run` under the caller's unwound-usage recorder, if any: held for the
+/// whole run, a returned error included, and given the work the run's meter
+/// admitted when the run unwound.
+fn recording_unwound<T>(
+    recorder: Option<Arc<super::UnwoundUsage<ExecutionUsage>>>,
+    run: impl FnOnce(Option<super::budget::DroppedUsage>) -> Reported<T, ExecutionUsage>,
+) -> Reported<T, ExecutionUsage> {
+    let Some(recorder) = recorder else {
+        return run(None);
+    };
+    let held = match recorder.hold() {
+        Ok(held) => held,
+        Err(error) => {
+            return Reported {
+                outcome: Err(error),
+                usage: ExecutionUsage::default(),
+            };
+        }
+    };
+    // The meter leaves its work here when it is dropped; it is recorded
+    // only when the run unwound, so a run that returns records nothing,
+    // also while an unrelated panic unwinds the thread.
+    let dropped = super::budget::DroppedUsage::default();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(Some(Arc::clone(&dropped)))
+    })) {
+        Ok(reported) => reported,
+        Err(panic) => {
+            if let Some(usage) = dropped.get() {
+                held.record(*usage);
+            }
+            std::panic::resume_unwind(panic)
+        }
+    }
+}
+
 impl Execution<'_> {
     /// Apply the initial template and serialize the result tree.
     fn run(
@@ -475,16 +480,24 @@ impl Stylesheet {
         options: impl std::borrow::Borrow<ExecutionOptions>,
     ) -> Result<MeasuredTree<'_>> {
         let options = options.borrow();
-        let mut state = self
-            .start_execution(
+        // The recorder covers the tree's construction as it covers a whole
+        // execution; serializing the measured tree runs after it is released.
+        let recorder = environment.unwound.clone();
+        let state = recording_unwound(recorder, |dropped| {
+            let Reported { outcome, usage } = self.start_execution(
                 Cow::Borrowed(source),
                 parameters,
                 environment,
                 options,
-                None,
-            )
-            .outcome?;
-        state.run_tree(options)?;
+                dropped,
+            );
+            let outcome = outcome.and_then(|mut state| {
+                state.run_tree(options)?;
+                Ok(state)
+            });
+            Reported { outcome, usage }
+        })
+        .outcome?;
         Ok(MeasuredTree {
             state,
             output: &self.output,
