@@ -358,6 +358,44 @@ fn a_mapped_uri_is_never_read_from_disk() {
 }
 
 #[test]
+fn a_signing_read_left_out_for_the_uri_limit_stays_charged() {
+    // The read of a file past --uri-read-bytes-limit transferred one octet
+    // past the limit before it was left out; those octets are charged, as a
+    // verification's read of it is, so later reads see what is left.
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("part.bin");
+    std::fs::write(&file, b"0123456789").unwrap();
+    let key = file_uri(&file);
+    let template = format!(
+        concat!(
+            r#"<root><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo>"#,
+            r#"<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>"#,
+            r#"<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#hmac-sha256"/>"#,
+            r#"<Reference URI="{key}"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>"#,
+            r#"<DigestValue/></Reference></SignedInfo><SignatureValue/></Signature></root>"#
+        ),
+        key = key
+    );
+    let document = xml_sec::XmlDocument::parse(template).unwrap();
+    let mut policy = xml_sec::policy::SigningPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    let resources = policy.resources.clone();
+    let listing = xml_sec::xmldsig::SignContext::without_key().policy(policy);
+    let request = invocation(&["sign", "in.xml"]);
+    let mut mapped = std::collections::BTreeMap::new();
+    let mut budget = super::super::ExternalMaterialBudget::new(1 << 20);
+    super::add_signing_local_resources(
+        (listing, &request),
+        &document,
+        (&resources, Some(4)),
+        (&mut mapped, &mut budget),
+    )
+    .unwrap();
+    assert!(mapped.is_empty(), "the file is left out");
+    assert_eq!(budget.remaining(), (1 << 20) - 5);
+}
+
+#[test]
 fn a_local_file_two_references_name_is_read_and_charged_once() {
     // The signing listing names the file once per Reference; it is read and
     // charged once, as an explicit --url-map would be.

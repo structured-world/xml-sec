@@ -1092,6 +1092,19 @@ where
     }
 }
 
+/// The most comparisons sorting `count` items takes: one per item and level,
+/// `count * ceil(log2(count))`, at most the largest count.
+fn sort_comparisons(count: usize) -> usize {
+    // ceil(log2(count)): the exponent of the next power of two.
+    let levels = count
+        .checked_next_power_of_two()
+        .map_or(usize::BITS, usize::trailing_zeros);
+    // A count of items held in memory times at most the word size in bits
+    // can overflow only for counts no allocation reaches; the charge then
+    // refuses the sort whatever it names.
+    count.saturating_mul(levels as usize)
+}
+
 fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
     context: &context::Evaluation<'_, 'd>,
     axis: &impl AxisLike,
@@ -1100,7 +1113,7 @@ fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
     starting_nodes: &Nodeset<'d>,
     runtime: R,
 ) -> Result<Nodeset<'d>, Error> {
-    use crate::runtime::Set;
+    use crate::runtime::{List as _, Set};
     let mut unique = runtime.set();
     // Each starting node's candidates form a group with its own positions
     // (XPath 1.0 section 2.4). A group waiting for a resource leaves the later
@@ -1108,7 +1121,7 @@ fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
     // with the first wait once every group was tried, publishing nothing. A
     // group that fails ends the step with its own error.
     let mut pending = None;
-    'groups: for node in runtime.nodes(starting_nodes).context(FunctionEvaluation)? {
+    let mut group = |node: &crate::nodeset::Node<'d>| -> Result<(), Error> {
         let node = runtime
             .clone_node(context, node)
             .context(FunctionEvaluation)?;
@@ -1119,19 +1132,44 @@ fn select_step<'d, E: Expression, R: crate::runtime::Runtime>(
                 Ok(nodes) => nodes,
                 Err(error) if error.is_pending() => {
                     pending.get_or_insert(error);
-                    continue 'groups;
+                    return Ok(());
                 }
                 Err(error) => return Err(error),
             };
         }
         if pending.is_some() {
-            continue;
+            return Ok(());
         }
         // Preserve axis order while moving candidates out of admitted slots.
         for index in 0..nodes.len() {
             let vacant = crate::nodeset::Node::Root(nodes[index].document().root());
             let node = core::mem::replace(&mut nodes[index], vacant);
             unique.insert(context, node).context(FunctionEvaluation)?;
+        }
+        Ok(())
+    };
+    // The set's iteration order follows a randomly seeded hash. Groups whose
+    // predicates can read resources are taken in node identity order, so
+    // each run asks for the same reads in the same order and fails with the
+    // same group's error; a step without predicates, or with one group,
+    // keeps the set's order, which nothing observes.
+    if starting_nodes.size() > 1 && predicates.clone().next().is_some() {
+        let mut groups = runtime.list();
+        runtime.reserve(context, &mut groups, starting_nodes.size())?;
+        for node in runtime.nodes(starting_nodes).context(FunctionEvaluation)? {
+            groups.push(node).context(FunctionEvaluation)?;
+        }
+        // At most one identity comparison per group and level of the sort.
+        context
+            .charge_work(sort_comparisons(groups.len()))
+            .context(FunctionEvaluation)?;
+        groups.sort_unstable();
+        for node in groups.iter().copied() {
+            group(node)?;
+        }
+    } else {
+        for node in runtime.nodes(starting_nodes).context(FunctionEvaluation)? {
+            group(node)?;
         }
     }
     if let Some(error) = pending {

@@ -267,19 +267,25 @@ pub(super) fn add_signing_local_resources(
         let most = resources
             .max_external_resource_bytes
             .min(budget.remaining());
-        if let Ok(bytes) = read_local(
+        // A read left out or failed transferred its octets all the same:
+        // they are charged, as a verification's read is, and a charge past
+        // the total ends the reads.
+        match read_local(
             &resource.key,
             uri_most.map_or(most, |uri| uri.min(most)),
             budget.remaining(),
         ) {
-            if uri_most.is_some_and(|uri| bytes.len() > uri) {
-                continue;
+            Ok(bytes) if uri_most.is_some_and(|uri| bytes.len() > uri) => {
+                budget.charge(bytes.len())?;
             }
-            if bytes.len() > most {
+            Ok(bytes) if bytes.len() > most => {
                 return Err(CommandError::ExternalMaterialTooLarge { maximum: most });
             }
-            budget.charge(bytes.len())?;
-            mapped.insert(resource.key, bytes);
+            Ok(bytes) => {
+                budget.charge(bytes.len())?;
+                mapped.insert(resource.key, bytes);
+            }
+            Err(transferred) => budget.charge(transferred)?,
         }
     }
     Ok(())

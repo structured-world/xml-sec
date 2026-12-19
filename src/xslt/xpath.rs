@@ -803,18 +803,37 @@ impl CustomCallState {
     /// see one clock and one input per operation; the occurrences of a call
     /// replay one record each, so a repeated call still runs each time.
     /// The call at the cursor, which an attempt repeating the order of the
-    /// last one finds, is checked first; each other completed call searched
-    /// is charged to `charge` before it is compared, as work of the
-    /// evaluation.
+    /// last one finds, is checked first. Each completed call compared, that
+    /// one included, is charged to `charge` before it is compared, as work
+    /// of the evaluation: a unit for the checks of its name, position and
+    /// size, and its payload's bytes when those agree and its node path and
+    /// arguments are compared too.
     fn replay(
         &mut self,
         call: &DeferredCustomCall,
-        mut charge: impl FnMut() -> std::result::Result<(), function::Error>,
+        mut charge: impl FnMut(usize) -> std::result::Result<(), function::Error>,
     ) -> std::result::Result<Option<usize>, function::Error> {
-        let unreplayed = |completed: &CompletedCustomCall| {
-            completed.replayed.is_none() && *completed.call == *call
+        // Computed once: the bytes a payload comparison reads at most.
+        let payload = call.compared_bytes();
+        let mut matches = |completed: &CompletedCustomCall| {
+            if completed.replayed.is_some() {
+                return Ok(false);
+            }
+            let candidate = &*completed.call;
+            if candidate.name != call.name
+                || candidate.position != call.position
+                || candidate.size != call.size
+            {
+                charge(1)?;
+                return Ok(false);
+            }
+            // A unit for the checks above, and the payload's bytes.
+            charge(payload.saturating_add(1))?;
+            Ok(candidate.node == call.node && candidate.arguments == call.arguments)
         };
-        if self.completed.get(self.cursor).is_some_and(unreplayed) {
+        if let Some(completed) = self.completed.get(self.cursor)
+            && matches(completed)?
+        {
             let index = self.cursor;
             self.mark_replayed(index);
             return Ok(Some(index));
@@ -828,8 +847,7 @@ impl CustomCallState {
             if index == self.cursor {
                 continue;
             }
-            charge()?;
-            if unreplayed(&self.completed[index]) {
+            if matches(&self.completed[index])? {
                 self.mark_replayed(index);
                 return Ok(Some(index));
             }
@@ -929,6 +947,18 @@ enum DeferredXPathValue {
 }
 
 impl DeferredCustomCall {
+    /// The bytes comparing this call's node path and arguments with another
+    /// call's reads at most: their payloads, without the structures holding
+    /// them.
+    fn compared_bytes(&self) -> usize {
+        // Each owned size counts its structure and then its payload, so
+        // taking the structure off leaves the payload.
+        let node = self.node.owned_bytes() - std::mem::size_of::<NodePath>();
+        self.arguments.iter().fold(node, |total, argument| {
+            total.saturating_add(argument.owned_bytes() - std::mem::size_of::<DeferredXPathValue>())
+        })
+    }
+
     fn owned_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             .saturating_add(self.name.local.len())
@@ -1042,11 +1072,11 @@ impl CustomCallSession {
                 continue;
             }
             let call = Rc::clone(&state.completed[index].call);
-            // Each completed call compared is a unit of the evaluation's work.
+            // Each completed call compared is work of the evaluation.
             let mut refused = None;
-            let replayed = state.replay(&call, || {
+            let replayed = state.replay(&call, |units| {
                 meter
-                    .charge(BudgetKind::XPathOperations, 1)
+                    .charge(BudgetKind::XPathOperations, units)
                     .map_err(|error| {
                         refused = Some(error);
                         function::Error::Other {
@@ -1184,9 +1214,9 @@ impl function::Function for DeferredStylesheetFunction<'_> {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
         };
         let mut state = self.session.borrow_mut();
-        // Each completed call compared is a unit of the evaluation's work.
+        // Each completed call compared is work of the evaluation.
         if !state.replays_withheld
-            && let Some(index) = state.replay(&call, || context.charge_work(1))?
+            && let Some(index) = state.replay(&call, |units| context.charge_work(units))?
         {
             return restore_sxd_value(&state.completed[index].result, context);
         }

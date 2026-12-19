@@ -9355,6 +9355,73 @@ fn xinclude_fallback_releases_failed_xpointer_parse_storage() {
     assert_eq!(result.serialized.bytes, b"4");
 }
 
+/// Serves `<d/>` for every URI and records the order of the reads.
+#[derive(Default)]
+struct OrderRecordingResolver {
+    reads: Mutex<Vec<String>>,
+}
+
+impl Resolver for OrderRecordingResolver {
+    fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+        Ok(())
+    }
+    fn resolve(&self, request: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+        self.reads
+            .lock()
+            .expect("test resolver mutex is not poisoned")
+            .push(request.uri.into());
+        Ok(ResolvedResource {
+            canonical_uri: format!("memory:{}", request.uri),
+            identity: ResourceIdentity(request.uri.into()),
+            bytes: b"<d/>".to_vec(),
+            media_type: None,
+            encoding: Some("UTF-8".into()),
+        })
+    }
+}
+
+#[test]
+fn a_steps_groups_read_their_resources_in_one_order() {
+    // Each g is a starting node of the step i[...], whose predicate reads a
+    // document: the groups are taken in one order whatever the seeds of the
+    // node-set tables, so every run asks for the reads in the same order.
+    let stylesheet = compile(
+        r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:output method="text"/><xsl:template match="/"><xsl:value-of select="count(//g/i[document(@h)])"/></xsl:template></xsl:stylesheet>"#,
+    );
+    let groups = (0..12).fold(String::new(), |mut out, index| {
+        write!(out, r#"<g><i h="r{index:02}.xml"/></g>"#).expect("writing to a string");
+        out
+    });
+    let source = Document::parse(&format!("<root>{groups}</root>"), None).expect("source parses");
+    let mut budget = execution_budget(4096);
+    budget.external_documents = 16;
+    let order = || {
+        let resolver = Arc::new(OrderRecordingResolver::default());
+        let result = stylesheet
+            .execute(
+                &source,
+                &Parameters::new(),
+                resolver.clone(),
+                ExecutionOptions {
+                    budget,
+                    initial_mode: None,
+                    initial_template: None,
+                },
+            )
+            .expect("every read is served");
+        assert_eq!(result.serialized.bytes, b"12");
+        resolver
+            .reads
+            .lock()
+            .expect("test resolver mutex is not poisoned")
+            .clone()
+    };
+    let first = order();
+    for _ in 0..16 {
+        assert_eq!(order(), first);
+    }
+}
+
 /// Refuses every read as past its offer, in the read's own units, as a
 /// source whose failed read transferred one octet too many reports it.
 struct RefusesPastTheOffer;

@@ -392,19 +392,60 @@ fn a_call_after_every_completion_was_replayed_searches_nothing() {
     for position in 1..=3 {
         assert!(
             state
-                .replay(&call(position), || Ok(()))
+                .replay(&call(position), |_| Ok(()))
                 .expect("no charge fails")
                 .is_some()
         );
     }
     let mut charged = 0;
     let found = state
-        .replay(&call(4), || {
-            charged += 1;
+        .replay(&call(4), |units| {
+            charged += units;
             Ok(())
         })
         .expect("no charge fails");
     assert_eq!((found, charged), (None, 0));
+}
+
+#[test]
+fn comparing_a_calls_arguments_is_charged_by_their_size() {
+    // A completed call with the same name, position and size is compared by
+    // its node path and arguments, which can be long: the comparison is
+    // charged by the bytes it may read, at the cursor and in the search
+    // alike, before it runs.
+    let call = |argument: &str| {
+        Rc::new(DeferredCustomCall {
+            name: ExpandedName {
+                namespace: None,
+                local: "f".into(),
+            },
+            node: NodePath::Ordinary(vec![]),
+            position: 1,
+            size: 1,
+            arguments: vec![DeferredXPathValue::String(argument.into())],
+        })
+    };
+    let long = "x".repeat(4096);
+    let completed = CompletedCustomCall {
+        call: call(&format!("{long}a")),
+        result: DeferredXPathValue::Boolean(true),
+        fragment: None,
+        replayed: None,
+    };
+    let mut state = CustomCallState {
+        completed: vec![completed],
+        replay_order: Vec::with_capacity(1),
+        ..CustomCallState::default()
+    };
+    let mut charged = 0;
+    let found = state
+        .replay(&call(&format!("{long}b")), |units| {
+            charged += units;
+            Ok(())
+        })
+        .expect("no charge fails");
+    assert_eq!(found, None);
+    assert!(charged >= long.len(), "{charged} < {}", long.len());
 }
 
 #[test]
@@ -2242,7 +2283,8 @@ fn restored_function_results_obey_evaluation_budgets() {
         };
         let mut context = Context::new();
         context.set_string_allocation_limit(1024);
-        context.set_evaluation_work_limit(1);
+        // A unit for comparing the call with the recorded one, and one more.
+        context.set_evaluation_work_limit(2);
         let evaluation =
             sxd_xpath_no_unsafe::context::Evaluation::new(&context, document.root().into());
         let result = function.evaluate(&evaluation, vec![]);
