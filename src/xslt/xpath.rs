@@ -3473,6 +3473,11 @@ impl Evaluator {
                     uses: &self.document_uses,
                     node_base_uris: &self.node_base_uris,
                     unreached: &self.extension_deferral.unreached,
+                    provisional: Provisional {
+                        variables: !self.pending_dynamic_variables.is_empty(),
+                        key: Some(&self.pending_dynamic_key_request),
+                        custom_calls,
+                    },
                 },
             );
         }
@@ -9645,6 +9650,36 @@ struct DocumentFunction<'a, R: Resolver + ?Sized> {
     /// How many extension calls are being prepared that the evaluation is
     /// not yet known to reach ([`ExtensionDeferral::unreached`]).
     unreached: &'a Cell<usize>,
+    /// What makes this attempt provisional: a variable a dynamic evaluation
+    /// named before it was initialized (known when the attempt starts), a
+    /// `key()` index not built yet, or a suspended stylesheet function call.
+    provisional: Provisional<'a>,
+}
+
+/// What makes an evaluation attempt provisional: the empty result it gave in
+/// place of a pending variable, index or function decides nothing, and the
+/// runtime evaluates the expression again.
+#[derive(Clone, Copy)]
+struct Provisional<'a> {
+    variables: bool,
+    key: Option<&'a RefCell<Option<(usize, usize)>>>,
+    custom_calls: Option<&'a CustomCallSession>,
+}
+
+impl Provisional<'_> {
+    /// An attempt nothing makes provisional.
+    #[cfg(test)]
+    const NONE: Self = Self {
+        variables: false,
+        key: None,
+        custom_calls: None,
+    };
+
+    fn now(&self) -> bool {
+        self.variables
+            || self.key.is_some_and(|key| key.borrow().is_some())
+            || self.custom_calls.is_some_and(CustomCallSession::suspended)
+    }
 }
 
 fn authorize_document_request<R: Resolver + ?Sized>(
@@ -10750,10 +10785,13 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
     ) -> std::result::Result<bool, function::Error> {
         // A resolver's cached resource is authorized only for a use the
         // evaluation reaches: inside an extension call it is not known to
-        // reach, a hit waits as a miss does, and defers the call.
-        let cached = roots
-            .get(&request)
-            .filter(|_| request.empty_document.is_some() || self.unreached.get() == 0);
+        // reach, or in an attempt a pending variable, index or function made
+        // provisional, a hit waits as a miss does, which defers the call or
+        // is dropped when the expression is evaluated again.
+        let cached = roots.get(&request).filter(|_| {
+            request.empty_document.is_some()
+                || (self.unreached.get() == 0 && !self.provisional.now())
+        });
         let Some(cached) = cached else {
             let mut pending = self.pending.borrow_mut();
             if !pending.items.contains_key(&request) {

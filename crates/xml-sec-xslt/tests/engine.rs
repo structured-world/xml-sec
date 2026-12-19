@@ -12589,6 +12589,49 @@ fn a_read_waits_for_the_variables_a_dynamic_evaluation_asked_for() {
 }
 
 #[test]
+fn a_provisional_attempt_does_not_authorize_a_cached_document() {
+    // a.xml is loaded by $first. $early's first attempt meets $later before
+    // it is initialized, so its dynamic evaluation is provisional; once
+    // $later is bound the branch reading a.xml is skipped. The provisional
+    // attempt must not authorize the cached a.xml either: the resolver is
+    // asked exactly as often as when the branch is plainly skipped.
+    let authorizations = |early: &str| {
+        let resolver = granted_documents();
+        let stylesheet = Compiler::new(
+            resolver.clone(),
+            CompileBudget::new(1 << 20, 8, 256, 1 << 20),
+        )
+        .compile(
+            &format!(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:dyn="http://exslt.org/dynamic"><xsl:output method="text"/><xsl:variable name="first" select="count(document('a.xml')) = 1"/><xsl:variable name="early" select="{early}"/><xsl:variable name="later" select="'ready'"/><xsl:template match="/"><xsl:value-of select="$early"/></xsl:template></xsl:stylesheet>"#
+            ),
+            Some("memory:main.xsl"),
+        )
+        .expect("stylesheet compiles");
+        let value = stylesheet
+            .execute(
+                &Document::parse("<source/>", None).expect("source parses"),
+                &Parameters::new(),
+                resolver.clone(),
+                ExecutionOptions {
+                    budget: execution_budget(1024),
+                    initial_mode: None,
+                    initial_template: None,
+                },
+            )
+            .map(|result| {
+                String::from_utf8(result.serialized.bytes).expect("text output is UTF-8")
+            });
+        assert_eq!(value.ok().as_deref(), Some("false"), "{early}");
+        resolver.authorizations.load(Ordering::Relaxed)
+    };
+    let skipped = authorizations("$first and false() and boolean(document('a.xml'))");
+    let provisional =
+        authorizations("$first and not(dyn:evaluate('$later')) and boolean(document('a.xml'))");
+    assert_eq!(provisional, skipped);
+}
+
+#[test]
 fn a_stylesheet_namespace_resembling_the_engines_keeps_its_functions() {
     // A stylesheet namespace that merely begins like the one the engine
     // binds deferred extension calls to is the stylesheet's own: its

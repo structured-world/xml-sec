@@ -626,6 +626,7 @@ fn request_base_uri_is_rejected_before_clone_when_budget_is_exhausted() {
         static_base_uri: Some("memory:principal.xsl"),
         static_document: StylesheetDocumentId::PRINCIPAL,
         unreached: &Cell::new(0),
+        provisional: super::Provisional::NONE,
     };
 
     assert!(
@@ -2418,6 +2419,7 @@ fn key_and_document_nodeset_arguments_obey_the_allocation_budget() {
         static_base_uri: None,
         static_document: StylesheetDocumentId::PRINCIPAL,
         unreached: &Cell::new(0),
+        provisional: super::Provisional::NONE,
     };
     assert!(matches!(
         document_function
@@ -2450,6 +2452,7 @@ fn document_scalar_uri_obeys_the_xpath_work_budget() {
         static_base_uri: None,
         static_document: StylesheetDocumentId::PRINCIPAL,
         unreached: &Cell::new(0),
+        provisional: super::Provisional::NONE,
     };
 
     let error = document_function
@@ -3175,6 +3178,7 @@ fn document_function_reserves_explicit_base_selection_before_cloning() {
         static_base_uri: None,
         static_document: StylesheetDocumentId::PRINCIPAL,
         unreached: &Cell::new(0),
+        provisional: super::Provisional::NONE,
     };
     let mut nodes = nodeset::Nodeset::new();
     nodes.add(base);

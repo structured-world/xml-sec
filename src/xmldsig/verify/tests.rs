@@ -748,25 +748,31 @@ fn verification_policy_bounds_detached_xml_nodes() {
         ..crate::policy::VerificationPolicy::default()
     };
 
-    let error = VerifyContext::new()
+    // The node limit bounds each document on its own, so the refusal is
+    // this Reference's alone, as the document size's is.
+    let refused = VerifyContext::new()
         .key(&AcceptingKey)
         .policy(policy)
         .external_resources(&resources)
         .verify(&xml)
-        .expect_err("detached XML must inherit the policy node ceiling");
-
+        .expect("a refused Reference is a verdict, not an error");
+    assert_eq!(
+        refused.status,
+        DsigStatus::Invalid(FailureReason::ReferencePolicyViolation { ref_index: 0 })
+    );
     assert!(
-        matches!(
-            error,
-            SignatureVerificationPipelineError::Policy(
+        refused.policy.decisions.iter().any(|decision| matches!(
+            decision,
+            crate::policy::PolicyDecision::Rejected(
                 crate::policy::PolicyViolation::ResourceLimit {
                     resource: crate::policy::resource_name::XML_NODES,
                     maximum: 24,
                     ..
                 }
             )
-        ),
-        "unexpected error: {error:?}"
+        )),
+        "detached XML must inherit the policy node ceiling: {:?}",
+        refused.policy.decisions
     );
 }
 
