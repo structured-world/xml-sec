@@ -92,18 +92,18 @@ fn a_verification_counts_its_stylesheets_on_from_an_earlier_parts_work() {
     let mut spent = crate::xmldsig::XsltUsage::default();
     // Messages, the last work kind, used up.
     spent.work[8] = 10;
-    let budget = VerifyContext::new()
+    let context = VerifyContext::new()
         .policy(policy.clone())
-        .xslt_spent(spent)
-        .transform_budget()
+        .xslt_spent(spent);
+    let budget = context.transform_budget();
+    context
+        .resume_stylesheets(&budget)
         .expect("each kind within the limit");
     assert_eq!(budget.xslt_spent(), spent);
     spent.work[8] = 11;
+    let context = VerifyContext::new().policy(policy).xslt_spent(spent);
     assert!(matches!(
-        VerifyContext::new()
-            .policy(policy)
-            .xslt_spent(spent)
-            .transform_budget(),
+        context.resume_stylesheets(&context.transform_budget()),
         Err(crate::policy::PolicyViolation::ResourceLimit {
             maximum: 10,
             actual: 11,

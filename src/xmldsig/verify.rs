@@ -804,14 +804,23 @@ impl<'a> VerifyContext<'a> {
         self
     }
 
-    /// The operation's transform budget, its stylesheets counting on from
-    /// what an earlier part spent ([`Self::xslt_spent`]).
-    fn transform_budget(&self) -> Result<TransformExecutionBudget, crate::policy::PolicyViolation> {
-        let budget = TransformExecutionBudget::from_resources(&self.policy.resources)
-            .with_xml_backend(self.xml_backend);
-        #[cfg(feature = "xslt")]
-        budget.resume_xslt(&self.xslt_spent)?;
-        Ok(budget)
+    /// The operation's transform budget. With stylesheets built in, every
+    /// caller resumes it from what an earlier part spent
+    /// ([`Self::resume_stylesheets`]) before the operation starts; only that
+    /// step can refuse, so the budget itself is infallible in both builds.
+    fn transform_budget(&self) -> TransformExecutionBudget {
+        TransformExecutionBudget::from_resources(&self.policy.resources)
+            .with_xml_backend(self.xml_backend)
+    }
+
+    /// Counts `budget`'s stylesheets on from what an earlier part spent
+    /// ([`Self::xslt_spent`]); a kind past its limit refuses the operation.
+    #[cfg(feature = "xslt")]
+    fn resume_stylesheets(
+        &self,
+        budget: &TransformExecutionBudget,
+    ) -> Result<(), crate::policy::PolicyViolation> {
+        budget.resume_xslt(&self.xslt_spent)
     }
 
     /// Run the transforms `callers` implements as steps of the signature's
@@ -2801,7 +2810,9 @@ fn verify_signature_with_context(
     ctx.policy.validate()?;
     ctx.policy.signature_constraints.require_targets(false)?;
     ctx.policy.resources.validate_xml_document_len(xml.len())?;
-    let execution_budget = ctx.transform_budget()?;
+    let execution_budget = ctx.transform_budget();
+    #[cfg(feature = "xslt")]
+    ctx.resume_stylesheets(&execution_budget)?;
     let settings = DocumentParseSettings::from_policy(ctx.policy.xml, &ctx.policy.resources)
         .with_backend(ctx.xml_backend);
     let document = XmlDocument::parse_with_settings_and_budget(
@@ -2829,7 +2840,10 @@ fn verify_signature_document_with_context(
     ctx: &VerifyContext<'_>,
 ) -> Result<VerifyResult, SignatureVerificationPipelineError> {
     document.validate_operation_policy(ctx.policy.xml, &ctx.policy.resources)?;
-    verify_signature_document_with_context_and_transforms(document, ctx, ctx.transform_budget()?)
+    let budget = ctx.transform_budget();
+    #[cfg(feature = "xslt")]
+    ctx.resume_stylesheets(&budget)?;
+    verify_signature_document_with_context_and_transforms(document, ctx, budget)
 }
 
 fn verify_signature_parsed_with_context(
@@ -2837,7 +2851,9 @@ fn verify_signature_parsed_with_context(
     ctx: &VerifyContext<'_>,
 ) -> Result<VerifyResult, SignatureVerificationPipelineError> {
     document.validate_operation_policy(ctx.policy.xml, &ctx.policy.resources)?;
-    let budget = ctx.transform_budget()?;
+    let budget = ctx.transform_budget();
+    #[cfg(feature = "xslt")]
+    ctx.resume_stylesheets(&budget)?;
     // max_xml_parse_work_bytes is cumulative over the whole operation, whose
     // initial parse the caller ran on its behalf.
     budget
@@ -3183,7 +3199,10 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
     } else {
         ctx
     };
-    let budgets = ctx.operation_budgets(ctx.transform_budget()?);
+    let transforms = ctx.transform_budget();
+    #[cfg(feature = "xslt")]
+    ctx.resume_stylesheets(&transforms)?;
+    let budgets = ctx.operation_budgets(transforms);
     document.with_view(|view| {
         validate_verification_request(view, request, &ctx.policy)?;
         let is_signature = |node: &Node<'_, '_>| node.has_tag_name((XMLDSIG_NS, "Signature"));
