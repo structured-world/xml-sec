@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the configuration fixtures load and compile; an unexpected outcome is the test's failure"
+)]
+
 use xml_sec::{policy::PolicyCompileContext, provider::default_provider};
 use xml_sec_config::{Configuration, Direction, LoadLimits};
 
@@ -1247,6 +1252,46 @@ fn encryption_uri_classes_reach_the_compiled_snapshot() {
         uris("[profiles.team.encryption.uris]\nretrieval_methods = []\nkey_info_references = []");
     assert!(!narrowed.retrieval_methods.allows("#key"));
     assert!(!narrowed.key_info_references.allows("#key"));
+}
+
+#[test]
+fn stylesheet_resources_reach_the_compiled_snapshot() {
+    // A stylesheet reads nothing in every base profile, and a layer narrows
+    // its base, so a layer naming a location still grants nothing. The
+    // classes a stylesheet cannot read (its own document is no resource) are
+    // schema errors.
+    use xml_sec::xmldsig::UriTypeSet;
+    let config = |base: &str, extra: &str| {
+        Configuration::from_str(
+            &format!("schema_version = 1\n[profiles.team]\nbase = '{base}'\n{extra}"),
+            LoadLimits::default(),
+        )
+    };
+    let granted = |base: &str, extra: &str| {
+        effective(&config(base, extra).expect("strict config"), "team")
+            .compiled()
+            .verification()
+            .unwrap()
+            .uris
+            .stylesheet_resources
+    };
+    let layer = "[profiles.team.verification.uris]\nstylesheet_resources = ['local']";
+    for base in ["Modern", "XmlSecCompatible"] {
+        assert_eq!(granted(base, ""), UriTypeSet::NONE, "{base}");
+        assert_eq!(granted(base, layer), UriTypeSet::NONE, "{base}");
+    }
+    let config = |extra: &str| config("Modern", extra);
+    for refused in ["'same-document'", "'empty'", "'local', 'local'", "'file'"] {
+        assert!(
+            matches!(
+                config(&format!(
+                    "[profiles.team.verification.uris]\nstylesheet_resources = [{refused}]"
+                )),
+                Err(xml_sec_config::Error::Schema(message)) if message.contains("stylesheet_resources")
+            ),
+            "{refused}"
+        );
+    }
 }
 
 #[test]

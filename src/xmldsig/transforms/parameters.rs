@@ -217,12 +217,14 @@ pub(crate) trait ParseStorage<'a>: Scratch {
         algorithm: C14nAlgorithm,
         prefixes: Option<&'a str>,
     ) -> Self::Instruction;
-    /// The stylesheet from the expanded children of an original `<Transform>`.
+    /// The stylesheet from the expanded children of an original `<Transform>`,
+    /// read for the stylesheet semantics the operation runs it under.
     #[cfg(feature = "xslt")]
     fn xslt(
         &self,
         transform: Node<'a, 'a>,
         allowance: &super::xslt::Allowance,
+        semantics: crate::policy::XsltStylesheetSemantics,
     ) -> Result<Self::Instruction, TransformError>;
     /// The caller's transform of `algorithm` for the element `transform`.
     fn caller(
@@ -330,8 +332,9 @@ impl<'a> ParseStorage<'a> for Native {
         &self,
         transform: Node<'a, 'a>,
         allowance: &super::xslt::Allowance,
+        semantics: crate::policy::XsltStylesheetSemantics,
     ) -> Result<Transform, TransformError> {
-        super::XsltStylesheet::from_parsed(transform, allowance).map(Transform::Xslt)
+        super::XsltStylesheet::from_parsed(transform, allowance, semantics).map(Transform::Xslt)
     }
     fn caller(
         &self,
@@ -521,6 +524,7 @@ impl<'a, W: Work> ParseStorage<'a> for Accounted<'_, W> {
         &self,
         transform: Node<'a, 'a>,
         _allowance: &super::xslt::Allowance,
+        _semantics: crate::policy::XsltStylesheetSemantics,
     ) -> Result<Self::Instruction, TransformError> {
         // The markup and inherited declarations are read from the element when executed.
         Ok(OriginalInstruction::Xslt(transform))
@@ -540,6 +544,10 @@ impl<'a, W: Work> ParseStorage<'a> for Accounted<'_, W> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::expect_used,
+    reason = "the parameter fixtures are fixed well-formed XML; a refusal is the test's failure"
+)]
 mod tests {
     use super::*;
     use crate::xmldsig::transforms::{

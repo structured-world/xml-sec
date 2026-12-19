@@ -136,6 +136,9 @@ pub struct Node {
     pub base_uri: Option<String>,
     /// One-based source line when the parser can retain lexical location.
     pub source_line: Option<usize>,
+    /// The `xml:base` values `base_uri` resolved, the node's own included: what
+    /// a resolution under the node inherits.
+    pub(crate) base_components: usize,
 }
 
 impl Node {
@@ -336,9 +339,9 @@ impl Document {
         base_uri: Option<&str>,
         budget: ParseBudget,
     ) -> Reported<Self, ParseUsage> {
-        let mut work = ParseWork::new(budget.parse_work_bytes);
+        let mut work = ParseWork::of(budget.parse_work_bytes, budget.xml_base, budget.work_bytes);
         let outcome = ensure(BudgetKind::SourceBytes, budget.source_bytes, xml.len())
-            .and_then(|()| Self::parse_iterative_bounded(xml, base_uri, budget, &mut work));
+            .and_then(|()| Self::parse_iterative_bounded(xml, (base_uri, 0), budget, &mut work));
         Reported {
             outcome,
             usage: work.usage(),
@@ -385,9 +388,9 @@ impl Document {
         )?;
         Self::parse_iterative_bounded(
             &xml,
-            base_uri,
+            (base_uri, 0),
             budget,
-            &mut ParseWork::new(budget.parse_work_bytes),
+            &mut ParseWork::of(budget.parse_work_bytes, budget.xml_base, budget.work_bytes),
         )
     }
 
@@ -610,7 +613,7 @@ impl Document {
     fn parse_iterative(xml: &str, base_uri: Option<&str>) -> Result<Self> {
         Self::parse_iterative_bounded(
             xml,
-            base_uri,
+            (base_uri, 0),
             ParseBudget::UNBOUNDED,
             &mut ParseWork::new(usize::MAX),
         )
@@ -650,9 +653,9 @@ impl Document {
         Ok((document, meter, initial_owned))
     }
 
-    /// Build the document another reader has read from text of `source_bytes`
-    /// bytes at `base_uri`, describing its constructs to `construct`, within
-    /// `budget`; also reports the parser work admitted.
+    /// Build the document another reader has read from `source` at
+    /// `base_uri`, describing its constructs to `construct`, within `budget`;
+    /// also reports the parser work admitted.
     ///
     /// The checks and charges are those of [`Self::parse_with_budget_reported`]
     /// for that text, which has no document type declaration, in the same
@@ -661,11 +664,11 @@ impl Document {
     pub fn build_with_budget_reported(
         base_uri: Option<&str>,
         budget: ParseBudget,
-        source_bytes: usize,
+        source: SourceText,
         construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> Result<()>,
     ) -> Reported<Self, ParseUsage> {
-        let mut work = ParseWork::new(budget.parse_work_bytes);
-        let outcome = Self::build_bounded(base_uri, budget, source_bytes, &mut work, construct);
+        let mut work = ParseWork::of(budget.parse_work_bytes, budget.xml_base, budget.work_bytes);
+        let outcome = Self::build_bounded(base_uri, budget, source, &mut work, construct);
         Reported {
             outcome,
             usage: work.usage(),
@@ -675,12 +678,14 @@ impl Document {
     fn build_bounded(
         base_uri: Option<&str>,
         budget: ParseBudget,
-        source_bytes: usize,
+        source: SourceText,
         work: &mut ParseWork,
         construct: impl FnOnce(&mut DocumentBuilder<'_, '_>) -> Result<()>,
     ) -> Result<Self> {
+        let source_bytes = source.bytes;
         let (mut document, mut meter, _) =
             Self::bounded_start(base_uri, budget, source_bytes, work)?;
+        prolog_read_admitted(source, work)?;
         meter.entity_expansion.parse_work = Some(work);
         meter.entity_expansion.workspace = budget.owned_bytes;
         // The one parser pass over text without a document type declaration.
@@ -699,6 +704,8 @@ impl Document {
             meter: &mut meter,
             phase: DocumentPhase::Start,
             saw_doctype: false,
+            unresolved_bases: &[],
+            next_element: 0,
         });
         construct(&mut builder)?;
         builder.0.finish()?;
@@ -711,24 +718,43 @@ impl Document {
     }
 
     /// Parse within `budget`, charging each pass over the text to `work` first.
+    /// `base_uri` already resolved `base_components` `xml:base` values; the
+    /// document's own continue that count.
     pub(crate) fn parse_iterative_bounded(
         xml: &str,
-        base_uri: Option<&str>,
+        base: (Option<&str>, usize),
         budget: ParseBudget,
         work: &mut ParseWork,
     ) -> Result<Self> {
+        Self::parse_iterative_bounded_except(xml, base, budget, work, &[])
+    }
+
+    /// [`Self::parse_iterative_bounded`], the `xml:base` of the elements at
+    /// `unresolved_bases` (places in document order, ascending) kept as an
+    /// attribute rather than resolved as a base: a stylesheet's computed
+    /// `xml:base` gives the result element its base when it runs.
+    pub(crate) fn parse_iterative_bounded_except(
+        xml: &str,
+        (base_uri, base_components): (Option<&str>, usize),
+        budget: ParseBudget,
+        work: &mut ParseWork,
+        unresolved_bases: &[usize],
+    ) -> Result<Self> {
         let (mut document, mut meter, initial_owned) =
             Self::bounded_start(base_uri, budget, xml.len(), work)?;
+        document.set_xml_base_components(document.root, base_components);
         // Entity declarations and their expansion each take a pass over the
         // document only when an internal subset can declare entities.
-        let subset = doctype_span(xml)?.is_some_and(|doctype| doctype.internal_subset.is_some());
+        let doctype = doctype_span_admitted(xml, work)?;
+        let subset = doctype.is_some_and(|doctype| doctype.internal_subset.is_some());
         if subset {
             work.charge(xml.len())?;
         }
         meter.entity_expansion.parse_work = Some(work);
         meter.entity_expansion.workspace = budget.owned_bytes - initial_owned;
-        let (parameter_expanded_xml, mut declarations) = internal_general_entities(
+        let (parameter_expanded_xml, mut declarations) = internal_general_entities_of(
             xml,
+            doctype,
             &mut meter.entity_references,
             &mut meter.entity_expansion,
         )?;
@@ -773,6 +799,8 @@ impl Document {
             meter: &mut meter,
             phase: DocumentPhase::Start,
             saw_doctype: false,
+            unresolved_bases,
+            next_element: 0,
         };
         builder.scan(&mut reader, expanded_xml.as_ref(), &lexical_held)?;
         let stack_bytes = elements.capacity() * std::mem::size_of::<StreamElementFrame>();
@@ -830,6 +858,7 @@ impl Document {
                 children: Vec::new(),
                 base_uri,
                 source_line: None,
+                base_components: 0,
             }],
             root: NodeId(0, identity),
             logical_roots: vec![NodeId(0, identity)],
@@ -1093,6 +1122,10 @@ impl Document {
     ///
     /// # Panics
     /// Panics if internal arena invariants change the validated owner during ID registration.
+    #[expect(
+        clippy::expect_used,
+        reason = "the owner was found as an element above and nothing removes it before the append"
+    )]
     pub fn add_default_attribute(&mut self, owner: NodeId, mut attribute: Attribute) -> Result<()> {
         let node = self
             .node(owner)
@@ -1140,37 +1173,68 @@ impl Document {
         };
         attributes.push(attribute);
         if let Some(updates) = updated_bases {
-            for (node, base_uri) in updates {
-                self.nodes[node.0].base_uri = base_uri;
+            for (node, base_uri, components) in updates {
+                let node = &mut self.nodes[node.0];
+                node.base_uri = base_uri;
+                node.base_components = components;
             }
         }
         Ok(())
     }
 
+    /// Adds to `owner`, which has none, the `xml:base` attribute naming the
+    /// base URI it already has, as the base fixup of an inclusion writes it
+    /// (`XInclude` 1.0 section 4.5.5): the owner and the nodes beneath it keep the bases
+    /// they were copied with, so nothing is resolved again.
+    #[expect(
+        clippy::expect_used,
+        reason = "the inclusion's fixup target is an element of this document, which stays present"
+    )]
+    pub(crate) fn add_xml_base_fixup(&mut self, owner: NodeId, value: String) {
+        let node = self
+            .node_mut(owner)
+            .expect("XInclude fixup target remains present");
+        debug_assert_eq!(node.base_uri.as_deref(), Some(value.as_str()));
+        let NodeKind::Element { attributes, .. } = &mut node.kind else {
+            unreachable!("XInclude base fixup target was checked as an element");
+        };
+        attributes.push(Attribute {
+            name: ExpandedName::new(Some(XML_NS), "base"),
+            prefix: Some("xml".into()),
+            value,
+        });
+    }
+
+    /// The base URI and the `xml:base` values it resolved of `owner` and of
+    /// each node beneath it, once `owner` gains the `xml:base` `reference`:
+    /// both are committed together, as a parse of the same attributes
+    /// computes them.
     fn defaulted_xml_base_updates(
         &self,
         owner: NodeId,
         reference: &str,
-    ) -> Vec<(NodeId, Option<String>)> {
-        let inherited = self.node(owner).and_then(|node| node.base_uri.as_deref());
+    ) -> Vec<(NodeId, Option<String>, usize)> {
+        let (inherited, inherited_components) = self.node(owner).map_or((None, 0), |node| {
+            (node.base_uri.as_deref(), node.base_components)
+        });
         let owner_base = Some(super::resolver::resolve_uri_reference(inherited, reference));
-        let mut updates = vec![(owner, owner_base)];
+        let mut updates = vec![(owner, owner_base, inherited_components + 1)];
         let mut cursor = 0;
         while cursor < updates.len() {
             let parent = updates[cursor].0;
+            let parent_components = updates[cursor].2;
             for child in self.nodes[parent.0].children.iter().copied() {
-                let base_uri = {
-                    let child_base = updates[cursor].1.as_deref();
-                    self.nodes[child.0].xml_base_reference().map_or_else(
-                        || child_base.map(str::to_owned),
-                        |reference| {
-                            Some(super::resolver::resolve_uri_reference(
-                                child_base, reference,
-                            ))
-                        },
-                    )
+                let child_base = updates[cursor].1.as_deref();
+                let (base_uri, components) = match self.nodes[child.0].xml_base_reference() {
+                    Some(reference) => (
+                        Some(super::resolver::resolve_uri_reference(
+                            child_base, reference,
+                        )),
+                        parent_components + 1,
+                    ),
+                    None => (child_base.map(str::to_owned), parent_components),
                 };
-                updates.push((child, base_uri));
+                updates.push((child, base_uri, components));
             }
             cursor += 1;
         }
@@ -1282,6 +1346,10 @@ impl Document {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "an xml:id prepared from an element's attribute stays on that element"
+    )]
     pub(crate) fn finalize_xml_ids(&mut self, meter: &mut Meter) -> Result<()> {
         let (count, value_bytes) = self.xml_id_summary();
         if count == 0 {
@@ -1401,6 +1469,20 @@ impl Document {
             .map(|(index, node)| (NodeId(index, self.identity), node))
     }
 
+    /// The `xml:base` values `node`'s base URI resolved: what a resolution
+    /// under `node` inherits.
+    pub(crate) fn xml_base_components(&self, node: NodeId) -> usize {
+        self.node(node).map_or(0, |node| node.base_components)
+    }
+
+    /// Records that `node`'s base URI resolved its own `xml:base` under its
+    /// parent's `components`.
+    pub(crate) fn set_xml_base_components(&mut self, node: NodeId, components: usize) {
+        if let Some(node) = self.node_mut(node) {
+            node.base_components = components;
+        }
+    }
+
     pub(crate) fn push(
         &mut self,
         parent: NodeId,
@@ -1408,12 +1490,15 @@ impl Document {
         base_uri: Option<String>,
     ) -> NodeId {
         let id = NodeId(self.nodes.len(), self.identity);
+        // A node inherits its parent's base until its own xml:base replaces it.
+        let base_components = self.xml_base_components(parent);
         self.nodes.push(Node {
             kind,
             parent: Some(parent),
             children: Vec::new(),
             base_uri,
             source_line: None,
+            base_components,
         });
         if let Some(parent) = self.nodes.get_mut(parent.0) {
             parent.children.push(id);
@@ -1493,6 +1578,8 @@ impl Document {
         }
         let target = self.push(parent, source.kind.clone(), source.base_uri.clone());
         self.nodes[target.0].source_line = source.source_line;
+        // The copy keeps the source's base URI, and with it the values it was resolved from.
+        self.nodes[target.0].base_components = source.base_components;
         Some(target)
     }
 
@@ -1512,6 +1599,10 @@ impl Document {
         .then_some(child)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the walk visits nodes of the source subtree, and source documents hold no empty text nodes"
+    )]
     pub(crate) fn append_subtree_from(
         &mut self,
         parent: NodeId,
@@ -1830,6 +1921,10 @@ pub(crate) fn normalized_xml_id(value: &str) -> Result<Cow<'_, str>> {
 
 /// Expand and strip the internal subset for the frontend parser, charging each
 /// pass over the text to `work` first.
+#[expect(
+    clippy::expect_used,
+    reason = "the parse work was handed to the expansion above, which keeps it"
+)]
 pub(crate) fn prepare_xml_frontend_bounded<'a>(
     xml: &'a str,
     limit: usize,
@@ -1846,13 +1941,14 @@ pub(crate) fn prepare_xml_frontend_bounded<'a>(
     entity_expansion.workspace = limit;
     entity_expansion.workspace_maximum = limit;
     // Without an internal subset there are no declarations to read or expand.
-    let subset = doctype_span(xml)?.is_some_and(|doctype| doctype.internal_subset.is_some());
+    let admitted = doctype_span_admitted(xml, work)?;
+    let subset = admitted.is_some_and(|doctype| doctype.internal_subset.is_some());
     if subset {
         work.charge(xml.len())?;
     }
     entity_expansion.parse_work = Some(work);
     let (parameter_expanded_xml, declarations) =
-        internal_general_entities(xml, &mut entity_references, &mut entity_expansion)?;
+        internal_general_entities_of(xml, admitted, &mut entity_references, &mut entity_expansion)?;
     if subset {
         entity_expansion.charge_parse_work(parameter_expanded_xml.len())?;
     }
@@ -1862,7 +1958,22 @@ pub(crate) fn prepare_xml_frontend_bounded<'a>(
         &mut entity_references,
         &mut entity_expansion,
     )?;
-    let Some(doctype) = doctype_span(expanded_xml.as_ref())? else {
+    // Text no expansion changed has the document type the admitted scan
+    // found; changed text is scanned again, as parser work.
+    let unchanged = matches!(parameter_expanded_xml, Cow::Borrowed(_))
+        && matches!(expanded_xml, Cow::Borrowed(_));
+    let doctype = if unchanged {
+        admitted
+    } else {
+        // The scan reads no further than the work still admits, as the scan
+        // of the unexpanded text did.
+        let work = entity_expansion
+            .parse_work
+            .as_deref_mut()
+            .expect("the parse work was handed to the expansion above");
+        doctype_span_admitted(expanded_xml.as_ref(), work)?
+    };
+    let Some(doctype) = doctype else {
         return Ok(match expanded_xml {
             Cow::Borrowed(_) => parameter_expanded_xml,
             Cow::Owned(expanded) => Cow::Owned(expanded),
@@ -2342,6 +2453,11 @@ struct StreamDocumentBuilder<'borrow, 'input, 'work> {
     meter: &'borrow mut StreamParseMeter<'work>,
     phase: DocumentPhase,
     saw_doctype: bool,
+    /// The places, in document order and ascending, of the elements whose
+    /// `xml:base` is no base of the document (a stylesheet's computed one).
+    unresolved_bases: &'borrow [usize],
+    /// The place of the next element in document order.
+    next_element: usize,
 }
 
 impl<'input> StreamDocumentBuilder<'_, 'input, '_> {
@@ -2421,11 +2537,13 @@ impl<'input> StreamDocumentBuilder<'_, 'input, '_> {
                 DocumentPhase::Content
             };
         }
-        let id = push_stream_element(
+        let place = self.next_element;
+        self.next_element += 1;
+        let id = push_stream_element_resolving(
             self.document,
             self.elements,
             &start,
-            empty,
+            (empty, self.unresolved_bases.binary_search(&place).is_err()),
             self.declarations,
             self.meter,
         )?;
@@ -2436,6 +2554,10 @@ impl<'input> StreamDocumentBuilder<'_, 'input, '_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a non-root element frame keeps the lexical name it was opened with"
+    )]
     fn end(&mut self, name: xml_sec_xml_input::lexical::Name<'input>) -> Result<()> {
         if self.elements.len() == 1 {
             return Err(Error::Xml("unmatched closing element".into()));
@@ -2505,6 +2627,10 @@ impl<'input> StreamDocumentBuilder<'_, 'input, '_> {
         self.comment_value(ParsedText::Source(text), source_line)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the document frame stays at the bottom of the stack while the parse runs"
+    )]
     fn comment_value(&mut self, text: ParsedText<'_>, source_line: usize) -> Result<()> {
         if self.phase == DocumentPhase::Start {
             self.phase = DocumentPhase::Prolog;
@@ -2538,6 +2664,10 @@ impl<'input> StreamDocumentBuilder<'_, 'input, '_> {
         self.instruction(target, content.map(ParsedText::Source), source_line)
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the document frame stays at the bottom of the stack while the parse runs"
+    )]
     fn instruction(
         &mut self,
         target: &str,
@@ -2658,12 +2788,49 @@ fn finished(open: usize, phase: DocumentPhase) -> Result<()> {
     Ok(())
 }
 
+/// The text a [`DocumentBuilder`] stands for, as far as the checks a parse
+/// makes before reading it depend on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceText {
+    /// The text's length in bytes.
+    pub bytes: usize,
+    /// The length of its prolog: what precedes the first construct that is
+    /// no comment, instruction or white space, a leading U+FEFF included.
+    pub prolog_bytes: usize,
+    /// What follows the prolog.
+    pub after_prolog: AfterProlog,
+}
+
+/// What follows a text's prolog, which tells how many bytes past it a parse's
+/// prolog scan reads before it knows no document type follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterProlog {
+    /// An element's start tag: `<` and the first byte of its name decide.
+    Element,
+    /// Character data or a reference: its first byte decides.
+    Text,
+    /// Nothing: the text ends with its prolog.
+    End,
+}
+
+impl AfterProlog {
+    /// The bytes past the prolog the scan reads to decide.
+    const fn deciding_bytes(self) -> usize {
+        match self {
+            Self::Element => "<r".len(),
+            Self::Text => 1,
+            Self::End => 0,
+        }
+    }
+}
+
 /// Builds a source [`Document`] from markup another reader has already read,
 /// such as the canonical form of an XML node-set, so its text is not parsed
 /// again.
 ///
 /// Obtained from [`Document::build_with_budget_reported`], which applies the
-/// checks and charges a parse makes before reading text of the stated size.
+/// checks and charges a parse makes before reading text of the stated size
+/// and prolog.
 /// Each call then describes the next construct of that text in document
 /// order, with the line it starts on: character data as each maximal run a
 /// parse reads between references (given as consecutive pieces), each
@@ -2675,11 +2842,17 @@ fn finished(open: usize, phase: DocumentPhase) -> Result<()> {
 /// ```
 /// # #[cfg(not(feature = "embedded"))]
 /// # {
-/// use xml_sec_xslt::{Document, ParseBudget};
+/// use xml_sec_xslt::{AfterProlog, Document, ParseBudget, SourceText};
 ///
 /// let budget = ParseBudget::new(1024, 16, 8, 0, 0, 64 * 1024);
 /// let text = r#"<doc a="1">x &amp; y</doc>"#;
-/// let built = Document::build_with_budget_reported(None, budget, text.len(), |builder| {
+/// // The text starts with its document element: its prolog is empty.
+/// let source = SourceText {
+///     bytes: text.len(),
+///     prolog_bytes: 0,
+///     after_prolog: AfterProlog::Element,
+/// };
+/// let built = Document::build_with_budget_reported(None, budget, source, |builder| {
 ///     builder.start_element((None, "doc"), [], [(None, "a", "1")], 1)?;
 ///     builder.text(&["x "], 1)?;
 ///     builder.character_reference('&', 1)?;
@@ -2861,7 +3034,33 @@ impl StreamParseMeter<'_> {
         Ok(())
     }
 
+    /// The component limit of the parse's XML Base limits; none without a work meter.
+    fn xml_base_component_limit(&self) -> usize {
+        self.entity_expansion
+            .parse_work
+            .as_deref()
+            .map_or(usize::MAX, |work| work.xml_base_remaining().components)
+    }
+
+    /// Resolve an element's `xml:base` within the parse's XML Base limits; a
+    /// parse without a work meter resolves it unbounded.
+    fn resolve_xml_base(
+        &mut self,
+        base: Option<&str>,
+        reference: &str,
+        components: usize,
+    ) -> Result<String> {
+        match self.entity_expansion.parse_work.as_deref_mut() {
+            Some(work) => work.resolve_xml_base(base, reference, components),
+            None => Ok(super::resolver::resolve_uri_reference(base, reference)),
+        }
+    }
+
     /// Return `bytes` admitted for storage that was not kept.
+    #[expect(
+        clippy::expect_used,
+        reason = "only bytes admitted before are released, which the count holds"
+    )]
     fn release_owned(&mut self, bytes: usize) {
         self.owned_bytes = self
             .owned_bytes
@@ -3066,6 +3265,9 @@ fn reserve_charged<T>(
     Ok(())
 }
 
+/// [`push_stream_element_resolving`] for an element whose `xml:base`, if
+/// any, is a base of the document.
+#[cfg(test)]
 fn push_stream_element<
     'a,
     A: std::ops::Deref<Target = [xml_sec_xml_input::lexical::Attribute<'a>]>,
@@ -3074,6 +3276,33 @@ fn push_stream_element<
     elements: &mut Vec<StreamElementFrame<'a>>,
     start: &xml_sec_xml_input::lexical::StartTag<'a, A>,
     empty: bool,
+    declarations: &InternalEntityDeclarations,
+    meter: &mut StreamParseMeter,
+) -> Result<NodeId> {
+    push_stream_element_resolving(
+        document,
+        elements,
+        start,
+        (empty, true),
+        declarations,
+        meter,
+    )
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "the document frame stays at the bottom of the stack while elements are pushed"
+)]
+fn push_stream_element_resolving<
+    'a,
+    A: std::ops::Deref<Target = [xml_sec_xml_input::lexical::Attribute<'a>]>,
+>(
+    document: &mut Document,
+    elements: &mut Vec<StreamElementFrame<'a>>,
+    start: &xml_sec_xml_input::lexical::StartTag<'a, A>,
+    // Whether the element is empty, and whether its xml:base, if any, is a
+    // base of the document.
+    (empty, resolves_base): (bool, bool),
     declarations: &InternalEntityDeclarations,
     meter: &mut StreamParseMeter,
 ) -> Result<NodeId> {
@@ -3126,6 +3355,7 @@ fn push_stream_element<
             namespace_index,
             raw_attributes,
             staging_start,
+            resolves_base,
         },
         lexical_name,
         (start.name.prefix(), start.name.local()),
@@ -3157,6 +3387,8 @@ struct StagedElement {
     raw_attributes: Vec<(String, String, InternalAttributeType)>,
     /// Owned bytes before staging began; projection settles the difference.
     staging_start: usize,
+    /// Whether the element's `xml:base`, if any, is a base of the document.
+    resolves_base: bool,
 }
 
 /// Project a staged element under its parent and open its frame as `frame`
@@ -3176,6 +3408,7 @@ fn project_staged_element<'a>(
         namespace_index,
         raw_attributes,
         staging_start,
+        resolves_base,
     } = staged;
     // The name's parts are copied only once their size is admitted.
     meter.charge_owned(lexical_name.len())?;
@@ -3196,15 +3429,34 @@ fn project_staged_element<'a>(
         additional_id_attributes,
     } = project_stream_attributes(raw_attributes, &namespaces, &namespace_index, meter)?;
     let inherited_base = copy_base_uri(document, parent, meter)?;
-    let effective_base = if let Some(attribute) = attributes.iter().find(|attribute| {
-        attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
-    }) {
-        Some(super::resolver::resolve_uri_reference(
-            inherited_base.as_deref(),
-            &attribute.value,
-        ))
+    let inherited_components = document.xml_base_components(parent);
+    // An xml:base that is no base of the document stays an attribute as
+    // written, and the element keeps the base it inherits.
+    let (effective_base, base_components) = if let Some(attribute) = attributes
+        .iter()
+        .filter(|_| resolves_base)
+        .find(|attribute| {
+            attribute.name.namespace.as_deref() == Some(XML_NS) && attribute.name.local == "base"
+        }) {
+        let components = ParseWork::refined_xml_base_components(
+            inherited_components,
+            meter.xml_base_component_limit(),
+        )?;
+        // The resolved URI is staged before it is built; settling the payload
+        // below returns what it did not take or charges what it took beyond.
+        let bound =
+            super::resolver::resolved_uri_bound(inherited_base.as_deref(), &attribute.value)
+                .ok_or(Error::Budget {
+                    kind: BudgetKind::OwnedBytes,
+                    limit: meter.budget.owned_bytes,
+                    actual: usize::MAX,
+                })?;
+        meter.charge_owned(bound)?;
+        let resolved =
+            meter.resolve_xml_base(inherited_base.as_deref(), &attribute.value, components)?;
+        (Some(resolved), components)
     } else {
-        inherited_base
+        (inherited_base, inherited_components)
     };
     // The staging charge covers the lexical name, so it is freed before that
     // charge settles below.
@@ -3228,6 +3480,7 @@ fn project_staged_element<'a>(
     }
     reserve_node_storage(document, parent, meter)?;
     let projected = document.push(parent, kind, effective_base);
+    document.set_xml_base_components(projected, base_components);
     register_stream_id_attributes(
         document,
         projected,
@@ -3249,6 +3502,10 @@ fn project_staged_element<'a>(
 /// The semantic counterpart of [`push_stream_element`]: an element whose
 /// names are split and whose namespace declarations and attribute values
 /// are already as a parse of its start tag yields them.
+#[expect(
+    clippy::expect_used,
+    reason = "the document frame stays at the bottom of the stack while elements are pushed"
+)]
 fn push_semantic_element<'v>(
     document: &mut Document,
     elements: &mut Vec<StreamElementFrame<'static>>,
@@ -3360,6 +3617,7 @@ fn push_semantic_element<'v>(
             namespace_index,
             raw_attributes,
             staging_start,
+            resolves_base: true,
         },
         lexical_name,
         (prefix, local),
@@ -3786,6 +4044,10 @@ fn collapse_xml_whitespace(value: &str) -> Cow<'_, str> {
     Cow::Owned(normalized)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the document frame stays at the bottom of the stack while text is pushed"
+)]
 fn push_parsed_text(
     document: &mut Document,
     elements: &[StreamElementFrame<'_>],
@@ -3940,12 +4202,25 @@ fn validate_namespace_binding(prefix: Option<&str>, uri: &str) -> Result<()> {
     Ok(())
 }
 
+/// [`internal_general_entities_of`] with the document type scanned here.
+#[cfg(test)]
 fn internal_general_entities<'a>(
     xml: &'a str,
     references: &mut usize,
     meter: &mut EntityExpansionMeter,
 ) -> Result<(Cow<'a, str>, InternalEntityDeclarations)> {
-    let Some(doctype) = doctype_span(xml)? else {
+    internal_general_entities_of(xml, doctype_span(xml)?, references, meter)
+}
+
+/// The internal subset's entities of `xml`, whose document type `doctype`
+/// the charged prolog scan already found.
+fn internal_general_entities_of<'a>(
+    xml: &'a str,
+    doctype: Option<DoctypeSpan>,
+    references: &mut usize,
+    meter: &mut EntityExpansionMeter,
+) -> Result<(Cow<'a, str>, InternalEntityDeclarations)> {
+    let Some(doctype) = doctype else {
         return Ok((Cow::Borrowed(xml), InternalEntityDeclarations::default()));
     };
     let Some((subset_start, subset_end)) = doctype.internal_subset else {
@@ -4234,6 +4509,10 @@ impl ParseAllocationBudget for DeclarationAllocation<'_, '_> {
         *self.owned += bytes;
         Ok(())
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "only declaration storage charged before is released, which the count holds"
+    )]
     fn release_owned(&mut self, bytes: usize) {
         self.expansion.release_declarations(bytes);
         *self.owned = self
@@ -4645,6 +4924,10 @@ struct DtdContentGroup {
     expects_item: bool,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the content group stack starts with the outer group and pops only groups it pushed"
+)]
 fn parse_dtd_children_content(subset: &str, mut cursor: usize) -> Result<usize> {
     let mut groups = vec![DtdContentGroup {
         connector: None,
@@ -4817,6 +5100,10 @@ fn parse_dtd_public_identifier(subset: &str, cursor: &mut usize, context: &str) 
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the declaration group was inserted just before it is looked up"
+)]
 fn collect_internal_attribute_list(
     subset: &str,
     mut cursor: usize,
@@ -5136,6 +5423,10 @@ fn require_dtd_whitespace(subset: &str, cursor: &mut usize, context: &str) -> Re
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the loop reads a character only while the cursor is before the end of the value"
+)]
 fn validate_entity_value(name: &str, value: &str, parameter: bool) -> Result<()> {
     // This collector reads only the internal subset. XML 1.0 section 2.8 WFC PEs
     // in Internal Subset forbids PE references inside declarations, including literals.
@@ -5269,6 +5560,10 @@ struct ParameterEntityExpansion<'entities> {
     reject_unresolved: bool,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a character is read only while the cursor is before the end of the string"
+)]
 fn expand_parameter_entity_references_into<'entities>(
     value: &str,
     context: &ParameterEntityExpansion<'entities>,
@@ -5415,6 +5710,104 @@ struct DoctypeSpan {
 }
 
 fn doctype_span(xml: &str) -> Result<Option<DoctypeSpan>> {
+    scan_prolog(xml).map(|(span, _)| span)
+}
+
+/// [`doctype_span`] as a pass of `work`: the scan reads no further than `work`
+/// still admits, and is charged for the prolog it read. A prolog that needs
+/// more than that is refused as the parse work it would take.
+fn doctype_span_admitted(xml: &str, work: &mut ParseWork) -> Result<Option<DoctypeSpan>> {
+    let window = xml.len().min(work.remaining());
+    let truncated = window < xml.len();
+    // The scan reads whole characters; the octets of one cut by the window
+    // cannot begin `<!DOCTYPE`, so the decisions below use the window itself,
+    // as a builder that has no text does.
+    let mut scanned = window;
+    while !xml.is_char_boundary(scanned) {
+        scanned -= 1;
+    }
+    // A window ending inside the byte order mark has read nothing past it,
+    // so nothing has ended the prolog yet.
+    let in_mark = xml.starts_with('\u{feff}') && window < '\u{feff}'.len_utf8();
+    let prolog = match scan_prolog(&xml[..scanned]) {
+        Ok(_) if truncated && in_mark => None,
+        // A prolog cut short by the window cannot tell a document type from
+        // the markup that would follow it while what it holds past the prolog
+        // could still begin one; markup it already tells apart ends the scan.
+        // So does a character the window cuts: its first byte, which the
+        // window holds, is no ASCII byte that markup begins with.
+        Ok((None, read))
+            if truncated && scanned == window && prolog_markup_undecided(&xml[read..scanned]) =>
+        {
+            None
+        }
+        Ok((span, read)) => Some((span, read)),
+        Err(_) if truncated => None,
+        // Every unterminated construct is found at the end of the text, so the
+        // scan read all of it: the work is charged before its error returns.
+        Err(error) => {
+            work.charge(window)?;
+            return Err(error);
+        }
+    };
+    let Some((span, read)) = prolog else {
+        return Err(refuse_prolog_window(window, xml.len(), work));
+    };
+    work.charge(read)?;
+    Ok(span)
+}
+
+/// Whether `tail`, the text a cut window holds where the prolog scan stopped,
+/// could still begin a comment, an instruction or a document type.
+fn prolog_markup_undecided(tail: &str) -> bool {
+    ["<!DOCTYPE", "<!--", "<?"]
+        .iter()
+        .any(|markup| markup.starts_with(tail))
+}
+
+/// The refusal of a prolog the work still admitted ends before: the window
+/// was read, and the whole text's work is what the refusal names.
+#[expect(
+    clippy::expect_used,
+    reason = "the caller refuses a window shorter than the text, whose whole work the remaining work cannot admit"
+)]
+fn refuse_prolog_window(window: usize, len: usize, work: &mut ParseWork) -> Error {
+    let refusal = work
+        .charge(len)
+        .expect_err("the text is longer than the work still admitted");
+    match work.charge(window) {
+        Ok(()) => refusal,
+        Err(error) => error,
+    }
+}
+
+/// The charge [`doctype_span_admitted`] makes for `source`, which has no
+/// document type: the prolog it read when the work still admitted reaches
+/// past it far enough to show no document type follows, which the first
+/// bytes of what follows show, otherwise the window read and a refusal for
+/// the whole text's work.
+fn prolog_read_admitted(source: SourceText, work: &mut ParseWork) -> Result<()> {
+    let len = source.bytes;
+    let window = len.min(work.remaining());
+    if window < len
+        && window
+            .checked_sub(source.prolog_bytes)
+            .is_none_or(|rest| rest < source.after_prolog.deciding_bytes())
+    {
+        return Err(refuse_prolog_window(window, len, work));
+    }
+    work.charge(source.prolog_bytes)
+}
+
+/// The bytes a parse's prolog scan reads of `xml`, `None` when it fails.
+#[cfg(all(test, feature = "embedded"))]
+pub(crate) fn prolog_read(xml: &str) -> Option<usize> {
+    scan_prolog(xml).ok().map(|(_, read)| read)
+}
+
+/// The document type of `xml`'s prolog, if it has one, and the bytes read to
+/// find it: through its end, or to the first markup that ends the prolog.
+fn scan_prolog(xml: &str) -> Result<(Option<DoctypeSpan>, usize)> {
     let mut cursor = usize::from(xml.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
     loop {
         skip_xml_whitespace(xml, &mut cursor);
@@ -5434,17 +5827,25 @@ fn doctype_span(xml: &str) -> Result<Option<DoctypeSpan>> {
             continue;
         }
         if !tail.starts_with("<!DOCTYPE") {
-            return Ok(None);
+            return Ok((None, cursor));
         }
         let (length, internal_subset) = scan_doctype_end(tail)?;
-        return Ok(Some(DoctypeSpan {
-            start: cursor,
-            end: cursor + length,
-            internal_subset: internal_subset.map(|(start, end)| (cursor + start, cursor + end)),
-        }));
+        let end = cursor + length;
+        return Ok((
+            Some(DoctypeSpan {
+                start: cursor,
+                end,
+                internal_subset: internal_subset.map(|(start, end)| (cursor + start, cursor + end)),
+            }),
+            end,
+        ));
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a character is read only while the cursor is before the end of the string"
+)]
 fn scan_doctype_end(doctype: &str) -> Result<(usize, Option<(usize, usize)>)> {
     let mut cursor = "<!DOCTYPE".len();
     let mut quote = None;
@@ -5673,6 +6074,10 @@ impl EntityMarkupNesting {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a character is read only while the cursor is before the end of the string"
+)]
 fn expand_entity_references_into<'entities>(
     value: &str,
     entities: &'entities HashMap<String, String>,
@@ -5880,6 +6285,10 @@ impl EntityExpansionMeter<'_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "only declarations admitted before are released, which the count holds"
+    )]
     fn release_declarations(&mut self, bytes: usize) {
         self.declaration_bytes = self
             .declaration_bytes

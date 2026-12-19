@@ -192,6 +192,12 @@ pub(crate) fn resolve(base: &str, location: &str) -> String {
     )
 }
 
+/// The curl step reading `url` into `output`. PTB's server at times accepts
+/// no connection from shared CI addresses for a minute or more, so a
+/// transient failure (a connection timeout included) is retried six times
+/// with curl's doubling backoff, for at most five minutes: three attempts in
+/// one minute have all met the same outage. Each attempt ends within two
+/// minutes, so a call ends within about nine.
 fn download(url: &str, output: &Path) -> Step {
     let output = output.display().to_string();
     Step::new(
@@ -201,7 +207,9 @@ fn download(url: &str, output: &Path) -> Step {
             "--fail",
             "--location",
             "--retry",
-            "2",
+            "6",
+            "--retry-max-time",
+            "300",
             "--connect-timeout",
             "20",
             "--max-time",

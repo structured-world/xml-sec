@@ -8,8 +8,21 @@
  * those resources itself and add their bytes to the context, which uses them
  * before asking the input callbacks, in its KeyInfo work as well.
  *
+ * An XSLT stylesheet's xsl:import, xsl:include and document() resources are
+ * read the same way, under the library's XSLT read checks, by the URI the
+ * stylesheet resolves. They are not listed: which one a stylesheet reads
+ * is known only while it runs.
+ *
  * Bytes an operation reads cannot change under it: adding bytes from a
  * callback of a running operation of the same context fails.
+ *
+ * Added bytes are held to the library policy's external-resource limits, as
+ * bytes read through the callbacks are. A transform context's
+ * uriReadBytesLimit bounds what its input URI transform reads: added bytes
+ * that stand in for the callbacks at the head of a transform chain, as a
+ * signature Reference's do, are read within it, while added bytes a
+ * CipherReference or a stylesheet reads are handed to the operation without
+ * that transform and are not.
  */
 #ifndef __XS_RESOURCES_H__
 #define __XS_RESOURCES_H__

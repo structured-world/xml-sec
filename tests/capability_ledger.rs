@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the ledger and the sources it names are read from the repository; a failure is the test's failure"
+)]
+
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -297,7 +302,11 @@ fn a_followed_release_declaration_is_declared_by_the_library_headers() {
             && !from_backend_header(item)
     }) {
         let divergence = &ledger.divergences[item.divergence.as_deref().expect("a divergence")];
-        let expected = divergence.followed || master_names.contains(item.name.as_str());
+        // A function the library does not offer is declared in neither form:
+        // its headers carry a note in its place.
+        let offered = item.classification != "not-offered-c-surface";
+        let expected =
+            offered && (divergence.followed || master_names.contains(item.name.as_str()));
         assert_eq!(
             declared.contains(item.name.as_str()),
             expected,
@@ -308,7 +317,7 @@ fn a_followed_release_declaration_is_declared_by_the_library_headers() {
         // A name master keeps: the shipped declaration is the release's when
         // the divergence follows it, and master's when it does not (but for
         // formatting, parameter names and the deprecation marker master added).
-        if master_names.contains(item.name.as_str()) {
+        if offered && master_names.contains(item.name.as_str()) {
             let shipped = header_declaration(&headers, &item.name)
                 .unwrap_or_else(|| panic!("{} is declared", item.name));
             let expected = if divergence.followed {
@@ -1464,6 +1473,7 @@ fn c_layer_exclusions_are_explicit() {
         .iter()
         .filter(|item| item.classification == "not-offered-c-surface")
         .collect();
+    // Eight functions, three of them also in master's deprecated form.
     assert_eq!(not_offered.len(), 11);
     for item in not_offered {
         assert_eq!(

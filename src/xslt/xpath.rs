@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
@@ -99,6 +100,98 @@ impl<'a> VariableOverlay<'a> {
     fn insert(&mut self, name: ExpandedName, value: Value) {
         self.additions.insert(name, value);
     }
+
+    /// Moves the values `kept` names out into `cache`, at their call index,
+    /// each with its own storage charged to `meter` while the cache holds it:
+    /// the evaluation released what it reserved for them, and the cache may
+    /// outlive it across a stylesheet function call. A value the meter has no
+    /// room for is not kept; a later attempt prepares it again.
+    fn keep(
+        &mut self,
+        kept: Vec<KeptCall>,
+        cache: &mut [Option<KeptExtensionValue>],
+        meter: &mut Meter,
+    ) {
+        for KeptCall {
+            index,
+            name,
+            custom_calls,
+        } in kept
+        {
+            if let (Some(value), Some(slot)) = (self.additions.remove(&name), cache.get_mut(index))
+            {
+                let payload_bytes = super::runtime::value_owned_bytes(&value);
+                if meter.charge(BudgetKind::OwnedBytes, payload_bytes).is_ok() {
+                    *slot = Some(KeptExtensionValue {
+                        value,
+                        custom_calls,
+                        payload_bytes,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The value kept for call `index`, taken out of `cache` for an attempt to
+/// reuse: its storage stays charged, now as the attempt's own reservation
+/// in `reserved_owned_bytes`, which the attempt releases when it ends. A
+/// value whose stylesheet function calls cannot be passed over is dropped
+/// with its charge, and the call is prepared again.
+fn reuse_kept(
+    cache: &mut [Option<KeptExtensionValue>],
+    index: usize,
+    custom_calls: Option<&CustomCallSession>,
+    (meter, reserved_owned_bytes): (&mut Meter, &mut usize),
+) -> Result<Option<KeptExtensionValue>> {
+    let Some(reused) = cache.get_mut(index).and_then(Option::take) else {
+        return Ok(None);
+    };
+    *reserved_owned_bytes += reused.payload_bytes;
+    if passes_over(custom_calls, &reused, meter)? {
+        return Ok(Some(reused));
+    }
+    meter.release_owned_bytes(reused.payload_bytes);
+    *reserved_owned_bytes -= reused.payload_bytes;
+    Ok(None)
+}
+
+/// An extension call's value whose preparation completed, kept across the
+/// attempts one evaluation makes after `document()` reads: its imported nodes
+/// keep their identity, and nothing is created or charged again for it.
+struct KeptExtensionValue {
+    value: Value,
+    /// The stylesheet function calls its preparation replayed, as a range of
+    /// the session's kept replays.
+    custom_calls: Range<usize>,
+    /// The value's own storage, charged while the cache holds it.
+    payload_bytes: usize,
+}
+
+/// A prepared value an attempt may keep, under the variable it is bound to.
+struct KeptCall {
+    index: usize,
+    name: ExpandedName,
+    custom_calls: Range<usize>,
+}
+
+impl KeptCall {
+    /// Adds the call to the attempt's `kept` list. The list and the name the
+    /// call copies are held until the attempt ends, so their storage is
+    /// charged to the attempt's reservation, which it releases however it
+    /// ends.
+    fn record(
+        self,
+        kept: &mut Vec<Self>,
+        (meter, reserved_owned_bytes): (&mut Meter, &mut usize),
+    ) -> Result<()> {
+        reserve_temporary_vec_slot(kept, meter, reserved_owned_bytes)?;
+        let name_bytes = expanded_name_owned_bytes(&self.name);
+        meter.charge(BudgetKind::OwnedBytes, name_bytes)?;
+        *reserved_owned_bytes += name_bytes;
+        kept.push(self);
+        Ok(())
+    }
 }
 
 impl VariableBindings for VariableOverlay<'_> {
@@ -130,10 +223,27 @@ enum PreparedExtensionCalls<'a> {
         expression: Expression,
         variables: VariableOverlay<'a>,
         reserved_owned_bytes: usize,
+        /// The values a later attempt of the evaluation reuses.
+        kept: Vec<KeptCall>,
     },
 }
 
 impl<'a> PreparedExtensionCalls<'a> {
+    /// Ends the attempt: the storage it reserved for itself is released, then
+    /// the values it keeps move into `cache`, charged to `meter`.
+    fn finish(self, cache: &mut [Option<KeptExtensionValue>], meter: &mut Meter) {
+        if let Self::Rewritten {
+            mut variables,
+            reserved_owned_bytes,
+            kept,
+            ..
+        } = self
+        {
+            meter.release_owned_bytes(reserved_owned_bytes);
+            variables.keep(kept, cache, meter);
+        }
+    }
+
     fn parts(&'a self) -> (&'a Expression, &'a dyn VariableBindings) {
         match self {
             Self::Borrowed {
@@ -147,21 +257,14 @@ impl<'a> PreparedExtensionCalls<'a> {
             } => (expression, variables),
         }
     }
-
-    fn reserved_owned_bytes(&self) -> usize {
-        match self {
-            Self::Borrowed { .. } => 0,
-            Self::Rewritten {
-                reserved_owned_bytes,
-                ..
-            } => *reserved_owned_bytes,
-        }
-    }
 }
 const CONTEXT_NS: &str = "urn:structured-world:xml-sec:xslt:context";
 const DOCUMENTS_ELEMENT: &str = "__xml_sec_documents";
 const DOCUMENT_ELEMENT: &str = "__xml_sec_document";
 const EXTENSION_CONTEXT_NS: &str = "urn:structured-world:xml-sec:xslt:extensions";
+/// Local name of the call a deferred extension call is rewritten to, in the
+/// generated extension namespace.
+const DEFERRED_EXTENSION_CALL: &str = "deferred";
 pub(crate) const EXSLT_COMMON_NS: &str = "http://exslt.org/common";
 const EXSLT_STRINGS_NS: &str = "http://exslt.org/strings";
 const EXSLT_MATH_NS: &str = "http://exslt.org/math";
@@ -335,7 +438,16 @@ fn source_base_uri(source: &Document, node: &SourceNode) -> Option<String> {
         .and_then(|node| node.base_uri.clone())
 }
 
-type PatternCacheKey = (String, Vec<(String, String)>, NodeId);
+/// A pattern branch's expression, namespaces and logical root, and the
+/// static base and stylesheet document a `document()` in it reads relative
+/// to: the same text in another module selects other nodes.
+type PatternCacheKey = (
+    String,
+    Vec<(String, String)>,
+    NodeId,
+    Option<Arc<str>>,
+    super::compiler::StylesheetDocumentId,
+);
 
 fn pattern_cache_key_owned_bytes(key: &PatternCacheKey) -> usize {
     let namespace_bytes = key.1.iter().fold(0usize, |total, (prefix, uri)| {
@@ -355,10 +467,11 @@ fn pattern_cache_key_owned_bytes(key: &PatternCacheKey) -> usize {
 
 fn clone_pattern_cache_key(
     expression: &str,
-    namespaces: &[(String, String)],
+    pattern: &Pattern,
     logical_root: NodeId,
     meter: &mut Meter,
 ) -> Result<(PatternCacheKey, usize)> {
+    let namespaces = pattern.namespaces.as_slice();
     let requested = expression.len().saturating_add(
         namespaces
             .len()
@@ -368,7 +481,14 @@ fn clone_pattern_cache_key(
             })),
     );
     meter.charge(BudgetKind::OwnedBytes, requested)?;
-    let key = (expression.to_owned(), namespaces.to_vec(), logical_root);
+    // The base is shared with the pattern, so the key adds no copy of it.
+    let key = (
+        expression.to_owned(),
+        namespaces.to_vec(),
+        logical_root,
+        pattern.static_base_uri.clone(),
+        pattern.stylesheet_document,
+    );
     let actual = pattern_cache_key_owned_bytes(&key);
     if actual > requested {
         if let Err(error) = meter.charge(BudgetKind::OwnedBytes, actual - requested) {
@@ -483,13 +603,20 @@ impl DocumentRequest {
 
 #[derive(Default)]
 struct PendingDocumentRequests {
-    items: HashSet<DocumentRequest>,
+    /// Each request queued, once, with its place in the order the evaluation
+    /// reached them: the reads are authorized and made in that order, so the
+    /// first refusal the evaluation met is the one reported.
+    items: HashMap<DocumentRequest, usize>,
     payload_bytes: usize,
+    /// A `document()` call stopped at the requests to have them read. Without
+    /// that stop they were queued by an evaluation another error ended, and
+    /// are not read.
+    stopped: bool,
 }
 
 impl PendingDocumentRequests {
     fn retained_owned_bytes(&self) -> usize {
-        retained_hash_storage::<DocumentRequest>(self.items.capacity())
+        retained_hash_storage::<(DocumentRequest, usize)>(self.items.capacity())
             .saturating_add(self.payload_bytes)
     }
 }
@@ -580,14 +707,169 @@ pub(crate) struct CustomCallSession {
 
 #[derive(Default)]
 struct CustomCallState {
+    /// The completed call tried first: the one after the last replayed, as
+    /// an attempt usually makes its calls in the order they completed.
     cursor: usize,
+    /// The calls this attempt replayed so far.
+    replays: usize,
+    /// The completed calls this attempt replayed, in the order it replayed
+    /// them, so taking back a suffix visits that suffix alone. Its room for
+    /// every completed call is charged as each is recorded.
+    replay_order: Vec<usize>,
     pending: Option<Rc<DeferredCustomCall>>,
     last_requested: Option<Rc<DeferredCustomCall>>,
     completed: Vec<CompletedCustomCall>,
+    /// The completed calls kept extension values replayed, by the ranges
+    /// their [`KeptExtensionValue::custom_calls`] name.
+    kept_replays: Vec<usize>,
     retained_bytes: usize,
+    /// An extension call the evaluation may never reach is being prepared:
+    /// its calls are not replayed but suspend it, so it is deferred before
+    /// its value is built and leaves each completed record to the reached
+    /// occurrence that makes the call.
+    replays_withheld: bool,
+    /// The expression's deferred extension calls it reached and the values
+    /// it kept, carried across the evaluations a stylesheet function call
+    /// suspends: the evaluation run after the call completes neither defers
+    /// a reached call again nor builds a kept value twice.
+    progress: EvaluationProgress,
+}
+
+/// What an evaluation learned about its extension calls: which deferred ones
+/// it reached, and the prepared values a later attempt reuses.
+#[derive(Default)]
+struct EvaluationProgress {
+    reached: ReachedCalls,
+    kept: Vec<Option<KeptExtensionValue>>,
+}
+
+impl EvaluationProgress {
+    /// The storage the two lists hold, charged as they grew, and the kept
+    /// values' own storage, charged as each was kept.
+    fn owned_bytes(&self) -> usize {
+        let payloads: usize = self
+            .kept
+            .iter()
+            .flatten()
+            .map(|kept| kept.payload_bytes)
+            .sum();
+        self.reached.owned_bytes()
+            + self.kept.capacity() * std::mem::size_of::<Option<KeptExtensionValue>>()
+            + payloads
+    }
+}
+
+/// The deferred extension calls an evaluation reached, one bit per call
+/// index: the indices are dense, numbered in preparation order, and every
+/// attempt asks for each call it prepares, so membership is a bit test
+/// rather than a scan of the calls reached so far.
+#[derive(Default)]
+struct ReachedCalls {
+    words: Vec<u64>,
+}
+
+impl ReachedCalls {
+    const BITS: usize = u64::BITS as usize;
+
+    fn contains(&self, index: usize) -> bool {
+        self.words
+            .get(index / Self::BITS)
+            .is_some_and(|word| word & (1 << (index % Self::BITS)) != 0)
+    }
+
+    /// Marks call `index` reached, the words it needs charged to `meter` as
+    /// they grow.
+    fn insert(&mut self, index: usize, meter: &mut Meter) -> Result<()> {
+        let word = index / Self::BITS;
+        while self.words.len() <= word {
+            reserve_retained_vec_slot(&mut self.words, meter)?;
+            self.words.push(0);
+        }
+        self.words[word] |= 1 << (index % Self::BITS);
+        Ok(())
+    }
+
+    /// The storage the words hold, charged as they grew.
+    fn owned_bytes(&self) -> usize {
+        self.words.capacity() * std::mem::size_of::<u64>()
+    }
 }
 
 impl CustomCallState {
+    /// Replays the completed `call` not replayed yet in this attempt: every
+    /// call runs once, whichever order the attempts make their calls in (a
+    /// call an extension deferred is made after those that completed while
+    /// it waited). Equal calls give equal results, as stylesheet functions
+    /// see one clock and one input per operation; the occurrences of a call
+    /// replay one record each, so a repeated call still runs each time.
+    /// The call at the cursor, which an attempt repeating the order of the
+    /// last one finds, is checked first; each other completed call searched
+    /// is charged to `charge` before it is compared, as work of the
+    /// evaluation.
+    fn replay(
+        &mut self,
+        call: &DeferredCustomCall,
+        mut charge: impl FnMut() -> std::result::Result<(), function::Error>,
+    ) -> std::result::Result<Option<usize>, function::Error> {
+        let unreplayed = |completed: &CompletedCustomCall| {
+            completed.replayed.is_none() && *completed.call == *call
+        };
+        if self.completed.get(self.cursor).is_some_and(unreplayed) {
+            let index = self.cursor;
+            self.mark_replayed(index);
+            return Ok(Some(index));
+        }
+        // Every completed call was replayed in this attempt: none is left to
+        // find, so the call is made without a search.
+        if self.replay_order.len() == self.completed.len() {
+            return Ok(None);
+        }
+        for index in 0..self.completed.len() {
+            if index == self.cursor {
+                continue;
+            }
+            charge()?;
+            if unreplayed(&self.completed[index]) {
+                self.mark_replayed(index);
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
+    }
+
+    fn mark_replayed(&mut self, index: usize) {
+        self.completed[index].replayed = Some(self.replays);
+        // Each completed call is replayed at most once per attempt, and the
+        // order has room for all of them: this push never reallocates.
+        debug_assert!(self.replay_order.len() < self.replay_order.capacity());
+        self.replay_order.push(index);
+        // Within the completed calls recorded, a count far below the space.
+        self.replays += 1;
+        self.cursor = index + 1;
+    }
+
+    /// Takes back the replays from the `from`th on: their calls are made
+    /// again by the attempt starting there. Only those replays are visited.
+    fn release_replays(&mut self, from: usize) {
+        // The order is ascending, so the replays taken back are its tail.
+        while let Some(&index) = self.replay_order.last() {
+            if self.completed[index]
+                .replayed
+                .is_none_or(|order| order < from)
+            {
+                break;
+            }
+            self.completed[index].replayed = None;
+            self.replay_order.pop();
+        }
+        self.replays = from;
+        // The call after the one replayed just before `from`, if any was.
+        self.cursor = match self.replay_order.last() {
+            Some(&index) if self.completed[index].replayed == from.checked_sub(1) => index + 1,
+            _ => 0,
+        };
+    }
+
     fn reserve_completed_slot(&mut self, meter: &mut Meter) -> Result<()> {
         let old_capacity = self.completed.capacity();
         reserve_retained_vec_slot(&mut self.completed, meter)?;
@@ -597,6 +879,24 @@ impl CustomCallState {
             .saturating_sub(old_capacity)
             .saturating_mul(std::mem::size_of::<CompletedCustomCall>());
         self.retained_bytes = self.retained_bytes.saturating_add(capacity_growth);
+        // The replay order holds room for every completed call, the one this
+        // slot is for included.
+        let wanted = self.completed.len() + 1;
+        if self.replay_order.capacity() < wanted {
+            let old_capacity = self.replay_order.capacity();
+            let growth = (self.completed.capacity() - old_capacity)
+                .saturating_mul(std::mem::size_of::<usize>());
+            meter.charge(BudgetKind::OwnedBytes, growth)?;
+            self.replay_order
+                .reserve_exact(self.completed.capacity() - self.replay_order.len());
+            let actual = (self.replay_order.capacity() - old_capacity)
+                .saturating_mul(std::mem::size_of::<usize>());
+            // An allocator may round the room up: the excess is charged too.
+            if let Some(excess) = actual.checked_sub(growth) {
+                meter.charge(BudgetKind::OwnedBytes, excess)?;
+            }
+            self.retained_bytes = self.retained_bytes.saturating_add(actual);
+        }
         Ok(())
     }
 }
@@ -614,6 +914,9 @@ struct CompletedCustomCall {
     call: Rc<DeferredCustomCall>,
     result: DeferredXPathValue,
     fragment: Option<Arc<Document>>,
+    /// The place among the current attempt's replays this call was replayed
+    /// at, if it was.
+    replayed: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -654,10 +957,116 @@ impl DeferredXPathValue {
 }
 
 impl CustomCallSession {
-    fn begin_attempt(&self) {
+    /// Starts an attempt replaying the completed calls from `from`: the start
+    /// for an expression, the position a nested evaluation was entered at
+    /// for one evaluated inside it.
+    fn begin_attempt(&self, from: usize) {
         let mut state = self.state.borrow_mut();
-        state.cursor = 0;
+        state.release_replays(from);
         state.pending = None;
+    }
+
+    /// Whether a call of this attempt waits for its result.
+    fn suspended(&self) -> bool {
+        self.state.borrow().pending.is_some()
+    }
+
+    /// Withholds replays while an unreached extension call is prepared;
+    /// whether they were withheld already, for [`Self::restore_replays`].
+    fn withhold_replays(&self) -> bool {
+        std::mem::replace(&mut self.state.borrow_mut().replays_withheld, true)
+    }
+
+    /// Ends what [`Self::withhold_replays`] began, back to `withheld`.
+    fn restore_replays(&self, withheld: bool) {
+        self.state.borrow_mut().replays_withheld = withheld;
+    }
+
+    /// The stylesheet function calls this attempt replayed so far.
+    fn replayed(&self) -> usize {
+        self.state.borrow().replays
+    }
+
+    /// Takes back what an extension call deferred after replaying `from`
+    /// calls did: its replays, and the call it waits for, which runs when
+    /// the evaluation reaches it.
+    fn defer_from(&self, from: usize) {
+        let mut state = self.state.borrow_mut();
+        state.release_replays(from);
+        state.pending = None;
+    }
+
+    /// Records the calls replayed from the `from`th on for a kept value,
+    /// which a later attempt passes over instead of preparing it again.
+    fn keep_replays(&self, from: usize, meter: &mut Meter) -> Result<Range<usize>> {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        let start = state.kept_replays.len();
+        // A preparation that replayed no call keeps none.
+        if from >= state.replays {
+            return Ok(start..start);
+        }
+        // The calls replayed from the `from`th on are the replay order's tail
+        // from there: only they are visited, not every completed call.
+        for position in from..state.replay_order.len() {
+            let old_capacity = state.kept_replays.capacity();
+            reserve_retained_vec_slot(&mut state.kept_replays, meter)?;
+            let growth =
+                (state.kept_replays.capacity() - old_capacity) * std::mem::size_of::<usize>();
+            state.retained_bytes += growth;
+            state.kept_replays.push(state.replay_order[position]);
+        }
+        // Passed over in the order the calls completed, as a later attempt
+        // usually makes them.
+        state.kept_replays[start..].sort_unstable();
+        Ok(start..state.kept_replays.len())
+    }
+
+    /// Passes over the calls a kept value's preparation replayed, as the
+    /// attempt does not prepare it again; a call another one replayed first
+    /// takes an equal one in its place. Without an equal one left, an
+    /// occurrence of the call has no run of its own: nothing is passed over,
+    /// and `false` tells the attempt to prepare the value again.
+    fn pass_over(&self, calls: Range<usize>, meter: &mut Meter) -> Result<bool> {
+        let mut state = self.state.borrow_mut();
+        // Inside an unreached preparation nothing is replayed: the kept value
+        // is prepared again, and its calls suspend that preparation.
+        if state.replays_withheld {
+            return Ok(false);
+        }
+        let from = state.replays;
+        for kept in calls {
+            let index = state.kept_replays[kept];
+            if state.completed[index].replayed.is_none() {
+                state.mark_replayed(index);
+                continue;
+            }
+            let call = Rc::clone(&state.completed[index].call);
+            // Each completed call compared is a unit of the evaluation's work.
+            let mut refused = None;
+            let replayed = state.replay(&call, || {
+                meter
+                    .charge(BudgetKind::XPathOperations, 1)
+                    .map_err(|error| {
+                        refused = Some(error);
+                        function::Error::Other {
+                            what: "work limit".into(),
+                        }
+                    })
+            });
+            match (replayed, refused) {
+                (Ok(Some(_)), _) => {}
+                (_, Some(error)) => {
+                    state.release_replays(from);
+                    return Err(error);
+                }
+                (Ok(None) | Err(_), None) => {
+                    state.release_replays(from);
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     fn fragment(&self, identity: u64) -> Option<Arc<Document>> {
@@ -673,12 +1082,82 @@ impl CustomCallSession {
     pub(crate) fn retained_bytes(&self) -> usize {
         self.state.borrow().retained_bytes
     }
+
+    /// Takes the progress an evaluation of the expression suspended with;
+    /// its storage is the taker's to release.
+    fn take_progress(&self) -> EvaluationProgress {
+        let mut state = self.state.borrow_mut();
+        let progress = std::mem::take(&mut state.progress);
+        state.retained_bytes -= progress.owned_bytes();
+        progress
+    }
+
+    /// Keeps an evaluation's progress while a stylesheet function call it
+    /// suspended at runs; the session retains its storage.
+    fn keep_progress(&self, progress: EvaluationProgress) {
+        let mut state = self.state.borrow_mut();
+        state.retained_bytes += progress.owned_bytes();
+        state.progress = progress;
+    }
+}
+
+/// A deferred extension call the evaluation reached: it stops the evaluation,
+/// which prepares the call and runs again.
+struct DeferredExtensionCall<'a> {
+    reached: &'a Cell<Option<usize>>,
+    /// The `document()` reads the attempt queued so far.
+    reads: &'a RefCell<PendingDocumentRequests>,
+}
+
+impl function::Function for DeferredExtensionCall<'_> {
+    fn evaluate<'d>(
+        &self,
+        _context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
+        arguments: Vec<SxdValue<'d>>,
+    ) -> std::result::Result<SxdValue<'d>, function::Error> {
+        // A read an earlier candidate of the same predicate waits for comes
+        // first, as for a stylesheet function: the call is not marked reached,
+        // so its preparation, which may read too, waits until the evaluation
+        // reaches it again after the read.
+        if !self.reads.borrow().items.is_empty() {
+            return Err(document_read_pending());
+        }
+        // The index, a call's position in its own expression, is written as
+        // a string literal so it is read back exactly.
+        let Some(index) = (match arguments.as_slice() {
+            [SxdValue::String(index)] => index.parse::<usize>().ok(),
+            _ => None,
+        }) else {
+            return Err(function::Error::Other {
+                what: "deferred extension call takes its index".into(),
+            });
+        };
+        self.reached.set(Some(index));
+        Err(function::Error::Other {
+            what: "deferred extension call reached".into(),
+        })
+    }
+}
+
+/// Whether the attempt passes over the calls the kept value `reused`'s
+/// preparation replayed ([`CustomCallSession::pass_over`]); without a session
+/// there are none.
+fn passes_over(
+    custom_calls: Option<&CustomCallSession>,
+    reused: &KeptExtensionValue,
+    meter: &mut Meter,
+) -> Result<bool> {
+    custom_calls.map_or(Ok(true), |calls| {
+        calls.pass_over(reused.custom_calls.clone(), meter)
+    })
 }
 
 struct DeferredStylesheetFunction<'a> {
     paths: ProjectedPaths<'a>,
     name: &'a ExpandedName,
     session: &'a RefCell<CustomCallState>,
+    /// The `document()` reads the attempt queued so far.
+    reads: &'a RefCell<PendingDocumentRequests>,
 }
 
 impl function::Function for DeferredStylesheetFunction<'_> {
@@ -687,6 +1166,12 @@ impl function::Function for DeferredStylesheetFunction<'_> {
         context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
         arguments: Vec<SxdValue<'d>>,
     ) -> std::result::Result<SxdValue<'d>, function::Error> {
+        // A read an earlier candidate of the same predicate waits for comes
+        // first: the call waits with it rather than run before it, and is
+        // made when the evaluation reaches it again after the read.
+        if !self.reads.borrow().items.is_empty() {
+            return Err(document_read_pending());
+        }
         context.reserve_string_allocation(deferred_call_size(self.name, &arguments))?;
         let call = DeferredCustomCall {
             name: self.name.clone(),
@@ -699,15 +1184,11 @@ impl function::Function for DeferredStylesheetFunction<'_> {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
         };
         let mut state = self.session.borrow_mut();
-        let cursor = state.cursor;
-        state.cursor = state.cursor.saturating_add(1);
-        if let Some(completed) = state.completed.get(cursor) {
-            if *completed.call != call {
-                return Err(function::Error::Other {
-                    what: "stylesheet function continuation diverged".into(),
-                });
-            }
-            return restore_sxd_value(&completed.result, context);
+        // Each completed call compared is a unit of the evaluation's work.
+        if !state.replays_withheld
+            && let Some(index) = state.replay(&call, || context.charge_work(1))?
+        {
+            return restore_sxd_value(&state.completed[index].result, context);
         }
         if state.pending.is_some() {
             return Err(function::Error::Other {
@@ -897,12 +1378,20 @@ pub(crate) struct Evaluator {
     pending_dynamic_key_request: Rc<RefCell<Option<(usize, usize)>>>,
     unparsed_entity_index: Rc<RefCell<Vec<HashMap<String, String>>>>,
     decimal_formats: Arc<[DecimalFormat]>,
+    /// The names of the stylesheet's global variables and parameters: a
+    /// dynamic evaluation naming one not initialized yet waits for it, while
+    /// a name bound nowhere is an error of that evaluation.
+    global_names: Arc<HashSet<ExpandedName>>,
     stylesheet_functions: Arc<HashSet<ExpandedName>>,
     resolver: Arc<dyn Resolver>,
     documents: HashMap<DocumentRequest, Vec<SourceNode>>,
     document_cache_index_bytes: DocumentCacheIndexBytes,
     document_roots: Rc<RefCell<HashMap<DocumentRequest, CachedDocumentRoots>>>,
     pending_document_requests: Rc<RefCell<PendingDocumentRequests>>,
+    /// The `document()` results authorized so far; a value prepared while it
+    /// grew derives from a resource, and is authorized again by preparing it
+    /// again.
+    document_uses: Cell<usize>,
     pending_dynamic_variables: HashSet<ExpandedName>,
     pending_dynamic_variable_index_bytes: usize,
     pending_dynamic_variable_payload_bytes: usize,
@@ -912,9 +1401,43 @@ pub(crate) struct Evaluator {
     result_tree_fragment_index_bytes: usize,
     node_base_uri_index_bytes: usize,
     dynamic_evaluation_depth: usize,
+    extension_deferral: ExtensionDeferral,
     process_xinclude: bool,
     whitespace: Arc<[(NameTest, bool, usize, usize)]>,
     clock: Option<Arc<dyn Clock>>,
+}
+
+/// Extension calls are prepared before their expression runs. One whose
+/// preparation stops at a `document()` read is deferred instead: the read is
+/// asked for only once the evaluation reaches the call.
+#[derive(Default)]
+struct ExtensionDeferral {
+    /// How many extension calls are being prepared that the evaluation is not
+    /// yet known to reach; their reads are not asked for.
+    unreached: Cell<usize>,
+    /// The deferred call the evaluation reached.
+    reached: Cell<Option<usize>>,
+    /// A preparation the evaluation is not known to reach stopped at a read.
+    stopped: Cell<bool>,
+}
+
+impl ExtensionDeferral {
+    /// Whether an unreached preparation stopped at a read or a deferred call;
+    /// what it stopped at is forgotten, as the call is deferred.
+    fn take_stop(&self, pending: &RefCell<PendingDocumentRequests>) -> bool {
+        let (pending_reads, queued) = {
+            let pending = pending.borrow();
+            (
+                pending.stopped,
+                pending.stopped || !pending.items.is_empty(),
+            )
+        };
+        let stopped = self.stopped.replace(false) | self.reached.take().is_some() | pending_reads;
+        if queued {
+            *pending.borrow_mut() = PendingDocumentRequests::default();
+        }
+        stopped
+    }
 }
 
 struct TemporaryStrings {
@@ -1042,12 +1565,14 @@ impl Evaluator {
             pending_dynamic_key_request: Rc::new(RefCell::new(None)),
             unparsed_entity_index: Rc::new(RefCell::new(unparsed_entity_index)),
             decimal_formats: Arc::from([]),
+            global_names: Arc::new(HashSet::new()),
             stylesheet_functions: Arc::new(HashSet::new()),
             resolver,
             documents,
             document_cache_index_bytes,
             document_roots,
             pending_document_requests,
+            document_uses: Cell::new(0),
             pending_dynamic_variables: HashSet::new(),
             pending_dynamic_variable_index_bytes: 0,
             pending_dynamic_variable_payload_bytes: 0,
@@ -1057,6 +1582,7 @@ impl Evaluator {
             result_tree_fragment_index_bytes: 0,
             node_base_uri_index_bytes,
             dynamic_evaluation_depth: 0,
+            extension_deferral: ExtensionDeferral::default(),
             process_xinclude: source_options.process_xinclude,
             whitespace: source_options.whitespace,
             clock: source_options
@@ -1065,17 +1591,13 @@ impl Evaluator {
         })
     }
 
-    pub(crate) fn initialize_xslt(
-        &mut self,
-        decimal_formats: Arc<[DecimalFormat]>,
-        stylesheet_functions: Arc<HashSet<ExpandedName>>,
-        key_declarations: Arc<[KeyDeclaration]>,
-        key_name_indices: Arc<[usize]>,
-    ) {
-        self.decimal_formats = decimal_formats;
-        self.stylesheet_functions = stylesheet_functions;
-        self.key_declarations = key_declarations;
-        self.key_name_indices = key_name_indices;
+    /// Shares the declarations of `stylesheet` the evaluation consults.
+    pub(crate) fn initialize_xslt(&mut self, stylesheet: &super::compiler::Stylesheet) {
+        self.decimal_formats = Arc::clone(&stylesheet.decimal_formats);
+        self.global_names = Arc::clone(&stylesheet.global_names);
+        self.stylesheet_functions = Arc::clone(&stylesheet.function_names);
+        self.key_declarations = Arc::clone(&stylesheet.keys);
+        self.key_name_indices = Arc::clone(&stylesheet.key_name_indices);
     }
 
     pub(crate) fn key_index_ready(&self, key_slot: usize, logical_root: NodeId) -> bool {
@@ -1218,11 +1740,63 @@ impl Evaluator {
         meter: &mut Meter,
         custom_calls: Option<&CustomCallSession>,
     ) -> Result<XPathValue> {
+        // The session belongs to the expression evaluated at the top: a
+        // dynamic evaluation nested in it has calls of its own expression.
+        let session = custom_calls.filter(|_| self.dynamic_evaluation_depth == 0);
+        let mut progress = session
+            .map(CustomCallSession::take_progress)
+            .unwrap_or_default();
+        let result = self.evaluate_reaching(
+            expression,
+            node,
+            position,
+            size,
+            variables,
+            meter,
+            custom_calls,
+            (&mut progress.reached, &mut progress.kept),
+        );
+        // A call the evaluation waits for is made and the expression run
+        // again, whether it failed at the call or succeeded around it (a
+        // dynamic evaluation gives an empty value for a call it waits for):
+        // the values it built are kept for that run.
+        match session {
+            Some(session) if session.suspended() => {
+                session.keep_progress(progress);
+            }
+            _ => meter.release_owned_bytes(progress.owned_bytes()),
+        }
+        result
+    }
+
+    /// Evaluates `expression` until it completes, preparing the deferred
+    /// extension calls in `reached` (those the evaluation reached) eagerly.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "XPath dynamic context and its budget/continuation state are independent inputs"
+    )]
+    fn evaluate_reaching(
+        &mut self,
+        expression: &Expression,
+        node: &SourceNode,
+        position: usize,
+        size: usize,
+        variables: &dyn VariableBindings,
+        meter: &mut Meter,
+        custom_calls: Option<&CustomCallSession>,
+        (reached, kept): (&mut ReachedCalls, &mut Vec<Option<KeptExtensionValue>>),
+    ) -> Result<XPathValue> {
+        // A dynamic evaluation runs inside an attempt of the expression that
+        // called it, so its attempts replay from where it was entered.
+        let entry = match custom_calls {
+            Some(custom_calls) if self.dynamic_evaluation_depth > 0 => custom_calls.replayed(),
+            _ => 0,
+        };
         loop {
             if let Some(custom_calls) = custom_calls {
-                custom_calls.begin_attempt();
+                custom_calls.begin_attempt(entry);
             }
-            let prepared = self.prepare_extension_calls(
+            let prepared = match self.prepare_extension_calls(
                 expression,
                 node,
                 position,
@@ -1230,7 +1804,19 @@ impl Evaluator {
                 variables,
                 meter,
                 custom_calls,
-            )?;
+                (reached, kept),
+            ) {
+                Ok(prepared) => prepared,
+                // An extension argument stopped at a document() read not loaded
+                // yet, or at a deferred call: it is loaded or marked reached,
+                // and the arguments prepared again.
+                Err(error) => {
+                    if !self.resume_stopped_evaluation(reached, variables, meter, custom_calls)? {
+                        return Err(error);
+                    }
+                    continue;
+                }
+            };
             let outcome = (|| {
                 let (prepared_expression, augmented) = prepared.parts();
                 let value = if let Some(name) = variable_reference_name(
@@ -1240,7 +1826,7 @@ impl Evaluator {
                 {
                     XPathValue::StoredExpression(source.clone())
                 } else {
-                    self.evaluate_core(
+                    match self.evaluate_core(
                         prepared_expression,
                         node,
                         position,
@@ -1248,28 +1834,29 @@ impl Evaluator {
                         augmented,
                         meter,
                         custom_calls,
-                    )?
+                    ) {
+                        Ok(value) => value,
+                        // A document() read not loaded yet, or a deferred
+                        // extension call, stopped the evaluation; it is
+                        // resumed below and evaluated again. Requests an
+                        // evaluation queued before another error ended it are
+                        // not a stop: that error is the outcome.
+                        Err(_)
+                            if self.pending_document_requests.borrow().stopped
+                                || self.extension_deferral.reached.get().is_some() =>
+                        {
+                            XPathValue::NodeSet(Vec::new())
+                        }
+                        Err(error) => return Err(error),
+                    }
                 };
-                let requested = std::mem::take(&mut *self.pending_document_requests.borrow_mut());
-                if requested.items.is_empty() {
-                    return Ok(Some(value));
+                if self.resume_stopped_evaluation(reached, augmented, meter, custom_calls)? {
+                    Ok(None)
+                } else {
+                    Ok(Some(value))
                 }
-                let requested_owned_bytes = requested.retained_owned_bytes();
-                meter.charge(BudgetKind::OwnedBytes, requested_owned_bytes)?;
-                let prepared_count = self.documents.len();
-                let prepared = self.prepare_document_requests(requested.items, augmented, meter);
-                meter.release_owned_bytes(requested_owned_bytes);
-                prepared?;
-                if self.documents.len() == prepared_count {
-                    return Err(Error::Dynamic(
-                        "document() resolution made no progress".into(),
-                    ));
-                }
-                Ok(None)
             })();
-            let reserved_owned_bytes = prepared.reserved_owned_bytes();
-            drop(prepared);
-            meter.release_owned_bytes(reserved_owned_bytes);
+            prepared.finish(kept, meter);
             if outcome.is_err() {
                 *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
             }
@@ -1277,6 +1864,113 @@ impl Evaluator {
                 return Ok(value);
             }
         }
+    }
+
+    /// Resumes an evaluation stopped at `document()` reads or at a deferred
+    /// extension call: the reads are loaded and the call marked reached, and
+    /// whether either happened, so the evaluation runs again. Inside an
+    /// extension call the evaluation is not known to reach, nothing is read:
+    /// the stop is passed to that call, which is deferred.
+    fn resume_stopped_evaluation(
+        &mut self,
+        reached: &mut ReachedCalls,
+        variables: &dyn VariableBindings,
+        meter: &mut Meter,
+        custom_calls: Option<&CustomCallSession>,
+    ) -> Result<bool> {
+        let call = self.extension_deferral.reached.take();
+        if !self.pending_document_requests.borrow().stopped {
+            // Queued by an evaluation another error ended, or that recovered
+            // from its stop: nothing asks for these reads.
+            *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
+        }
+        let reads = !self.pending_document_requests.borrow().items.is_empty();
+        if call.is_none() && !reads {
+            return Ok(false);
+        }
+        // A key() whose index is not built yet, or a variable a dynamic
+        // evaluation named before it is initialized, gave an empty result in
+        // its place, so what this attempt reached after it is provisional:
+        // nothing it asked for is read. The runtime builds the index or
+        // initializes the variable and evaluates the expression again, which
+        // asks for what it actually reaches.
+        // A stylesheet function call a dynamic evaluation suspended at gave
+        // an empty result in its place in the same way.
+        if self.pending_dynamic_key_request.borrow().is_some()
+            || !self.pending_dynamic_variables.is_empty()
+            || custom_calls.is_some_and(CustomCallSession::suspended)
+        {
+            *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
+            return Ok(false);
+        }
+        if self.extension_deferral.unreached.get() > 0 {
+            *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
+            self.extension_deferral.stopped.set(true);
+            return Err(document_read_stopped());
+        }
+        if let Some(call) = call {
+            if reached.contains(call) {
+                return Err(Error::Dynamic(
+                    "a reached extension call was deferred again".into(),
+                ));
+            }
+            reached.insert(call, meter)?;
+        }
+        let loaded = self.load_pending_documents(variables, meter);
+        if loaded.is_err() {
+            *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
+        }
+        loaded?;
+        Ok(true)
+    }
+
+    /// Whether a dynamic expression's error yields its empty result. A stop
+    /// at a read inside an unreached extension call is not an error of the
+    /// expression: it defers the call.
+    fn recovers_from(&self, error: &Error) -> bool {
+        !self.extension_deferral.stopped.get() && dynamic_expression_error_is_recoverable(error)
+    }
+
+    /// Loads the `document()` reads an evaluation stopped at; whether any was
+    /// pending, so the evaluation runs again with them.
+    fn load_pending_documents(
+        &mut self,
+        variables: &dyn VariableBindings,
+        meter: &mut Meter,
+    ) -> Result<bool> {
+        let requested = std::mem::take(&mut *self.pending_document_requests.borrow_mut());
+        if requested.items.is_empty() {
+            return Ok(false);
+        }
+        let requested_owned_bytes = requested.retained_owned_bytes();
+        meter.charge(BudgetKind::OwnedBytes, requested_owned_bytes)?;
+        // The requests in the order the evaluation reached them, listed
+        // beside the queue's table while they are taken out of it.
+        let ordered_owned_bytes = requested
+            .items
+            .len()
+            .saturating_mul(std::mem::size_of::<(DocumentRequest, usize)>());
+        if let Err(error) = meter.charge(BudgetKind::OwnedBytes, ordered_owned_bytes) {
+            meter.release_owned_bytes(requested_owned_bytes);
+            return Err(error);
+        }
+        let mut ordered: Vec<(DocumentRequest, usize)> = requested.items.into_iter().collect();
+        ordered.sort_unstable_by_key(|&(_, place)| place);
+        let prepared_count = self.documents.len();
+        let prepared = self.prepare_document_requests(
+            ordered.into_iter().map(|(request, _)| request),
+            variables,
+            meter,
+        );
+        meter.release_owned_bytes(ordered_owned_bytes);
+        meter.release_owned_bytes(requested_owned_bytes);
+        prepared?;
+        if self.documents.len() == prepared_count {
+            return Err(Error::Dynamic(
+                "document() resolution made no progress".into(),
+            ));
+        }
+        Ok(true)
     }
 
     pub(crate) fn document_order(&self, mut nodes: Vec<SourceNode>) -> Vec<SourceNode> {
@@ -1355,6 +2049,7 @@ impl Evaluator {
             call,
             result,
             fragment,
+            replayed: None,
         });
         Ok(())
     }
@@ -1582,6 +2277,7 @@ impl Evaluator {
         variables: &'a dyn VariableBindings,
         meter: &mut Meter,
         custom_calls: Option<&CustomCallSession>,
+        (reached, kept): (&ReachedCalls, &mut Vec<Option<KeptExtensionValue>>),
     ) -> Result<PreparedExtensionCalls<'a>> {
         let mut reserved_owned_bytes = 0usize;
         let prepared = self.prepare_extension_calls_inner(
@@ -1592,6 +2288,7 @@ impl Evaluator {
             variables,
             meter,
             custom_calls,
+            (reached, kept),
             &mut reserved_owned_bytes,
         );
         if prepared.is_err() {
@@ -1604,6 +2301,10 @@ impl Evaluator {
         clippy::too_many_arguments,
         reason = "extension preparation also tracks temporary storage for fail-closed cleanup"
     )]
+    #[expect(
+        clippy::expect_used,
+        reason = "the generated extension namespace is appended before calls are rewritten into it"
+    )]
     fn prepare_extension_calls_inner<'a>(
         &mut self,
         expression: &'a Expression,
@@ -1613,6 +2314,7 @@ impl Evaluator {
         variables: &'a dyn VariableBindings,
         meter: &mut Meter,
         custom_calls: Option<&CustomCallSession>,
+        (reached, kept): (&ReachedCalls, &mut Vec<Option<KeptExtensionValue>>),
         reserved_owned_bytes: &mut usize,
     ) -> Result<PreparedExtensionCalls<'a>> {
         if innermost_namespaced_call(
@@ -1637,13 +2339,26 @@ impl Evaluator {
             .expect("generated extension namespace was appended");
         let mut augmented = VariableOverlay::new(variables);
         let mut stored_expressions = HashSet::new();
+        let mut attempt_kept = Vec::new();
         let mut variable_index = 0usize;
         while let Some(call) =
             innermost_namespaced_call(&source, &expression.namespaces, is_prepared_extension_call)
         {
             let kind = prepared_extension_kind(&call);
             let is_stored_expression = matches!(kind, ExtensionCallKind::SaxonExpression);
-            let value = {
+            let index = variable_index;
+            variable_index += 1;
+            let local = format!("value{index}");
+            let name = ExpandedName::new(Some(extension_namespace), local.clone());
+            // Calls are numbered in preparation order, which every attempt
+            // over the same expression repeats, so an earlier attempt's
+            // completed value is this call's.
+            // A kept value whose stylesheet function calls another occurrence
+            // already replayed is prepared again, so each occurrence runs.
+            let reused = reuse_kept(kept, index, custom_calls, (meter, reserved_owned_bytes))?;
+            let (value, custom_replayed, keepable) = if let Some(reused) = reused {
+                (reused.value, reused.custom_calls, true)
+            } else {
                 let evaluation = ExtensionEvaluation {
                     expression,
                     node,
@@ -1652,24 +2367,50 @@ impl Evaluator {
                     variables: &augmented,
                     custom_calls,
                 };
-                self.prepare_extension_value(
-                    kind,
-                    &call,
+                let start = custom_calls.map(CustomCallSession::replayed);
+                match self.prepare_extension_call(
+                    (kind, &call),
                     &evaluation,
                     &stored_expressions,
-                    meter,
-                    reserved_owned_bytes,
-                )?
+                    (meter, reserved_owned_bytes),
+                    !reached.contains(index),
+                ) {
+                    Ok(Some(prepared)) => prepared,
+                    // Deferred until the evaluation reaches it, which
+                    // makes its calls then.
+                    Ok(None) => {
+                        if let (Some(custom_calls), Some(start)) = (custom_calls, start) {
+                            custom_calls.defer_from(start);
+                        }
+                        source.replace_range(
+                            call.start..call.end,
+                            &format!("{extension_prefix}:{DEFERRED_EXTENSION_CALL}('{index}')"),
+                        );
+                        continue;
+                    }
+                    // The values completed before the stop are kept for
+                    // the attempt after the read.
+                    Err(error) => {
+                        augmented.keep(attempt_kept, kept, meter);
+                        return Err(error);
+                    }
+                }
             };
-            let local = format!("value{variable_index}");
-            variable_index += 1;
-            augmented.insert(
-                ExpandedName::new(Some(extension_namespace), local.clone()),
-                value,
-            );
+            if keepable {
+                while kept.len() <= index {
+                    reserve_retained_vec_slot(kept, meter)?;
+                    kept.push(None);
+                }
+                KeptCall {
+                    index,
+                    name: name.clone(),
+                    custom_calls: custom_replayed,
+                }
+                .record(&mut attempt_kept, (meter, reserved_owned_bytes))?;
+            }
+            augmented.insert(name.clone(), value);
             if is_stored_expression {
-                stored_expressions
-                    .insert(ExpandedName::new(Some(extension_namespace), local.clone()));
+                stored_expressions.insert(name);
             }
             source.replace_range(
                 call.start..call.end,
@@ -1681,7 +2422,91 @@ impl Evaluator {
             expression: rewritten,
             variables: augmented,
             reserved_owned_bytes: *reserved_owned_bytes,
+            kept: attempt_kept,
         })
+    }
+
+    /// Prepares an extension call `unreached` or not by the evaluation yet:
+    /// its value, the stylesheet function calls the preparation replayed, and
+    /// whether a later attempt may reuse the value; `None` when the call
+    /// stopped at a read the evaluation may never need and is deferred.
+    fn prepare_extension_call(
+        &mut self,
+        (kind, call): (ExtensionCallKind, &super::expression::FunctionCall),
+        evaluation: &ExtensionEvaluation<'_>,
+        stored_expressions: &HashSet<ExpandedName>,
+        (meter, reserved_owned_bytes): (&mut Meter, &mut usize),
+        unreached: bool,
+    ) -> Result<Option<(Value, Range<usize>, bool)>> {
+        if unreached {
+            self.extension_deferral
+                .unreached
+                .set(self.extension_deferral.unreached.get() + 1);
+        }
+        let custom_calls = evaluation.custom_calls;
+        let replayed = custom_calls.map_or(0, CustomCallSession::replayed);
+        let reserved = *reserved_owned_bytes;
+        let document_uses = self.document_uses.get();
+        // An unreached call replaying a completed stylesheet function call
+        // would take a record a reached occurrence may need, and build a
+        // value that is dropped when the call is deferred: its calls suspend
+        // it instead, before the value is built.
+        let withheld = custom_calls
+            .filter(|_| unreached)
+            .map(CustomCallSession::withhold_replays);
+        let value = self.prepare_extension_value(
+            kind,
+            call,
+            evaluation,
+            stored_expressions,
+            meter,
+            reserved_owned_bytes,
+        );
+        if let (Some(custom_calls), Some(withheld)) = (custom_calls, withheld) {
+            custom_calls.restore_replays(withheld);
+        }
+        if unreached {
+            self.extension_deferral
+                .unreached
+                .set(self.extension_deferral.unreached.get() - 1);
+        }
+        let value = match value {
+            // A suspended call whose stop the value recovered from (a
+            // dyn:evaluate() giving its empty result) leaves the value
+            // provisional: deferred like the stop itself.
+            Ok(_) if unreached && custom_calls.is_some_and(CustomCallSession::suspended) => {
+                return Ok(None);
+            }
+            Ok(value) => value,
+            // A stop at a read, or at a stylesheet function call, the
+            // evaluation may never need defers the call: it reads and calls
+            // nothing until the evaluation reaches it.
+            Err(_)
+                if unreached
+                    && (self
+                        .extension_deferral
+                        .take_stop(&self.pending_document_requests)
+                        || custom_calls.is_some_and(CustomCallSession::suspended)) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        // A value holding storage reserved for this attempt, computed over a
+        // key() index, variable or stylesheet function still pending, or
+        // derived from a document() resource, is prepared again: a reused
+        // value would skip the resource's authorization for that use.
+        let keepable = !matches!(kind, ExtensionCallKind::SaxonExpression)
+            && *reserved_owned_bytes == reserved
+            && self.document_uses.get() == document_uses
+            && self.pending_dynamic_key_request.borrow().is_none()
+            && self.pending_dynamic_variables.is_empty()
+            && !custom_calls.is_some_and(CustomCallSession::suspended);
+        let replays = match custom_calls {
+            Some(custom_calls) if keepable => custom_calls.keep_replays(replayed, meter)?,
+            _ => 0..0,
+        };
+        Ok(Some((value, replays, keepable)))
     }
 
     fn prepare_extension_value(
@@ -1835,9 +2660,11 @@ impl Evaluator {
                 .evaluate(self, &expression.derived(call.arguments[0].clone()), meter)?
                 .into_temporary_string(self, meter)?;
             let delimiter = if let Some(argument) = call.arguments.get(1) {
+                // The delimiter's evaluation may stop at a read and resume:
+                // either way the input's storage is given back on failure.
                 match evaluation
-                    .evaluate(self, &expression.derived(argument.clone()), meter)?
-                    .into_temporary_string(self, meter)
+                    .evaluate(self, &expression.derived(argument.clone()), meter)
+                    .and_then(|value| value.into_temporary_string(self, meter))
                 {
                     Ok((value, reserved)) => (Cow::Owned(value), reserved),
                     Err(error) => {
@@ -1955,8 +2782,12 @@ impl Evaluator {
             } else {
                 let dynamic_expression = expression.derived(dynamic_source);
                 for name in dynamic_expression.variable_references.iter() {
+                    // A name bound nowhere is no variable the runtime can
+                    // initialize: the evaluation fails on it, and nothing
+                    // waits for it.
                     if augmented.get(name).is_some()
                         || self.pending_dynamic_variables.contains(name)
+                        || !self.global_names.contains(name)
                     {
                         continue;
                     }
@@ -1979,7 +2810,7 @@ impl Evaluator {
                     Ok(value) => Ok(xpath_value_to_public(value)),
                     Err(error)
                         if kind == ExtensionCallKind::DynamicEvaluate
-                            && dynamic_expression_error_is_recoverable(&error) =>
+                            && self.recovers_from(&error) =>
                     {
                         Ok(Value::NodeSet(Vec::new()))
                     }
@@ -2029,10 +2860,15 @@ impl Evaluator {
             if call.arguments.len() != 1 {
                 return Err(Error::Dynamic("saxon:eval() requires one argument".into()));
             }
-            let Some(name) = variable_reference_name(
-                trim_xml_whitespace(&call.arguments[0]),
-                &expression.namespaces,
-            ) else {
+            let argument = trim_xml_whitespace(&call.arguments[0]);
+            let Some(name) = variable_reference_name(argument, &expression.namespaces) else {
+                // A stored expression whose preparation stopped at a read was
+                // deferred; saxon:eval needs it, so the evaluation reaches it
+                // here and prepares it before this call runs again.
+                if let Some(index) = deferred_call_index(argument, &expression.namespaces) {
+                    self.extension_deferral.reached.set(Some(index));
+                    return Err(Error::Dynamic("deferred extension call reached".into()));
+                }
                 return Err(Error::Dynamic(
                     "saxon:eval() requires a stored expression".into(),
                 ));
@@ -2116,7 +2952,7 @@ impl Evaluator {
                     custom_calls,
                 ) {
                     Ok(value) => value,
-                    Err(error) if dynamic_expression_error_is_recoverable(&error) => {
+                    Err(error) if self.recovers_from(&error) => {
                         continue;
                     }
                     Err(error) => return Err(error),
@@ -2297,6 +3133,10 @@ impl Evaluator {
         clippy::too_many_arguments,
         reason = "the XPath engine requires every component of its dynamic context"
     )]
+    #[expect(
+        clippy::expect_used,
+        reason = "a failed XPath allocation records the total it attempted"
+    )]
     fn evaluate_with_context_path(
         &self,
         expression: &Expression,
@@ -2431,6 +3271,12 @@ impl Evaluator {
         let xpath = &expressions.forms[input.form];
         let generated_id_bytes_before = self.generated_ids.borrow().owned_bytes;
         let evaluation = xpath.evaluate(context, input.context_node);
+        // A failure ends the evaluation even where a predicate's other
+        // candidate queued reads before it: they are not loaded for a retry
+        // that would replace the failure.
+        if evaluation.as_ref().is_err_and(|error| !error.is_pending()) {
+            *self.pending_document_requests.borrow_mut() = PendingDocumentRequests::default();
+        }
         settle_xpath_work(
             context,
             meter,
@@ -2608,19 +3454,23 @@ impl Evaluator {
         document_access_error: &'function RefCell<Option<Error>>,
         custom_calls: Option<&'function CustomCallSession>,
     ) {
-        context.set_function(
-            "document",
-            DocumentFunction {
-                paths: self.projected_paths(),
-                resolver: self.resolver.as_ref(),
-                access_error: document_access_error,
-                static_base_uri: expression.static_base_uri.as_deref(),
-                static_document: expression.stylesheet_document,
-                roots: &self.document_roots,
-                pending: &self.pending_document_requests,
-                node_base_uris: &self.node_base_uris,
-            },
-        );
+        if expression.reads_documents {
+            context.set_function(
+                "document",
+                DocumentFunction {
+                    paths: self.projected_paths(),
+                    resolver: self.resolver.as_ref(),
+                    access_error: document_access_error,
+                    static_base_uri: expression.static_base_uri.as_deref(),
+                    static_document: expression.stylesheet_document,
+                    roots: &self.document_roots,
+                    pending: &self.pending_document_requests,
+                    uses: &self.document_uses,
+                    node_base_uris: &self.node_base_uris,
+                    unreached: &self.extension_deferral.unreached,
+                },
+            );
+        }
         if let Some(custom_calls) = custom_calls {
             for name in self.stylesheet_functions.iter() {
                 let qname: sxd_xpath_no_unsafe::OwnedQName = name.namespace.as_deref().map_or_else(
@@ -2633,9 +3483,28 @@ impl Evaluator {
                         paths: self.projected_paths(),
                         name,
                         session: &custom_calls.state,
+                        reads: &self.pending_document_requests,
                     },
                 );
             }
+        }
+        // A prepared expression's generated namespace is its last binding.
+        // It is registered after the stylesheet functions: one declared under
+        // that namespace with a prefix local to its declaration is no
+        // function the expression can name, and must not take the deferred
+        // call's place. Only an expression the engine prepared has that
+        // binding: a stylesheet's own last binding, under whatever
+        // namespace, keeps its functions.
+        if expression.generated_extension_binding
+            && let Some((_, namespace)) = expression.namespaces.last()
+        {
+            context.set_function(
+                (namespace.as_str(), DEFERRED_EXTENSION_CALL),
+                DeferredExtensionCall {
+                    reached: &self.extension_deferral.reached,
+                    reads: &self.pending_document_requests,
+                },
+            );
         }
         debug_assert!(
             context.function_count()
@@ -2797,7 +3666,7 @@ impl Evaluator {
 
     fn prepare_document_requests(
         &mut self,
-        requested: HashSet<DocumentRequest>,
+        requested: impl IntoIterator<Item = DocumentRequest>,
         variables: &dyn VariableBindings,
         meter: &mut Meter,
     ) -> Result<()> {
@@ -2884,11 +3753,16 @@ impl Evaluator {
             }
         } else {
             meter.charge(BudgetKind::ExternalDocuments, 1)?;
-            let resource = match self.resolver.resolve(ResolveRequest::new(
-                resource_uri,
-                request.base_uri.as_deref(),
-                ResolvePurpose::Document,
-            )) {
+            // The resource's octets are held in the workspace before they
+            // are decoded, so no more than what is left of it is asked for.
+            let resource = match self.resolver.resolve(
+                ResolveRequest::new(
+                    resource_uri,
+                    request.base_uri.as_deref(),
+                    ResolvePurpose::Document,
+                )
+                .holding_at_most(meter.remaining_owned_bytes()),
+            ) {
                 Ok(resource) => resource,
                 Err(Error::ResourceNotFound { .. }) => {
                     self.cache_document(resource_request.clone(), Vec::new(), None, meter)?;
@@ -2925,6 +3799,58 @@ impl Evaluator {
         Ok(Some(acquired))
     }
 
+    /// Admits, parses and imports a decoded resource; what parsing reserved is
+    /// returned to the meter whether or not the import succeeds.
+    fn import_decoded_document(
+        &mut self,
+        resource: &ResolvedResource,
+        xml: &str,
+        meter: &mut Meter,
+    ) -> Result<SourceNode> {
+        // The resolver's XML input rules run within what the execution still
+        // has, and their passes are its parser work.
+        let admitted = self.resolver.admit_xml(
+            xml,
+            super::XmlAdmissionLimits {
+                parse_work_bytes: meter.parse_work_remaining(),
+                owned_bytes: meter.remaining_owned_bytes(),
+            },
+        );
+        meter.charge_reported_parse_work(admitted)?;
+        let (document, parsed_reservation) =
+            parse_external_document_metered(xml, Some(&resource.canonical_uri), meter)?;
+        let imported = (|| {
+            let (mut document, expanded_reservation) = if self.process_xinclude {
+                let expanded = expand_xinclude_document(
+                    &document,
+                    &XIncludeDocumentIdentity::External(resource.identity.clone()),
+                    self.resolver.as_ref(),
+                    meter,
+                    &mut self.resource_identities,
+                    1,
+                    None,
+                )?;
+                (expanded.document, expanded.retained_owned_bytes)
+            } else {
+                (document, 0)
+            };
+            let imported = (|| {
+                if let Some((remap, remap_owned_bytes)) =
+                    apply_source_whitespace_rules(&mut document, &self.whitespace, meter)?
+                {
+                    drop(remap);
+                    meter.release_owned_bytes(remap_owned_bytes);
+                }
+                self.import_document(&document, meter)
+            })();
+            drop(document);
+            meter.release_owned_bytes(expanded_reservation);
+            imported
+        })();
+        meter.release_owned_bytes(parsed_reservation);
+        imported
+    }
+
     fn import_resolved_document(
         &mut self,
         resource: ResolvedResource,
@@ -2933,34 +3859,18 @@ impl Evaluator {
         meter: &mut Meter,
     ) -> Result<AcquiredDocument> {
         let xml = decode_resource_for_xml_parse(&resource, meter)?;
-        let (document, parsed_reservation) =
-            parse_external_document_metered(&xml.value, Some(&resource.canonical_uri), meter)?;
-        let (mut document, expanded_reservation) = if self.process_xinclude {
-            let expanded = expand_xinclude_document(
-                &document,
-                &XIncludeDocumentIdentity::External(resource.identity.clone()),
-                self.resolver.as_ref(),
-                meter,
-                &mut self.resource_identities,
-                1,
-                None,
-            )?;
-            (expanded.document, Some(expanded.retained_owned_bytes))
-        } else {
-            (document, None)
-        };
-        if let Some((remap, remap_owned_bytes)) =
-            apply_source_whitespace_rules(&mut document, &self.whitespace, meter)?
-        {
-            drop(remap);
-            meter.release_owned_bytes(remap_owned_bytes);
-        }
-        let root = self.import_document(&document, meter)?;
-        meter.release_owned_bytes(parsed_reservation);
-        if let Some(reservation) = expanded_reservation {
-            meter.release_owned_bytes(reservation);
-        }
+        let imported = self.import_decoded_document(&resource, &xml.value, meter);
+        drop(xml.value);
         meter.release_owned_bytes(xml.temporary_bytes);
+        let root = match imported {
+            Ok(root) => root,
+            Err(error) => {
+                // A rejected or malformed resource can be recovered from (as
+                // dyn:evaluate does), so the bytes it held go back.
+                meter.release_owned_bytes(resource.bytes.capacity());
+                return Err(error);
+            }
+        };
         let resource_identity = if identity_is_new {
             cache_new_resource_identity(&mut self.resource_identities, resource, meter)?
         } else {
@@ -3033,7 +3943,7 @@ impl Evaluator {
             return Ok(());
         };
         let selected = self.evaluate_core(
-            &Expression::generated(expression, Vec::new()),
+            &Expression::fragment_pointer(expression),
             root,
             1,
             1,
@@ -3121,7 +4031,7 @@ impl Evaluator {
         let cache_key = if !branch.contains('$') && !uses_current {
             Some(clone_pattern_cache_key(
                 &expression,
-                &pattern.namespaces,
+                pattern,
                 logical_root,
                 meter,
             )?)
@@ -3141,6 +4051,7 @@ impl Evaluator {
         }
         let root_node = SourceNode::Node(logical_root);
         let evaluation_node = if uses_current { node } else { &root_node };
+        let document_uses = self.document_uses.get();
         if let Err(error) = meter.charge(BudgetKind::XPathEvaluations, 1) {
             if let Some((_, key_owned_bytes)) = cache_key {
                 meter.release_owned_bytes(key_owned_bytes);
@@ -3148,7 +4059,7 @@ impl Evaluator {
             return Err(error);
         }
         let value = match self.evaluate(
-            &Expression::generated(expression, pattern.namespaces.clone()),
+            &pattern.branch_expression(expression),
             evaluation_node,
             1,
             1,
@@ -3163,6 +4074,27 @@ impl Evaluator {
                 }
                 return Err(error);
             }
+        };
+        // A key() whose index is not built yet, or a global a dynamic
+        // evaluation could not see, gave an empty result in its place: the
+        // selection is provisional, neither an answer nor cached. The runtime
+        // builds the index or binds the global and matches the pattern again.
+        if self.pending_dynamic_key_request.borrow().is_some()
+            || !self.pending_dynamic_variables.is_empty()
+        {
+            if let Some((_, key_owned_bytes)) = cache_key {
+                meter.release_owned_bytes(key_owned_bytes);
+            }
+            return Ok(false);
+        }
+        // A selection that used a resolver's resource is authorized again on
+        // its next use, as a cached document() hit is: it is not kept.
+        let cache_key = match cache_key {
+            Some((_, key_owned_bytes)) if self.document_uses.get() != document_uses => {
+                meter.release_owned_bytes(key_owned_bytes);
+                None
+            }
+            cache_key => cache_key,
         };
         if let XPathValue::NodeSet(nodes) = value {
             let matches = nodes.contains(node);
@@ -4654,6 +5586,10 @@ impl XIncludeChain {
         Ok(())
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "each pop follows the push of the inclusion it leaves"
+    )]
     fn pop(&mut self, meter: &mut Meter) {
         let entry = self.entries.pop().expect("XInclude chain entry was pushed");
         meter.release_owned_bytes(
@@ -4935,6 +5871,9 @@ fn expand_xinclude_document_in_chain(
         .node(source.root())
         .and_then(|node| node.base_uri.clone());
     let mut output = Document::empty(base_uri);
+    // The copy keeps the root's base URI, and with it the values it was resolved from.
+    let output_root = output.root();
+    output.set_xml_base_components(output_root, source.xml_base_components(source.root()));
     let mut principal_mapping = HashMap::with_capacity(source_nodes);
     principal_mapping.insert(source.root(), output.root());
     let mut pending = Vec::with_capacity(source_nodes.saturating_sub(1));
@@ -5029,6 +5968,10 @@ struct RetainedBytesDelta {
 }
 
 impl RetainedBytesDelta {
+    #[expect(
+        clippy::expect_used,
+        reason = "the delta was measured against the live cloned storage the count holds"
+    )]
     fn apply(self, retained: &mut usize) {
         *retained = retained
             .checked_sub(self.removed)
@@ -5058,6 +6001,10 @@ fn preserve_xinclude_context(
     Ok(delta)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the inclusion's fixup target is an element of the document, which stays present"
+)]
 fn preserve_xinclude_base(
     source: &Document,
     source_id: NodeId,
@@ -5121,14 +6068,8 @@ fn preserve_xinclude_base(
         .saturating_add("xml".len())
         .saturating_add(acquired_base.len());
     meter.charge(BudgetKind::OwnedBytes, bytes)?;
-    output.add_default_attribute(
-        target,
-        Attribute {
-            name: ExpandedName::new(Some("http://www.w3.org/XML/1998/namespace"), "base"),
-            prefix: Some("xml".into()),
-            value: acquired_base.to_owned(),
-        },
-    )?;
+    // The copy kept the acquired base, so the attribute only names it.
+    output.add_xml_base_fixup(target, acquired_base.to_owned());
     Ok(RetainedBytesDelta {
         added: bytes,
         removed: 0,
@@ -5646,6 +6587,8 @@ impl XIncludeExecution<'_, '_> {
             purpose: ResolvePurpose::XInclude,
             accept: syntax.attribute("accept"),
             accept_language: syntax.attribute("accept-language"),
+            // The included resource is held in the workspace as a document's is.
+            most_bytes: meter.remaining_owned_bytes(),
         };
         resolver
             .authorize(super::ResourceAccess::Request(request))
@@ -6058,8 +7001,15 @@ fn parse_external_document_metered(
         usize::MAX,
         remaining,
         remaining,
-    );
-    let document = match Document::parse_with_budget(xml, base_uri, budget) {
+    )
+    .with_parse_work_bytes(meter.parse_work_remaining())
+    .with_xml_base(meter.xml_base_remaining())
+    // Parsing and its xml:base resolution are both work under the execution's
+    // ceiling, so they share what it leaves.
+    .with_work_bytes(meter.work_remaining());
+    // Every pass the parse made is the execution's work, whether it succeeded.
+    let reported = Document::parse_with_budget_reported(xml, base_uri, budget);
+    let document = match meter.charge_reported_parse_work(reported) {
         Ok(document) => document,
         Err(error) => {
             meter.release_owned_bytes(workspace_reservation);
@@ -7042,6 +7992,10 @@ fn node_base_uri_at<'a>(
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a compiled pattern's prefixed name was checked to resolve a namespace"
+)]
 fn element_pattern_name_matches(
     lexical: &str,
     name: &super::ExpandedName,
@@ -7132,6 +8086,10 @@ fn configure_xpath_limits(
     })
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a failed XPath work charge records the total it attempted"
+)]
 fn xpath_work_refusal(
     meter: &Meter,
     context: &sxd_xpath_no_unsafe::context::ScopedContext<'_, '_>,
@@ -7380,6 +8338,8 @@ fn prepare_extension_expression(
         static_base_uri: expression.static_base_uri.clone(),
         stylesheet_document: expression.stylesheet_document,
         prepared: None,
+        reads_documents: expression.reads_documents,
+        generated_extension_binding: true,
     };
     let source = expression.source.clone();
     Ok((prepared_expression, source))
@@ -7474,6 +8434,23 @@ fn variable_reference_name(source: &str, namespaces: &[(String, String)]) -> Opt
     } else {
         Some(ExpandedName::new(None::<String>, lexical))
     }
+}
+
+/// The index of the deferred extension call `source` is, as extension
+/// preparation writes it under its generated namespace, the last binding.
+fn deferred_call_index(source: &str, namespaces: &[(String, String)]) -> Option<usize> {
+    let (prefix, namespace) = namespaces.last()?;
+    if !namespace.starts_with(EXTENSION_CONTEXT_NS) {
+        return None;
+    }
+    source
+        .strip_prefix(prefix.as_str())?
+        .strip_prefix(':')?
+        .strip_prefix(DEFERRED_EXTENSION_CALL)?
+        .strip_prefix("('")?
+        .strip_suffix("')")?
+        .parse()
+        .ok()
 }
 
 fn validate_dynamic_expression(source: &str, namespaces: &[(String, String)]) -> Result<()> {
@@ -7618,6 +8595,10 @@ fn visit_exslt_tokens(
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the owned-byte usage only grows while the document is constructed"
+)]
 fn dynamic_map_document(values: &[(&str, String)], meter: &mut Meter) -> Result<(Document, usize)> {
     const RESULT_PREFIX: &str = "exsl";
 
@@ -7716,6 +8697,10 @@ fn replace_exslt_string(
     Ok(output)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a character is read only while the cursor is inside the input"
+)]
 fn for_each_exslt_replacement_segment(
     input: &str,
     searches: &[String],
@@ -7938,6 +8923,10 @@ fn unused_internal_name_owned_len<'existing>(
         .saturating_add(padding.len_utf8())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the cursor advances by whole characters, so it stays at a character boundary"
+)]
 fn rewrite_outer_context_functions<'a>(source: &'a str, prefix: &str) -> Cow<'a, str> {
     if !source.contains("position") && !source.contains("last") {
         return std::borrow::Cow::Borrowed(source);
@@ -8055,6 +9044,7 @@ struct GenerateId<'a> {
     assigned: &'a RefCell<GeneratedIdCache>,
 }
 impl function::Function for GenerateId<'_> {
+    #[expect(clippy::expect_used, reason = "writing to a String cannot fail")]
     fn evaluate<'d>(
         &self,
         context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
@@ -8128,6 +9118,10 @@ fn assign_generated_id(
     Ok(id)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the hash's old capacity was accounted when it grew"
+)]
 fn reserve_generated_id_slot(
     context: &sxd_xpath_no_unsafe::context::Evaluation<'_, '_>,
     cache: &mut GeneratedIdCache,
@@ -8309,6 +9303,10 @@ fn materialize_node_name(
 struct LangFunction;
 
 impl function::Function for LangFunction {
+    #[expect(
+        clippy::expect_used,
+        reason = "the arity was checked to be one, and an attribute index comes from the element's attributes"
+    )]
     fn evaluate<'d>(
         &self,
         context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
@@ -8626,9 +9624,14 @@ struct DocumentFunction<'a, R: Resolver + ?Sized> {
     access_error: &'a RefCell<Option<Error>>,
     roots: &'a RefCell<HashMap<DocumentRequest, CachedDocumentRoots>>,
     pending: &'a RefCell<PendingDocumentRequests>,
+    /// Counts the resources this call's results were authorized for.
+    uses: &'a Cell<usize>,
     node_base_uris: &'a RefCell<HashMap<Vec<usize>, Option<String>>>,
     static_base_uri: Option<&'a str>,
     static_document: StylesheetDocumentId,
+    /// How many extension calls are being prepared that the evaluation is
+    /// not yet known to reach ([`ExtensionDeferral::unreached`]).
+    unreached: &'a Cell<usize>,
 }
 
 fn authorize_document_request<R: Resolver + ?Sized>(
@@ -9012,6 +10015,10 @@ enum ExsltSetFunction {
 }
 
 impl function::Function for ExsltSetFunction {
+    #[expect(
+        clippy::expect_used,
+        reason = "this branch runs after the arity was checked to be one"
+    )]
     fn evaluate<'d>(
         &self,
         context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
@@ -9618,41 +10625,7 @@ impl<R: Resolver + ?Sized> function::Function for DocumentFunction<'_, R> {
 
         match &args[0] {
             SxdValue::Nodeset(nodes) => {
-                for node in nodes {
-                    let path = self.paths.path(&node, context)?;
-                    let (base_uri, logical_document) = match &base_selection {
-                        DocumentBaseSelection::Explicit {
-                            base_uri,
-                            logical_document,
-                        } => (
-                            clone_metered_optional_string(context, base_uri.as_deref())?,
-                            *logical_document,
-                        ),
-                        DocumentBaseSelection::Omitted => {
-                            let base_uris = self.node_base_uris.borrow();
-                            (
-                                clone_metered_optional_string(
-                                    context,
-                                    node_base_uri_at(&base_uris, &path),
-                                )?,
-                                path.ordinary().get(1).copied(),
-                            )
-                        }
-                    };
-                    let href = node.string_value_with_context(context)?;
-                    context.charge_work(href.len())?;
-                    context.reserve_temporary_allocation(std::mem::size_of::<DocumentRequest>())?;
-                    self.process_request(
-                        context,
-                        &roots,
-                        &mut result,
-                        DocumentRequest::relative_to(
-                            href,
-                            base_uri,
-                            logical_document.map(EmptyDocumentId::Logical),
-                        ),
-                    )?;
-                }
+                self.process_nodeset(context, &roots, &base_selection, nodes, &mut result)?;
             }
             value => {
                 let (base_uri, logical_document) = match &base_selection {
@@ -9674,12 +10647,14 @@ impl<R: Resolver + ?Sized> function::Function for DocumentFunction<'_, R> {
                 let href = value.string();
                 context.charge_work(href.len())?;
                 context.reserve_temporary_allocation(std::mem::size_of::<DocumentRequest>())?;
-                self.process_request(
+                if !self.process_request(
                     context,
                     &roots,
-                    &mut result,
+                    Some(&mut result),
                     DocumentRequest::relative_to(href, base_uri, logical_document),
-                )?;
+                )? {
+                    return Err(self.read_pending());
+                }
             }
         }
         Ok(SxdValue::Nodeset(result))
@@ -9687,16 +10662,88 @@ impl<R: Resolver + ?Sized> function::Function for DocumentFunction<'_, R> {
 }
 
 impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
+    /// Adds the documents a node-set argument names to `result`. Its hrefs are
+    /// already selected, so every unloaded one is queued before the evaluation
+    /// stops.
+    fn process_nodeset<'d>(
+        &self,
+        context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
+        roots: &HashMap<DocumentRequest, CachedDocumentRoots>,
+        base_selection: &DocumentBaseSelection,
+        nodes: &nodeset::Nodeset<'d>,
+        result: &mut nodeset::Nodeset<'d>,
+    ) -> std::result::Result<(), function::Error> {
+        let mut pending = false;
+        // In the set's own order: every cached member is authorized, a miss
+        // queued before it or not, so whichever order the set takes, a
+        // revocation is reported before any member is read.
+        for node in nodes {
+            let path = self.paths.path(&node, context)?;
+            let (base_uri, logical_document) = match base_selection {
+                DocumentBaseSelection::Explicit {
+                    base_uri,
+                    logical_document,
+                } => (
+                    clone_metered_optional_string(context, base_uri.as_deref())?,
+                    *logical_document,
+                ),
+                DocumentBaseSelection::Omitted => {
+                    let base_uris = self.node_base_uris.borrow();
+                    (
+                        clone_metered_optional_string(
+                            context,
+                            node_base_uri_at(&base_uris, &path),
+                        )?,
+                        path.ordinary().get(1).copied(),
+                    )
+                }
+            };
+            let href = node.string_value_with_context(context)?;
+            context.charge_work(href.len())?;
+            context.reserve_temporary_allocation(std::mem::size_of::<DocumentRequest>())?;
+            let loaded = self.process_request(
+                context,
+                roots,
+                (!pending).then_some(&mut *result),
+                DocumentRequest::relative_to(
+                    href,
+                    base_uri,
+                    logical_document.map(EmptyDocumentId::Logical),
+                ),
+            )?;
+            pending |= !loaded;
+        }
+        if pending {
+            return Err(self.read_pending());
+        }
+        Ok(())
+    }
+
+    /// Stops the evaluation at the requests queued, to have them read.
+    fn read_pending(&self) -> function::Error {
+        self.pending.borrow_mut().stopped = true;
+        document_read_pending()
+    }
+
+    /// Adds the nodes of a loaded request to `result`, or queues an unloaded
+    /// one and answers `false`. With no `result` (a read of this call is
+    /// already pending) loaded requests are skipped.
     fn process_request<'d>(
         &self,
         context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
         roots: &HashMap<DocumentRequest, CachedDocumentRoots>,
-        result: &mut nodeset::Nodeset<'d>,
+        result: Option<&mut nodeset::Nodeset<'d>>,
         request: DocumentRequest,
-    ) -> std::result::Result<(), function::Error> {
-        let Some(cached) = roots.get(&request) else {
+    ) -> std::result::Result<bool, function::Error> {
+        // A resolver's cached resource is authorized only for a use the
+        // evaluation reaches: inside an extension call it is not known to
+        // reach, a hit waits as a miss does, and defers the call.
+        let cached = roots
+            .get(&request)
+            .filter(|_| request.empty_document.is_some() || self.unreached.get() == 0);
+        let Some(cached) = cached else {
             let mut pending = self.pending.borrow_mut();
-            if !pending.items.contains(&request) {
+            if !pending.items.contains_key(&request) {
                 let capacity = pending.items.capacity();
                 let next_capacity = if pending.items.len() < capacity {
                     capacity
@@ -9705,18 +10752,21 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
                 } else {
                     capacity.saturating_mul(2).saturating_add(1)
                 };
-                let index_growth = retained_hash_storage::<DocumentRequest>(next_capacity)
-                    .saturating_sub(retained_hash_storage::<DocumentRequest>(capacity));
+                let index_growth = retained_hash_storage::<(DocumentRequest, usize)>(next_capacity)
+                    .saturating_sub(retained_hash_storage::<(DocumentRequest, usize)>(capacity));
                 context.reserve_temporary_allocation(
                     index_growth.saturating_add(request.payload_owned_bytes()),
                 )?;
                 pending.payload_bytes = pending
                     .payload_bytes
                     .saturating_add(request.payload_owned_bytes());
-                pending.items.insert(request);
+                let place = pending.items.len();
+                pending.items.insert(request, place);
             }
-            return Ok(());
+            return Ok(false);
         };
+        // Every cached hit is authorized, a pending read in the same call or
+        // not, so a revocation is reported before any later read.
         if let Err(error) =
             authorize_document_request(self.resolver, &request, cached.identity.as_deref())
         {
@@ -9727,13 +10777,38 @@ impl<R: Resolver + ?Sized> DocumentFunction<'_, R> {
                 what: "document resource access denied".into(),
             });
         }
+        let Some(result) = result else {
+            return Ok(true);
+        };
+        // A use of a resolver resource, which a later use must authorize again;
+        // the stylesheet's own document is no such resource. Counted per use,
+        // far below the address space.
+        if request.empty_document.is_none() {
+            self.uses.set(self.uses.get() + 1);
+        }
         for path in &cached.paths {
             let node = resolve_node_path(context, path)?.ok_or_else(|| function::Error::Other {
                 what: format!("document resource `{}` is stale", request.href),
             })?;
             result.add_metered(context, node)?;
         }
-        Ok(())
+        Ok(true)
+    }
+}
+
+/// What an evaluation inside an unreached extension call stops with at a read.
+fn document_read_stopped() -> Error {
+    Error::Dynamic("document() read pending".into())
+}
+
+/// The rest of an evaluation may depend on a `document()` call's result, so it
+/// stops at a call with unloaded reads: they load together and the expression
+/// is evaluated again, and no later read it would skip is asked for. Only the
+/// other candidates of the same predicate, which the evaluation reaches
+/// whatever this call returns, go on to queue their reads in the same pass.
+fn document_read_pending() -> function::Error {
+    function::Error::Pending {
+        what: "document() read",
     }
 }
 
@@ -9811,6 +10886,10 @@ impl function::Function for ElementAvailable<'_> {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a character is read only while the cursor is in bounds"
+)]
 fn hide_projection_elements_from_axes(source: &str) -> std::borrow::Cow<'_, str> {
     const AXES: &[&str] = &[
         "ancestor-or-self",
@@ -10301,6 +11380,10 @@ fn follow_path<'d>(mut node: nodeset::Node<'d>, path: &[usize]) -> Option<nodese
     Some(node)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a recorded attribute index was taken from the element's attributes"
+)]
 fn resolve_node_path<'d>(
     context: &sxd_xpath_no_unsafe::context::Evaluation<'_, 'd>,
     path: &NodePath,
@@ -10648,6 +11731,10 @@ struct DecimalPatternToken {
     syntax: bool,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a decimal pattern always has at least one subpattern"
+)]
 fn tokenize_decimal_pattern(
     pattern: &str,
     format: &DecimalFormat,
