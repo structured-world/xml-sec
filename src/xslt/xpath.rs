@@ -3755,13 +3755,14 @@ impl Evaluator {
             meter.charge(BudgetKind::ExternalDocuments, 1)?;
             // The resource's octets are held in the workspace before they
             // are decoded, so no more than what is left of it is asked for.
+            let most_bytes = meter.remaining_owned_bytes();
             let resource = match self.resolver.resolve(
                 ResolveRequest::new(
                     resource_uri,
                     request.base_uri.as_deref(),
                     ResolvePurpose::Document,
                 )
-                .holding_at_most(meter.remaining_owned_bytes()),
+                .holding_at_most(most_bytes),
             ) {
                 Ok(resource) => resource,
                 Err(Error::ResourceNotFound { .. }) => {
@@ -3770,6 +3771,13 @@ impl Evaluator {
                 }
                 Err(error) => return Err(error),
             };
+            // A response past the offer is refused whatever its identity, one
+            // read already under another URI included: past what is left of
+            // the workspace, the charge refuses it and takes nothing.
+            if resource.bytes.len() > most_bytes {
+                meter.charge(BudgetKind::OwnedBytes, resource.bytes.len())?;
+                meter.release_owned_bytes(resource.bytes.len());
+            }
             authorize_document_request(self.resolver.as_ref(), request, Some(&resource.identity))?;
             let identity_is_new = match self.resource_identities.get(&resource.identity) {
                 Some(previous) if previous != &resource => {

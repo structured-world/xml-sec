@@ -987,6 +987,81 @@ fn a_resource_past_the_document_size_fails_only_its_reference() {
     assert_eq!(result.signed_info_references[1].status, DsigStatus::Valid);
 }
 
+/// A source holding `deep.xml`, a names document `.0` elements deep, and the
+/// names document `names.xml`.
+struct Deep(usize);
+
+impl xml_sec::xmldsig::StylesheetResources for Deep {
+    fn read(
+        &self,
+        uri: &str,
+        _purpose: xml_sec::xmldsig::StylesheetResourcePurpose,
+        _most: usize,
+    ) -> Result<xml_sec::xmldsig::StylesheetResource, xml_sec::xmldsig::StylesheetResourceRefused>
+    {
+        if uri == "deep.xml" {
+            return Ok(xml_sec::xmldsig::StylesheetResource::Found(
+                format!(
+                    "<names>{}<name>a</name>{}</names>",
+                    "<d>".repeat(self.0),
+                    "</d>".repeat(self.0)
+                )
+                .into_bytes(),
+            ));
+        }
+        Ok(names_at(uri, "names.xml"))
+    }
+}
+
+#[test]
+fn a_resource_past_a_per_document_structure_limit_fails_only_its_reference() {
+    // The depth, node and namespace-binding limits bound each XML document on
+    // its own, as the document size does: a resource past one spends nothing
+    // the other References share, so it fails its Reference alone and the
+    // next one verifies.
+    use std::sync::Arc;
+    use xml_sec::xmldsig::{HmacSigningKey, HmacVerificationKey, StylesheetResources, UriTypeSet};
+    let local = UriTypeSet::NONE.with_external_locations(true, false);
+    let reading = |href: &str| {
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("")
+            .transform(Transform::Enveloped)
+            .transform(Transform::Xslt(stylesheet(&format!(
+                r#"<xsl:template match="/"><r><xsl:copy-of select="document('{href}')//name"/></r></xsl:template>"#
+            ))))
+    };
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::HmacSha256)
+        .add_reference(reading("deep.xml"))
+        .add_reference(reading("names.xml"));
+    let signing_key = HmacSigningKey::new(vec![7; 32]).unwrap();
+    let verification_key = HmacVerificationKey::new(vec![7; 32]).unwrap();
+    let source: Arc<dyn StylesheetResources> = Arc::new(Deep(64));
+    let mut signing = SigningPolicy::default();
+    signing.uris.stylesheet_resources = local;
+    let signed = SignContext::new(&signing_key)
+        .policy(signing)
+        .stylesheet_resources(&source)
+        .sign_with_builder(ITEMS, &builder)
+        .expect("both stylesheets read their document when signing")
+        .output;
+    let mut verification = VerificationPolicy::default();
+    verification.uris.stylesheet_resources = local;
+    verification.resources.max_xml_depth = 32;
+    let result = xml_sec::xmldsig::VerifyContext::new()
+        .key(&verification_key)
+        .policy(verification)
+        .stylesheet_resources(&source)
+        .verify(&signed)
+        .expect("the deep document fails its Reference, not the verification");
+    assert_eq!(
+        result.signed_info_references[0].status,
+        DsigStatus::Invalid(xml_sec::xmldsig::FailureReason::ReferencePolicyViolation {
+            ref_index: 0
+        })
+    );
+    assert_eq!(result.signed_info_references[1].status, DsigStatus::Valid);
+}
+
 /// A source holding the module `module.xsl` when `.0` is true.
 struct Module(bool);
 

@@ -700,6 +700,83 @@ fn fail_fast_stops_after_the_first_failed_detached_reference() {
 }
 
 #[test]
+fn fail_fast_keeps_an_unavailable_reference_that_awaited_no_payload() {
+    // The first Signature's Reference needs its resource parsed as XML, so it
+    // is unavailable and no payload can complete it. A failed payload of the
+    // second Signature stops fail-fast completion: only References awaiting
+    // a payload become NotProcessed, and the first keeps its result.
+    let c14n = || C14nAlgorithm::new(C14nMode::Exclusive1_0, false);
+    let signer = HmacSigningKey::new(SECRET.to_vec()).unwrap();
+    let resources = BTreeMap::from([
+        (
+            "https://example.test/data/doc.xml".to_owned(),
+            b"<doc/>".to_vec(),
+        ),
+        (
+            "https://example.test/data/a.bin".to_owned(),
+            b"first".to_vec(),
+        ),
+    ]);
+    let sign = |xml: &str, reference: ReferenceBuilder| {
+        SignContext::new(&signer)
+            .policy(signing_policy())
+            .external_resources(&resources)
+            .sign_with_builder(
+                xml,
+                &SignatureBuilder::new(c14n(), SignatureAlgorithm::HmacSha256)
+                    .add_reference(reference),
+            )
+            .unwrap()
+            .output
+    };
+    let xml = sign(
+        "<root xml:base=\"https://example.test/data/\"/>",
+        ReferenceBuilder::new(DigestAlgorithm::Sha256)
+            .uri("doc.xml")
+            .transform(Transform::C14n(c14n())),
+    );
+    let xml = sign(
+        &xml,
+        ReferenceBuilder::new(DigestAlgorithm::Sha256).uri("a.bin"),
+    );
+    let document = XmlDocument::parse(xml).unwrap();
+    let key = HmacVerificationKey::new(SECRET.to_vec()).unwrap();
+    let context = VerifyContext::new().policy(verification_policy()).key(&key);
+    let work = work();
+    let evidence = with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &work,
+        |mut session| {
+            let pending = pending_references(&session, DetachedCompletion::FailFast);
+            assert_eq!(pending.len(), 1, "only a.bin awaits a payload");
+            stream(
+                &mut session,
+                &pending,
+                b"wrong",
+                5,
+                DetachedCompletion::FailFast,
+            )?;
+            Ok(session.into_evidence())
+        },
+    )
+    .unwrap();
+    let statuses: Vec<_> = evidence
+        .signatures()
+        .iter()
+        .map(|signature| signature.result().as_ref().unwrap().signed_info_references[0].status)
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            DsigStatus::Invalid(FailureReason::ReferenceUnavailable { ref_index: 0 }),
+            DsigStatus::Invalid(FailureReason::ReferenceDigestMismatch { ref_index: 0 }),
+        ]
+    );
+}
+
+#[test]
 fn fail_fast_requests_nothing_when_an_in_document_reference_failed() {
     // A Signature whose core validation already failed cannot pass, so the
     // fail-fast variant requests no payload; the complete one still does.

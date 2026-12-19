@@ -580,7 +580,7 @@ fn resolve_uri_in<S: Scratch>(
             let path = remove_dot_segments_in(ref_path, (true, false), scratch)?;
             return match network_base {
                 Some((authority, _)) => scratch.text(&["//", authority, path.view()?, ref_suffix]),
-                None => scratch.text(&[path.view()?, ref_suffix]),
+                None => scratch.text(&[path_lead(path.view()?), path.view()?, ref_suffix]),
             };
         }
         let (base_path, authority) = match network_base {
@@ -591,7 +591,7 @@ fn resolve_uri_in<S: Scratch>(
         let cleaned = remove_dot_segments_in(merged.view()?, (true, false), scratch)?;
         return match authority {
             Some(authority) => scratch.text(&["//", authority, cleaned.view()?, ref_suffix]),
-            None => scratch.text(&[cleaned.view()?, ref_suffix]),
+            None => scratch.text(&[path_lead(cleaned.view()?), cleaned.view()?, ref_suffix]),
         };
     };
     let scheme = base_parts.scheme;
@@ -731,8 +731,16 @@ fn recompose_in<S: Scratch>(
 ) -> Result<S::Text, C14nError> {
     match authority {
         Some(auth) => scratch.text(&[scheme, "://", auth, path, suffix]),
-        None => scratch.text(&[scheme, ":", path, suffix]),
+        None => scratch.text(&[scheme, ":", path_lead(path), path, suffix]),
     }
+}
+
+/// What a path without an authority is written after: a path cannot begin
+/// with `//` without one (RFC 3986 section 3.3), so one whose dot segments
+/// exposed two slashes (`/a/..//b`) keeps a `/.` before them, which names
+/// the same path and leaves the second segment a segment, not a host.
+fn path_lead(path: &str) -> &'static str {
+    if path.starts_with("//") { "/." } else { "" }
 }
 
 /// Split a reference into (path, suffix) where suffix is `?query#fragment`
@@ -912,6 +920,20 @@ mod tests {
             resolve_uri("http://a.com/b", "http://other.com/c"),
             "http://other.com/c"
         );
+    }
+
+    #[test]
+    fn a_path_whose_dot_segments_expose_two_slashes_stays_a_path() {
+        // Without an authority a path cannot begin with `//` (RFC 3986
+        // section 3.3): removing `parts/..` from `/parts/..//notes.xml` must
+        // not turn `notes.xml` into a host, nor `part.xsl` resolved under it.
+        assert_eq!(resolve_uri("", "/parts/..//notes.xml"), "/.//notes.xml");
+        assert_eq!(resolve_uri("/.//notes.xml", "part.xsl"), "/.//part.xsl");
+        assert_eq!(resolve_uri("/parts/x", "..//y"), "/.//y");
+        // A path under a scheme without an authority keeps the same form.
+        assert_eq!(resolve_uri("tag:/a/..//b", "c"), "tag:/.//c");
+        // An authority keeps the two slashes in its path.
+        assert_eq!(resolve_uri("https://h/a/..//b", "c"), "https://h//c");
     }
 
     #[test]

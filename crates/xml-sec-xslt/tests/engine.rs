@@ -563,6 +563,80 @@ fn an_ignored_extension_list_leaves_a_literal_base_computed() {
 }
 
 #[test]
+fn a_simplified_stylesheet_root_is_a_literal_result_for_its_xml_base() {
+    // A simplified stylesheet's root compiles as a literal result element
+    // (XSLT 1.0 section 2.3) even when it names its own prefix as an extension
+    // prefix, so its braced xml:base is computed at run time, not a
+    // compile-time component; a plain one still is one.
+    let compile = |xml_base: &str| {
+        Compiler::new(
+            Arc::new(NoResolver),
+            CompileBudget::new(1 << 20, 8, 256, 1 << 20).with_xml_base(
+                xml_sec_xslt::XmlBaseBudget {
+                    components: 0,
+                    bytes: 1 << 20,
+                },
+            ),
+        )
+        .compile(
+            &format!(
+                r#"<p:out xmlns:p="urn:p" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xsl:version="1.0" xsl:extension-element-prefixes="p" xml:base="{xml_base}"/>"#
+            ),
+            Some("https://example.test/style.xsl"),
+        )
+        .map(drop)
+    };
+    assert!(compile("{'dir/'}").is_ok(), "{:?}", compile("{'dir/'}"));
+    assert!(compile("dir/").is_err());
+}
+
+#[test]
+fn classifying_a_literal_base_charges_each_version_search() {
+    // Every one of N nested literal elements declares an extension prefix
+    // that is not the innermost element's, and only the stylesheet element
+    // names a version. Classifying the innermost element's braced xml:base
+    // reads each declaration and, for each, searches up to that version: about
+    // N * N / 2 steps, all charged to the parse work before they are taken.
+    // A plain xml:base needs no classification; the braced one costs that
+    // much more parse work.
+    const DEPTH: usize = 200;
+    let stylesheet = |xml_base: &str| {
+        format!(
+            r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:p" xmlns:q="urn:q"><xsl:template name="t">{}<p:x xml:base="{xml_base}"/>{}</xsl:template></xsl:stylesheet>"#,
+            r#"<r xsl:extension-element-prefixes="q">"#.repeat(DEPTH),
+            "</r>".repeat(DEPTH)
+        )
+    };
+    let least_parse_work = |xml: &str| {
+        let compiles = |parse_work_bytes| {
+            let mut budget = CompileBudget::new(1 << 22, 8, 1024, 1 << 26);
+            budget.parse_work_bytes = parse_work_bytes;
+            Compiler::new(Arc::new(NoResolver), budget)
+                .compile(xml, Some("https://example.test/style.xsl"))
+                .map(drop)
+        };
+        let (mut refused, mut fits) = (0usize, 1usize << 26);
+        compiles(fits).expect("the stylesheet compiles with room");
+        while refused + 1 < fits {
+            let candidate = refused + (fits - refused) / 2;
+            match compiles(candidate) {
+                Ok(()) => fits = candidate,
+                Err(Error::Budget { .. }) => refused = candidate,
+                Err(error) => panic!("{candidate}: {error:?}"),
+            }
+        }
+        fits
+    };
+    let plain = least_parse_work(&stylesheet("dir/"));
+    let braced = least_parse_work(&stylesheet("{'dir/'}"));
+    assert!(
+        braced >= plain + DEPTH * DEPTH / 2,
+        "{braced} < {plain} + {}",
+        DEPTH * DEPTH / 2
+    );
+}
+
+#[test]
 fn an_embedded_module_under_metadata_is_stylesheet_code() {
     // A local reference selects a stylesheet inside a foreign top-level
     // wrapper whose own xml:base fills the component limit. The selected
@@ -9588,6 +9662,92 @@ fn an_acquisition_asks_for_no_more_than_the_run_can_hold() {
     };
     assert!(module > 0 && module <= 4096 - principal.len(), "{module}");
     assert!(document > 0 && document < budget.owned_bytes, "{document}");
+}
+
+/// Serves one module under every URI, as one immutable resource.
+struct OneModule;
+
+const ONE_MODULE: &str =
+    r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"/>"#;
+
+impl Resolver for OneModule {
+    fn authorize(&self, _: ResourceAccess<'_>) -> xml_sec_xslt::Result<()> {
+        Ok(())
+    }
+    fn resolve(&self, _: ResolveRequest<'_>) -> xml_sec_xslt::Result<ResolvedResource> {
+        Ok(ResolvedResource {
+            canonical_uri: "memory:module.xsl".into(),
+            identity: ResourceIdentity("module".into()),
+            bytes: ONE_MODULE.as_bytes().to_vec(),
+            media_type: None,
+            encoding: None,
+        })
+    }
+}
+
+#[test]
+fn a_resource_returned_again_under_another_uri_is_held_to_its_offer() {
+    // The second include names the module already read under another URI.
+    // What is left of the stylesheet size no longer holds it, so the
+    // resolver was offered less than it returned, which the engine refuses
+    // whatever it would do with the bytes; with room it reuses the module.
+    let principal = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="a.xsl"/><xsl:include href="b.xsl"/></xsl:stylesheet>"#;
+    let compile = |stylesheet_bytes| {
+        Compiler::new(
+            Arc::new(OneModule),
+            CompileBudget::new(stylesheet_bytes, 8, 256, 1 << 20),
+        )
+        .compile(principal, Some("memory:main.xsl"))
+        .map(drop)
+    };
+    let tight = principal.len() + 2 * ONE_MODULE.len() - 1;
+    assert!(
+        matches!(
+            compile(tight),
+            Err(Error::Budget {
+                kind: BudgetKind::StylesheetBytes,
+                ..
+            })
+        ),
+        "{:?}",
+        compile(tight)
+    );
+    assert!(compile(principal.len() + 2 * ONE_MODULE.len()).is_ok());
+}
+
+#[test]
+fn an_overridden_global_name_is_retained_once() {
+    // An imported global and the principal's override share one name, which
+    // the index of global names keeps once and charges once: the stylesheet
+    // retains a name's length less than one whose two globals have different
+    // names of the same length.
+    let name = |suffix: char| format!("{}{suffix}", "g".repeat(4096));
+    let retained = |module_global: &str| {
+        let resolver = Arc::new(CountingResolver::default());
+        resolver.resources.lock().expect("resolver mutex").insert(
+            "module.xsl".into(),
+            format!(
+                r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:variable name="{module_global}" select="1"/></xsl:stylesheet>"#
+            ),
+        );
+        Compiler::new(resolver, CompileBudget::new(1 << 20, 8, 256, 1 << 22))
+            .compile(
+                &format!(
+                    r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:import href="module.xsl"/><xsl:variable name="{}" select="2"/></xsl:stylesheet>"#,
+                    name('a')
+                ),
+                Some("memory:main.xsl"),
+            )
+            .expect("the stylesheet compiles")
+            .retained_bytes()
+    };
+    let shared = retained(&name('a'));
+    let distinct = retained(&name('b'));
+    assert!(
+        shared + name('a').len() <= distinct,
+        "{shared} + {} > {distinct}",
+        name('a').len()
+    );
 }
 
 struct EncodedStylesheetResolver;

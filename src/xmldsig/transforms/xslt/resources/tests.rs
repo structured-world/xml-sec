@@ -1749,6 +1749,48 @@ fn a_source_is_offered_no_more_than_the_engine_can_hold() {
     assert_eq!(catalog.last().as_ref().map(|(_, _, most)| *most), Some(64));
 }
 
+// A failed read that transferred more than the engine could hold is no miss:
+// a document() of it would otherwise select nothing and the transform go on.
+// It is refused for the engine's workspace, its octets still charged; a miss
+// within the offer still selects nothing.
+#[test]
+fn a_failed_read_past_what_the_engine_holds_is_refused() {
+    use crate::xslt::{BudgetKind, Error, ResolvePurpose, ResolveRequest, Resolver as _};
+    let access = |read| {
+        super::Access::new(
+            Arc::new(Catalog {
+                failing: BTreeMap::from([("b.xml".to_owned(), read)]),
+                ..Catalog::default()
+            }),
+            EXTERNAL,
+            (usize::MAX, usize::MAX),
+            Arc::default(),
+            super::XmlInput {
+                settings: crate::document::DocumentParseSettings::default(),
+                maximum: usize::MAX,
+            },
+        )
+    };
+    let request = ResolveRequest::new("b.xml", None, ResolvePurpose::Document).holding_at_most(64);
+    let past = access(65);
+    assert!(
+        matches!(
+            past.resolve(request),
+            Err(Error::Budget {
+                kind: BudgetKind::OwnedBytes,
+                limit: 64,
+                actual: 65
+            })
+        ),
+        "a read past the offer is refused"
+    );
+    assert_eq!(past.taken(), 65);
+    assert!(matches!(
+        access(64).resolve(request),
+        Err(Error::ResourceNotFound { .. })
+    ));
+}
+
 // Checking a resource holds what it stores within what the engine still has
 // of its workspace: the check of a document with many namespace bindings is
 // refused with a workspace that only its text fits, and admitted with room.

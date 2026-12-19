@@ -442,6 +442,17 @@ impl Resolver for Access {
             return Err(denied());
         }
         let Some(bytes) = bytes else {
+            // A failed read past what the engine could hold is refused for
+            // its workspace, its octets charged above; only a miss within the
+            // offer selects nothing. A found resource past it the engine
+            // refuses as it charges the bytes.
+            if read > request.most_bytes {
+                return Err(Error::Budget {
+                    kind: crate::xslt::BudgetKind::OwnedBytes,
+                    limit: request.most_bytes,
+                    actual: read,
+                });
+            }
             return Err(Error::ResourceNotFound { uri });
         };
         Ok(ResolvedResource {

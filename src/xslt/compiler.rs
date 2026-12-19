@@ -628,6 +628,20 @@ impl<R: Resolver> Compiler<R> {
                 return Err(error);
             }
         };
+        // A response past the offer is refused whatever its identity: one the
+        // operation already read under another URI is held to it too.
+        if resolved.bytes.len() > most_bytes {
+            state.release_owned(request_owned_bytes);
+            state.check_stylesheet(resolved.bytes.len())?;
+            return Err(Error::Budget {
+                kind: BudgetKind::OwnedBytes,
+                limit: state.budget.owned_bytes,
+                actual: state
+                    .owned_bytes
+                    .saturating_add(state.xpath_owned_bytes.get())
+                    .saturating_add(resolved.bytes.len()),
+            });
+        }
         self.resolver.authorize(super::ResourceAccess::Retained {
             request: super::ResolveRequest::new(resource_href, effective_base, purpose),
             identity: &resolved.identity,
@@ -2789,29 +2803,30 @@ impl CompileState {
     /// The names the globals bind, each once, charged as kept: a dynamic
     /// evaluation looks a name up here rather than scanning the globals.
     fn global_names(&mut self) -> Result<HashSet<ExpandedName>> {
-        let index_bytes = self.globals.iter().fold(
+        // The table is sized for every global; a name an override shares
+        // with the global it overrides is kept, and charged, once.
+        self.charge_owned(
             self.globals
                 .len()
                 .saturating_mul(hash_entry_storage::<ExpandedName, ()>()),
-            |total, global| {
-                total
-                    .saturating_add(global.variable.name.local.len())
-                    .saturating_add(
-                        global
-                            .variable
-                            .name
-                            .namespace
-                            .as_ref()
-                            .map_or(0, String::len),
-                    )
-            },
-        );
-        self.charge_owned(index_bytes)?;
-        Ok(self
-            .globals
-            .iter()
-            .map(|global| global.variable.name.clone())
-            .collect())
+        )?;
+        let mut names = HashSet::new();
+        names.try_reserve(self.globals.len()).map_err(|error| {
+            Error::Static(format!("failed to reserve global name storage: {error}"))
+        })?;
+        for index in 0..self.globals.len() {
+            let name = &self.globals[index].variable.name;
+            if names.contains(name) {
+                continue;
+            }
+            let payload = name
+                .local
+                .len()
+                .saturating_add(name.namespace.as_ref().map_or(0, String::len));
+            self.charge_owned(payload)?;
+            names.insert(self.globals[index].variable.name.clone());
+        }
+        Ok(names)
     }
 
     fn finish(mut self) -> Result<Stylesheet> {
@@ -4305,17 +4320,32 @@ fn extension_element_in_walk(
     element: roxmltree::Node<'_, '_>,
     state: &mut CompileState,
 ) -> Result<bool> {
-    let read: usize = element
-        .ancestors()
-        .filter(roxmltree::Node::is_element)
-        .map(|ancestor| {
-            ancestor
-                .attribute((XSLT_NS, "extension-element-prefixes"))
-                .or_else(|| ancestor.attribute("extension-element-prefixes"))
-                .map_or(0, str::len)
-                .saturating_add(1)
-        })
-        .fold(0, usize::saturating_add);
+    // `is_extension_element` reads each declaring ancestor's list and, for
+    // each, searches from that ancestor up to the nearest version: one step
+    // per ancestor, plus one per declaration still searching at it, all
+    // counted in a single pass up before any is taken.
+    let mut read = 0usize;
+    let mut searching = 0usize;
+    for ancestor in element.ancestors().filter(roxmltree::Node::is_element) {
+        if let Some(list) = ancestor
+            .attribute((XSLT_NS, "extension-element-prefixes"))
+            .or_else(|| ancestor.attribute("extension-element-prefixes"))
+        {
+            read = read.saturating_add(list.len());
+            searching += 1;
+        }
+        read = read.saturating_add(1).saturating_add(searching);
+        let versioned = if ancestor.has_tag_name((XSLT_NS, "stylesheet"))
+            || ancestor.has_tag_name((XSLT_NS, "transform"))
+        {
+            ancestor.has_attribute("version")
+        } else {
+            ancestor.has_attribute((XSLT_NS, "version"))
+        };
+        if versioned {
+            searching = 0;
+        }
+    }
     state.parse_work.charge(read)?;
     Ok(is_extension_element(element, state.prefix_lists).unwrap_or(false))
 }
@@ -4361,6 +4391,12 @@ fn computed_literal_xml_base(
         || !reference.contains(['{', '}'])
     {
         return Ok(false);
+    }
+    // A simplified stylesheet's root compiles as a literal result element
+    // whatever extension prefixes it declares (XSLT 1.0 section 2.3), as
+    // `compile_module_root` dispatches it.
+    if element.parent_element().is_none() && element.attribute((XSLT_NS, "version")).is_some() {
+        return Ok(true);
     }
     Ok(!(scope.extensions && extension_element_in_walk(element, state)?))
 }

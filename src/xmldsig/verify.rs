@@ -2430,13 +2430,17 @@ impl ReferenceProcessingError {
 }
 
 /// Whether `violation` spent a limit every Reference of the operation draws
-/// on. The document size bounds each XML document on its own, so refusing one
-/// document spends nothing another Reference shares.
+/// on. The document size and its depth, node and namespace-binding limits
+/// bound each XML document on its own, so refusing one document spends
+/// nothing another Reference shares.
 fn exhausts_operation(violation: &crate::policy::PolicyViolation) -> bool {
+    use crate::policy::resource_name::{
+        XML_DEPTH, XML_DOCUMENT, XML_NAMESPACE_BINDINGS, XML_NODES,
+    };
     matches!(
         violation,
         crate::policy::PolicyViolation::ResourceLimit { resource, .. }
-            if *resource != crate::policy::resource_name::XML_DOCUMENT
+            if ![XML_DOCUMENT, XML_DEPTH, XML_NODES, XML_NAMESPACE_BINDINGS].contains(resource)
     )
 }
 
