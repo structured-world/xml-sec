@@ -686,16 +686,16 @@ pub(crate) fn release_read_by(shared: &SharedReservation, part: &SharedReservati
         .release_read_in(&part);
 }
 
-/// Whether `shared` records the supplied resource `key` as read.
+/// Whether `shared` records the supplied resource `key` as read by any part
+/// of the operation: its own part, or an earlier one it took the reads of.
 #[cfg(feature = "std")]
 pub(crate) fn was_released(shared: &SharedReservation, key: &str) -> bool {
     // A poisoned lock only follows a panic, which the reservation's updates
     // never leave half done.
-    shared
+    let reservation = shared
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .released
-        .contains(key)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reservation.released.contains(key) || reservation.read_earlier.contains(key)
 }
 
 /// The octets `shared` still holds.
@@ -3393,6 +3393,10 @@ mod tests {
             .with_lazy_external_resources(&second_set);
         second.dereference("urn:payload").expect("the payload fits");
         let usage = second.chain_usage();
+        // The usage says both were read, the inherited one too, so a signing
+        // continuation handed it leaves both out of its total.
+        assert!(usage.supplied_reservation.was_read("urn:payload"));
+        assert!(usage.supplied_reservation.was_read("urn:key"));
         let third_set = LazyExternalResources::new(["urn:payload".to_owned()], &fetch)
             .with_supplied(&supplied)
             .with_supplied_read_in(&usage.supplied_reservation);

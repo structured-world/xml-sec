@@ -2203,7 +2203,8 @@ impl<'a> SignContext<'a> {
         if let Some(resources) = self.external_resources {
             // A continuation's total is what the earlier part left, which
             // already holds the supplied octets that part read, whether a
-            // stylesheet's read or the caller's release recorded them.
+            // stylesheet's read or the caller's release recorded them, and
+            // those it took on from parts before it (`was_read` covers both).
             let read_earlier = |key: &str| {
                 self.supplied_read_in
                     .is_some_and(|reservation| reservation.was_read(key))
