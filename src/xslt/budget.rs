@@ -340,16 +340,23 @@ impl ParseWork {
             .checked_add(reference.len())
             .and_then(|bytes| bytes.checked_add(1))
             .unwrap_or(usize::MAX);
-        self.charge_xml_base_to(input, limit)?;
         // The resolution's length is known only once it is built: host
-        // normalization and percent-encoding decide it as they go. The work
-        // is the bytes it writes, so it is charged at its built length, and a
-        // resolution that fits what is left exactly is admitted. Building it
-        // first is bounded by the admitted input, each byte written at most
-        // three times over (`resolved_uri_bound`, which bounds a caller's
-        // workspace); a result past the limits was built all the same, so its
-        // refusal spends what they had left.
+        // normalization and percent-encoding decide it as they go. It is
+        // built only when what is left holds the bytes it reads and the most
+        // it can write (`resolved_uri_bound`), so the limits and the work
+        // ceiling are never passed while it is built; a refusal here took no
+        // work, and spends none. It is then charged the bytes it read and
+        // those it wrote.
+        let most_written =
+            super::resolver::resolved_uri_bound(base, reference).unwrap_or(usize::MAX);
+        // Both sizes describe strings held in memory, so their sum stops at
+        // the largest count only where every finite limit already refuses it.
+        self.admit_xml_base_to(input.saturating_add(most_written), limit)?;
+        self.charge_xml_base_to(input, limit)?;
         let mut resolved = super::resolver::resolve_uri_reference(base, reference);
+        // Host normalization can still lengthen a short host (an IPv4 number,
+        // an IDNA label) past the bound; such a result was built all the same,
+        // so its refusal spends what the limits had left.
         if let Err(refused) = self.charge_xml_base_to(resolved.len(), limit) {
             self.spend_xml_base_room(resolved.len(), limit);
             return Err(refused);
@@ -397,6 +404,13 @@ impl ParseWork {
     /// Charges `bytes` of `xml:base` resolution within `limit`, at most the
     /// XML Base limit.
     fn charge_xml_base_to(&mut self, bytes: usize, limit: usize) -> Result<()> {
+        self.xml_base_used = self.admit_xml_base_to(bytes, limit)?;
+        Ok(())
+    }
+
+    /// The `xml:base` count after `bytes` more within `limit` and the work
+    /// ceiling, without charging them; refused as the limit they pass.
+    fn admit_xml_base_to(&self, bytes: usize, limit: usize) -> Result<usize> {
         let actual = self.xml_base_used.checked_add(bytes).ok_or(Error::Budget {
             kind: BudgetKind::XmlBaseBytes,
             limit,
@@ -404,8 +418,7 @@ impl ParseWork {
         })?;
         ensure(BudgetKind::XmlBaseBytes, limit, actual)?;
         self.admit_work(bytes)?;
-        self.xml_base_used = actual;
-        Ok(())
+        Ok(actual)
     }
 
     pub(crate) fn charge(&mut self, bytes: usize) -> Result<()> {
