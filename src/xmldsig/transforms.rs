@@ -2049,11 +2049,12 @@ pub struct ChainUsage {
     /// Octets the operation's `xml:base` resolutions produced, of
     /// `max_xml_base_resolution_bytes`.
     pub xml_base_bytes: usize,
-    /// How the operation's external reads ended: an external-resource limit
-    /// refusal, or the caller's refusal of a stylesheet's read, in one part
-    /// ends the reads of every later part, as it would in one call. A refusal
-    /// of one resource (its location, or its size as XML input) ends no
-    /// other read, in one call or across parts.
+    /// How the operation's external reads ended, in one part for every later
+    /// part as in one call: an external-resource limit refusal ends every
+    /// later read, a Reference's and a stylesheet's; the caller's refusal of a
+    /// stylesheet's read ends the later stylesheet reads, while a Reference
+    /// the policy admits is still read. A refusal of one resource (its
+    /// location, or its size as XML input) ends no other read.
     pub reads_ended: ReadsEnded,
 }
 

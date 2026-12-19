@@ -972,8 +972,10 @@ impl<'a> VerifyContext<'a> {
 
     /// Provide external URI payloads explicitly.
     ///
-    /// The map is the complete external I/O boundary: verification never
-    /// performs network or filesystem access. External URIs must also be
+    /// The map is the I/O boundary of the References and the key material
+    /// they and `KeyInfo` read: the core itself never performs network or
+    /// filesystem access. A stylesheet's reads come from the separate source
+    /// of [`Self::stylesheet_resources`]. External URIs must also be
     /// enabled through [`UriTypeSet`]. Map keys are RFC 3986 resolved URI
     /// identities: use normalized paths with dot segments removed, retain
     /// query suffixes and remove fragment suffixes, which select inside a

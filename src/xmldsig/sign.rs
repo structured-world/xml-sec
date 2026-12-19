@@ -1912,8 +1912,10 @@ impl<'a> SignContext<'a> {
 
     /// Provide detached Reference payloads explicitly.
     ///
-    /// The map is the complete external I/O boundary: signing never performs
-    /// network or filesystem access. External URI classes must also be enabled
+    /// The map is the I/O boundary of the detached References: the core
+    /// itself never performs network or filesystem access. A stylesheet's
+    /// reads come from the separate source of
+    /// [`Self::stylesheet_resources`]. External URI classes must also be enabled
     /// by [`crate::policy::SigningPolicy::uris`]. Keys are normalized RFC 3986
     /// URI identities with dot segments removed and query/fragment retained.
     #[must_use]

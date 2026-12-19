@@ -636,8 +636,10 @@ releases a resource it reads outside the chains with `SuppliedReservation::relea
 same reservation to every part; the C API does this for the bytes added to a context. The
 reservation records only which resources are still unread: each part also takes the whole
 `ChainUsage` the earlier parts left, whose `external_resource_bytes` counts the octets read and
-whose `reads_ended` says whether a refusal ended the reads, and a read outside the chains adds its
-octets to that count and records its refusal there as well. Key material
+whose `reads_ended` says whether a refusal ended the reads. Reads through a `UriReferenceResolver`
+hand both on in its `chain_usage`. A read the caller makes outside the chains adds its octets to
+`external_resource_bytes`; `ReadsEnded` has no public constructor, so a refusal of such a read
+cannot be recorded there, and the caller stops the operation instead of running a later part. Key material
 an external `KeyInfoReference` or `RetrievalMethod` names is read before the signature is
 checked, so it never comes from that source. The two sources are alternatives, and the one set
 last replaces the other: a verifier that needs external key material supplies every resource,
@@ -826,8 +828,11 @@ application's callbacks, the value the C library selects). The request must also
 Under `Specification` semantics the effective `xml:base` of the stylesheet's `<Transform>`,
 resolved when the stylesheet runs under the operation's XML Base limits, is the base the
 stylesheet inherits; `xml:base` attributes of the stylesheet element and of the elements inside
-it refine it, and a relative reference resolves against the base of the element it appears on
-(XSLT 1.0 sections 3.2 and 12.1). With the `<Transform>` base `https://example.org/root/` and
+it refine it. A module reference (`xsl:import`, `xsl:include`) and a `document()` call whose
+first argument is a string and that has no second argument resolve against the base of the
+stylesheet element they appear on; a second argument supplies the base instead, its first node's,
+and without one a node-set first argument resolves each node's value against that node's own
+base, which for the transform's input is the input document's (XSLT 1.0 sections 3.2 and 12.1). With the `<Transform>` base `https://example.org/root/` and
 `xml:base="sub/"` on the stylesheet, an include of `part.xsl` reads
 `https://example.org/root/sub/part.xsl`. A `<Transform>` in a document a decryption retrieved
 (a `RetrievalMethod` or `KeyInfoReference` target) inherits that document's URI under its
@@ -840,17 +845,19 @@ does. The inherited base is the placement's, not the stylesheet's:
 read and the most bytes the operation can still take and a document can hold, and charges what it
 returns, and the octets a failed read
 transferred, to the same per-resource and aggregate external-resource limits as external
-References: each resource to the per-resource limit, all of them together to the total. A
-stylesheet and each of its modules is held to the document size on its own; together they are
-bounded by the external-resource limits, the XSLT workspace and `max_xml_parse_work_bytes`, not
-by the document size. A read resource is XML input of the
+References: each resource to the per-resource limit, all of them together to the total. The
+stylesheet itself is a transform parameter, not a read, and is not charged there. A stylesheet
+and each of its modules is held to the document size on its own; the modules read through the
+source are bounded together by the external-resource limits, and the stylesheet with its modules
+by the XSLT workspace and `max_xml_parse_work_bytes`, not by the document size. A read resource is XML input of the
 operation: the engine admits its decoded text before parsing it, so a document type declaration
 follows `xml.allow_internal_dtd` and the node, depth and namespace limits apply, with every pass,
 the engine's own parse included, charged to `max_xml_parse_work_bytes` and to the current query,
 and the check held within the XSLT workspace the engine still has. A location outside the grant,
 no source, a source's refusal or an exhausted limit fails with `PolicyViolation::Uri` or
 `PolicyViolation::ResourceLimit`, and a refusal by the source ends the operation's stylesheet
-reads. A resource past the document size is refused for its Reference alone: it makes that
+reads. A resource past the document size, or its depth, node or namespace-binding limit, each of
+which bounds one document on its own, is refused for its Reference alone: it makes that
 Reference `ReferencePolicyViolation` and verification goes on, though the octets it transferred
 are charged to the operation's external-resource total and leave less of it to later References.
 An exhausted shared limit fails the verification. A `document()` resource the source reports missing is an empty node-set (XSLT 1.0 section
