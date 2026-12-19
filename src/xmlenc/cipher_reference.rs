@@ -506,7 +506,7 @@ impl<'a> CipherReferenceContext<'a> {
 
     /// Releases from `shared`, the reservation of the operation this
     /// decryption continues, the supplied resources it read.
-    #[cfg(feature = "xslt")]
+    #[cfg(feature = "std")]
     pub(super) fn release_read_from(&self, shared: &crate::xmldsig::SuppliedReservation) {
         self.external.release_read_from(shared);
     }

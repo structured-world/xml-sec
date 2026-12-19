@@ -743,7 +743,7 @@ struct DecryptionOperationBudgets {
     spent: alloc::rc::Rc<core::cell::Cell<DecryptionSpent>>,
     /// The reservation of the operation the decryption continues, from
     /// which the supplied resources it reads are released.
-    #[cfg(feature = "xslt")]
+    #[cfg(feature = "std")]
     continues: Option<crate::xmldsig::SuppliedReservation>,
     /// The XSLT work an earlier part of the operation spent, kind by kind,
     /// which the references' stylesheets count on from.
@@ -792,7 +792,7 @@ impl DecryptionOperationBudgets {
             )),
             xml_parse: XmlParseWorkBudget::from_resources(&policy.resources),
             spent: alloc::rc::Rc::default(),
-            #[cfg(feature = "xslt")]
+            #[cfg(feature = "std")]
             continues: None,
             #[cfg(feature = "xslt")]
             xslt_before: crate::xmldsig::XsltUsage::default(),
@@ -818,7 +818,7 @@ fn record_spent(operation: &DecryptionExecution, references: &super::CipherRefer
     });
     // The octets of the supplied resources it read are in its count, so the
     // operation it continues holds them reserved no longer.
-    #[cfg(feature = "xslt")]
+    #[cfg(feature = "std")]
     if let Some(continues) = &operation.budgets().continues {
         references.release_read_from(continues);
     }
@@ -1220,21 +1220,24 @@ impl<'a> DecryptContext<'a> {
         spent: &mut crate::xmldsig::ChainUsage,
     ) -> Result<Audited<DecryptedContent>, XmlEncError> {
         #[cfg_attr(
-            not(feature = "xslt"),
-            expect(unused_mut, reason = "only stylesheet reads keep a reservation")
+            not(feature = "std"),
+            expect(unused_mut, reason = "an alloc-only build keeps no reservation")
         )]
         let mut budgets = DecryptionOperationBudgets::from_policy(&self.policy);
-        #[cfg(feature = "xslt")]
+        // A handle on the operation's reservation, shared, not copied: the
+        // report's, or else the one the builder handed in, so the resources
+        // taken on as read and those settled are one record.
+        #[cfg(feature = "std")]
         {
-            // A handle on the operation's reservation, shared, not copied:
-            // the report's, or else the one the builder handed in, so the
-            // resources taken on as read and those settled are one record.
             budgets.continues = Some(match self.supplied_read_in {
                 Some(read_in) if spent.supplied_reservation.shared.is_none() => read_in.clone(),
                 _ => spent.supplied_reservation.clone(),
             });
-            // The XSLT work the earlier parts spent, which this part's
-            // stylesheets count on from and the report leaves out.
+        }
+        // The XSLT work the earlier parts spent, which this part's
+        // stylesheets count on from and the report leaves out.
+        #[cfg(feature = "xslt")]
+        {
             budgets.xslt_before = spent.xslt;
         }
         // A refusal before anything is read still reports how the operation's
@@ -1464,9 +1467,9 @@ impl<'a> DecryptContext<'a> {
         gate: &'r dyn super::cipher_reference::ReferenceOperationGate,
         recipients: Recipients,
     ) -> Result<super::CipherReferenceContext<'r>, XmlEncError> {
-        #[cfg(feature = "xslt")]
+        #[cfg(feature = "std")]
         let continues = operation.budgets().continues.as_ref();
-        #[cfg(not(feature = "xslt"))]
+        #[cfg(not(feature = "std"))]
         let continues = None;
         let references = super::CipherReferenceContext::new(
             operation.policy(),
@@ -3906,8 +3909,9 @@ mod tests {
 
     // The supplied resource a counted decryption reads leaves the operation's
     // shared reservation too: its octets are charged in the decryption's
-    // count, so a later part neither reserves them again nor sees less room.
-    #[cfg(feature = "xslt")]
+    // count, so a later part neither reserves them again nor sees less room,
+    // whether the build runs stylesheets or not.
+    #[cfg(feature = "std")]
     #[test]
     fn a_counted_decryption_releases_what_it_read_from_the_shared_reservation() {
         let xml = r#"<xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><xenc:CipherData><xenc:CipherReference URI="urn:cipher"/></xenc:CipherData></xenc:EncryptedData>"#;

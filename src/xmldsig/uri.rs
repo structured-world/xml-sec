@@ -633,9 +633,11 @@ pub(crate) struct ExternalResourceBudget {
     /// The supplied resources the operation has not read yet. A stylesheet's
     /// reads share it: the engine's resolver releases what they read in
     /// place, so no transform copies the keys. Only a stylesheet's read is
-    /// offered less for it, so a build without XSLT keeps none.
-    #[cfg(feature = "xslt")]
-    reservation: SharedReservation,
+    /// offered less for it; a build without XSLT keeps it for the record a
+    /// counted decryption hands on of the supplied resources it read. Made on
+    /// first use, so an operation that reads nothing allocates none.
+    #[cfg(feature = "std")]
+    reservation: core::cell::OnceCell<SharedReservation>,
 }
 
 /// The [`Reservation`] the parts of an operation share, and with the
@@ -660,7 +662,7 @@ pub(crate) fn release_reserved(shared: &SharedReservation, key: &str) {
 /// Releases from `shared` every supplied resource `part`, the reservation of
 /// a part of the same operation, records as read: that part charged their
 /// octets, so the operation holds them reserved no longer.
-#[cfg(all(feature = "xmlenc", feature = "xslt"))]
+#[cfg(all(feature = "xmlenc", feature = "std"))]
 pub(crate) fn release_read_by(shared: &SharedReservation, part: &SharedReservation) {
     // One reservation already agrees with itself.
     if alloc::sync::Arc::ptr_eq(shared, part) {
@@ -759,7 +761,6 @@ impl Reservation {
 
     /// Releases every resource `earlier` records as read, for a part of the
     /// operation that reserved the bytes again.
-    #[cfg(feature = "xslt")]
     pub(crate) fn release_read_in(&mut self, earlier: &Self) {
         for key in &earlier.released {
             self.release(key);
@@ -883,12 +884,12 @@ impl<'a> ExternalResourceContext<'a> {
     pub(crate) fn with_supplied_read_in(
         self,
         #[cfg_attr(
-            not(feature = "xslt"),
-            expect(unused_variables, reason = "only stylesheet reads keep a reservation")
+            not(feature = "std"),
+            expect(unused_variables, reason = "an alloc-only build keeps no reservation")
         )]
         earlier: Option<&super::SuppliedReservation>,
     ) -> Self {
-        #[cfg(feature = "xslt")]
+        #[cfg(feature = "std")]
         if let Some(shared) = earlier.and_then(|earlier| earlier.shared.as_ref()) {
             self.budget.release_read_earlier(shared);
         }
@@ -903,10 +904,11 @@ impl<'a> ExternalResourceContext<'a> {
 
     /// Releases from `shared`, the reservation of the operation this part
     /// continues, the supplied resources this part read.
-    #[cfg(all(feature = "xmlenc", feature = "xslt"))]
+    #[cfg(all(feature = "xmlenc", feature = "std"))]
     pub(crate) fn release_read_from(&self, shared: &super::SuppliedReservation) {
-        if let Some(shared) = &shared.shared {
-            release_read_by(shared, &self.budget.reservation());
+        // A part that never made its reservation read nothing to release.
+        if let (Some(shared), Some(part)) = (&shared.shared, self.budget.reservation.get()) {
+            release_read_by(shared, part);
         }
     }
 
@@ -986,18 +988,24 @@ impl ExternalResourceBudget {
             refused: Cell::new(None),
             #[cfg(feature = "xslt")]
             stylesheet_refused: Cell::new(false),
-            #[cfg(feature = "xslt")]
-            reservation: SharedReservation::default(),
+            #[cfg(feature = "std")]
+            reservation: core::cell::OnceCell::new(),
         }
     }
 
+    /// The operation's reservation, made empty on first use.
+    #[cfg(feature = "std")]
+    fn shared(&self) -> &SharedReservation {
+        self.reservation.get_or_init(SharedReservation::default)
+    }
+
     /// Runs `f` over the operation's reservation.
-    #[cfg(feature = "xslt")]
+    #[cfg(feature = "std")]
     fn with_reservation<R>(&self, f: impl FnOnce(&mut Reservation) -> R) -> R {
         // A poisoned lock only follows a panic, which the reservation's
         // updates never leave half done.
         f(&mut self
-            .reservation
+            .shared()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner))
     }
@@ -1005,7 +1013,7 @@ impl ExternalResourceBudget {
     /// The reservation the operation's stylesheet reads share.
     #[cfg(feature = "xslt")]
     pub(crate) fn reservation(&self) -> SharedReservation {
-        alloc::sync::Arc::clone(&self.reservation)
+        alloc::sync::Arc::clone(self.shared())
     }
 
     /// The reservation as it stands now, for a part of the operation that
@@ -1028,10 +1036,10 @@ impl ExternalResourceBudget {
     /// Releases the supplied resources an earlier part of the operation read,
     /// as its reservation `earlier` records them: their octets were charged
     /// there, so reserving them again would count them twice.
-    #[cfg(feature = "xslt")]
+    #[cfg(feature = "std")]
     pub(crate) fn release_read_earlier(&self, earlier: &SharedReservation) {
         // Sharing one reservation, the parts already agree.
-        if alloc::sync::Arc::ptr_eq(earlier, &self.reservation) {
+        if alloc::sync::Arc::ptr_eq(earlier, self.shared()) {
             return;
         }
         // A poisoned lock only follows a panic, which the reservation's
@@ -1045,7 +1053,7 @@ impl ExternalResourceBudget {
 
     /// Moves the supplied resource `key`, now read, out of the reservation,
     /// the first time only.
-    #[cfg(feature = "xslt")]
+    #[cfg(feature = "std")]
     pub(crate) fn release(&self, key: &str) {
         self.with_reservation(|reservation| reservation.release(key));
     }
@@ -1055,7 +1063,7 @@ impl ExternalResourceBudget {
     /// the whole operation.
     #[cfg(feature = "xslt")]
     pub(crate) fn share_reservation(&mut self, shared: &SharedReservation) {
-        self.reservation = alloc::sync::Arc::clone(shared);
+        self.reservation = core::cell::OnceCell::from(alloc::sync::Arc::clone(shared));
     }
 
     /// The octets supplied up front and not read yet.
@@ -1825,14 +1833,14 @@ impl<'a> UriReferenceResolver<'a> {
     fn charge_resource(
         &self,
         #[cfg_attr(
-            not(feature = "xslt"),
-            expect(unused_variables, reason = "only stylesheet reads keep a reservation")
+            not(feature = "std"),
+            expect(unused_variables, reason = "an alloc-only build keeps no reservation")
         )]
         key: &str,
         bytes: &[u8],
     ) -> Result<(), TransformError> {
         self.external_resource_budget.charge(bytes.len())?;
-        #[cfg(feature = "xslt")]
+        #[cfg(feature = "std")]
         self.external_resource_budget.release(key);
         Ok(())
     }
