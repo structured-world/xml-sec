@@ -814,6 +814,40 @@ fn record_spent(operation: &DecryptionExecution, references: &super::CipherRefer
     }
 }
 
+/// Records what the operation's references spent ([`record_spent`]) when it
+/// drops, however the decryption ends.
+struct RecordSpentOnDrop<'a, 'r>(
+    &'a DecryptionExecution,
+    &'a super::CipherReferenceContext<'r>,
+);
+
+impl Drop for RecordSpentOnDrop<'_, '_> {
+    fn drop(&mut self) {
+        record_spent(self.0, self.1);
+    }
+}
+
+/// Copies what a counted decryption spent into the caller's `spent` when it
+/// drops, however the decryption ends.
+struct ReportSpentOnDrop<'a> {
+    report: alloc::rc::Rc<core::cell::Cell<DecryptionSpent>>,
+    spent: &'a mut crate::xmldsig::ChainUsage,
+}
+
+impl Drop for ReportSpentOnDrop<'_> {
+    fn drop(&mut self) {
+        let reported = self.report.get();
+        self.spent.xml_parse_work_bytes = reported.xml_parse_work_bytes;
+        self.spent.external_resource_bytes = reported.external_resource_bytes;
+        self.spent.reads_ended = reported.reads_ended;
+        self.spent.xml_base_bytes = reported.xml_base_bytes;
+        #[cfg(feature = "xslt")]
+        {
+            self.spent.xslt = reported.xslt;
+        }
+    }
+}
+
 #[expect(
     clippy::expect_used,
     reason = "the mutation stage follows the evidence stage in the fixed plan order, so the edge forms no cycle"
@@ -1188,17 +1222,14 @@ impl<'a> DecryptContext<'a> {
             reads_ended: self.reads_ended,
             ..DecryptionSpent::default()
         });
-        let report = alloc::rc::Rc::clone(&budgets.spent);
+        // Reported however the decryption ends, a panic of a caller's source
+        // unwinding through it included.
+        let reporting = ReportSpentOnDrop {
+            report: alloc::rc::Rc::clone(&budgets.spent),
+            spent,
+        };
         let processed = self.process_in_document_within(document, encrypted_data, budgets);
-        let reported = report.get();
-        spent.xml_parse_work_bytes = reported.xml_parse_work_bytes;
-        spent.external_resource_bytes = reported.external_resource_bytes;
-        spent.reads_ended = reported.reads_ended;
-        spent.xml_base_bytes = reported.xml_base_bytes;
-        #[cfg(feature = "xslt")]
-        {
-            spent.xslt = reported.xslt;
-        }
+        drop(reporting);
         processed.map(|processed| self.audited(processed))
     }
 
@@ -1455,6 +1486,8 @@ impl<'a> DecryptContext<'a> {
         let recipients = Recipients::of_resolver(self.resolver);
         let reference_context =
             self.cipher_references(operation.policy(), &reference_gate, recipients)?;
+        // Recorded even when a caller's source panics through the decryption.
+        let recording = RecordSpentOnDrop(&operation, &reference_context);
         let output = (|| {
             let parsed = operation.run(plan_nodes.ciphertext, || {
                 // The graph gates parser work as well as cryptographic callbacks.
@@ -1535,7 +1568,7 @@ impl<'a> DecryptContext<'a> {
             })?;
             operation.run(plan_nodes.evidence, || Ok::<_, XmlEncError>(output))
         })();
-        record_spent(&operation, &reference_context);
+        drop(recording);
         Ok(ProcessedDecryption {
             output: output?,
             operation,
@@ -3871,6 +3904,63 @@ mod tests {
             .decrypt_in_document_counting(&document, root, &mut spent);
         assert_eq!(spent.external_resource_bytes, 32);
         assert_eq!(spent.supplied_reservation.bytes(), 4);
+    }
+
+    // A stylesheet source that panics after the ciphertext and an included
+    // module were read unwinds the decryption; a caller that catches the
+    // panic and goes on still finds those reads, and the parse and XSLT work
+    // before them, in what the counted decryption reports.
+    #[cfg(feature = "xslt")]
+    #[test]
+    fn a_counted_decryption_a_stylesheet_source_unwinds_keeps_its_usage() {
+        struct PanicsAfterModule;
+        impl crate::xmldsig::StylesheetResources for PanicsAfterModule {
+            fn read(
+                &self,
+                uri: &str,
+                _: crate::xmldsig::StylesheetResourcePurpose,
+                _: usize,
+            ) -> Result<crate::xmldsig::StylesheetResource, crate::xmldsig::StylesheetResourceRefused>
+            {
+                assert_eq!(uri, "urn:module", "the source panics only after the module");
+                Ok(crate::xmldsig::StylesheetResource::Found(
+                    br#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template name="unused"/></xsl:stylesheet>"#.to_vec(),
+                ))
+            }
+        }
+        let xml = r#"<xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#" xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><xenc:EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/><xenc:CipherData><xenc:CipherReference URI="urn:cipher"><xenc:Transforms><ds:Transform Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116"><xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:include href="urn:module"/><xsl:template match="/"><xsl:value-of select="count(document('urn:panic'))"/></xsl:template></xsl:stylesheet></ds:Transform></xenc:Transforms></xenc:CipherReference></xenc:CipherData></xenc:EncryptedData>"#;
+        let document = crate::XmlDocument::parse(xml).expect("owned XML fixture parses");
+        let root = document.with_view(|view| {
+            view.identity_of(view.document().root_element())
+                .expect("a node of the view")
+        });
+        let resources =
+            std::collections::BTreeMap::from([("urn:cipher".to_owned(), b"<c/>".to_vec())]);
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.uris.references = crate::xmldsig::UriTypeSet::ALL;
+        policy.uris.stylesheet_resources = crate::xmldsig::UriTypeSet::ALL;
+        let resolver = super::SymmetricKeyDecryptor::new(vec![0x5a; 16]);
+        let source: std::sync::Arc<dyn crate::xmldsig::StylesheetResources> =
+            std::sync::Arc::new(PanicsAfterModule);
+        let mut spent = crate::xmldsig::ChainUsage::default();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::DecryptContext::new(&resolver)
+                .shared_policy(std::sync::Arc::new(policy))
+                .external_resources(&resources)
+                .stylesheet_resources(&source)
+                .decrypt_in_document_counting(&document, root, &mut spent)
+                .map(drop)
+        }));
+        let panic = unwound.expect_err("the source panics on urn:panic");
+        assert!(
+            panic
+                .downcast_ref::<String>()
+                .is_some_and(|message| message.contains("urn:panic")),
+            "the panic is the source's"
+        );
+        // The ciphertext's four octets and the module's were transferred.
+        assert!(spent.external_resource_bytes > 4, "{spent:?}");
+        assert!(spent.xml_parse_work_bytes > 0, "{spent:?}");
     }
 
     #[test]
