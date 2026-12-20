@@ -109,9 +109,15 @@ certificate signed by xmlsec1 in the form of the PTB DCC wiki (inclusive C14N,
 `URI=""` with the enveloped-signature transform, RSA-SHA256) with the
 `rsa/rsa-2048` key and certificate, and backs the guide in
 `docs/examples/dcc-signature-verification.md`. Both validate against the DCC
-schema PTB publishes: `cargo run -p xml-sec-tools -- dcc-schema` reads that
-schema and its imports from PTB when it runs, so a new schema release fails the
-check until the corpus follows it.
+schema PTB publishes: `cargo run -p xml-sec-tools -- dcc-schema` checks them,
+without network access, against the copy of that schema and its imports in
+`dcc-schema/`. `SOURCES` there names the URL each file was read from; the
+files are PTB's (LGPL-3.0, the DCC and D-SI schemas) and the W3C XML Signature
+schema PTB serves, with only their `schemaLocation` values pointed at the local
+copies. `dcc-schema --update` replaces the copy with what PTB publishes now,
+and `dcc-schema --check`, run by the advisory upstream drift job, fails when
+PTB publishes something else, so a new schema release shows there until the
+copy and the corpus follow it.
 
 `tests/dcc_signature_corpus.rs` signs the certificate with this library and
 with xmlsec1, with RSA-SHA1/SHA-1 as in the wiki example and with RSA-SHA256,

@@ -1,4 +1,7 @@
-use super::{CORPUS, SCHEMA, corpus, fetch, imports, relocate, resolve, validate};
+use super::{
+    CORPUS, ENTRY, SCHEMA, SCHEMA_COPY, SOURCES, check, corpus, fetch, imports, relocate, resolve,
+    update, validate,
+};
 use crate::repo::{Run, Step, root};
 use std::collections::BTreeMap;
 use std::os::unix::process::ExitStatusExt as _;
@@ -225,4 +228,59 @@ fn validation_covers_every_committed_corpus_document_offline() {
     );
     assert_eq!(command.len(), 4 + documents.len());
     assert!(SCHEMA.starts_with("https://www.ptb.de/dcc/"));
+}
+
+#[test]
+fn update_writes_a_copy_that_check_accepts_until_the_publisher_changes() {
+    // `--update` replaces the copy, dropping files the publisher no longer
+    // serves; `--check` passes on that copy and names the file a later
+    // release changes, so a new schema surfaces without gating validation.
+    let copy = tempfile::tempdir().unwrap();
+    std::fs::write(copy.path().join("schema-9.xsd"), QUDT).unwrap();
+    let schema = "https://example.invalid/dcc.xsd";
+    update(&mut publisher(), schema, copy.path()).unwrap();
+    assert!(!copy.path().join("schema-9.xsd").exists());
+    let sources = std::fs::read_to_string(copy.path().join(SOURCES)).unwrap();
+    assert!(
+        sources.contains(&format!("{ENTRY} {schema}\n")),
+        "{sources}"
+    );
+    assert_eq!(sources.lines().count(), 4, "{sources}");
+    check(&mut publisher(), schema, copy.path()).unwrap();
+
+    let mut released = publisher();
+    released.schemas.insert(
+        "https://example.invalid/si/qudt/quantitykind.xsd",
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="q"/></xs:schema>"#,
+    );
+    let drift = check(&mut released, schema, copy.path())
+        .unwrap_err()
+        .message;
+    let changed = sources
+        .lines()
+        .find(|line| line.ends_with("/qudt/quantitykind.xsd"))
+        .and_then(|line| line.split(' ').next())
+        .unwrap();
+    assert!(drift.contains(changed), "{drift}");
+    assert!(!drift.contains(ENTRY), "{drift}");
+}
+
+#[test]
+fn the_committed_copy_is_complete_and_never_reaches_the_network() {
+    // The required check validates offline: every schema of the committed
+    // copy names only local copies of its imports, and the copy is PTB's.
+    let copy = root().join(SCHEMA_COPY);
+    let sources = std::fs::read_to_string(copy.join(SOURCES)).unwrap();
+    assert!(
+        sources.contains(&format!("{ENTRY} {SCHEMA}\n")),
+        "{sources}"
+    );
+    for line in sources.lines() {
+        let (local, _) = line.split_once(' ').unwrap();
+        let xsd = std::fs::read_to_string(copy.join(local)).unwrap();
+        for location in locations(&xsd) {
+            assert!(!location.contains(':'), "{local}: {location}");
+            assert!(copy.join(&location).exists(), "{local}: {location}");
+        }
+    }
 }
