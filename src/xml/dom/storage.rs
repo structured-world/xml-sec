@@ -34,6 +34,42 @@ pub trait Storage:
     fn declarations<'input>(&self) -> Self::Declarations<'input>;
     fn text(&self, value: &str) -> Result<Self::Text, ParseError>;
     fn freeze(value: Self::Text) -> Self::FrozenText;
+    /// Appends source `text` with its line ends normalized: XML 1.0 section
+    /// 2.11 reads CR LF and a lone CR in the source as LF, before character
+    /// references are expanded, so a reference's characters are not changed.
+    /// <https://www.w3.org/TR/2008/REC-xml-20081126/#sec-line-ends>
+    fn append_line_normalized(
+        &self,
+        target: &mut Self::Text,
+        text: &str,
+    ) -> Result<(), ParseError> {
+        self.charge(text.len())?;
+        let bytes = text.as_bytes();
+        let mut start = 0;
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'\r' {
+                self.append(target, &text[start..index])?;
+                self.append(target, "\n")?;
+                if bytes.get(index + 1) == Some(&b'\n') {
+                    index += 1;
+                }
+                start = index + 1;
+            }
+            index += 1;
+        }
+        self.append(target, &text[start..])
+    }
+    /// Stores source text with its line ends normalized (XML 1.0 section
+    /// 2.11): text without a CR is stored as read.
+    fn line_normalized_text(&self, source: &str) -> Result<Self::Text, ParseError> {
+        if !source.as_bytes().contains(&b'\r') {
+            return self.text(source);
+        }
+        let mut text = self.text("")?;
+        self.append_line_normalized(&mut text, source)?;
+        Ok(text)
+    }
     fn formatted(&self, arguments: core::fmt::Arguments<'_>) -> Result<Self::Text, ParseError> {
         let mut text = self.text("")?;
         self.format_into(&mut text, arguments)?;

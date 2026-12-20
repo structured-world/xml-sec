@@ -302,7 +302,7 @@ impl<'input, S: Storage, P: Storage> backend::Tree<'input, S> for Semantic<'inpu
     ) -> Result<(), backend::Error<S::Text>> {
         let result = self.leaf(
             parent,
-            |storage| Ok(NodeKind::Comment(storage.text(text)?)),
+            |storage| Ok(NodeKind::Comment(storage.line_normalized_text(text)?)),
             range,
         );
         self.stop(result)
@@ -319,7 +319,10 @@ impl<'input, S: Storage, P: Storage> backend::Tree<'input, S> for Semantic<'inpu
             |storage| {
                 Ok(NodeKind::PI {
                     target: storage.text(pi.target)?,
-                    value: storage.optional_text(pi.value)?,
+                    value: pi
+                        .value
+                        .map(|value| storage.line_normalized_text(value))
+                        .transpose()?,
                 })
             },
             range,

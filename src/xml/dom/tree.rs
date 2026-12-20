@@ -1723,6 +1723,30 @@ mod tests {
     }
 
     #[test]
+    fn every_backend_normalizes_line_ends_inside_cdata_comments_and_pis() {
+        // XML 1.0 section 2.11 normalizes CR LF and a lone CR to LF before
+        // parsing, so CDATA sections, comments and processing instruction
+        // data carry LF like the text around them, and the backends agree.
+        let xml = "<r>a\r\nb<![CDATA[c\r\nd\re]]>f\rg<!--h\r\ni\rj--><?p k\r\nl\rm?></r>";
+        for backend in super::XmlBackend::available() {
+            let document =
+                Document::parse_with_options_and_backend(xml, ParsingOptions::default(), backend)
+                    .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
+            let root = document.root_element();
+            let text = root.first_child().expect("the text");
+            assert_eq!(text.text(), Some("a\nbc\nd\nef\ng"), "{backend:?}");
+            let comment = text.next_sibling().expect("the comment");
+            assert_eq!(comment.text(), Some("h\ni\nj"), "{backend:?}");
+            let instruction = comment.next_sibling().expect("the instruction");
+            assert_eq!(
+                instruction.pi().map(|pi| pi.value),
+                Some(Some("k\nl\nm")),
+                "{backend:?}"
+            );
+        }
+    }
+
+    #[test]
     fn selected_backend_maps_builtin_references_into_the_surrounding_text_range() {
         // xmloxide expands predefined references into its adjacent text node;
         // the lexical sidecar must mirror that boundary rather than invent a

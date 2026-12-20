@@ -1264,7 +1264,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
                     None
                 };
                 // Append text with CR normalization if needed (XML 1.0 §2.11)
-                super::input::append_normalized_line_ends(self.storage, &mut text, chunk)?;
+                self.storage.append_line_normalized(&mut text, chunk)?;
                 // chunk borrow released — safe to mutably borrow self.input
                 self.input.advance_counting_lines(safe_len)?;
                 if let Some(bad) = bad_char {
@@ -1459,7 +1459,8 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         }
         // Fast path: plain character data, without markup or references.
         let mut content = self.storage.text("")?;
-        super::input::append_normalized_line_ends(self.storage, &mut content, &replacement)?;
+        self.storage
+            .append_line_normalized(&mut content, &replacement)?;
         self.doc.base().push(
             ref_id,
             NodeKind::Text { content },
@@ -1688,7 +1689,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         let start = self.input.pos();
         let content = parse_comment_content(&mut self.input)?;
         self.limit(LimitCounter::node)?;
-        let content = self.storage.text(content)?;
+        let content = self.storage.line_normalized_text(content)?;
         self.doc.push(
             parent,
             NodeKind::Comment { content },
@@ -1704,7 +1705,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         let start = self.input.pos();
         let content = parse_cdata_content(&mut self.input)?;
         self.limit(LimitCounter::character_data)?;
-        let content = self.storage.text(content)?;
+        let content = self.storage.line_normalized_text(content)?;
         self.doc.push(
             parent,
             NodeKind::CData { content },
@@ -1722,7 +1723,9 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         self.limit(LimitCounter::node)?;
         let instruction = NodeKind::ProcessingInstruction {
             target: self.storage.text(target)?,
-            data: self.storage.optional_text(data)?,
+            data: data
+                .map(|data| self.storage.line_normalized_text(data))
+                .transpose()?,
         };
         self.doc
             .push(parent, instruction, Span::source(start..self.input.pos()))?;
