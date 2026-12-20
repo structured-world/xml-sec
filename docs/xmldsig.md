@@ -1348,7 +1348,8 @@ Scoped verification retains each `X509Data` entry of the document with the eleme
 it from, under the same reservation as the candidates. Entries read from a caller-supplied resource
 have no element in the document and are not compared. `work` pays for everything the comparison
 does, each step admitted before it runs: selecting the Signature, finding the entry, reading the
-certificate and names, converting a key value and comparing. Each certificate read also stays
+certificate and names, converting a key value and comparing. The certificate is read first, so bytes
+that are no DER certificate are refused whatever the entry. Each certificate read also stays
 within the operation's `ResourcePolicy::max_x509_work`. A spent allowance is returned as that
 query's resource error, never as an answer. A node outside the Signature's `KeyInfo` is refused as
 an invalid request.

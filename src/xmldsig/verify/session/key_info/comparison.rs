@@ -4,7 +4,7 @@ use super::super::super::capture::{RetainedEntryValue, RetainedMaterial};
 use super::super::{DsigError, NodeIdentity, VerifiedSession, Work};
 use super::{KeyInfoOrigin, KeyInfoReading};
 use crate::policy::PolicyViolation;
-use crate::provider::{KeyAssociation, query_refusal};
+use crate::provider::{KeyAssociation, ProviderError, query_refusal};
 use crate::xmldsig::parse::{
     ParseError, XMLDSIG_NS, selector_serial, source_digest_matches_in, source_serial_matches,
 };
@@ -54,9 +54,10 @@ fn settled(result: Result<bool, ParseError>) -> Result<KeyInfoEntryComparison, D
         Err(ParseError::Certificate(error)) if error.is_resource() => {
             Err(query_refusal(&error).into())
         }
-        Err(error @ ParseError::Policy(PolicyViolation::ResourceLimitExceeded { .. })) => {
-            Err(error.into())
-        }
+        Err(
+            error @ (ParseError::Policy(PolicyViolation::ResourceLimitExceeded { .. })
+            | ParseError::Provider(ProviderError::Resource(_))),
+        ) => Err(error.into()),
         Err(_) => Ok(KeyInfoEntryComparison::Unchecked),
     }
 }
@@ -98,7 +99,8 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
     /// encoding; a key value its public key, compared by the operation's
     /// provider so that two encodings of one key match. When verification did
     /// not read the `KeyInfo`, every node inside it is
-    /// [`KeyInfoEntryComparison::Unchecked`].
+    /// [`KeyInfoEntryComparison::Unchecked`]. `certificate` is read first, so
+    /// bytes that are no DER certificate are refused whatever the entry.
     ///
     /// `work` pays for everything: selecting the signature, finding the entry,
     /// reading the certificate and names, converting a key value and every
@@ -123,6 +125,10 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 reason: "selected Signature has no retained KeyInfo",
             });
         };
+        // Every answer is a statement about a certificate, so the caller's
+        // bytes are read once, before any of them.
+        let session = CertificateSession::for_query(&self.context.policy.resources, work.memory());
+        let decoded = read_certificate(&session, certificate, work)?;
         if retained.reading != KeyInfoReading::Read {
             // A key from the caller or a resolver leaves KeyInfo unread, so
             // none of its entries holds a value to compare.
@@ -138,7 +144,8 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 return self.compare_entry_value(
                     &written.value,
                     &retained.candidates,
-                    certificate,
+                    &session,
+                    &decoded,
                     work,
                 );
             }
@@ -160,14 +167,14 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                             .ok_or(MemoryError::CapacityOverflow)?,
                     )?;
                     match value.to_spki_der() {
-                        Ok(spki) => self.compare_key(&spki, certificate, work),
+                        Ok(spki) => self.compare_key(&spki, &decoded, work),
                         // A value without its domain parameters or of an
                         // unsupported family has no key to compare.
                         Err(_) => Ok(KeyInfoEntryComparison::Unchecked),
                     }
                 }
                 RetainedMaterial::SubjectPublicKeyInfo(spki) => {
-                    self.compare_key(spki, certificate, work)
+                    self.compare_key(spki, &decoded, work)
                 }
                 // A certificate element is an entry, found above; a
                 // RetrievalMethod verification did not read offers nothing.
@@ -215,18 +222,16 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         &self,
         value: &RetainedEntryValue,
         candidates: &[super::super::super::capture::RetainedCandidate],
-        certificate: &[u8],
+        session: &CertificateSession,
+        decoded: &Certificate<'_>,
         work: &Q,
     ) -> Result<KeyInfoEntryComparison, DsigError> {
-        // Only a comparison that reads the certificate opens a session for it,
-        // on the query's account.
-        let session =
-            || CertificateSession::for_query(&self.context.policy.resources, work.memory());
         match value {
             RetainedEntryValue::Certificate(index) => {
                 let RetainedMaterial::Certificate(der) = &candidates[*index].material else {
                     unreachable!("a certificate entry indexes its certificate candidate");
                 };
+                let certificate = decoded.as_bytes();
                 work.charge_work(der.len().min(certificate.len()) as u64)?;
                 Ok(if der.as_slice() == certificate {
                     KeyInfoEntryComparison::Matches
@@ -234,35 +239,25 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                     KeyInfoEntryComparison::Mismatch
                 })
             }
-            RetainedEntryValue::SubjectName(name, syntax) => {
-                let session = session();
-                let decoded = read_certificate(&session, certificate, work)?;
-                settled((|| {
-                    let selector = session.selector_in(name, *syntax, work)?;
-                    selector
-                        .matches_name(decoded.tbs().subject(), work)
-                        .map_err(|error| session.parse_failure(error))
-                })())
-            }
+            RetainedEntryValue::SubjectName(name, syntax) => settled((|| {
+                let selector = session.selector_in(name, *syntax, work)?;
+                selector
+                    .matches_name(decoded.tbs().subject(), work)
+                    .map_err(|error| session.parse_failure(error))
+            })()),
             RetainedEntryValue::IssuerSerial {
                 issuer,
                 serial,
                 syntax,
-            } => {
-                let session = session();
-                let decoded = read_certificate(&session, certificate, work)?;
-                settled((|| {
-                    let serial = selector_serial(serial, &session, work)?;
-                    let selector = session.selector_in(issuer, *syntax, work)?;
-                    Ok(source_serial_matches(&serial, &decoded, &session, work)?
-                        && selector
-                            .matches_name(decoded.tbs().issuer(), work)
-                            .map_err(|error| session.parse_failure(error))?)
-                })())
-            }
+            } => settled((|| {
+                let serial = selector_serial(serial, session, work)?;
+                let selector = session.selector_in(issuer, *syntax, work)?;
+                Ok(source_serial_matches(&serial, decoded, session, work)?
+                    && selector
+                        .matches_name(decoded.tbs().issuer(), work)
+                        .map_err(|error| session.parse_failure(error))?)
+            })()),
             RetainedEntryValue::SubjectKeyIdentifier(expected) => {
-                let session = session();
-                let decoded = read_certificate(&session, certificate, work)?;
                 let identifier = decoded
                     .tbs()
                     .extensions()
@@ -291,9 +286,9 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 settled(source_digest_matches_in(
                     self.context.provider,
                     algorithm,
-                    certificate,
+                    decoded.as_bytes(),
                     value,
-                    &session(),
+                    session,
                     work,
                 ))
             }
@@ -306,11 +301,9 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
     fn compare_key<Q: Work>(
         &self,
         spki: &[u8],
-        certificate: &[u8],
+        decoded: &Certificate<'_>,
         work: &Q,
     ) -> Result<KeyInfoEntryComparison, DsigError> {
-        let session = CertificateSession::for_query(&self.context.policy.resources, work.memory());
-        let decoded = read_certificate(&session, certificate, work)?;
         let expected = EffectiveKey::standing(decoded.tbs().public_key());
         let association = crate::provider::with_actual_key(spki, work, |actual, query, charge| {
             self.context

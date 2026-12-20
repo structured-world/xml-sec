@@ -279,9 +279,10 @@ fn an_empty_value_the_policy_ignored_is_no_entry() -> Result<(), Failure> {
 #[test]
 fn a_query_without_storage_cannot_fund_key_conversion_or_name_reading() -> Result<(), Failure> {
     // The query pays for everything the comparison does. With ample work and
-    // no storage, comparing certificate bytes still answers, while turning a
-    // KeyValue into a key and reading a subject name need storage the query
-    // cannot fund, so both are refused instead of being paid by nobody.
+    // exactly the storage reading the certificate takes, comparing its bytes
+    // still answers, while turning a KeyValue into a key and reading a
+    // subject name need storage the query cannot fund, so both are refused
+    // instead of being paid by nobody.
     let document = naming_the_signer()?;
     let certificate = signer()?;
     let entries = [
@@ -293,7 +294,7 @@ fn a_query_without_storage_cannot_fund_key_conversion_or_name_reading() -> Resul
     let context = VerifyContext::new()
         .policy(cryptographic_only())
         .key_resolver(&resolver);
-    let starved = Memory::new(Arc::new(MemoryAccount::new(0, 1 << 28)));
+    let storage = |limit| Memory::new(Arc::new(MemoryAccount::new(limit, 1 << 28)));
     with_verified_request(
         &document,
         &context,
@@ -301,14 +302,26 @@ fn a_query_without_storage_cannot_fund_key_conversion_or_name_reading() -> Resul
         &account(),
         |session| {
             let signature = session.evidence().signatures()[0].identity();
-            let compare =
-                |entry| session.compare_key_info_entry_in(signature, entry, &certificate, &starved);
+            let compare = |entry, query: &Memory| {
+                session.compare_key_info_entry_in(signature, entry, &certificate, query)
+            };
+            // The least storage with which the certificate entry answers.
+            let (mut low, mut high) = (0, 1 << 20);
+            while low < high {
+                let middle = usize::midpoint(low, high);
+                if compare(entries[0], &storage(middle)).is_ok() {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            let starved = storage(low);
             assert_eq!(
-                compare(entries[0]).ok(),
+                compare(entries[0], &starved).ok(),
                 Some(KeyInfoEntryComparison::Matches)
             );
             for entry in &entries[1..] {
-                let refused = compare(*entry);
+                let refused = compare(*entry, &starved);
                 assert!(
                     matches!(
                         refused,
@@ -316,6 +329,41 @@ fn a_query_without_storage_cannot_fund_key_conversion_or_name_reading() -> Resul
                     ),
                     "unfunded comparison answered {refused:?}"
                 );
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
+fn bytes_that_are_no_certificate_are_refused_for_every_entry_kind() -> Result<(), Failure> {
+    // Every answer is a statement about a certificate, so bytes that are no
+    // DER certificate are refused, never reported as naming another one.
+    let document = naming_the_signer()?;
+    let entries = NAMING
+        .iter()
+        .map(|entry| id(&document, entry))
+        .collect::<Result<Vec<_>, _>>()?;
+    let resolver = DefaultKeyResolver::default();
+    let context = VerifyContext::new()
+        .policy(cryptographic_only())
+        .key_resolver(&resolver);
+    with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &account(),
+        |session| {
+            let signature = session.evidence().signatures()[0].identity();
+            for (entry, name) in entries.iter().zip(NAMING) {
+                let answered = session.compare_key_info_entry_in(
+                    signature,
+                    *entry,
+                    b"no certificate",
+                    &account(),
+                );
+                assert!(answered.is_err(), "{name} answered {answered:?}");
             }
             Ok(())
         },
@@ -401,6 +449,13 @@ fn entries_of_a_key_info_verification_did_not_read_are_unchecked() -> Result<(),
                         .compare_key_info_entry_in(signature, entry, &certificate, &account())
                         .ok(),
                     Some(KeyInfoEntryComparison::Unchecked)
+                );
+                // Even an unread entry is no answer about bytes that are no
+                // certificate.
+                assert!(
+                    session
+                        .compare_key_info_entry_in(signature, entry, b"no certificate", &account())
+                        .is_err()
                 );
             }
             let root = session.view().root_element();
