@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "the expressions and documents these tests evaluate are valid; an unexpected outcome is the test's failure"
+)]
+
 fn owned_byte_budget(owned_bytes: usize) -> ExecutionBudget {
     ExecutionBudget {
         source_bytes: usize::MAX,
@@ -271,6 +276,7 @@ fn completed_custom_calls_account_for_vector_storage() {
         call,
         result: DeferredXPathValue::Boolean(true),
         fragment: None,
+        replayed: None,
     };
     let budget = ExecutionBudget {
         source_bytes: usize::MAX,
@@ -294,15 +300,152 @@ fn completed_custom_calls_account_for_vector_storage() {
         .reserve_completed_slot(&mut meter)
         .expect("completed-call slot fits");
     state.completed.push(completed_call);
+    // The completed calls and the room their replay order keeps for them.
     let vector_bytes = state
         .completed
         .capacity()
-        .saturating_mul(std::mem::size_of::<CompletedCustomCall>());
+        .saturating_mul(std::mem::size_of::<CompletedCustomCall>())
+        + state.replay_order.capacity() * std::mem::size_of::<usize>();
+    assert_eq!(state.replay_order.capacity(), state.completed.capacity());
     let session = CustomCallSession {
         state: Rc::new(RefCell::new(state)),
     };
 
     assert_eq!(session.retained_bytes(), vector_bytes);
+}
+
+#[test]
+fn taking_back_replays_clears_only_their_records() {
+    // Replays are taken back from their place in the attempt's order: the
+    // later ones lose their mark, the earlier ones keep it, and the cursor
+    // follows the last one kept, so an attempt repeating the order finds the
+    // call after it first.
+    let call = |position| CompletedCustomCall {
+        call: Rc::new(DeferredCustomCall {
+            name: ExpandedName {
+                namespace: None,
+                local: "f".into(),
+            },
+            node: NodePath::Ordinary(vec![]),
+            position,
+            size: 3,
+            arguments: vec![],
+        }),
+        result: DeferredXPathValue::Boolean(true),
+        fragment: None,
+        replayed: None,
+    };
+    let mut state = CustomCallState {
+        completed: vec![call(1), call(2), call(3)],
+        replay_order: Vec::with_capacity(3),
+        ..CustomCallState::default()
+    };
+    state.mark_replayed(2);
+    state.mark_replayed(0);
+    state.release_replays(1);
+    let marks: Vec<_> = state
+        .completed
+        .iter()
+        .map(|record| record.replayed)
+        .collect();
+    assert_eq!(marks, [None, None, Some(0)]);
+    assert_eq!((state.replays, state.cursor), (1, 3));
+    assert_eq!(state.replay_order, [2]);
+    state.release_replays(0);
+    assert_eq!((state.replays, state.cursor), (0, 0));
+    assert!(
+        state
+            .completed
+            .iter()
+            .all(|record| record.replayed.is_none())
+    );
+}
+
+#[test]
+fn a_call_after_every_completion_was_replayed_searches_nothing() {
+    // An attempt that replayed every completed call makes its next call
+    // fresh: none is left to find, so no record is searched or charged, and
+    // the work of the attempts stays linear in their calls.
+    let call = |position| {
+        Rc::new(DeferredCustomCall {
+            name: ExpandedName {
+                namespace: None,
+                local: "f".into(),
+            },
+            node: NodePath::Ordinary(vec![]),
+            position,
+            size: 4,
+            arguments: vec![],
+        })
+    };
+    let completed = |position| CompletedCustomCall {
+        call: call(position),
+        result: DeferredXPathValue::Boolean(true),
+        fragment: None,
+        replayed: None,
+    };
+    let mut state = CustomCallState {
+        completed: vec![completed(1), completed(2), completed(3)],
+        replay_order: Vec::with_capacity(3),
+        ..CustomCallState::default()
+    };
+    for position in 1..=3 {
+        assert!(
+            state
+                .replay(&call(position), |_| Ok(()))
+                .expect("no charge fails")
+                .is_some()
+        );
+    }
+    let mut charged = 0;
+    let found = state
+        .replay(&call(4), |units| {
+            charged += units;
+            Ok(())
+        })
+        .expect("no charge fails");
+    assert_eq!((found, charged), (None, 0));
+}
+
+#[test]
+fn comparing_a_calls_arguments_is_charged_by_their_size() {
+    // A completed call with the same name, position and size is compared by
+    // its node path and arguments, which can be long: the comparison is
+    // charged by the bytes it may read, at the cursor and in the search
+    // alike, before it runs.
+    let call = |argument: &str| {
+        Rc::new(DeferredCustomCall {
+            name: ExpandedName {
+                namespace: None,
+                local: "f".into(),
+            },
+            node: NodePath::Ordinary(vec![]),
+            position: 1,
+            size: 1,
+            arguments: vec![DeferredXPathValue::String(argument.into())],
+        })
+    };
+    let long = "x".repeat(4096);
+    let completed = CompletedCustomCall {
+        call: call(&format!("{long}a")),
+        result: DeferredXPathValue::Boolean(true),
+        fragment: None,
+        replayed: None,
+    };
+    let mut state = CustomCallState {
+        completed: vec![completed],
+        replay_order: Vec::with_capacity(1),
+        ..CustomCallState::default()
+    };
+    let mut charged = 0;
+    let found = state
+        .replay(&call(&format!("{long}b")), |units| {
+            charged += units;
+            Ok(())
+        })
+        .expect("no charge fails");
+    assert_eq!(found, None);
+    assert!(charged >= long.len(), "{charged} < {}", long.len());
 }
 
 #[test]
@@ -519,9 +662,12 @@ fn request_base_uri_is_rejected_before_clone_when_budget_is_exhausted() {
         access_error: &RefCell::new(None),
         roots: &RefCell::new(HashMap::new()),
         pending: &RefCell::new(PendingDocumentRequests::default()),
+        uses: &Cell::new(0),
         node_base_uris: &RefCell::new(HashMap::new()),
         static_base_uri: Some("memory:principal.xsl"),
         static_document: StylesheetDocumentId::PRINCIPAL,
+        unreached: &Cell::new(0),
+        provisional: super::Provisional::NONE,
     };
 
     assert!(
@@ -2127,13 +2273,18 @@ fn restored_function_results_obey_evaluation_budgets() {
                     call: Rc::new(call),
                     result,
                     fragment: None,
+                    replayed: None,
                 }],
+                // The room a recorded call keeps in the replay order.
+                replay_order: Vec::with_capacity(1),
                 ..CustomCallState::default()
             }),
+            reads: &RefCell::new(PendingDocumentRequests::default()),
         };
         let mut context = Context::new();
         context.set_string_allocation_limit(1024);
-        context.set_evaluation_work_limit(1);
+        // A unit for comparing the call with the recorded one, and one more.
+        context.set_evaluation_work_limit(2);
         let evaluation =
             sxd_xpath_no_unsafe::context::Evaluation::new(&context, document.root().into());
         let result = function.evaluate(&evaluation, vec![]);
@@ -2305,9 +2456,12 @@ fn key_and_document_nodeset_arguments_obey_the_allocation_budget() {
         access_error: &RefCell::new(None),
         roots: &RefCell::new(HashMap::new()),
         pending: &RefCell::new(PendingDocumentRequests::default()),
+        uses: &Cell::new(0),
         node_base_uris: &RefCell::new(HashMap::new()),
         static_base_uri: None,
         static_document: StylesheetDocumentId::PRINCIPAL,
+        unreached: &Cell::new(0),
+        provisional: super::Provisional::NONE,
     };
     assert!(matches!(
         document_function
@@ -2335,9 +2489,12 @@ fn document_scalar_uri_obeys_the_xpath_work_budget() {
         access_error: &RefCell::new(None),
         roots: &RefCell::new(HashMap::new()),
         pending: &RefCell::new(PendingDocumentRequests::default()),
+        uses: &Cell::new(0),
         node_base_uris: &RefCell::new(HashMap::new()),
         static_base_uri: None,
         static_document: StylesheetDocumentId::PRINCIPAL,
+        unreached: &Cell::new(0),
+        provisional: super::Provisional::NONE,
     };
 
     let error = document_function
@@ -2510,6 +2667,8 @@ fn clear_pattern_cache_releases_owned_bytes() {
         "item[@kind='retained']".into(),
         vec![("p".into(), "urn:retained".into())],
         NodeId::test(0),
+        None,
+        super::super::compiler::StylesheetDocumentId::PRINCIPAL,
     );
     let nodes = HashSet::from([
         SourceNode::Node(NodeId::test(1)),
@@ -2565,7 +2724,14 @@ fn clear_pattern_cache_releases_owned_bytes() {
         meter.usage(BudgetKind::OwnedBytes).expect("valid kind").0,
         0
     );
+}
 
+#[test]
+fn a_pattern_cache_key_past_the_owned_bytes_is_refused_before_it_is_charged() {
+    // A key whose copy does not fit is refused by its first reservation,
+    // before anything is copied or retained, so nothing stays charged. (The
+    // reconciliation after the copy charges only what an allocator rounded
+    // up; clones sized to their lengths leave nothing to reconcile.)
     let namespaces = [("p".repeat(64), "urn:retained".repeat(64))];
     let required = "//p:item".len()
         + namespaces.len() * std::mem::size_of::<(String, String)>()
@@ -2593,8 +2759,15 @@ fn clear_pattern_cache_releases_owned_bytes() {
         0,
     )
     .expect("empty source fits the test budget");
+    let pattern = Pattern {
+        source: "p:item".into(),
+        namespaces: namespaces.to_vec(),
+        matches_attributes: false,
+        static_base_uri: None,
+        stylesheet_document: super::super::compiler::StylesheetDocumentId::PRINCIPAL,
+    };
     assert!(matches!(
-        clone_pattern_cache_key("//p:item", &namespaces, NodeId::test(0), &mut constrained),
+        clone_pattern_cache_key("//p:item", &pattern, NodeId::test(0), &mut constrained),
         Err(Error::Budget {
             kind: BudgetKind::OwnedBytes,
             ..
@@ -3039,12 +3212,15 @@ fn document_function_reserves_explicit_base_selection_before_cloning() {
         access_error: &RefCell::new(None),
         roots: &RefCell::new(HashMap::new()),
         pending: &RefCell::new(PendingDocumentRequests::default()),
+        uses: &Cell::new(0),
         node_base_uris: &RefCell::new(HashMap::from([(
             path.ordinary().to_vec(),
             Some(base_uri.clone()),
         )])),
         static_base_uri: None,
         static_document: StylesheetDocumentId::PRINCIPAL,
+        unreached: &Cell::new(0),
+        provisional: super::Provisional::NONE,
     };
     let mut nodes = nodeset::Nodeset::new();
     nodes.add(base);

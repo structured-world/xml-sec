@@ -178,10 +178,11 @@ pub(super) fn with_verification_resources<R>(
 /// The octets of resource `key` for a lazy verification: a copy of a mapped
 /// one from `mapped` (held to the URI limit when the map was read), or a
 /// local one from disk, either charged to `left`, the shared budget's
-/// remainder, since the lazy set keeps its own copy beside the map; `None`
-/// for one past it, or a local file past `uri_most`. Each bound is checked on
-/// its own, so a file one octet past a smaller bound is never passed on under
-/// the larger limit `most` of the operation.
+/// remainder, since the lazy set keeps its own copy beside the map; `Err`
+/// with the octets transferred, which `left` and the core both charge, for
+/// one past it, or a local file past `uri_most`. Each bound is checked on its own, so a file
+/// one octet past a smaller bound is never passed on under the larger limit
+/// `most` of the operation.
 fn fetch_with_budget(
     (mapped, left, uri_most): (
         &BTreeMap<String, Vec<u8>>,
@@ -190,22 +191,33 @@ fn fetch_with_budget(
     ),
     key: &str,
     most: usize,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, usize> {
     if let Some(bytes) = mapped.get(key) {
-        left.set(left.get().checked_sub(bytes.len())?);
-        return Some(bytes.clone());
+        // A mapped file is in memory already: refusing it moves nothing.
+        left.set(left.get().checked_sub(bytes.len()).ok_or(0_usize)?);
+        return Ok(bytes.clone());
     }
     let bound = uri_most.map_or(left.get(), |uri| uri.min(left.get()));
-    let bytes = read_local(key, most.min(bound), left.get())?;
+    // A failed or refused read moved its octets all the same: they are spent
+    // from the command's remainder, as a signing read's are, besides the
+    // core's charge to its own total. A read stops one octet past the
+    // remainder at most, which then is spent whole: stopping at zero is the
+    // rule, an exhausted remainder, not a masked overflow.
+    let spend = |transferred: usize| {
+        left.set(left.get().saturating_sub(transferred));
+        transferred
+    };
+    let bytes = read_local(key, most.min(bound), left.get()).map_err(spend)?;
     if bytes.len() > bound {
-        return None;
+        // The read stopped one octet past the bound; those octets moved.
+        return Err(spend(bytes.len()));
     }
     // A probe past `most` is refused by the operation and never kept, so it
     // is passed on uncharged for the core to report its typed size refusal.
     if bytes.len() <= most {
         left.set(left.get() - bytes.len());
     }
-    Some(bytes)
+    Ok(bytes)
 }
 
 /// The external resources a verification reads, attached to its context.
@@ -264,19 +276,25 @@ pub(super) fn add_signing_local_resources(
         let most = resources
             .max_external_resource_bytes
             .min(budget.remaining());
-        if let Some(bytes) = read_local(
+        // A read left out or failed transferred its octets all the same:
+        // they are charged, as a verification's read is, and a charge past
+        // the total ends the reads.
+        match read_local(
             &resource.key,
             uri_most.map_or(most, |uri| uri.min(most)),
             budget.remaining(),
         ) {
-            if uri_most.is_some_and(|uri| bytes.len() > uri) {
-                continue;
+            Ok(bytes) if uri_most.is_some_and(|uri| bytes.len() > uri) => {
+                budget.charge(bytes.len())?;
             }
-            if bytes.len() > most {
+            Ok(bytes) if bytes.len() > most => {
                 return Err(CommandError::ExternalMaterialTooLarge { maximum: most });
             }
-            budget.charge(bytes.len())?;
-            mapped.insert(resource.key, bytes);
+            Ok(bytes) => {
+                budget.charge(bytes.len())?;
+                mapped.insert(resource.key, bytes);
+            }
+            Err(transferred) => budget.charge(transferred)?,
         }
     }
     Ok(())
@@ -337,13 +355,14 @@ fn local_path(key: &str) -> Option<String> {
 /// no more than it read, so a caller charging the octets read charges what
 /// is allocated. While it grows the old and the new allocation are both
 /// live, so their sum is held to `room`, what the caller's budget has left,
-/// and one more octet; a file that would need more is unavailable.
-pub(super) fn read_local(key: &str, most: usize, room: usize) -> Option<Vec<u8>> {
+/// and one more octet; a file that would need more is unavailable. `Err`
+/// carries the octets the failed read transferred from the file.
+pub(super) fn read_local(key: &str, most: usize, room: usize) -> Result<Vec<u8>, usize> {
     const CHUNK: usize = 8192;
-    let path = local_path(key)?;
-    let mut file = File::open(path).ok()?;
-    let bound = most.checked_add(1)?;
-    let ceiling = room.checked_add(1)?;
+    let path = local_path(key).ok_or(0_usize)?;
+    let mut file = File::open(path).map_err(|_| 0_usize)?;
+    let bound = most.checked_add(1).ok_or(0_usize)?;
+    let ceiling = room.checked_add(1).ok_or(0_usize)?;
     // Metadata sizes the buffer once; a file that grows while read still
     // stops at the bound.
     let size = file
@@ -352,34 +371,43 @@ pub(super) fn read_local(key: &str, most: usize, room: usize) -> Option<Vec<u8>>
         .and_then(|metadata| usize::try_from(metadata.len()).ok())
         .unwrap_or(0);
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size.min(bound).min(ceiling)).ok()?;
+    bytes
+        .try_reserve_exact(size.min(bound).min(ceiling))
+        .map_err(|_| 0_usize)?;
     let mut chunk = [0_u8; CHUNK];
     while bytes.len() < bound {
         let room = bound - bytes.len();
-        let count = file.read(&mut chunk[..room.min(CHUNK)]).ok()?;
+        // A read failing midway leaves what it had transferred.
+        let count = file
+            .read(&mut chunk[..room.min(CHUNK)])
+            .map_err(|_| bytes.len())?;
         if count == 0 {
             break;
         }
+        // The chunk is within the bound, so the sum names no more than it.
+        let transferred = bytes.len() + count;
         if bytes.capacity() - bytes.len() < count {
             let grown = bytes
                 .capacity()
                 .checked_mul(2)
-                .map_or(bound, |doubled| doubled.max(bytes.len() + count).min(bound));
+                .map_or(bound, |doubled| doubled.max(transferred).min(bound));
             // The allocator may have given more capacity than asked for.
             if ceiling
                 .checked_sub(bytes.capacity())
                 .is_none_or(|free| grown > free)
             {
-                return None;
+                return Err(transferred);
             }
-            bytes.try_reserve_exact(grown - bytes.len()).ok()?;
+            bytes
+                .try_reserve_exact(grown - bytes.len())
+                .map_err(|_| transferred)?;
         }
         bytes.extend_from_slice(&chunk[..count]);
     }
     // A file cut short after its size was read leaves capacity past the
     // octets read, which a caller charging those octets would not pay for.
     bytes.shrink_to_fit();
-    Some(bytes)
+    Ok(bytes)
 }
 
 /// `path` with its percent-encoded octets decoded (RFC 3986 section 2.1), or

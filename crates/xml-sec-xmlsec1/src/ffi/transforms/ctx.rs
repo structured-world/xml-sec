@@ -95,6 +95,10 @@ pub(crate) struct RunBudget {
     /// operation rather than one reference, and a later read is refused
     /// naming this limit.
     pub(crate) refused_by: Option<Limit>,
+    /// The octets of the chunk a limit refused after the callback transferred
+    /// them, which the external count leaves out; none when the limit refused
+    /// before the callback ran.
+    pub(crate) rejected: usize,
     /// The side of the operation that uses the keys the run's transports
     /// recover, handed down by the `KeyInfo` read that runs the chain.
     pub(crate) serves: Option<policy::Side>,
@@ -103,6 +107,11 @@ pub(crate) struct RunBudget {
     pub(crate) key_candidates: policy::KeyCandidates,
     /// Octets handed to the XML parser, of `max_xml_parse_work_bytes`.
     pub(crate) xml_parse: usize,
+    /// Octets the run's stylesheets resolved `xml:base` values into, of
+    /// `max_xml_base_resolution_bytes`.
+    pub(crate) xml_base: usize,
+    /// How the core ended the run's external reads, handed to its next part.
+    pub(crate) reads_ended: xml_sec::xmldsig::ReadsEnded,
     /// `XPath` expressions evaluated, of `max_xpath_expressions`.
     pub(crate) xpath_expressions: usize,
     /// What the run's stylesheets spent of `max_xslt_work`, kind by kind,
@@ -316,6 +325,8 @@ pub(crate) unsafe fn run_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spent {
             base64_output: run.base64_output,
             external_resources: run.external_resources,
             xml_parse: run.xml_parse,
+            xml_base: run.xml_base,
+            reads_ended: run.reads_ended,
             xpath_expressions: run.xpath_expressions,
             xslt: run.xslt,
             key_establishment: run.key_establishment,
@@ -325,6 +336,20 @@ pub(crate) unsafe fn run_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spent {
         },
         None => policy::Spent::default(),
     }
+}
+
+/// The reservation of the bytes the caller added to the operation `ctx`
+/// runs, recording those its earlier parts (its `KeyInfo` reads) already
+/// read and charged, so the core does not reserve them again.
+///
+/// # Safety
+/// `ctx` is an initialized context whose operation holds the reading of the
+/// added bytes for as long as the reservation is used.
+pub(crate) unsafe fn earlier_supplied_reservation<'a>(
+    ctx: *mut XmlSecTransformCtx,
+) -> Option<&'a xml_sec::xmldsig::SuppliedReservation> {
+    // SAFETY: by the caller's contract.
+    unsafe { run_spent(ctx).supplied?.reservation() }
 }
 
 /// Takes into the run of `ctx`, the chain of an operation, what the
@@ -384,6 +409,13 @@ pub(crate) unsafe fn charge_key_info(
             },
         ),
         (
+            spent.xml_base,
+            Limit {
+                name: "max_xml_base_resolution_bytes",
+                max: resources.max_xml_base_resolution_bytes,
+            },
+        ),
+        (
             spent.xpath_expressions,
             Limit {
                 name: "max_xpath_expressions",
@@ -419,21 +451,39 @@ pub(crate) unsafe fn charge_key_info(
     spent.refused_by.is_none()
 }
 
+/// How a core operation takes on the XSLT work the run already spent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum XsltCarry {
+    /// The core counts its XSLT work from zero, so its `max_xslt_work` is
+    /// reduced by the most-spent kind and its output limit by the output.
+    Reduced,
+    /// The core is handed the run's XSLT usage and counts on from it kind by
+    /// kind (a counted decryption), so the XSLT limits stay whole.
+    ResumedByKind,
+}
+
 /// Takes what the run of `ctx` has spent of the per-operation budgets off
 /// the operation's `resources`, the policy a core operation is handed: the
 /// core counts its own work from zero, so the allowance it receives is what
-/// the operation's earlier parts (its `KeyInfo` read) left. `false` after a
-/// report at `here` when one is already spent past its limit.
+/// the operation's earlier parts (its `KeyInfo` read) left, its XSLT limits
+/// as `xslt` carries them. `false` after a report at `here` when one is
+/// already spent past its limit.
 ///
 /// # Safety
 /// `ctx` is an initialized context.
 pub(crate) unsafe fn leave_unspent(
     ctx: *mut XmlSecTransformCtx,
     resources: &mut xml_sec::policy::ResourcePolicy,
+    xslt: XsltCarry,
     here: errors::Here,
 ) -> bool {
     // SAFETY: by the caller's contract.
     let spent = unsafe { run_spent(ctx) };
+    // A core resuming the XSLT usage holds each kind to the whole limit.
+    let (xslt_work, xslt_output) = match xslt {
+        XsltCarry::Reduced => (spent.xslt.work(), spent.xslt.output_bytes()),
+        XsltCarry::ResumedByKind => (0, 0),
+    };
     for (limit, name, value) in [
         (
             &mut resources.max_external_resource_total_bytes,
@@ -456,22 +506,24 @@ pub(crate) unsafe fn leave_unspent(
             spent.xml_parse,
         ),
         (
+            &mut resources.max_xml_base_resolution_bytes,
+            "max_xml_base_resolution_bytes",
+            spent.xml_base,
+        ),
+        (
             &mut resources.max_xpath_expressions,
             "max_xpath_expressions",
             spent.xpath_expressions,
         ),
-        // A core operation takes one `max_xslt_work` for each work kind, so
-        // it receives what the most-spent kind left: no kind can pass the
-        // limit, at the cost of a stricter allowance for the others.
-        (
-            &mut resources.max_xslt_work,
-            "max_xslt_work",
-            spent.xslt.work(),
-        ),
+        // A core operation counting from zero takes one `max_xslt_work` for
+        // each work kind, so it receives what the most-spent kind left: no
+        // kind can pass the limit, at the cost of a stricter allowance for
+        // the others. One resuming the usage needs no reduction.
+        (&mut resources.max_xslt_work, "max_xslt_work", xslt_work),
         (
             &mut resources.max_xslt_output_bytes,
             "max_xslt_output_bytes",
-            spent.xslt.output_bytes(),
+            xslt_output,
         ),
     ] {
         let Some(left) = limit.checked_sub(value) else {
@@ -494,6 +546,8 @@ pub(crate) unsafe fn take_spent(ctx: *mut XmlSecTransformCtx, spent: policy::Spe
     run.base64_output = spent.base64_output;
     run.external_resources = spent.external_resources;
     run.xml_parse = spent.xml_parse;
+    run.xml_base = spent.xml_base;
+    run.reads_ended = spent.reads_ended;
     run.xpath_expressions = spent.xpath_expressions;
     run.xslt = spent.xslt;
     run.key_establishment = spent.key_establishment;
@@ -517,6 +571,7 @@ pub(crate) unsafe fn external_spent(ctx: *mut XmlSecTransformCtx) -> policy::Spe
         external_resources: spent.external_resources,
         // A limit that refused work already ends every later read.
         refused_by: spent.refused_by,
+        reads_ended: spent.reads_ended,
         ..policy::Spent::default()
     }
 }
@@ -2027,8 +2082,15 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
             let classes = run_budget(ctx).uris.unwrap_or(pinned.of(side).references());
             // Bytes the caller added for the resource stand in for the
             // callbacks, read within the same limits.
+            // Their first read releases their room from the operation's
+            // reservation: the pump reads them and runs the chain's
+            // transforms over them within one call, so a stylesheet of the
+            // chain does not see them charged and reserved at once, while a
+            // run that fails before reading leaves them reserved.
             let opened = match supplied_for(ctx, uri, &pinned, side) {
-                Some(bytes) => io::open_bytes(input, uri, classes, bytes),
+                Some(supplied) => {
+                    io::open_bytes(input, uri, classes, supplied.bytes, supplied.reserved)
+                }
                 None => io::open(input, uri, Some(classes)),
             };
             if opened < 0 {
@@ -2052,7 +2114,8 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxUriExecute(
                 close_after_failure();
                 return -1;
             }
-            if xmlSecTransformPump(input, (*input).next, ctx) < 0 {
+            let pumped = xmlSecTransformPump(input, (*input).next, ctx);
+            if pumped < 0 {
                 errors::internal(here, name, c"xmlSecTransformPump");
                 close_after_failure();
                 return -1;
@@ -2199,7 +2262,7 @@ unsafe fn supplied_for<'a>(
     uri: *const u8,
     pinned: &policy::Pinned,
     side: policy::Side,
-) -> Option<&'a [u8]> {
+) -> Option<SuppliedRead<'a>> {
     // SAFETY: by the caller's contract.
     let run = unsafe { run_budget(ctx) };
     let (supplied, element) = (run.supplied?, run.uri_node?);
@@ -2214,7 +2277,19 @@ unsafe fn supplied_for<'a>(
             .pop()
     })?;
     // SAFETY: the run's operation holds its reading.
-    unsafe { supplied.map() }.get(&key).map(Vec::as_slice)
+    let bytes = unsafe { supplied.map() }.get(&key).map(Vec::as_slice)?;
+    // SAFETY: the run's operation holds its reading.
+    let reserved = unsafe { supplied.reservation() }
+        .map(|reservation| io::AddedReservation { reservation, key });
+    Some(SuppliedRead { bytes, reserved })
+}
+
+/// Bytes the caller added for a resource, and the operation's reservation
+/// of them, which the core's stylesheets read around until the bytes are
+/// read.
+struct SuppliedRead<'a> {
+    bytes: &'a [u8],
+    reserved: Option<io::AddedReservation<'a>>,
 }
 
 /// The external resources one operation read, each under the URI its
@@ -2318,6 +2393,9 @@ pub(crate) struct ResourceScope<'a> {
     /// The limit that refused a read, which the core treats as a refusal of
     /// the whole operation, not a missing resource.
     pub(crate) refused_by: Option<Limit>,
+    /// The octets of the chunk that limit refused after the callback
+    /// transferred them, which the spent count leaves out.
+    pub(crate) rejected: usize,
 }
 
 impl<'a> ResourceScope<'a> {
@@ -2332,6 +2410,7 @@ impl<'a> ResourceScope<'a> {
             side,
             spent,
             refused_by: None,
+            rejected: 0,
         }
     }
 }
@@ -2538,6 +2617,8 @@ pub(crate) unsafe fn read_resource(
     // names that limit.
     if let Some(limit) = scope.refused_by.or(scope.spent.refused_by) {
         scope.refused_by = Some(limit);
+        // Nothing is transferred this time.
+        scope.rejected = 0;
         errors::limit_exceeded(location, std::ptr::null(), limit.name, limit.max);
         return None;
     }
@@ -2554,6 +2635,9 @@ pub(crate) unsafe fn read_resource(
             return None;
         }
         (*ctx).enabled_uris = (*prefs).enabled_uris;
+        // The read is the reference's, whose context holds the application's
+        // read limit (`xmlSecTransformCtxCopyUserPref`), as libxmlsec1 reads it.
+        (*ctx).uri_read_bytes_limit = (*prefs).uri_read_bytes_limit;
         // The read is a part of its operation: that operation's revision and
         // side admit the URI and bound the octets, counted on from what its
         // earlier reads spent.
@@ -2575,6 +2659,7 @@ pub(crate) unsafe fn read_resource(
             });
         scope.spent = run_spent(ctx);
         scope.refused_by = scope.refused_by.or(run_budget(ctx).refused_by);
+        scope.rejected = run_budget(ctx).rejected;
         xmlSecTransformCtxDestroy(ctx);
         bytes
     }

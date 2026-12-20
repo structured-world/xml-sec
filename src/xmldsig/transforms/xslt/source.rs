@@ -23,7 +23,7 @@ use crate::c14n::{C14nError, NodeVisibility};
 use crate::document::{DocumentParseSettings, XmlDocumentError, XmlParseWorkBudget};
 use crate::xml::dom::ParseError;
 use crate::xml::dom::storage::Storage as DomStorage;
-use crate::xslt::{Document, DocumentBuilder, Error, ParseBudget};
+use crate::xslt::{AfterProlog, Document, DocumentBuilder, Error, ParseBudget, SourceText};
 
 #[cfg(test)]
 mod tests;
@@ -72,8 +72,9 @@ pub(super) struct Tape<'n, S: Scratch> {
     attributes: S::Values<(&'n str, &'n str, Value<'n>)>,
     computed: S::Values<S::Text>,
     computed_bytes: usize,
-    /// The length of the canonical octets.
-    source_bytes: usize,
+    /// The canonical octets' length, the octets a parse's prolog scan reads
+    /// of them and what follows that prolog.
+    source: SourceText,
 }
 
 impl<'n, S: Scratch> Tape<'n, S> {
@@ -85,7 +86,11 @@ impl<'n, S: Scratch> Tape<'n, S> {
             attributes: scratch.values(),
             computed: scratch.values(),
             computed_bytes: 0,
-            source_bytes: 0,
+            source: SourceText {
+                bytes: 0,
+                prolog_bytes: 0,
+                after_prolog: AfterProlog::End,
+            },
         }
     }
 
@@ -159,6 +164,10 @@ impl<'n, S: Scratch> Tape<'n, S> {
 /// Canonicalize the node-set `visibility` selects in `document` onto a tape,
 /// applying the XML input policy `settings` as a parse of its canonical
 /// octets would; the tape may hold at most `limit` bytes beside `held` ones.
+#[expect(
+    clippy::expect_used,
+    reason = "the implicit C14N algorithm URI is a known constant"
+)]
 pub(super) fn record<'n, S: TransformScratch, D: DomStorage>(
     (document, visibility): (&'n crate::xml::dom::Document<'_, D>, &dyn NodeVisibility<D>),
     settings: DocumentParseSettings,
@@ -170,13 +179,14 @@ pub(super) fn record<'n, S: TransformScratch, D: DomStorage>(
     let algorithm = crate::c14n::C14nAlgorithm::from_uri(super::super::DEFAULT_IMPLICIT_C14N_URI)
         .expect("constant C14N URI");
     let mut recorder = Recorder::new(scratch, &counters, settings, limit);
+    let mut prolog = Prolog::default();
     let walked = crate::c14n::canonicalize_visible_observed_in(
         document,
         visibility,
         &algorithm,
         budget.c14n.remaining(),
         budget.xml_base_resolution(),
-        &mut CanonicalCount(&counters),
+        &mut CanonicalCount(&counters, &mut prolog),
         scratch,
         &mut Settled(&mut recorder),
     );
@@ -202,23 +212,29 @@ pub(super) fn record<'n, S: TransformScratch, D: DomStorage>(
     if let Some(error) = recorder.refusal {
         return Err(error);
     }
-    recorder.tape.source_bytes = written;
+    recorder.tape.source = SourceText {
+        bytes: written,
+        prolog_bytes: prolog.bytes,
+        after_prolog: prolog.after,
+    };
     Ok(recorder.tape)
 }
 
 /// Build the engine's source document from `tape` within `workspace` owned
-/// bytes.
+/// bytes, with `base_uri`, the URI of the resource the nodes came from, as
+/// its base.
 pub(super) fn build<S: TransformScratch>(
     tape: &Tape<'_, S>,
+    base_uri: Option<&str>,
     workspace: usize,
     budget: &TransformExecutionBudget,
     xml_parse: &XmlParseWorkBudget,
     scratch: &S,
 ) -> Result<Result<Document, Error>, TransformError> {
     let allowance = &budget.xslt;
-    super::charge_parse_work(
+    super::charge_pass_work(
         Document::build_with_budget_reported(
-            None,
+            base_uri,
             // Canonical form has no document type declaration, so it can
             // neither reference nor expand an entity.
             ParseBudget::new(
@@ -230,18 +246,20 @@ pub(super) fn build<S: TransformScratch>(
                 workspace,
             )
             .with_owned_bytes(workspace)
-            .with_parse_work_bytes(super::parse_work_limit(xml_parse, scratch)),
-            tape.source_bytes,
+            .with_parse_work_bytes(super::parse_work_limit(xml_parse, scratch))
+            .with_xml_base(super::xml_base_limit(budget.xml_base_resolution(), scratch))
+            .with_work_bytes(scratch.work_remaining()),
+            tape.source,
             |builder| tape.replay(builder),
         ),
-        xml_parse,
+        (xml_parse, budget.xml_base_resolution()),
         scratch,
     )
 }
 
-/// The canonical octets' length and line breaks, counted as they are
+/// The canonical octets' length, line breaks and prolog, counted as they are
 /// written and never stored.
-struct CanonicalCount<'c>(&'c (Cell<usize>, Cell<usize>));
+struct CanonicalCount<'c>(&'c (Cell<usize>, Cell<usize>), &'c mut Prolog);
 
 impl ByteSink for CanonicalCount<'_> {
     fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), C14nError> {
@@ -250,7 +268,129 @@ impl ByteSink for CanonicalCount<'_> {
         // below the address space, so neither count can overflow.
         written.set(written.get() + bytes.len());
         line_breaks.set(line_breaks.get() + memchr::memchr_iter(b'\n', bytes).count());
+        // The prolog is followed on the octets the canonical walk writes, as
+        // the line breaks are, within the work that walk pays for. What a
+        // parse's prolog scan costs is charged when the document is built
+        // from the tape, as that parse would charge it.
+        self.1.read(bytes);
         Ok(())
+    }
+}
+
+/// What a parse's prolog scan reads of the canonical octets: a leading
+/// U+FEFF, which the scan skips as a byte order mark, then white space,
+/// comments and instructions, up to the first other markup, read with the
+/// scan's own delimiter search. Canonical form has no document type, and its
+/// serializer writes each opening delimiter in one piece, so the scan's
+/// choice is made on the octets each write starts with.
+struct Prolog {
+    state: PrologState,
+    /// The octets the scan read.
+    bytes: usize,
+    /// What ended the prolog; the end of the octets until something does.
+    after: AfterProlog,
+}
+
+impl Default for Prolog {
+    fn default() -> Self {
+        Self {
+            state: PrologState::default(),
+            bytes: 0,
+            after: AfterProlog::End,
+        }
+    }
+}
+
+/// U+FEFF in UTF-8. A selection that omits an element but keeps its text can
+/// begin with it.
+const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
+
+enum PrologState {
+    /// Before anything else, with the octets of a leading U+FEFF read so far;
+    /// text may arrive in several writes, so the mark may too.
+    Mark(u8),
+    Between,
+    /// In a comment, with the dashes just read; the scan searches for `-->`
+    /// from the comment's start, so the opening dashes count.
+    Comment(u8),
+    /// In an instruction, after a `?`; the opening one counts likewise.
+    Instruction(bool),
+    /// The prolog ended.
+    Done,
+}
+
+impl Default for PrologState {
+    fn default() -> Self {
+        Self::Mark(0)
+    }
+}
+
+impl Prolog {
+    fn read(&mut self, bytes: &[u8]) {
+        let mut index = 0;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            match &mut self.state {
+                PrologState::Done => return,
+                PrologState::Mark(matched) => {
+                    let next = usize::from(*matched);
+                    if byte == BYTE_ORDER_MARK[next] {
+                        if next + 1 == BYTE_ORDER_MARK.len() {
+                            self.bytes += BYTE_ORDER_MARK.len();
+                            self.state = PrologState::Between;
+                        } else {
+                            *matched += 1;
+                        }
+                        index += 1;
+                    } else if next == 0 {
+                        // No mark: the scan starts on this octet.
+                        self.state = PrologState::Between;
+                    } else {
+                        // Another character sharing the mark's first octets
+                        // is text, which ends the prolog before it.
+                        self.state = PrologState::Done;
+                        self.after = AfterProlog::Text;
+                        return;
+                    }
+                    continue;
+                }
+                PrologState::Between if matches!(byte, b' ' | b'\t' | b'\n' | b'\r') => {}
+                PrologState::Between => {
+                    let rest = &bytes[index..];
+                    let (opened, length) = if rest.starts_with(b"<!--") {
+                        (PrologState::Comment(2), 4)
+                    } else if rest.starts_with(b"<?") {
+                        (PrologState::Instruction(true), 2)
+                    } else {
+                        // Canonical form has no document type or CDATA
+                        // section, so any other `<` opens an element.
+                        self.state = PrologState::Done;
+                        self.after = if byte == b'<' {
+                            AfterProlog::Element
+                        } else {
+                            AfterProlog::Text
+                        };
+                        return;
+                    };
+                    self.state = opened;
+                    self.bytes += length;
+                    index += length;
+                    continue;
+                }
+                PrologState::Comment(dashes) => match byte {
+                    b'-' => *dashes = (*dashes + 1).min(2),
+                    b'>' if *dashes == 2 => self.state = PrologState::Between,
+                    _ => *dashes = 0,
+                },
+                PrologState::Instruction(question) => match byte {
+                    b'?' => *question = true,
+                    b'>' if *question => self.state = PrologState::Between,
+                    _ => *question = false,
+                },
+            }
+            self.bytes += 1;
+            index += 1;
+        }
     }
 }
 
@@ -492,6 +632,10 @@ impl<'n, 'c, S: Scratch> Recorder<'n, 'c, S> {
     }
 
     /// Restore the bound prefixes the innermost element changed.
+    #[expect(
+        clippy::expect_used,
+        reason = "an end tag closes an element whose start pushed its scope start, and the loop pops only changes above it"
+    )]
     fn unbind(&mut self) -> Result<(), C14nError> {
         let scopes = &mut self.scopes;
         let start = scopes

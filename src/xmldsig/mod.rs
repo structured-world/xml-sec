@@ -153,10 +153,14 @@ pub use signing_key::{SigningKey, SigningKeyError, SigningPublicKeyInfo};
 pub use transforms::XsltStylesheet;
 pub use transforms::{
     BASE64_TRANSFORM_URI, ChainUsage, DEFAULT_IMPLICIT_C14N_URI, ENVELOPED_SIGNATURE_URI,
-    RELATIONSHIP_TRANSFORM_URI, RelationshipSelector, Transform, XPATH_FILTER2_TRANSFORM_URI,
-    XPATH_TRANSFORM_URI, XPathExpression, XPathFilter, XPathFilterOperation, XPathHereSemantics,
-    XSLT_TRANSFORM_URI, XsltUsage, execute_transforms, execute_transforms_resuming,
-    execute_transforms_with_policy, is_xslt_stylesheet_name, parse_transforms,
+    RELATIONSHIP_TRANSFORM_URI, ReadsEnded, RelationshipSelector, SuppliedReservation, Transform,
+    XPATH_FILTER2_TRANSFORM_URI, XPATH_TRANSFORM_URI, XPathExpression, XPathFilter,
+    XPathFilterOperation, XPathHereSemantics, XSLT_TRANSFORM_URI, XsltUsage, execute_transforms,
+    execute_transforms_resuming, execute_transforms_with_policy, is_xslt_stylesheet_name,
+    parse_transforms,
+};
+pub use transforms::{
+    StylesheetResource, StylesheetResourcePurpose, StylesheetResourceRefused, StylesheetResources,
 };
 pub use trust::{KeyTrustEvidence, ResolvedVerificationKey, TrustedPublicKey, X509TrustEvidence};
 pub use types::{KeptInputs, NodeSet, TransformData, TransformError};
