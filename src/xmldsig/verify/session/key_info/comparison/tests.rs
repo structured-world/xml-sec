@@ -37,6 +37,27 @@ fn a_provider_out_of_storage_is_no_statement_about_the_value() {
 }
 
 #[test]
+fn key_conversion_reserves_every_encoding_it_keeps_alive() {
+    // Converting an RSAKeyValue keeps its PKCS#1 encoding alive while the
+    // SubjectPublicKeyInfo around it is written; the PKCS#1 encoding is the
+    // shorter of the two, so the peak is below twice the final encoding.
+    let value = crate::xmldsig::KeyValueInfo::Rsa {
+        modulus: vec![0xc5; 256],
+        exponent: vec![1, 0, 1],
+    };
+    let spki = value
+        .to_spki_der()
+        .expect("a 2048-bit RSA key value converts");
+    let reserved = conversion_storage(&RetainedMaterial::KeyValue(value))
+        .expect("the reservation is representable");
+    assert!(
+        reserved >= 2 * spki.len(),
+        "reserved {reserved} bytes for two encodings of {} bytes",
+        spki.len()
+    );
+}
+
+#[test]
 fn a_value_the_reader_cannot_compare_stays_unchecked() {
     // A selector the reader refuses for its content is no resource failure:
     // the comparison is unavailable, never an error and never a mismatch.

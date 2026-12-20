@@ -23,6 +23,20 @@ mod tests;
 /// headers, each length in at most four octets (X.690 8.1.3.5).
 const SPKI_FRAMING_BYTES: usize = 96;
 
+/// Storage converting a key value into a DER key keeps alive at its peak:
+/// two encodings of the components. Each encoder keeps its inner encoding
+/// (PKCS#1, or the DSA or DH parameters and key INTEGER) alive while it
+/// writes the `SubjectPublicKeyInfo` around it, and the arithmetic encoders
+/// copy their DER document out. Scratch storage inside a cryptographic
+/// backend's own arithmetic is that backend's to admit.
+fn conversion_storage(material: &RetainedMaterial) -> Result<usize, MemoryError> {
+    material
+        .capacity()?
+        .checked_add(SPKI_FRAMING_BYTES)
+        .and_then(|encoding| encoding.checked_mul(2))
+        .ok_or(MemoryError::CapacityOverflow)
+}
+
 /// What one written `KeyInfo` entry says about a certificate. Each answer
 /// comes from the value as verification read it; none is a trust decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,11 +175,9 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                     // DER key: both are admitted before any of it runs.
                     let components = candidate.material.capacity()?;
                     work.charge_work(components as u64)?;
-                    let _key_storage = work.memory().reserve(
-                        components
-                            .checked_add(SPKI_FRAMING_BYTES)
-                            .ok_or(MemoryError::CapacityOverflow)?,
-                    )?;
+                    let _key_storage = work
+                        .memory()
+                        .reserve(conversion_storage(&candidate.material)?)?;
                     match value.to_spki_der() {
                         Ok(spki) => self.compare_key(&spki, &decoded, work),
                         // A value without its domain parameters or of an
