@@ -108,7 +108,7 @@ fn flatten<T, E>(
 impl<W: Work> Document<'_, '_, '_, '_, W> {
     /// The verified outcome of one Signature of this request; `None` when its
     /// pipeline failed before an outcome was produced.
-    fn outcome(
+    pub(crate) fn outcome(
         &self,
         signature: NodeIdentity,
         execution: &impl Work,

@@ -4,6 +4,9 @@ use super::super::capture::{RetainedCandidate, RetainedMaterial};
 use super::{CatalogueError, DsigError, NodeIdentity, SelectedSignature, VerifiedSession, Work};
 use crate::xmldsig::parse::KeyValueInfo;
 
+mod comparison;
+pub use comparison::KeyInfoEntryComparison;
+
 /// Whether core verification read the Signature's `KeyInfo`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
