@@ -392,6 +392,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
         return Err(usage());
     }
     let copy = root().join(SCHEMA_COPY);
+    // An update interrupted mid-swap leaves only the previous copy's backup.
+    donor_fixtures::recover(&copy)?;
     match mode.as_deref() {
         None => {}
         Some("--update") => update(&mut System, SCHEMA, &copy)?,
