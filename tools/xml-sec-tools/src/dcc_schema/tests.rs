@@ -1,6 +1,6 @@
 use super::{
-    CORPUS, ENTRY, SCHEMA, SCHEMA_COPY, SOURCES, check, corpus, fetch, files, imports, relocate,
-    resolve, update, validate,
+    CORPUS, ENTRY, LOCK, SCHEMA, SCHEMA_COPY, SOURCES, check, corpus, fetch, files, imports, lock,
+    relocate, resolve, update, validate,
 };
 use crate::repo::{Run, Step, root};
 use std::collections::BTreeMap;
@@ -336,4 +336,20 @@ fn the_committed_copy_is_complete_and_never_reaches_the_network() {
             assert!(copy.join(&location).is_file(), "{local}: {location}");
         }
     }
+}
+
+#[test]
+fn a_run_holds_the_checkout_so_another_cannot_interleave() {
+    // A run of one checkout holds an exclusive lock from recovery to its end,
+    // so another run's recovery cannot move back the backup a swap in flight
+    // still owns; the next run proceeds once the lock is released.
+    let directory = tempfile::tempdir().unwrap();
+    let held = lock(directory.path()).unwrap();
+    let other = std::fs::File::open(directory.path().join(LOCK)).unwrap();
+    assert!(matches!(
+        other.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(held);
+    other.try_lock().unwrap();
 }

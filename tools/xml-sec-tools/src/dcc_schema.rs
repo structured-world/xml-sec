@@ -385,6 +385,28 @@ pub(crate) fn validate(
     ))?)
 }
 
+/// The lock file one checkout's runs share, relative to its root: under the
+/// build directory, so it is neither committed nor a fixture.
+pub(crate) const LOCK: &str = "target/dcc-schema.lock";
+
+/// Holds the lock of the checkout at `root` until the returned file drops, so
+/// one run's recovery or swap of the copy never interleaves with another's.
+pub(crate) fn lock(root: &Path) -> Result<std::fs::File, String> {
+    let path = root.join(LOCK);
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory).map_err(failed)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(failed)?;
+    file.lock().map_err(failed)?;
+    Ok(file)
+}
+
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
     let usage = || Failure::from("usage: dcc-schema [--update|--check]");
     let mode = args.next();
@@ -392,6 +414,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure>
         return Err(usage());
     }
     let copy = root().join(SCHEMA_COPY);
+    // One run at a time: recovery must not take a backup a running swap owns.
+    let _checkout = lock(&root())?;
     // An update interrupted mid-swap leaves only the previous copy's backup.
     donor_fixtures::recover(&copy)?;
     match mode.as_deref() {
