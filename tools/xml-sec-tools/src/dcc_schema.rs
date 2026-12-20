@@ -1,8 +1,11 @@
 //! `dcc-schema`: validates the PTB Digital Calibration Certificate corpus
-//! against the DCC schema PTB publishes now. The schema and every schema it
-//! imports are read from PTB when the command runs; no copy is kept, so a new
-//! schema release fails the check until the corpus follows it.
+//! against a committed copy of the DCC schema and every schema it imports, so
+//! the check needs no network. `--update` replaces that copy with what PTB
+//! publishes now; `--check` fails when PTB publishes something else than the
+//! copy, so a new schema release shows up without PTB's availability gating
+//! the required check.
 
+use crate::donor_fixtures;
 use crate::repo::{Failure, Run, Step, System, require, root};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -15,6 +18,13 @@ mod tests;
 pub(crate) const SCHEMA: &str = "https://www.ptb.de/dcc/dcc.xsd";
 /// The committed corpus documents, relative to the repository root.
 pub(crate) const CORPUS: &str = "tests/fixtures/xmldsig/dcc";
+/// The committed copy of the schema and its imports, relative to the
+/// repository root.
+pub(crate) const SCHEMA_COPY: &str = "tests/fixtures/xmldsig/dcc-schema";
+/// The local name of the entry schema in a fetched copy.
+pub(crate) const ENTRY: &str = "schema-0.xsd";
+/// The file of a fetched copy naming the URL each local schema was read from.
+pub(crate) const SOURCES: &str = "SOURCES";
 const XML_SCHEMA: &str = "http://www.w3.org/2001/XMLSchema";
 
 /// One schema an `xs:import` or `xs:include` names.
@@ -226,7 +236,8 @@ fn download(url: &str, output: &Path) -> Step {
 }
 
 /// Reads `schema` and everything it imports into `directory`, each schema
-/// pointing at the local copies of its imports. Returns the local entry schema.
+/// pointing at the local copies of its imports, and lists in [`SOURCES`] the
+/// URL each local schema was read from. Returns the local entry schema.
 pub(crate) fn fetch(
     run: &mut impl Run,
     schema: &str,
@@ -234,7 +245,7 @@ pub(crate) fn fetch(
 ) -> Result<PathBuf, Failure> {
     let mut names = BTreeMap::new();
     let mut pending = vec![schema.to_owned()];
-    names.insert(schema.to_owned(), "schema-0.xsd".to_owned());
+    names.insert(schema.to_owned(), ENTRY.to_owned());
     while let Some(url) = pending.pop() {
         let local = directory.join(&names[&url]);
         // RFC 3986 section 5.1.3: the base of a schema is the URI it was
@@ -261,7 +272,78 @@ pub(crate) fn fetch(
         });
         std::fs::write(&local, text).map_err(|error| format!("{}: {error}", local.display()))?;
     }
-    Ok(directory.join(&names[schema]))
+    let mut sources: Vec<(&String, &String)> =
+        names.iter().map(|(url, local)| (local, url)).collect();
+    sources.sort();
+    let sources = sources
+        .into_iter()
+        .fold(String::new(), |mut listing, (local, url)| {
+            listing.push_str(local);
+            listing.push(' ');
+            listing.push_str(url);
+            listing.push('\n');
+            listing
+        });
+    let listing = directory.join(SOURCES);
+    std::fs::write(&listing, sources).map_err(|error| format!("{}: {error}", listing.display()))?;
+    Ok(directory.join(ENTRY))
+}
+
+/// Every file of `directory` by name, with its bytes.
+fn files(directory: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let unreadable = |error: std::io::Error| format!("{}: {error}", directory.display());
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(directory).map_err(unreadable)? {
+        let path = entry.map_err(unreadable)?.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("{}: not a UTF-8 file name", path.display()))?
+            .to_owned();
+        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        files.insert(name, bytes);
+    }
+    Ok(files)
+}
+
+/// Replaces the copy in `copy` with `schema` and its imports as published now.
+/// The new copy is assembled beside `copy` and swapped in whole, so a failure
+/// leaves the previous copy as it was rather than a mix of both.
+pub(crate) fn update(run: &mut impl Run, schema: &str, copy: &Path) -> Result<(), Failure> {
+    let staging = donor_fixtures::beside(copy, "staging")?;
+    std::fs::create_dir(&staging).map_err(|error| format!("{}: {error}", staging.display()))?;
+    if let Err(failure) = fetch(run, schema, &staging) {
+        donor_fixtures::remove(&staging)?;
+        return Err(failure);
+    }
+    donor_fixtures::replace(&staging, copy)?;
+    Ok(())
+}
+
+/// Fails, naming each differing file, when `schema` and its imports as
+/// published now differ from the copy in `copy`.
+pub(crate) fn check(run: &mut impl Run, schema: &str, copy: &Path) -> Result<(), Failure> {
+    let fetched = tempfile::tempdir().map_err(|error| error.to_string())?;
+    fetch(run, schema, fetched.path())?;
+    let published = files(fetched.path())?;
+    let committed = files(copy)?;
+    let differing: Vec<&str> = published
+        .keys()
+        .chain(committed.keys())
+        .filter(|name| published.get(*name) != committed.get(*name))
+        .map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if differing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{schema} as published now differs from {} in {}; run `dcc-schema --update` and bring the corpus in line",
+        copy.display(),
+        differing.join(", ")
+    )
+    .into())
 }
 
 /// The corpus documents, in name order.
@@ -297,17 +379,54 @@ pub(crate) fn validate(
     let mut args = vec!["--nonet", "--noout", "--schema", schema.as_str()];
     args.extend(documents.iter().map(String::as_str));
     require(run.status(&Step::new(
-        "validate the DCC corpus against the current PTB schema",
+        "validate the DCC corpus against the PTB schema",
         "xmllint",
         &args,
     ))?)
 }
 
-pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
-    if args.next().is_some() {
-        return Err("usage: dcc-schema".into());
+/// The lock file one checkout's runs share, relative to its root: under the
+/// build directory, so it is neither committed nor a fixture.
+pub(crate) const LOCK: &str = "target/dcc-schema.lock";
+
+/// Holds the lock of the checkout at `root` until the returned file drops, so
+/// one run's recovery or swap of the copy never interleaves with another's.
+pub(crate) fn lock(root: &Path) -> Result<std::fs::File, String> {
+    let path = root.join(LOCK);
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory).map_err(failed)?;
     }
-    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let schema = fetch(&mut System, SCHEMA, directory.path())?;
-    validate(&mut System, &schema, &corpus(&root().join(CORPUS))?)
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(failed)?;
+    file.lock().map_err(failed)?;
+    Ok(file)
+}
+
+pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
+    let usage = || Failure::from("usage: dcc-schema [--update|--check]");
+    let mode = args.next();
+    if args.next().is_some() {
+        return Err(usage());
+    }
+    let copy = root().join(SCHEMA_COPY);
+    // One run at a time: recovery must not take a backup a running swap owns.
+    let _checkout = lock(&root())?;
+    // An update interrupted mid-swap leaves only the previous copy's backup.
+    donor_fixtures::recover(&copy)?;
+    match mode.as_deref() {
+        None => {}
+        Some("--update") => update(&mut System, SCHEMA, &copy)?,
+        Some("--check") => return check(&mut System, SCHEMA, &copy),
+        Some(_) => return Err(usage()),
+    }
+    validate(
+        &mut System,
+        &copy.join(ENTRY),
+        &corpus(&root().join(CORPUS))?,
+    )
 }

@@ -48,7 +48,7 @@ commands:
   capi [--sanitize | --xmlsec1]
   check-features PROFILE [all|lint|test|doc]
   ci-blocks BLOCK
-  dcc-schema
+  dcc-schema [--update|--check]
   documentation [all|docs|readme [--write]]
   donor-fixtures [--xmlenc-corpora | PATH... | --cli [--check]]
   fetch-standards

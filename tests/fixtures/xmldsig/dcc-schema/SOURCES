@@ -1,0 +1,4 @@
+schema-0.xsd https://www.ptb.de/dcc/dcc.xsd
+schema-1.xsd https://ptb.de/si/v2.2.1/SI_Format.xsd
+schema-2.xsd https://www.ptb.de/dcc/d-sig/xmldsig-core-schema.xsd
+schema-3.xsd https://www.ptb.de/si/v2.2.1/qudt/quantitykind.xsd

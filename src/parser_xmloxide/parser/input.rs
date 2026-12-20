@@ -87,32 +87,6 @@ fn append_attribute_literal<S: Storage>(
     storage.append(output, &text[start..])
 }
 
-pub(crate) fn append_normalized_line_ends<S: Storage>(
-    storage: S,
-    output: &mut S::Text,
-    text: &str,
-) -> Result<(), crate::xml::dom::ParseError> {
-    // XML 1.0 Fifth Edition §2.11: normalize source CRLF/lone CR before
-    // character-reference expansion, not characters produced by a reference.
-    // https://www.w3.org/TR/2008/REC-xml-20081126/#sec-line-ends
-    storage.charge(text.len())?;
-    let bytes = text.as_bytes();
-    let mut start = 0;
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\r' {
-            storage.append(output, &text[start..index])?;
-            storage.append(output, "\n")?;
-            if bytes.get(index + 1) == Some(&b'\n') {
-                index += 1;
-            }
-            start = index + 1;
-        }
-        index += 1;
-    }
-    storage.append(output, &text[start..])
-}
-
 // -------------------------------------------------------------------------
 // Security defaults
 // -------------------------------------------------------------------------
