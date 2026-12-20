@@ -5,6 +5,7 @@
 //! copy, so a new schema release shows up without PTB's availability gating
 //! the required check.
 
+use crate::donor_fixtures;
 use crate::repo::{Failure, Run, Step, System, require, root};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -306,22 +307,16 @@ fn files(directory: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
 }
 
 /// Replaces the copy in `copy` with `schema` and its imports as published now.
+/// The new copy is assembled beside `copy` and swapped in whole, so a failure
+/// leaves the previous copy as it was rather than a mix of both.
 pub(crate) fn update(run: &mut impl Run, schema: &str, copy: &Path) -> Result<(), Failure> {
-    let fetched = tempfile::tempdir().map_err(|error| error.to_string())?;
-    fetch(run, schema, fetched.path())?;
-    let published = files(fetched.path())?;
-    std::fs::create_dir_all(copy).map_err(|error| format!("{}: {error}", copy.display()))?;
-    for name in files(copy)?
-        .keys()
-        .filter(|name| !published.contains_key(*name))
-    {
-        let stale = copy.join(name);
-        std::fs::remove_file(&stale).map_err(|error| format!("{}: {error}", stale.display()))?;
+    let staging = donor_fixtures::beside(copy, "staging")?;
+    std::fs::create_dir(&staging).map_err(|error| format!("{}: {error}", staging.display()))?;
+    if let Err(failure) = fetch(run, schema, &staging) {
+        donor_fixtures::remove(&staging)?;
+        return Err(failure);
     }
-    for (name, bytes) in &published {
-        let target = copy.join(name);
-        std::fs::write(&target, bytes).map_err(|error| format!("{}: {error}", target.display()))?;
-    }
+    donor_fixtures::replace(&staging, copy)?;
     Ok(())
 }
 

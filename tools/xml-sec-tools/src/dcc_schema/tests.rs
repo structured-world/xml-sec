@@ -1,6 +1,6 @@
 use super::{
-    CORPUS, ENTRY, SCHEMA, SCHEMA_COPY, SOURCES, check, corpus, fetch, imports, relocate, resolve,
-    update, validate,
+    CORPUS, ENTRY, SCHEMA, SCHEMA_COPY, SOURCES, check, corpus, fetch, files, imports, relocate,
+    resolve, update, validate,
 };
 use crate::repo::{Run, Step, root};
 use std::collections::BTreeMap;
@@ -266,6 +266,54 @@ fn update_writes_a_copy_that_check_accepts_until_the_publisher_changes() {
 }
 
 #[test]
+fn an_update_failing_midway_never_leaves_a_mix_of_old_and_new_schemas() {
+    // A file of the old copy that cannot be overwritten in place must not
+    // leave the copy half replaced: offline validation reads it as a whole,
+    // so it ends either entirely as published or entirely as it was.
+    use std::os::unix::fs::PermissionsExt as _;
+    let schema = "https://example.invalid/dcc.xsd";
+    let parent = tempfile::tempdir().unwrap();
+    let copy = parent.path().join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    for name in [SOURCES, ENTRY, "schema-2.xsd", "schema-9.xsd"] {
+        std::fs::write(copy.join(name), "old").unwrap();
+    }
+    std::fs::set_permissions(
+        copy.join("schema-2.xsd"),
+        std::fs::Permissions::from_mode(0o444),
+    )
+    .unwrap();
+    let before = files(&copy).unwrap();
+    let published = tempfile::tempdir().unwrap();
+    fetch(&mut publisher(), schema, published.path()).unwrap();
+    let published = files(published.path()).unwrap();
+
+    let outcome = update(&mut publisher(), schema, &copy);
+    let after = files(&copy).unwrap();
+    match outcome {
+        Ok(()) => assert_eq!(after, published),
+        Err(failure) => assert_eq!(after, before, "{}", failure.message),
+    }
+    let leftovers = || -> Vec<_> {
+        std::fs::read_dir(parent.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    };
+    assert_eq!(leftovers(), ["copy"]);
+
+    // A publisher failing partway through the imports changes nothing either.
+    let mut broken = publisher();
+    broken
+        .schemas
+        .remove("https://example.invalid/si/qudt/quantitykind.xsd");
+    let kept = files(&copy).unwrap();
+    assert!(update(&mut broken, schema, &copy).is_err());
+    assert_eq!(files(&copy).unwrap(), kept);
+    assert_eq!(leftovers(), ["copy"]);
+}
+
+#[test]
 fn the_committed_copy_is_complete_and_never_reaches_the_network() {
     // The required check validates offline: every schema of the committed
     // copy names only local copies of its imports, and the copy is PTB's.
@@ -279,8 +327,13 @@ fn the_committed_copy_is_complete_and_never_reaches_the_network() {
         let (local, _) = line.split_once(' ').unwrap();
         let xsd = std::fs::read_to_string(copy.join(local)).unwrap();
         for location in locations(&xsd) {
-            assert!(!location.contains(':'), "{local}: {location}");
-            assert!(copy.join(&location).exists(), "{local}: {location}");
+            // The copy is flat, so a local import is a bare file name: no
+            // scheme, no root, no `..` and no directory can leave the copy.
+            assert!(
+                !location.contains([':', '/', '\\']) && location != ".." && location != ".",
+                "{local}: {location}"
+            );
+            assert!(copy.join(&location).is_file(), "{local}: {location}");
         }
     }
 }

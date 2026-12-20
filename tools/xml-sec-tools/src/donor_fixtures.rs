@@ -190,7 +190,7 @@ pub(crate) fn donor_path(relative: &str) -> Result<String, String> {
 }
 
 /// A fresh hidden name beside `target` for staging or backup.
-fn beside(target: &Path, purpose: &str) -> Result<PathBuf, String> {
+pub(crate) fn beside(target: &Path, purpose: &str) -> Result<PathBuf, String> {
     let parent = target.parent().ok_or("a fixture target has a parent")?;
     let name = target
         .file_name()
@@ -210,7 +210,7 @@ fn beside(target: &Path, purpose: &str) -> Result<PathBuf, String> {
     candidate.ok_or_else(|| format!("no free staging name beside {}", target.display()))
 }
 
-fn remove(path: &Path) -> Result<(), String> {
+pub(crate) fn remove(path: &Path) -> Result<(), String> {
     let kind = std::fs::symlink_metadata(path)
         .map_err(|error| error.to_string())?
         .file_type();
