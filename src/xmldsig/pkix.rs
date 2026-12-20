@@ -2005,26 +2005,58 @@ pub(crate) enum PublicKey<'a> {
     Ec(structured_pkix::key::ec::PublicKey<'a>),
 }
 
+/// Who funds a certificate session's account, which decides what a spent
+/// allowance means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccountOwner {
+    /// An account of its own, bounded by the operation's X.509 policy: a
+    /// spent allowance is that policy's resource violation.
+    Operation,
+    /// A query's account: a spent allowance is the query's, or one read's
+    /// X.509 work ceiling, and stays the reader's resource refusal.
+    Query,
+}
+
 /// A single account covers all candidates, nested decodes and retries.
 #[derive(Debug)]
 pub(crate) struct CertificateSession {
     parser: Parser,
     work_limit: usize,
     memory_limit: usize,
+    owner: AccountOwner,
     /// Signatures this session's operation already verified.
     edges: VerifiedEdges,
 }
 
 impl CertificateSession {
     pub(crate) fn new(resources: &ResourcePolicy) -> Self {
-        let work_limit = resources
-            .max_x509_work
-            .min(crate::hard_limits::X509_WORK_CEILING);
-        let memory_limit = resources
-            .max_x509_workspace_bytes
-            .min(crate::hard_limits::X509_WORKSPACE_BYTE_CEILING);
+        let (work_limit, memory_limit) = Self::limits(resources);
         let memory = Memory::new(Arc::new(MemoryAccount::new(memory_limit, work_limit)));
-        Self::with_account(work_limit, memory_limit, memory)
+        Self::with_account(work_limit, memory_limit, memory, AccountOwner::Operation)
+    }
+
+    /// Certificate processing a query pays for: its storage and work charge
+    /// `memory`, the query's account, while each read keeps the operation's
+    /// X.509 work ceiling.
+    pub(crate) fn for_query(resources: &ResourcePolicy, memory: &Memory) -> Self {
+        let (work_limit, memory_limit) = Self::limits(resources);
+        Self::with_account(
+            work_limit,
+            memory_limit,
+            memory.clone(),
+            AccountOwner::Query,
+        )
+    }
+
+    fn limits(resources: &ResourcePolicy) -> (usize, usize) {
+        (
+            resources
+                .max_x509_work
+                .min(crate::hard_limits::X509_WORK_CEILING),
+            resources
+                .max_x509_workspace_bytes
+                .min(crate::hard_limits::X509_WORKSPACE_BYTE_CEILING),
+        )
     }
 
     /// Account for a standalone entry point that belongs to no operation, such
@@ -2041,11 +2073,22 @@ impl CertificateSession {
     }
 
     pub(crate) fn share(&self) -> Self {
-        Self::with_account(self.work_limit, self.memory_limit, self.memory().clone())
+        Self::with_account(
+            self.work_limit,
+            self.memory_limit,
+            self.memory().clone(),
+            self.owner,
+        )
     }
 
-    fn with_account(work_limit: usize, memory_limit: usize, memory: Memory) -> Self {
+    fn with_account(
+        work_limit: usize,
+        memory_limit: usize,
+        memory: Memory,
+        owner: AccountOwner,
+    ) -> Self {
         Self {
+            owner,
             edges: VerifiedEdges::new(memory.clone()),
             parser: Parser::new(
                 Encoding::Der,
@@ -2090,6 +2133,43 @@ impl CertificateSession {
 
     pub(crate) fn read<'a>(&'a self, bytes: &'a [u8]) -> Result<Certificate<'a>, X509ChainError> {
         Certificate::read(&self.parser, bytes, 0).map_err(|error| self.error(error))
+    }
+
+    /// [`Self::read`] admitted by `query` as well: every step is charged to
+    /// the query under each ceiling it carries and to this session's X.509
+    /// work ceiling.
+    pub(crate) fn read_in<'a, Q: Work + 'a>(
+        &'a self,
+        bytes: &'a [u8],
+        query: &Q,
+    ) -> Result<Certificate<'a>, X509ChainError> {
+        use structured_pkix::{Error, ErrorCode};
+        const FIELD: &str = "certificate";
+        let encoding = |error: structured_asn1::Error| {
+            self.error(Error::new(
+                ErrorCode::Encoding(error.code()),
+                FIELD,
+                error.offset(),
+            ))
+        };
+        let mut reader = query
+            .read_source(&self.parser, bytes, 0, Encoding::Der, 0)
+            .map_err(encoding)?;
+        let element = reader
+            .next_element()
+            .map_err(encoding)?
+            .ok_or_else(|| self.error(Error::new(ErrorCode::MissingField, FIELD, 0)))?;
+        let certificate =
+            Certificate::read_element(&reader, &element).map_err(|error| self.error(error))?;
+        // RFC 5280 4.1: the input is exactly one certificate.
+        if !reader.is_empty() {
+            return Err(self.error(Error::new(
+                ErrorCode::TrailingData,
+                FIELD,
+                element.span().end(),
+            )));
+        }
+        Ok(certificate)
     }
 
     /// Structural RSA or EC public key of a standalone SPKI, read with this
@@ -2359,7 +2439,8 @@ impl CertificateSession {
         error: &structured_pkix::Error,
     ) -> Option<PolicyViolation> {
         use structured_asn1::{ErrorCode, Limit};
-        if !error.is_resource() {
+        // A query's spent allowance is not the operation policy's to report.
+        if !error.is_resource() || self.owner == AccountOwner::Query {
             return None;
         }
         let memory = matches!(
@@ -3053,6 +3134,7 @@ mod tests {
             10_000,
             4096,
             Memory::new(Arc::new(MemoryAccount::new(4096, 100_000))),
+            AccountOwner::Operation,
         );
         let target = CertificateSession::new(&ResourcePolicy::default());
         let subject = target

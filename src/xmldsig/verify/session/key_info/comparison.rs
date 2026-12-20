@@ -2,15 +2,26 @@
 
 use super::super::super::capture::{RetainedEntryValue, RetainedMaterial};
 use super::super::{DsigError, NodeIdentity, VerifiedSession, Work};
-use super::KeyInfoOrigin;
-use crate::provider::KeyAssociation;
-use crate::xmldsig::DigestAlgorithm;
+use super::{KeyInfoOrigin, KeyInfoReading};
+use crate::policy::PolicyViolation;
+use crate::provider::{KeyAssociation, query_refusal};
 use crate::xmldsig::parse::{
-    ParseError, selector_serial, source_digest_matches, source_serial_matches,
+    ParseError, XMLDSIG_NS, selector_serial, source_digest_matches, source_serial_matches,
 };
 use crate::xmldsig::pkix::CertificateSession;
+use crate::xmldsig::{DigestAlgorithm, X509ChainError};
+use structured_asn1::memory::MemoryError;
 use structured_pkix::Certificate;
 use structured_pkix::path::EffectiveKey;
+
+#[cfg(test)]
+mod tests;
+
+/// DER framing a `SubjectPublicKeyInfo` adds around its key components
+/// (RFC 5280 4.1.2.7): the outer, algorithm and key SEQUENCEs, the algorithm
+/// OBJECT IDENTIFIER and parameters, the BIT STRING and up to four INTEGER
+/// headers, each length in at most four octets (X.690 8.1.3.5).
+const SPKI_FRAMING_BYTES: usize = 96;
 
 /// What one written `KeyInfo` entry says about a certificate. Each answer
 /// comes from the value as verification read it; none is a trust decision.
@@ -23,8 +34,9 @@ pub enum KeyInfoEntryComparison {
     Mismatch,
     /// The value cannot be compared with this certificate: a selector its
     /// syntax does not read, a digest method the provider does not support,
-    /// an SKI the certificate does not carry or a key the provider cannot
-    /// relate. This is never a mismatch.
+    /// an SKI the certificate does not carry, a key the provider cannot
+    /// relate, or any entry of a `KeyInfo` verification did not read because
+    /// the key came from elsewhere. This is never a mismatch.
     Unchecked,
     /// The entry names no certificate or key: an `X509CRL`, an extension
     /// element or an empty value the policy ignored inside `X509Data`, or a
@@ -32,30 +44,44 @@ pub enum KeyInfoEntryComparison {
     Unrelated,
 }
 
-/// A located X.509 processing failure keeps its resource cause; any other
-/// failure means the written value cannot be compared.
+/// A spent allowance keeps its resource cause; any other failure means the
+/// written value cannot be compared.
 fn settled(result: Result<bool, ParseError>) -> Result<KeyInfoEntryComparison, DsigError> {
     match result {
         Ok(true) => Ok(KeyInfoEntryComparison::Matches),
         Ok(false) => Ok(KeyInfoEntryComparison::Mismatch),
+        // The query, or one read's X.509 work ceiling, refused the step.
         Err(ParseError::Certificate(error)) if error.is_resource() => {
-            Err(ParseError::Certificate(error).into())
+            Err(query_refusal(&error).into())
+        }
+        Err(error @ ParseError::Policy(PolicyViolation::ResourceLimitExceeded { .. })) => {
+            Err(error.into())
         }
         Err(_) => Ok(KeyInfoEntryComparison::Unchecked),
     }
 }
 
-/// Read the caller's certificate within the operation's X.509 limits, its
-/// length first charged to the query.
-fn read_certificate<'s, Q: Work>(
+/// Read the caller's certificate, paid by the query under the operation's
+/// X.509 work ceiling.
+fn read_certificate<'s, Q: Work + 's>(
     session: &'s CertificateSession,
     certificate: &'s [u8],
     work: &Q,
 ) -> Result<Certificate<'s>, DsigError> {
-    work.charge_work(certificate.len() as u64)?;
     session
-        .read(certificate)
-        .map_err(|error| ParseError::from(error).into())
+        .read_in(certificate, work)
+        .map_err(|error| match error {
+            X509ChainError::Processing(error) if error.is_resource() => {
+                query_refusal(&error).into()
+            }
+            error => ParseError::from(error).into(),
+        })
+}
+
+fn not_an_entry() -> DsigError {
+    DsigError::InvalidRequest {
+        reason: "node is not an entry of the selected Signature's KeyInfo",
+    }
 }
 
 impl<W: Work> VerifiedSession<'_, '_, '_, W> {
@@ -70,14 +96,19 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
     /// issuer and serial number, as `XMLDSig` 1.1 section 4.5.4 defines them,
     /// in the operation's name syntax; `dsig11:X509Digest` the digest of its
     /// encoding; a key value its public key, compared by the operation's
-    /// provider so that two encodings of one key match. Selecting the signature,
-    /// finding the entry and every comparison charge `work`; the certificate is
-    /// read within the operation's X.509 resource limits.
+    /// provider so that two encodings of one key match. When verification did
+    /// not read the `KeyInfo`, every node inside it is
+    /// [`KeyInfoEntryComparison::Unchecked`].
+    ///
+    /// `work` pays for everything: selecting the signature, finding the entry,
+    /// reading the certificate and names, converting a key value and every
+    /// comparison, each admitted before it runs. Each certificate read also
+    /// stays within the operation's X.509 work ceiling.
     ///
     /// # Errors
     /// Returns a processing error for a foreign or unauthenticated signature,
     /// a node that is not an entry of its `KeyInfo`, a certificate that is not
-    /// DER X.509, or exhausted query work or X.509 resources.
+    /// DER X.509, or exhausted query work or storage.
     pub fn compare_key_info_entry_in<Q: Work>(
         &self,
         signature: NodeIdentity,
@@ -92,6 +123,15 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 reason: "selected Signature has no retained KeyInfo",
             });
         };
+        if retained.reading != KeyInfoReading::Read {
+            // A key from the caller or a resolver leaves KeyInfo unread, so
+            // none of its entries holds a value to compare.
+            return if self.within_key_info(signature, entry, work)? {
+                Ok(KeyInfoEntryComparison::Unchecked)
+            } else {
+                Err(not_an_entry())
+            };
+        }
         for written in &retained.entries {
             work.charge_work(1)?;
             if written.element == entry {
@@ -109,12 +149,23 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 continue;
             }
             return match &candidate.material {
-                RetainedMaterial::KeyValue(value) => match value.to_spki_der() {
-                    Ok(spki) => self.compare_key(&spki, certificate, work),
-                    // A value without its domain parameters or of an
-                    // unsupported family has no key to compare.
-                    Err(_) => Ok(KeyInfoEntryComparison::Unchecked),
-                },
+                RetainedMaterial::KeyValue(value) => {
+                    // Conversion validates the components and allocates the
+                    // DER key: both are admitted before any of it runs.
+                    let components = candidate.material.capacity()?;
+                    work.charge_work(components as u64)?;
+                    let _key_storage = work.memory().reserve(
+                        components
+                            .checked_add(SPKI_FRAMING_BYTES)
+                            .ok_or(MemoryError::CapacityOverflow)?,
+                    )?;
+                    match value.to_spki_der() {
+                        Ok(spki) => self.compare_key(&spki, certificate, work),
+                        // A value without its domain parameters or of an
+                        // unsupported family has no key to compare.
+                        Err(_) => Ok(KeyInfoEntryComparison::Unchecked),
+                    }
+                }
                 RetainedMaterial::SubjectPublicKeyInfo(spki) => {
                     self.compare_key(spki, certificate, work)
                 }
@@ -138,9 +189,26 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 return Ok(KeyInfoEntryComparison::Unrelated);
             }
         }
-        Err(DsigError::InvalidRequest {
-            reason: "node is not an entry of the selected Signature's KeyInfo",
-        })
+        Err(not_an_entry())
+    }
+
+    /// Whether `node` lies inside the `ds:KeyInfo` child of `signature`.
+    fn within_key_info<Q: Work>(
+        &self,
+        signature: NodeIdentity,
+        node: NodeIdentity,
+        work: &Q,
+    ) -> Result<bool, DsigError> {
+        let mut current = self.view.resolve_node(node)?;
+        while let Some(parent) = current.parent() {
+            work.charge_work(1)?;
+            if self.view.node_identity(parent) == signature {
+                return Ok(self.view.node_identity(current) != node
+                    && current.has_tag_name((XMLDSIG_NS, "KeyInfo")));
+            }
+            current = parent;
+        }
+        Ok(false)
     }
 
     fn compare_entry_value<Q: Work>(
@@ -150,8 +218,10 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         certificate: &[u8],
         work: &Q,
     ) -> Result<KeyInfoEntryComparison, DsigError> {
-        // Only a comparison that reads the certificate opens a session for it.
-        let session = || CertificateSession::new(&self.context.policy.resources);
+        // Only a comparison that reads the certificate opens a session for it,
+        // on the query's account.
+        let session =
+            || CertificateSession::for_query(&self.context.policy.resources, work.memory());
         match value {
             RetainedEntryValue::Certificate(index) => {
                 let RetainedMaterial::Certificate(der) = &candidates[*index].material else {
@@ -218,7 +288,8 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 let Some(algorithm) = DigestAlgorithm::from_uri(algorithm) else {
                     return Ok(KeyInfoEntryComparison::Unchecked);
                 };
-                work.charge_work(certificate.len() as u64)?;
+                // The digest charges the certificate and the written value to
+                // the session's account, which is the query's.
                 settled(source_digest_matches(
                     self.context.provider,
                     algorithm,
@@ -239,7 +310,7 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         certificate: &[u8],
         work: &Q,
     ) -> Result<KeyInfoEntryComparison, DsigError> {
-        let session = CertificateSession::new(&self.context.policy.resources);
+        let session = CertificateSession::for_query(&self.context.policy.resources, work.memory());
         let decoded = read_certificate(&session, certificate, work)?;
         let expected = EffectiveKey::standing(decoded.tbs().public_key());
         let association = crate::provider::with_actual_key(spki, work, |actual, query, charge| {

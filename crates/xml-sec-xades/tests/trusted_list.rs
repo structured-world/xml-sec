@@ -134,10 +134,17 @@ fn with_list<R>(
     document: &XmlDocument,
     check: impl FnOnce(&VerifiedSession<'_, '_, '_, Memory>, NodeIdentity) -> Result<R, Failure>,
 ) -> Result<R, Failure> {
+    with_list_under(document, verification_policy(), check)
+}
+
+/// [`with_list`] verified under `policy`.
+fn with_list_under<R>(
+    document: &XmlDocument,
+    policy: VerificationPolicy,
+    check: impl FnOnce(&VerifiedSession<'_, '_, '_, Memory>, NodeIdentity) -> Result<R, Failure>,
+) -> Result<R, Failure> {
     let resolver = resolver();
-    let context = VerifyContext::new()
-        .policy(verification_policy())
-        .key_resolver(&resolver);
+    let context = VerifyContext::new().policy(policy).key_resolver(&resolver);
     let mut outcome = None;
     with_verified_request(
         document,
@@ -242,6 +249,41 @@ fn the_enveloped_reference_alone_has_coverage_and_a_foreign_one_is_refused() -> 
         let document_root = xml.document_root(xml.snapshot(), &work)?;
         assert_eq!(document_root.element, root);
         assert_eq!(document_root.document, session.view().root());
+        Ok(())
+    })
+}
+
+#[test]
+fn a_signature_without_an_outcome_still_refuses_a_foreign_reference() -> Result<(), Failure> {
+    // When verification ends in a processing error there is no coverage to
+    // report, so the signature's own Reference reads as uncovered; a node
+    // that is no SignedInfo Reference of it is refused all the same.
+    let document = signed_list(Envelope::Enveloped)?;
+    let mut policy = verification_policy();
+    policy.resources.max_x509_work = 0;
+    with_list_under(&document, policy, |session, signature| {
+        assert!(
+            session
+                .evidence()
+                .signatures()
+                .iter()
+                .any(|entry| entry.identity() == signature && entry.result().is_err()),
+            "the operator signature ends in a processing error"
+        );
+        let xml = Document::new(session);
+        let work = account();
+        let access = Access::new(&xml, xml.snapshot(), &work);
+        let reference = child(
+            &access,
+            child(&access, signature, "SignedInfo")?,
+            "Reference",
+        )?;
+        let snapshot = xml.snapshot();
+        assert!(!xml.enveloped_coverage(snapshot, signature, reference, &work)?);
+        assert!(matches!(
+            xml.enveloped_coverage(snapshot, signature, signature, &work),
+            Err(xml_sec_xades::Error::ForeignReference)
+        ));
         Ok(())
     })
 }

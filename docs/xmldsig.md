@@ -1338,15 +1338,20 @@ value verification read: no second parse and no lookup. `entry` is a child of on
   one key match ([XMLDSig 1.1 section 4.5.4](https://www.w3.org/TR/xmldsig-core1/#sec-X509Data)).
 - `Unchecked`: the value cannot be compared, never a mismatch: a selector its syntax does not
   read, a digest method the provider does not support, an `X509SKI` against a certificate without
-  that extension, or a key the provider cannot relate.
+  that extension, a key the provider cannot relate, or any node inside a `KeyInfo` verification
+  did not read because the key came from the caller, a resolver that ignores document hints or a
+  recipient mechanism.
 - `Unrelated`: the entry names no certificate or key: an `X509CRL`, an extension element, an empty
   value `EmptyX509Values::Ignore` did not read, or a `RetrievalMethod` verification did not read.
 
 Scoped verification retains each `X509Data` entry of the document with the element the parser read
 it from, under the same reservation as the candidates. Entries read from a caller-supplied resource
-have no element in the document and are not compared. Selecting the Signature, finding the entry
-and the comparison charge `work`; the certificate is read within the operation's X.509 resource
-limits. A node outside the Signature's `KeyInfo` is refused as an invalid request.
+have no element in the document and are not compared. `work` pays for everything the comparison
+does, each step admitted before it runs: selecting the Signature, finding the entry, reading the
+certificate and names, converting a key value and comparing. Each certificate read also stays
+within the operation's `ResourcePolicy::max_x509_work`. A spent allowance is returned as that
+query's resource error, never as an answer. A node outside the Signature's `KeyInfo` is refused as
+an invalid request.
 
 ## RSA-PSS Parameters
 

@@ -22,6 +22,35 @@ fn names_key_or_ski(namespace: Option<&str>, local_name: &str) -> bool {
 }
 
 impl<W: Work> Document<'_, '_, '_, '_, W> {
+    /// Whether `node` is a `ds:Reference` of the `ds:SignedInfo` of
+    /// `signature`, read from the document alone.
+    fn is_signed_info_reference<Q: Work>(
+        &self,
+        signature: NodeIdentity,
+        node: NodeIdentity,
+        execution: &Q,
+    ) -> Result<bool, Error> {
+        let named = |node, expected: &str| {
+            extension::inspect_node(self.session.view(), node, execution, |view| {
+                matches!(
+                    view,
+                    NodeView::Element {
+                        namespace: Some(DS),
+                        local_name,
+                    } if local_name == expected
+                )
+            })
+        };
+        if !named(node, "Reference")? {
+            return Ok(false);
+        }
+        let Some(signed_info) = self.parent(node, execution)? else {
+            return Ok(false);
+        };
+        Ok(named(signed_info, "SignedInfo")?
+            && self.parent(signed_info, execution)? == Some(signature))
+    }
+
     /// The Signature whose `KeyInfo` holds `node`: its nearest `ds:Signature`
     /// ancestor, which the session checks is authenticated.
     fn owning_signature<Q: Work>(
@@ -74,7 +103,13 @@ impl<W: Work> ProfileXml for Document<'_, '_, '_, '_, W> {
     ) -> Result<bool, Error> {
         self.check(snapshot)?;
         let Some(result) = self.outcome(signature, execution)? else {
-            return Ok(false);
+            // A processing error left no coverage to report, but only this
+            // signature's own Reference reads as uncovered.
+            return if self.is_signed_info_reference(signature, reference, execution)? {
+                Ok(false)
+            } else {
+                Err(Error::ForeignReference)
+            };
         };
         for verified in &result.signed_info_references {
             execution.charge_work(1)?;

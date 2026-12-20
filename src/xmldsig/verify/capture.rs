@@ -81,7 +81,7 @@ pub(super) enum RetainedMaterial {
 
 impl RetainedMaterial {
     /// Heap bytes this material keeps alive.
-    fn capacity(&self) -> Result<usize, MemoryError> {
+    pub(super) fn capacity(&self) -> Result<usize, MemoryError> {
         fn sum(sizes: &[usize]) -> Result<usize, MemoryError> {
             sizes.iter().try_fold(0usize, |total, size| {
                 total
