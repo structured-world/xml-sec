@@ -262,13 +262,14 @@ fn fixture_file_count_matches_expected() {
         // their provenance note. Upstream's signature-context vectors add one
         // for each of twelve methods, the document with two contexts, and the
         // Ed25519ctx one without its required context.
-        // The PTB calibration certificate adds its unsigned and signed forms.
+        // The PTB calibration certificate adds its unsigned and signed forms,
+        // and the DCC schema copy its four schemas and their SOURCES listing.
         // The first-key-wins vector adds its signature, template, certificate
         // and key; the absent DigestInfo parameters vectors add two signatures.
         // The EdDSA, ML-DSA and SLH-DSA signatures without a context add 13
         // signatures and their templates, the two DEREncodedKeyValue ones
         // theirs, and two templates sign with a context.
-        ("xmldsig", 454),
+        ("xmldsig", 459),
         ("saml", 2),
         // Complete Merlin, Phaos and Aleksey snapshots, plus shared XDH keys.
         // Agreement recipes additionally need all 66 EC and 12 DHX key files.
