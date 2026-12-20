@@ -324,6 +324,56 @@ fn a_query_without_storage_cannot_fund_key_conversion_or_name_reading() -> Resul
 }
 
 #[test]
+fn a_digest_the_query_execution_cannot_afford_is_refused() -> Result<(), Failure> {
+    // A query execution can carry a tighter work ceiling than the account it
+    // shares. Finding the digest entry fits that ceiling; hashing the whole
+    // certificate does not, so the comparison is refused instead of being
+    // paid only by the account.
+    use structured_asn1::{Encoding, Limits, Parser, memory::Work as _};
+    let document = naming_the_signer()?;
+    let certificate = signer()?;
+    let entry = id(&document, "digest")?;
+    let resolver = DefaultKeyResolver::default();
+    let context = VerifyContext::new()
+        .policy(cryptographic_only())
+        .key_resolver(&resolver);
+    let parser = Parser::new(
+        Encoding::Der,
+        Limits {
+            max_work: 256,
+            ..Limits::default()
+        },
+        account(),
+    );
+    let reader = parser.read(&[], 0)?;
+    let execution = reader.execution();
+    assert!(
+        (certificate.len() as u64) > execution.work_remaining() as u64,
+        "the execution cannot afford hashing the certificate"
+    );
+    with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &account(),
+        |session| {
+            let signature = session.evidence().signatures()[0].identity();
+            let refused =
+                session.compare_key_info_entry_in(signature, entry, &certificate, &execution);
+            assert!(
+                matches!(
+                    refused,
+                    Err(DsigError::SharedExecution(MemoryError::WorkExceeded))
+                ),
+                "an unaffordable digest answered {refused:?}"
+            );
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
 fn entries_of_a_key_info_verification_did_not_read_are_unchecked() -> Result<(), Failure> {
     // A caller-supplied key leaves KeyInfo unread, so its entries carry no
     // value verification read: each is unchecked, never an error. A node

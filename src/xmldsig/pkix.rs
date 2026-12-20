@@ -366,10 +366,10 @@ fn zero_escape() -> X509ChainError {
 
 /// `text` in `syntax` as the RFC 4514 text the strict reader takes, or the
 /// original when it does not read in that syntax.
-fn surface_name_text<'a>(
+fn surface_name_text<'a, W: Work>(
     text: &'a str,
     syntax: crate::policy::X509NameSyntax,
-    memory: &Memory,
+    execution: &W,
 ) -> Result<XmlNameText<'a>, X509ChainError> {
     let fail = |reason| {
         X509ChainError::Processing(structured_pkix::Error::resource(reason, "name.selector", 0))
@@ -381,18 +381,21 @@ fn surface_name_text<'a>(
         .checked_mul(8)
         .and_then(|work| work.checked_add(1))
         .ok_or_else(|| fail(MemoryError::WorkExceeded))?;
-    memory.charge_work(work).map_err(fail)?;
+    execution.charge_work(work).map_err(fail)?;
     if !surface_name_pieces(text, syntax, |_| Ok(()))? {
         return Ok(XmlNameText::Borrowed(text));
     }
-    let mut output = memory.string();
+    let mut output = execution.memory().string();
     surface_name_pieces(text, syntax, |piece| {
         output.try_push_str(piece).map_err(fail)
     })?;
     Ok(XmlNameText::Rewritten(output))
 }
 
-fn xml_name_text<'a>(text: &'a str, memory: &Memory) -> Result<XmlNameText<'a>, X509ChainError> {
+fn xml_name_text<'a, W: Work>(
+    text: &'a str,
+    execution: &W,
+) -> Result<XmlNameText<'a>, X509ChainError> {
     // XMLDSig 1.1 4.5.4.1 recommends RFC 4514, rather than requiring strict
     // lexical input. Preserve existing XML formatting tolerance here; the
     // shared codec remains strict and owns all DN value/equality semantics.
@@ -404,11 +407,11 @@ fn xml_name_text<'a>(text: &'a str, memory: &Memory) -> Result<XmlNameText<'a>, 
         .checked_mul(12)
         .and_then(|work| work.checked_add(1))
         .ok_or_else(|| fail(MemoryError::WorkExceeded))?;
-    memory.charge_work(work).map_err(fail)?;
+    execution.charge_work(work).map_err(fail)?;
     if !xml_name_pieces(text, |_| Ok(()))? {
         return Ok(XmlNameText::Borrowed(text));
     }
-    let mut output = memory.string();
+    let mut output = execution.memory().string();
     xml_name_pieces(text, |piece| output.try_push_str(piece).map_err(fail))?;
     Ok(XmlNameText::Rewritten(output))
 }
@@ -461,19 +464,27 @@ impl CertificateSession {
         text: &str,
         syntax: crate::policy::X509NameSyntax,
     ) -> Result<structured_pkix::name::Selector, X509ChainError> {
+        self.selector_in(text, syntax, self.memory())
+    }
+
+    /// [`Self::selector`] with the XML text adaptation admitted by `query`.
+    /// The strict reader itself charges the query's account.
+    pub(crate) fn selector_in<Q: Work>(
+        &self,
+        text: &str,
+        syntax: crate::policy::X509NameSyntax,
+        query: &Q,
+    ) -> Result<structured_pkix::name::Selector, X509ChainError> {
         let normalize = |error| match error {
             X509ChainError::Processing(error) => self.error(error),
             error => error,
         };
-        let surface = surface_name_text(text, syntax, self.memory()).map_err(normalize)?;
-        let text = xml_name_text(
-            surface.text(self.memory()).map_err(normalize)?,
-            self.memory(),
-        )
-        .map_err(normalize)?;
+        let surface = surface_name_text(text, syntax, query).map_err(normalize)?;
+        let text = xml_name_text(surface.text(query.memory()).map_err(normalize)?, query)
+            .map_err(normalize)?;
         structured_pkix::name::Selector::parse(
-            text.text(self.memory()).map_err(normalize)?,
-            self.memory(),
+            text.text(query.memory()).map_err(normalize)?,
+            query.memory(),
         )
         .map_err(|error| self.error(error))
     }

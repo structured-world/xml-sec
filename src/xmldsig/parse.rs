@@ -3737,14 +3737,14 @@ pub(crate) fn x509_certificate_matches_any_selector(
     }
     let mut issuer_serial_match = false;
     for (issuer, serial) in &info.issuer_serials {
-        let serial = selector_serial(serial, certificates)?;
+        let serial = selector_serial(serial, certificates, certificates.memory())?;
         let selector = certificates
             .selector(issuer, info.name_syntax)
             .map_err(ParseError::from)?;
         issuer_serial_match |= selector
             .matches_name(decoded.tbs().issuer(), certificates.memory())
             .map_err(|error| certificates.parse_failure(error))?
-            && source_serial_matches(&serial, &decoded, certificates)?;
+            && source_serial_matches(&serial, &decoded, certificates, certificates.memory())?;
     }
     let mut ski_match = false;
     for ski in &info.skis {
@@ -3892,13 +3892,13 @@ pub(crate) fn x509_selector_categories_match_candidates<'a>(
 
     let mut issuer_serial_match = true;
     for (issuer, serial) in &info.issuer_serials {
-        let serial = selector_serial(serial, certificates)?;
+        let serial = selector_serial(serial, certificates, certificates.memory())?;
         let selector = certificates
             .selector(issuer, info.name_syntax)
             .map_err(ParseError::from)?;
         let mut matched = false;
         for certificate in &decoded {
-            if source_serial_matches(&serial, certificate, certificates)?
+            if source_serial_matches(&serial, certificate, certificates, certificates.memory())?
                 && selector
                     .matches_name(certificate.tbs().issuer(), certificates.memory())
                     .map_err(|error| certificates.parse_failure(error))?
@@ -3956,9 +3956,11 @@ fn distinguished_names_equal(left: &str, right: &str) -> bool {
         .expect("supported test names")
 }
 
-pub(crate) fn selector_serial(
+/// The serial number `serial` writes, its reading admitted by `execution`.
+pub(crate) fn selector_serial<Q: structured_asn1::memory::Work>(
     serial: &str,
     session: &super::pkix::CertificateSession,
+    execution: &Q,
 ) -> Result<[u8; MAX_X509_SERIAL_NUMBER_BYTES], ParseError> {
     let work = (serial.len() as u64)
         .checked_mul(3)
@@ -3974,7 +3976,7 @@ pub(crate) fn selector_serial(
                 0,
             ))
         })?;
-    session.memory().charge_work(work).map_err(|reason| {
+    execution.charge_work(work).map_err(|reason| {
         session.parse_failure(structured_pkix::Error::resource(
             reason,
             "certificate.serial_selector",
@@ -3988,10 +3990,13 @@ pub(crate) fn selector_serial(
     })
 }
 
-pub(crate) fn source_serial_matches(
+/// Whether `certificate` carries the serial number `expected`, the comparison
+/// admitted by `execution`.
+pub(crate) fn source_serial_matches<Q: structured_asn1::memory::Work>(
     expected: &[u8; MAX_X509_SERIAL_NUMBER_BYTES],
     certificate: &structured_pkix::Certificate<'_>,
     session: &super::pkix::CertificateSession,
+    execution: &Q,
 ) -> Result<bool, ParseError> {
     let bytes = certificate.tbs().serial().as_bytes();
     if bytes.first().is_none_or(|first| first & 0x80 != 0) {
@@ -4001,8 +4006,7 @@ pub(crate) fn source_serial_matches(
     if bytes.len() > expected.len() {
         return Ok(false);
     }
-    session
-        .memory()
+    execution
         .charge_work(expected.len() as u64 + bytes.len() as u64)
         .map_err(|reason| {
             session.parse_failure(structured_pkix::Error::resource(
@@ -4051,6 +4055,26 @@ pub(crate) fn source_digest_matches(
     expected: &[u8],
     session: &super::pkix::CertificateSession,
 ) -> Result<bool, ParseError> {
+    source_digest_matches_in(
+        provider,
+        algorithm,
+        source,
+        expected,
+        session,
+        session.memory(),
+    )
+}
+
+/// [`source_digest_matches`] with the digest admitted by `query`, under every
+/// ceiling it carries, before any byte is hashed.
+pub(crate) fn source_digest_matches_in<Q: structured_asn1::memory::Work>(
+    provider: &dyn crate::provider::CryptoProvider,
+    algorithm: DigestAlgorithm,
+    source: &[u8],
+    expected: &[u8],
+    session: &super::pkix::CertificateSession,
+    query: &Q,
+) -> Result<bool, ParseError> {
     if !provider.supports(crate::provider::ProviderCapability::Digest(algorithm)) {
         return Err(ParseError::Provider(
             crate::provider::ProviderError::Unsupported {
@@ -4069,13 +4093,12 @@ pub(crate) fn source_digest_matches(
             0,
         ))
     };
-    session
-        .memory()
+    query
         .charge_work(source.len() as u64 + expected.len() as u64)
         .map_err(resource)?;
     // Opaque custom-provider internals remain that provider's admitted-work
     // responsibility; the state and the inline output are admitted here.
-    let actual = compute_digest_with_provider(provider, algorithm, source, session.memory())
+    let actual = compute_digest_with_provider(provider, algorithm, source, query.memory())
         .map_err(|error| selector_digest_error(error, resource))?;
     Ok(constant_time_eq(&actual, expected))
 }

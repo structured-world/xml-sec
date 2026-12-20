@@ -6,7 +6,7 @@ use super::{KeyInfoOrigin, KeyInfoReading};
 use crate::policy::PolicyViolation;
 use crate::provider::{KeyAssociation, query_refusal};
 use crate::xmldsig::parse::{
-    ParseError, XMLDSIG_NS, selector_serial, source_digest_matches, source_serial_matches,
+    ParseError, XMLDSIG_NS, selector_serial, source_digest_matches_in, source_serial_matches,
 };
 use crate::xmldsig::pkix::CertificateSession;
 use crate::xmldsig::{DigestAlgorithm, X509ChainError};
@@ -238,9 +238,9 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 let session = session();
                 let decoded = read_certificate(&session, certificate, work)?;
                 settled((|| {
-                    let selector = session.selector(name, *syntax)?;
+                    let selector = session.selector_in(name, *syntax, work)?;
                     selector
-                        .matches_name(decoded.tbs().subject(), session.memory())
+                        .matches_name(decoded.tbs().subject(), work)
                         .map_err(|error| session.parse_failure(error))
                 })())
             }
@@ -252,11 +252,11 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 let session = session();
                 let decoded = read_certificate(&session, certificate, work)?;
                 settled((|| {
-                    let serial = selector_serial(serial, &session)?;
-                    let selector = session.selector(issuer, *syntax)?;
-                    Ok(source_serial_matches(&serial, &decoded, &session)?
+                    let serial = selector_serial(serial, &session, work)?;
+                    let selector = session.selector_in(issuer, *syntax, work)?;
+                    Ok(source_serial_matches(&serial, &decoded, &session, work)?
                         && selector
-                            .matches_name(decoded.tbs().issuer(), session.memory())
+                            .matches_name(decoded.tbs().issuer(), work)
                             .map_err(|error| session.parse_failure(error))?)
                 })())
             }
@@ -266,7 +266,7 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 let identifier = decoded
                     .tbs()
                     .extensions()
-                    .subject_key_identifier(session.memory())
+                    .subject_key_identifier(work)
                     .map_err(|error| session.parse_failure(error));
                 match identifier {
                     // XMLDSig 1.1 section 4.5.4: X509SKI is the value of the
@@ -288,14 +288,13 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 let Some(algorithm) = DigestAlgorithm::from_uri(algorithm) else {
                     return Ok(KeyInfoEntryComparison::Unchecked);
                 };
-                // The digest charges the certificate and the written value to
-                // the session's account, which is the query's.
-                settled(source_digest_matches(
+                settled(source_digest_matches_in(
                     self.context.provider,
                     algorithm,
                     certificate,
                     value,
                     &session(),
+                    work,
                 ))
             }
             RetainedEntryValue::Crl => Ok(KeyInfoEntryComparison::Unrelated),
