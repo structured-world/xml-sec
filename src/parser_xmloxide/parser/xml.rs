@@ -280,6 +280,12 @@ pub(crate) struct XmlParser<'a, S: NameStorage = Native, T: Tree<S> = Document<S
     expansion_size: usize,
     /// Current nesting depth of general entity expansion (0 = document level).
     entity_depth: u32,
+    /// Whether the input is source text, whose line ends XML 1.0 section 2.11
+    /// normalizes: the document or an external entity. An internal entity's
+    /// replacement text is not: its literal line ends were normalized as its
+    /// character references were expanded, and a CR a reference produced
+    /// stays CR.
+    source_line_ends: bool,
     /// The policy limits, when no pass before the parser enforced them.
     limits: Option<LimitCounter<S>>,
     /// An empty attribute list the tree handed back, for the next start tag.
@@ -349,6 +355,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
             input_size: input.len(),
             expansion_size: 0,
             entity_depth: 0,
+            source_line_ends: true,
             limits: None,
             attributes: None,
         })
@@ -1263,8 +1270,14 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
                 } else {
                     None
                 };
-                // Append text with CR normalization if needed (XML 1.0 §2.11)
-                super::input::append_normalized_line_ends(self.storage, &mut text, chunk)?;
+                // Source text normalizes its line ends (XML 1.0 §2.11); an
+                // internal entity's replacement text is kept as expanded.
+                if self.source_line_ends {
+                    self.storage.append_line_normalized(&mut text, chunk)?;
+                } else {
+                    self.storage.charge(chunk.len())?;
+                    self.storage.append(&mut text, chunk)?;
+                }
                 // chunk borrow released — safe to mutably borrow self.input
                 self.input.advance_counting_lines(safe_len)?;
                 if let Some(bad) = bad_char {
@@ -1368,6 +1381,15 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
             self.input.entity_expansions += 1;
             self.input.check_entity_expansions()?;
         }
+        // An external entity's text is source text; an internal entity's
+        // replacement text already had its literal line ends normalized.
+        let source_line_ends = !matches!(
+            declaration,
+            Some(crate::parser_xmloxide::validation::dtd::EntityDecl {
+                kind: EntityKind::Internal(_),
+                ..
+            })
+        );
         let replacement: Option<S::Text> =
             if let Some(crate::parser_xmloxide::validation::dtd::EntityDecl {
                 kind: EntityKind::Internal(raw),
@@ -1443,7 +1465,20 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         if replacement.is_empty() {
             return Ok(());
         }
+        self.include_replacement(name, &replacement, source_line_ends, ref_id, range)
+    }
 
+    /// Includes an entity's non-empty replacement text under `ref_id` (XML 1.0
+    /// §4.4.2); `source_line_ends` tells whether it is source text whose line
+    /// ends are still to be normalized.
+    fn include_replacement(
+        &mut self,
+        name: &str,
+        replacement: &str,
+        source_line_ends: bool,
+        ref_id: T::Node,
+        range: Range<usize>,
+    ) -> Result<(), ParseError<S>> {
         // Amplification guard (matches libxml2's max amplification factor).
         self.expansion_size += replacement.len();
         if self.expansion_size > self.input_size.saturating_mul(DEFAULT_MAX_AMPLIFICATION) {
@@ -1454,12 +1489,20 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
 
         self.storage.charge(replacement.len())?;
         if replacement.bytes().any(|byte| byte == b'<' || byte == b'&') {
-            self.parse_replacement_as_content(name, &replacement, ref_id, range)?;
-            return Ok(());
+            return self.parse_replacement_as_content(
+                name,
+                replacement,
+                source_line_ends,
+                ref_id,
+                range,
+            );
         }
         // Fast path: plain character data, without markup or references.
-        let mut content = self.storage.text("")?;
-        super::input::append_normalized_line_ends(self.storage, &mut content, &replacement)?;
+        let content = if source_line_ends {
+            self.storage.line_normalized_text(replacement)?
+        } else {
+            self.storage.text(replacement)?
+        };
         self.doc.base().push(
             ref_id,
             NodeKind::Text { content },
@@ -1482,6 +1525,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         &mut self,
         entity_name: &str,
         replacement: &str,
+        source_line_ends: bool,
         ref_id: T::Node,
         range: Range<usize>,
     ) -> Result<(), ParseError<S>> {
@@ -1500,6 +1544,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         let mut sub = XmlParser::with_tree(replacement, &self.options, self.storage, tree)?;
         sub.input.inherit_entity_resolver(&self.input);
         sub.entity_depth = self.entity_depth + 1;
+        sub.source_line_ends = source_line_ends;
         sub.input_size = self.input_size;
         sub.expansion_size = self.expansion_size;
         // Inherit the element nesting depth so total depth across entity
@@ -1684,11 +1729,21 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
     // --- Comments ---
     // See XML 1.0 §2.5: [15] Comment
 
+    /// Stores text read from this parser's input: line ends normalized when the
+    /// input is source text (XML 1.0 section 2.11), as read otherwise.
+    fn input_text(&self, text: &str) -> Result<S::Text, ParseError<S>> {
+        Ok(if self.source_line_ends {
+            self.storage.line_normalized_text(text)?
+        } else {
+            self.storage.text(text)?
+        })
+    }
+
     fn parse_comment(&mut self, parent: T::Node) -> Result<(), ParseError<S>> {
         let start = self.input.pos();
         let content = parse_comment_content(&mut self.input)?;
         self.limit(LimitCounter::node)?;
-        let content = self.storage.text(content)?;
+        let content = self.input_text(content)?;
         self.doc.push(
             parent,
             NodeKind::Comment { content },
@@ -1704,7 +1759,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         let start = self.input.pos();
         let content = parse_cdata_content(&mut self.input)?;
         self.limit(LimitCounter::character_data)?;
-        let content = self.storage.text(content)?;
+        let content = self.input_text(content)?;
         self.doc.push(
             parent,
             NodeKind::CData { content },
@@ -1722,7 +1777,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         self.limit(LimitCounter::node)?;
         let instruction = NodeKind::ProcessingInstruction {
             target: self.storage.text(target)?,
-            data: self.storage.optional_text(data)?,
+            data: data.map(|data| self.input_text(data)).transpose()?,
         };
         self.doc
             .push(parent, instruction, Span::source(start..self.input.pos()))?;

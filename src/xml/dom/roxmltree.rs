@@ -297,12 +297,12 @@ impl<'input, S: Storage, P: Storage> backend::Tree<'input, S> for Semantic<'inpu
     fn comment(
         &mut self,
         parent: NodeId,
-        text: &'input str,
+        text: backend::StringStorage<'input, S>,
         range: core::ops::Range<usize>,
     ) -> Result<(), backend::Error<S::Text>> {
         let result = self.leaf(
             parent,
-            |storage| Ok(NodeKind::Comment(storage.text(text)?)),
+            |storage| Ok(NodeKind::Comment(owned_text(text, storage)?)),
             range,
         );
         self.stop(result)
@@ -311,15 +311,16 @@ impl<'input, S: Storage, P: Storage> backend::Tree<'input, S> for Semantic<'inpu
     fn processing_instruction(
         &mut self,
         parent: NodeId,
-        pi: backend::PI<'input>,
+        target: &'input str,
+        value: Option<backend::StringStorage<'input, S>>,
         range: core::ops::Range<usize>,
     ) -> Result<(), backend::Error<S::Text>> {
         let result = self.leaf(
             parent,
             |storage| {
                 Ok(NodeKind::PI {
-                    target: storage.text(pi.target)?,
-                    value: storage.optional_text(pi.value)?,
+                    target: storage.text(target)?,
+                    value: value.map(|value| owned_text(value, storage)).transpose()?,
                 })
             },
             range,

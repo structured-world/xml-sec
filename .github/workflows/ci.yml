@@ -459,8 +459,9 @@ jobs:
         uses: ./.github/actions/apt-packages
         with:
           packages: autoconf automake build-essential curl libltdl-dev libssl-dev libtool libxml2-dev libxml2-utils libxslt1-dev perl pkg-config
-      # The DCC corpus follows the schema PTB publishes when the job runs.
-      - name: Check the DCC corpus against the current PTB schema
+      # Against the committed copy of the PTB schema, without network access;
+      # the upstream drift job reports a newer schema PTB publishes.
+      - name: Check the DCC corpus against the PTB schema
         run: cargo run --quiet -p xml-sec-tools -- dcc-schema
       - name: Build the libxmlsec1 oracle from the checked-out source
         env:

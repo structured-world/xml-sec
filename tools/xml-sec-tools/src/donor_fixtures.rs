@@ -190,7 +190,7 @@ pub(crate) fn donor_path(relative: &str) -> Result<String, String> {
 }
 
 /// A fresh hidden name beside `target` for staging or backup.
-fn beside(target: &Path, purpose: &str) -> Result<PathBuf, String> {
+pub(crate) fn beside(target: &Path, purpose: &str) -> Result<PathBuf, String> {
     let parent = target.parent().ok_or("a fixture target has a parent")?;
     let name = target
         .file_name()
@@ -210,11 +210,12 @@ fn beside(target: &Path, purpose: &str) -> Result<PathBuf, String> {
     candidate.ok_or_else(|| format!("no free staging name beside {}", target.display()))
 }
 
-fn remove(path: &Path) -> Result<(), String> {
+pub(crate) fn remove(path: &Path) -> Result<(), String> {
     let kind = std::fs::symlink_metadata(path)
         .map_err(|error| error.to_string())?
         .file_type();
     let removed = if kind.is_dir() {
+        allow_removal(path)?;
         std::fs::remove_dir_all(path)
     } else {
         std::fs::remove_file(path)
@@ -222,8 +223,83 @@ fn remove(path: &Path) -> Result<(), String> {
     removed.map_err(|error| format!("remove {}: {error}", path.display()))
 }
 
+/// Grants the owner write access to `directory` and every directory below it,
+/// which removing their entries needs; symbolic links are not followed.
+fn allow_removal(directory: &Path) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", directory.display());
+    let mut permissions = std::fs::metadata(directory).map_err(failed)?.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(permissions.mode() | 0o700);
+    }
+    #[cfg(not(unix))]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(directory, permissions).map_err(failed)?;
+    for entry in std::fs::read_dir(directory).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        if entry.file_type().map_err(failed)?.is_dir() {
+            allow_removal(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves the backup of an absent `target` back: a swap interrupted after the
+/// target was moved aside and before its replacement was moved in leaves only
+/// that backup, and the target is the previous copy again. More than one
+/// backup of an absent target is refused rather than guessed between.
+pub(crate) fn recover(target: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(target).is_ok() {
+        return Ok(());
+    }
+    let parent = target.parent().ok_or("a fixture target has a parent")?;
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let prefix = format!(".{name}.backup.");
+    let unreadable = |error: std::io::Error| format!("{}: {error}", parent.display());
+    let mut backups = Vec::new();
+    match std::fs::read_dir(parent) {
+        Ok(listing) => {
+            for entry in listing {
+                let entry = entry.map_err(unreadable)?;
+                if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    backups.push(entry.path());
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(unreadable(error)),
+    }
+    match backups.as_slice() {
+        [] => Ok(()),
+        [backup] => std::fs::rename(backup, target).map_err(|error| {
+            format!(
+                "restore {} from {}: {error}",
+                target.display(),
+                backup.display()
+            )
+        }),
+        _ => {
+            backups.sort();
+            let names: Vec<String> = backups
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            Err(format!(
+                "{} is absent and has several backups: {}",
+                target.display(),
+                names.join(", ")
+            ))
+        }
+    }
+}
+
 /// Swaps `replacement` in for `target`; on failure the previous target is restored.
 pub(crate) fn replace(replacement: &Path, target: &Path) -> Result<(), String> {
+    recover(target)?;
     let backup = if std::fs::symlink_metadata(target).is_ok() {
         let backup = beside(target, "backup")?;
         if let Err(error) = std::fs::rename(target, &backup) {
@@ -235,7 +311,15 @@ pub(crate) fn replace(replacement: &Path, target: &Path) -> Result<(), String> {
         None
     };
     match std::fs::rename(replacement, target) {
-        Ok(()) => backup.map_or(Ok(()), |backup| remove(&backup)),
+        Ok(()) => backup.map_or(Ok(()), |backup| {
+            remove(&backup).map_err(|error| {
+                format!(
+                    "installed {}, but its previous copy stays at {}: {error}",
+                    target.display(),
+                    backup.display()
+                )
+            })
+        }),
         Err(error) => {
             remove(replacement)?;
             if let Some(backup) = backup {

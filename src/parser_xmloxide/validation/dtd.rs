@@ -2421,11 +2421,7 @@ pub(crate) fn expand_char_refs_only<S: Storage>(
     let mut literal_start = 0;
     while i < bytes.len() {
         if bytes[i] == b'&' && i + 1 < bytes.len() && bytes[i + 1] == b'#' {
-            crate::parser_xmloxide::parser::input::append_normalized_line_ends(
-                storage,
-                &mut result,
-                &value[literal_start..i],
-            )?;
+            storage.append_line_normalized(&mut result, &value[literal_start..i])?;
             i += 2;
             let char_val = if i < bytes.len() && bytes[i] == b'x' {
                 i += 1;
@@ -2456,11 +2452,7 @@ pub(crate) fn expand_char_refs_only<S: Storage>(
             i += 1;
         }
     }
-    crate::parser_xmloxide::parser::input::append_normalized_line_ends(
-        storage,
-        &mut result,
-        &value[literal_start..],
-    )?;
+    storage.append_line_normalized(&mut result, &value[literal_start..])?;
     Ok(result)
 }
 
