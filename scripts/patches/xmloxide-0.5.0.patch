@@ -138,7 +138,7 @@
 +}
 --- a/xmloxide/src/parser/input.rs
 +++ b/xmloxide/src/parser/input.rs
-@@ -19,10 +19,99 @@
+@@ -19,10 +19,73 @@
  //!
  //! No external entity loading is performed (immune to XXE).
  
@@ -212,36 +212,10 @@
 +    }
 +    storage.append(output, &text[start..])
 +}
-+
-+pub(crate) fn append_normalized_line_ends<S: Storage>(
-+    storage: S,
-+    output: &mut S::Text,
-+    text: &str,
-+) -> Result<(), crate::xml::dom::ParseError> {
-+    // XML 1.0 Fifth Edition §2.11: normalize source CRLF/lone CR before
-+    // character-reference expansion, not characters produced by a reference.
-+    // https://www.w3.org/TR/2008/REC-xml-20081126/#sec-line-ends
-+    storage.charge(text.len())?;
-+    let bytes = text.as_bytes();
-+    let mut start = 0;
-+    let mut index = 0;
-+    while index < bytes.len() {
-+        if bytes[index] == b'\r' {
-+            storage.append(output, &text[start..index])?;
-+            storage.append(output, "\n")?;
-+            if bytes.get(index + 1) == Some(&b'\n') {
-+                index += 1;
-+            }
-+            start = index + 1;
-+        }
-+        index += 1;
-+    }
-+    storage.append(output, &text[start..])
-+}
  
  // -------------------------------------------------------------------------
  // Security defaults
-@@ -93,9 +182,22 @@
+@@ -93,9 +156,22 @@
  ///
  /// Covers the ASCII subset of XML 1.0 §2.3 `[4a]`: `[A-Za-z0-9_:.-]`.
  fn is_ascii_name_char(b: u8) -> bool {
@@ -265,7 +239,7 @@
  /// Matches one of the five XML builtin entity references at the byte level.
  ///
  /// Given bytes starting after `&`, returns `(replacement_char, bytes_to_skip)`
-@@ -177,26 +279,6 @@
+@@ -177,26 +253,6 @@
      }
  }
  
@@ -292,7 +266,7 @@
  /// Validates that a name is a legal `QName` per Namespaces in XML 1.0 §4.
  ///
  /// A `QName` has at most one colon, and neither prefix nor local part may be
-@@ -228,22 +310,6 @@
+@@ -228,22 +284,6 @@
      )
  }
  
@@ -315,7 +289,7 @@
  // -------------------------------------------------------------------------
  // Position checkpointing (for backtracking)
  // -------------------------------------------------------------------------
-@@ -266,25 +332,25 @@
+@@ -266,25 +306,25 @@
  // ParserInput
  // -------------------------------------------------------------------------
  
@@ -351,7 +325,7 @@
      /// Current byte offset in `input`.
      pos: usize,
  
-@@ -313,16 +379,11 @@
+@@ -313,16 +353,11 @@
      recover: bool,
  
      /// Accumulated diagnostics (warnings and recoverable errors).
@@ -370,7 +344,7 @@
  
      /// Whether the DTD internal subset contained parameter entity references.
      /// Per XML 1.0 §4.1 WFC: Entity Declared, undeclared entity references
-@@ -336,10 +397,6 @@
+@@ -336,10 +371,6 @@
      /// external DTD subset that was not read.
      pub(crate) has_external_dtd: bool,
  
@@ -381,7 +355,7 @@
      /// Optional callback for resolving external entities.
      entity_resolver: Option<EntityResolver>,
  }
-@@ -347,8 +404,30 @@
+@@ -347,8 +378,30 @@
  impl<'a> ParserInput<'a> {
      /// Creates a new `ParserInput` from a UTF-8 string with default limits.
      pub fn new(input: &'a str) -> Self {
@@ -413,7 +387,7 @@
              pos: 0,
              line: 1,
              column: 1,
-@@ -358,19 +437,12 @@
+@@ -358,19 +411,12 @@
              entity_expansions: 0,
              max_entity_expansions: DEFAULT_MAX_ENTITY_EXPANSIONS,
              recover: false,
@@ -436,7 +410,7 @@
      }
  
      /// Sets the maximum nesting depth.
-@@ -398,13 +470,32 @@
+@@ -398,13 +444,32 @@
          self.recover
      }
  
@@ -471,7 +445,7 @@
                  "maximum nesting depth exceeded ({})",
                  self.max_depth
              )));
-@@ -455,10 +546,16 @@
+@@ -455,10 +520,16 @@
          self.pos
      }
  
@@ -489,7 +463,7 @@
          &self.input[start..end]
      }
  
-@@ -528,7 +625,7 @@
+@@ -528,7 +599,7 @@
          if remaining.len() < len {
              return None;
          }
@@ -498,7 +472,7 @@
              .ok()
              .and_then(|s| s.chars().next())
      }
-@@ -537,9 +634,10 @@
+@@ -537,9 +608,10 @@
  
      /// Advances the position by `count` bytes, updating line/column.
      #[inline]
@@ -510,7 +484,7 @@
              if self.pos < self.input.len() {
                  if self.input[self.pos] == b'\n' {
                      self.line += 1;
-@@ -549,15 +647,16 @@
+@@ -549,15 +621,16 @@
                  }
                  self.pos += 1;
              }
@@ -530,7 +504,7 @@
          if ch == '\n' {
              self.line += 1;
              self.column = 1;
-@@ -565,23 +664,25 @@
+@@ -565,23 +638,25 @@
              self.column += 1;
          }
          self.pos += len;
@@ -559,7 +533,7 @@
          if self.pos >= self.input.len() {
              return Err(self.fatal("unexpected end of input"));
          }
-@@ -608,11 +709,11 @@
+@@ -608,11 +683,11 @@
                      if self.recover {
                          self.push_diagnostic(
                              ErrorSeverity::Error,
@@ -574,7 +548,7 @@
                          );
                      }
                  }
-@@ -623,16 +724,16 @@
+@@ -623,16 +698,16 @@
          let ch = self
              .peek_char()
              .ok_or_else(|| self.fatal("unexpected end of input"))?;
@@ -595,7 +569,7 @@
              }
          }
          Ok(ch)
-@@ -640,31 +741,46 @@
+@@ -640,31 +715,46 @@
  
      // -- Bulk scanning --
  
@@ -656,7 +630,7 @@
      }
  
      /// Scans forward to find the next attribute value delimiter: the given
-@@ -672,22 +788,16 @@
+@@ -672,22 +762,16 @@
      /// Returns the number of safe bytes before the delimiter.
      /// Avoids the 256-byte lookup table of `scan_until_any`.
      #[inline]
@@ -684,7 +658,7 @@
      }
  
      /// Scans forward to find the next occurrence of any of the given marker
-@@ -696,63 +806,72 @@
+@@ -696,63 +780,72 @@
      /// Uses a 256-byte lookup table for O(1) per-byte matching instead of
      /// linear `contains()` on the marker slice.
      #[allow(dead_code)]
@@ -784,7 +758,7 @@
          let end = self.pos + count;
          let slice = &self.input[self.pos..end];
          // Fast path: if no newlines in the slice, just bump column
-@@ -766,22 +885,21 @@
+@@ -766,22 +859,21 @@
                  }
              }
          } else {
@@ -812,7 +786,7 @@
                  "expected '{}', found '{}'",
                  expected as char, b as char
              )));
-@@ -791,12 +909,13 @@
+@@ -791,12 +883,13 @@
  
      /// Consumes bytes and asserts they match the `expected` sequence.
      #[inline]
@@ -828,7 +802,7 @@
          } else {
              // Fall back to per-byte for precise error reporting
              for &b in expected {
-@@ -828,51 +947,30 @@
+@@ -828,51 +921,30 @@
  
      /// Skips whitespace characters. Returns `true` if any were consumed.
      #[inline]
@@ -893,7 +867,7 @@
              return Err(self.fatal("whitespace required"));
          }
          Ok(())
-@@ -880,23 +978,18 @@
+@@ -880,23 +952,18 @@
  
      // -- Take while --
  
@@ -926,7 +900,7 @@
      }
  
      // -- Name parsing (XML 1.0 §2.3) --
-@@ -910,7 +1003,16 @@
+@@ -910,7 +977,16 @@
      /// Uses an ASCII fast path that scans name characters as bytes,
      /// avoiding per-character UTF-8 decoding for the common case.
      #[inline]
@@ -944,7 +918,7 @@
          let start = self.pos;
          if self.pos >= self.input.len() {
              return Err(self.fatal("expected name, found end of input"));
-@@ -919,26 +1021,35 @@
+@@ -919,26 +995,35 @@
          let first = self.input[self.pos];
  
          // ASCII fast path: most XML names are pure ASCII
@@ -989,7 +963,7 @@
              }
              // Fall through: hit a non-ASCII continuation byte, continue
              // with the char-by-char path below.
-@@ -948,16 +1059,22 @@
+@@ -948,16 +1033,22 @@
              let ch = self
                  .peek_char()
                  .ok_or_else(|| self.fatal("expected name"))?;
@@ -1017,7 +991,7 @@
              } else {
                  break;
              }
-@@ -965,90 +1082,31 @@
+@@ -965,90 +1056,31 @@
  
          let len = self.pos - start;
          if len > self.max_name_length {
@@ -1119,7 +1093,7 @@
      }
  
      /// Parses a name and checks whether it matches the given prefix + local
-@@ -1060,111 +1118,46 @@
+@@ -1060,111 +1092,46 @@
          &mut self,
          prefix: Option<&str>,
          local: &str,
@@ -1251,7 +1225,7 @@
      /// Parses an entity or character reference (`&...;`).
      ///
      /// Handles the five built-in XML entities (`amp`, `lt`, `gt`, `apos`,
-@@ -1175,8 +1168,8 @@
+@@ -1175,8 +1142,8 @@
      /// Increments the entity expansion counter and returns an error if the
      /// limit is exceeded.
      #[cfg(test)]
@@ -1262,7 +1236,7 @@
          self.parse_reference_into(&mut buf)?;
          Ok(buf)
      }
-@@ -1190,34 +1183,47 @@
+@@ -1190,34 +1157,47 @@
      ///
      /// Returns the resolved text as a `&str` slice of `buf` (the portion
      /// that was appended), which callers can use for validation.
@@ -1320,7 +1294,7 @@
                  if dec.is_empty() {
                      return Err(self.fatal("empty decimal character reference"));
                  }
-@@ -1226,68 +1232,191 @@
+@@ -1226,68 +1206,191 @@
              };
              self.expect_byte(b';')?;
  
@@ -1357,7 +1331,45 @@
 +        }
 +    }
 +}
-+
+ 
+-            let expanded = match name.as_str() {
+-                "amp" | "lt" | "gt" | "apos" | "quot" => {
+-                    unreachable!("builtin entity should be caught by fast path")
+-                }
+-                _ => {
+-                    if let Some(info) = self.entity_external.get(&name).cloned() {
+-                        if let Some(ref resolver) = self.entity_resolver.clone() {
+-                            let request = ExternalEntityRequest {
+-                                name: &name,
+-                                system_id: &info.system_id,
+-                                public_id: info.public_id.as_deref(),
+-                            };
+-                            if let Some(resolved) = resolver(request) {
+-                                self.expand_entity_text(&resolved)?
+-                            } else {
+-                                return Err(self.fatal(format!(
+-                                    "reference to external entity '{name}' is not supported"
+-                                )));
+-                            }
+-                        } else {
+-                            return Err(self.fatal(format!(
+-                                "reference to external entity '{name}' is not supported"
+-                            )));
+-                        }
+-                    } else if let Some(value) = self.entity_map.get(&name).cloned() {
+-                        if !self.validated_entities.contains(&name) {
+-                            self.validated_entities.insert(name.clone());
+-                            self.validate_entity_content(&name, &value)?;
+-                        }
+-                        self.expand_entity_text(&value)?
+-                    } else if self.recover || self.has_pe_references || self.has_external_dtd {
+-                        self.push_diagnostic(
+-                            ErrorSeverity::Warning,
+-                            format!("unknown entity reference: &{name};"),
+-                        );
+-                        String::new()
+-                    } else {
+-                        return Err(self.fatal(format!("unknown entity reference: &{name};")));
 +impl<S: NameStorage> ParserInput<'_, S> {
 +    fn replacement_character(
 +        &self,
@@ -1468,10 +1480,7 @@
 +        }
 +        Ok(())
 +    }
- 
--            let expanded = match name.as_str() {
--                "amp" | "lt" | "gt" | "apos" | "quot" => {
--                    unreachable!("builtin entity should be caught by fast path")
++
 +    fn declared_replacement<'value>(
 +        &self,
 +        name: &str,
@@ -1488,41 +1497,7 @@
 +                // https://www.w3.org/TR/2008/REC-xml-20081126/#CleanAttrVals
 +                if context == ReferenceContext::Attribute {
 +                    return Err(self.fatal("external entity reference in attribute value"));
-                 }
--                _ => {
--                    if let Some(info) = self.entity_external.get(&name).cloned() {
--                        if let Some(ref resolver) = self.entity_resolver.clone() {
--                            let request = ExternalEntityRequest {
--                                name: &name,
--                                system_id: &info.system_id,
--                                public_id: info.public_id.as_deref(),
--                            };
--                            if let Some(resolved) = resolver(request) {
--                                self.expand_entity_text(&resolved)?
--                            } else {
--                                return Err(self.fatal(format!(
--                                    "reference to external entity '{name}' is not supported"
--                                )));
--                            }
--                        } else {
--                            return Err(self.fatal(format!(
--                                "reference to external entity '{name}' is not supported"
--                            )));
--                        }
--                    } else if let Some(value) = self.entity_map.get(&name).cloned() {
--                        if !self.validated_entities.contains(&name) {
--                            self.validated_entities.insert(name.clone());
--                            self.validate_entity_content(&name, &value)?;
--                        }
--                        self.expand_entity_text(&value)?
--                    } else if self.recover || self.has_pe_references || self.has_external_dtd {
--                        self.push_diagnostic(
--                            ErrorSeverity::Warning,
--                            format!("unknown entity reference: &{name};"),
--                        );
--                        String::new()
--                    } else {
--                        return Err(self.fatal(format!("unknown entity reference: &{name};")));
++                }
 +                if let Some(resolver) = &self.entity_resolver {
 +                    let request = ExternalEntityRequest {
 +                        name,
@@ -1560,7 +1535,7 @@
          }
      }
  
-@@ -1295,196 +1424,128 @@
+@@ -1295,196 +1398,128 @@
      ///
      /// Per XML 1.0 §4.4, when an entity's replacement text is included,
      /// character references and entity references within it are resolved.
@@ -1713,15 +1688,11 @@
 -                        "gt" => {
 -                            result.push('>');
 -                            continue;
--                        }
--                        "apos" => {
--                            result.push('\'');
--                            continue;
 +                        if i >= bytes.len() {
 +                            return Err(self.fatal("incomplete entity reference in entity value"));
                          }
--                        "quot" => {
--                            result.push('"');
+-                        "apos" => {
+-                            result.push('\'');
 +                        let name = core::str::from_utf8(&bytes[start..i])
 +                            .map_err(|_| self.fatal("invalid UTF-8 in entity name"))?;
 +                        i += 1; // skip ';'
@@ -1732,6 +1703,10 @@
 +                        if self.append_builtin_replacement(name, result)? {
                              continue;
                          }
+-                        "quot" => {
+-                            result.push('"');
+-                            continue;
+-                        }
 -                        _ => {}
 -                    }
  
@@ -1859,7 +1834,7 @@
      // -- Attribute value parsing (XML 1.0 §3.3.3) --
  
      /// Parses a quoted attribute value with entity resolution and
-@@ -1493,20 +1554,25 @@
+@@ -1493,20 +1528,25 @@
      /// Uses bulk scanning to find the next `&`, `<`, or quote character,
      /// then extracts safe chunks with a single `push_str()` instead of
      /// processing character by character.
@@ -1890,7 +1865,7 @@
                  // Fast byte-level pre-check: only validate when bytes suggest
                  // possible invalid chars (0x7F or U+FFFE/U+FFFF sequences).
                  if let Some(bad) = may_contain_invalid_xml_chars(chunk.as_bytes())
-@@ -1516,30 +1582,18 @@
+@@ -1516,30 +1556,18 @@
                      if self.recover {
                          self.push_diagnostic(
                              ErrorSeverity::Error,
@@ -1928,7 +1903,7 @@
              }
  
              if self.at_end() {
-@@ -1548,57 +1602,45 @@
+@@ -1548,57 +1576,45 @@
  
              let b = self.input[self.pos];
              if b == quote {
@@ -2001,7 +1976,7 @@
          self.expect_byte(quote)?;
          Ok(value)
      }
-@@ -1606,21 +1648,44 @@
+@@ -1606,21 +1622,44 @@
      // -- Error helpers --
  
      /// Creates a fatal `ParseError` at the current location.
@@ -2054,7 +2029,7 @@
      }
  }
  
-@@ -1630,100 +1695,168 @@
+@@ -1630,100 +1669,168 @@
  
  /// Manages namespace scope for XML parsers.
  ///
@@ -2285,7 +2260,7 @@
      }
  }
  
-@@ -1736,54 +1869,56 @@
+@@ -1736,54 +1843,56 @@
  /// The opening `<!--` must not have been consumed yet.
  ///
  /// See XML 1.0 §2.5 production `[15]`.
@@ -2370,7 +2345,7 @@
                  } else {
                      return Err(input.fatal("'--' not allowed inside comments"));
                  }
-@@ -1793,8 +1928,6 @@
+@@ -1793,8 +1902,6 @@
              }
          }
      }
@@ -2379,7 +2354,7 @@
  }
  
  /// Parses a CDATA section (`<![CDATA[ ... ]]>`), returning the content text.
-@@ -1802,32 +1935,34 @@
+@@ -1802,32 +1909,34 @@
  /// The opening `<![CDATA[` must not have been consumed yet.
  ///
  /// See XML 1.0 §2.7 production `[18]`.
@@ -2432,7 +2407,7 @@
              Ok(content)
          }
          None => Err(input.fatal("unexpected end of input in CDATA section")),
-@@ -1840,9 +1975,9 @@
+@@ -1840,9 +1949,9 @@
  /// The opening `<?` must not have been consumed yet.
  ///
  /// See XML 1.0 §2.6 production `[16]`.
@@ -2445,7 +2420,7 @@
      input.expect_str(b"<?")?;
      let target = input.parse_name()?;
  
-@@ -1852,39 +1987,35 @@
+@@ -1852,39 +1961,35 @@
      }
  
      // Namespaces in XML 1.0 §3: PI targets must be NCNames (no colons).
@@ -2504,7 +2479,7 @@
              }
              None => {
                  return Err(input.fatal("unexpected end of input in processing instruction"));
-@@ -1900,11 +2031,11 @@
+@@ -1900,11 +2005,11 @@
  
  /// Parsed XML declaration data.
  #[derive(Debug, Clone)]
@@ -2519,7 +2494,7 @@
      /// Optional standalone declaration.
      pub standalone: Option<bool>,
  }
-@@ -1916,37 +2047,41 @@
+@@ -1916,37 +2021,41 @@
  /// verified by the caller via `looking_at`).
  ///
  /// See XML 1.0 §2.8 production `[23]`.
@@ -2571,7 +2546,7 @@
          }
  
          Some(enc)
-@@ -1958,17 +2093,17 @@
+@@ -1958,17 +2067,17 @@
      // If encoding was present, we need fresh whitespace before standalone.
      // If encoding was absent, the whitespace consumed when looking for
      // encoding already separates version from standalone.
@@ -2593,7 +2568,7 @@
              "yes" => Some(true),
              "no" => Some(false),
              _ => return Err(input.fatal("standalone must be 'yes' or 'no'")),
-@@ -1977,7 +2112,7 @@
+@@ -1977,7 +2086,7 @@
          None
      };
  
@@ -2602,7 +2577,7 @@
      input.expect_str(b"?>")?;
  
      Ok(XmlDeclaration {
-@@ -2024,9 +2159,9 @@
+@@ -2024,9 +2133,9 @@
          let mut input = ParserInput::new("abc");
          assert_eq!(input.peek(), Some(b'a'));
          assert_eq!(input.peek_at(1), Some(b'b'));
@@ -2614,7 +2589,7 @@
          assert!(input.at_end());
      }
  
-@@ -2035,9 +2170,9 @@
+@@ -2035,9 +2144,9 @@
          let mut input = ParserInput::new("ab\ncd");
          assert_eq!(input.location().line, 1);
          assert_eq!(input.location().column, 1);
@@ -2626,7 +2601,7 @@
          assert_eq!(input.location().line, 2);
          assert_eq!(input.location().column, 1);
      }
-@@ -2058,13 +2193,29 @@
+@@ -2058,13 +2167,29 @@
      }
  
      #[test]
@@ -2657,7 +2632,7 @@
      }
  
      #[test]
-@@ -2112,9 +2263,25 @@
+@@ -2112,9 +2237,25 @@
          assert_eq!(input.diagnostics.len(), 1);
      }
  
@@ -2684,7 +2659,7 @@
          input.set_max_entity_expansions(2);
          assert!(input.parse_reference().is_ok());
          assert!(input.parse_reference().is_ok());
-@@ -2145,6 +2312,14 @@
+@@ -2145,6 +2286,14 @@
      }
  
      #[test]
@@ -2699,7 +2674,7 @@
      fn test_parse_quoted_value() {
          let mut input = ParserInput::new("'hello'");
          let value = input.parse_quoted_value().unwrap();
-@@ -2154,7 +2329,7 @@
+@@ -2154,7 +2303,7 @@
      #[test]
      fn test_skip_whitespace() {
          let mut input = ParserInput::new("  \t\n  abc");
@@ -2708,7 +2683,7 @@
          assert_eq!(input.peek(), Some(b'a'));
      }
  
-@@ -2168,12 +2343,211 @@
+@@ -2168,12 +2317,211 @@
      #[test]
      fn test_take_while() {
          let mut input = ParserInput::new("12345abc");
@@ -2921,7 +2896,7 @@
      fn test_split_name() {
          assert_eq!(split_name("foo:bar"), (Some("foo"), "bar"));
          assert_eq!(split_name("bar"), (None, "bar"));
-@@ -2182,37 +2556,94 @@
+@@ -2182,37 +2530,94 @@
  
      #[test]
      fn test_namespace_resolver() {
@@ -2933,6 +2908,14 @@
 -        assert_eq!(ns.resolve(None), None); // no default namespace
 +        assert_eq!(ns.resolve(Some("xml")).unwrap(), Some(XML_NAMESPACE));
 +        assert_eq!(ns.resolve(None).unwrap(), None); // no default namespace
++
++        ns.push_scope().unwrap();
++        ns.bind(None, "http://default".to_string()).unwrap();
++        ns.bind(Some("foo".to_string()), "http://foo".to_string())
++            .unwrap();
++
++        assert_eq!(ns.resolve(None).unwrap(), Some("http://default"));
++        assert_eq!(ns.resolve(Some("foo")).unwrap(), Some("http://foo"));
  
 -        ns.push_scope();
 -        ns.bind(None, "http://default".to_string());
@@ -2944,14 +2927,6 @@
 -        ns.pop_scope();
 -        assert_eq!(ns.resolve(None), None);
 -        assert_eq!(ns.resolve(Some("foo")), None);
-+        ns.push_scope().unwrap();
-+        ns.bind(None, "http://default".to_string()).unwrap();
-+        ns.bind(Some("foo".to_string()), "http://foo".to_string())
-+            .unwrap();
-+
-+        assert_eq!(ns.resolve(None).unwrap(), Some("http://default"));
-+        assert_eq!(ns.resolve(Some("foo")).unwrap(), Some("http://foo"));
-+
 +        ns.pop_scope().unwrap();
 +        assert_eq!(ns.resolve(None).unwrap(), None);
 +        assert_eq!(ns.resolve(Some("foo")).unwrap(), None);
@@ -3039,7 +3014,7 @@
      }
  
      #[test]
-@@ -2234,7 +2665,7 @@
+@@ -2234,7 +2639,7 @@
          let mut input = ParserInput::new("<?target data?>");
          let (target, data) = parse_pi_content(&mut input).unwrap();
          assert_eq!(target, "target");
@@ -3048,7 +3023,7 @@
      }
  
      #[test]
-@@ -2250,7 +2681,7 @@
+@@ -2250,7 +2655,7 @@
          let mut input = ParserInput::new("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
          let decl = parse_xml_decl(&mut input).unwrap();
          assert_eq!(decl.version, "1.0");
@@ -3057,7 +3032,7 @@
          assert_eq!(decl.standalone, None);
      }
  
-@@ -2301,7 +2732,10 @@
+@@ -2301,7 +2706,10 @@
          input.set_max_depth(1);
          assert!(input.increment_depth().is_ok()); // depth = 1
          let err = input.increment_depth().unwrap_err();
@@ -3069,7 +3044,7 @@
      }
  
      #[test]
-@@ -2310,7 +2744,10 @@
+@@ -2310,7 +2718,10 @@
          let mut input = ParserInput::new("");
          input.set_max_depth(0);
          let err = input.increment_depth().unwrap_err();
@@ -3081,7 +3056,7 @@
      }
  
      #[test]
-@@ -2345,64 +2782,75 @@
+@@ -2345,64 +2756,75 @@
      #[test]
      fn test_entity_expansion_limit_exact_boundary() {
          // max_entity_expansions = 3 means exactly 3 are allowed
@@ -3180,7 +3155,7 @@
          let xml = r#"<!DOCTYPE r [
  <!ENTITY greet "Hello">
  ]>
-@@ -2414,7 +2862,7 @@
+@@ -2414,7 +2836,7 @@
  
      #[test]
      fn test_entity_expansion_nested_dtd_entities() {
@@ -3189,7 +3164,7 @@
          // Entity "b" references entity "a". The nested reference is parsed
          // as content (XML 1.0 §4.4), so the entity expansion is visible
          // through text_content.
-@@ -2430,7 +2878,7 @@
+@@ -2430,7 +2852,7 @@
  
      #[test]
      fn test_entity_expansion_limit_nested_dtd_entities_in_attributes() {
@@ -3198,7 +3173,7 @@
          // In attribute values, entity references ARE fully expanded through
          // parse_reference_into + expand_entity_text. Each expansion counts
          // against the limit. Chain: c -> 3*b -> 9*a = 13 total expansions.
-@@ -2443,17 +2891,19 @@
+@@ -2443,17 +2865,19 @@
          let opts = ParseOptions::default().max_entity_expansions(5);
          let result = parse_str_with_options(xml, &opts);
          assert!(result.is_err());
@@ -3223,7 +3198,7 @@
          // Classic billion laughs pattern in an attribute value where
          // entities ARE fully expanded. Each entity references the
          // previous one multiple times, causing exponential expansion.
-@@ -2470,15 +2920,15 @@
+@@ -2470,15 +2894,15 @@
          assert!(result.is_err());
          let err = result.unwrap_err();
          assert!(
@@ -3242,7 +3217,7 @@
          // When entity replacement text contains '<', the parser must expand
          // it (to validate the markup), which triggers entity expansion
          // counting. This tests the billion laughs pattern for text content
-@@ -2494,9 +2944,9 @@
+@@ -2494,9 +2918,9 @@
          assert!(result.is_err());
          let err = result.unwrap_err();
          assert!(
@@ -3254,7 +3229,7 @@
          );
      }
  
-@@ -2504,7 +2954,7 @@
+@@ -2504,7 +2928,7 @@
  
      #[test]
      fn test_xxe_external_entity_rejected_by_default() {
@@ -3263,7 +3238,7 @@
          let xml = r#"<!DOCTYPE r [
  <!ENTITY xxe SYSTEM "file:///etc/passwd">
  ]>
-@@ -2513,15 +2963,15 @@
+@@ -2513,15 +2937,15 @@
          assert!(result.is_err());
          let err = result.unwrap_err();
          assert!(
@@ -3282,7 +3257,7 @@
          let xml = r#"<!DOCTYPE r [
  <!ENTITY xxe PUBLIC "-//Evil//EN" "http://evil.com/payload">
  ]>
-@@ -2530,15 +2980,15 @@
+@@ -2530,15 +2954,15 @@
          assert!(result.is_err());
          let err = result.unwrap_err();
          assert!(
@@ -3301,7 +3276,7 @@
          let xml = r#"<!DOCTYPE r [
  <!ENTITY xxe SYSTEM "file:///etc/shadow">
  ]>
-@@ -2549,7 +2999,7 @@
+@@ -2549,7 +2973,7 @@
  
      #[test]
      fn test_xxe_multiple_external_entities_all_rejected() {
@@ -3310,7 +3285,7 @@
          // Even if one entity is internal, the external one should fail
          let xml = r#"<!DOCTYPE r [
  <!ENTITY safe "ok">
-@@ -2568,9 +3018,9 @@
+@@ -2568,9 +2992,9 @@
          let mut input = ParserInput::new("&#0;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3322,7 +3297,7 @@
          );
      }
  
-@@ -2579,9 +3029,9 @@
+@@ -2579,9 +3003,9 @@
          let mut input = ParserInput::new("&#x0;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3334,7 +3309,7 @@
          );
      }
  
-@@ -2619,17 +3069,17 @@
+@@ -2619,17 +3043,17 @@
          let mut input = ParserInput::new("&#xD800;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3356,7 +3331,7 @@
          );
      }
  
-@@ -2639,17 +3089,17 @@
+@@ -2639,17 +3063,17 @@
          let mut input = ParserInput::new("&#xFFFE;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3378,7 +3353,7 @@
          );
      }
  
-@@ -2668,9 +3118,9 @@
+@@ -2668,9 +3092,9 @@
          let mut input = ParserInput::new("&#x110000;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3390,7 +3365,7 @@
          );
      }
  
-@@ -2680,9 +3130,10 @@
+@@ -2680,9 +3104,10 @@
          let mut input = ParserInput::new("&#99999999999;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3403,7 +3378,7 @@
          );
      }
  
-@@ -2692,9 +3143,10 @@
+@@ -2692,9 +3117,10 @@
          let mut input = ParserInput::new("&#xFFFFFFFFFF;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3416,7 +3391,7 @@
          );
      }
  
-@@ -2703,9 +3155,10 @@
+@@ -2703,9 +3129,10 @@
          let mut input = ParserInput::new("&#;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3429,7 +3404,7 @@
          );
      }
  
-@@ -2714,9 +3167,10 @@
+@@ -2714,9 +3141,10 @@
          let mut input = ParserInput::new("&#x;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3442,7 +3417,7 @@
          );
      }
  
-@@ -2760,7 +3214,7 @@
+@@ -2760,7 +3188,7 @@
          input.set_max_name_length(50);
          let result = input.parse_name();
          assert!(result.is_err());
@@ -3451,7 +3426,7 @@
      }
  
      #[test]
-@@ -2806,7 +3260,7 @@
+@@ -2806,7 +3234,7 @@
          input.set_max_name_length(50);
          let result = input.parse_name_eq("something");
          assert!(result.is_err());
@@ -3460,7 +3435,7 @@
      }
  
      #[test]
-@@ -2817,7 +3271,59 @@
+@@ -2817,7 +3245,59 @@
          input.set_max_name_length(50);
          let result = input.parse_name_eq_parts(None, "something");
          assert!(result.is_err());
@@ -3521,7 +3496,7 @@
      }
  
      // -- Comment boundary edge cases --
-@@ -2829,7 +3335,10 @@
+@@ -2829,7 +3309,10 @@
          let result = parse_comment_content(&mut input);
          assert!(result.is_err());
          assert!(
@@ -3533,7 +3508,7 @@
              "double dash inside comment should be rejected"
          );
      }
-@@ -2848,10 +3357,12 @@
+@@ -2848,10 +3331,12 @@
          let mut input = ParserInput::new("<!-- no end");
          let result = parse_comment_content(&mut input);
          assert!(result.is_err());
@@ -3550,7 +3525,7 @@
      }
  
      #[test]
-@@ -2893,10 +3404,12 @@
+@@ -2893,10 +3378,12 @@
          let mut input = ParserInput::new("<![CDATA[no end");
          let result = parse_cdata_content(&mut input);
          assert!(result.is_err());
@@ -3567,7 +3542,7 @@
      }
  
      #[test]
-@@ -2937,10 +3450,12 @@
+@@ -2937,10 +3424,12 @@
          let mut input = ParserInput::new("<?xml data?>");
          let result = parse_pi_content(&mut input);
          assert!(result.is_err());
@@ -3584,7 +3559,7 @@
      }
  
      #[test]
-@@ -2959,10 +3474,12 @@
+@@ -2959,10 +3448,12 @@
          let mut input = ParserInput::new("<?ns:target data?>");
          let result = parse_pi_content(&mut input);
          assert!(result.is_err());
@@ -3601,7 +3576,7 @@
      }
  
      #[test]
-@@ -2988,10 +3505,12 @@
+@@ -2988,10 +3479,12 @@
          let mut input = ParserInput::new("\"abc<def\"");
          let result = input.parse_attribute_value();
          assert!(result.is_err());
@@ -3618,7 +3593,7 @@
      }
  
      #[test]
-@@ -2999,10 +3518,12 @@
+@@ -2999,10 +3492,12 @@
          let mut input = ParserInput::new("\"no closing quote");
          let result = input.parse_attribute_value();
          assert!(result.is_err());
@@ -3635,7 +3610,7 @@
      }
  
      #[test]
-@@ -3010,10 +3531,12 @@
+@@ -3010,10 +3505,12 @@
          let mut input = ParserInput::new("unquoted");
          let result = input.parse_attribute_value();
          assert!(result.is_err());
@@ -3652,7 +3627,7 @@
      }
  
      #[test]
-@@ -3024,22 +3547,19 @@
+@@ -3024,22 +3521,19 @@
      }
  
      #[test]
@@ -3684,7 +3659,7 @@
      }
  
      // -- Invalid XML character detection --
-@@ -3076,10 +3596,12 @@
+@@ -3076,10 +3570,12 @@
          let mut input = ParserInput::new(input_bytes);
          let result = input.next_char();
          assert!(result.is_err());
@@ -3701,7 +3676,7 @@
      }
  
      #[test]
-@@ -3101,138 +3623,204 @@
+@@ -3101,138 +3597,204 @@
      fn test_scan_char_data_cdata_end_marker() {
          // `]]>` in character data is not allowed — the scanner should stop before it
          let input = ParserInput::new("text]]>more");
@@ -3962,7 +3937,7 @@
      }
  
      // -- QName validation edge cases --
-@@ -3265,34 +3853,46 @@
+@@ -3265,34 +3827,46 @@
          assert!(result.unwrap().contains("empty prefix or local part"));
      }
  
@@ -4019,7 +3994,7 @@
      }
  
      // -- XML declaration edge cases --
-@@ -3302,10 +3902,12 @@
+@@ -3302,10 +3876,12 @@
          let mut input = ParserInput::new("<?xml version=\"2.0\"?>");
          let result = parse_xml_decl(&mut input);
          assert!(result.is_err());
@@ -4036,7 +4011,7 @@
      }
  
      #[test]
-@@ -3313,10 +3915,12 @@
+@@ -3313,10 +3889,12 @@
          let mut input = ParserInput::new("<?xml version=\"1.0\" encoding=\"123bad\"?>");
          let result = parse_xml_decl(&mut input);
          assert!(result.is_err());
@@ -4053,7 +4028,7 @@
      }
  
      #[test]
-@@ -3324,10 +3928,12 @@
+@@ -3324,10 +3902,12 @@
          let mut input = ParserInput::new("<?xml version=\"1.0\" standalone=\"maybe\"?>");
          let result = parse_xml_decl(&mut input);
          assert!(result.is_err());
@@ -4070,7 +4045,7 @@
      }
  
      #[test]
-@@ -3342,10 +3948,10 @@
+@@ -3342,10 +3922,10 @@
      #[test]
      fn test_save_restore_position() {
          let mut input = ParserInput::new("abcdef");
@@ -4083,7 +4058,7 @@
          assert_eq!(input.peek(), Some(b'f'));
          input.restore_position(saved);
          assert_eq!(input.peek(), Some(b'd'));
-@@ -3357,7 +3963,7 @@
+@@ -3357,7 +3937,7 @@
  
      #[test]
      fn test_depth_limit_via_parse_str_with_options() {
@@ -4092,7 +4067,7 @@
          // 3 levels with limit 3 should succeed
          let xml = "<a><b><c/></b></a>";
          let opts = ParseOptions::default().max_depth(3);
-@@ -3367,7 +3973,7 @@
+@@ -3367,7 +3947,7 @@
          let xml = "<a><b><c><d/></c></b></a>";
          let result = parse_str_with_options(xml, &opts);
          assert!(result.is_err());
@@ -4101,7 +4076,7 @@
      }
  
      // -- Builtin entity matching edge cases --
-@@ -3403,12 +4009,24 @@
+@@ -3403,12 +3983,24 @@
      fn test_expand_entity_text_counts_against_limit() {
          // Set up a ParserInput with entity_map containing nested references
          let mut input = ParserInput::new("");
@@ -4132,7 +4107,7 @@
          input.set_max_entity_expansions(2);
  
          // Expanding "b" should expand &a; twice, hitting the limit
-@@ -3465,6 +4083,54 @@
+@@ -3465,6 +4057,54 @@
          assert_eq!(result, "<![CDATA[&amp; not expanded]]>");
      }
  
@@ -6028,7 +6003,7 @@
 -                } else {
 -                    text.push_str(chunk);
 -                }
-+                super::input::append_normalized_line_ends(self.storage, &mut text, chunk)?;
++                self.storage.append_line_normalized(&mut text, chunk)?;
                  // chunk borrow released — safe to mutably borrow self.input
 -                self.input.advance_counting_lines(safe_len);
 +                self.input.advance_counting_lines(safe_len)?;
@@ -6253,7 +6228,7 @@
  
          let Some(replacement) = replacement else {
              return Ok(());
-@@ -1160,18 +1452,22 @@
+@@ -1160,18 +1452,23 @@
                  .fatal("maximum entity amplification factor exceeded"));
          }
  
@@ -6275,7 +6250,8 @@
          }
 +        // Fast path: plain character data, without markup or references.
 +        let mut content = self.storage.text("")?;
-+        super::input::append_normalized_line_ends(self.storage, &mut content, &replacement)?;
++        self.storage
++            .append_line_normalized(&mut content, &replacement)?;
 +        self.doc.base().push(
 +            ref_id,
 +            NodeKind::Text { content },
@@ -6287,7 +6263,7 @@
          Ok(())
      }
  
-@@ -1186,15 +1482,23 @@
+@@ -1186,15 +1483,23 @@
          &mut self,
          entity_name: &str,
          replacement: &str,
@@ -6315,7 +6291,7 @@
          sub.entity_depth = self.entity_depth + 1;
          sub.input_size = self.input_size;
          sub.expansion_size = self.expansion_size;
-@@ -1204,51 +1508,46 @@
+@@ -1204,51 +1509,46 @@
          // enough to overflow the stack).
          sub.input.set_depth(self.input.depth());
          // Move shared state into the sub-parser (returned below).
@@ -6387,7 +6363,7 @@
          Ok(())
      }
  
-@@ -1258,7 +1557,7 @@
+@@ -1258,7 +1558,7 @@
      /// Unlike [`parse_content`](Self::parse_content), end of input is the
      /// normal termination and an end tag (`</`) is an error (it would close
      /// an element opened outside the entity — WFC violation).
@@ -6396,7 +6372,7 @@
          while !self.input.at_end() {
              if self.input.looking_at(b"</") {
                  return Err(self.input.fatal("unbalanced end tag"));
-@@ -1278,20 +1577,9 @@
+@@ -1278,20 +1578,9 @@
          Ok(())
      }
  
@@ -6418,7 +6394,7 @@
      #[inline]
      fn is_looking_at_builtin_entity_ref(&self) -> bool {
          let remaining = self.input.remaining();
-@@ -1306,58 +1594,29 @@
+@@ -1306,58 +1595,29 @@
              || after_amp.starts_with(b"quot;")
      }
  
@@ -6489,7 +6465,7 @@
                      }
                      i = j + 1;
                  } else {
-@@ -1367,17 +1626,17 @@
+@@ -1367,17 +1627,17 @@
                  i += 1;
              }
          }
@@ -6511,7 +6487,7 @@
  
          // Capture raw attribute value text (before entity expansion) so we
          // can preserve entity references during serialization.
-@@ -1390,13 +1649,20 @@
+@@ -1390,13 +1650,20 @@
          // contain no '&' (most attributes have no entity references).
          let raw_value = if raw_end > raw_start + 2 {
              let raw_bytes = self.input.slice(raw_start + 1, raw_end - 1);
@@ -6534,7 +6510,7 @@
              } else {
                  None
              }
-@@ -1404,12 +1670,12 @@
+@@ -1404,12 +1671,12 @@
              None
          };
  
@@ -6550,7 +6526,7 @@
              namespace: None,
              raw_value,
          })
-@@ -1418,63 +1684,62 @@
+@@ -1418,63 +1685,64 @@
      // --- Comments ---
      // See XML 1.0 §2.5: [15] Comment
  
@@ -6561,7 +6537,7 @@
 -        let comment_id = self.doc.create_node(NodeKind::Comment { content });
 -        self.doc.append_child(parent, comment_id);
 +        self.limit(LimitCounter::node)?;
-+        let content = self.storage.text(content)?;
++        let content = self.storage.line_normalized_text(content)?;
 +        self.doc.push(
 +            parent,
 +            NodeKind::Comment { content },
@@ -6580,7 +6556,7 @@
 -        let cdata_id = self.doc.create_node(NodeKind::CData { content });
 -        self.doc.append_child(parent, cdata_id);
 +        self.limit(LimitCounter::character_data)?;
-+        let content = self.storage.text(content)?;
++        let content = self.storage.line_normalized_text(content)?;
 +        self.doc.push(
 +            parent,
 +            NodeKind::CData { content },
@@ -6603,7 +6579,9 @@
 +        self.limit(LimitCounter::node)?;
 +        let instruction = NodeKind::ProcessingInstruction {
 +            target: self.storage.text(target)?,
-+            data: self.storage.optional_text(data)?,
++            data: data
++                .map(|data| self.storage.line_normalized_text(data))
++                .transpose()?,
 +        };
 +        self.doc
 +            .push(parent, instruction, Span::source(start..self.input.pos()))?;
@@ -6645,7 +6623,7 @@
      }
      s
  }
-@@ -1488,14 +1753,122 @@
+@@ -1488,14 +1756,122 @@
  #[allow(clippy::unwrap_used)]
  mod tests {
      use super::*;
@@ -6770,7 +6748,7 @@
      fn test_parse_empty_element() {
          let doc = parse("<root/>");
          let root = doc.root_element().unwrap();
-@@ -1660,7 +2033,7 @@
+@@ -1660,7 +2036,7 @@
      fn test_roundtrip_simple() {
          let input = "<root><child>text</child></root>";
          let doc = parse(input);
@@ -6779,7 +6757,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1668,7 +2041,7 @@
+@@ -1668,7 +2044,7 @@
      fn test_roundtrip_attributes() {
          let input = "<root attr=\"value\"><child id=\"1\"/></root>";
          let doc = parse(input);
@@ -6788,7 +6766,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1676,7 +2049,7 @@
+@@ -1676,7 +2052,7 @@
      fn test_roundtrip_entities() {
          let input = "<root>&amp; &lt; &gt;</root>";
          let doc = parse(input);
@@ -6797,7 +6775,7 @@
          // After parsing, entities are resolved to characters.
          // Serialization re-escapes them.
          assert_eq!(output, format!("{DECL}<root>&amp; &lt; &gt;</root>\n"));
-@@ -1686,7 +2059,7 @@
+@@ -1686,7 +2062,7 @@
      fn test_roundtrip_comment() {
          let input = "<root><!-- comment --></root>";
          let doc = parse(input);
@@ -6806,7 +6784,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1694,7 +2067,7 @@
+@@ -1694,7 +2070,7 @@
      fn test_roundtrip_cdata() {
          let input = "<root><![CDATA[data & stuff]]></root>";
          let doc = parse(input);
@@ -6815,7 +6793,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1702,15 +2075,25 @@
+@@ -1702,15 +2078,25 @@
      fn test_roundtrip_pi() {
          let input = "<?target data?><root/>";
          let doc = parse(input);
@@ -6844,7 +6822,7 @@
          assert_eq!(
              output,
              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root/>\n"
-@@ -1895,31 +2278,32 @@
+@@ -1895,31 +2281,32 @@
  
      #[test]
      fn test_roundtrip_doctype() {
@@ -6884,7 +6862,7 @@
              )
          );
      }
-@@ -2061,7 +2445,7 @@
+@@ -2061,7 +2448,7 @@
          let element = doc.first_child(entity_ref).unwrap();
          assert_eq!(doc.node_name(element), Some("b"));
          // Serialization re-emits the entity reference, preserving roundtrip.
@@ -6893,7 +6871,7 @@
          assert!(
              out.contains("<d>&e;</d>"),
              "unexpected serialization: {out}"
-@@ -2069,6 +2453,20 @@
+@@ -2069,6 +2456,20 @@
      }
  
      #[test]
@@ -6914,7 +6892,7 @@
      fn test_parse_entity_charref_markup() {
          // "&#60;b>hi&#60;/b>" expands to "<b>hi</b>" at declaration time
          // (§4.5) and must be parsed as markup at reference time.
-@@ -2086,7 +2484,7 @@
+@@ -2086,7 +2487,7 @@
          // inside the entity expansion.
          let input = "<!DOCTYPE d [<!ENTITY e \"<b>hi</b>\">]><d>&e;</d>";
          let doc = parse(input);
@@ -6923,7 +6901,7 @@
          let doc2 = parse(&out);
          let root2 = doc2.root_element().unwrap();
          assert_eq!(doc2.text_content(root2), "hi");
-@@ -2144,9 +2542,9 @@
+@@ -2144,9 +2545,9 @@
              panic!("expected depth-limited parse to fail");
          };
          assert!(
@@ -6935,7 +6913,7 @@
          );
      }
  
-@@ -2169,9 +2567,10 @@
+@@ -2169,9 +2570,10 @@
              panic!("expected amplification attack to be rejected");
          };
          assert!(
@@ -10685,7 +10663,7 @@
                      "invalid character in public ID: U+{:04X}",
                      c as u32
                  )));
-@@ -1954,169 +2288,144 @@
+@@ -1954,169 +2288,140 @@
          Ok(())
      }
  
@@ -10943,15 +10921,11 @@
 +    let mut literal_start = 0;
      while i < bytes.len() {
          if bytes[i] == b'&' && i + 1 < bytes.len() && bytes[i + 1] == b'#' {
-+            crate::parser_xmloxide::parser::input::append_normalized_line_ends(
-+                storage,
-+                &mut result,
-+                &value[literal_start..i],
-+            )?;
++            storage.append_line_normalized(&mut result, &value[literal_start..i])?;
              i += 2;
              let char_val = if i < bytes.len() && bytes[i] == b'x' {
                  i += 1;
-@@ -2124,30 +2433,35 @@
+@@ -2124,30 +2429,31 @@
                  while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
                      i += 1;
                  }
@@ -10986,16 +10960,12 @@
          }
      }
 -    result
-+    crate::parser_xmloxide::parser::input::append_normalized_line_ends(
-+        storage,
-+        &mut result,
-+        &value[literal_start..],
-+    )?;
++    storage.append_line_normalized(&mut result, &value[literal_start..])?;
 +    Ok(result)
  }
  
  /// Replaces entity references (`&name;`) with spaces, leaving character
-@@ -2250,7 +2564,7 @@
+@@ -2250,7 +2556,7 @@
  ///
  /// # Examples
  ///
@@ -11004,7 +10974,7 @@
  /// use xmloxide::Document;
  /// use xmloxide::validation::dtd::{parse_dtd, validate};
  ///
-@@ -2262,7 +2576,7 @@
+@@ -2262,7 +2568,7 @@
  pub fn validate(doc: &mut Document, dtd: &Dtd) -> ValidationResult {
      let mut errors = Vec::new();
      let mut warnings = Vec::new();
@@ -11013,7 +10983,7 @@
      let mut idref_values: Vec<String> = Vec::new();
  
      // Check root element name against DOCTYPE
-@@ -2311,21 +2625,19 @@
+@@ -2311,21 +2617,19 @@
          }
      });
  
@@ -11048,7 +11018,7 @@
      }
  }
  
-@@ -2347,7 +2659,7 @@
+@@ -2347,7 +2651,7 @@
  
      // Check if element is declared
      let has_element_decls = !dtd.elements.is_empty();
@@ -11057,7 +11027,7 @@
          errors.push(ValidationError {
              message: format!("element '{elem_name}' is not declared in the DTD"),
              line: None,
-@@ -2356,7 +2668,7 @@
+@@ -2356,7 +2660,7 @@
      }
  
      // Check content model
@@ -11066,7 +11036,7 @@
          validate_content_model(doc, node_id, &elem_name, &elem_decl.content_model, errors);
      }
  
-@@ -2455,22 +2767,22 @@
+@@ -2455,22 +2759,22 @@
          ContentModel::Mixed(allowed_names) => {
              // Text is always allowed. Check that element children are in the allowed list.
              for &child_id in &content_children {
@@ -11105,7 +11075,7 @@
                  }
              }
          }
-@@ -2930,7 +3242,167 @@
+@@ -2930,7 +3234,167 @@
  #[allow(clippy::unwrap_used)]
  mod tests {
      use super::*;
@@ -11274,7 +11244,7 @@
  
      // --- DTD Parsing Tests ---
  
-@@ -3574,15 +4046,18 @@
+@@ -3574,15 +4038,18 @@
  
      #[test]
      fn test_content_model_display() {
@@ -11298,7 +11268,7 @@
              kind: ContentSpecKind::Seq(vec![
                  ContentSpec {
                      kind: ContentSpecKind::Name("a".to_string()),
-@@ -3715,6 +4190,25 @@
+@@ -3715,6 +4182,25 @@
      }
  
      #[test]
@@ -11324,7 +11294,7 @@
      fn test_content_model_deep_nesting_is_bounded() {
          // Regression test for CVE-2026-61727 (GHSA-7jmw-29gc-ffx4): a content
          // model with deeply nested '(' must return a normal error instead of
-@@ -3731,9 +4225,9 @@
+@@ -3731,9 +4217,9 @@
              panic!("expected deep content model to be rejected, got Ok");
          };
          assert!(
@@ -11336,7 +11306,7 @@
          );
      }
  
-@@ -3750,9 +4244,9 @@
+@@ -3750,9 +4236,9 @@
      fn test_entity_recursion_direct_cycle_rejected() {
          let err = parse_dtd("<!ENTITY x \"&x;\">").unwrap_err();
          assert!(
@@ -11348,7 +11318,7 @@
          );
      }
  
-@@ -3761,9 +4255,9 @@
+@@ -3761,9 +4247,9 @@
          let err =
              parse_dtd("<!ENTITY a \"&b;\"><!ENTITY b \"&c;\"><!ENTITY c \"&a;\">").unwrap_err();
          assert!(
@@ -11360,7 +11330,7 @@
          );
      }
  
-@@ -3779,9 +4273,9 @@
+@@ -3779,9 +4265,9 @@
          )
          .unwrap_err();
          assert!(
@@ -11372,7 +11342,7 @@
          );
      }
  
-@@ -3820,13 +4314,109 @@
+@@ -3820,13 +4306,109 @@
      }
  
      #[test]
@@ -11484,7 +11454,7 @@
          );
      }
  
-@@ -3834,9 +4424,10 @@
+@@ -3834,9 +4416,10 @@
      fn test_pe_recursion_indirect_cycle_rejected() {
          let err = parse_dtd("<!ENTITY % p \"&#37;q;\"><!ENTITY % q \"&#37;p;\">").unwrap_err();
          assert!(
