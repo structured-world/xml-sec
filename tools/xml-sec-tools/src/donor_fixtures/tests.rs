@@ -333,90 +333,86 @@ fn an_import_replaces_the_whole_target_or_leaves_it_untouched() {
     assert_eq!(leftovers, Vec::<String>::new());
 }
 
-fn entries(directory: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn entries(directory: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = std::fs::read_dir(directory)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect::<std::io::Result<Vec<String>>>()?;
     names.sort();
-    names
+    Ok(names)
 }
 
 #[cfg(unix)]
 #[test]
-fn a_replace_clears_a_previous_copy_whose_directories_deny_writes() {
+fn a_replace_clears_a_previous_copy_whose_directories_deny_writes() -> TestResult {
     // A swap that installed the new copy also removes the old one when its
     // directories are read-only, so it neither fails after installing nor
     // leaves a backup beside the target.
     use std::os::unix::fs::PermissionsExt;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir()?;
     let target = directory.path().join("copy");
     let replacement = directory.path().join("next");
     write(&target.join("nested/old.xsd"), "old");
     write(&replacement.join("new.xsd"), "new");
     for path in [target.join("nested"), target.clone()] {
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o555))?;
     }
     let result = replace(&replacement, &target);
     // A failed run leaves its read-only backup; let the temporary directory go.
-    for entry in std::fs::read_dir(directory.path()).unwrap() {
-        let path = entry.unwrap().path();
+    for entry in std::fs::read_dir(directory.path())? {
+        let path = entry?.path();
         for path in [path.join("nested"), path] {
             if path.is_dir() {
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
             }
         }
     }
-    result.unwrap();
-    assert_eq!(
-        std::fs::read_to_string(target.join("new.xsd")).unwrap(),
-        "new"
-    );
-    assert_eq!(entries(&target), ["new.xsd"]);
-    assert_eq!(entries(directory.path()), ["copy"]);
+    result?;
+    assert_eq!(std::fs::read_to_string(target.join("new.xsd"))?, "new");
+    assert_eq!(entries(&target)?, ["new.xsd"]);
+    assert_eq!(entries(directory.path())?, ["copy"]);
+    Ok(())
 }
 
 #[test]
-fn a_swap_interrupted_between_its_moves_is_undone_from_its_backup() {
+fn a_swap_interrupted_between_its_moves_is_undone_from_its_backup() -> TestResult {
     // An interruption after the target was moved aside and before the
     // replacement was moved in leaves only the backup. Recovery moves it back,
     // so the target is the previous copy again, and a later replace starts
     // from it and leaves nothing behind.
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir()?;
     let target = directory.path().join("copy");
-    let backup = beside(&target, "backup").unwrap();
+    let backup = beside(&target, "backup")?;
     write(&backup.join("old.xsd"), "old");
-    recover(&target).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(target.join("old.xsd")).unwrap(),
-        "old"
-    );
-    assert_eq!(entries(directory.path()), ["copy"]);
+    recover(&target)?;
+    assert_eq!(std::fs::read_to_string(target.join("old.xsd"))?, "old");
+    assert_eq!(entries(directory.path())?, ["copy"]);
 
     // A present target is never taken for one of its backups.
-    let stray = beside(&target, "backup").unwrap();
+    let stray = beside(&target, "backup")?;
     write(&stray.join("stray.xsd"), "stray");
-    recover(&target).unwrap();
-    assert_eq!(entries(&target), ["old.xsd"]);
-    remove(&stray).unwrap();
+    recover(&target)?;
+    assert_eq!(entries(&target)?, ["old.xsd"]);
+    remove(&stray)?;
 
     // With the target gone, a replace recovers it before swapping.
-    let backup = beside(&target, "backup").unwrap();
-    std::fs::rename(&target, &backup).unwrap();
+    let backup = beside(&target, "backup")?;
+    std::fs::rename(&target, &backup)?;
     write(&directory.path().join("next/new.xsd"), "new");
-    replace(&directory.path().join("next"), &target).unwrap();
-    assert_eq!(entries(&target), ["new.xsd"]);
-    assert_eq!(entries(directory.path()), ["copy"]);
+    replace(&directory.path().join("next"), &target)?;
+    assert_eq!(entries(&target)?, ["new.xsd"]);
+    assert_eq!(entries(directory.path())?, ["copy"]);
 
     // Two backups of an absent target are ambiguous and fail.
-    let first = beside(&target, "backup").unwrap();
-    std::fs::rename(&target, &first).unwrap();
-    write(
-        &beside(&target, "backup").unwrap().join("other.xsd"),
-        "other",
-    );
-    let error = recover(&target).unwrap_err();
+    let first = beside(&target, "backup")?;
+    std::fs::rename(&target, &first)?;
+    write(&beside(&target, "backup")?.join("other.xsd"), "other");
+    let Err(error) = recover(&target) else {
+        return Err("two backups of an absent target must not be recovered".into());
+    };
     assert!(error.contains("backups"), "{error}");
+    Ok(())
 }
 
 #[test]
