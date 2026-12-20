@@ -4232,7 +4232,7 @@
  
  /// Default maximum amplification factor for entity/attribute expansion.
  ///
-@@ -32,56 +71,335 @@
+@@ -32,56 +71,342 @@
  /// resolver-provided external entities and stack safety.
  const MAX_ENTITY_DEPTH: u32 = 32;
  
@@ -4454,6 +4454,12 @@
      expansion_size: usize,
      /// Current nesting depth of general entity expansion (0 = document level).
      entity_depth: u32,
++    /// Whether the input is source text, whose line ends XML 1.0 section 2.11
++    /// normalizes: the document or an external entity. An internal entity's
++    /// replacement text is not: its literal line ends were normalized as its
++    /// character references were expanded, and a CR a reference produced
++    /// stays CR.
++    source_line_ends: bool,
 +    /// The policy limits, when no pass before the parser enforced them.
 +    limits: Option<LimitCounter<S>>,
 +    /// An empty attribute list the tree handed back, for the next start tag.
@@ -4534,6 +4540,7 @@
              expansion_size: 0,
              entity_depth: 0,
 -        }
++            source_line_ends: true,
 +            limits: None,
 +            attributes: None,
 +        })
@@ -4589,7 +4596,7 @@
          // Parse optional XML declaration — must be at the very start of the
          // document with no leading whitespace (XML 1.0 §2.8).
          if self.input.looking_at(b"<?xml ")
-@@ -91,12 +409,12 @@
+@@ -91,12 +416,12 @@
              self.parse_xml_declaration()?;
              // Skip whitespace immediately after the XML declaration — the
              // serializer always emits its own newline after the declaration.
@@ -4604,7 +4611,7 @@
              // But if the whitespace was hiding an XML declaration, that's an error
              if had_leading_ws
                  && (self.input.looking_at(b"<?xml ")
-@@ -113,7 +431,9 @@
+@@ -113,7 +438,9 @@
          self.parse_misc(self.doc.root())?;
  
          // Parse optional DOCTYPE declaration
@@ -4615,7 +4622,7 @@
              self.parse_doctype(self.doc.root())?;
              self.parse_misc(self.doc.root())?; // more misc after doctype
          }
-@@ -128,7 +448,7 @@
+@@ -128,7 +455,7 @@
              self.parse_element(self.doc.root())?;
          } else if self.options.recover {
              self.input
@@ -4624,7 +4631,7 @@
          } else {
              return Err(self.input.fatal("missing root element"));
          }
-@@ -136,41 +456,48 @@
+@@ -136,41 +463,48 @@
          // Parse trailing content (comments, PIs after root element)
          self.parse_misc(self.doc.root())?;
  
@@ -4689,7 +4696,7 @@
              }
              if self.input.at_end() {
                  break;
-@@ -189,16 +516,58 @@
+@@ -189,16 +523,58 @@
      // --- DOCTYPE Declaration ---
      // See XML 1.0 §2.8: [28] doctypedecl
  
@@ -4752,7 +4759,7 @@
  
          // Check for external ID: SYSTEM or PUBLIC
          let mut system_id = None;
-@@ -208,23 +577,17 @@
+@@ -208,23 +584,17 @@
              self.input.expect_str(b"SYSTEM")?;
              self.input.skip_whitespace_required()?;
              system_id = Some(self.input.parse_quoted_value()?);
@@ -4779,13 +4786,14 @@
          }
  
          // Flag whether there's an external DTD subset. Per XML 1.0 §4.1 WFC:
-@@ -237,678 +600,615 @@
+@@ -237,678 +607,615 @@
          // Parse optional internal subset: [ ... ]
          let mut internal_subset = None;
          if self.input.peek() == Some(b'[') {
 -            self.input.advance(1);
 -            let start = self.input.pos();
--
++            let subset_text = self.scan_internal_subset()?;
+ 
 -            // Scan to matching ']', tracking depth for bracket chars inside
 -            // entity values. Quoted strings and comments are skipped to avoid
 -            // misinterpreting brackets or apostrophes in comments.
@@ -4824,8 +4832,7 @@
 -                    .input
 -                    .fatal("unexpected end of input in internal subset"));
 -            }
-+            let subset_text = self.scan_internal_subset()?;
- 
+-
 -            // Extract the internal subset text (between '[' and ']').
 -            let end = self.input.pos() - 1; // exclude the closing ']'
 -            let subset_text = std::str::from_utf8(self.input.slice(start, end))
@@ -5256,6 +5263,15 @@
 -                            continue;
 -                        }
 -                        return Err(self.input.fatal(msg));
+-                    }
+-                    if declared_prefix.contains(':') {
+-                        let msg = "QName contains multiple colons";
+-                        if self.options.recover {
+-                            self.input
+-                                .push_diagnostic(ErrorSeverity::Error, msg.to_string());
+-                        } else {
+-                            return Err(self.input.fatal(msg));
+-                        }
 +    fn resolve_attribute_namespaces(
 +        &mut self,
 +        attributes: &mut [Attribute<S>],
@@ -5270,15 +5286,6 @@
 +                    if pfx.as_ref() == "xmlns" {
 +                        continue;
                      }
--                    if declared_prefix.contains(':') {
--                        let msg = "QName contains multiple colons";
--                        if self.options.recover {
--                            self.input
--                                .push_diagnostic(ErrorSeverity::Error, msg.to_string());
--                        } else {
--                            return Err(self.input.fatal(msg));
--                        }
--                    }
 -
 -                    // Normalize namespace URI based on DTD-declared attribute
 -                    // type. For non-CDATA types (e.g., NMTOKEN), whitespace is
@@ -5890,7 +5897,7 @@
      }
  
      /// Normalizes an attribute value based on its DTD-declared type.
-@@ -921,105 +1221,62 @@
+@@ -921,105 +1228,68 @@
          element_name: &str,
          attr_name: &str,
          value: &str,
@@ -5987,7 +5994,7 @@
                  } else {
                      None
                  };
-                 // Append text with CR normalization if needed (XML 1.0 §2.11)
+-                // Append text with CR normalization if needed (XML 1.0 §2.11)
 -                if chunk.as_bytes().contains(&b'\r') {
 -                    let mut chars = chunk.chars().peekable();
 -                    while let Some(ch) = chars.next() {
@@ -6000,10 +6007,15 @@
 -                            text.push(ch);
 -                        }
 -                    }
--                } else {
++                // Source text normalizes its line ends (XML 1.0 §2.11); an
++                // internal entity's replacement text is kept as expanded.
++                if self.source_line_ends {
++                    self.storage.append_line_normalized(&mut text, chunk)?;
+                 } else {
 -                    text.push_str(chunk);
--                }
-+                self.storage.append_line_normalized(&mut text, chunk)?;
++                    self.storage.charge(chunk.len())?;
++                    self.storage.append(&mut text, chunk)?;
+                 }
                  // chunk borrow released — safe to mutably borrow self.input
 -                self.input.advance_counting_lines(safe_len);
 +                self.input.advance_counting_lines(safe_len)?;
@@ -6023,7 +6035,7 @@
                      }
                  }
                  continue;
-@@ -1034,10 +1291,10 @@
+@@ -1034,10 +1304,10 @@
                  if self.options.recover {
                      self.input.push_diagnostic(
                          ErrorSeverity::Error,
@@ -6038,7 +6050,7 @@
                      continue;
                  }
                  return Err(self.input.fatal("']]>' not allowed in character data"));
-@@ -1049,34 +1306,42 @@
+@@ -1049,34 +1319,42 @@
                  // node is created and the entity's replacement text is parsed
                  // as content, attached as children of the EntityRef node.
                  // Skip the peek for builtins at byte level to avoid String allocation.
@@ -6094,7 +6106,7 @@
          }
  
          Ok(())
-@@ -1089,61 +1354,88 @@
+@@ -1089,61 +1367,97 @@
      /// replacement text (XML 1.0 §4.5: character references expanded at
      /// declaration time) as content, attaching the resulting nodes as
      /// children of the `EntityRef` node.
@@ -6131,6 +6143,15 @@
 +            self.input.entity_expansions += 1;
 +            self.input.check_entity_expansions()?;
 +        }
++        // An external entity's text is source text; an internal entity's
++        // replacement text already had its literal line ends normalized.
++        let source_line_ends = !matches!(
++            declaration,
++            Some(crate::parser_xmloxide::validation::dtd::EntityDecl {
++                kind: EntityKind::Internal(_),
++                ..
++            })
++        );
 +        let replacement: Option<S::Text> =
 +            if let Some(crate::parser_xmloxide::validation::dtd::EntityDecl {
 +                kind: EntityKind::Internal(raw),
@@ -6228,7 +6249,28 @@
  
          let Some(replacement) = replacement else {
              return Ok(());
-@@ -1160,18 +1452,23 @@
+@@ -1151,7 +1465,20 @@
+         if replacement.is_empty() {
+             return Ok(());
+         }
++        self.include_replacement(name, &replacement, source_line_ends, ref_id, range)
++    }
+ 
++    /// Includes an entity's non-empty replacement text under `ref_id` (XML 1.0
++    /// §4.4.2); `source_line_ends` tells whether it is source text whose line
++    /// ends are still to be normalized.
++    fn include_replacement(
++        &mut self,
++        name: &str,
++        replacement: &str,
++        source_line_ends: bool,
++        ref_id: T::Node,
++        range: Range<usize>,
++    ) -> Result<(), ParseError<S>> {
+         // Amplification guard (matches libxml2's max amplification factor).
+         self.expansion_size += replacement.len();
+         if self.expansion_size > self.input_size.saturating_mul(DEFAULT_MAX_AMPLIFICATION) {
+@@ -1160,18 +1487,30 @@
                  .fatal("maximum entity amplification factor exceeded"));
          }
  
@@ -6245,13 +6287,20 @@
 -            self.parse_replacement_as_content(&name, &replacement, ref_id)?;
 +        self.storage.charge(replacement.len())?;
 +        if replacement.bytes().any(|byte| byte == b'<' || byte == b'&') {
-+            self.parse_replacement_as_content(name, &replacement, ref_id, range)?;
-+            return Ok(());
++            return self.parse_replacement_as_content(
++                name,
++                replacement,
++                source_line_ends,
++                ref_id,
++                range,
++            );
          }
 +        // Fast path: plain character data, without markup or references.
-+        let mut content = self.storage.text("")?;
-+        self.storage
-+            .append_line_normalized(&mut content, &replacement)?;
++        let content = if source_line_ends {
++            self.storage.line_normalized_text(replacement)?
++        } else {
++            self.storage.text(replacement)?
++        };
 +        self.doc.base().push(
 +            ref_id,
 +            NodeKind::Text { content },
@@ -6263,12 +6312,13 @@
          Ok(())
      }
  
-@@ -1186,15 +1483,23 @@
+@@ -1186,16 +1525,26 @@
          &mut self,
          entity_name: &str,
          replacement: &str,
 -        ref_id: NodeId,
 -    ) -> Result<(), ParseError> {
++        source_line_ends: bool,
 +        ref_id: T::Node,
 +        range: Range<usize>,
 +    ) -> Result<(), ParseError<S>> {
@@ -6289,9 +6339,11 @@
 +        let mut sub = XmlParser::with_tree(replacement, &self.options, self.storage, tree)?;
 +        sub.input.inherit_entity_resolver(&self.input);
          sub.entity_depth = self.entity_depth + 1;
++        sub.source_line_ends = source_line_ends;
          sub.input_size = self.input_size;
          sub.expansion_size = self.expansion_size;
-@@ -1204,51 +1509,46 @@
+         // Inherit the element nesting depth so total depth across entity
+@@ -1204,51 +1553,46 @@
          // enough to overflow the stack).
          sub.input.set_depth(self.input.depth());
          // Move shared state into the sub-parser (returned below).
@@ -6363,7 +6415,7 @@
          Ok(())
      }
  
-@@ -1258,7 +1558,7 @@
+@@ -1258,7 +1602,7 @@
      /// Unlike [`parse_content`](Self::parse_content), end of input is the
      /// normal termination and an end tag (`</`) is an error (it would close
      /// an element opened outside the entity — WFC violation).
@@ -6372,7 +6424,7 @@
          while !self.input.at_end() {
              if self.input.looking_at(b"</") {
                  return Err(self.input.fatal("unbalanced end tag"));
-@@ -1278,20 +1578,9 @@
+@@ -1278,20 +1622,9 @@
          Ok(())
      }
  
@@ -6394,7 +6446,7 @@
      #[inline]
      fn is_looking_at_builtin_entity_ref(&self) -> bool {
          let remaining = self.input.remaining();
-@@ -1306,58 +1595,29 @@
+@@ -1306,58 +1639,29 @@
              || after_amp.starts_with(b"quot;")
      }
  
@@ -6465,7 +6517,7 @@
                      }
                      i = j + 1;
                  } else {
-@@ -1367,17 +1627,17 @@
+@@ -1367,17 +1671,17 @@
                  i += 1;
              }
          }
@@ -6487,7 +6539,7 @@
  
          // Capture raw attribute value text (before entity expansion) so we
          // can preserve entity references during serialization.
-@@ -1390,13 +1650,20 @@
+@@ -1390,13 +1694,20 @@
          // contain no '&' (most attributes have no entity references).
          let raw_value = if raw_end > raw_start + 2 {
              let raw_bytes = self.input.slice(raw_start + 1, raw_end - 1);
@@ -6510,7 +6562,7 @@
              } else {
                  None
              }
-@@ -1404,12 +1671,12 @@
+@@ -1404,12 +1715,12 @@
              None
          };
  
@@ -6526,18 +6578,28 @@
              namespace: None,
              raw_value,
          })
-@@ -1418,63 +1685,64 @@
+@@ -1418,63 +1729,72 @@
      // --- Comments ---
      // See XML 1.0 §2.5: [15] Comment
  
 -    fn parse_comment(&mut self, parent: NodeId) -> Result<(), ParseError> {
++    /// Stores text read from this parser's input: line ends normalized when the
++    /// input is source text (XML 1.0 section 2.11), as read otherwise.
++    fn input_text(&self, text: &str) -> Result<S::Text, ParseError<S>> {
++        Ok(if self.source_line_ends {
++            self.storage.line_normalized_text(text)?
++        } else {
++            self.storage.text(text)?
++        })
++    }
++
 +    fn parse_comment(&mut self, parent: T::Node) -> Result<(), ParseError<S>> {
 +        let start = self.input.pos();
          let content = parse_comment_content(&mut self.input)?;
 -        let comment_id = self.doc.create_node(NodeKind::Comment { content });
 -        self.doc.append_child(parent, comment_id);
 +        self.limit(LimitCounter::node)?;
-+        let content = self.storage.line_normalized_text(content)?;
++        let content = self.input_text(content)?;
 +        self.doc.push(
 +            parent,
 +            NodeKind::Comment { content },
@@ -6556,7 +6618,7 @@
 -        let cdata_id = self.doc.create_node(NodeKind::CData { content });
 -        self.doc.append_child(parent, cdata_id);
 +        self.limit(LimitCounter::character_data)?;
-+        let content = self.storage.line_normalized_text(content)?;
++        let content = self.input_text(content)?;
 +        self.doc.push(
 +            parent,
 +            NodeKind::CData { content },
@@ -6579,9 +6641,7 @@
 +        self.limit(LimitCounter::node)?;
 +        let instruction = NodeKind::ProcessingInstruction {
 +            target: self.storage.text(target)?,
-+            data: data
-+                .map(|data| self.storage.line_normalized_text(data))
-+                .transpose()?,
++            data: data.map(|data| self.input_text(data)).transpose()?,
 +        };
 +        self.doc
 +            .push(parent, instruction, Span::source(start..self.input.pos()))?;
@@ -6623,7 +6683,7 @@
      }
      s
  }
-@@ -1488,14 +1756,122 @@
+@@ -1488,14 +1808,122 @@
  #[allow(clippy::unwrap_used)]
  mod tests {
      use super::*;
@@ -6748,7 +6808,7 @@
      fn test_parse_empty_element() {
          let doc = parse("<root/>");
          let root = doc.root_element().unwrap();
-@@ -1660,7 +2036,7 @@
+@@ -1660,7 +2088,7 @@
      fn test_roundtrip_simple() {
          let input = "<root><child>text</child></root>";
          let doc = parse(input);
@@ -6757,7 +6817,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1668,7 +2044,7 @@
+@@ -1668,7 +2096,7 @@
      fn test_roundtrip_attributes() {
          let input = "<root attr=\"value\"><child id=\"1\"/></root>";
          let doc = parse(input);
@@ -6766,7 +6826,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1676,7 +2052,7 @@
+@@ -1676,7 +2104,7 @@
      fn test_roundtrip_entities() {
          let input = "<root>&amp; &lt; &gt;</root>";
          let doc = parse(input);
@@ -6775,7 +6835,7 @@
          // After parsing, entities are resolved to characters.
          // Serialization re-escapes them.
          assert_eq!(output, format!("{DECL}<root>&amp; &lt; &gt;</root>\n"));
-@@ -1686,7 +2062,7 @@
+@@ -1686,7 +2114,7 @@
      fn test_roundtrip_comment() {
          let input = "<root><!-- comment --></root>";
          let doc = parse(input);
@@ -6784,7 +6844,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1694,7 +2070,7 @@
+@@ -1694,7 +2122,7 @@
      fn test_roundtrip_cdata() {
          let input = "<root><![CDATA[data & stuff]]></root>";
          let doc = parse(input);
@@ -6793,7 +6853,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1702,15 +2078,25 @@
+@@ -1702,15 +2130,25 @@
      fn test_roundtrip_pi() {
          let input = "<?target data?><root/>";
          let doc = parse(input);
@@ -6822,7 +6882,7 @@
          assert_eq!(
              output,
              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root/>\n"
-@@ -1895,31 +2281,32 @@
+@@ -1895,31 +2333,32 @@
  
      #[test]
      fn test_roundtrip_doctype() {
@@ -6862,7 +6922,7 @@
              )
          );
      }
-@@ -2061,7 +2448,7 @@
+@@ -2061,7 +2500,7 @@
          let element = doc.first_child(entity_ref).unwrap();
          assert_eq!(doc.node_name(element), Some("b"));
          // Serialization re-emits the entity reference, preserving roundtrip.
@@ -6871,7 +6931,7 @@
          assert!(
              out.contains("<d>&e;</d>"),
              "unexpected serialization: {out}"
-@@ -2069,6 +2456,20 @@
+@@ -2069,6 +2508,20 @@
      }
  
      #[test]
@@ -6892,7 +6952,7 @@
      fn test_parse_entity_charref_markup() {
          // "&#60;b>hi&#60;/b>" expands to "<b>hi</b>" at declaration time
          // (§4.5) and must be parsed as markup at reference time.
-@@ -2086,7 +2487,7 @@
+@@ -2086,7 +2539,7 @@
          // inside the entity expansion.
          let input = "<!DOCTYPE d [<!ENTITY e \"<b>hi</b>\">]><d>&e;</d>";
          let doc = parse(input);
@@ -6901,7 +6961,7 @@
          let doc2 = parse(&out);
          let root2 = doc2.root_element().unwrap();
          assert_eq!(doc2.text_content(root2), "hi");
-@@ -2144,9 +2545,9 @@
+@@ -2144,9 +2597,9 @@
              panic!("expected depth-limited parse to fail");
          };
          assert!(
@@ -6913,7 +6973,7 @@
          );
      }
  
-@@ -2169,9 +2570,10 @@
+@@ -2169,9 +2622,10 @@
              panic!("expected amplification attack to be rejected");
          };
          assert!(

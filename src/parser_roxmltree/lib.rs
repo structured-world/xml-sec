@@ -412,7 +412,10 @@ enum NodeKind<'input, S: crate::xml::dom::storage::Storage = crate::xml::dom::st
         attributes: ShortRange,
         namespaces: ShortRange,
     },
-    PI(PI<'input>),
+    PI {
+        target: &'input str,
+        value: Option<StringStorage<'input, S>>,
+    },
     Comment(StringStorage<'input, S>),
     Text(StringStorage<'input, S>),
 }
@@ -1512,9 +1515,12 @@ impl<'a, 'input: 'a, S: Storage> Node<'a, 'input, S> {
 
     /// Returns node as Processing Instruction.
     #[inline]
-    pub fn pi(&self) -> Option<PI<'input>> {
+    pub fn pi(&self) -> Option<PI<'a>> {
         match self.d.kind {
-            NodeKind::PI(pi) => Some(pi),
+            NodeKind::PI { target, ref value } => Some(PI {
+                target,
+                value: value.as_ref().map(StringStorage::as_str),
+            }),
             _ => None,
         }
     }
@@ -1704,9 +1710,12 @@ impl<'a, 'input: 'a, S: Storage> fmt::Debug for Node<'a, 'input, S> {
                     self.namespaces()
                 )
             }
-            NodeKind::PI(pi) => {
-                write!(f, "PI {{ target: {:?}, value: {:?} }}", pi.target, pi.value)
-            }
+            NodeKind::PI { target, ref value } => write!(
+                f,
+                "PI {{ target: {:?}, value: {:?} }}",
+                target,
+                value.as_ref().map(StringStorage::as_str)
+            ),
             NodeKind::Comment(ref text) => write!(f, "Comment({:?})", text.as_str()),
             NodeKind::Text(ref text) => write!(f, "Text({:?})", text.as_str()),
         }

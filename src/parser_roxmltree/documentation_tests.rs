@@ -73,7 +73,7 @@ fn lib_rs_example_5() -> impl std::process::Termination {
     assert_eq!(doc.input_text(), "<e/>");
 }
 
-// lib.rs:659; original runnable example.
+// lib.rs:662; original runnable example.
 #[test]
 fn lib_rs_example_6() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -89,7 +89,7 @@ fn lib_rs_example_6() -> impl std::process::Termination {
     );
 }
 
-// lib.rs:676; original runnable example.
+// lib.rs:679; original runnable example.
 #[test]
 fn lib_rs_example_7() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -99,7 +99,7 @@ fn lib_rs_example_7() -> impl std::process::Termination {
     assert_eq!(doc.root_element().attributes().nth(1).unwrap().name(), "a");
 }
 
-// lib.rs:693; original runnable example.
+// lib.rs:696; original runnable example.
 #[test]
 fn lib_rs_example_8() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -109,7 +109,7 @@ fn lib_rs_example_8() -> impl std::process::Termination {
     assert_eq!(doc.root_element().attributes().nth(1).unwrap().value(), "c");
 }
 
-// lib.rs:819; original runnable example.
+// lib.rs:822; original runnable example.
 #[test]
 fn lib_rs_example_9() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -121,7 +121,7 @@ fn lib_rs_example_9() -> impl std::process::Termination {
     );
 }
 
-// lib.rs:827; original runnable example.
+// lib.rs:830; original runnable example.
 #[test]
 fn lib_rs_example_10() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -130,7 +130,7 @@ fn lib_rs_example_10() -> impl std::process::Termination {
     assert_eq!(doc.root_element().namespaces().next().unwrap().name(), None);
 }
 
-// lib.rs:843; original runnable example.
+// lib.rs:846; original runnable example.
 #[test]
 fn lib_rs_example_11() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -142,7 +142,7 @@ fn lib_rs_example_11() -> impl std::process::Termination {
     );
 }
 
-// lib.rs:1015; original runnable example.
+// lib.rs:1018; original runnable example.
 #[test]
 fn lib_rs_example_12() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -154,7 +154,7 @@ fn lib_rs_example_12() -> impl std::process::Termination {
     );
 }
 
-// lib.rs:1029; original runnable example.
+// lib.rs:1032; original runnable example.
 #[test]
 fn lib_rs_example_13() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -163,7 +163,7 @@ fn lib_rs_example_13() -> impl std::process::Termination {
     assert_eq!(doc.root_element().tag_name().name(), "e");
 }
 
-// lib.rs:1045; original runnable example.
+// lib.rs:1048; original runnable example.
 #[test]
 fn lib_rs_example_14() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -172,7 +172,7 @@ fn lib_rs_example_14() -> impl std::process::Termination {
         ExpandedName::from_static("urn:ietf:params:xml:ns:caldav:", "calendar-data");
 }
 
-// lib.rs:1204; original runnable example.
+// lib.rs:1207; original runnable example.
 #[test]
 fn lib_rs_example_15() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -185,7 +185,7 @@ fn lib_rs_example_15() -> impl std::process::Termination {
     assert_eq!(doc.root_element().tag_name().name(), "e");
 }
 
-// lib.rs:1222; original runnable example.
+// lib.rs:1225; original runnable example.
 #[test]
 fn lib_rs_example_16() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -198,7 +198,7 @@ fn lib_rs_example_16() -> impl std::process::Termination {
     assert!(!doc.root_element().has_tag_name(("http://www.w4.org", "e")));
 }
 
-// lib.rs:1250; original runnable example.
+// lib.rs:1253; original runnable example.
 #[test]
 fn lib_rs_example_17() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -210,7 +210,7 @@ fn lib_rs_example_17() -> impl std::process::Termination {
     );
 }
 
-// lib.rs:1256; original runnable example.
+// lib.rs:1259; original runnable example.
 #[test]
 fn lib_rs_example_18() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -219,7 +219,7 @@ fn lib_rs_example_18() -> impl std::process::Termination {
     assert_eq!(doc.root_element().default_namespace(), None);
 }
 
-// lib.rs:1271; original runnable example.
+// lib.rs:1274; original runnable example.
 #[test]
 fn lib_rs_example_19() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -231,7 +231,7 @@ fn lib_rs_example_19() -> impl std::process::Termination {
     );
 }
 
-// lib.rs:1277; original runnable example.
+// lib.rs:1280; original runnable example.
 #[test]
 fn lib_rs_example_20() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -244,7 +244,7 @@ fn lib_rs_example_20() -> impl std::process::Termination {
     assert_eq!(doc.root_element().lookup_prefix(""), None);
 }
 
-// lib.rs:1300; original runnable example.
+// lib.rs:1303; original runnable example.
 #[test]
 fn lib_rs_example_21() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -256,7 +256,7 @@ fn lib_rs_example_21() -> impl std::process::Termination {
     );
 }
 
-// lib.rs:1306; original runnable example.
+// lib.rs:1309; original runnable example.
 #[test]
 fn lib_rs_example_22() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -268,7 +268,7 @@ fn lib_rs_example_22() -> impl std::process::Termination {
     );
 }
 
-// lib.rs:1321; original runnable example.
+// lib.rs:1324; original runnable example.
 #[test]
 fn lib_rs_example_23() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -277,7 +277,7 @@ fn lib_rs_example_23() -> impl std::process::Termination {
     assert_eq!(doc.root_element().attribute("a"), Some("b"));
 }
 
-// lib.rs:1327; original runnable example.
+// lib.rs:1330; original runnable example.
 #[test]
 fn lib_rs_example_24() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -290,7 +290,7 @@ fn lib_rs_example_24() -> impl std::process::Termination {
     );
 }
 
-// lib.rs:1367; original runnable example.
+// lib.rs:1370; original runnable example.
 #[test]
 fn lib_rs_example_25() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -303,7 +303,7 @@ fn lib_rs_example_25() -> impl std::process::Termination {
     assert!(!doc.root_element().has_attribute(("http://www.w4.org", "a")));
 }
 
-// lib.rs:1389; original runnable example.
+// lib.rs:1392; original runnable example.
 #[test]
 fn lib_rs_example_26() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -312,7 +312,7 @@ fn lib_rs_example_26() -> impl std::process::Termination {
     assert_eq!(doc.root_element().attributes().len(), 2);
 }
 
-// lib.rs:1405; original runnable example.
+// lib.rs:1408; original runnable example.
 #[test]
 fn lib_rs_example_27() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -321,7 +321,7 @@ fn lib_rs_example_27() -> impl std::process::Termination {
     assert_eq!(doc.root_element().namespaces().len(), 1);
 }
 
-// lib.rs:1435; original runnable example.
+// lib.rs:1438; original runnable example.
 #[test]
 fn lib_rs_example_28() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -341,7 +341,7 @@ fn lib_rs_example_28() -> impl std::process::Termination {
     );
 }
 
-// lib.rs:1448; original runnable example.
+// lib.rs:1451; original runnable example.
 #[test]
 fn lib_rs_example_29() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;
@@ -350,7 +350,7 @@ fn lib_rs_example_29() -> impl std::process::Termination {
     assert_eq!(doc.root().first_child().unwrap().text(), Some(" comment "));
 }
 
-// lib.rs:1479; original runnable example.
+// lib.rs:1482; original runnable example.
 #[test]
 fn lib_rs_example_30() -> impl std::process::Termination {
     use crate::parser_roxmltree as roxmltree;

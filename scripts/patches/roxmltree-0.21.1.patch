@@ -205,7 +205,7 @@
      }
  
      /// Returns the `u32` representation of the `NodeId`.
-@@ -395,13 +400,12 @@
+@@ -395,41 +400,37 @@
      #[inline]
      fn from(id: usize) -> Self {
          // We already checked that `id` is limited by u32::MAX.
@@ -221,12 +221,16 @@
      Root,
      Element {
          tag_name: ExpandedNameIndexed<'input>,
-@@ -409,27 +413,21 @@
+         attributes: ShortRange,
          namespaces: ShortRange,
      },
-     PI(PI<'input>),
+-    PI(PI<'input>),
 -    Comment(StringStorage<'input>),
 -    Text(StringStorage<'input>),
++    PI {
++        target: &'input str,
++        value: Option<StringStorage<'input, S>>,
++    },
 +    Comment(StringStorage<'input, S>),
 +    Text(StringStorage<'input, S>),
  }
@@ -254,7 +258,7 @@
  /// A string storage.
  ///
  /// Used by text nodes and attributes values.
-@@ -437,22 +435,24 @@
+@@ -437,22 +438,24 @@
  /// We try our best not to allocate strings, referencing the input string as much as possible.
  /// But in some cases post-processing is necessary and we have to allocate them.
  ///
@@ -290,7 +294,7 @@
      }
  
      /// Returns a string slice.
-@@ -464,19 +464,20 @@
+@@ -464,19 +467,20 @@
      }
  }
  
@@ -314,7 +318,7 @@
      type Target = str;
  
      fn deref(&self) -> &Self::Target {
-@@ -484,36 +485,183 @@
+@@ -484,36 +488,183 @@
      }
  }
  
@@ -511,7 +515,7 @@
      /// assert_eq!(doc.root_element().attributes().nth(1).unwrap().namespace(), Some("http://www.w3.org"));
      /// ```
      #[inline]
-@@ -525,12 +673,12 @@
+@@ -525,12 +676,12 @@
      ///
      /// # Examples
      ///
@@ -526,7 +530,7 @@
      /// assert_eq!(doc.root_element().attributes().nth(1).unwrap().name(), "a");
      /// ```
      #[inline]
-@@ -542,12 +690,12 @@
+@@ -542,12 +693,12 @@
      ///
      /// # Examples
      ///
@@ -541,7 +545,7 @@
      /// assert_eq!(doc.root_element().attributes().nth(1).unwrap().value(), "c");
      /// ```
      #[inline]
-@@ -559,22 +707,21 @@
+@@ -559,22 +710,21 @@
      ///
      /// Useful when you need a more low-level access to an allocated string.
      #[inline]
@@ -568,7 +572,7 @@
      #[inline]
      pub fn position(&self) -> usize {
          self.data.range.start
-@@ -586,7 +733,7 @@
+@@ -586,7 +736,7 @@
      /// <e n:attr='value'/>
      ///    ^^^^^^^^^^^^^^
      /// ```
@@ -577,7 +581,7 @@
      #[inline]
      pub fn range(&self) -> Range<usize> {
          self.data.range.clone()
-@@ -599,9 +746,9 @@
+@@ -599,9 +749,9 @@
      ///    ^^^^^^
      /// ```
      ///
@@ -589,7 +593,7 @@
      #[inline]
      pub fn range_qname(&self) -> Range<usize> {
          let end = self.data.range.start + usize::from(self.data.qname_len);
-@@ -617,28 +764,31 @@
+@@ -617,28 +767,31 @@
      ///            ^^^^^
      /// ```
      ///
@@ -628,7 +632,7 @@
      fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
          write!(
              f,
-@@ -652,31 +802,34 @@
+@@ -652,31 +805,34 @@
  /// A namespace.
  ///
  /// Contains URI and *prefix* pair.
@@ -671,7 +675,7 @@
      /// ```
      #[inline]
      pub fn name(&self) -> Option<&'input str> {
-@@ -687,12 +840,12 @@
+@@ -687,12 +843,12 @@
      ///
      /// # Examples
      ///
@@ -686,7 +690,7 @@
      /// ```
      #[inline]
      pub fn uri(&self) -> &str {
-@@ -700,72 +853,112 @@
+@@ -700,72 +856,112 @@
      }
  }
  
@@ -827,7 +831,7 @@
  #[derive(Clone, Copy, Debug)]
  #[repr(transparent)]
  struct NamespaceIdx(u16);
-@@ -778,12 +971,26 @@
+@@ -778,12 +974,26 @@
  
  impl<'input> ExpandedNameIndexed<'input> {
      #[inline]
@@ -856,7 +860,7 @@
          ExpandedName {
              uri: self.namespace(doc).map(Namespace::uri),
              name: self.local_name,
-@@ -805,7 +1012,7 @@
+@@ -805,7 +1015,7 @@
      ///
      /// # Examples
      ///
@@ -865,7 +869,7 @@
      /// let doc = roxmltree::Document::parse("<e xmlns='http://www.w3.org'/>").unwrap();
      ///
      /// assert_eq!(doc.root_element().tag_name().namespace(), Some("http://www.w3.org"));
-@@ -819,7 +1026,7 @@
+@@ -819,7 +1029,7 @@
      ///
      /// # Examples
      ///
@@ -874,7 +878,7 @@
      /// let doc = roxmltree::Document::parse("<e/>").unwrap();
      ///
      /// assert_eq!(doc.root_element().tag_name().name(), "e");
-@@ -835,7 +1042,7 @@
+@@ -835,7 +1045,7 @@
      ///
      /// # Example
      ///
@@ -883,7 +887,7 @@
      /// use roxmltree::ExpandedName;
      /// const DAV_HREF: ExpandedName =
      ///     ExpandedName::from_static("urn:ietf:params:xml:ns:caldav:", "calendar-data");
-@@ -857,7 +1064,7 @@
+@@ -857,7 +1067,7 @@
      }
  }
  
@@ -892,7 +896,7 @@
      #[inline]
      fn from(v: &'b str) -> Self {
          ExpandedName { uri: None, name: v }
-@@ -881,7 +1088,7 @@
+@@ -881,7 +1091,7 @@
  /// The implementation of the `Ord` traits for `Node` is based on the concept of *document-order*.
  /// In layman's terms, document-order is the order in which one would see each element if
  /// one opened a document in a text editor or web browser and scrolled down.
@@ -901,7 +905,7 @@
  /// to ensure consistent results from selection.
  /// One difference in `roxmltree` is that there is the notion of more than one document
  /// in existence at a time. While Nodes within the same document are in document-order,
-@@ -898,47 +1105,48 @@
+@@ -898,47 +1108,48 @@
  /// The use of document-order in DOM Selectors is described here in the
  /// [W3C Selectors API Level 1](https://www.w3.org/TR/selectors-api/#the-apis)
  #[derive(Clone, Copy)]
@@ -963,7 +967,7 @@
      /// Returns node's type.
      #[inline]
      pub fn node_type(&self) -> NodeType {
-@@ -983,7 +1191,7 @@
+@@ -983,7 +1194,7 @@
  
      /// Returns node's document.
      #[inline]
@@ -972,7 +976,7 @@
          self.doc
      }
  
-@@ -993,7 +1201,7 @@
+@@ -993,7 +1204,7 @@
      ///
      /// # Examples
      ///
@@ -981,7 +985,7 @@
      /// let doc = roxmltree::Document::parse("<e xmlns='http://www.w3.org'/>").unwrap();
      ///
      /// assert_eq!(doc.root_element().tag_name().namespace(), Some("http://www.w3.org"));
-@@ -1011,7 +1219,7 @@
+@@ -1011,7 +1222,7 @@
      ///
      /// # Examples
      ///
@@ -990,7 +994,7 @@
      /// let doc = roxmltree::Document::parse("<e xmlns='http://www.w3.org'/>").unwrap();
      ///
      /// assert!(doc.root_element().has_tag_name("e"));
-@@ -1039,13 +1247,13 @@
+@@ -1039,13 +1250,13 @@
      ///
      /// # Examples
      ///
@@ -1006,7 +1010,7 @@
      /// let doc = roxmltree::Document::parse("<e xmlns:n='http://www.w3.org'/>").unwrap();
      ///
      /// assert_eq!(doc.root_element().default_namespace(), None);
-@@ -1060,16 +1268,20 @@
+@@ -1060,16 +1271,20 @@
      ///
      /// # Examples
      ///
@@ -1031,7 +1035,7 @@
      /// ```
      pub fn lookup_prefix(&self, uri: &str) -> Option<&'input str> {
          if uri == NS_XML_URI {
-@@ -1078,21 +1290,20 @@
+@@ -1078,21 +1293,20 @@
  
          self.namespaces()
              .find(|ns| &*ns.uri == uri)
@@ -1056,7 +1060,7 @@
      /// let doc = roxmltree::Document::parse("<e xmlns='http://www.w3.org'/>").unwrap();
      ///
      /// assert_eq!(doc.root_element().lookup_namespace_uri(None), Some("http://www.w3.org"));
-@@ -1107,13 +1318,13 @@
+@@ -1107,13 +1321,13 @@
      ///
      /// # Examples
      ///
@@ -1072,7 +1076,7 @@
      /// let doc = roxmltree::Document::parse(
      ///     "<e xmlns:n='http://www.w3.org' a='b' n:a='c'/>"
      /// ).unwrap();
-@@ -1133,15 +1344,19 @@
+@@ -1133,15 +1347,19 @@
      /// The same as [`attribute()`], but returns the `Attribute` itself instead of a value string.
      ///
      /// [`attribute()`]: struct.Node.html#method.attribute
@@ -1095,7 +1099,7 @@
          }
      }
  
-@@ -1149,7 +1364,7 @@
+@@ -1149,7 +1367,7 @@
      ///
      /// # Examples
      ///
@@ -1104,7 +1108,7 @@
      /// let doc = roxmltree::Document::parse(
      ///     "<e xmlns:n='http://www.w3.org' a='b' n:a='c'/>"
      /// ).unwrap();
-@@ -1171,7 +1386,7 @@
+@@ -1171,7 +1389,7 @@
      ///
      /// # Examples
      ///
@@ -1113,7 +1117,7 @@
      /// let doc = roxmltree::Document::parse(
      ///     "<e xmlns:n='http://www.w3.org' a='b' n:a='c'/>"
      /// ).unwrap();
-@@ -1179,7 +1394,7 @@
+@@ -1179,7 +1397,7 @@
      /// assert_eq!(doc.root_element().attributes().len(), 2);
      /// ```
      #[inline]
@@ -1122,7 +1126,7 @@
          Attributes::new(self)
      }
  
-@@ -1187,7 +1402,7 @@
+@@ -1187,7 +1405,7 @@
      ///
      /// # Examples
      ///
@@ -1131,7 +1135,7 @@
      /// let doc = roxmltree::Document::parse(
      ///     "<e xmlns:n='http://www.w3.org'/>"
      /// ).unwrap();
-@@ -1195,7 +1410,7 @@
+@@ -1195,7 +1413,7 @@
      /// assert_eq!(doc.root_element().namespaces().len(), 1);
      /// ```
      #[inline]
@@ -1140,7 +1144,7 @@
          let namespaces = match self.d.kind {
              NodeKind::Element { ref namespaces, .. } => {
                  &self.doc.namespaces.tree_order[namespaces.to_urange()]
-@@ -1217,7 +1432,7 @@
+@@ -1217,7 +1435,7 @@
      ///
      /// # Examples
      ///
@@ -1149,7 +1153,7 @@
      /// let doc = roxmltree::Document::parse("\
      /// <p>
      ///     text
-@@ -1230,20 +1445,20 @@
+@@ -1230,20 +1448,20 @@
      ///            Some("\n    text\n"));
      /// ```
      ///
@@ -1173,7 +1177,7 @@
          match self.d.kind {
              NodeKind::Element { .. } => match self.first_child() {
                  Some(child) if child.is_text() => match self.doc.nodes[child.id.get_usize()].kind {
-@@ -1252,8 +1467,7 @@
+@@ -1252,8 +1470,7 @@
                  },
                  _ => None,
              },
@@ -1183,7 +1187,7 @@
              _ => None,
          }
      }
-@@ -1262,7 +1476,7 @@
+@@ -1262,7 +1479,7 @@
      ///
      /// # Examples
      ///
@@ -1192,7 +1196,7 @@
      /// let doc = roxmltree::Document::parse("\
      /// <root>
      ///     text1
-@@ -1276,13 +1490,13 @@
+@@ -1276,13 +1493,13 @@
      /// ```
      #[inline]
      pub fn tail(&self) -> Option<&'a str> {
@@ -1208,7 +1212,22 @@
          if !self.is_element() {
              return None;
          }
-@@ -1308,23 +1522,29 @@
+@@ -1298,9 +1515,12 @@
+ 
+     /// Returns node as Processing Instruction.
+     #[inline]
+-    pub fn pi(&self) -> Option<PI<'input>> {
++    pub fn pi(&self) -> Option<PI<'a>> {
+         match self.d.kind {
+-            NodeKind::PI(pi) => Some(pi),
++            NodeKind::PI { target, ref value } => Some(PI {
++                target,
++                value: value.as_ref().map(StringStorage::as_str),
++            }),
+             _ => None,
+         }
+     }
+@@ -1308,23 +1528,29 @@
      /// Returns the parent of this node.
      #[inline]
      pub fn parent(&self) -> Option<Self> {
@@ -1242,7 +1261,7 @@
      }
  
      /// Returns the next sibling of this node.
-@@ -1332,7 +1552,11 @@
+@@ -1332,7 +1558,11 @@
      pub fn next_sibling(&self) -> Option<Self> {
          self.d
              .next_subtree
@@ -1255,7 +1274,7 @@
              .and_then(|node| {
                  let possibly_self = node
                      .d
-@@ -1348,31 +1572,37 @@
+@@ -1348,31 +1578,37 @@
  
      /// Returns the next sibling element of this node.
      pub fn next_sibling_element(&self) -> Option<Self> {
@@ -1300,7 +1319,7 @@
      }
  
      /// Returns true if this node has siblings.
-@@ -1389,7 +1619,7 @@
+@@ -1389,7 +1625,7 @@
  
      /// Returns an iterator over ancestor nodes starting at this node.
      #[inline]
@@ -1309,7 +1328,7 @@
          AxisIter {
              node: Some(*self),
              next: Node::parent,
-@@ -1398,7 +1628,7 @@
+@@ -1398,7 +1634,7 @@
  
      /// Returns an iterator over previous sibling nodes starting at this node.
      #[inline]
@@ -1318,7 +1337,7 @@
          AxisIter {
              node: Some(*self),
              next: Node::prev_sibling,
-@@ -1407,7 +1637,7 @@
+@@ -1407,7 +1643,7 @@
  
      /// Returns an iterator over next sibling nodes starting at this node.
      #[inline]
@@ -1327,7 +1346,7 @@
          AxisIter {
              node: Some(*self),
              next: Node::next_sibling,
-@@ -1416,7 +1646,7 @@
+@@ -1416,7 +1652,7 @@
  
      /// Returns an iterator over first children nodes starting at this node.
      #[inline]
@@ -1336,7 +1355,7 @@
          AxisIter {
              node: Some(*self),
              next: Node::first_child,
-@@ -1425,7 +1655,7 @@
+@@ -1425,7 +1661,7 @@
  
      /// Returns an iterator over last children nodes starting at this node.
      #[inline]
@@ -1345,7 +1364,7 @@
          AxisIter {
              node: Some(*self),
              next: Node::last_child,
-@@ -1434,7 +1664,7 @@
+@@ -1434,7 +1670,7 @@
  
      /// Returns an iterator over children nodes.
      #[inline]
@@ -1354,7 +1373,7 @@
          Children {
              front: self.first_child(),
              back: self.last_child(),
-@@ -1443,25 +1673,25 @@
+@@ -1443,25 +1679,25 @@
  
      /// Returns an iterator over this node and its descendants.
      #[inline]
@@ -1384,7 +1403,23 @@
      fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
          match self.d.kind {
              NodeKind::Root => write!(f, "Root"),
-@@ -1485,14 +1715,14 @@
+@@ -1474,9 +1710,12 @@
+                     self.namespaces()
+                 )
+             }
+-            NodeKind::PI(pi) => {
+-                write!(f, "PI {{ target: {:?}, value: {:?} }}", pi.target, pi.value)
+-            }
++            NodeKind::PI { target, ref value } => write!(
++                f,
++                "PI {{ target: {:?}, value: {:?} }}",
++                target,
++                value.as_ref().map(StringStorage::as_str)
++            ),
+             NodeKind::Comment(ref text) => write!(f, "Comment({:?})", text.as_str()),
+             NodeKind::Text(ref text) => write!(f, "Text({:?})", text.as_str()),
+         }
+@@ -1485,14 +1724,14 @@
  
  /// Iterator over a node's attributes
  #[derive(Clone)]
@@ -1404,7 +1439,7 @@
          let attrs = match node.d.kind {
              NodeKind::Element { ref attributes, .. } => {
                  &node.doc.attributes[attributes.to_urange()]
-@@ -1506,8 +1736,8 @@
+@@ -1506,8 +1745,8 @@
      }
  }
  
@@ -1415,7 +1450,7 @@
  
      #[inline]
      fn next(&mut self) -> Option<Self::Item> {
-@@ -1531,7 +1761,7 @@
+@@ -1531,7 +1770,7 @@
      }
  }
  
@@ -1424,7 +1459,7 @@
      #[inline]
      fn next_back(&mut self) -> Option<Self::Item> {
          self.attrs.next_back().map(|attr| Attribute {
-@@ -1541,9 +1771,9 @@
+@@ -1541,9 +1780,9 @@
      }
  }
  
@@ -1436,7 +1471,7 @@
      fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
          f.debug_struct("Attributes")
              .field("attrs", &self.attrs)
-@@ -1553,13 +1783,13 @@
+@@ -1553,13 +1792,13 @@
  
  /// Iterator over specified axis.
  #[derive(Clone)]
@@ -1455,7 +1490,7 @@
  
      #[inline]
      fn next(&mut self) -> Option<Self::Item> {
-@@ -1569,7 +1799,7 @@
+@@ -1569,7 +1808,7 @@
      }
  }
  
@@ -1464,7 +1499,7 @@
      fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
          f.debug_struct("AxisIter")
              .field("node", &self.node)
-@@ -1580,13 +1810,13 @@
+@@ -1580,13 +1819,13 @@
  
  /// Iterator over children.
  #[derive(Clone, Debug)]
@@ -1483,7 +1518,7 @@
  
      #[inline]
      fn next(&mut self) -> Option<Self::Item> {
-@@ -1602,7 +1832,7 @@
+@@ -1602,7 +1841,7 @@
      }
  }
  
@@ -1492,7 +1527,7 @@
      #[inline]
      fn next_back(&mut self) -> Option<Self::Item> {
          if self.back == self.front {
-@@ -1619,22 +1849,21 @@
+@@ -1619,22 +1858,21 @@
  
  /// Iterator over a node and its descendants.
  #[derive(Clone)]
@@ -1521,7 +1556,7 @@
  
          let nodes = start.doc.nodes[from..until].iter().enumerate();
  
-@@ -1646,8 +1875,8 @@
+@@ -1646,8 +1884,8 @@
      }
  }
  
@@ -1532,7 +1567,7 @@
  
      #[inline]
      fn next(&mut self) -> Option<Self::Item> {
-@@ -1673,7 +1902,7 @@
+@@ -1673,7 +1911,7 @@
      }
  }
  
@@ -1541,7 +1576,7 @@
      #[inline]
      fn next_back(&mut self) -> Option<Self::Item> {
          self.nodes.next_back().map(|(idx, data)| Node {
-@@ -1684,9 +1913,9 @@
+@@ -1684,9 +1922,9 @@
      }
  }
  
@@ -1553,7 +1588,7 @@
      fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
          f.debug_struct("Descendants")
              .field("nodes", &self.nodes)
-@@ -1697,13 +1926,13 @@
+@@ -1697,13 +1935,13 @@
  
  /// Iterator over the namespaces attached to a node.
  #[derive(Clone)]
@@ -1571,7 +1606,7 @@
  
      #[inline]
      fn next(&mut self) -> Option<Self::Item> {
-@@ -1725,18 +1954,18 @@
+@@ -1725,18 +1963,18 @@
      }
  }
  
@@ -2030,16 +2065,19 @@
 +        text: StringStorage<'input, S>,
 +        range: Range<usize>,
 +    ) -> ScopedResult<(), S>;
++    /// Appends a comment; `text` has its line ends normalized.
 +    fn comment(
 +        &mut self,
 +        parent: Self::Node,
-+        text: &'input str,
++        text: StringStorage<'input, S>,
 +        range: Range<usize>,
 +    ) -> ScopedResult<(), S>;
++    /// Appends a processing instruction; `value` has its line ends normalized.
 +    fn processing_instruction(
 +        &mut self,
 +        parent: Self::Node,
-+        pi: PI<'input>,
++        target: &'input str,
++        value: Option<StringStorage<'input, S>>,
 +        range: Range<usize>,
 +    ) -> ScopedResult<(), S>;
 +}
@@ -2261,24 +2299,21 @@
 +    fn comment(
 +        &mut self,
 +        parent: NodeId,
-+        text: &'input str,
++        text: StringStorage<'input, S>,
 +        range: Range<usize>,
 +    ) -> ScopedResult<(), S> {
-+        self.append(
-+            parent,
-+            NodeKind::Comment(StringStorage::Borrowed(text)),
-+            range,
-+        )?;
++        self.append(parent, NodeKind::Comment(text), range)?;
 +        Ok(())
 +    }
 +
 +    fn processing_instruction(
 +        &mut self,
 +        parent: NodeId,
-+        pi: PI<'input>,
++        target: &'input str,
++        value: Option<StringStorage<'input, S>>,
 +        range: Range<usize>,
 +    ) -> ScopedResult<(), S> {
-+        self.append(parent, NodeKind::PI(pi), range)?;
++        self.append(parent, NodeKind::PI { target, value }, range)?;
 +        Ok(())
 +    }
 +}
@@ -2362,7 +2397,7 @@
          if self.depth == 0 {
              // Allow infinite amount of references at zero depth.
              Ok(())
-@@ -543,189 +884,259 @@
+@@ -543,189 +884,261 @@
      }
  }
  
@@ -2718,8 +2753,9 @@
 +                self.reset_after_text()?;
 +                self.admit_node()?;
 +                let parent = self.parent();
++                let value = value.map(|value| markup_text(value, self)).transpose()?;
 +                self.tree
-+                    .processing_instruction(parent, PI { target, value }, range)?;
++                    .processing_instruction(parent, target, value, range)?;
              }
              tokenizer::Token::Comment(text, range) => {
 -                self.reset_after_text();
@@ -2727,6 +2763,7 @@
 +                self.reset_after_text()?;
 +                self.admit_node()?;
 +                let parent = self.parent();
++                let text = markup_text(text, self)?;
 +                self.tree.comment(parent, text, range)?;
              }
              tokenizer::Token::EntityDeclaration(name, definition) => {
@@ -2746,7 +2783,7 @@
                      return Err(Error::InvalidElementNamePrefix(pos));
                  }
  
-@@ -740,7 +1151,7 @@
+@@ -740,7 +1153,7 @@
                  process_attribute(range, qname_len, eq_len, prefix, local, value, self)?;
              }
              tokenizer::Token::ElementEnd(end, range) => {
@@ -2755,7 +2792,7 @@
                  process_element(end, range, self)?;
              }
              tokenizer::Token::Text(text, range) => {
-@@ -753,32 +1164,31 @@
+@@ -753,32 +1166,31 @@
  
          Ok(())
      }
@@ -2799,7 +2836,7 @@
              return Err(Error::UnexpectedXmlnsUri(pos));
          }
  
-@@ -789,47 +1199,46 @@
+@@ -789,47 +1201,46 @@
          // It MUST NOT be bound to any other namespace name.
          if local == NS_XML_PREFIX {
              if !is_xml_ns_uri {
@@ -2857,7 +2894,7 @@
          let _ = (qname_len, eq_len);
  
          ctx.current_attributes.push(TempAttributeData {
-@@ -837,21 +1246,21 @@
+@@ -837,21 +1248,21 @@
              local,
              value,
              range,
@@ -2885,7 +2922,7 @@
      if ctx.tag_name.name.is_empty() {
          // May occur in XML like this:
          // <!DOCTYPE test [ <!ENTITY p '</p>'> ]>
-@@ -859,139 +1268,130 @@
+@@ -859,139 +1270,130 @@
  
          if let tokenizer::ElementEnd::Close(..) = end_token {
              return Err(Error::UnexpectedEntityCloseTag(
@@ -3107,7 +3144,7 @@
          let namespace_idx = if attr.prefix == NS_XML_PREFIX {
              // The prefix 'xml' is by definition bound to the namespace name
              // http://www.w3.org/XML/1998/namespace. This namespace is added
-@@ -1002,7 +1402,13 @@
+@@ -1002,7 +1404,13 @@
              // always has no value.'
              None
          } else {
@@ -3122,7 +3159,7 @@
          };
  
          let attr_name = ExpandedNameIndexed {
-@@ -1011,60 +1417,77 @@
+@@ -1011,69 +1419,72 @@
          };
  
          // Check for duplicated attributes.
@@ -3196,47 +3233,49 @@
      }
  
 -    let mut text_buffer = TextBuffer::new();
+-    let mut is_as_is = false; // TODO: explain
+-    let mut stream = Stream::from_substr(ctx.doc.text, range.clone());
 +    let mut text_buffer = TextBuffer::new(ctx.storage)?;
 +    ctx.storage.charge(text.len())?;
-     let mut is_as_is = false; // TODO: explain
--    let mut stream = Stream::from_substr(ctx.doc.text, range.clone());
 +    let mut stream = Stream::from_substr(ctx.text, range.clone());
      while !stream.at_end() {
 -        match parse_next_chunk(&mut stream, &ctx.entities)? {
-+        match parse_next_chunk(&mut stream, &ctx.entities, ctx.storage)? {
-             NextChunk::Byte(c) => {
-                 if is_as_is {
+-            NextChunk::Byte(c) => {
+-                if is_as_is {
 -                    text_buffer.push_raw(c);
-+                    text_buffer.push_raw(c)?;
-                     is_as_is = false;
-                 } else {
+-                    is_as_is = false;
+-                } else {
 -                    text_buffer.push_from_text(c, stream.at_end());
-+                    text_buffer.push_from_text(c, stream.at_end())?;
-                 }
-             }
+-                }
+-            }
++        match parse_next_chunk(&mut stream, &ctx.entities, ctx.storage)? {
++            NextChunk::Byte(c) => text_buffer.push_source(c)?,
++            // A referenced character is data in the document and in an
++            // entity's replacement text alike: XML 1.0 section 2.11 reads
++            // source line ends only, so a CR a reference produced stays CR.
              NextChunk::Char(c) => {
                  for b in CharToBytes::new(c) {
-                     if ctx.loop_detector.depth > 0 {
+-                    if ctx.loop_detector.depth > 0 {
 -                        text_buffer.push_from_text(b, stream.at_end());
-+                        text_buffer.push_from_text(b, stream.at_end())?;
-                     } else {
-                         // Characters not from entity should be added as is.
-                         // Not sure why... At least `lxml` produces the same result.
+-                    } else {
+-                        // Characters not from entity should be added as is.
+-                        // Not sure why... At least `lxml` produces the same result.
 -                        text_buffer.push_raw(b);
-+                        text_buffer.push_raw(b)?;
-                         is_as_is = true;
-                     }
+-                        is_as_is = true;
+-                    }
++                    text_buffer.push_raw(b)?;
                  }
-@@ -1073,7 +1496,7 @@
-                 is_as_is = false;
- 
+             }
+             NextChunk::Text(fragment) => {
+-                is_as_is = false;
+-
                  if !text_buffer.is_empty() {
 -                    ctx.append_text(Cow::Owned(text_buffer.finish()), range.clone())?;
 +                    ctx.append_text(StringStorage::Owned(text_buffer.finish()?), range.clone())?;
                  }
  
                  ctx.loop_detector.inc_references(&stream)?;
-@@ -1082,13 +1505,15 @@
+@@ -1082,13 +1493,15 @@
                  let text = if fragment.range().start == 0 {
                      fragment.as_str()
                  } else {
@@ -3254,7 +3293,7 @@
                  ctx.tag_name = prev_tag_name;
                  text_buffer.clear();
  
-@@ -1098,7 +1523,7 @@
+@@ -1098,47 +1511,65 @@
      }
  
      if !text_buffer.is_empty() {
@@ -3263,54 +3302,98 @@
      }
  
      Ok(())
-@@ -1106,26 +1531,27 @@
+ }
  
- // While the whole purpose of CDATA is to indicate to an XML library that this text
- // has to be stored as is, carriage return (`\r`) is still has to be replaced with `\n`.
+-// While the whole purpose of CDATA is to indicate to an XML library that this text
+-// has to be stored as is, carriage return (`\r`) is still has to be replaced with `\n`.
 -fn process_cdata<'input>(
-+fn process_cdata<'input, S: Storage, T: Tree<'input, S>>(
-     mut text: &'input str,
-     range: Range<usize>,
+-    mut text: &'input str,
+-    range: Range<usize>,
 -    ctx: &mut Context<'input>,
 -) -> Result<()> {
-+    ctx: &mut Context<'input, '_, S, T>,
-+) -> ScopedResult<(), S> {
-+    ctx.storage.charge(text.len())?;
-     let mut pos = memchr(b'\r', text.as_bytes());
- 
-     // Add text as is if it has only valid characters.
-     if pos.is_none() {
+-    let mut pos = memchr(b'\r', text.as_bytes());
+-
+-    // Add text as is if it has only valid characters.
+-    if pos.is_none() {
 -        ctx.append_text(Cow::Borrowed(text), range)?;
-+        ctx.append_text(StringStorage::Borrowed(text), range)?;
-         return Ok(());
-     }
- 
+-        return Ok(());
+-    }
+-
 -    let mut buf = String::new();
-+    let mut buf = ctx.storage.values(text.len())?;
- 
-     while let Some(pos1) = pos {
-         let (line, rest) = text.split_at(pos1);
- 
+-
+-    while let Some(pos1) = pos {
+-        let (line, rest) = text.split_at(pos1);
+-
 -        buf.push_str(line);
 -        buf.push('\n');
-+        buf.extend_copy(line.as_bytes())?;
-+        buf.push(b'\n')?;
- 
-         text = if rest.as_bytes().get(1) == Some(&b'\n') {
-             &rest[2..]
-@@ -1136,9 +1562,9 @@
-         pos = memchr(b'\r', text.as_bytes());
+-
+-        text = if rest.as_bytes().get(1) == Some(&b'\n') {
+-            &rest[2..]
+-        } else {
+-            &rest[1..]
+-        };
+-
+-        pos = memchr(b'\r', text.as_bytes());
++/// The text of a CDATA section, a comment or processing instruction data,
++/// stored as read where nothing changes it.
++///
++/// Source line ends read as LF (XML 1.0 section 2.11). Inside an entity's
++/// replacement text the character references of its value were expanded at
++/// declaration (XML 1.0 section 4.4.5), markup included, so they are expanded
++/// here and what they produced, a CR too, is kept as data.
++fn markup_text<'input, S: Storage, T: Tree<'input, S>>(
++    text: &'input str,
++    ctx: &Context<'input, '_, S, T>,
++) -> ScopedResult<StringStorage<'input, S>, S> {
++    let in_entity = ctx.loop_detector.depth > 0;
++    ctx.storage.charge(text.len())?;
++    let bytes = text.as_bytes();
++    let special = if in_entity {
++        memchr2(b'\r', b'&', bytes)
++    } else {
++        memchr(b'\r', bytes)
++    };
++    let Some(first) = special else {
++        return Ok(StringStorage::Borrowed(text));
++    };
++    ctx.storage.charge(text.len())?;
++    let mut buffer = TextBuffer::new(ctx.storage)?;
++    for &byte in &bytes[..first] {
++        buffer.push_raw(byte)?;
++    }
++    let mut index = first;
++    while index < bytes.len() {
++        let byte = bytes[index];
++        if in_entity && byte == b'&' && bytes.get(index + 1) == Some(&b'#') {
++            let mut stream = Stream::new(&text[index..]);
++            if let Some(Reference::Char(c)) = stream.consume_reference() {
++                for b in CharToBytes::new(c) {
++                    buffer.push_raw(b)?;
++                }
++                index += stream.pos();
++                continue;
++            }
++        }
++        buffer.push_source(byte)?;
++        index += 1;
      }
++    Ok(StringStorage::Owned(buffer.finish()?))
++}
  
 -    buf.push_str(text);
-+    buf.extend_copy(text.as_bytes())?;
- 
+-
 -    ctx.append_text(Cow::Owned(buf), range)?;
-+    ctx.append_text(StringStorage::Owned(ctx.storage.finish_bytes(buf)?), range)?;
++fn process_cdata<'input, S: Storage, T: Tree<'input, S>>(
++    text: &'input str,
++    range: Range<usize>,
++    ctx: &mut Context<'input, '_, S, T>,
++) -> ScopedResult<(), S> {
++    let text = markup_text(text, ctx)?;
++    ctx.append_text(text, range)?;
      Ok(())
  }
  
-@@ -1148,7 +1574,33 @@
+@@ -1148,7 +1579,33 @@
      Text(StrSpan<'a>),
  }
  
@@ -3345,7 +3428,7 @@
      debug_assert!(!stream.at_end());
  
      // Safe, because we already checked that stream is not at the end.
-@@ -1160,13 +1612,14 @@
+@@ -1160,13 +1617,14 @@
          let start = stream.pos();
          match stream.consume_reference() {
              Some(Reference::Char(ch)) => Ok(NextChunk::Char(ch)),
@@ -3365,7 +3448,7 @@
                  }),
              None => {
                  let pos = stream.gen_text_pos_from(start);
-@@ -1180,30 +1633,39 @@
+@@ -1180,30 +1638,39 @@
  }
  
  // https://www.w3.org/TR/REC-xml/#AVNormalize
@@ -3415,7 +3498,7 @@
              continue;
          }
  
-@@ -1221,26 +1683,26 @@
+@@ -1221,26 +1688,26 @@
                              ));
                          }
  
@@ -3453,7 +3536,7 @@
              None => {
                  let pos = stream.gen_text_pos_from(start);
                  return Err(Error::MalformedEntityReference(pos));
-@@ -1251,12 +1713,13 @@
+@@ -1251,12 +1718,13 @@
      Ok(())
  }
  
@@ -3470,7 +3553,7 @@
      // Prefix CAN be empty when the default namespace was defined.
      //
      // Example:
-@@ -1267,38 +1730,45 @@
+@@ -1267,38 +1735,45 @@
          Some(prefix)
      };
  
@@ -3533,7 +3616,7 @@
      }
  }
  
-@@ -1326,11 +1796,11 @@
+@@ -1326,11 +1801,11 @@
          if self.idx < 4 {
              let b = self.buf[self.idx as usize];
  
@@ -3548,7 +3631,7 @@
              }
          }
  
-@@ -1338,27 +1808,29 @@
+@@ -1338,27 +1813,47 @@
      }
  }
  
@@ -3557,6 +3640,9 @@
 +struct TextBuffer<S: Storage = Native> {
 +    buffer: S::Values<u8>,
 +    storage: S,
++    /// The last source byte was a CR, already written as LF: a source LF
++    /// right after it ends the same line.
++    after_source_cr: bool,
  }
  
 -impl TextBuffer {
@@ -3570,17 +3656,32 @@
 +        Ok(TextBuffer {
 +            buffer: storage.values(32)?,
 +            storage,
++            after_source_cr: false,
 +        })
      }
  
++    /// Appends a byte a reference produced: data, never a line end to fold.
      #[inline]
 -    fn push_raw(&mut self, c: u8) {
 -        self.buffer.push(c);
 +    fn push_raw(&mut self, c: u8) -> ScopedResult<(), S> {
++        self.after_source_cr = false;
 +        Ok(self.buffer.push(c)?)
      }
  
 -    fn push_from_attr(&mut self, mut current: u8, next: Option<u8>) {
++    /// Appends a source byte, reading CR LF and a lone CR as LF.
++    ///
++    /// <https://www.w3.org/TR/xml/#sec-line-ends>
++    fn push_source(&mut self, c: u8) -> ScopedResult<(), S> {
++        let after_source_cr = core::mem::replace(&mut self.after_source_cr, c == b'\r');
++        match c {
++            b'\r' => Ok(self.buffer.push(b'\n')?),
++            b'\n' if after_source_cr => Ok(()),
++            _ => Ok(self.buffer.push(c)?),
++        }
++    }
++
 +    fn push_from_attr(&mut self, mut current: u8, next: Option<u8>) -> ScopedResult<(), S> {
          // \r in \r\n should be ignored.
          if current == b'\r' && next == Some(b'\n') {
@@ -3589,42 +3690,42 @@
          }
  
          // \n, \r and \t should be converted into spaces.
-@@ -1367,27 +1839,28 @@
+@@ -1367,32 +1862,13 @@
              _ => current,
          };
  
 -        self.buffer.push(current);
+-    }
+-
+-    // Translate \r\n and any \r that is not followed by \n into a single \n character.
+-    //
+-    // https://www.w3.org/TR/xml/#sec-line-ends
+-    fn push_from_text(&mut self, c: u8, at_end: bool) {
+-        if self.buffer.last() == Some(&b'\r') {
+-            let idx = self.buffer.len() - 1;
+-            self.buffer[idx] = b'\n';
+-
+-            if at_end && c == b'\r' {
+-                self.buffer.push(b'\n');
+-            } else if c != b'\n' {
+-                self.buffer.push(c);
+-            }
+-        } else if at_end && c == b'\r' {
+-            self.buffer.push(b'\n');
+-        } else {
+-            self.buffer.push(c);
+-        }
 +        Ok(self.buffer.push(current)?)
      }
  
-     // Translate \r\n and any \r that is not followed by \n into a single \n character.
-     //
-     // https://www.w3.org/TR/xml/#sec-line-ends
--    fn push_from_text(&mut self, c: u8, at_end: bool) {
-+    fn push_from_text(&mut self, c: u8, at_end: bool) -> ScopedResult<(), S> {
-         if self.buffer.last() == Some(&b'\r') {
-             let idx = self.buffer.len() - 1;
-             self.buffer[idx] = b'\n';
- 
-             if at_end && c == b'\r' {
--                self.buffer.push(b'\n');
-+                self.buffer.push(b'\n')?;
-             } else if c != b'\n' {
--                self.buffer.push(c);
-+                self.buffer.push(c)?;
-             }
-         } else if at_end && c == b'\r' {
--            self.buffer.push(b'\n');
-+            self.buffer.push(b'\n')?;
-         } else {
--            self.buffer.push(c);
-+            self.buffer.push(c)?;
-         }
-+        Ok(())
+     #[inline]
+     fn clear(&mut self) {
+         self.buffer.clear();
++        self.after_source_cr = false;
      }
  
      #[inline]
-@@ -1401,8 +1874,8 @@
+@@ -1401,8 +1877,9 @@
      }
  
      #[inline]
@@ -3632,6 +3733,7 @@
 -        // `unwrap` is safe, because buffer must contain a valid UTF-8 string.
 -        String::from_utf8(take(&mut self.buffer)).unwrap()
 +    fn finish(&mut self) -> ScopedResult<S::Text, S> {
++        self.after_source_cr = false;
 +        let bytes = core::mem::replace(&mut self.buffer, self.storage.values(0)?);
 +        Ok(self.storage.finish_bytes(bytes)?)
      }

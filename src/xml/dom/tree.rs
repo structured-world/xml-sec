@@ -1747,6 +1747,37 @@ mod tests {
     }
 
     #[test]
+    fn every_backend_keeps_a_cr_an_entity_character_reference_produced() {
+        // XML 1.0 section 2.11 normalizes source line ends only: a CR a
+        // character reference in an entity value produced stays CR wherever
+        // the replacement text puts it, while the literal CR LF beside it is
+        // normalized once.
+        let xml = "<!DOCTYPE r [\
+            <!ENTITY text 'a&#13;b\r\nc'>\
+            <!ENTITY markup '<![CDATA[d&#13;e]]><!--f&#13;g--><?p h&#13;i?>'>\
+            ]><r>&text;|&markup;</r>";
+        let options = ParsingOptions {
+            allow_dtd: true,
+            ..ParsingOptions::default()
+        };
+        for backend in super::XmlBackend::available() {
+            let document = Document::parse_with_options_and_backend(xml, options, backend)
+                .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
+            let root = document.root_element();
+            let text: String = root
+                .children()
+                .filter(Node::is_text)
+                .filter_map(Node::text)
+                .collect();
+            assert_eq!(text, "a\rb\nc|d\re", "{backend:?}");
+            let comment = root.children().find(Node::is_comment).expect("the comment");
+            assert_eq!(comment.text(), Some("f\rg"), "{backend:?}");
+            let instruction = root.children().find_map(Node::pi).expect("the instruction");
+            assert_eq!(instruction.value, Some("h\ri"), "{backend:?}");
+        }
+    }
+
+    #[test]
     fn selected_backend_maps_builtin_references_into_the_surrounding_text_range() {
         // xmloxide expands predefined references into its adjacent text node;
         // the lexical sidecar must mirror that boundary rather than invent a

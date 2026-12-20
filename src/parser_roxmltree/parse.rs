@@ -473,16 +473,19 @@ pub(crate) trait Tree<'input, S: Storage> {
         text: StringStorage<'input, S>,
         range: Range<usize>,
     ) -> ScopedResult<(), S>;
+    /// Appends a comment; `text` has its line ends normalized.
     fn comment(
         &mut self,
         parent: Self::Node,
-        text: &'input str,
+        text: StringStorage<'input, S>,
         range: Range<usize>,
     ) -> ScopedResult<(), S>;
+    /// Appends a processing instruction; `value` has its line ends normalized.
     fn processing_instruction(
         &mut self,
         parent: Self::Node,
-        pi: PI<'input>,
+        target: &'input str,
+        value: Option<StringStorage<'input, S>>,
         range: Range<usize>,
     ) -> ScopedResult<(), S>;
 }
@@ -704,24 +707,21 @@ impl<'input, S: Storage> Tree<'input, S> for DocumentTree<'input, S> {
     fn comment(
         &mut self,
         parent: NodeId,
-        text: &'input str,
+        text: StringStorage<'input, S>,
         range: Range<usize>,
     ) -> ScopedResult<(), S> {
-        self.append(
-            parent,
-            NodeKind::Comment(StringStorage::Borrowed(text)),
-            range,
-        )?;
+        self.append(parent, NodeKind::Comment(text), range)?;
         Ok(())
     }
 
     fn processing_instruction(
         &mut self,
         parent: NodeId,
-        pi: PI<'input>,
+        target: &'input str,
+        value: Option<StringStorage<'input, S>>,
         range: Range<usize>,
     ) -> ScopedResult<(), S> {
-        self.append(parent, NodeKind::PI(pi), range)?;
+        self.append(parent, NodeKind::PI { target, value }, range)?;
         Ok(())
     }
 }
@@ -1117,13 +1117,15 @@ impl<'input, S: Storage, T: Tree<'input, S>> Context<'input, '_, S, T> {
                 self.reset_after_text()?;
                 self.admit_node()?;
                 let parent = self.parent();
+                let value = value.map(|value| markup_text(value, self)).transpose()?;
                 self.tree
-                    .processing_instruction(parent, PI { target, value }, range)?;
+                    .processing_instruction(parent, target, value, range)?;
             }
             tokenizer::Token::Comment(text, range) => {
                 self.reset_after_text()?;
                 self.admit_node()?;
                 let parent = self.parent();
+                let text = markup_text(text, self)?;
                 self.tree.comment(parent, text, range)?;
             }
             tokenizer::Token::EntityDeclaration(name, definition) => {
@@ -1468,33 +1470,19 @@ fn process_text<'input, S: Storage, T: Tree<'input, S>>(
 
     let mut text_buffer = TextBuffer::new(ctx.storage)?;
     ctx.storage.charge(text.len())?;
-    let mut is_as_is = false; // TODO: explain
     let mut stream = Stream::from_substr(ctx.text, range.clone());
     while !stream.at_end() {
         match parse_next_chunk(&mut stream, &ctx.entities, ctx.storage)? {
-            NextChunk::Byte(c) => {
-                if is_as_is {
-                    text_buffer.push_raw(c)?;
-                    is_as_is = false;
-                } else {
-                    text_buffer.push_from_text(c, stream.at_end())?;
-                }
-            }
+            NextChunk::Byte(c) => text_buffer.push_source(c)?,
+            // A referenced character is data in the document and in an
+            // entity's replacement text alike: XML 1.0 section 2.11 reads
+            // source line ends only, so a CR a reference produced stays CR.
             NextChunk::Char(c) => {
                 for b in CharToBytes::new(c) {
-                    if ctx.loop_detector.depth > 0 {
-                        text_buffer.push_from_text(b, stream.at_end())?;
-                    } else {
-                        // Characters not from entity should be added as is.
-                        // Not sure why... At least `lxml` produces the same result.
-                        text_buffer.push_raw(b)?;
-                        is_as_is = true;
-                    }
+                    text_buffer.push_raw(b)?;
                 }
             }
             NextChunk::Text(fragment) => {
-                is_as_is = false;
-
                 if !text_buffer.is_empty() {
                     ctx.append_text(StringStorage::Owned(text_buffer.finish()?), range.clone())?;
                 }
@@ -1529,42 +1517,59 @@ fn process_text<'input, S: Storage, T: Tree<'input, S>>(
     Ok(())
 }
 
-// While the whole purpose of CDATA is to indicate to an XML library that this text
-// has to be stored as is, carriage return (`\r`) is still has to be replaced with `\n`.
+/// The text of a CDATA section, a comment or processing instruction data,
+/// stored as read where nothing changes it.
+///
+/// Source line ends read as LF (XML 1.0 section 2.11). Inside an entity's
+/// replacement text the character references of its value were expanded at
+/// declaration (XML 1.0 section 4.4.5), markup included, so they are expanded
+/// here and what they produced, a CR too, is kept as data.
+fn markup_text<'input, S: Storage, T: Tree<'input, S>>(
+    text: &'input str,
+    ctx: &Context<'input, '_, S, T>,
+) -> ScopedResult<StringStorage<'input, S>, S> {
+    let in_entity = ctx.loop_detector.depth > 0;
+    ctx.storage.charge(text.len())?;
+    let bytes = text.as_bytes();
+    let special = if in_entity {
+        memchr2(b'\r', b'&', bytes)
+    } else {
+        memchr(b'\r', bytes)
+    };
+    let Some(first) = special else {
+        return Ok(StringStorage::Borrowed(text));
+    };
+    ctx.storage.charge(text.len())?;
+    let mut buffer = TextBuffer::new(ctx.storage)?;
+    for &byte in &bytes[..first] {
+        buffer.push_raw(byte)?;
+    }
+    let mut index = first;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_entity && byte == b'&' && bytes.get(index + 1) == Some(&b'#') {
+            let mut stream = Stream::new(&text[index..]);
+            if let Some(Reference::Char(c)) = stream.consume_reference() {
+                for b in CharToBytes::new(c) {
+                    buffer.push_raw(b)?;
+                }
+                index += stream.pos();
+                continue;
+            }
+        }
+        buffer.push_source(byte)?;
+        index += 1;
+    }
+    Ok(StringStorage::Owned(buffer.finish()?))
+}
+
 fn process_cdata<'input, S: Storage, T: Tree<'input, S>>(
-    mut text: &'input str,
+    text: &'input str,
     range: Range<usize>,
     ctx: &mut Context<'input, '_, S, T>,
 ) -> ScopedResult<(), S> {
-    ctx.storage.charge(text.len())?;
-    let mut pos = memchr(b'\r', text.as_bytes());
-
-    // Add text as is if it has only valid characters.
-    if pos.is_none() {
-        ctx.append_text(StringStorage::Borrowed(text), range)?;
-        return Ok(());
-    }
-
-    let mut buf = ctx.storage.values(text.len())?;
-
-    while let Some(pos1) = pos {
-        let (line, rest) = text.split_at(pos1);
-
-        buf.extend_copy(line.as_bytes())?;
-        buf.push(b'\n')?;
-
-        text = if rest.as_bytes().get(1) == Some(&b'\n') {
-            &rest[2..]
-        } else {
-            &rest[1..]
-        };
-
-        pos = memchr(b'\r', text.as_bytes());
-    }
-
-    buf.extend_copy(text.as_bytes())?;
-
-    ctx.append_text(StringStorage::Owned(ctx.storage.finish_bytes(buf)?), range)?;
+    let text = markup_text(text, ctx)?;
+    ctx.append_text(text, range)?;
     Ok(())
 }
 
@@ -1811,6 +1816,9 @@ impl Iterator for CharToBytes {
 struct TextBuffer<S: Storage = Native> {
     buffer: S::Values<u8>,
     storage: S,
+    /// The last source byte was a CR, already written as LF: a source LF
+    /// right after it ends the same line.
+    after_source_cr: bool,
 }
 
 impl<S: Storage> TextBuffer<S> {
@@ -1819,12 +1827,27 @@ impl<S: Storage> TextBuffer<S> {
         Ok(TextBuffer {
             buffer: storage.values(32)?,
             storage,
+            after_source_cr: false,
         })
     }
 
+    /// Appends a byte a reference produced: data, never a line end to fold.
     #[inline]
     fn push_raw(&mut self, c: u8) -> ScopedResult<(), S> {
+        self.after_source_cr = false;
         Ok(self.buffer.push(c)?)
+    }
+
+    /// Appends a source byte, reading CR LF and a lone CR as LF.
+    ///
+    /// <https://www.w3.org/TR/xml/#sec-line-ends>
+    fn push_source(&mut self, c: u8) -> ScopedResult<(), S> {
+        let after_source_cr = core::mem::replace(&mut self.after_source_cr, c == b'\r');
+        match c {
+            b'\r' => Ok(self.buffer.push(b'\n')?),
+            b'\n' if after_source_cr => Ok(()),
+            _ => Ok(self.buffer.push(c)?),
+        }
     }
 
     fn push_from_attr(&mut self, mut current: u8, next: Option<u8>) -> ScopedResult<(), S> {
@@ -1842,30 +1865,10 @@ impl<S: Storage> TextBuffer<S> {
         Ok(self.buffer.push(current)?)
     }
 
-    // Translate \r\n and any \r that is not followed by \n into a single \n character.
-    //
-    // https://www.w3.org/TR/xml/#sec-line-ends
-    fn push_from_text(&mut self, c: u8, at_end: bool) -> ScopedResult<(), S> {
-        if self.buffer.last() == Some(&b'\r') {
-            let idx = self.buffer.len() - 1;
-            self.buffer[idx] = b'\n';
-
-            if at_end && c == b'\r' {
-                self.buffer.push(b'\n')?;
-            } else if c != b'\n' {
-                self.buffer.push(c)?;
-            }
-        } else if at_end && c == b'\r' {
-            self.buffer.push(b'\n')?;
-        } else {
-            self.buffer.push(c)?;
-        }
-        Ok(())
-    }
-
     #[inline]
     fn clear(&mut self) {
         self.buffer.clear();
+        self.after_source_cr = false;
     }
 
     #[inline]
@@ -1875,6 +1878,7 @@ impl<S: Storage> TextBuffer<S> {
 
     #[inline]
     fn finish(&mut self) -> ScopedResult<S::Text, S> {
+        self.after_source_cr = false;
         let bytes = core::mem::replace(&mut self.buffer, self.storage.values(0)?);
         Ok(self.storage.finish_bytes(bytes)?)
     }
