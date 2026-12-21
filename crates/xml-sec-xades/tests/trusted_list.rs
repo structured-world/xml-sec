@@ -317,6 +317,167 @@ fn the_key_info_certificate_matches_its_signer_and_mismatches_another() -> Resul
     })
 }
 
+#[test]
+fn a_certificate_whose_parser_is_spent_is_not_compared() -> Result<(), Failure> {
+    // ProfileXml::key_info_value joins the certificate's producing execution
+    // with the current one: once the parser that read the certificate has no
+    // work left, comparing its data is refused, even though the current
+    // operation could afford it.
+    use structured_asn1::memory::Work;
+    let document = signed_list(Envelope::Enveloped)?;
+    with_list(&document, |session, signature| {
+        let xml = Document::new(session);
+        let work = account();
+        let access = Access::new(&xml, xml.snapshot(), &work);
+        let mut node = signature;
+        for local in ["KeyInfo", "X509Data", "X509Certificate"] {
+            node = child(&access, node, local)?;
+        }
+        let parser = certificate_parser();
+        let signer = Certificate::read(&parser, SIGNER, 0)?;
+        let spare = account();
+        let producing = signer.execution_in(&spare);
+        let left = u64::try_from(producing.work_remaining())?;
+        producing.charge_work(left)?;
+        let answered = xml.key_info_value(xml.snapshot(), node, &signer, &work);
+        assert!(
+            matches!(
+                answered,
+                Err(xml_sec_xades::Error::Verification(
+                    xml_sec::xmldsig::DsigError::SharedExecution(
+                        structured_asn1::memory::MemoryError::WorkExceeded
+                    )
+                ))
+            ),
+            "a spent certificate answered {answered:?}"
+        );
+        Ok(())
+    })
+}
+
+/// The signer certificate's details, as `X509Data` reads them.
+fn signer_details() -> Result<xml_sec::xmldsig::ParsedX509Certificate, Failure> {
+    use xml_sec::xmldsig::{KeyInfoSource, parse_key_info};
+    let xml = format!(
+        "<KeyInfo xmlns=\"{DS}\"><X509Data><X509Certificate>{}</X509Certificate></X509Data></KeyInfo>",
+        structured_base64::STANDARD.encode(SIGNER)?
+    );
+    let document = xml_sec::XmlDomDocument::parse(&xml)?;
+    match parse_key_info(document.root_element())?
+        .sources
+        .into_iter()
+        .next()
+    {
+        Some(KeyInfoSource::X509Data(mut data)) => Ok(data.parsed_certificates.remove(0)),
+        _ => Err("no certificate parsed".into()),
+    }
+}
+
+/// The signed list with the signer's `X509SKI` added after its
+/// `X509Certificate`. `KeyInfo` is outside every signed reference, so the
+/// signature still verifies.
+fn naming_the_signer_by_ski() -> Result<XmlDocument, Failure> {
+    let signed = signed_list(Envelope::Enveloped)?;
+    let xml = signed.as_xml();
+    // The last `X509Certificate>` closes the only certificate entry.
+    let closing = xml.rfind("X509Certificate>").and_then(|name| {
+        let open = xml[..name].rfind("</")?;
+        Some((name + "X509Certificate>".len(), &xml[open + 2..name]))
+    });
+    let Some((at, prefix)) = closing else {
+        return Err("the signature writes one X509Certificate".into());
+    };
+    let ski = signer_details()?
+        .subject_key_identifier
+        .ok_or("the signer has an SKI")?;
+    let ski = structured_base64::STANDARD.encode(&ski)?;
+    Ok(XmlDocument::parse(format!(
+        "{}<{prefix}X509SKI>{ski}</{prefix}X509SKI>{}",
+        &xml[..at],
+        &xml[at..]
+    ))?)
+}
+
+#[test]
+fn the_key_info_ski_matches_its_signer_and_mismatches_another() -> Result<(), Failure> {
+    // B.1.1 also names the operator certificate by its SKI: the signer's SKI
+    // agrees, another certificate's contradicts it.
+    let document = naming_the_signer_by_ski()?;
+    with_list(&document, |session, signature| {
+        let xml = Document::new(session);
+        let work = account();
+        let access = Access::new(&xml, xml.snapshot(), &work);
+        let data = child(&access, child(&access, signature, "KeyInfo")?, "X509Data")?;
+        let ski = child(&access, data, "X509SKI")?;
+        let parser = certificate_parser();
+        let signer = Certificate::read(&parser, SIGNER, 0)?;
+        let other = Certificate::read(&parser, INTERMEDIATE, 0)?;
+        let snapshot = xml.snapshot();
+        assert_eq!(
+            xml.key_info_value(snapshot, ski, &signer, &work)?,
+            KeyInfoValue::Matches
+        );
+        assert_eq!(
+            xml.key_info_value(snapshot, ski, &other, &work)?,
+            KeyInfoValue::Mismatch
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn an_entry_verification_did_not_read_is_unchecked() -> Result<(), Failure> {
+    // Verified with a caller-supplied key, the signature's KeyInfo was never
+    // read: its certificate entry proves nothing about the operator
+    // certificate, so the profile sees Unchecked, never Mismatch.
+    use xml_sec::xmldsig::{SignatureAlgorithm, VerificationKey};
+    let document = signed_list(Envelope::Enveloped)?;
+    let key = VerificationKey {
+        algorithm: SignatureAlgorithm::RsaSha256,
+        public_key_bytes: signer_details()?.subject_public_key_info,
+        certificate_der: None,
+        name: None,
+    };
+    let context = VerifyContext::new().key(&key);
+    with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &account(),
+        |session| {
+            let signature = session.view().node_for_id("operator", &[]).ok_or(
+                xml_sec::xmldsig::DsigError::InvalidRequest {
+                    reason: "the operator signature has its ID",
+                },
+            )?;
+            let xml = Document::new(&session);
+            let work = account();
+            let access = Access::new(&xml, xml.snapshot(), &work);
+            let mut node = signature;
+            for local in ["KeyInfo", "X509Data", "X509Certificate"] {
+                node = child(&access, node, local).map_err(|_| {
+                    xml_sec::xmldsig::DsigError::InvalidRequest {
+                        reason: "the signature writes its certificate",
+                    }
+                })?;
+            }
+            let parser = certificate_parser();
+            let signer = Certificate::read(&parser, SIGNER, 0).map_err(|_| {
+                xml_sec::xmldsig::DsigError::InvalidRequest {
+                    reason: "the signer certificate reads",
+                }
+            })?;
+            let answered = xml.key_info_value(xml.snapshot(), node, &signer, &work);
+            assert!(
+                matches!(answered, Ok(KeyInfoValue::Unchecked)),
+                "an unread entry answered {answered:?}"
+            );
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
 /// The first `ds:{local}` child of `parent`.
 fn child(
     access: &Access<'_, Document<'_, '_, '_, '_, Memory>, Memory>,
