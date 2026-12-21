@@ -228,7 +228,7 @@ fn complete_surface_categories_are_stable() {
             ("cli-option", 82),
             ("deprecated-api", 40),
             ("enum", 15),
-            ("export-function", 635),
+            ("export-function", 636),
             ("export-variable", 422),
             ("header", 59),
             ("internal-export", 69),

@@ -6,7 +6,10 @@ semver_check = false
 git_release_enable = false
 git_tag_enable = false
 changelog_update = true
-pr_name = "chore(release): {% if package and version %}{{ package }} {{ version }}{% else %}xml-sec and xml-sec-xades{% endif %}"
+# release-plz defines `package` only when one package is released and `version`
+# whenever all released packages share one version, which the shared group
+# below guarantees; a joint release is therefore titled by its version alone.
+pr_name = "chore(release): {% if package %}{{ package }} {% endif %}{% if version %}v{{ version }}{% else %}xml-sec and xml-sec-xades{% endif %}"
 publish = false
 release_always = false
 release_commits = "^(feat|fix|perf|refactor|docs)(\\([^)]+\\))?!?:"

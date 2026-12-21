@@ -27,9 +27,9 @@ mod key_association;
 #[cfg(feature = "xmldsig")]
 mod key_encapsulation;
 #[cfg(feature = "xmldsig")]
-pub(crate) use key_association::with_actual_key;
-#[cfg(feature = "xmldsig")]
 pub use key_association::{KeyAssociation, KeyVerificationEvent, SignatureVerificationInput};
+#[cfg(feature = "xmldsig")]
+pub(crate) use key_association::{query_refusal, with_actual_key};
 #[cfg(all(feature = "xmlenc", feature = "legacy-algorithms"))]
 mod rsa_pkcs1v15;
 #[cfg(feature = "rustcrypto")]

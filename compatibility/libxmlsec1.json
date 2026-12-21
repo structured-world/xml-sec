@@ -29892,6 +29892,18 @@
     },
     {
       "kind": "export-function",
+      "name": "xmlSecNodeSetContent",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT int xmlSecNodeSetContent (xmlNodePtr node, const xmlChar* content);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "export-function",
       "name": "xmlSecNodeSetCreate",
       "source": "include/xmlsec/nodeset.h",
       "detail": "XMLSEC_EXPORT xmlSecNodeSetPtr xmlSecNodeSetCreate (xmlDocPtr doc, xmlNodeSetPtr nodes, xmlSecNodeSetType type);",

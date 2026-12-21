@@ -230,12 +230,18 @@ pub(crate) fn with_actual_key<Q: Work>(
 /// A key reader's refusal: a spent query or source allowance stays a typed
 /// resource error, while a key the reader cannot read proves nothing.
 fn refused(error: &structured_pkix::Error) -> Result<KeyAssociation, DsigError> {
-    use structured_asn1::{ErrorCode, Limit};
     if !error.is_resource() {
         return Ok(KeyAssociation::Unproven);
     }
+    Err(query_refusal(error).into())
+}
+
+/// The spent query allowance a resource refusal of a read charged to that
+/// query stands for.
+pub(crate) fn query_refusal(error: &structured_pkix::Error) -> MemoryError {
+    use structured_asn1::{ErrorCode, Limit};
     // The other limits (work, elements, nesting) are ceilings on admitted work.
-    Err(match error.code() {
+    match error.code() {
         structured_pkix::ErrorCode::Encoding(ErrorCode::LimitExceeded(Limit::Memory)) => {
             MemoryError::LimitExceeded
         }
@@ -247,7 +253,6 @@ fn refused(error: &structured_pkix::Error) -> Result<KeyAssociation, DsigError> 
         }
         _ => MemoryError::WorkExceeded,
     }
-    .into())
 }
 
 #[cfg(any(feature = "aws-lc-fips", feature = "pkcs11"))]

@@ -130,6 +130,47 @@ pub(crate) unsafe extern "C" fn xmlSecSetNodeContentAsHex(
     })
 }
 
+/// `xmlSecNodeSetContent`: replaces the content of `node` with `content`, or
+/// clears it for null, as libxml2's `xmlNodeSetContent` stores it: an
+/// element's or attribute's content is read as markup, so its predefined
+/// entity and character references are expanded, while a leaf's is plain
+/// text. A reference to any other entity is refused: libxml2 would keep it
+/// as an entity reference node, which this tree has no form for.
+///
+/// # Safety
+/// `content` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecNodeSetContent(
+    node: *mut XmlNode,
+    content: *const u8,
+) -> c_int {
+    contain(-1, || {
+        check!(!node.is_null(), "xmlSecNodeSetContent", c"node != NULL", -1);
+        let here = here!("xmlSecNodeSetContent");
+        if content.is_null() {
+            return if set_reported(node, "", here) { 0 } else { -1 };
+        }
+        // SAFETY: NUL-terminated by the caller's contract.
+        let text = unsafe { c_text(content) };
+        let stored = match text {
+            Some(text) if matches!(nodes::kind(node), XML_ELEMENT_NODE | XML_ATTRIBUTE_NODE) => {
+                xml_sec::xml_input::lexical::decode_references(text).ok()
+            }
+            Some(text) => Some(std::borrow::Cow::Borrowed(text)),
+            None => None,
+        };
+        let Some(stored) = stored else {
+            // SAFETY: the node the caller edits.
+            unsafe { errors::xml_failed_at(here, node, c"xmlNodeSetContent") };
+            return -1;
+        };
+        if !set_reported(node, &stored, here) {
+            return -1;
+        }
+        0
+    })
+}
+
 /// `xmlNodeSetContent(node, content)` for a function that returns a status:
 /// a node the tree refuses to edit (a document node, a stale handle) keeps
 /// its content and fails the call, reported at `here`, rather than passing
