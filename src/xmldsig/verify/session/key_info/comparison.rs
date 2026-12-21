@@ -227,6 +227,12 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         query: &Q,
         compared: &C,
     ) -> Result<KeyInfoEntryComparison, DsigError> {
+        // The comparison is admitted under the certificate's ceiling before
+        // it runs: a name or serial of another shape answers without charging
+        // anything itself, and a spent parser must refuse, not answer.
+        if !matches!(value, RetainedEntryValue::Crl) {
+            compared.charge_work(1)?;
+        }
         match value {
             RetainedEntryValue::Certificate(index) => {
                 let RetainedMaterial::Certificate(der) = &candidates[*index].material else {

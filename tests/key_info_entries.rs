@@ -406,6 +406,58 @@ fn a_comparison_does_not_read_the_certificate_again() -> Result<(), Failure> {
 }
 
 #[test]
+fn a_spent_certificate_parser_refuses_a_name_of_another_shape() -> Result<(), Failure> {
+    // The signer's written subject has four RDNs, the intermediate CA's
+    // subject six, so they cannot match, and a name comparison sees that
+    // before comparing any RDN. Under a parser whose work the certificate
+    // read used up, that comparison is still a step on the certificate's
+    // data: it is refused, not answered.
+    let der = der(include_str!("fixtures/keys/ca2cert.pem"))?;
+    let document = naming_the_signer()?;
+    let entry = id(&document, "subject")?;
+    let measuring = account();
+    read(&certificate_parser(measuring.clone()), &der)?;
+    let reading = u64::try_from(measuring.work_used())?;
+    let spent = Parser::new(
+        Encoding::Der,
+        Limits {
+            max_work: reading,
+            ..Limits::default()
+        },
+        account(),
+    );
+    let ample = certificate_parser(account());
+    let [exhausted, fresh] = [read(&spent, &der)?, read(&ample, &der)?];
+    let resolver = DefaultKeyResolver::default();
+    let context = VerifyContext::new()
+        .policy(cryptographic_only())
+        .key_resolver(&resolver);
+    with_verified_request(
+        &document,
+        &context,
+        &VerificationRequest::default(),
+        &account(),
+        |session| {
+            let signature = session.evidence().signatures()[0].identity();
+            assert_eq!(
+                session
+                    .compare_key_info_entry_in(signature, entry, &fresh, &account())
+                    .map_err(|error| format!("{error:?}")),
+                Ok(KeyInfoEntryComparison::Mismatch)
+            );
+            let refused =
+                session.compare_key_info_entry_in(signature, entry, &exhausted, &account());
+            assert!(
+                refused.is_err(),
+                "a spent certificate parser answered {refused:?}"
+            );
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
 fn a_digest_the_query_execution_cannot_afford_is_refused() -> Result<(), Failure> {
     // A query execution can carry a tighter work ceiling than the account it
     // shares. Under the work the certificate entry costs, finding an entry
