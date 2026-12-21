@@ -467,8 +467,9 @@ impl CertificateSession {
         self.selector_in(text, syntax, self.memory())
     }
 
-    /// [`Self::selector`] with the XML text adaptation admitted by `query`.
-    /// The strict reader itself charges the query's account.
+    /// [`Self::selector`] with every step admitted by `query`: the XML text
+    /// adaptation directly, the strict parse through a reader of no bytes
+    /// opened under `query` and this session's X.509 work ceiling.
     pub(crate) fn selector_in<Q: Work>(
         &self,
         text: &str,
@@ -482,9 +483,18 @@ impl CertificateSession {
         let surface = surface_name_text(text, syntax, query).map_err(normalize)?;
         let text = xml_name_text(surface.text(query.memory()).map_err(normalize)?, query)
             .map_err(normalize)?;
-        structured_pkix::name::Selector::parse(
+        let parent = query
+            .read_source(&self.parser, &[], 0, Encoding::Der, 0)
+            .map_err(|error| {
+                self.error(structured_pkix::Error::new(
+                    structured_pkix::ErrorCode::Encoding(error.code()),
+                    "name.selector",
+                    error.offset(),
+                ))
+            })?;
+        structured_pkix::name::Selector::parse_in(
             text.text(query.memory()).map_err(normalize)?,
-            query.memory(),
+            &parent,
         )
         .map_err(|error| self.error(error))
     }
@@ -2787,6 +2797,40 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_query_selector_parse_is_admitted_by_the_query_itself() {
+        // The query can be an execution with a tighter ceiling than the
+        // account it shares. Adapting the XML text fits that ceiling; the
+        // strict parse, which charges 64 units a byte, does not, so the
+        // selector is refused instead of being paid by the account alone.
+        let text = "CN=Alice,O=Example";
+        let account = Memory::new(Arc::new(MemoryAccount::new(1 << 20, 1 << 30)));
+        let adaptation = 12 * text.len() as u64 + 1;
+        let parser = Parser::new(
+            Encoding::Der,
+            Limits {
+                max_work: adaptation + 16,
+                ..Limits::default()
+            },
+            account.clone(),
+        );
+        let reader = parser.read(&[], 0).expect("an empty source opens");
+        let execution = reader.execution();
+        let session = CertificateSession::for_query(&ResourcePolicy::default(), &account);
+        assert!(
+            session
+                .selector_in(text, crate::policy::X509NameSyntax::Rfc4514, &execution)
+                .is_err(),
+            "the strict parse ran outside the query's ceiling"
+        );
+        assert!(
+            session
+                .selector_in(text, crate::policy::X509NameSyntax::Rfc4514, &account)
+                .is_ok(),
+            "the same selector parses under an ample query"
+        );
     }
 
     #[test]

@@ -374,31 +374,28 @@ fn bytes_that_are_no_certificate_are_refused_for_every_entry_kind() -> Result<()
 #[test]
 fn a_digest_the_query_execution_cannot_afford_is_refused() -> Result<(), Failure> {
     // A query execution can carry a tighter work ceiling than the account it
-    // shares. Finding the digest entry fits that ceiling; hashing the whole
-    // certificate does not, so the comparison is refused instead of being
-    // paid only by the account.
-    use structured_asn1::{Encoding, Limits, Parser, memory::Work as _};
+    // shares. With the least ceiling under which the certificate entry is
+    // still compared, reading the certificate and finding an entry fit; also
+    // hashing the whole certificate does not, so the digest comparison is
+    // refused instead of being paid only by the account.
+    use structured_asn1::{Encoding, Limits, Parser};
     let document = naming_the_signer()?;
     let certificate = signer()?;
-    let entry = id(&document, "digest")?;
+    let [plain, digest] = [id(&document, "certificate")?, id(&document, "digest")?];
     let resolver = DefaultKeyResolver::default();
     let context = VerifyContext::new()
         .policy(cryptographic_only())
         .key_resolver(&resolver);
-    let parser = Parser::new(
-        Encoding::Der,
-        Limits {
-            max_work: 256,
-            ..Limits::default()
-        },
-        account(),
-    );
-    let reader = parser.read(&[], 0)?;
-    let execution = reader.execution();
-    assert!(
-        (certificate.len() as u64) > execution.work_remaining() as u64,
-        "the execution cannot afford hashing the certificate"
-    );
+    let ceiling = |max_work| {
+        Parser::new(
+            Encoding::Der,
+            Limits {
+                max_work,
+                ..Limits::default()
+            },
+            account(),
+        )
+    };
     with_verified_request(
         &document,
         &context,
@@ -406,8 +403,33 @@ fn a_digest_the_query_execution_cannot_afford_is_refused() -> Result<(), Failure
         &account(),
         |session| {
             let signature = session.evidence().signatures()[0].identity();
-            let refused =
-                session.compare_key_info_entry_in(signature, entry, &certificate, &execution);
+            let compare = |entry, max_work| -> Result<_, DsigError> {
+                let parser = ceiling(max_work);
+                let reader = parser.read(&[], 0).map_err(|_| DsigError::InvalidRequest {
+                    reason: "an empty source opens",
+                })?;
+                Ok(session.compare_key_info_entry_in(
+                    signature,
+                    entry,
+                    &certificate,
+                    &reader.execution(),
+                ))
+            };
+            let (mut low, mut high) = (0, 1 << 24);
+            while low < high {
+                let middle = u64::midpoint(low, high);
+                if compare(plain, middle)?.is_ok() {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            assert_eq!(
+                compare(plain, low)?.ok(),
+                Some(KeyInfoEntryComparison::Matches),
+                "the certificate entry is compared under the least ceiling"
+            );
+            let refused = compare(digest, low)?;
             assert!(
                 matches!(
                     refused,
