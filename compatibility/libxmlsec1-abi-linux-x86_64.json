@@ -2534,6 +2534,7 @@
     },
     {
       "name": "xmlSecNodeSetContent",
+      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -10473,7 +10474,8 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecNodeSetContent"
+          "name": "xmlSecNodeSetContent",
+          "only_in": "master"
         },
         {
           "declaration": "export-function",
