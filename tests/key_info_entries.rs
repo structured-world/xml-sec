@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
+use structured_asn1::memory::{Memory, MemoryAccount, MemoryError, Work};
 use structured_asn1::{Encoding, Limits, Parser};
 use structured_base64::STANDARD;
 use structured_pkix::Certificate;
@@ -409,25 +409,29 @@ fn a_comparison_does_not_read_the_certificate_again() -> Result<(), Failure> {
 fn a_spent_certificate_parser_refuses_a_name_of_another_shape() -> Result<(), Failure> {
     // The signer's written subject has four RDNs, the intermediate CA's
     // subject six, so they cannot match, and a name comparison sees that
-    // before comparing any RDN. Under a parser whose work the certificate
-    // read used up, that comparison is still a step on the certificate's
-    // data: it is refused, not answered.
+    // before comparing any RDN. Under a parser whose work ceiling is used up,
+    // that comparison is still a step on the certificate's data: it is
+    // refused, not answered.
     let der = der(include_str!("fixtures/keys/ca2cert.pem"))?;
     let document = naming_the_signer()?;
     let entry = id(&document, "subject")?;
-    let measuring = account();
-    read(&certificate_parser(measuring.clone()), &der)?;
-    let reading = u64::try_from(measuring.work_used())?;
-    let spent = Parser::new(
-        Encoding::Der,
-        Limits {
-            max_work: reading,
-            ..Limits::default()
-        },
-        account(),
-    );
-    let ample = certificate_parser(account());
+    let [spent, ample] = [certificate_parser(account()), certificate_parser(account())];
     let [exhausted, fresh] = [read(&spent, &der)?, read(&ample, &der)?];
+    // The parser's own ceiling is drained exactly, by halving charges: an
+    // account's total can exceed what the parser counted, so it cannot say
+    // where the ceiling lies.
+    let draining = account();
+    let execution = exhausted.execution_in(&draining);
+    let drained: u64 = (0..u64::BITS)
+        .rev()
+        .map(|step| 1u64 << step)
+        .filter(|&amount| execution.charge_work(amount).is_ok())
+        .sum();
+    assert!(
+        drained > 0,
+        "reading the certificate left the parser nothing"
+    );
+    assert!(execution.charge_work(1).is_err(), "the parser is not spent");
     let resolver = DefaultKeyResolver::default();
     let context = VerifyContext::new()
         .policy(cryptographic_only())
