@@ -2796,6 +2796,10 @@
       "kind": "function"
     },
     {
+      "name": "xmlSecNodeSetContent",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecNodeSetCreate",
       "kind": "function"
     },

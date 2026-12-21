@@ -2533,6 +2533,12 @@
       }
     },
     {
+      "name": "xmlSecNodeSetContent",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
       "name": "xmlSecNodeSetCreate",
       "returns": {
         "kind": "owned",
@@ -10463,6 +10469,11 @@
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecNodeSetContains"
+        },
+        {
+          "declaration": "export-function",
+          "kind": "function",
+          "name": "xmlSecNodeSetContent"
         },
         {
           "declaration": "export-function",

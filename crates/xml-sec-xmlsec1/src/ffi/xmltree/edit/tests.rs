@@ -589,6 +589,68 @@ fn a_content_setter_reports_a_node_that_cannot_hold_text() {
 }
 
 #[test]
+fn node_content_is_stored_as_libxml2_stores_it() {
+    // xmlSecNodeSetContent hands its content to xmlNodeSetContent, which
+    // reads an element's or attribute's content as markup and a leaf's as
+    // plain text; null clears the content.
+    use crate::ffi::xmltree::content::xmlSecNodeSetContent;
+    let xml = "<r a=\"old\">old</r>";
+    // SAFETY: handles are validated by each call; the document is freed once.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        let root = xsDocGetRootElement(doc);
+        assert_eq!(
+            xmlSecNodeSetContent(root, c"x &lt;y&gt; &#65;".as_ptr().cast()),
+            0
+        );
+        assert_eq!(nodes::content(root).as_deref(), Some("x <y> A"));
+        let text = nodes::first_child(root);
+        assert_eq!(xmlSecNodeSetContent(text, c"a &amp; b".as_ptr().cast()), 0);
+        assert_eq!(nodes::content(text).as_deref(), Some("a &amp; b"));
+        let attribute = xsHasProp(root, c"a".as_ptr().cast()).cast::<XmlNode>();
+        assert!(!attribute.is_null(), "the attribute exists");
+        assert_eq!(
+            xmlSecNodeSetContent(attribute, c"&quot;q&quot;".as_ptr().cast()),
+            0
+        );
+        assert_eq!(nodes::content(attribute).as_deref(), Some("\"q\""));
+        assert_eq!(xmlSecNodeSetContent(root, std::ptr::null()), 0);
+        assert!(nodes::content(root).is_none_or(|content| content.is_empty()));
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
+fn node_content_this_tree_cannot_hold_is_refused() {
+    // A null node, the document node and a reference to an entity no
+    // document declares (libxml2 would keep it as an entity reference node,
+    // which this tree has no form for) fail the call, leaving the content.
+    use crate::ffi::xmltree::content::xmlSecNodeSetContent;
+    let xml = "<r>kept</r>";
+    // SAFETY: handles are validated by each call; the document is freed once.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        let root = xsDocGetRootElement(doc);
+        assert_eq!(
+            xmlSecNodeSetContent(std::ptr::null_mut(), c"x".as_ptr().cast()),
+            -1
+        );
+        assert_eq!(
+            xmlSecNodeSetContent(doc.cast::<XmlNode>(), c"x".as_ptr().cast()),
+            -1
+        );
+        assert_eq!(
+            xmlSecNodeSetContent(root, c"&undeclared;".as_ptr().cast()),
+            -1
+        );
+        assert_eq!(nodes::content(root).as_deref(), Some("kept"));
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
 fn a_buffer_replaces_the_document_element() {
     // The document element's parent is the document node, which libxml2
     // accepts as a parsing context: the buffer becomes the new root.
