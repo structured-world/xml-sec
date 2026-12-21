@@ -366,10 +366,10 @@ fn zero_escape() -> X509ChainError {
 
 /// `text` in `syntax` as the RFC 4514 text the strict reader takes, or the
 /// original when it does not read in that syntax.
-fn surface_name_text<'a>(
+fn surface_name_text<'a, W: Work>(
     text: &'a str,
     syntax: crate::policy::X509NameSyntax,
-    memory: &Memory,
+    execution: &W,
 ) -> Result<XmlNameText<'a>, X509ChainError> {
     let fail = |reason| {
         X509ChainError::Processing(structured_pkix::Error::resource(reason, "name.selector", 0))
@@ -381,18 +381,21 @@ fn surface_name_text<'a>(
         .checked_mul(8)
         .and_then(|work| work.checked_add(1))
         .ok_or_else(|| fail(MemoryError::WorkExceeded))?;
-    memory.charge_work(work).map_err(fail)?;
+    execution.charge_work(work).map_err(fail)?;
     if !surface_name_pieces(text, syntax, |_| Ok(()))? {
         return Ok(XmlNameText::Borrowed(text));
     }
-    let mut output = memory.string();
+    let mut output = execution.memory().string();
     surface_name_pieces(text, syntax, |piece| {
         output.try_push_str(piece).map_err(fail)
     })?;
     Ok(XmlNameText::Rewritten(output))
 }
 
-fn xml_name_text<'a>(text: &'a str, memory: &Memory) -> Result<XmlNameText<'a>, X509ChainError> {
+fn xml_name_text<'a, W: Work>(
+    text: &'a str,
+    execution: &W,
+) -> Result<XmlNameText<'a>, X509ChainError> {
     // XMLDSig 1.1 4.5.4.1 recommends RFC 4514, rather than requiring strict
     // lexical input. Preserve existing XML formatting tolerance here; the
     // shared codec remains strict and owns all DN value/equality semantics.
@@ -404,11 +407,11 @@ fn xml_name_text<'a>(text: &'a str, memory: &Memory) -> Result<XmlNameText<'a>, 
         .checked_mul(12)
         .and_then(|work| work.checked_add(1))
         .ok_or_else(|| fail(MemoryError::WorkExceeded))?;
-    memory.charge_work(work).map_err(fail)?;
+    execution.charge_work(work).map_err(fail)?;
     if !xml_name_pieces(text, |_| Ok(()))? {
         return Ok(XmlNameText::Borrowed(text));
     }
-    let mut output = memory.string();
+    let mut output = execution.memory().string();
     xml_name_pieces(text, |piece| output.try_push_str(piece).map_err(fail))?;
     Ok(XmlNameText::Rewritten(output))
 }
@@ -461,19 +464,37 @@ impl CertificateSession {
         text: &str,
         syntax: crate::policy::X509NameSyntax,
     ) -> Result<structured_pkix::name::Selector, X509ChainError> {
+        self.selector_in(text, syntax, self.memory())
+    }
+
+    /// [`Self::selector`] with every step admitted by `query`: the XML text
+    /// adaptation directly, the strict parse through a reader of no bytes
+    /// opened under `query` and this session's X.509 work ceiling.
+    pub(crate) fn selector_in<Q: Work>(
+        &self,
+        text: &str,
+        syntax: crate::policy::X509NameSyntax,
+        query: &Q,
+    ) -> Result<structured_pkix::name::Selector, X509ChainError> {
         let normalize = |error| match error {
             X509ChainError::Processing(error) => self.error(error),
             error => error,
         };
-        let surface = surface_name_text(text, syntax, self.memory()).map_err(normalize)?;
-        let text = xml_name_text(
-            surface.text(self.memory()).map_err(normalize)?,
-            self.memory(),
-        )
-        .map_err(normalize)?;
-        structured_pkix::name::Selector::parse(
-            text.text(self.memory()).map_err(normalize)?,
-            self.memory(),
+        let surface = surface_name_text(text, syntax, query).map_err(normalize)?;
+        let text = xml_name_text(surface.text(query.memory()).map_err(normalize)?, query)
+            .map_err(normalize)?;
+        let parent = query
+            .read_source(&self.parser, &[], 0, Encoding::Der, 0)
+            .map_err(|error| {
+                self.error(structured_pkix::Error::new(
+                    structured_pkix::ErrorCode::Encoding(error.code()),
+                    "name.selector",
+                    error.offset(),
+                ))
+            })?;
+        structured_pkix::name::Selector::parse_in(
+            text.text(query.memory()).map_err(normalize)?,
+            &parent,
         )
         .map_err(|error| self.error(error))
     }
@@ -2005,26 +2026,58 @@ pub(crate) enum PublicKey<'a> {
     Ec(structured_pkix::key::ec::PublicKey<'a>),
 }
 
+/// Who funds a certificate session's account, which decides what a spent
+/// allowance means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccountOwner {
+    /// An account of its own, bounded by the operation's X.509 policy: a
+    /// spent allowance is that policy's resource violation.
+    Operation,
+    /// A query's account: a spent allowance is the query's, or one read's
+    /// X.509 work ceiling, and stays the reader's resource refusal.
+    Query,
+}
+
 /// A single account covers all candidates, nested decodes and retries.
 #[derive(Debug)]
 pub(crate) struct CertificateSession {
     parser: Parser,
     work_limit: usize,
     memory_limit: usize,
+    owner: AccountOwner,
     /// Signatures this session's operation already verified.
     edges: VerifiedEdges,
 }
 
 impl CertificateSession {
     pub(crate) fn new(resources: &ResourcePolicy) -> Self {
-        let work_limit = resources
-            .max_x509_work
-            .min(crate::hard_limits::X509_WORK_CEILING);
-        let memory_limit = resources
-            .max_x509_workspace_bytes
-            .min(crate::hard_limits::X509_WORKSPACE_BYTE_CEILING);
+        let (work_limit, memory_limit) = Self::limits(resources);
         let memory = Memory::new(Arc::new(MemoryAccount::new(memory_limit, work_limit)));
-        Self::with_account(work_limit, memory_limit, memory)
+        Self::with_account(work_limit, memory_limit, memory, AccountOwner::Operation)
+    }
+
+    /// Certificate processing a query pays for: its storage and work charge
+    /// `memory`, the query's account, while each read keeps the operation's
+    /// X.509 work ceiling.
+    pub(crate) fn for_query(resources: &ResourcePolicy, memory: &Memory) -> Self {
+        let (work_limit, memory_limit) = Self::limits(resources);
+        Self::with_account(
+            work_limit,
+            memory_limit,
+            memory.clone(),
+            AccountOwner::Query,
+        )
+    }
+
+    fn limits(resources: &ResourcePolicy) -> (usize, usize) {
+        (
+            resources
+                .max_x509_work
+                .min(crate::hard_limits::X509_WORK_CEILING),
+            resources
+                .max_x509_workspace_bytes
+                .min(crate::hard_limits::X509_WORKSPACE_BYTE_CEILING),
+        )
     }
 
     /// Account for a standalone entry point that belongs to no operation, such
@@ -2041,11 +2094,22 @@ impl CertificateSession {
     }
 
     pub(crate) fn share(&self) -> Self {
-        Self::with_account(self.work_limit, self.memory_limit, self.memory().clone())
+        Self::with_account(
+            self.work_limit,
+            self.memory_limit,
+            self.memory().clone(),
+            self.owner,
+        )
     }
 
-    fn with_account(work_limit: usize, memory_limit: usize, memory: Memory) -> Self {
+    fn with_account(
+        work_limit: usize,
+        memory_limit: usize,
+        memory: Memory,
+        owner: AccountOwner,
+    ) -> Self {
         Self {
+            owner,
             edges: VerifiedEdges::new(memory.clone()),
             parser: Parser::new(
                 Encoding::Der,
@@ -2359,7 +2423,8 @@ impl CertificateSession {
         error: &structured_pkix::Error,
     ) -> Option<PolicyViolation> {
         use structured_asn1::{ErrorCode, Limit};
-        if !error.is_resource() {
+        // A query's spent allowance is not the operation policy's to report.
+        if !error.is_resource() || self.owner == AccountOwner::Query {
             return None;
         }
         let memory = matches!(
@@ -2695,6 +2760,40 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_query_selector_parse_is_admitted_by_the_query_itself() {
+        // The query can be an execution with a tighter ceiling than the
+        // account it shares. Adapting the XML text fits that ceiling; the
+        // strict parse, which charges 64 units a byte, does not, so the
+        // selector is refused instead of being paid by the account alone.
+        let text = "CN=Alice,O=Example";
+        let account = Memory::new(Arc::new(MemoryAccount::new(1 << 20, 1 << 30)));
+        let adaptation = 12 * text.len() as u64 + 1;
+        let parser = Parser::new(
+            Encoding::Der,
+            Limits {
+                max_work: adaptation + 16,
+                ..Limits::default()
+            },
+            account.clone(),
+        );
+        let reader = parser.read(&[], 0).expect("an empty source opens");
+        let execution = reader.execution();
+        let session = CertificateSession::for_query(&ResourcePolicy::default(), &account);
+        assert!(
+            session
+                .selector_in(text, crate::policy::X509NameSyntax::Rfc4514, &execution)
+                .is_err(),
+            "the strict parse ran outside the query's ceiling"
+        );
+        assert!(
+            session
+                .selector_in(text, crate::policy::X509NameSyntax::Rfc4514, &account)
+                .is_ok(),
+            "the same selector parses under an ample query"
+        );
     }
 
     #[test]
@@ -3053,6 +3152,7 @@ mod tests {
             10_000,
             4096,
             Memory::new(Arc::new(MemoryAccount::new(4096, 100_000))),
+            AccountOwner::Operation,
         );
         let target = CertificateSession::new(&ResourcePolicy::default());
         let subject = target

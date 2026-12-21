@@ -81,7 +81,7 @@ pub(super) enum RetainedMaterial {
 
 impl RetainedMaterial {
     /// Heap bytes this material keeps alive.
-    fn capacity(&self) -> Result<usize, MemoryError> {
+    pub(super) fn capacity(&self) -> Result<usize, MemoryError> {
         fn sum(sizes: &[usize]) -> Result<usize, MemoryError> {
             sizes.iter().try_fold(0usize, |total, size| {
                 total
@@ -141,9 +141,63 @@ pub(super) struct RetainedCandidate {
     _reservation: MemoryReservation,
 }
 
+/// The value of one `X509Data` entry of this document, moved from parsing.
+/// A certificate is held once, by its candidate.
+pub(super) enum RetainedEntryValue {
+    /// Index of the certificate in [`RetainedKeyInfo::candidates`].
+    Certificate(usize),
+    SubjectName(String, crate::policy::X509NameSyntax),
+    IssuerSerial {
+        issuer: String,
+        serial: String,
+        syntax: crate::policy::X509NameSyntax,
+    },
+    SubjectKeyIdentifier(Vec<u8>),
+    Digest {
+        algorithm: String,
+        value: Vec<u8>,
+    },
+    /// A CRL names no certificate, so its bytes are not kept.
+    Crl,
+}
+
+impl RetainedEntryValue {
+    /// Heap bytes this value keeps alive.
+    fn capacity(&self) -> Result<usize, MemoryError> {
+        let (left, right) = match self {
+            Self::Certificate(_) | Self::Crl => (0, 0),
+            Self::SubjectName(name, _) => (name.capacity(), 0),
+            Self::IssuerSerial { issuer, serial, .. } => (issuer.capacity(), serial.capacity()),
+            Self::SubjectKeyIdentifier(value) => (value.capacity(), 0),
+            Self::Digest { algorithm, value } => (algorithm.capacity(), value.capacity()),
+        };
+        left.checked_add(right).ok_or(MemoryError::CapacityOverflow)
+    }
+}
+
+/// One `X509Data` entry written in this document and its element.
+/// Fields drop in order: the value is freed before its charge is released.
+pub(super) struct RetainedEntry {
+    pub(super) element: NodeIdentity,
+    pub(super) value: RetainedEntryValue,
+    _reservation: MemoryReservation,
+}
+
 pub(super) struct RetainedKeyInfo<W: Work> {
     pub(super) reading: KeyInfoReading,
     pub(super) candidates: OwnedVec<RetainedCandidate, W>,
+    /// The entries of every `X509Data` element of this document, in document
+    /// order. Entries read from a caller-supplied resource have no element.
+    pub(super) entries: OwnedVec<RetainedEntry, W>,
+    /// Every `X509Data` element of this document the entries came from.
+    pub(super) x509_data: OwnedVec<NodeIdentity, W>,
+}
+
+/// The lists one `KeyInfo` retention fills.
+struct Retention<W: Work> {
+    candidates: OwnedVec<RetainedCandidate, W>,
+    entries: OwnedVec<RetainedEntry, W>,
+    x509_data: OwnedVec<NodeIdentity, W>,
 }
 
 #[derive(Clone, Copy)]
@@ -204,10 +258,102 @@ impl<'work, W: Work> ScopedCapture<'work, W> {
         })
     }
 
+    /// Move one `X509Data` entry of this document into accounted retention.
+    fn retain_entry(
+        &self,
+        entries: &mut OwnedVec<RetainedEntry, W>,
+        element: NodeIdentity,
+        value: RetainedEntryValue,
+    ) -> Result<(), MemoryError> {
+        let reservation = self.work.memory().reserve(value.capacity()?)?;
+        entries.try_push(RetainedEntry {
+            element,
+            value,
+            _reservation: reservation,
+        })
+    }
+
+    /// Retain one `X509Data`: each certificate as a candidate, and, for an
+    /// `X509Data` element of this document, every entry with the element the
+    /// parser recorded for it. An ignored empty value is no entry.
+    fn retain_x509_data(
+        &self,
+        view: DocumentView<'_>,
+        retention: &mut Retention<W>,
+        info: crate::xmldsig::parse::X509DataInfo,
+        element: NodeId,
+        retrieved: Option<KeyInfoOrigin>,
+    ) -> Result<(), MemoryError> {
+        use crate::xmldsig::parse::X509EntryKind;
+        const RECORDED: &str = "the parser records one element per entry value";
+        // Entries read from a caller-supplied resource have elements in that
+        // resource's document, or none (a raw certificate): each certificate
+        // is a candidate attributed to the instruction that read it.
+        if let Some(origin) = retrieved {
+            for der in info.certificates {
+                self.work.charge_work(1)?;
+                self.retain_material(
+                    &mut retention.candidates,
+                    origin,
+                    RetainedMaterial::Certificate(der),
+                )?;
+            }
+            return Ok(());
+        }
+        retention
+            .x509_data
+            .try_push(view.node_identity_by_id(element))?;
+        let syntax = info.name_syntax;
+        let mut certificates = info.certificates.into_iter();
+        let mut subject_names = info.subject_names.into_iter();
+        let mut issuer_serials = info.issuer_serials.into_iter();
+        let mut skis = info.skis.into_iter();
+        let mut digests = info.digests.into_iter();
+        for entry in info.entry_elements.0 {
+            self.work.charge_work(1)?;
+            let entry_element = view.node_identity_by_id(entry.node);
+            let value = match entry.kind {
+                X509EntryKind::Certificate => {
+                    let der = certificates.next().expect(RECORDED);
+                    let index = retention.candidates.len();
+                    self.retain_material(
+                        &mut retention.candidates,
+                        KeyInfoOrigin::Element(entry_element),
+                        RetainedMaterial::Certificate(der),
+                    )?;
+                    RetainedEntryValue::Certificate(index)
+                }
+                X509EntryKind::SubjectName => {
+                    RetainedEntryValue::SubjectName(subject_names.next().expect(RECORDED), syntax)
+                }
+                X509EntryKind::IssuerSerial => {
+                    let (issuer, serial) = issuer_serials.next().expect(RECORDED);
+                    RetainedEntryValue::IssuerSerial {
+                        issuer,
+                        serial,
+                        syntax,
+                    }
+                }
+                X509EntryKind::SubjectKeyIdentifier => {
+                    RetainedEntryValue::SubjectKeyIdentifier(skis.next().expect(RECORDED))
+                }
+                X509EntryKind::Digest => {
+                    let (algorithm, value) = digests.next().expect(RECORDED);
+                    RetainedEntryValue::Digest { algorithm, value }
+                }
+                X509EntryKind::Crl => RetainedEntryValue::Crl,
+            };
+            self.retain_entry(&mut retention.entries, entry_element, value)?;
+        }
+        // A local X509Data is read only by the parser, which records each entry.
+        debug_assert!(certificates.next().is_none(), "{RECORDED}");
+        Ok(())
+    }
+
     fn retain_source(
         &self,
         view: DocumentView<'_>,
-        candidates: &mut OwnedVec<RetainedCandidate, W>,
+        retention: &mut Retention<W>,
         source: KeyInfoSource,
         origin: SourceOrigin,
     ) -> Result<(), MemoryError> {
@@ -219,28 +365,10 @@ impl<'work, W: Work> ScopedCapture<'work, W> {
             ),
         };
         let own = || retrieved.unwrap_or(KeyInfoOrigin::Element(view.node_identity_by_id(element)));
+        let candidates = &mut retention.candidates;
         match source {
             KeyInfoSource::X509Data(info) => {
-                // The parser keeps one certificate per X509Certificate child,
-                // in document order; each certificate names its own element.
-                let node = view
-                    .document()
-                    .get_node(element)
-                    .expect("retained KeyInfo source belongs to the verified document");
-                let mut elements = node
-                    .children()
-                    .filter(|child| child.has_tag_name((XMLDSIG_NS, "X509Certificate")));
-                for der in info.certificates {
-                    self.work.charge_work(1)?;
-                    let origin = retrieved.unwrap_or_else(|| {
-                        let certificate = elements
-                            .next()
-                            .expect("one X509Certificate element per parsed certificate");
-                        KeyInfoOrigin::Element(view.node_identity(certificate))
-                    });
-                    self.retain_material(candidates, origin, RetainedMaterial::Certificate(der))?;
-                }
-                Ok(())
+                self.retain_x509_data(view, retention, info, element, retrieved)
             }
             KeyInfoSource::KeyValue(value) => {
                 self.retain_material(candidates, own(), RetainedMaterial::KeyValue(value))
@@ -295,20 +423,26 @@ impl<W: Work> VerificationCapture for ScopedCapture<'_, W> {
         unread: Vec<(KeyInfoSource, Option<SourceOrigin>)>,
     ) -> Result<(), MemoryError> {
         self.retain_failure((|| {
-            let mut candidates = self.work.vector();
+            let mut retention = Retention {
+                candidates: self.work.vector(),
+                entries: self.work.vector(),
+                x509_data: self.work.vector(),
+            };
             if let (Some(key_info), Some(origins)) = (key_info, origins) {
                 debug_assert_eq!(key_info.sources.len(), origins.len());
                 for (source, origin) in key_info.sources.into_iter().zip(origins) {
-                    self.retain_source(view, &mut candidates, source, origin)?;
+                    self.retain_source(view, &mut retention, source, origin)?;
                 }
             }
             for (source, origin) in unread {
                 let origin = origin.expect("the retrieving reference attributes unread hints");
-                self.retain_source(view, &mut candidates, source, origin)?;
+                self.retain_source(view, &mut retention, source, origin)?;
             }
             *self.key_info.borrow_mut() = Some(RetainedKeyInfo {
                 reading,
-                candidates,
+                candidates: retention.candidates,
+                entries: retention.entries,
+                x509_data: retention.x509_data,
             });
             Ok(())
         })())

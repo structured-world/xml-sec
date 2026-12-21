@@ -154,6 +154,31 @@ fn every_offered_material_is_visited_with_its_own_element() {
 }
 
 #[test]
+fn an_ignored_empty_certificate_does_not_take_the_next_certificates_element() {
+    // Under `EmptyX509Values::Ignore` an empty X509Certificate is no entry and
+    // no candidate. The certificate after it must still name its own element,
+    // not the ignored one that precedes it.
+    let key_info = format!(
+        "<KeyInfo xmlns=\"{DS}\"><X509Data><X509Certificate Id=\"empty\"> </X509Certificate>{}</X509Data></KeyInfo>",
+        certificate_element("leaf", &signing_certificate()),
+    );
+    let document = signed_with(&key_info, "");
+    let resolver = DefaultKeyResolver::default();
+    let mut policy = cryptographic_only();
+    policy.xml.empty_x509_values = xml_sec::policy::EmptyX509Values::Ignore;
+    let context = VerifyContext::new().policy(policy).key_resolver(&resolver);
+    let (reading, seen) = visit(&document, &context, &VerificationRequest::default());
+    assert_eq!(reading, KeyInfoReading::Read);
+    assert_eq!(
+        seen,
+        [Seen::Certificate(
+            KeyInfoOrigin::Element(id(&document, "leaf")),
+            signing_certificate()
+        )]
+    );
+}
+
+#[test]
 fn a_caller_key_leaves_key_info_unread_not_empty() {
     // An explicit key never consults KeyInfo: that is a distinct outcome,
     // not a KeyInfo that offered nothing.

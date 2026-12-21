@@ -11,7 +11,11 @@
 //! answered, where [`validate`] stops at the first that fails.
 //! Under a policy that admits ETSI TS 101 903 V1.2.2, [`validate_ts101903`]
 //! validates the BES form of a signature in that syntax, to which the
-//! EN 319 132-1 levels do not apply.
+//! EN 319 132-1 levels do not apply. [`Document`] also implements the
+//! trusted-list `ProfileXml`, so `structured_xades::trusted_list::profile::check`
+//! reads the ETSI TS 119 612 Annex B.1 facts of a list's signature from the
+//! same session: the document root, the enveloped coverage of the list's
+//! reference and each `KeyInfo` value against the checked operator certificate.
 //!
 //! Signer paths are the paths xml-sec already validated: the adapter selects
 //! the exact certificates recorded in each signature's X.509 trust evidence and
@@ -94,6 +98,7 @@ mod level;
 mod path;
 #[cfg(feature = "produce")]
 mod placement;
+mod profile;
 #[cfg(feature = "produce")]
 pub mod properties;
 mod signature;
@@ -210,6 +215,9 @@ pub enum Error {
     /// The verified reference result carries no original node identity.
     #[error("verified reference has no original node identity")]
     ReferenceIdentity,
+    /// The node is not a `SignedInfo` reference of the selected signature.
+    #[error("node is not a verified SignedInfo reference of the signature")]
+    ForeignReference,
     /// A URI read from simple content contains element children.
     #[error("reference URI source contains element content")]
     MalformedUri,

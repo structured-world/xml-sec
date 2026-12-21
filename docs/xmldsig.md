@@ -1322,6 +1322,39 @@ Scoped verification keeps the material by moving the parsed buffers into the ses
 their capacity on its account, without copying; the reservation ends with the session, and
 collecting verification retains nothing. Each visit charges the supplied query `Work`.
 
+### Comparing a written entry with a certificate
+
+`VerifiedSession::compare_key_info_entry_in(signature, entry, certificate, work)` answers what one
+written entry of an authenticated Signature's `KeyInfo` says about a `structured_pkix::Certificate`
+the caller already read, from the value verification read: no second parse of the document or of
+the certificate, and no lookup. `entry` is a child of one of its
+`X509Data` elements, or its `KeyValue` or `dsig11:DEREncodedKeyValue` element. The
+`KeyInfoEntryComparison` is:
+
+- `Matches` or `Mismatch`: `X509Certificate` against the identical certificate; `X509SKI` against
+  its subject key identifier extension; `X509SubjectName` against its subject and
+  `X509IssuerSerial` against its issuer and serial number, in the operation's
+  `XmlInputPolicy::x509_name_syntax`; `dsig11:X509Digest` against the digest of its encoding; a key
+  value against its public key, which the operation's provider relates so that two encodings of
+  one key match ([XMLDSig 1.1 section 4.5.4](https://www.w3.org/TR/xmldsig-core1/#sec-X509Data)).
+- `Unchecked`: the value cannot be compared, never a mismatch: a selector its syntax does not
+  read, a digest method the provider does not support, an `X509SKI` against a certificate without
+  that extension, a key the provider cannot relate, or any node inside a `KeyInfo` verification
+  did not read because the key came from the caller, a resolver that ignores document hints or a
+  recipient mechanism.
+- `Unrelated`: the entry names no certificate or key: an `X509CRL`, an extension element, an empty
+  value `EmptyX509Values::Ignore` did not read, or a `RetrievalMethod` verification did not read.
+
+Scoped verification retains each `X509Data` entry of the document with the element the parser read
+it from, under the same reservation as the candidates. Entries read from a caller-supplied resource
+have no element in the document and are not compared. `work` pays for everything the comparison
+does, each step admitted before it runs: selecting the Signature, finding the entry, reading names,
+converting a key value and comparing. A written name is read within the operation's
+`ResourcePolicy::max_x509_work`; every step that reads or compares the certificate's data also
+stays within the work ceiling of the parser that read the certificate. A spent allowance is
+returned as the query's or that parser's resource error, never as an answer. A node outside the Signature's `KeyInfo` is refused as
+an invalid request.
+
 ## RSA-PSS Parameters
 
 The nine fixed RSA-PSS methods use MGF1 with the signature digest and a salt of that digest's

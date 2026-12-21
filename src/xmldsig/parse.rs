@@ -849,7 +849,45 @@ pub struct X509DataInfo {
     /// The syntax `subject_names` and the issuer names of `issuer_serials`
     /// are read in, which the operation's policy selected.
     pub name_syntax: crate::policy::X509NameSyntax,
+    /// The element of each entry in document order, in the document this
+    /// `X509Data` was parsed from.
+    pub(crate) entry_elements: X509EntryElements,
 }
+
+/// The kind of one `X509Data` entry: the vector of [`X509DataInfo`] that
+/// holds its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum X509EntryKind {
+    Certificate,
+    SubjectName,
+    IssuerSerial,
+    SubjectKeyIdentifier,
+    Crl,
+    Digest,
+}
+
+/// One entry's element: the `n`th entry of a kind holds the `n`th value of
+/// that kind's vector.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct X509EntryElement {
+    pub(crate) kind: X509EntryKind,
+    pub(crate) node: NodeId,
+}
+
+/// Where the entries were written, recorded as the parser admits each one; an
+/// ignored empty value is no entry and has no element here. It is provenance
+/// in one parsed document, not part of the `X509Data` value, so two parses of
+/// the same value compare equal whatever their elements.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct X509EntryElements(pub(crate) Vec<X509EntryElement>);
+
+impl PartialEq for X509EntryElements {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for X509EntryElements {}
 
 /// Parsed X.509 certificate details extracted from DER.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2902,7 +2940,7 @@ pub(crate) fn parse_x509_data_in_session(
     };
     let values = (resources, xml.empty_x509_values);
     for child in element_children(node) {
-        match (child.tag_name().namespace(), child.tag_name().name()) {
+        let entry = match (child.tag_name().namespace(), child.tag_name().name()) {
             (Some(XMLDSIG_NS), "X509Certificate") => {
                 ensure_no_element_children(child, "X509Certificate")?;
                 // Only a certificate that carries a value is an entry and a
@@ -2919,6 +2957,7 @@ pub(crate) fn parse_x509_data_in_session(
                 let parsed_cert = parse_x509_certificate_in(cert.as_slice(), certificates)?;
                 info.parsed_certificates.push(parsed_cert);
                 info.certificates.push(cert);
+                X509EntryKind::Certificate
             }
             (Some(XMLDSIG_NS), "X509SubjectName") => {
                 ensure_no_element_children(child, "X509SubjectName")?;
@@ -2929,55 +2968,68 @@ pub(crate) fn parse_x509_data_in_session(
                     "X509SubjectName",
                 )?;
                 info.subject_names.push(subject_name);
+                X509EntryKind::SubjectName
             }
             (Some(XMLDSIG_NS), "X509IssuerSerial") => {
                 // An ignored pair is no entry, as an ignored empty value is not.
-                if let Some(issuer_serial) = parse_x509_issuer_serial(child, xml.empty_x509_values)?
-                {
-                    ensure_x509_data_entry_budget(&info)?;
-                    info.issuer_serials.push(issuer_serial);
-                }
+                let Some(issuer_serial) = parse_x509_issuer_serial(child, xml.empty_x509_values)?
+                else {
+                    continue;
+                };
+                ensure_x509_data_entry_budget(&info)?;
+                info.issuer_serials.push(issuer_serial);
+                X509EntryKind::IssuerSerial
             }
             (Some(XMLDSIG_NS), "X509SKI") => {
                 ensure_no_element_children(child, "X509SKI")?;
-                if let Some(ski) =
+                let Some(ski) =
                     decode_x509_base64(child, "X509SKI", total_binary_len, values, || {
                         ensure_x509_data_entry_budget(&info)
                     })?
-                {
-                    info.skis.push(ski);
-                }
+                else {
+                    continue;
+                };
+                info.skis.push(ski);
+                X509EntryKind::SubjectKeyIdentifier
             }
             (Some(XMLDSIG_NS), "X509CRL") => {
                 ensure_no_element_children(child, "X509CRL")?;
-                if let Some(crl) =
+                let Some(crl) =
                     decode_x509_base64(child, "X509CRL", total_binary_len, values, || {
                         ensure_x509_data_entry_budget(&info)
                     })?
-                {
-                    info.crls.push(crl);
-                }
+                else {
+                    continue;
+                };
+                info.crls.push(crl);
+                X509EntryKind::Crl
             }
             (Some(XMLDSIG11_NS), "X509Digest") => {
                 ensure_no_element_children(child, "X509Digest")?;
                 let algorithm = required_algorithm_attr(child, "X509Digest")?;
                 // A digest-less X509Digest names no certificate whatever its
                 // Algorithm, as libxmlsec1 takes it under `Ignore`.
-                if let Some(digest) =
+                let Some(digest) =
                     decode_x509_base64(child, "X509Digest", total_binary_len, values, || {
                         ensure_x509_data_entry_budget(&info)
                     })?
-                {
-                    info.digests.push((algorithm.to_string(), digest));
-                }
+                else {
+                    continue;
+                };
+                info.digests.push((algorithm.to_string(), digest));
+                X509EntryKind::Digest
             }
             (Some(XMLDSIG_NS | XMLDSIG11_NS), child_name) => {
                 return Err(ParseError::InvalidStructure(format!(
                     "X509Data contains unsupported XMLDSig child element <{child_name}>"
                 )));
             }
-            _ => {}
-        }
+            _ => continue,
+        };
+        info.entry_elements.0.push(X509EntryElement {
+            kind: entry,
+            node: child.id(),
+        });
     }
 
     info.certificate_chain = build_x509_certificate_chain(&info, provider, allowed, certificates)?;
@@ -3685,14 +3737,14 @@ pub(crate) fn x509_certificate_matches_any_selector(
     }
     let mut issuer_serial_match = false;
     for (issuer, serial) in &info.issuer_serials {
-        let serial = selector_serial(serial, certificates)?;
+        let serial = selector_serial(serial, certificates, certificates.memory())?;
         let selector = certificates
             .selector(issuer, info.name_syntax)
             .map_err(ParseError::from)?;
         issuer_serial_match |= selector
             .matches_name(decoded.tbs().issuer(), certificates.memory())
             .map_err(|error| certificates.parse_failure(error))?
-            && source_serial_matches(&serial, &decoded, certificates)?;
+            && source_serial_matches(&serial, &decoded, certificates, certificates.memory())?;
     }
     let mut ski_match = false;
     for ski in &info.skis {
@@ -3840,13 +3892,13 @@ pub(crate) fn x509_selector_categories_match_candidates<'a>(
 
     let mut issuer_serial_match = true;
     for (issuer, serial) in &info.issuer_serials {
-        let serial = selector_serial(serial, certificates)?;
+        let serial = selector_serial(serial, certificates, certificates.memory())?;
         let selector = certificates
             .selector(issuer, info.name_syntax)
             .map_err(ParseError::from)?;
         let mut matched = false;
         for certificate in &decoded {
-            if source_serial_matches(&serial, certificate, certificates)?
+            if source_serial_matches(&serial, certificate, certificates, certificates.memory())?
                 && selector
                     .matches_name(certificate.tbs().issuer(), certificates.memory())
                     .map_err(|error| certificates.parse_failure(error))?
@@ -3904,9 +3956,11 @@ fn distinguished_names_equal(left: &str, right: &str) -> bool {
         .expect("supported test names")
 }
 
-fn selector_serial(
+/// The serial number `serial` writes, its reading admitted by `execution`.
+pub(crate) fn selector_serial<Q: structured_asn1::memory::Work>(
     serial: &str,
     session: &super::pkix::CertificateSession,
+    execution: &Q,
 ) -> Result<[u8; MAX_X509_SERIAL_NUMBER_BYTES], ParseError> {
     let work = (serial.len() as u64)
         .checked_mul(3)
@@ -3922,7 +3976,7 @@ fn selector_serial(
                 0,
             ))
         })?;
-    session.memory().charge_work(work).map_err(|reason| {
+    execution.charge_work(work).map_err(|reason| {
         session.parse_failure(structured_pkix::Error::resource(
             reason,
             "certificate.serial_selector",
@@ -3936,10 +3990,13 @@ fn selector_serial(
     })
 }
 
-fn source_serial_matches(
+/// Whether `certificate` carries the serial number `expected`, the comparison
+/// admitted by `execution`.
+pub(crate) fn source_serial_matches<Q: structured_asn1::memory::Work>(
     expected: &[u8; MAX_X509_SERIAL_NUMBER_BYTES],
     certificate: &structured_pkix::Certificate<'_>,
     session: &super::pkix::CertificateSession,
+    execution: &Q,
 ) -> Result<bool, ParseError> {
     let bytes = certificate.tbs().serial().as_bytes();
     if bytes.first().is_none_or(|first| first & 0x80 != 0) {
@@ -3949,8 +4006,7 @@ fn source_serial_matches(
     if bytes.len() > expected.len() {
         return Ok(false);
     }
-    session
-        .memory()
+    execution
         .charge_work(expected.len() as u64 + bytes.len() as u64)
         .map_err(|reason| {
             session.parse_failure(structured_pkix::Error::resource(
@@ -3992,12 +4048,32 @@ fn source_ski_matches(
     Ok(ski.as_bytes() == expected)
 }
 
-fn source_digest_matches(
+pub(crate) fn source_digest_matches(
     provider: &dyn crate::provider::CryptoProvider,
     algorithm: DigestAlgorithm,
     source: &[u8],
     expected: &[u8],
     session: &super::pkix::CertificateSession,
+) -> Result<bool, ParseError> {
+    source_digest_matches_in(
+        provider,
+        algorithm,
+        source,
+        expected,
+        session,
+        session.memory(),
+    )
+}
+
+/// [`source_digest_matches`] with the digest admitted by `query`, under every
+/// ceiling it carries, before any byte is hashed.
+pub(crate) fn source_digest_matches_in<Q: structured_asn1::memory::Work>(
+    provider: &dyn crate::provider::CryptoProvider,
+    algorithm: DigestAlgorithm,
+    source: &[u8],
+    expected: &[u8],
+    session: &super::pkix::CertificateSession,
+    query: &Q,
 ) -> Result<bool, ParseError> {
     if !provider.supports(crate::provider::ProviderCapability::Digest(algorithm)) {
         return Err(ParseError::Provider(
@@ -4017,13 +4093,12 @@ fn source_digest_matches(
             0,
         ))
     };
-    session
-        .memory()
+    query
         .charge_work(source.len() as u64 + expected.len() as u64)
         .map_err(resource)?;
     // Opaque custom-provider internals remain that provider's admitted-work
     // responsibility; the state and the inline output are admitted here.
-    let actual = compute_digest_with_provider(provider, algorithm, source, session.memory())
+    let actual = compute_digest_with_provider(provider, algorithm, source, query.memory())
         .map_err(|error| selector_digest_error(error, resource))?;
     Ok(constant_time_eq(&actual, expected))
 }

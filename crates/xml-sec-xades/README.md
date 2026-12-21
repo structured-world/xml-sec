@@ -14,6 +14,11 @@ For verification with `no_std` and `alloc`, disable default features, select
 or enable `rustcrypto`. The `produce` feature requires `std` and adds creation,
 countersigning, timestamp and validation data augmentation, and archive renewal.
 
+The same `Document` view answers the ETSI TS 119 612 trusted-list signature
+profile that `structured_xades::trusted_list::profile::check` reads: the
+list's document root, the enveloped coverage of its reference and each
+`KeyInfo` value against the checked operator certificate.
+
 The caller supplies trust anchors, verification time and external data, and
 performs timestamp authority exchanges. A structural level alone does not
 establish trust. Inspect the validation results for the selected signature
