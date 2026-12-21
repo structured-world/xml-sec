@@ -452,7 +452,10 @@ fn a_spent_certificate_parser_refuses_a_name_of_another_shape() -> Result<(), Fa
             let refused =
                 session.compare_key_info_entry_in(signature, entry, &exhausted, &account());
             assert!(
-                refused.is_err(),
+                matches!(
+                    refused,
+                    Err(DsigError::SharedExecution(MemoryError::WorkExceeded))
+                ),
                 "a spent certificate parser answered {refused:?}"
             );
             Ok(())
