@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
+use structured_asn1::{Encoding, Limits, Parser};
 use structured_base64::STANDARD;
+use structured_pkix::Certificate;
 use xml_sec::{
     XmlDocument, XmlDomDocument,
     c14n::{C14nAlgorithm, C14nMode},
@@ -21,6 +23,23 @@ type Failure = Box<dyn std::error::Error>;
 
 fn account() -> Memory {
     Memory::new(Arc::new(MemoryAccount::new(1 << 22, 1 << 28)))
+}
+
+/// The caller's parser for certificates, funded by `memory`.
+fn certificate_parser(memory: Memory) -> Parser {
+    Parser::new(
+        Encoding::Der,
+        Limits {
+            max_work: 1 << 24,
+            ..Limits::default()
+        },
+        memory,
+    )
+}
+
+/// `der` read by `parser`, as the caller hands it to a comparison.
+fn read<'p>(parser: &'p Parser, der: &'p [u8]) -> Result<Certificate<'p>, Failure> {
+    Ok(Certificate::read(parser, der, 0)?)
 }
 
 fn der(pem: &str) -> Result<Vec<u8>, Failure> {
@@ -93,12 +112,15 @@ fn id(document: &XmlDocument, value: &str) -> Result<xml_sec::NodeIdentity, Fail
         .ok_or_else(|| format!("no element {value}").into())
 }
 
-/// Compare the listed elements of the only Signature with `certificate`.
+/// Compare the listed elements of the only Signature with the DER
+/// certificate `der`.
 fn compare(
     document: &XmlDocument,
     entries: &[&str],
-    certificate: &[u8],
+    der: &[u8],
 ) -> Result<Vec<KeyInfoEntryComparison>, Failure> {
+    let parser = certificate_parser(account());
+    let certificate = read(&parser, der)?;
     let nodes = entries
         .iter()
         .map(|entry| id(document, entry))
@@ -117,7 +139,7 @@ fn compare(
             nodes
                 .iter()
                 .map(|node| {
-                    session.compare_key_info_entry_in(signature, *node, certificate, &account())
+                    session.compare_key_info_entry_in(signature, *node, &certificate, &account())
                 })
                 .collect()
         },
@@ -250,7 +272,9 @@ fn an_empty_value_the_policy_ignored_is_no_entry() -> Result<(), Failure> {
     let mut policy = cryptographic_only();
     policy.xml.empty_x509_values = xml_sec::policy::EmptyX509Values::Ignore;
     let context = VerifyContext::new().policy(policy).key_resolver(&resolver);
-    let certificate = signer()?;
+    let der = signer()?;
+    let parser = certificate_parser(account());
+    let certificate = read(&parser, &der)?;
     let compared = with_verified_request(
         &document,
         &context,
@@ -279,12 +303,14 @@ fn an_empty_value_the_policy_ignored_is_no_entry() -> Result<(), Failure> {
 #[test]
 fn a_query_without_storage_cannot_fund_key_conversion_or_name_reading() -> Result<(), Failure> {
     // The query pays for everything the comparison does. With ample work and
-    // exactly the storage reading the certificate takes, comparing its bytes
-    // still answers, while turning a KeyValue into a key and reading a
-    // subject name need storage the query cannot fund, so both are refused
-    // instead of being paid by nobody.
+    // exactly the storage the certificate entry takes, comparing the
+    // certificate's bytes still answers, while turning a KeyValue into a key
+    // and reading a subject name need storage the query cannot fund, so both
+    // are refused instead of being paid by nobody.
     let document = naming_the_signer()?;
-    let certificate = signer()?;
+    let der = signer()?;
+    let parser = certificate_parser(account());
+    let certificate = read(&parser, &der)?;
     let entries = [
         id(&document, "certificate")?,
         id(&document, "value")?,
@@ -337,14 +363,19 @@ fn a_query_without_storage_cannot_fund_key_conversion_or_name_reading() -> Resul
 }
 
 #[test]
-fn bytes_that_are_no_certificate_are_refused_for_every_entry_kind() -> Result<(), Failure> {
-    // Every answer is a statement about a certificate, so bytes that are no
-    // DER certificate are refused, never reported as naming another one.
+fn a_comparison_does_not_read_the_certificate_again() -> Result<(), Failure> {
+    // The caller hands over a certificate its own parser already read.
+    // Comparing it with the identical X509Certificate entry costs the query
+    // the entry lookup and the byte comparison, less than reading the
+    // certificate costs; a second read would charge the query that much again
+    // and escape the ceiling of the parser that read it.
     let document = naming_the_signer()?;
-    let entries = NAMING
-        .iter()
-        .map(|entry| id(&document, entry))
-        .collect::<Result<Vec<_>, _>>()?;
+    let entry = id(&document, "certificate")?;
+    let der = signer()?;
+    let producer = account();
+    let parser = certificate_parser(producer.clone());
+    let certificate = read(&parser, &der)?;
+    let reading = producer.work_used();
     let resolver = DefaultKeyResolver::default();
     let context = VerifyContext::new()
         .policy(cryptographic_only())
@@ -356,15 +387,18 @@ fn bytes_that_are_no_certificate_are_refused_for_every_entry_kind() -> Result<()
         &account(),
         |session| {
             let signature = session.evidence().signatures()[0].identity();
-            for (entry, name) in entries.iter().zip(NAMING) {
-                let answered = session.compare_key_info_entry_in(
-                    signature,
-                    *entry,
-                    b"no certificate",
-                    &account(),
-                );
-                assert!(answered.is_err(), "{name} answered {answered:?}");
-            }
+            let query = account();
+            assert_eq!(
+                session
+                    .compare_key_info_entry_in(signature, entry, &certificate, &query)
+                    .ok(),
+                Some(KeyInfoEntryComparison::Matches)
+            );
+            let spent = query.work_used();
+            assert!(
+                spent < reading,
+                "the comparison cost the query {spent} units, one certificate read {reading}"
+            );
             Ok(())
         },
     )?;
@@ -374,14 +408,15 @@ fn bytes_that_are_no_certificate_are_refused_for_every_entry_kind() -> Result<()
 #[test]
 fn a_digest_the_query_execution_cannot_afford_is_refused() -> Result<(), Failure> {
     // A query execution can carry a tighter work ceiling than the account it
-    // shares. Under the work the certificate entry costs, reading the
-    // certificate and finding an entry fit; also hashing the whole
+    // shares. Under the work the certificate entry costs, finding an entry
+    // and comparing the certificate's bytes fit; also hashing the whole
     // certificate does not, so the digest comparison is refused. The hash is
     // charged to the query and leaves the verified session's account as it
     // was.
-    use structured_asn1::{Encoding, Limits, Parser};
     let document = naming_the_signer()?;
-    let certificate = signer()?;
+    let der = signer()?;
+    let certificate_reader = certificate_parser(account());
+    let certificate = read(&certificate_reader, &der)?;
     let [plain, digest] = [id(&document, "certificate")?, id(&document, "digest")?];
     let resolver = DefaultKeyResolver::default();
     let context = VerifyContext::new()
@@ -475,7 +510,9 @@ fn entries_of_a_key_info_verification_did_not_read_are_unchecked() -> Result<(),
     // value verification read: each is unchecked, never an error. A node
     // outside that KeyInfo is still refused as caller misuse.
     let document = naming_the_signer()?;
-    let certificate = signer()?;
+    let der = signer()?;
+    let parser = certificate_parser(account());
+    let certificate = read(&parser, &der)?;
     let entries = [id(&document, "certificate")?, id(&document, "value")?];
     let key = VerificationKey {
         algorithm: SignatureAlgorithm::RsaSha256,
@@ -498,13 +535,6 @@ fn entries_of_a_key_info_verification_did_not_read_are_unchecked() -> Result<(),
                         .ok(),
                     Some(KeyInfoEntryComparison::Unchecked)
                 );
-                // Even an unread entry is no answer about bytes that are no
-                // certificate.
-                assert!(
-                    session
-                        .compare_key_info_entry_in(signature, entry, b"no certificate", &account())
-                        .is_err()
-                );
             }
             let root = session.view().root_element();
             assert!(matches!(
@@ -524,7 +554,9 @@ fn a_node_outside_key_info_and_exhausted_work_are_refused() -> Result<(), Failur
     // A node that is not an entry of this KeyInfo is caller misuse, not an
     // unrelated entry; exhausted query work refuses before any comparison.
     let document = naming_the_signer()?;
-    let certificate = signer()?;
+    let der = signer()?;
+    let parser = certificate_parser(account());
+    let certificate = read(&parser, &der)?;
     let entry = id(&document, "certificate")?;
     let resolver = DefaultKeyResolver::default();
     let context = VerifyContext::new()

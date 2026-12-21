@@ -147,16 +147,11 @@ impl<W: Work> ProfileXml for Document<'_, '_, '_, '_, W> {
             return Ok(KeyInfoValue::Unrelated);
         }
         let signature = self.owning_signature(node, execution)?;
-        // The certificate's data is compared under the parser that read it as
-        // well as the current operation.
-        let joined = certificate.execution_in(execution);
         Ok(
-            match self.session.compare_key_info_entry_in(
-                signature,
-                node,
-                certificate.as_bytes(),
-                &joined,
-            )? {
+            match self
+                .session
+                .compare_key_info_entry_in(signature, node, certificate, execution)?
+            {
                 KeyInfoEntryComparison::Matches => KeyInfoValue::Matches,
                 KeyInfoEntryComparison::Mismatch => KeyInfoValue::Mismatch,
                 KeyInfoEntryComparison::Unrelated => KeyInfoValue::Unrelated,

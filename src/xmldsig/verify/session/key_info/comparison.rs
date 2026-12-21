@@ -5,11 +5,11 @@ use super::super::{DsigError, NodeIdentity, VerifiedSession, Work};
 use super::{KeyInfoOrigin, KeyInfoReading};
 use crate::policy::PolicyViolation;
 use crate::provider::{KeyAssociation, ProviderError, query_refusal};
+use crate::xmldsig::DigestAlgorithm;
 use crate::xmldsig::parse::{
     ParseError, XMLDSIG_NS, selector_serial, source_digest_matches_in, source_serial_matches,
 };
 use crate::xmldsig::pkix::CertificateSession;
-use crate::xmldsig::{DigestAlgorithm, X509ChainError};
 use structured_asn1::memory::MemoryError;
 use structured_pkix::Certificate;
 use structured_pkix::path::EffectiveKey;
@@ -76,23 +76,6 @@ fn settled(result: Result<bool, ParseError>) -> Result<KeyInfoEntryComparison, D
     }
 }
 
-/// Read the caller's certificate, paid by the query under the operation's
-/// X.509 work ceiling.
-fn read_certificate<'s, Q: Work + 's>(
-    session: &'s CertificateSession,
-    certificate: &'s [u8],
-    work: &Q,
-) -> Result<Certificate<'s>, DsigError> {
-    session
-        .read_in(certificate, work)
-        .map_err(|error| match error {
-            X509ChainError::Processing(error) if error.is_resource() => {
-                query_refusal(&error).into()
-            }
-            error => ParseError::from(error).into(),
-        })
-}
-
 fn not_an_entry() -> DsigError {
     DsigError::InvalidRequest {
         reason: "node is not an entry of the selected Signature's KeyInfo",
@@ -101,8 +84,9 @@ fn not_an_entry() -> DsigError {
 
 impl<W: Work> VerifiedSession<'_, '_, '_, W> {
     /// Compare one original entry of an authenticated Signature's `KeyInfo`
-    /// with `certificate`, a DER X.509 certificate, as verification read the
-    /// entry: no second parse of the document and no lookup.
+    /// with `certificate`, an X.509 certificate the caller already read, as
+    /// verification read the entry: no second parse of the document or of
+    /// the certificate, and no lookup.
     ///
     /// `entry` is a child of one of the `KeyInfo`'s `X509Data` elements, or
     /// its `KeyValue` or `dsig11:DEREncodedKeyValue` element. `X509Certificate`
@@ -113,23 +97,23 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
     /// encoding; a key value its public key, compared by the operation's
     /// provider so that two encodings of one key match. When verification did
     /// not read the `KeyInfo`, every node inside it is
-    /// [`KeyInfoEntryComparison::Unchecked`]. `certificate` is read first, so
-    /// bytes that are no DER certificate are refused whatever the entry.
+    /// [`KeyInfoEntryComparison::Unchecked`].
     ///
     /// `work` pays for everything: selecting the signature, finding the entry,
-    /// reading the certificate and names, converting a key value and every
-    /// comparison, each admitted before it runs. Each certificate read also
-    /// stays within the operation's X.509 work ceiling.
+    /// reading names, converting a key value and every comparison, each
+    /// admitted before it runs. A written name is read within the operation's
+    /// X.509 work ceiling; whatever reads or compares the certificate's data
+    /// also stays within the work ceiling of the parser that read it.
     ///
     /// # Errors
     /// Returns a processing error for a foreign or unauthenticated signature,
-    /// a node that is not an entry of its `KeyInfo`, a certificate that is not
-    /// DER X.509, or exhausted query work or storage.
+    /// a node that is not an entry of its `KeyInfo`, or exhausted query work,
+    /// certificate parser work or storage.
     pub fn compare_key_info_entry_in<Q: Work>(
         &self,
         signature: NodeIdentity,
         entry: NodeIdentity,
-        certificate: &[u8],
+        certificate: &Certificate<'_>,
         work: &Q,
     ) -> Result<KeyInfoEntryComparison, DsigError> {
         let index = self.authenticated_signature_in(signature, work)?;
@@ -139,10 +123,6 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 reason: "selected Signature has no retained KeyInfo",
             });
         };
-        // Every answer is a statement about a certificate, so the caller's
-        // bytes are read once, before any of them.
-        let session = CertificateSession::for_query(&self.context.policy.resources, work.memory());
-        let decoded = read_certificate(&session, certificate, work)?;
         if retained.reading != KeyInfoReading::Read {
             // A key from the caller or a resolver leaves KeyInfo unread, so
             // none of its entries holds a value to compare.
@@ -152,15 +132,21 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 Err(not_an_entry())
             };
         }
+        // Work on the certificate's data is funded by the query and bounded
+        // by the ceiling of the parser that read the certificate.
+        let compared = certificate.execution_in(work);
         for written in &retained.entries {
             work.charge_work(1)?;
             if written.element == entry {
+                let session =
+                    CertificateSession::for_query(&self.context.policy.resources, work.memory());
                 return self.compare_entry_value(
                     &written.value,
                     &retained.candidates,
                     &session,
-                    &decoded,
+                    certificate,
                     work,
+                    &compared,
                 );
             }
         }
@@ -179,14 +165,14 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                         .memory()
                         .reserve(conversion_storage(&candidate.material)?)?;
                     match value.to_spki_der() {
-                        Ok(spki) => self.compare_key(&spki, &decoded, work),
+                        Ok(spki) => self.compare_key(&spki, certificate, &compared),
                         // A value without its domain parameters or of an
                         // unsupported family has no key to compare.
                         Err(_) => Ok(KeyInfoEntryComparison::Unchecked),
                     }
                 }
                 RetainedMaterial::SubjectPublicKeyInfo(spki) => {
-                    self.compare_key(spki, &decoded, work)
+                    self.compare_key(spki, certificate, &compared)
                 }
                 // A certificate element is an entry, found above; a
                 // RetrievalMethod verification did not read offers nothing.
@@ -230,13 +216,16 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
         Ok(false)
     }
 
-    fn compare_entry_value<Q: Work>(
+    /// `query` reads the written value alone; `compared` funds every step
+    /// that reads or compares the certificate's data.
+    fn compare_entry_value<Q: Work, C: Work>(
         &self,
         value: &RetainedEntryValue,
         candidates: &[super::super::super::capture::RetainedCandidate],
         session: &CertificateSession,
         decoded: &Certificate<'_>,
-        work: &Q,
+        query: &Q,
+        compared: &C,
     ) -> Result<KeyInfoEntryComparison, DsigError> {
         match value {
             RetainedEntryValue::Certificate(index) => {
@@ -244,7 +233,7 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                     unreachable!("a certificate entry indexes its certificate candidate");
                 };
                 let certificate = decoded.as_bytes();
-                work.charge_work(der.len().min(certificate.len()) as u64)?;
+                compared.charge_work(der.len().min(certificate.len()) as u64)?;
                 Ok(if der.as_slice() == certificate {
                     KeyInfoEntryComparison::Matches
                 } else {
@@ -252,9 +241,9 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 })
             }
             RetainedEntryValue::SubjectName(name, syntax) => settled((|| {
-                let selector = session.selector_in(name, *syntax, work)?;
+                let selector = session.selector_in(name, *syntax, query)?;
                 selector
-                    .matches_name(decoded.tbs().subject(), work)
+                    .matches_name(decoded.tbs().subject(), compared)
                     .map_err(|error| session.parse_failure(error))
             })()),
             RetainedEntryValue::IssuerSerial {
@@ -262,18 +251,18 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                 serial,
                 syntax,
             } => settled((|| {
-                let serial = selector_serial(serial, session, work)?;
-                let selector = session.selector_in(issuer, *syntax, work)?;
-                Ok(source_serial_matches(&serial, decoded, session, work)?
+                let serial = selector_serial(serial, session, query)?;
+                let selector = session.selector_in(issuer, *syntax, query)?;
+                Ok(source_serial_matches(&serial, decoded, session, compared)?
                     && selector
-                        .matches_name(decoded.tbs().issuer(), work)
+                        .matches_name(decoded.tbs().issuer(), compared)
                         .map_err(|error| session.parse_failure(error))?)
             })()),
             RetainedEntryValue::SubjectKeyIdentifier(expected) => {
                 let identifier = decoded
                     .tbs()
                     .extensions()
-                    .subject_key_identifier(work)
+                    .subject_key_identifier(compared)
                     .map_err(|error| session.parse_failure(error));
                 match identifier {
                     // XMLDSig 1.1 section 4.5.4: X509SKI is the value of the
@@ -281,7 +270,7 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                     // certificate without that extension cannot be compared with.
                     Ok(None) => Ok(KeyInfoEntryComparison::Unchecked),
                     Ok(Some(identifier)) => {
-                        work.charge_work(expected.len() as u64)?;
+                        compared.charge_work(expected.len() as u64)?;
                         Ok(if identifier.as_bytes() == expected.as_slice() {
                             KeyInfoEntryComparison::Matches
                         } else {
@@ -301,7 +290,7 @@ impl<W: Work> VerifiedSession<'_, '_, '_, W> {
                     decoded.as_bytes(),
                     value,
                     session,
-                    work,
+                    compared,
                 ))
             }
             RetainedEntryValue::Crl => Ok(KeyInfoEntryComparison::Unrelated),

@@ -1325,8 +1325,9 @@ collecting verification retains nothing. Each visit charges the supplied query `
 ### Comparing a written entry with a certificate
 
 `VerifiedSession::compare_key_info_entry_in(signature, entry, certificate, work)` answers what one
-written entry of an authenticated Signature's `KeyInfo` says about a DER certificate, from the
-value verification read: no second parse and no lookup. `entry` is a child of one of its
+written entry of an authenticated Signature's `KeyInfo` says about a `structured_pkix::Certificate`
+the caller already read, from the value verification read: no second parse of the document or of
+the certificate, and no lookup. `entry` is a child of one of its
 `X509Data` elements, or its `KeyValue` or `dsig11:DEREncodedKeyValue` element. The
 `KeyInfoEntryComparison` is:
 
@@ -1347,11 +1348,11 @@ value verification read: no second parse and no lookup. `entry` is a child of on
 Scoped verification retains each `X509Data` entry of the document with the element the parser read
 it from, under the same reservation as the candidates. Entries read from a caller-supplied resource
 have no element in the document and are not compared. `work` pays for everything the comparison
-does, each step admitted before it runs: selecting the Signature, finding the entry, reading the
-certificate and names, converting a key value and comparing. The certificate is read first, so bytes
-that are no DER certificate are refused whatever the entry. Each certificate read also stays
-within the operation's `ResourcePolicy::max_x509_work`. A spent allowance is returned as that
-query's resource error, never as an answer. A node outside the Signature's `KeyInfo` is refused as
+does, each step admitted before it runs: selecting the Signature, finding the entry, reading names,
+converting a key value and comparing. A written name is read within the operation's
+`ResourcePolicy::max_x509_work`; every step that reads or compares the certificate's data also
+stays within the work ceiling of the parser that read the certificate. A spent allowance is
+returned as the query's or that parser's resource error, never as an answer. A node outside the Signature's `KeyInfo` is refused as
 an invalid request.
 
 ## RSA-PSS Parameters

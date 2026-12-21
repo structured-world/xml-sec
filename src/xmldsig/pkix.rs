@@ -2156,43 +2156,6 @@ impl CertificateSession {
         Certificate::read(&self.parser, bytes, 0).map_err(|error| self.error(error))
     }
 
-    /// [`Self::read`] admitted by `query` as well: every step is charged to
-    /// the query under each ceiling it carries and to this session's X.509
-    /// work ceiling.
-    pub(crate) fn read_in<'a, Q: Work + 'a>(
-        &'a self,
-        bytes: &'a [u8],
-        query: &Q,
-    ) -> Result<Certificate<'a>, X509ChainError> {
-        use structured_pkix::{Error, ErrorCode};
-        const FIELD: &str = "certificate";
-        let encoding = |error: structured_asn1::Error| {
-            self.error(Error::new(
-                ErrorCode::Encoding(error.code()),
-                FIELD,
-                error.offset(),
-            ))
-        };
-        let mut reader = query
-            .read_source(&self.parser, bytes, 0, Encoding::Der, 0)
-            .map_err(encoding)?;
-        let element = reader
-            .next_element()
-            .map_err(encoding)?
-            .ok_or_else(|| self.error(Error::new(ErrorCode::MissingField, FIELD, 0)))?;
-        let certificate =
-            Certificate::read_element(&reader, &element).map_err(|error| self.error(error))?;
-        // RFC 5280 4.1: the input is exactly one certificate.
-        if !reader.is_empty() {
-            return Err(self.error(Error::new(
-                ErrorCode::TrailingData,
-                FIELD,
-                element.span().end(),
-            )));
-        }
-        Ok(certificate)
-    }
-
     /// Structural RSA or EC public key of a standalone SPKI, read with this
     /// session's work.
     pub(crate) fn read_public_key<'a>(
