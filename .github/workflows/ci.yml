@@ -816,7 +816,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    needs: [test-matrix, feature-contract, capi-sanitizers, capi-abi, c-packages, xslt-oracle, pkcs11, benchmark-comparison, capability-ledger, build, alloc-only, clippy, fmt, fuzz-smoke, hardening, coverage]
+    needs: [test-matrix, feature-contract, capi-sanitizers, capi-abi, c-packages, xslt-oracle, asic-oracle, pkcs11, benchmark-comparison, capability-ledger, build, alloc-only, clippy, fmt, fuzz-smoke, hardening, coverage]
     if: ${{ always() }}
     steps:
       - run: test "${{ needs.test-matrix.result }}" = "success"
@@ -825,6 +825,7 @@ jobs:
       - run: test "${{ needs.capi-abi.result }}" = "success"
       - run: test "${{ needs.c-packages.result }}" = "success"
       - run: test "${{ needs.xslt-oracle.result }}" = "success"
+      - run: test "${{ needs.asic-oracle.result }}" = "success"
       - run: test "${{ needs.pkcs11.result }}" = "success"
       - run: test "${{ needs.benchmark-comparison.result }}" = "success"
       - run: test "${{ needs.capability-ledger.result }}" = "success"
@@ -961,18 +962,34 @@ jobs:
           path: ${{ runner.temp }}/xslt-performance
           if-no-files-found: error
           retention-days: 7
-      # libdigidocpp links the distribution's libxmlsec1, installed after the
-      # steps above so none of them finds it beside the oracle's.
+
+  # A job of its own that saves no cache, so what libdigidocpp's build and
+  # tool change on disk reaches no other required check. It links the
+  # distribution's libxmlsec1.
+  asic-oracle:
+    name: ASiC interoperability oracle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-build-cache
+        with:
+          domain: ordinary
+      - name: Resolve the oracles' newest releases
+        id: asic-releases
+        run: cargo run --quiet -p xml-sec-tools -- oracle-revisions release >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           repository: open-eid/libdigidocpp
-          ref: ${{ steps.xslt-releases.outputs.libdigidocpp }}
+          ref: ${{ steps.asic-releases.outputs.libdigidocpp }}
           path: donors/libdigidocpp
           persist-credentials: false
       - name: Install libdigidocpp's build dependencies
         uses: ./.github/actions/apt-packages
         with:
-          packages: libxmlsec1-dev
+          packages: build-essential cmake libssl-dev libxml2-dev libxmlsec1-dev pkg-config zlib1g-dev
       - name: Compare ASiC containers with libdigidocpp
         id: digidoc
         env:

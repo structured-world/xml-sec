@@ -730,7 +730,8 @@ fn every_oracle_is_a_resolved_release_or_main_head() {
             for revision in given("XMLSEC1_REVISION: ") {
                 assert_eq!(revision, installer, "{path} {job}");
             }
-            if libxslt.is_empty() && !body.contains("xmlsec-oracle-cache") {
+            let oracle = ["xmlsec-oracle-cache", "repository: open-eid/libdigidocpp"];
+            if libxslt.is_empty() && !oracle.iter().any(|used| body.contains(used)) {
                 // A build without a cache resolves the release itself and
                 // fetches its own source.
                 assert!(given("OPENSSL_REVISION: ").is_empty(), "{path} {job}");
@@ -766,6 +767,27 @@ fn every_oracle_is_a_resolved_release_or_main_head() {
         }
         assert_eq!(builds, expected_builds, "{path}");
     }
+}
+
+#[test]
+fn a_required_job_that_runs_libdigidocpp_saves_no_shared_cache() {
+    // Caches are saved after a job's last step, so what a compromised
+    // libdigidocpp release changed on disk would reach every job restoring
+    // them, the libxmlsec1 oracle of other required checks included.
+    let workflow = read(".github/workflows/ci.yml");
+    let mut compared = 0;
+    for (job, body) in jobs(&workflow) {
+        if ADVISORY_JOBS.contains(&job.as_str())
+            || !body.contains("repository: open-eid/libdigidocpp\n")
+        {
+            continue;
+        }
+        compared += 1;
+        for saved in ["xmlsec-oracle-cache", "actions/cache", "save: "] {
+            assert!(!body.contains(saved), "{job}: {saved}");
+        }
+    }
+    assert_eq!(compared, 1);
 }
 
 #[test]

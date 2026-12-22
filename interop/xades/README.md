@@ -146,8 +146,8 @@ LIBDIGIDOCPP_SOURCE_DIR=/path/to/libdigidocpp cargo run -p xml-sec-tools -- xade
 ```
 
 `xades asic` builds `digidoc-tool` with CMake and the libxmlsec1 that pkg-config finds.
-CI runs it with the newest libdigidocpp release, and with its master in the advisory
-upstream drift job.
+CI runs it with the newest libdigidocpp release in a required job of its own, and with
+its master in the advisory upstream drift job.
 
 `xades lifecycle --record` writes the observed outcomes to `lifecycle/expectations.json`
 for review instead of comparing them; the reviewed `notes` stay.
