@@ -1152,6 +1152,32 @@ impl ResourcePolicy {
         Ok(())
     }
 
+    /// Reject a transform chain of `actual` transforms beyond this policy
+    /// snapshot.
+    ///
+    /// # Errors
+    /// Returns a `ResourceLimit` for counts above `max_transforms_per_reference`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let mut resources = xml_sec::policy::ResourcePolicy::default();
+    /// resources.max_transforms_per_reference = 2;
+    /// assert!(resources.validate_transform_count(2).is_ok());
+    /// assert!(resources.validate_transform_count(3).is_err());
+    /// ```
+    #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+    pub fn validate_transform_count(&self, actual: usize) -> Result<(), PolicyViolation> {
+        if actual > self.max_transforms_per_reference {
+            return Err(PolicyViolation::ResourceLimit {
+                resource: resource_name::REFERENCE_TRANSFORMS,
+                maximum: self.max_transforms_per_reference,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
     #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
     /// Reject aggregate key-candidate work beyond this policy snapshot.
     ///

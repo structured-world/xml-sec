@@ -184,6 +184,14 @@ impl<'a> OperationPolicy<'a> {
     }
 }
 
+/// Narrows the policy's `limit` to `own`, a context's own value of it: zero
+/// sets none, and a larger one never widens the policy.
+pub(crate) fn narrow(limit: &mut usize, own: usize) {
+    if own != 0 {
+        *limit = (*limit).min(own);
+    }
+}
+
 /// `$body` with `$policy` bound to the snapshot `$operation` selects, typed
 /// as that policy, for a call that takes `&impl XmlDocumentPolicy`.
 macro_rules! with_document_policy {

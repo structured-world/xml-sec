@@ -1578,8 +1578,9 @@ pub(crate) unsafe fn ctx_node_read_for(
 
 /// `xmlSecTransformCtxNodesListRead`: reads every `dsig:Transform` child of
 /// `node` in order and appends it, marked as specified by the document; any
-/// other element child fails the read, and so does a child past the
-/// context's `maxTransforms`, unless that is 0.
+/// other element child fails the read, and so does a child past the policy's
+/// `max_transforms_per_reference`, which the context's `maxTransforms`
+/// narrows unless it is 0.
 ///
 /// # Safety
 /// As for [`xmlSecTransformCtxNodeRead`].
@@ -1600,8 +1601,15 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxNodesListRead(
         let here = here!("xmlSecTransformCtxNodesListRead");
         // SAFETY: by the caller's contract.
         unsafe {
+            let Some((pinned, side)) = read_scope(ctx, here) else {
+                return -1;
+            };
+            let mut resources = pinned.of(side).resources().clone();
+            policy::narrow(
+                &mut resources.max_transforms_per_reference,
+                (*ctx).max_transforms,
+            );
             let mut current = next_element(nodes::first_child(node));
-            let maximum = (*ctx).max_transforms;
             let mut children = 0_usize;
             while !current.is_null()
                 && xmlSecCheckNodeName(current, xmlSecNodeTransform.as_ptr(), xmlSecDSigNs.as_ptr())
@@ -1609,13 +1617,12 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxNodesListRead(
             {
                 // Bounded by the document's element count, which fits usize.
                 children += 1;
-                if maximum != 0 && children > maximum {
-                    errors::report(
+                if let Err(violation) = resources.validate_transform_count(children) {
+                    errors::count_refused(
                         here,
-                        c"Transforms".as_ptr(),
-                        std::ptr::null(),
+                        c"Transforms",
                         errors::R_MAX_TRANSFORMS_CHILDREN,
-                        &format!("cur={children};max={maximum}"),
+                        &violation,
                     );
                     return -1;
                 }

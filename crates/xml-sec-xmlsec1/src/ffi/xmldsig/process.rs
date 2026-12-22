@@ -16,7 +16,7 @@ use xml_sec::document::external::ExternalNode;
 use xml_sec::key_establishment::EstablishedEncapsulation;
 use xml_sec::policy::{
     EcdsaSignatureValueEncoding, EmptyDigestInput, ManifestProcessing, PolicyViolation,
-    RsaPkcs1DigestInfo, SameDocumentIdSemantics, SigningPolicy, VerificationPolicy,
+    ResourcePolicy, RsaPkcs1DigestInfo, SameDocumentIdSemantics, SigningPolicy, VerificationPolicy,
 };
 use xml_sec::xmldsig::{
     DsigStatus, FailureReason, HmacSigningKey, HmacVerificationKey, KeptInputs, ReferenceResult,
@@ -229,7 +229,7 @@ unsafe fn begin_run(ctx: &mut XmlSecDSigCtx, pinned: &Pinned) -> super::super::r
 unsafe fn walk_signature(
     ctx: &mut XmlSecDSigCtx,
     node: *mut XmlNode,
-    (max_references, pinned): (usize, &Pinned),
+    operation: (&ResourcePolicy, &Pinned),
     manifests: ManifestProcessing,
 ) -> Option<(*mut XmlNode, *mut XmlNode, *mut XmlNode)> {
     let here = here!("xmlSecDSigCtxProcessSignatureNode");
@@ -256,9 +256,7 @@ unsafe fn walk_signature(
         while is(cur, name!(xmlSecNodeObject)) {
             // The effective policy, the context's flag applied, decides: the
             // core never processes an ignored Manifest, so none is read.
-            if manifests == ManifestProcessing::Process
-                && read_object(ctx, cur, (max_references, pinned)) < 0
-            {
+            if manifests == ManifestProcessing::Process && read_object(ctx, cur, operation) < 0 {
                 errors::internal(here, std::ptr::null(), c"xmlSecDSigCtxProcessObjectNode");
                 return None;
             }
@@ -317,7 +315,7 @@ unsafe fn process_signature_node(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) ->
             return -1;
         }
     };
-    let (max_references, manifests) = (policies.max_references(), policies.manifests());
+    let manifests = policies.manifests();
     // SAFETY: live nodes of the caller's tree throughout.
     unsafe {
         if !is(node, name!(xmlSecNodeSignature)) {
@@ -336,7 +334,7 @@ unsafe fn process_signature_node(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) ->
         ctx.id = attribute(node, "Id");
 
         let Some((signed_info, sign_value, key_info)) =
-            walk_signature(ctx, node, (max_references, &pinned), manifests)
+            walk_signature(ctx, node, (policies.resources(), &pinned), manifests)
         else {
             return -1;
         };
@@ -354,7 +352,7 @@ unsafe fn process_signature_node(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) ->
             errors::internal(here, std::ptr::null(), c"xmlSecDSigCtxProcessKeyInfoNode");
             return -1;
         }
-        if read_references(ctx, first_reference, (max_references, &pinned)) < 0 {
+        if read_references(ctx, first_reference, (policies.resources(), &pinned)) < 0 {
             errors::internal(here, std::ptr::null(), c"xmlSecDSigCtxProcessReferences");
             return -1;
         }
@@ -465,11 +463,11 @@ enum OperationPolicies {
 }
 
 impl OperationPolicies {
-    /// The references a signature may name, its Manifests' included.
-    fn max_references(&self) -> usize {
+    /// The operation's resource ceilings.
+    fn resources(&self) -> &ResourcePolicy {
         match self {
-            Self::Sign(policy) => policy.resources.max_references,
-            Self::Verify(policy) => policy.resources.max_references,
+            Self::Sign(policy) => &policy.resources,
+            Self::Verify(policy) => &policy.resources,
         }
     }
 
@@ -482,7 +480,7 @@ impl OperationPolicies {
     }
 
     /// The operation's resource ceilings, its own copy to narrow.
-    fn resources_mut(&mut self) -> &mut xml_sec::policy::ResourcePolicy {
+    fn resources_mut(&mut self) -> &mut ResourcePolicy {
         match self {
             Self::Sign(policy) => &mut Arc::make_mut(policy).resources,
             Self::Verify(policy) => &mut Arc::make_mut(policy).resources,
@@ -541,6 +539,17 @@ fn policies_for(
                 policy.resources.max_relationship_depth,
             ) {
                 Arc::make_mut(&mut policy).resources.max_relationship_depth = depth;
+            }
+            // libxmlsec1 counts `curReferences` across the operations of a
+            // context, so this one may read what `maxReferences` has left;
+            // zero sets no limit.
+            if ctx.max_references != 0 {
+                // A caller may set the limit below what was counted: nothing
+                // is left then, so the floor at zero is the answer.
+                let left = ctx.max_references.saturating_sub(ctx.cur_references);
+                if left < policy.resources.max_references {
+                    Arc::make_mut(&mut policy).resources.max_references = left;
+                }
             }
             if ctx.flags & FLAGS_ALLOW_EMPTY_INPUT_DSIG == 0
                 && policy.transforms.empty_digest_input != EmptyDigestInput::Refuse
@@ -856,10 +865,7 @@ unsafe fn read_signed_info(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode) -> Optio
 }
 
 /// The resource ceilings of the context's operation in the revision `pinned`.
-fn operation_resources<'p>(
-    ctx: &XmlSecDSigCtx,
-    pinned: &'p Pinned,
-) -> &'p xml_sec::policy::ResourcePolicy {
+fn operation_resources<'p>(ctx: &XmlSecDSigCtx, pinned: &'p Pinned) -> &'p ResourcePolicy {
     pinned
         .of(operation_side(ctx.operation).unwrap_or(Side::Verify))
         .resources()
@@ -955,7 +961,7 @@ unsafe fn read_key(ctx: &mut XmlSecDSigCtx, node: *mut XmlNode, pinned: &Pinned)
 unsafe fn read_object(
     ctx: &mut XmlSecDSigCtx,
     node: *mut XmlNode,
-    operation: (usize, &Pinned),
+    operation: (&ResourcePolicy, &Pinned),
 ) -> c_int {
     let here = here!("xmlSecDSigCtxProcessObjectNode");
     // SAFETY: live nodes.
@@ -980,7 +986,7 @@ unsafe fn read_object(
 unsafe fn read_manifest(
     ctx: &mut XmlSecDSigCtx,
     node: *mut XmlNode,
-    operation: (usize, &Pinned),
+    operation: (&ResourcePolicy, &Pinned),
 ) -> c_int {
     let here = here!("xmlSecDSigCtxProcessManifestNode");
     let list = &raw mut ctx.manifest_references;
@@ -1015,7 +1021,7 @@ unsafe fn read_manifest(
 unsafe fn read_references(
     ctx: &mut XmlSecDSigCtx,
     first: *mut XmlNode,
-    operation: (usize, &Pinned),
+    operation: (&ResourcePolicy, &Pinned),
 ) -> c_int {
     let here = here!("xmlSecDSigCtxProcessReferences");
     let list = &raw mut ctx.signed_info_references;
@@ -1046,17 +1052,16 @@ unsafe fn read_references(
 
 /// A new reference context of `origin` for the `Reference` element `node`,
 /// added to `list` and read under the operation's revision `pinned`; null
-/// after a report. The operation's `max_references` bounds the contexts of
-/// `SignedInfo` and its Manifests together, checked before another is made,
-/// and so does the context's `maxReferences` over its `curReferences`, unless
-/// it is 0: it can only narrow the policy.
+/// after a report. The operation's `max_references`, narrowed by what the
+/// context's `maxReferences` has left ([`policies_for`]), bounds the contexts
+/// of `SignedInfo` and its Manifests together, checked before another is made.
 ///
 /// # Safety
 /// `list` is one of the context's reference lists; `node` a live node.
 unsafe fn add_reference(
     ctx: &mut XmlSecDSigCtx,
     list: *mut super::XmlSecPtrList,
-    (origin, (max_references, pinned)): (c_int, (usize, &Pinned)),
+    (origin, (resources, pinned)): (c_int, (&ResourcePolicy, &Pinned)),
     node: *mut XmlNode,
 ) -> *mut XmlSecDSigReferenceCtx {
     let here = here!("xmlSecDSigCtxProcessReferences");
@@ -1066,21 +1071,28 @@ unsafe fn add_reference(
         // cannot overflow.
         let held = xmlSecPtrListGetSize(&raw mut ctx.signed_info_references)
             + xmlSecPtrListGetSize(&raw mut ctx.manifest_references);
-        if held >= max_references {
-            errors::limit_exceeded(here, std::ptr::null(), "max_references", max_references);
-            return std::ptr::null_mut();
-        }
         // The caller may set both members to any value; the count wraps as
-        // libxmlsec1's `xmlSecSize` does, and only with the limit off.
+        // libxmlsec1's `xmlSecSize` does.
         let count = ctx.cur_references.wrapping_add(1);
-        if ctx.max_references != 0 && ctx.cur_references >= ctx.max_references {
-            errors::report(
-                here,
-                c"Reference".as_ptr(),
-                std::ptr::null(),
-                errors::R_MAX_REFERENCES,
-                &format!("cur={count};max={}", ctx.max_references),
-            );
+        if resources.validate_reference_count(held + 1).is_err() {
+            // The refusal is reported as the limit that is spent: the
+            // context's own with libxmlsec1's reason and count, or the policy's.
+            if ctx.max_references != 0 && ctx.cur_references >= ctx.max_references {
+                errors::report(
+                    here,
+                    c"Reference".as_ptr(),
+                    std::ptr::null(),
+                    errors::R_MAX_REFERENCES,
+                    &format!("cur={count};max={}", ctx.max_references),
+                );
+            } else {
+                errors::limit_exceeded(
+                    here,
+                    std::ptr::null(),
+                    "max_references",
+                    resources.max_references,
+                );
+            }
             return std::ptr::null_mut();
         }
         ctx.cur_references = count;
@@ -1941,7 +1953,7 @@ unsafe fn keep(buffer: *mut XmlSecBuffer, bytes: &[u8]) -> bool {
 unsafe fn read_template_references(
     ctx: &mut XmlSecDSigCtx,
     tmpl: *mut XmlNode,
-    (max_references, pinned): (usize, &Pinned),
+    operation: (&ResourcePolicy, &Pinned),
     manifests: ManifestProcessing,
 ) -> c_int {
     let here = here!("xmlSecDSigCtxProcessSignatureNode");
@@ -1953,9 +1965,7 @@ unsafe fn read_template_references(
         }
         // The template is walked as signing walks it: a child signing
         // refuses is refused before any Object after it is read.
-        let Some((signed_info, _, _)) =
-            walk_signature(ctx, tmpl, (max_references, pinned), manifests)
-        else {
+        let Some((signed_info, _, _)) = walk_signature(ctx, tmpl, operation, manifests) else {
             return -1;
         };
         // The references follow SignedInfo's two method elements.
@@ -1963,7 +1973,7 @@ unsafe fn read_template_references(
         while !first.is_null() && !is(first, name!(xmlSecNodeReference)) {
             first = next_element(first);
         }
-        read_references(ctx, first, (max_references, pinned))
+        read_references(ctx, first, operation)
     }
 }
 
@@ -2019,7 +2029,7 @@ pub(crate) unsafe fn signing_resources(
         read_template_references(
             ctx,
             tmpl,
-            (policy.resources.max_references, &pinned),
+            (&policy.resources, &pinned),
             policy.manifest_processing,
         )
     };

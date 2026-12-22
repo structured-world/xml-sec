@@ -901,11 +901,9 @@ unsafe extern "C" fn xml_read(
         };
         // The context's `maxX509DataChildren`, unless zero (no limit of its
         // own), can only narrow the policy's.
-        let mut maximum = side.resources().max_x509_data_children;
-        if own != 0 {
-            maximum = maximum.min(own);
-        }
-        let reading = (&*pinned.verification, side.empty_x509_values(), maximum);
+        let mut resources = side.resources().clone();
+        super::super::policy::narrow(&mut resources.max_x509_data_children, own);
+        let reading = (&*pinned.verification, side.empty_x509_values(), &resources);
         // SAFETY: a key, a live element and a context.
         let read = unsafe { read_children(here, key, node, ctx, state, reading) };
         // SAFETY: a key; the data is ours until the key adopts it.
@@ -935,7 +933,8 @@ unsafe extern "C" fn xml_read(
 
 /// Reads each child of the `X509Data` element `node`: the keys manager's
 /// key for the first child naming one, else the certificates and CRLs the
-/// children carry or name. A child past `maximum` fails the read.
+/// children carry or name. A child past the `max_x509_data_children` of
+/// `resources` fails the read.
 ///
 /// # Safety
 /// `key` is a key, `node` a live element, `ctx` a context.
@@ -945,7 +944,11 @@ unsafe fn read_children(
     node: *mut XmlNode,
     ctx: *mut XmlSecKeyInfoCtx,
     state: &mut X509State,
-    (policy, empty, maximum): (&VerificationPolicy, EmptyX509Values, usize),
+    (policy, empty, resources): (
+        &VerificationPolicy,
+        EmptyX509Values,
+        &xml_sec::policy::ResourcePolicy,
+    ),
 ) -> bool {
     // The manager's key joins `key` only once the whole element read: a later
     // child that fails leaves `key` as it was, as libxmlsec1 leaves it.
@@ -960,13 +963,12 @@ unsafe fn read_children(
                 // Every child counts, known or not. Bounded by the document's
                 // element count, which fits usize.
                 children += 1;
-                if children > maximum {
-                    errors::report(
+                if let Err(violation) = resources.validate_x509_data_children(children) {
+                    errors::count_refused(
                         here,
-                        c"X509Data".as_ptr(),
-                        std::ptr::null(),
+                        c"X509Data",
                         errors::R_MAX_X509DATA_CHILDREN,
-                        &format!("cur={children};max={maximum}"),
+                        &violation,
                     );
                     return false;
                 }

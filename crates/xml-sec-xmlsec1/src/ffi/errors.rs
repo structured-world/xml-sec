@@ -931,6 +931,23 @@ pub(crate) fn limit_exceeded(here: Here, object: *const c_char, limit: &str, max
     );
 }
 
+/// The core's refusal `violation` of one element too many in `object`, under
+/// libxmlsec1's reason `code` for that limit.
+pub(crate) fn count_refused(
+    here: Here,
+    object: &CStr,
+    code: c_int,
+    violation: &xml_sec::policy::PolicyViolation,
+) {
+    let message = match violation {
+        xml_sec::policy::PolicyViolation::ResourceLimit {
+            maximum, actual, ..
+        } => format!("cur={actual};max={maximum}"),
+        other => other.to_string(),
+    };
+    report(here, object.as_ptr(), std::ptr::null(), code, &message);
+}
+
 /// libxmlsec1's `xmlSecStrdupError`: copying `text` failed.
 pub(crate) fn strdup_failed(here: Here, object: *const c_char, text: &[u8]) {
     report(

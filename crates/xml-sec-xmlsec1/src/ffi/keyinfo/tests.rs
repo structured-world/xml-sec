@@ -606,16 +606,22 @@ fn the_contexts_key_info_children_only_narrow_the_policy_limit() {
     }
 }
 
-/// The first reason of reading [`X509_DATA_OF_THREE`] with `ctx`; `None` for
-/// a read that reports nothing.
+/// The status of reading [`X509_DATA_OF_THREE`] with `ctx` and the first
+/// reason it reports, if any.
 ///
 /// # Safety
 /// `ctx` is a reading context that enables `X509Data`.
-unsafe fn first_x509_reason(ctx: *mut super::XmlSecKeyInfoCtx) -> Option<std::ffi::c_int> {
+unsafe fn read_x509_children(
+    ctx: *mut super::XmlSecKeyInfoCtx,
+) -> (std::ffi::c_int, Option<std::ffi::c_int>) {
     // SAFETY: by the caller's contract.
-    let (_, reasons) = unsafe { read_reported(X509_DATA_OF_THREE, ctx) };
-    reasons.first().copied()
+    let (read, reasons) = unsafe { read_reported(X509_DATA_OF_THREE, ctx) };
+    (read, reasons.first().copied())
 }
+
+/// [`read_x509_children`] of a read the limit refuses.
+const OVER_X509_LIMIT: (std::ffi::c_int, Option<std::ffi::c_int>) =
+    (-1, Some(errors::R_MAX_X509DATA_CHILDREN));
 
 /// An `X509Data` of three children no schema of this library knows.
 const X509_DATA_OF_THREE: &str = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
@@ -650,18 +656,17 @@ fn a_read_reaches_at_most_the_contexts_x509_data_children() {
         let mngr = xmlSecKeysMngrCreate();
         assert_eq!(crate::ffi::x509::load::keys_mngr_init(mngr.cast()), 0);
         let ctx = x509_context(mngr);
-        let over = Some(errors::R_MAX_X509DATA_CHILDREN);
         assert_eq!((*ctx).max_x509_data_children, 10);
-        assert_ne!(first_x509_reason(ctx), over);
+        assert_eq!(read_x509_children(ctx), (0, None));
         (*ctx).max_x509_data_children = 3;
-        assert_ne!(first_x509_reason(ctx), over, "the limit itself");
+        assert_eq!(read_x509_children(ctx), (0, None), "the limit itself");
         (*ctx).max_x509_data_children = 2;
-        assert_eq!(first_x509_reason(ctx), over);
+        assert_eq!(read_x509_children(ctx), OVER_X509_LIMIT);
         let copy = xmlSecKeyInfoCtxCreate(mngr);
         assert_eq!(super::xmlSecKeyInfoCtxCopyUserPref(copy, ctx), 0);
         assert_eq!((*copy).max_x509_data_children, 2);
         (*ctx).max_x509_data_children = 0;
-        assert_ne!(first_x509_reason(ctx), over);
+        assert_eq!(read_x509_children(ctx), (0, None));
         xmlSecKeyInfoCtxDestroy(copy);
         xmlSecKeyInfoCtxDestroy(ctx);
         xmlSecKeysMngrDestroy(mngr);
@@ -680,7 +685,6 @@ fn the_contexts_x509_data_children_only_narrow_the_policy_limit() {
         let mngr = xmlSecKeysMngrCreate();
         assert_eq!(crate::ffi::x509::load::keys_mngr_init(mngr.cast()), 0);
         let ctx = x509_context(mngr);
-        let over = Some(errors::R_MAX_X509DATA_CHILDREN);
         for (policy_limit, own, refused) in [
             (2, 10, true),
             (2, 0, true),
@@ -695,8 +699,8 @@ fn the_contexts_x509_data_children_only_narrow_the_policy_limit() {
             .expect("the library policy compiles");
             (*ctx).max_x509_data_children = own;
             assert_eq!(
-                first_x509_reason(ctx) == over,
-                refused,
+                read_x509_children(ctx),
+                if refused { OVER_X509_LIMIT } else { (0, None) },
                 "policy {policy_limit}, context {own}"
             );
         }

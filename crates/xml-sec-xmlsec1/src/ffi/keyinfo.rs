@@ -437,13 +437,11 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoNodeRead(
             // the context's `maxKeyInfoChildren`, unless zero (no limit of
             // its own), can only narrow it.
             let pinned = policy::pinned((*ctx).reserved0).expect("the read holds its pin");
-            let mut maximum = pinned
-                .of(references::read_side(ctx))
-                .resources()
-                .max_key_info_children;
-            if (*ctx).max_key_info_children != 0 {
-                maximum = maximum.min((*ctx).max_key_info_children);
-            }
+            let mut resources = pinned.of(references::read_side(ctx)).resources().clone();
+            policy::narrow(
+                &mut resources.max_key_info_children,
+                (*ctx).max_key_info_children,
+            );
             let mut cur = xmlSecGetNextElementNode(nodes::first_child(key_info_node));
             let mut children = 0_usize;
             while !cur.is_null() {
@@ -462,13 +460,12 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoNodeRead(
                 // Every child the read reaches counts, known or not.
                 // Bounded by the document's element count, which fits usize.
                 children += 1;
-                if children > maximum {
-                    errors::report(
+                if let Err(violation) = resources.validate_key_info_children(children) {
+                    errors::count_refused(
                         here,
-                        c"KeyInfo".as_ptr(),
-                        std::ptr::null(),
+                        c"KeyInfo",
                         errors::R_MAX_KEYINFO_CHILDREN,
-                        &format!("cur={children};max={maximum}"),
+                        &violation,
                     );
                     return -1;
                 }

@@ -1524,8 +1524,7 @@ fn read_three_transforms(limit: usize) -> (std::ffi::c_int, Vec<std::ffi::c_int>
 }
 
 /// A list read reaches at most the context's `maxTransforms` children: the
-/// limit itself passes, one below refuses as that limit and zero lifts it.
-/// The library policy bounds the chain when it runs, whatever was read.
+/// limit itself passes, one below refuses as that limit and zero sets none.
 #[test]
 fn a_transforms_list_read_stops_at_the_contexts_limit() {
     crate::ffi::tests::own_process();
@@ -1535,6 +1534,40 @@ fn a_transforms_list_read_stops_at_the_contexts_limit() {
     assert_eq!(read_three_transforms(3), (0, vec![]));
     assert_eq!(read_three_transforms(0), (0, vec![]));
     assert_eq!(read_three_transforms(2), (-1, vec![over]));
+}
+
+/// The context's `maxTransforms` only narrows the policy's limit: a list past
+/// the policy's is refused as it is read, before its transforms are built,
+/// whether the context sets a larger limit or none.
+#[test]
+fn the_contexts_max_transforms_only_narrows_the_policy_limit() {
+    crate::ffi::tests::own_process();
+    let over = crate::ffi::errors::R_MAX_TRANSFORMS_CHILDREN;
+    // SAFETY: the registry is this test's alone (one process per test).
+    assert_eq!(unsafe { xmlSecTransformIdsInit() }, 0);
+    for (policy_limit, own, refused) in [
+        (2, 10, true),
+        (2, 0, true),
+        (3, 10, false),
+        (3, 0, false),
+        (3, 2, true),
+    ] {
+        crate::ffi::policy::republish(
+            |verification| verification.resources.max_transforms_per_reference = policy_limit,
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        let expected = if refused {
+            (-1, vec![over])
+        } else {
+            (0, vec![])
+        };
+        assert_eq!(
+            read_three_transforms(own),
+            expected,
+            "policy {policy_limit}, context {own}"
+        );
+    }
 }
 
 /// New contexts start from the settable default, 10 initially, and a copy
