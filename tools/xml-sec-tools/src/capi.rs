@@ -169,6 +169,7 @@ impl Target {
                 "tests/c/x509.c",
                 "tests/c/xmldsig.c",
                 "tests/c/signing.c",
+                "tests/c/asic.c",
                 "tests/c/custom.c",
                 "tests/c/xmlenc.c",
             ],
