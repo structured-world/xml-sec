@@ -760,8 +760,9 @@ fn c_library_classifications_follow_its_exports() {
     }
     assert!(implemented > 0);
     // Among them the release's per-family context strings, which master
-    // replaced, and the simple keys store's file functions in both forms.
-    assert_eq!(missing, 96);
+    // replaced, the release layouts master changed, and the simple keys
+    // store's file functions in both forms.
+    assert_eq!(missing, 97);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
