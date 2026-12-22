@@ -788,6 +788,18 @@ fn a_required_job_that_runs_libdigidocpp_saves_no_shared_cache() {
         }
     }
     assert_eq!(compared, 1);
+    // The job gives the build cache no `save` input, so the action's default
+    // decides, and it must reach the step that saves.
+    let cache = read(".github/actions/rust-build-cache/action.yml");
+    let save: Vec<&str> = cache
+        .lines()
+        .skip_while(|line| *line != "  save:")
+        .skip(1)
+        .take_while(|line| line.starts_with("    "))
+        .map(str::trim)
+        .collect();
+    assert!(save.contains(&"default: 'false'"), "{save:?}");
+    assert!(cache.contains("save-if: ${{ inputs.save }}\n"));
 }
 
 #[test]

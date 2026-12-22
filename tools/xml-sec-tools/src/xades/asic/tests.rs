@@ -2,6 +2,7 @@
 use super::Digidoc;
 use super::{Case, Finding, Report, case, parameters, problems, report};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// A `digidoc-tool open` report over `documents` with these diagnostics.
 fn output(documents: &[&str], diagnostics: &[&str]) -> String {
@@ -94,6 +95,54 @@ fn an_output_without_exactly_one_signature_is_refused() {
     assert!(report("Failed to parse container\n").is_err());
     let twice = output(&["a.txt"], &[]) + "    Validation: OK\n";
     assert!(report(&twice).is_err());
+}
+
+/// What `digidoc-tool open` prints for a container it refuses because of `cause`.
+fn refusal(cause: &str) -> String {
+    format!(
+        "Version\n  digidoc-tool version: 4.6.0.0\n  libdigidocpp version: 4.6.0.0\n\
+         Failed to parse container\n  Exception:\n\
+         ASiC_E.cpp:130 code(General) Failed to parse manifest\n\
+         ZipSerialize.cpp:748 code(General) {cause}\n"
+    )
+}
+
+#[test]
+fn a_container_refused_for_a_corrupt_file_has_that_finding_alone() {
+    // libdigidocpp master checks each file's CRC and opens no container that
+    // fails it, so no signature is printed.
+    let refused =
+        refusal("ZIP entry size, compression boundary or CRC mismatch for 'contract.txt'");
+    assert_eq!(
+        report(&refused),
+        Ok(Report {
+            documents: BTreeSet::new(),
+            findings: BTreeSet::from([Finding::Corrupt]),
+        })
+    );
+    // Refused for another reason, the container was not compared.
+    assert!(report(&refusal("ZIP end record is missing")).is_err());
+}
+
+#[test]
+fn a_case_may_record_what_an_unreleased_libdigidocpp_reports() {
+    // The release digests a file with a wrong CRC and master refuses the
+    // container: each is accepted, and nothing else is.
+    let damaged = Case {
+        unreleased: Some(&[Finding::Corrupt]),
+        ..case("d.asice", "ReferenceUnavailable", &[Finding::Digest])
+    };
+    let ours = ours("ReferenceUnavailable", false, &[]);
+    for accepted in [Finding::Digest, Finding::Corrupt] {
+        assert_eq!(
+            problems(&damaged, &ours, &theirs(&[], &[accepted])),
+            Vec::<String>::new()
+        );
+    }
+    assert_eq!(
+        problems(&damaged, &ours, &theirs(&["contract.txt"], &[])),
+        ["libdigidocpp: {}, {Digest} or {Corrupt} expected"]
+    );
 }
 
 #[test]

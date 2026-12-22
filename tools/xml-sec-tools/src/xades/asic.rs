@@ -35,6 +35,8 @@ enum Finding {
     Uncovered,
     /// A Reference that names no file of the container.
     Dangling,
+    /// The container is refused because a file's bytes do not match its CRC.
+    Corrupt,
     /// Any other diagnostic, as printed.
     Other(String),
 }
@@ -45,6 +47,10 @@ struct Case {
     /// The signature's status in xml-sec.
     status: &'static str,
     findings: &'static [Finding],
+    /// What libdigidocpp's master reports instead, where it differs from the
+    /// newest release. Either is accepted; once released, it replaces
+    /// `findings`.
+    unreleased: Option<&'static [Finding]>,
 }
 
 const fn case(container: &'static str, status: &'static str, findings: &'static [Finding]) -> Case {
@@ -52,6 +58,7 @@ const fn case(container: &'static str, status: &'static str, findings: &'static 
         container,
         status,
         findings,
+        unreleased: None,
     }
 }
 
@@ -87,8 +94,12 @@ const CASES: [Case; 11] = [
     case("unsigned.asice", "valid", &[Finding::Uncovered]),
     case("forged.asice", "SignatureMismatch", &[Finding::Signature]),
     // structured-asic refuses bytes that fail their CRC, so the signature
-    // never sees them; libdigidocpp digests them.
-    case("damaged.asice", "ReferenceUnavailable", &[Finding::Digest]),
+    // never sees them. libdigidocpp 4.5.2 digests them; its master refuses
+    // the container.
+    Case {
+        unreleased: Some(&[Finding::Corrupt]),
+        ..case("damaged.asice", "ReferenceUnavailable", &[Finding::Digest])
+    },
 ];
 
 /// The files `digidoc-tool` signs, whose names a URI must escape.
@@ -114,6 +125,13 @@ fn report(output: &str) -> Result<Report, String> {
         .filter_map(|line| line.strip_prefix("  Document ("))
         .filter_map(|line| Some(line.split_once("): ")?.1.rsplit_once(" (")?.0.to_owned()))
         .collect();
+    // The one refusal the record knows; after any other nothing was compared.
+    if output.contains("\nFailed to parse container\n") && output.contains("CRC mismatch for '") {
+        return Ok(Report {
+            documents,
+            findings: BTreeSet::from([Finding::Corrupt]),
+        });
+    }
     if output.matches("    Validation: ").count() != 1 {
         return Err(format!("not a report of one signature: {output}"));
     }
@@ -182,15 +200,20 @@ fn problems(case: &Case, ours: &Value, theirs: &Report) -> Vec<String> {
     if ours["basic"] != (case.status == "valid") {
         problems.push(format!("xml-sec: XAdES-BASELINE-B is {}", ours["basic"]));
     }
-    let expected: BTreeSet<Finding> = case.findings.iter().cloned().collect();
-    if theirs.findings != expected {
+    let expected: Vec<BTreeSet<Finding>> = std::iter::once(case.findings)
+        .chain(case.unreleased)
+        .map(|findings| findings.iter().cloned().collect())
+        .collect();
+    if !expected.contains(&theirs.findings) {
+        let expected: Vec<String> = expected.iter().map(|set| format!("{set:?}")).collect();
         problems.push(format!(
-            "libdigidocpp: {:?}, {expected:?} expected",
-            theirs.findings
+            "libdigidocpp: {:?}, {} expected",
+            theirs.findings,
+            expected.join(" or ")
         ));
     }
     // Where both accept the container, both digested the same files.
-    if case.status == "valid" && expected.is_empty() && members(ours) != theirs.documents {
+    if case.status == "valid" && case.findings.is_empty() && members(ours) != theirs.documents {
         problems.push(format!(
             "xml-sec read {:?}, the container holds {:?}",
             members(ours),
@@ -355,8 +378,8 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
     let fixtures = corpus
         .root
         .join("crates/xml-sec-xades/tests/fixtures/creation");
-    let digidoc = Digidoc::build(corpus, source, results)?;
-    let store = signer_store(corpus, &fixtures, &digidoc.configuration)?;
+    // xml-sec's outcomes are read before any of libdigidocpp runs, its CMake
+    // files included, so nothing it changes on disk can alter them.
     let probe = corpus.build_example(
         "asic_probe",
         &["produce"],
@@ -367,6 +390,8 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
         &line(&[&probe, &"create", &fixtures, &containers]),
         &results.join("xml-sec-create"),
     )?)?;
+    let digidoc = Digidoc::build(corpus, source, results)?;
+    let store = signer_store(corpus, &fixtures, &digidoc.configuration)?;
     std::fs::copy(
         containers.join(TRUST_LIST),
         digidoc.configuration.join("tsl").join(TRUST_LIST),
