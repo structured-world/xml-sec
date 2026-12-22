@@ -203,6 +203,31 @@ fn a_supplied_key_info_document_lists_what_it_names() {
     assert_eq!(listed[1].uri, None);
 }
 
+/// Two retrievals naming one external `KeyInfo` document need its bytes
+/// once: the resource is listed on the first of them, whatever fragment each
+/// selects in it.
+#[test]
+fn a_key_document_two_retrievals_name_is_listed_once() {
+    let xml = signature().replace(
+        "</KeyInfo>",
+        &format!(
+            r#"<dsig11:KeyInfoReference xmlns:dsig11="{DS11}" URI="keys/outer.xml#other"/></KeyInfo>"#
+        ),
+    );
+    let document = XmlDocument::parse(xml).expect("the document parses");
+    let listed = VerifyContext::new()
+        .policy(policy())
+        .key_resources(&document)
+        .expect("the listing completes");
+    let keys: Vec<_> = listed
+        .iter()
+        .map(|resource| resource.key.as_str())
+        .collect();
+    assert_eq!(keys, ["certs/leaf.der", "keys/outer.xml"]);
+    assert_eq!(listed[1].element, identity(&document, "KeyInfoReference"));
+    assert_eq!(listed[1].uri.as_deref(), Some("keys/outer.xml#outer"));
+}
+
 /// A key the caller supplies makes verification read no `KeyInfo`, so
 /// nothing is needed from outside.
 #[test]
@@ -354,6 +379,25 @@ mod decryption {
             .map(|resource| resource.uri.as_deref())
             .collect();
         assert_eq!(written, [Some("key.bin"), Some("content.bin")]);
+    }
+
+    /// Two `CipherReference`s naming one resource need its bytes once: it is
+    /// listed on the first of them.
+    #[test]
+    fn a_resource_two_cipher_references_name_is_listed_once() {
+        let (xml, _) = referenced();
+        let xml = xml.replace("URI=\"content.bin\"", "URI=\"key.bin\"");
+        let document = XmlDocument::parse(xml).expect("the document parses");
+        let listed = DecryptContext::new(&KekDecryptor::new(KEK))
+            .policy(policy())
+            .needed_resources(&document, root(&document))
+            .expect("the listing completes");
+        let keys: Vec<_> = listed
+            .iter()
+            .map(|resource| resource.key.as_str())
+            .collect();
+        assert_eq!(keys, ["https://example.test/enc/key.bin"]);
+        assert_eq!(listed[0].element, cipher_references(&document)[0]);
     }
 
     /// A supplied resource is not listed again; once every one is supplied
@@ -934,6 +978,47 @@ mod signing {
             .map(|resource| resource.uri.as_deref())
             .collect();
         assert_eq!(written, [Some("payload.bin"), Some("annex.bin")]);
+    }
+
+    /// References naming one resource, in `SignedInfo` or in a processed
+    /// `Manifest`, need its bytes once: it is listed on the first of them in
+    /// document order. Every one of them is still digested.
+    #[test]
+    fn a_resource_several_references_name_is_listed_once() {
+        let xml = template().replace(r#"URI="annex.bin""#, r#"URI="./payload.bin""#);
+        let repeated = r#"<Reference URI="payload.bin"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#sha384"/><DigestValue/></Reference></SignedInfo>"#;
+        let xml = xml.replace("</SignedInfo>", repeated);
+        let document = XmlDocument::parse(xml.clone()).expect("the template parses");
+        let listed = SignContext::without_key()
+            .policy(policy())
+            .needed_resources(&document)
+            .expect("the listing completes");
+        let named: Vec<_> = listed
+            .iter()
+            .map(|resource| (resource.key.as_str(), resource.uri.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [("https://example.test/docs/payload.bin", Some("payload.bin"))]
+        );
+        let first = document.with_view(|view| {
+            let node = view
+                .document()
+                .descendants()
+                .find(|node| node.attribute("URI") == Some("payload.bin"))
+                .expect("the reference exists");
+            view.identity_of(node).expect("a node of the document")
+        });
+        assert_eq!(listed[0].element, first);
+
+        let resources = BTreeMap::from([(listed[0].key.clone(), b"payload".to_vec())]);
+        let signed = SignContext::new(&key())
+            .policy(policy())
+            .external_resources(&resources)
+            .sign_template(&xml)
+            .expect("the one resource is supplied")
+            .output;
+        assert!(!signed.contains("<DigestValue/>"), "{signed}");
     }
 
     /// A supplied resource is not listed; once both are supplied nothing is,
