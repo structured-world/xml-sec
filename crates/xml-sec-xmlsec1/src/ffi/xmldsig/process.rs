@@ -110,11 +110,12 @@ fn attribute(node: *mut XmlNode, name: &str) -> *mut u8 {
 
 /// Frees the result buffer the context owns, if any.
 pub(super) fn release(ctx: &mut XmlSecDSigCtx) {
-    let owned = ctx.reserved0.cast::<XmlSecBuffer>();
+    let slot = &mut ctx.key_info_write_ctx.key_req.reserved1;
+    let owned = slot.cast::<XmlSecBuffer>();
     if !owned.is_null() {
         // SAFETY: the context's own buffer, created by `keep_result`.
         unsafe { xmlSecBufferDestroy(owned) };
-        ctx.reserved0 = std::ptr::null_mut();
+        *slot = std::ptr::null_mut();
     }
 }
 
@@ -209,7 +210,10 @@ unsafe fn begin_run(ctx: &mut XmlSecDSigCtx, pinned: &Pinned) -> super::super::r
         if let Some(side) = super::super::transforms::ctx::operation_side(ctx.operation) {
             super::super::transforms::ctx::serve_side(&raw mut ctx.transform_ctx, side);
         }
-        super::super::resources::hand_to_run(&mut ctx.reserved1, &raw mut ctx.transform_ctx)
+        super::super::resources::hand_to_run(
+            &mut ctx.key_info_write_ctx.key_req.reserved2,
+            &raw mut ctx.transform_ctx,
+        )
     }
 }
 
@@ -426,7 +430,8 @@ unsafe fn run_operation(
                 );
                 // Read for the whole signing: a callback adding bytes to the
                 // context is refused until it ends.
-                let reading = super::super::resources::supplied(ctx.reserved1);
+                let reading =
+                    super::super::resources::supplied(ctx.key_info_write_ctx.key_req.reserved2);
                 let supplied = reading.as_ref().map(super::super::resources::Reading::map);
                 let Ok(keys) = shared_resource_keys(node, &policy, &pending, supplied.is_some())
                 else {
@@ -1042,7 +1047,9 @@ unsafe fn read_references(
 /// A new reference context of `origin` for the `Reference` element `node`,
 /// added to `list` and read under the operation's revision `pinned`; null
 /// after a report. The operation's `max_references` bounds the contexts of
-/// `SignedInfo` and its Manifests together, checked before another is made.
+/// `SignedInfo` and its Manifests together, checked before another is made,
+/// and so does the context's `maxReferences` over its `curReferences`, unless
+/// it is 0: it can only narrow the policy.
 ///
 /// # Safety
 /// `list` is one of the context's reference lists; `node` a live node.
@@ -1063,6 +1070,20 @@ unsafe fn add_reference(
             errors::limit_exceeded(here, std::ptr::null(), "max_references", max_references);
             return std::ptr::null_mut();
         }
+        // The caller may set both members to any value; the count wraps as
+        // libxmlsec1's `xmlSecSize` does, and only with the limit off.
+        let count = ctx.cur_references.wrapping_add(1);
+        if ctx.max_references != 0 && ctx.cur_references >= ctx.max_references {
+            errors::report(
+                here,
+                c"Reference".as_ptr(),
+                std::ptr::null(),
+                errors::R_MAX_REFERENCES,
+                &format!("cur={count};max={}", ctx.max_references),
+            );
+            return std::ptr::null_mut();
+        }
+        ctx.cur_references = count;
         let reference = xmlSecDSigReferenceCtxCreate(ctx, origin);
         if reference.is_null() {
             errors::internal(here, std::ptr::null(), c"xmlSecDSigReferenceCtxCreate");
@@ -1463,7 +1484,8 @@ unsafe fn run_verification(
     // Read for the whole verification: a callback adding bytes to the
     // context is refused until it ends.
     // SAFETY: the context's own supplied slot.
-    let reading = unsafe { super::super::resources::supplied(ctx.reserved1) };
+    let reading =
+        unsafe { super::super::resources::supplied(ctx.key_info_write_ctx.key_req.reserved2) };
     // Every read of the operation shares one allowance, the key's included.
     // SAFETY: the context's own transform context.
     let spent = unsafe { external_spent(&raw mut ctx.transform_ctx) };
@@ -1950,7 +1972,8 @@ unsafe fn read_template_references(
 /// with the context's flags applied; `None` after a report. The template's
 /// references are read as signing reads them, so a URI type the context does
 /// not enable is refused and a transform a registered klass implements is
-/// admitted; the context's lists are left empty, as found.
+/// admitted; the context's lists are left empty and its reference count
+/// unchanged, as found, so a listing takes nothing from the signing after it.
 ///
 /// # Safety
 /// `tmpl` is a live node.
@@ -1989,7 +2012,7 @@ pub(crate) unsafe fn signing_resources(
             return None;
         }
     };
-    let operation = ctx.operation;
+    let (operation, counted) = (ctx.operation, ctx.cur_references);
     ctx.operation = OPERATION_SIGN;
     // SAFETY: a live node and the context's empty lists.
     let read = unsafe {
@@ -2007,6 +2030,7 @@ pub(crate) unsafe fn signing_resources(
         unsafe { list_read_template(ctx, tmpl, policy) }
     };
     ctx.operation = operation;
+    ctx.cur_references = counted;
     // SAFETY: the context's own lists, holding the contexts read above.
     unsafe {
         super::super::list::xmlSecPtrListEmpty(&raw mut ctx.signed_info_references);
@@ -2049,7 +2073,8 @@ unsafe fn list_read_template(
     };
     let none = super::super::resources::Supplied::new();
     // SAFETY: the context's own supplied slot.
-    let reading = unsafe { super::super::resources::supplied(ctx.reserved1) };
+    let reading =
+        unsafe { super::super::resources::supplied(ctx.key_info_write_ctx.key_req.reserved2) };
     let supplied = reading
         .as_ref()
         .map_or(&none, super::super::resources::Reading::map);
@@ -2340,7 +2365,7 @@ unsafe fn keep_pre_digests(list: *mut super::XmlSecPtrList, kept: &[Vec<u8>]) ->
 unsafe fn keep_result(ctx: &mut XmlSecDSigCtx) -> c_int {
     let here = here!("xmlSecDSigCtxSign");
     let value = nodes::content(ctx.sign_value_node).unwrap_or_default();
-    // SAFETY: a fresh buffer, owned through `reserved0`.
+    // SAFETY: a fresh buffer, owned through the context's result slot.
     unsafe {
         let buffer = xmlSecBufferCreate(value.len());
         if buffer.is_null() {
@@ -2353,7 +2378,7 @@ unsafe fn keep_result(ctx: &mut XmlSecDSigCtx) -> c_int {
             return -1;
         }
         release(ctx);
-        ctx.reserved0 = buffer.cast();
+        ctx.key_info_write_ctx.key_req.reserved1 = buffer.cast();
         ctx.result = buffer;
     }
     0

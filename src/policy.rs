@@ -141,6 +141,7 @@ pub(crate) mod resource_name {
     pub const KEY_ESTABLISHMENT_MODULAR_WORK: &str = "key establishment modular work";
     pub const KEY_INFO_REFERENCE_DEPTH: &str = "KeyInfoReference depth";
     pub const KEY_INFO_CHILDREN: &str = "KeyInfo children";
+    pub const X509_DATA_CHILDREN: &str = "X509Data children";
     pub const BASE64_TRANSFORM_INPUT_BYTES: &str = "Base64 transform input bytes";
     pub const BASE64_TRANSFORM_OUTPUT_BYTES: &str = "Base64 transform output bytes";
     pub const BIG_INTEGER_BYTES: &str = "big integer bytes";
@@ -671,6 +672,8 @@ pub struct ResourcePolicy {
     /// Maximum child elements of one `KeyInfo`, known or not, read for a key.
     /// Every child is read before a key is selected, so all of them count.
     pub max_key_info_children: usize,
+    /// Maximum child elements of one `X509Data`, known or not, empty or not.
+    pub max_x509_data_children: usize,
     /// Maximum bytes accepted by Base64 transforms before decoding.
     pub max_base64_transform_input_bytes: usize,
     /// Maximum cumulative bytes emitted by Base64 transforms in one operation.
@@ -773,6 +776,7 @@ impl Default for ResourcePolicy {
             max_key_import_kdf_memory_bytes: crate::hard_limits::KEY_IMPORT_KDF_MEMORY_CEILING,
             max_key_info_reference_depth: crate::hard_limits::KEY_INFO_REFERENCE_DEPTH_CEILING,
             max_key_info_children: crate::hard_limits::KEY_INFO_CHILD_CEILING,
+            max_x509_data_children: crate::hard_limits::X509_DATA_CHILD_CEILING,
             max_base64_transform_input_bytes:
                 crate::hard_limits::BASE64_TRANSFORM_INPUT_BYTE_CEILING,
             max_base64_transform_output_bytes:
@@ -955,6 +959,11 @@ impl ResourcePolicy {
                 resource_name::KEY_INFO_CHILDREN,
                 self.max_key_info_children,
                 crate::hard_limits::KEY_INFO_CHILD_CEILING,
+            ),
+            (
+                resource_name::X509_DATA_CHILDREN,
+                self.max_x509_data_children,
+                crate::hard_limits::X509_DATA_CHILD_CEILING,
             ),
             (
                 resource_name::BASE64_TRANSFORM_INPUT_BYTES,
@@ -1187,6 +1196,23 @@ impl ResourcePolicy {
             return Err(PolicyViolation::ResourceLimit {
                 resource: resource_name::KEY_INFO_CHILDREN,
                 maximum: self.max_key_info_children,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
+    /// Reject the `actual`-th child element of one `X509Data` beyond this
+    /// policy snapshot.
+    ///
+    /// # Errors
+    /// Returns a `ResourceLimit` when `actual` exceeds `max_x509_data_children`.
+    #[cfg(feature = "xmldsig")]
+    pub fn validate_x509_data_children(&self, actual: usize) -> Result<(), PolicyViolation> {
+        if actual > self.max_x509_data_children {
+            return Err(PolicyViolation::ResourceLimit {
+                resource: resource_name::X509_DATA_CHILDREN,
+                maximum: self.max_x509_data_children,
                 actual,
             });
         }
@@ -3007,8 +3033,7 @@ mod tests {
                 => max_encryption_plaintext_bytes;
             XML_DOCUMENT: limit::XML_DOCUMENT_BYTE_CEILING => max_xml_document_bytes;
             XML_PARSE_WORK_BYTES: limit::XML_PARSE_WORK_BYTE_CEILING => max_xml_parse_work_bytes;
-            ENCRYPTION_RECIPIENTS: limit::ENCRYPTION_RECIPIENT_CEILING
-                => max_encryption_recipients;
+            ENCRYPTION_RECIPIENTS: limit::ENCRYPTION_RECIPIENT_CEILING => max_encryption_recipients;
             ENCRYPTION_METADATA_BYTES: limit::ENCRYPTION_METADATA_BYTE_CEILING
                 => max_encryption_metadata_bytes;
             KEY_CANDIDATES: limit::KEY_CANDIDATE_CEILING => max_key_candidates;
@@ -3018,6 +3043,7 @@ mod tests {
             KEY_INFO_REFERENCE_DEPTH: limit::KEY_INFO_REFERENCE_DEPTH_CEILING
                 => max_key_info_reference_depth;
             KEY_INFO_CHILDREN: limit::KEY_INFO_CHILD_CEILING => max_key_info_children;
+            X509_DATA_CHILDREN: limit::X509_DATA_CHILD_CEILING => max_x509_data_children;
             BASE64_TRANSFORM_INPUT_BYTES: limit::BASE64_TRANSFORM_INPUT_BYTE_CEILING
                 => max_base64_transform_input_bytes;
             BASE64_TRANSFORM_OUTPUT_BYTES: limit::BASE64_TRANSFORM_OUTPUT_BYTE_CEILING
@@ -3104,6 +3130,7 @@ mod tests {
             max_key_import_kdf_memory_bytes: 0,
             max_key_info_reference_depth: 0,
             max_key_info_children: 0,
+            max_x509_data_children: 0,
             max_base64_transform_input_bytes: 0,
             max_base64_transform_output_bytes: 0,
             max_big_integer_bytes: 0,

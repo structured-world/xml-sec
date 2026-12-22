@@ -170,7 +170,16 @@ static void context(void) {
     ret = xmlSecKeyInfoCtxCopyUserPref(&copy, ctx);
     printf("  copy: %d flags=%u base64=%d retrieval=%d enabled=%d\n", ret, copy.flags, copy.base64LineSize,
            copy.maxRetrievalMethodLevel, (int)xmlSecPtrListGetSize(&copy.enabledKeyData));
+    /* master's dumps list the limits on X509Data and Transforms children. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    printf("  copy: x509data=%d transforms=%d\n", (int)copy.maxX509DataChildren,
+           (int)copy.retrievalMethodCtx.maxTransforms);
+    fflush(stdout);
     xmlSecKeyInfoCtxDebugXmlDump(&copy, stdout);
+    fflush(stdout);
+    XS_MASTER_END();
+#endif
     ctx->curRetrievalMethodLevel = 2;
     ctx->keyReq.keyType = 4;
     xmlSecKeyInfoCtxReset(ctx);

@@ -64,6 +64,7 @@ pub(crate) struct XmlSecTransformCtx {
     pub(crate) binary_chunk_size: usize,
     pub(crate) uri_read_bytes_limit: usize,
     pub(crate) xpath_ops_limit: usize,
+    pub(crate) max_transforms: usize,
     pub(crate) enabled_uris: c_uint,
     pub(crate) enabled_transforms: XmlSecPtrList,
     pub(crate) pre_exec_callback: PreExecuteCallback,
@@ -635,6 +636,31 @@ static DEFAULT_XPATH_OPS_LIMIT: AtomicUsize = AtomicUsize::new(1_000_000);
 /// `max_external_resource_bytes`.
 static DEFAULT_URI_READ_BYTES_LIMIT: AtomicUsize = AtomicUsize::new(0);
 
+/// The `maxTransforms` of contexts initialized from now on, the documented
+/// initial value of the libxmlsec1 ABI. It is not a policy default: the
+/// pinned policy's `max_transforms_per_reference` bounds every chain that
+/// runs, and a context's limit can only refuse a longer list earlier.
+static DEFAULT_MAX_TRANSFORMS: AtomicUsize = AtomicUsize::new(10);
+
+/// `xmlSecTransformCtxGetDefaultMaxTransforms`.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformCtxGetDefaultMaxTransforms() -> usize {
+    DEFAULT_MAX_TRANSFORMS.load(Ordering::Relaxed)
+}
+
+/// `xmlSecTransformCtxSetDefaultMaxTransforms`: 0 lifts the context's own
+/// limit.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformCtxSetDefaultMaxTransforms(limit: usize) {
+    DEFAULT_MAX_TRANSFORMS.store(limit, Ordering::Relaxed);
+}
+
 /// `xmlSecTransformCtxGetDefaultUriReadBytesLimit`.
 ///
 /// # Safety
@@ -968,6 +994,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxInitialize(
             (*ctx).max_depth = xmlSecTransformCtxGetDefaultMaxDepth();
             (*ctx).uri_read_bytes_limit = xmlSecTransformCtxGetDefaultUriReadBytesLimit();
             (*ctx).xpath_ops_limit = xmlSecTransformCtxGetDefaultXpathOpsLimit();
+            (*ctx).max_transforms = xmlSecTransformCtxGetDefaultMaxTransforms();
         }
         0
     })
@@ -1031,8 +1058,8 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxReset(ctx: *mut XmlSecTransfor
 }
 
 /// `xmlSecTransformCtxCopyUserPref`: copies the user settings (user data,
-/// flags, depth, chunk size, URI read and `XPath` limits, enabled URIs and
-/// transforms, pre-execute callback).
+/// flags, depth, chunk size, URI read, `XPath` and `Transform` count limits,
+/// enabled URIs and transforms, pre-execute callback).
 ///
 /// # Safety
 /// Each pointer is null or an initialized context.
@@ -1067,6 +1094,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxCopyUserPref(
             target.binary_chunk_size = source.binary_chunk_size;
             target.uri_read_bytes_limit = source.uri_read_bytes_limit;
             target.xpath_ops_limit = source.xpath_ops_limit;
+            target.max_transforms = source.max_transforms;
             target.enabled_uris = source.enabled_uris;
             target.pre_exec_callback = source.pre_exec_callback;
             // The copy appends, so the destination's own list is emptied
@@ -1550,7 +1578,8 @@ pub(crate) unsafe fn ctx_node_read_for(
 
 /// `xmlSecTransformCtxNodesListRead`: reads every `dsig:Transform` child of
 /// `node` in order and appends it, marked as specified by the document; any
-/// other element child fails the read.
+/// other element child fails the read, and so does a child past the
+/// context's `maxTransforms`, unless that is 0.
 ///
 /// # Safety
 /// As for [`xmlSecTransformCtxNodeRead`].
@@ -1572,10 +1601,24 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxNodesListRead(
         // SAFETY: by the caller's contract.
         unsafe {
             let mut current = next_element(nodes::first_child(node));
+            let maximum = (*ctx).max_transforms;
+            let mut children = 0_usize;
             while !current.is_null()
                 && xmlSecCheckNodeName(current, xmlSecNodeTransform.as_ptr(), xmlSecDSigNs.as_ptr())
                     != 0
             {
+                // Bounded by the document's element count, which fits usize.
+                children += 1;
+                if maximum != 0 && children > maximum {
+                    errors::report(
+                        here,
+                        c"Transforms".as_ptr(),
+                        std::ptr::null(),
+                        errors::R_MAX_TRANSFORMS_CHILDREN,
+                        &format!("cur={children};max={maximum}"),
+                    );
+                    return -1;
+                }
                 let transform = xmlSecTransformNodeRead(current, usage, ctx);
                 if transform.is_null() {
                     let name = name_for_report(current);
@@ -2701,8 +2744,14 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxDebugDump(
             write_stream(
                 output,
                 &format!(
-                    "== TRANSFORMS CTX (status={})\n== flags: 0x{:08x}\n== maxDepth: {}\n",
-                    context.status, context.flags, context.max_depth
+                    "== TRANSFORMS CTX (status={})\n== flags: 0x{:08x}\n== maxDepth: {}\n== maxTransforms: {}\n== uriReadBytesLimit: {}\n== xpathOpsLimit: {}\n== enabled uris: 0x{:08x}\n",
+                    context.status,
+                    context.flags,
+                    context.max_depth,
+                    context.max_transforms,
+                    context.uri_read_bytes_limit,
+                    context.xpath_ops_limit,
+                    context.enabled_uris
                 ),
             );
             if xmlSecPtrListGetSize(&raw mut context.enabled_transforms) > 0 {
@@ -2754,8 +2803,14 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxDebugXmlDump(
             write_stream(
                 output,
                 &format!(
-                    "<TransformCtx status=\"{}\">\n<Flags>{:08x}</Flags>\n<MaxDepth>{}</MaxDepth>\n",
-                    context.status, context.flags, context.max_depth
+                    "<TransformCtx status=\"{}\">\n<Flags>{:08x}</Flags>\n<MaxDepth>{}</MaxDepth>\n<MaxTransforms>{}</MaxTransforms>\n<UriReadBytesLimit>{}</UriReadBytesLimit>\n<XPathOpsLimit>{}</XPathOpsLimit>\n<EnabledUris>0x{:08x}</EnabledUris>\n",
+                    context.status,
+                    context.flags,
+                    context.max_depth,
+                    context.max_transforms,
+                    context.uri_read_bytes_limit,
+                    context.xpath_ops_limit,
+                    context.enabled_uris
                 ),
             );
             if xmlSecPtrListGetSize(&raw mut context.enabled_transforms) > 0 {

@@ -513,7 +513,11 @@ fn profile_policies(
     // rather than libxmlsec1's ten: libxmlsec1 stops counting at the child
     // that yields the key, while the core reads every child before selecting
     // one, so ten would refuse a document with many recipients that
-    // libxmlsec1 decrypts with the first.
+    // libxmlsec1 decrypts with the first. `max_references`,
+    // `max_transforms_per_reference` and `max_x509_data_children` stay
+    // canonical too: libxmlsec1 bounds them at ten only from 1.3.14 on, where
+    // its applications raise the limit per call, and its earlier releases
+    // verify the longer signatures of its own test suite.
     PolicySet {
         verification: Some(verification),
         signing: (!legacy).then_some(signing),

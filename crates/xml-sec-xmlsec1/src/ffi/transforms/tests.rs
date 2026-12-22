@@ -1494,6 +1494,81 @@ unsafe extern "C" fn record(
     REASONS.lock().expect("one test thread").push(reason);
 }
 
+/// Reads three `Transform` children with a context whose `maxTransforms` is
+/// `limit`: the result and the reasons reported.
+fn read_three_transforms(limit: usize) -> (std::ffi::c_int, Vec<std::ffi::c_int>) {
+    let xml = b"<t:Transforms xmlns:t='http://www.w3.org/2000/09/xmldsig#'>\
+        <t:Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/>\
+        <t:Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/>\
+        <t:Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/></t:Transforms>";
+    // SAFETY: the document and context are used while live.
+    unsafe {
+        let template = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        assert!(!template.is_null());
+        let ctx = xmlSecTransformCtxCreate();
+        (*ctx).max_transforms = limit;
+        REASONS.lock().expect("one test thread").clear();
+        crate::ffi::errors::xmlSecErrorsSetCallback(Some(
+            record as crate::ffi::errors::ErrorsCallback,
+        ));
+        let read = super::ctx::xmlSecTransformCtxNodesListRead(
+            ctx,
+            nodes::first_child(template),
+            super::USAGE_DSIG_TRANSFORM,
+        );
+        crate::ffi::errors::xmlSecErrorsClearCallback();
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::document::free(template);
+        (read, REASONS.lock().expect("one test thread").clone())
+    }
+}
+
+/// A list read reaches at most the context's `maxTransforms` children: the
+/// limit itself passes, one below refuses as that limit and zero lifts it.
+/// The library policy bounds the chain when it runs, whatever was read.
+#[test]
+fn a_transforms_list_read_stops_at_the_contexts_limit() {
+    crate::ffi::tests::own_process();
+    let over = crate::ffi::errors::R_MAX_TRANSFORMS_CHILDREN;
+    // SAFETY: the registry is this test's alone (one process per test).
+    assert_eq!(unsafe { xmlSecTransformIdsInit() }, 0);
+    assert_eq!(read_three_transforms(3), (0, vec![]));
+    assert_eq!(read_three_transforms(0), (0, vec![]));
+    assert_eq!(read_three_transforms(2), (-1, vec![over]));
+}
+
+/// New contexts start from the settable default, 10 initially, and a copy
+/// of the preferences carries a context's own value.
+#[test]
+fn new_transform_contexts_take_the_default_max_transforms() {
+    use super::ctx::{
+        xmlSecTransformCtxCopyUserPref, xmlSecTransformCtxGetDefaultMaxTransforms as default,
+        xmlSecTransformCtxSetDefaultMaxTransforms as set_default,
+    };
+    crate::ffi::tests::own_process();
+    // SAFETY: contexts created and destroyed here; the default is this
+    // process's alone.
+    unsafe {
+        assert_eq!(default(), 10);
+        let first = xmlSecTransformCtxCreate();
+        assert_eq!((*first).max_transforms, 10);
+        set_default(4);
+        assert_eq!(default(), 4);
+        let second = xmlSecTransformCtxCreate();
+        assert_eq!((*second).max_transforms, 4);
+        assert_eq!(
+            (*first).max_transforms,
+            10,
+            "an existing context keeps its own"
+        );
+        (*first).max_transforms = 7;
+        assert_eq!(xmlSecTransformCtxCopyUserPref(second, first), 0);
+        assert_eq!((*second).max_transforms, 7);
+        xmlSecTransformCtxDestroy(second);
+        xmlSecTransformCtxDestroy(first);
+    }
+}
+
 /// The Relationship transform is an XML Signature transform: a chain that
 /// encrypts what it produces is refused as not implemented when it runs,
 /// the first point at which the chain knows it encrypts.

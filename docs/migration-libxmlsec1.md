@@ -64,6 +64,13 @@ name of a profile whose inheritance root is `base = "XmlSecCompatible"`: every
 operation's policy is replaced at once, only ever narrowed, and the enabled
 transforms and key data of a context narrow further on top.
 
+The count limits of a context (`maxReferences`, `maxTransforms`,
+`maxKeyInfoChildren`, `maxX509DataChildren`) start at 10, as in libxmlsec1
+master, and only narrow that policy: a larger value or `0` lifts the context's
+own limit, never the policy's. A signature with more than 10 references needs
+`maxReferences` raised before it is signed or verified, as with master; the
+newest release has none of these limits.
+
 The EdDSA, ML-DSA and SLH-DSA klasses (`xmlSecKeyDataEdDSAId`,
 `xmlSecTransformEdDSAEd25519Id`, `xmlSecTransformMLDSA44Id`,
 `xmlSecTransformSLHDSA_SHA2_128f_Id` and the rest of their families) take
