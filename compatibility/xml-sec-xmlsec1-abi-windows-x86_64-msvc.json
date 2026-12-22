@@ -2440,6 +2440,10 @@
       "kind": "data"
     },
     {
+      "name": "xmlSecNodeAddContent",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecNodeAgreementMethod",
       "kind": "data"
     },
@@ -2797,6 +2801,10 @@
     },
     {
       "name": "xmlSecNodeSetContent",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetContentLen",
       "kind": "function"
     },
     {

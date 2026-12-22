@@ -2737,6 +2737,10 @@
       "size": 12
     },
     {
+      "name": "xmlSecNodeAddContent",
+      "kind": "function"
+    },
+    {
       "name": "xmlSecNodeAgreementMethod",
       "kind": "data",
       "size": 16
@@ -3179,6 +3183,10 @@
     },
     {
       "name": "xmlSecNodeSetContent",
+      "kind": "function"
+    },
+    {
+      "name": "xmlSecNodeSetContentLen",
       "kind": "function"
     },
     {

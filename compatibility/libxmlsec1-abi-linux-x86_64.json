@@ -2505,6 +2505,13 @@
       }
     },
     {
+      "name": "xmlSecNodeAddContent",
+      "only_in": "master",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
       "name": "xmlSecNodeEncodeAndSetContent",
       "returns": {
         "kind": "value"
@@ -2534,6 +2541,13 @@
     },
     {
       "name": "xmlSecNodeSetContent",
+      "only_in": "master",
+      "returns": {
+        "kind": "value"
+      }
+    },
+    {
+      "name": "xmlSecNodeSetContentLen",
       "only_in": "master",
       "returns": {
         "kind": "value"
@@ -9928,6 +9942,12 @@
           "size": 12
         },
         {
+          "declaration": "export-function",
+          "kind": "function",
+          "name": "xmlSecNodeAddContent",
+          "only_in": "master"
+        },
+        {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNodeAgreementMethod",
@@ -10489,6 +10509,12 @@
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecNodeSetContent",
+          "only_in": "master"
+        },
+        {
+          "declaration": "export-function",
+          "kind": "function",
+          "name": "xmlSecNodeSetContentLen",
           "only_in": "master"
         },
         {
