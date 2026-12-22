@@ -9,6 +9,9 @@
 
 #[path = "../tests/support/asic.rs"]
 mod package;
+#[cfg(test)]
+#[path = "support/asic_probe_tests.rs"]
+mod tests;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -309,6 +312,8 @@ impl Fixtures {
         let xml = members
             .fetch(file, usize::MAX)
             .map_err(|_| format!("no readable {file}"))?;
+        // What is read from here on, the signature asks for.
+        let before = members.read().len();
         let document = XmlDocument::parse(String::from_utf8(xml).map_err(text)?).map_err(text)?;
         let listing = VerifyContext::new().policy(Self::policy());
         let keys = listing.reference_resource_keys(&document).map_err(text)?;
@@ -353,8 +358,7 @@ impl Fixtures {
             },
         )
         .map_err(text)?;
-        // The signature file is read first, then the files the signature asks for.
-        verdict["members"] = members.read()[1..].into();
+        verdict["members"] = members.read()[before..].into();
         Ok(verdict)
     }
 }
@@ -453,15 +457,22 @@ const TRUSTED_LIST: &str = concat!(
     "</TrustServiceStatusList>",
 );
 
-/// Print the verdict on the container at `path`, whose signature file is
+/// The verdict on `package`, whose signature file is
 /// `META-INF/signatures.xml` or, as libdigidocpp names it, `signatures0.xml`.
+fn outcome(fixtures: &Fixtures, package: &Package) -> Result<serde_json::Value, String> {
+    package.try_open(&account(), |members| {
+        fixtures.verdict(members, SIGNATURES).or_else(|first| {
+            fixtures
+                .verdict(members, "META-INF/signatures0.xml")
+                .map_err(|second| format!("{first}; {second}"))
+        })
+    })?
+}
+
+/// Print the verdict on the container at `path`.
 fn report(fixtures: &Fixtures, path: &Path) -> Result<(), String> {
     let package = Package(std::fs::read(path).map_err(text)?);
-    let mut verdict = package.open(&account(), |members| {
-        fixtures
-            .verdict(members, SIGNATURES)
-            .or_else(|_| fixtures.verdict(members, "META-INF/signatures0.xml"))
-    })?;
+    let mut verdict = outcome(fixtures, &package)?;
     verdict["container"] = path
         .file_name()
         .ok_or("a container file")?

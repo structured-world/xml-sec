@@ -1,4 +1,6 @@
-use super::{Case, Finding, Report, case, problems, report};
+#[cfg(unix)]
+use super::Digidoc;
+use super::{Case, Finding, Report, case, parameters, problems, report};
 use serde_json::{Value, json};
 
 /// A `digidoc-tool open` report over `documents` with these diagnostics.
@@ -102,6 +104,46 @@ fn documents_keep_names_with_spaces_and_parentheses() {
         report.documents,
         names.iter().map(|name| (*name).to_owned()).collect()
     );
+}
+
+#[test]
+fn the_trusted_list_directory_is_read_back_whatever_characters_it_has() {
+    // `--results` names any directory; markup characters in it must not end
+    // the configuration's well-formedness or change the path.
+    let lists = "/tmp/a & b <c>/etc/digidocpp/tsl";
+    let written = parameters(lists);
+    let document = xml_sec::XmlDomDocument::parse(&written).expect("a well-formed file");
+    let cache = document
+        .descendants()
+        .find(|node| node.attribute("name") == Some("tsl.cache"))
+        .expect("the parameter");
+    assert_eq!(cache.text(), Some(lists));
+}
+
+/// digidoc-tool loads the libxmlsec1 it was linked with: a loader path set
+/// for another libxmlsec1 build, as CI sets one for its oracle, takes
+/// precedence over the linked directory and must not reach the tool.
+#[cfg(unix)]
+#[test]
+fn digidoc_tool_does_not_inherit_the_library_search_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let tool = directory.path().join("digidoc-tool");
+    std::fs::write(
+        &tool,
+        "#!/bin/sh\nprintf '%s' \"${LD_LIBRARY_PATH-inherited}\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let digidoc = Digidoc {
+        tool,
+        configuration: directory.path().to_owned(),
+    };
+    let run = digidoc
+        .run(&["version".into()], &directory.path().join("log"))
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "");
 }
 
 const VALID: Case = case("a.asice", "valid", &[]);

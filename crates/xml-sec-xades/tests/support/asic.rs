@@ -118,15 +118,25 @@ impl Package {
         self.0[at..at + to.len()].copy_from_slice(to);
     }
 
-    /// Open the package and run `operation` over its members.
+    /// Open the package, one made here, and run `operation` over its members.
     pub(crate) fn open<R>(&self, work: &Memory, operation: impl FnOnce(&Members<'_>) -> R) -> R {
+        self.try_open(work, operation).expect("the package reads")
+    }
+
+    /// [`Self::open`] for bytes of any origin, which may be no container.
+    pub(crate) fn try_open<R>(
+        &self,
+        work: &Memory,
+        operation: impl FnOnce(&Members<'_>) -> R,
+    ) -> Result<R, String> {
         let session = Session::new(Limits::default(), work.clone());
-        let archive = finish(Archive::read(self, &session, work)).expect("the package reads");
-        operation(&Members {
+        let archive = finish(Archive::read(self, &session, work))
+            .map_err(|error| format!("no readable container: {error:?}"))?;
+        Ok(operation(&Members {
             archive: &archive,
             work,
             read: RefCell::default(),
-        })
+        }))
     }
 }
 
@@ -146,9 +156,10 @@ impl Members<'_> {
     /// The member the whole-resource `key` names, by its ZIP name: EN 319
     /// 162-1 A.6 resolves a Reference of `META-INF/signatures.xml` against
     /// the package root. `None` outside the package, for a part of a member,
-    /// and where no single member has the name.
+    /// where no single member has the name, and where the lookup fails (the
+    /// memory account is spent): nothing can be served then.
     fn select(&self, key: &str) -> Option<structured_asic::zip::Member<'_, '_, Package>> {
-        let target = resolve(SIGNATURES.as_bytes(), key, self.work).expect("within the account");
+        let target = resolve(SIGNATURES.as_bytes(), key, self.work).ok()?;
         let Target::Member {
             name,
             part: Part::Whole,
@@ -156,14 +167,11 @@ impl Members<'_> {
         else {
             return None;
         };
-        let names = self
-            .archive
-            .find(name.as_ref(), self.work)
-            .expect("within the account");
+        let names = self.archive.find(name.as_ref(), self.work).ok()?;
         if names.len() != 1 {
             return None;
         }
-        names.member(0, self.work).expect("within the account")
+        names.member(0, self.work).ok()?
     }
 
     /// The octets under `key` for an operation that takes at most `most`.
@@ -174,7 +182,7 @@ impl Members<'_> {
         if declared > most {
             return Err(declared);
         }
-        let name = String::from_utf8(member.name().to_vec()).expect("a UTF-8 name");
+        let name = String::from_utf8_lossy(member.name()).into_owned();
         self.read.borrow_mut().push(name);
         // `read_bytes` ends in the CRC check: damaged bytes are never served.
         finish(member.read_bytes(self.work))

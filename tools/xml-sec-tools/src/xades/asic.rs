@@ -208,6 +208,17 @@ fn reports(run: &Logged) -> Result<Vec<Value>, String> {
         .collect()
 }
 
+/// The configuration file that keeps libdigidocpp's trusted lists in the
+/// directory `lists` and off the network.
+fn parameters(lists: &str) -> String {
+    let lists = xml_sec::xml_input::lexical::escape_text(lists);
+    format!(
+        "<configuration><param name=\"tsl.autoupdate\" lock=\"true\">false</param>\
+         <param name=\"tsl.onlineDigest\" lock=\"true\">false</param>\
+         <param name=\"tsl.cache\" lock=\"true\">{lists}</param></configuration>"
+    )
+}
+
 /// libdigidocpp's command-line tool and what each of its runs needs.
 struct Digidoc {
     tool: PathBuf,
@@ -255,14 +266,7 @@ impl Digidoc {
         // Locked parameters win over the user's own configuration file. With
         // updates off a list it cannot use fails instead of being downloaded.
         let lists = lists.to_str().ok_or("--results must be UTF-8")?;
-        super::write(
-            &configuration.join("digidocpp.conf"),
-            format!(
-                "<configuration><param name=\"tsl.autoupdate\" lock=\"true\">false</param>\
-                 <param name=\"tsl.onlineDigest\" lock=\"true\">false</param>\
-                 <param name=\"tsl.cache\" lock=\"true\">{lists}</param></configuration>"
-            ),
-        )?;
+        super::write(&configuration.join("digidocpp.conf"), parameters(lists))?;
         let schemas = configuration.join("schema");
         std::fs::create_dir_all(&schemas).map_err(|error| error.to_string())?;
         let from = source.join("etc/schema");
@@ -291,7 +295,11 @@ impl Digidoc {
             &"--tslcert=signer.pem",
         ]));
         args.extend_from_slice(rest);
-        process::run(&args, log, &self.configuration, &[], DEADLINE)
+        // The loader searches this variable before the directory of the
+        // libxmlsec1 the tool was linked with, so a value set for another
+        // build of it is cleared; empty names no directory (ld.so(8)).
+        let environment = [("LD_LIBRARY_PATH".to_owned(), String::new())];
+        process::run(&args, log, &self.configuration, &environment, DEADLINE)
     }
 
     /// Its report of the container at `path`.
