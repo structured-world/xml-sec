@@ -146,13 +146,13 @@ fn release_and_main_lines_name_every_oracle() {
     assert_eq!(
         lines(&mut remote, Build::Release).unwrap(),
         format!(
-            "xmlsec1={A}\nxmlsec1_label=1.3.13\nlibxslt={B}\nlibxslt_label=v1.1.45\nopenssl=4.1.1\n"
+            "xmlsec1={A}\nxmlsec1_label=1.3.13\nlibxslt={B}\nlibxslt_label=v1.1.45\nopenssl=4.1.1\nlibdigidocpp={B}\n"
         )
     );
     assert_eq!(
         lines(&mut remote, Build::Main).unwrap(),
         format!(
-            "xmlsec1={D}\nxmlsec1_label=master\nlibxslt={D}\nlibxslt_label=master\nopenssl={D}\n"
+            "xmlsec1={D}\nxmlsec1_label=master\nlibxslt={D}\nlibxslt_label=master\nopenssl={D}\nlibdigidocpp={D}\n"
         )
     );
     assert!(
@@ -172,6 +172,12 @@ fn release_and_main_lines_name_every_oracle() {
             .asked
             .iter()
             .any(|asked| asked.contains("openssl/openssl"))
+    );
+    assert!(
+        remote
+            .asked
+            .iter()
+            .any(|asked| asked.contains("open-eid/libdigidocpp"))
     );
 }
 

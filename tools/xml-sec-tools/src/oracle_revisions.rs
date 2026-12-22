@@ -1,5 +1,5 @@
 //! `oracle-revisions release|main`: the upstream revisions the libxmlsec1,
-//! libxslt and OpenSSL oracles are built from, resolved when the command
+//! libxslt, OpenSSL and libdigidocpp oracles are built from, resolved when the command
 //! runs, printed as `name=value` lines for a CI step's outputs. Each oracle
 //! is built twice: from its newest release, which gates a merge, and from its
 //! main head, which reports drift. No revision is stored in the repository.
@@ -15,6 +15,8 @@ pub(crate) const XMLSEC1: &str = "https://github.com/lsh123/xmlsec.git";
 pub(crate) const LIBXSLT: &str = "https://github.com/GNOME/libxslt.git";
 /// The OpenSSL repository its releases and main head come from.
 pub(crate) const OPENSSL: &str = "https://github.com/openssl/openssl.git";
+/// The libdigidocpp repository CI checks out.
+pub(crate) const LIBDIGIDOCPP: &str = "https://github.com/open-eid/libdigidocpp.git";
 const MASTER: &str = "refs/heads/master";
 
 /// Which build of an oracle a run asks for.
@@ -67,6 +69,10 @@ pub(crate) struct Tags {
 }
 
 const LIBXSLT_TAGS: Tags = Tags {
+    prefix: "v",
+    separator: '.',
+};
+const LIBDIGIDOCPP_TAGS: Tags = Tags {
     prefix: "v",
     separator: '.',
 };
@@ -231,6 +237,17 @@ pub(crate) fn openssl_main(run: &mut impl Run) -> Result<String, String> {
     head(run, "OpenSSL master", OPENSSL, MASTER)
 }
 
+/// The libdigidocpp oracle's commit.
+fn libdigidocpp(run: &mut impl Run, build: Build) -> Result<String, String> {
+    match build {
+        Build::Release => {
+            let label = "libdigidocpp releases";
+            release(run, label, LIBDIGIDOCPP, LIBDIGIDOCPP_TAGS).map(|(_, commit)| commit)
+        }
+        Build::Main => head(run, "libdigidocpp master", LIBDIGIDOCPP, MASTER),
+    }
+}
+
 /// The `name=value` lines naming the oracle revisions of `build`.
 pub(crate) fn lines(run: &mut impl Run, build: Build) -> Result<String, String> {
     let (xmlsec1, xmlsec1_label) = xmlsec1(run, build)?;
@@ -239,8 +256,9 @@ pub(crate) fn lines(run: &mut impl Run, build: Build) -> Result<String, String> 
         Build::Release => openssl_release(run)?,
         Build::Main => openssl_main(run)?,
     };
+    let libdigidocpp = libdigidocpp(run, build)?;
     Ok(format!(
-        "xmlsec1={xmlsec1}\nxmlsec1_label={xmlsec1_label}\nlibxslt={libxslt}\nlibxslt_label={label}\nopenssl={openssl}\n"
+        "xmlsec1={xmlsec1}\nxmlsec1_label={xmlsec1_label}\nlibxslt={libxslt}\nlibxslt_label={label}\nopenssl={openssl}\nlibdigidocpp={libdigidocpp}\n"
     ))
 }
 

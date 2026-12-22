@@ -323,4 +323,4 @@ version is stored: the installer prints the one it built and records it beside
 the build, and a cache of another OpenSSL is rebuilt. CI builds the newest
 release in its required jobs and master in the advisory upstream drift job;
 `cargo run -p xml-sec-tools -- oracle-revisions release` (or `main`) prints
-what a run would build, together with the libxslt commit.
+what a run would build, together with the libxslt and libdigidocpp commits.

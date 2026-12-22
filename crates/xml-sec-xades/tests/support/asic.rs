@@ -28,7 +28,7 @@ fn finish<F: Future>(future: F) -> F::Output {
 }
 
 /// The bytes of a container.
-pub(crate) struct Package(Vec<u8>);
+pub(crate) struct Package(pub(crate) Vec<u8>);
 
 impl RangeSource for Package {
     type Document = usize;

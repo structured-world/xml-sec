@@ -76,6 +76,10 @@ name = "create_probe"
 required-features = ["produce", "xslt"]
 
 [[example]]
+name = "asic_probe"
+required-features = ["produce"]
+
+[[example]]
 name = "properties_probe"
 required-features = ["produce"]
 

@@ -66,7 +66,7 @@ commands:
   security-corpus check|report|import LIBXML2_SOURCE DATA_DIR LIBXSLT_SOURCE
   shared-pkix
   wasm-smoke
-  xades check|corpus|dss|binding|fixtures|package ...
+  xades asic|check|corpus|creation|dss|dss-catalogue|dss-corpus|binding|fixtures|levels|lifecycle|package ...
   xmlsec1-headers [--check]
   xslt-conformance [--cache-managed]";
 

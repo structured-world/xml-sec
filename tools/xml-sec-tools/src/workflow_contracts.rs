@@ -738,8 +738,11 @@ fn every_oracle_is_a_resolved_release_or_main_head() {
                 continue;
             }
             let step = step.unwrap_or_else(|| panic!("{path} {job} resolves no {build} revisions"));
-            for (repository, output) in [("GNOME/libxslt", "libxslt"), ("lsh123/xmlsec", "xmlsec1")]
-            {
+            for (repository, output) in [
+                ("GNOME/libxslt", "libxslt"),
+                ("lsh123/xmlsec", "xmlsec1"),
+                ("open-eid/libdigidocpp", "libdigidocpp"),
+            ] {
                 let reference = format!("${{{{ steps.{step}.outputs.{output} }}}}");
                 for checkout in body.split(&format!("repository: {repository}\n")).skip(1) {
                     let line = checkout.lines().next().unwrap().trim();

@@ -1,0 +1,156 @@
+use super::{Case, Finding, Report, case, problems, report};
+use serde_json::{Value, json};
+
+/// A `digidoc-tool open` report over `documents` with these diagnostics.
+fn output(documents: &[&str], diagnostics: &[&str]) -> String {
+    let documents: Vec<String> = documents
+        .iter()
+        .map(|name| format!("  Document (text/plain): {name} (9 bytes)\n"))
+        .collect();
+    let documents = documents.concat();
+    format!(
+        "Container type: application/vnd.etsi.asic-e+zip\nDocuments (1):\n\n{documents}\n\
+         Signatures (1):\n  Signature 0 (BES):\n    ID: sig\n    Validation: FAILED (Invalid)\n    \
+         Exception:\n{}\n\n    EPES policy: \n    Signing cert: Signer\nContainer is invalid\n",
+        diagnostics.join("\n")
+    )
+}
+
+const UNSIGNED_PROPERTIES: &str =
+    "UnsignedProperties block 'UnsignedSignatureProperties' is missing.";
+const DIGEST: &str = "xmlSecOpenSSLEvpDigestVerify:obj=sha256:subj=unknown:reason=12 - invalid data data and digest do not match";
+const FAILED: &str = "Failed to validate signature";
+
+fn findings(diagnostics: &[&str]) -> Vec<Finding> {
+    let report = report(&output(&["contract.txt"], diagnostics)).expect("a report");
+    report.findings.into_iter().collect()
+}
+
+#[test]
+fn a_basic_signature_without_other_diagnostics_has_no_finding() {
+    // libdigidocpp calls every signature without a timestamp invalid; that
+    // alone says nothing about the files.
+    assert_eq!(findings(&[UNSIGNED_PROPERTIES]), []);
+}
+
+#[test]
+fn a_failed_signature_is_attributed_to_its_reference_when_one_failed() {
+    // libxmlsec1 reports one failure for either cause; only without a failed
+    // Reference is it the SignatureValue.
+    assert_eq!(
+        findings(&[
+            DIGEST,
+            "Failed to validate Reference 'contract.txt'",
+            FAILED
+        ]),
+        [Finding::Digest]
+    );
+    assert_eq!(
+        findings(&[
+            "xmlSecIORegisterCallbacks:obj=unknown Failed to locate file 'table.csv' in container",
+            FAILED,
+            "Manifest references and signature references do not match",
+        ]),
+        [Finding::Member, Finding::Dangling]
+    );
+    assert_eq!(
+        findings(&[
+            "xmlSecOpenSSLEvpSignatureVerify:obj=rsa-sha256:subj=unknown:reason=18 - data do not match",
+            FAILED
+        ]),
+        [Finding::Signature]
+    );
+}
+
+#[test]
+fn a_file_reference_libxmlsec1_is_not_allowed_to_read_is_no_signature_failure() {
+    // libdigidocpp 4.5.2 leaves libxmlsec1's URI types at their default, and
+    // 1.3.13 no longer allows remote ones: nothing was digested or verified.
+    assert_eq!(
+        findings(&[
+            "xmlSecTransformCtxSetUri:obj=unknown:subj=unknown:reason=26 - invalid URI type: uri=contract.txt",
+            FAILED
+        ]),
+        [Finding::Refused]
+    );
+}
+
+#[test]
+fn a_diagnostic_the_record_does_not_know_is_a_finding() {
+    // A certificate or schema problem must not pass for agreement.
+    let unknown = "Unable to verify signing certificate";
+    assert_eq!(
+        findings(&[unknown, UNSIGNED_PROPERTIES]),
+        [Finding::Other(unknown.to_owned())]
+    );
+}
+
+#[test]
+fn an_output_without_exactly_one_signature_is_refused() {
+    // A container digidoc-tool cannot open prints no signature, and "no
+    // finding" would then mean "nothing was checked".
+    assert!(report("Failed to parse container\n").is_err());
+    let twice = output(&["a.txt"], &[]) + "    Validation: OK\n";
+    assert!(report(&twice).is_err());
+}
+
+#[test]
+fn documents_keep_names_with_spaces_and_parentheses() {
+    let names = ["test file.txt", "a (1).txt", "test%20file.txt"];
+    let report = report(&output(&names, &[])).expect("a report");
+    assert_eq!(
+        report.documents,
+        names.iter().map(|name| (*name).to_owned()).collect()
+    );
+}
+
+const VALID: Case = case("a.asice", "valid", &[]);
+
+fn ours(status: &str, basic: bool, members: &[&str]) -> Value {
+    json!({ "status": status, "basic": basic, "members": members })
+}
+
+fn theirs(documents: &[&str], findings: &[Finding]) -> Report {
+    Report {
+        documents: documents.iter().map(|name| (*name).to_owned()).collect(),
+        findings: findings.iter().cloned().collect(),
+    }
+}
+
+#[test]
+fn an_outcome_other_than_the_recorded_one_is_a_problem_on_either_side() {
+    let read = ["contract.txt"];
+    assert_eq!(
+        problems(&VALID, &ours("valid", true, &read), &theirs(&read, &[])),
+        Vec::<String>::new()
+    );
+    let refused = problems(
+        &VALID,
+        &ours("SignatureMismatch", false, &read),
+        &theirs(&read, &[]),
+    );
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    let level = problems(&VALID, &ours("valid", false, &read), &theirs(&read, &[]));
+    assert_eq!(level, ["xml-sec: XAdES-BASELINE-B is false"]);
+    let digest = problems(
+        &VALID,
+        &ours("valid", true, &read),
+        &theirs(&read, &[Finding::Digest]),
+    );
+    assert_eq!(digest, ["libdigidocpp: {Digest}, {} expected"]);
+    // A recorded difference that disappeared is one too.
+    let unsigned = case("b.asice", "valid", &[Finding::Uncovered]);
+    let covered = problems(&unsigned, &ours("valid", true, &read), &theirs(&read, &[]));
+    assert_eq!(covered, ["libdigidocpp: {}, {Uncovered} expected"]);
+}
+
+#[test]
+fn an_accepted_container_must_have_every_file_read() {
+    let missed = problems(
+        &VALID,
+        &ours("valid", true, &["contract.txt"]),
+        &theirs(&["contract.txt", "table.csv"], &[]),
+    );
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    assert!(missed[0].contains("table.csv"), "{missed:?}");
+}
