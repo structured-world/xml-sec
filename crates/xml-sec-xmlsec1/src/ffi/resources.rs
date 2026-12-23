@@ -470,8 +470,9 @@ pub(crate) unsafe extern "C" fn xsDSigCtxAddResource(
             errors::assertion(here, c"dsigCtx != NULL");
             return -1;
         };
+        let slot = &mut context.key_info_write_ctx.key_req.reserved2;
         // SAFETY: the context's own slot and the caller's arguments.
-        unsafe { add(here, &mut context.reserved1, key, data, size) }
+        unsafe { add(here, slot, key, data, size) }
     })
 }
 

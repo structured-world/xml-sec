@@ -64,6 +64,13 @@ name of a profile whose inheritance root is `base = "XmlSecCompatible"`: every
 operation's policy is replaced at once, only ever narrowed, and the enabled
 transforms and key data of a context narrow further on top.
 
+The count limits of a context (`maxReferences`, `maxTransforms`,
+`maxKeyInfoChildren`, `maxX509DataChildren`) start at 10, as in libxmlsec1
+master, and only narrow that policy: a larger value or `0` lifts the context's
+own limit, never the policy's. A signature with more than 10 references needs
+`maxReferences` raised before it is signed or verified, as with master; the
+newest release has none of these limits.
+
 The EdDSA, ML-DSA and SLH-DSA klasses (`xmlSecKeyDataEdDSAId`,
 `xmlSecTransformEdDSAEd25519Id`, `xmlSecTransformMLDSA44Id`,
 `xmlSecTransformSLHDSA_SHA2_128f_Id` and the rest of their families) take
@@ -154,8 +161,15 @@ be accepted even when every cryptographic signature is valid.
   such a `KeyValue` is refused. libxmlsec1 also writes them into the `KeyInfo`
   of a signature or encryption whose write context asks for a private key; here
   that `KeyInfo` gets the public components only.
+- An `EncryptedKey` that carries its ciphertext is decrypted whatever operation
+  its key serves, in a `KeyInfo` and through `xmlSecEncCtxEncryptedKeyXmlRead`.
+  libxmlsec1 encrypts the ciphertext text again for a key that signs or
+  encrypts, and takes the result as that key.
 - Certificate discovery and X.509 signature verification are not application
   trust. Keep anchors, purpose, time, revocation and selected-key provenance explicit.
+- A complete CRL with a `removeFromCRL` entry is rejected: RFC 5280 section
+  5.3.1 admits that reason in delta CRLs only. libxmlsec1 master reads such an
+  entry as a certificate that is not revoked.
 - SAML audience/recipient/replay and SOAP/XAdES application semantics remain
   caller responsibilities. The optional XAdES adapter currently delivers B-B,
   not complete timestamp or long-term validation levels.

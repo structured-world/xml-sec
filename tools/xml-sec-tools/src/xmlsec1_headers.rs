@@ -118,10 +118,78 @@ pub(crate) const FIELD_READS: [(&str, &str); 1] = [(
 /// consumer, so a define changes no default of it; and a certificate
 /// verification without a time of its own uses the library policy's
 /// verification time before the system clock.
-pub(crate) const DOC_EDITS: [(&str, &str); 2] = [
+pub(crate) const DOC_EDITS: [(&str, &str); 19] = [
     (
         " * changed at compile time or at runtime by setting the flags field of the",
         " * changed at runtime by setting the flags field of the",
+    ),
+    (
+        " * are defined with reasonable default values but can be overridden at compile",
+        " * have the values the library was built with: defining one of them while",
+    ),
+    (
+        " * time using -D&lt;CONSTANT_NAME&gt;=&lt;value&gt; CFLAGS or similar mechanisms.",
+        " * building an application changes no default or limit of the library.",
+    ),
+    (
+        " * elements processed when reading is 10 but it can be changed at compile time or",
+        " * elements processed when reading is 10 but it can be changed",
+    ),
+    (
+        " * is 1 but it can be changed at compile time or at runtime by",
+        " * is 1 but it can be changed at runtime by",
+    ),
+    (
+        " * is 1 but it can be changed at compile or at runtime by  setting the maxRetrievalMethodLevel",
+        " * is 1 but it can be changed at runtime by setting the maxRetrievalMethodLevel",
+    ),
+    (
+        " * changed at compile or at runtime by setting the maxEncryptedKeyLevel field of",
+        " * changed at runtime by setting the maxEncryptedKeyLevel field of",
+    ),
+    (
+        " * @details The default max certificate chain length is 9 but it can be changed at compile",
+        " * @details The default max certificate chain length is 9 but it can be changed",
+    ),
+    (
+        " * or at runtime by setting the certsVerificationDepth field of the xmlSecKeyInfoCtx struct.",
+        " * at runtime by setting the certsVerificationDepth field of the xmlSecKeyInfoCtx struct.",
+    ),
+    (
+        " * per signature is 10 but it can be changed at compile time or at runtime by setting",
+        " * per signature is 10 but it can be changed at runtime by setting",
+    ),
+    (
+        " * @details The default binary chunk size is 64 KB but it can be changed at compile",
+        " * @details The default binary chunk size is 64 KB but it can be changed",
+    ),
+    (
+        " * time or at runtime using the #xmlSecTransformCtxSetDefaultBinaryChunkSize function.",
+        " * at runtime using the #xmlSecTransformCtxSetDefaultBinaryChunkSize function.",
+    ),
+    (
+        " * @details The default max depth is 16 levels but it can be changed at compile",
+        " * @details The default max depth is 16 levels but it can be changed",
+    ),
+    (
+        " * time or at runtime using the #xmlSecTransformCtxSetDefaultMaxDepth function.",
+        " * at runtime using the #xmlSecTransformCtxSetDefaultMaxDepth function.",
+    ),
+    (
+        " * from a uri. It can be changed at compile time or at runtime using the",
+        " * from a uri. It can be changed at runtime using the",
+    ),
+    (
+        " * @details The default XPath operations limit is 1000000 but it can be changed at compile",
+        " * @details The default XPath operations limit is 1000000 but it can be changed",
+    ),
+    (
+        " * time or at runtime using the #xmlSecTransformCtxSetDefaultXpathOpsLimit function.",
+        " * at runtime using the #xmlSecTransformCtxSetDefaultXpathOpsLimit function.",
+    ),
+    (
+        " * is 10 but it can be changed at compile time or at runtime using the",
+        " * is 10 but it can be changed at runtime using the",
     ),
     (
         "    time_t                              certsVerificationTime;  /**< the time to use for X509 certificates verification (\"not valid before\" and \"not valid after\" checks); if not positive (0 by default) then we verify certificates against the system's clock \"now\". */",

@@ -261,7 +261,19 @@ accepted and enable no source. Mapped file capacity is checked before
 allocation against individual and aggregate compiled resource limits, including
 transient reallocation if a file grows during reading. Verification also charges
 mapped bytes against the budget shared with configured certificate/key material.
-This option supplies reference data, not external KeyInfo metadata; verification
+
+Four options narrow the counts one operation reads, spelled as in libxmlsec1:
+`--max-references <count>` for the `Reference` elements of a signature,
+`SignedInfo` and its Manifests together (`sign`, `verify`), and
+`--max-transforms`, `--max-key-info-children` and `--max-x509-data-children`
+for the children of one `Transforms`, `KeyInfo` and `X509Data` (also `encrypt`
+and `decrypt`). Without the option, or with `0`, the compatibility profile's own
+limit applies, and a count above it is held to it. This differs from libxmlsec1,
+whose default for each is 10 and whose `0` lifts the limit: a document with more
+than 10 of them is processed here where libxmlsec1 needs the option, and no
+option reaches past the profile.
+
+`--url-map` supplies reference data, not external KeyInfo metadata; verification
 permits only same-document RetrievalMethod and KeyInfoReference URIs. Both commands
 use the 2012 OPC Relationship Transform normalization contract; package-level
 conformance is separate from XMLDSig signature verification. `--relationship-legacy`

@@ -146,29 +146,112 @@ pub(crate) unsafe extern "C" fn xmlSecNodeSetContent(
 ) -> c_int {
     contain(-1, || {
         check!(!node.is_null(), "xmlSecNodeSetContent", c"node != NULL", -1);
+        let content = if content.is_null() {
+            &[]
+        } else {
+            // SAFETY: NUL-terminated by the caller's contract.
+            unsafe { CStr::from_ptr(content.cast()) }.to_bytes()
+        };
         let here = here!("xmlSecNodeSetContent");
-        if content.is_null() {
-            return if set_reported(node, "", here) { 0 } else { -1 };
+        if set_markup(node, content) {
+            return 0;
         }
-        // SAFETY: NUL-terminated by the caller's contract.
-        let text = unsafe { c_text(content) };
-        let stored = match text {
-            Some(text) if matches!(nodes::kind(node), XML_ELEMENT_NODE | XML_ATTRIBUTE_NODE) => {
-                xml_sec::xml_input::lexical::decode_references(text).ok()
-            }
-            Some(text) => Some(std::borrow::Cow::Borrowed(text)),
-            None => None,
-        };
-        let Some(stored) = stored else {
-            // SAFETY: the node the caller edits.
-            unsafe { errors::xml_failed_at(here, node, c"xmlNodeSetContent") };
-            return -1;
-        };
-        if !set_reported(node, &stored, here) {
-            return -1;
-        }
-        0
+        // SAFETY: the node the caller edits.
+        unsafe { errors::xml_failed_at(here, node, c"xmlNodeSetContent") };
+        -1
     })
+}
+
+/// `xmlSecNodeSetContentLen`: as [`xmlSecNodeSetContent`], from the first
+/// `len` bytes of `content`, or fewer when a NUL ends it before. A negative
+/// `len` reads `content` up to its NUL, as libxml2's `xmlNodeSetContentLen`
+/// does.
+///
+/// # Safety
+/// `content` is null, NUL-terminated, or holds `len` bytes.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecNodeSetContentLen(
+    node: *mut XmlNode,
+    content: *const u8,
+    len: c_int,
+) -> c_int {
+    contain(-1, || {
+        check!(
+            !node.is_null(),
+            "xmlSecNodeSetContentLen",
+            c"node != NULL",
+            -1
+        );
+        let content = if content.is_null() {
+            &[]
+        } else if let Ok(limit) = usize::try_from(len) {
+            // SAFETY: every byte read is one of the first `len` and no byte
+            // before it is NUL, so it is readable by the caller's contract.
+            unsafe {
+                let size = (0..limit)
+                    .position(|index| *content.add(index) == 0)
+                    .unwrap_or(limit);
+                std::slice::from_raw_parts(content, size)
+            }
+        } else {
+            // SAFETY: without a length, NUL-terminated by the contract.
+            unsafe { CStr::from_ptr(content.cast()) }.to_bytes()
+        };
+        let here = here!("xmlSecNodeSetContentLen");
+        if set_markup(node, content) {
+            return 0;
+        }
+        // SAFETY: the node the caller edits.
+        unsafe { errors::xml_failed_at(here, node, c"xmlNodeSetContentLen") };
+        -1
+    })
+}
+
+/// `xmlSecNodeAddContent`: appends `content` to the content of `node` as
+/// plain text, references in it included, as libxml2's `xmlNodeAddContent`
+/// does; null or empty content changes nothing.
+///
+/// # Safety
+/// `content` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecNodeAddContent(
+    node: *mut XmlNode,
+    content: *const u8,
+) -> c_int {
+    contain(-1, || {
+        check!(!node.is_null(), "xmlSecNodeAddContent", c"node != NULL", -1);
+        if content.is_null() {
+            return 0;
+        }
+        let here = here!("xmlSecNodeAddContent");
+        // SAFETY: NUL-terminated by the caller's contract.
+        let added = match unsafe { c_text(content) } {
+            Some("") => true,
+            Some(text) => nodes::add_content(node, text).is_ok(),
+            None => false,
+        };
+        if added {
+            return 0;
+        }
+        // SAFETY: the node the caller edits.
+        unsafe { errors::xml_failed_at(here, node, c"xmlNodeAddContent") };
+        -1
+    })
+}
+
+/// Replaces the content of `node` with `content` as libxml2's
+/// `xmlNodeSetContent` reads it: markup for an element or attribute, plain
+/// text for a leaf. False, with the content kept, for bytes that are not
+/// UTF-8, a reference this tree cannot hold or a node it cannot edit.
+fn set_markup(node: *mut XmlNode, content: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(content) else {
+        return false;
+    };
+    if !matches!(nodes::kind(node), XML_ELEMENT_NODE | XML_ATTRIBUTE_NODE) {
+        return nodes::set_content(node, text).is_ok();
+    }
+    xml_sec::xml_input::lexical::decode_references(text)
+        .is_ok_and(|text| nodes::set_content(node, &text).is_ok())
 }
 
 /// `xmlNodeSetContent(node, content)` for a function that returns a status:

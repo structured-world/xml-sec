@@ -1039,8 +1039,8 @@ pub(crate) unsafe extern "C" fn xmlSecKeySetName(key: *mut XmlSecKey, name: *con
 }
 
 /// `xmlSecKeySetNameEx`: replaces the key's name with the `name_size` bytes
-/// of `name` (a terminating NUL among them is left out), or none for an
-/// empty name. A NUL inside the name is refused: the name is an identity
+/// of `name` (a terminating NUL among them is left out), or none for a null
+/// `name`; one of no bytes is an empty name. A NUL inside the name is refused: the name is an identity
 /// that store lookups compare as a NUL-terminated string.
 ///
 /// # Safety
@@ -1058,7 +1058,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeySetNameEx(
         // before the old name is released: `name` may point into it.
         unsafe {
             let owned = &mut *key;
-            let copy = if name.is_null() || name_size == 0 {
+            let copy = if name.is_null() {
                 std::ptr::null_mut()
             } else {
                 let mut bytes = std::slice::from_raw_parts(name, name_size);

@@ -5,15 +5,16 @@
 //! under its algorithm, key and HMAC rules.
 
 use std::cell::Cell;
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_uint, c_void};
 use std::sync::Arc;
 
 use super::errors::{self, Here};
 
 use xml_sec::policy::{
-    DecryptionPolicy, EncryptionPolicy, ResourcePolicy, SigningPolicy, VerificationPolicy,
+    DecryptionPolicy, EncryptionPolicy, LibxmlsecContextLimits, ResourcePolicy, SigningPolicy,
+    VerificationPolicy,
 };
-use xml_sec::xmldsig::UriTypeSet;
+use xml_sec::xmldsig::{ExternalUriLocation, UriTypeSet};
 
 /// The current verification snapshot; `None` when it cannot be compiled.
 pub(crate) fn verification() -> Option<Arc<VerificationPolicy>> {
@@ -181,6 +182,37 @@ impl<'a> OperationPolicy<'a> {
     /// key it reads.
     pub(crate) fn key_info_references(self) -> UriTypeSet {
         self.uris().key_info_references
+    }
+}
+
+/// The limits a context starts with. They only narrow the pinned policy, as
+/// [`narrow`] applies them, and the caller sets its own.
+pub(crate) const CONTEXT_LIMITS: LibxmlsecContextLimits = LibxmlsecContextLimits::INITIAL;
+
+/// The `xmlSecTransformUriType` mask of the URI classes a context starts with.
+pub(crate) const CONTEXT_URIS: c_uint = {
+    let uris = CONTEXT_LIMITS.uris;
+    let mut mask = 0;
+    if uris.allows_empty() {
+        mask |= 0x0001; // xmlSecTransformUriTypeEmpty
+    }
+    if uris.allows_same_document() {
+        mask |= 0x0002; // xmlSecTransformUriTypeSameDocument
+    }
+    if uris.allows_location(ExternalUriLocation::Local) {
+        mask |= 0x0004; // xmlSecTransformUriTypeLocal
+    }
+    if uris.allows_location(ExternalUriLocation::Remote) {
+        mask |= 0x0008; // xmlSecTransformUriTypeRemote
+    }
+    mask
+};
+
+/// Narrows the policy's `limit` to `own`, a context's own value of it: zero
+/// sets none, and a larger one never widens the policy.
+pub(crate) fn narrow(limit: &mut usize, own: usize) {
+    if own != 0 {
+        *limit = (*limit).min(own);
     }
 }
 

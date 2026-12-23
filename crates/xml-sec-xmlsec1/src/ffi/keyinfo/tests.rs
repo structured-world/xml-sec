@@ -606,6 +606,109 @@ fn the_contexts_key_info_children_only_narrow_the_policy_limit() {
     }
 }
 
+/// The status of reading [`X509_DATA_OF_THREE`] with `ctx` and the first
+/// reason it reports, if any.
+///
+/// # Safety
+/// `ctx` is a reading context that enables `X509Data`.
+unsafe fn read_x509_children(
+    ctx: *mut super::XmlSecKeyInfoCtx,
+) -> (std::ffi::c_int, Option<std::ffi::c_int>) {
+    // SAFETY: by the caller's contract.
+    let (read, reasons) = unsafe { read_reported(X509_DATA_OF_THREE, ctx) };
+    (read, reasons.first().copied())
+}
+
+/// [`read_x509_children`] of a read the limit refuses.
+const OVER_X509_LIMIT: (std::ffi::c_int, Option<std::ffi::c_int>) =
+    (-1, Some(errors::R_MAX_X509DATA_CHILDREN));
+
+/// An `X509Data` of three children no schema of this library knows.
+const X509_DATA_OF_THREE: &str = "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
+    <a xmlns=\"urn:test\"/><b xmlns=\"urn:test\"/><c xmlns=\"urn:test\"/></X509Data></KeyInfo>";
+
+/// A reading context of `mngr` that enables `X509Data`.
+///
+/// # Safety
+/// `mngr` is a keys manager; the caller destroys the context.
+unsafe fn x509_context(
+    mngr: *mut crate::ffi::keysmngr::XmlSecKeysMngr,
+) -> *mut super::XmlSecKeyInfoCtx {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let ctx = xmlSecKeyInfoCtxCreate(mngr);
+        let enabled = &raw mut (*ctx).enabled_key_data;
+        let klass = crate::ffi::x509::x509_data();
+        assert_eq!(xmlSecPtrListAdd(enabled, klass.cast_mut().cast()), 0);
+        ctx
+    }
+}
+
+#[test]
+fn a_read_reaches_at_most_the_contexts_x509_data_children() {
+    // Every X509Data child counts, known or not, against the context's
+    // maxX509DataChildren (10 initially); a read of exactly the limit passes
+    // it, zero lifts it, and a copy of the preferences carries it.
+    own_process();
+    // SAFETY: a manager and contexts created and destroyed here.
+    unsafe {
+        assert_eq!(xmlSecKeyDataIdsInit(), 0);
+        let mngr = xmlSecKeysMngrCreate();
+        assert_eq!(crate::ffi::x509::load::keys_mngr_init(mngr.cast()), 0);
+        let ctx = x509_context(mngr);
+        assert_eq!((*ctx).max_x509_data_children, 10);
+        assert_eq!(read_x509_children(ctx), (0, None));
+        (*ctx).max_x509_data_children = 3;
+        assert_eq!(read_x509_children(ctx), (0, None), "the limit itself");
+        (*ctx).max_x509_data_children = 2;
+        assert_eq!(read_x509_children(ctx), OVER_X509_LIMIT);
+        let copy = xmlSecKeyInfoCtxCreate(mngr);
+        assert_eq!(super::xmlSecKeyInfoCtxCopyUserPref(copy, ctx), 0);
+        assert_eq!((*copy).max_x509_data_children, 2);
+        (*ctx).max_x509_data_children = 0;
+        assert_eq!(read_x509_children(ctx), (0, None));
+        xmlSecKeyInfoCtxDestroy(copy);
+        xmlSecKeyInfoCtxDestroy(ctx);
+        xmlSecKeysMngrDestroy(mngr);
+    }
+}
+
+#[test]
+fn the_contexts_x509_data_children_only_narrow_the_policy_limit() {
+    // A deployment that narrows max_x509_data_children binds every C read:
+    // neither the context's initial 10 nor a zero reaches past the compiled
+    // policy, while a smaller context value still narrows it.
+    own_process();
+    // SAFETY: a manager and a context created and destroyed here.
+    unsafe {
+        assert_eq!(xmlSecKeyDataIdsInit(), 0);
+        let mngr = xmlSecKeysMngrCreate();
+        assert_eq!(crate::ffi::x509::load::keys_mngr_init(mngr.cast()), 0);
+        let ctx = x509_context(mngr);
+        for (policy_limit, own, refused) in [
+            (2, 10, true),
+            (2, 0, true),
+            (3, 0, false),
+            (3, 10, false),
+            (3, 2, true),
+        ] {
+            policy::republish(
+                |verification| verification.resources.max_x509_data_children = policy_limit,
+                |_| {},
+            )
+            .expect("the library policy compiles");
+            (*ctx).max_x509_data_children = own;
+            assert_eq!(
+                read_x509_children(ctx),
+                if refused { OVER_X509_LIMIT } else { (0, None) },
+                "policy {policy_limit}, context {own}"
+            );
+        }
+        xmlSecKeyInfoCtxDestroy(ctx);
+        xmlSecKeysMngrDestroy(mngr);
+    }
+}
+
 #[test]
 fn an_encrypted_key_after_the_key_has_its_value_is_skipped() {
     // An earlier EncryptedKey in the same KeyInfo already gave the key its

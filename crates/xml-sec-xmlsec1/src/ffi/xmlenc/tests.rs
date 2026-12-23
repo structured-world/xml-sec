@@ -980,6 +980,121 @@ fn a_wrapped_key_is_recovered_on_the_signing_side() {
 }
 
 #[test]
+fn an_encrypted_key_read_on_its_own_takes_the_operation_of_its_key_info() {
+    // xmlSecEncCtxEncryptedKeyXmlRead called directly takes the operation
+    // from the KeyInfo context: a fresh context decrypts, one left on
+    // another operation by an earlier use does not wrap the ciphertext, and
+    // a KeyInfo context without an operation is refused. A ciphertext is
+    // recovered for a key that signs or encrypts too, as in a KeyInfo.
+    own_process();
+    let secret = [0x7e_u8; 16];
+    // SAFETY: the library, a document, keys and contexts set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let (wrapped, _) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &secret);
+        let doc = parsed(&format!(
+            "{}{wrapped}{}",
+            concat!(
+                "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+                "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
+                "<CipherData><CipherValue>",
+            ),
+            "</CipherValue></CipherData></EncryptedKey>"
+        ));
+        for (stale, operation, recovered) in [
+            (0, crate::ffi::transforms::OPERATION_DECRYPT, true),
+            (
+                crate::ffi::transforms::OPERATION_ENCRYPT,
+                crate::ffi::transforms::OPERATION_VERIFY,
+                true,
+            ),
+            (0, crate::ffi::transforms::OPERATION_SIGN, true),
+            (0, crate::ffi::transforms::OPERATION_ENCRYPT, true),
+            (crate::ffi::transforms::OPERATION_DECRYPT, 0, false),
+        ] {
+            let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+            (*ctx).mode = MODE_ENCRYPTED_KEY;
+            (*ctx).operation = stale;
+            (*ctx).enc_key = aes_key();
+            let read = crate::ffi::keyinfo::xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+            (*read).operation = operation;
+            (*read).key_req.key_id = symkeys::aes();
+            let key = xmlSecKeyCreate();
+            let (status, reasons) = reported(|| {
+                encrypted_key::xmlSecEncCtxEncryptedKeyXmlRead(
+                    ctx,
+                    xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
+                    key,
+                    read,
+                )
+            });
+            let case = format!("{stale} then {operation}: {reasons:?}");
+            let value = crate::ffi::keys::xmlSecKeyGetValue(key);
+            if recovered {
+                assert_eq!(status, 0, "{case}");
+                assert!(!value.is_null(), "{case}");
+                let buffer = crate::ffi::keysdata::xmlSecKeyDataBinaryValueGetBuffer(value);
+                assert_eq!(
+                    std::slice::from_raw_parts(
+                        xmlSecBufferGetData(buffer),
+                        xmlSecBufferGetSize(buffer)
+                    ),
+                    secret,
+                    "{case}"
+                );
+            } else {
+                assert_eq!(status, -1, "{case}");
+                assert!(value.is_null(), "{case}");
+            }
+            crate::ffi::keys::xmlSecKeyDestroy(key);
+            crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(read);
+            xmlSecEncCtxDestroy(ctx);
+        }
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
+#[test]
+fn a_key_info_that_cannot_be_written_leaves_the_result_unplaced() {
+    // The KeyInfo is written before the cipher value, as libxmlsec1 master
+    // orders them: when no key wraps the content key, the context does not
+    // claim its result went into the document.
+    own_process();
+    // SAFETY: the library, a document and a context set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+            "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
+            "<CipherData><CipherValue/></CipherData></EncryptedKey></KeyInfo>",
+            "<CipherData><CipherValue/></CipherData></EncryptedData>"
+        ));
+        let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        (*ctx).enc_key = aes_key();
+        let (status, reasons) = reported(|| {
+            xmlSecEncCtxBinaryEncrypt(
+                ctx,
+                xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
+                b"content".as_ptr(),
+                7,
+            )
+        });
+        assert_eq!(status, -1, "{reasons:?}");
+        assert!(!(*ctx).result.is_null(), "the content was encrypted");
+        assert_eq!((*ctx).result_replaced, 0, "{reasons:?}");
+        xmlSecEncCtxDestroy(ctx);
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
+#[test]
 fn a_nested_key_reference_takes_the_policy_of_the_operation_its_key_serves() {
     // The KeyInfo of an EncryptedKey is read to decrypt that key, but for the
     // operation the outermost read serves: under a verification its
@@ -1049,6 +1164,99 @@ fn a_nested_key_reference_takes_the_policy_of_the_operation_its_key_serves() {
             );
             crate::ffi::keys::xmlSecKeyDestroy(key);
             crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(read);
+        }
+        xmlSecKeysMngrDestroy(mngr);
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
+#[test]
+fn an_encrypted_key_read_on_its_own_takes_the_policy_of_the_operation_its_key_serves() {
+    // As above for xmlSecEncCtxEncryptedKeyXmlRead called directly, whose
+    // KeyInfo context no read has pinned: its operation, not the decryption
+    // recovering the key, governs the EncryptedKey's own RetrievalMethod. An
+    // earlier decryption refused on the same context leaves nothing behind
+    // for a verification.
+    own_process();
+    // SAFETY: the library, documents, contexts, keys and a manager set up
+    // and released here, on this thread alone.
+    unsafe {
+        start_up();
+        let (wrapped, _) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x11; 16]);
+        crate::ffi::policy::republish(
+            |verification| {
+                verification.uris.retrieval_methods = xml_sec::xmldsig::UriTypeSet::SAME_DOCUMENT;
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        xml_sec_libxml2::policy::republish_encryption(
+            |_| {},
+            |decryption| decryption.uris.retrieval_methods = xml_sec::xmldsig::UriTypeSet::ALL,
+        )
+        .expect("the library policy compiles");
+        let doc = parsed(&format!(
+            "{}{wrapped}{}",
+            concat!(
+                "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+                "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
+                "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+                "<RetrievalMethod URI=\"http://example.com/kek\" ",
+                "Type=\"http://www.w3.org/2001/04/xmlenc#EncryptedKey\"/></KeyInfo>",
+                "<CipherData><CipherValue>",
+            ),
+            "</CipherValue></CipherData></EncryptedKey>"
+        ));
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+        let mngr = xmlSecKeysMngrCreate();
+        (*mngr).get_key = Some(crate::ffi::keysmngr::xmlSecKeysMngrGetKey);
+        for (earlier, operation, refused) in [
+            (None, crate::ffi::transforms::OPERATION_VERIFY, true),
+            (
+                Some(crate::ffi::transforms::OPERATION_DECRYPT),
+                crate::ffi::transforms::OPERATION_VERIFY,
+                true,
+            ),
+            (None, crate::ffi::transforms::OPERATION_DECRYPT, false),
+        ] {
+            serve_by_uri(vec![("http://example.com/kek", b"<kek/>".to_vec())]);
+            let ctx = xmlSecEncCtxCreate(mngr);
+            (*ctx).mode = MODE_ENCRYPTED_KEY;
+            (*ctx).key_info_read_ctx.retrieval_method_ctx.enabled_uris = 0xFFFF;
+            let read_as = |operation, node| {
+                let read = crate::ffi::keyinfo::xmlSecKeyInfoCtxCreate(mngr);
+                (*read).operation = operation;
+                (*read).key_req.key_id = symkeys::hmac();
+                let key = xmlSecKeyCreate();
+                let (_, reasons) = reported(|| {
+                    encrypted_key::xmlSecEncCtxEncryptedKeyXmlRead(ctx, node, key, read)
+                });
+                assert!(crate::ffi::keys::xmlSecKeyGetValue(key).is_null());
+                crate::ffi::keys::xmlSecKeyDestroy(key);
+                crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(read);
+                reasons
+            };
+            if let Some(earlier) = earlier {
+                // Refused for its missing node, before anything is read.
+                assert_eq!(
+                    read_as(earlier, std::ptr::null_mut()),
+                    [crate::ffi::errors::R_ASSERTION]
+                );
+            }
+            let reasons = read_as(operation, root);
+            let case = format!("{earlier:?} then {operation}: {reasons:?}");
+            assert_eq!(
+                reasons.contains(&crate::ffi::errors::R_INVALID_URI_TYPE),
+                refused,
+                "{case}"
+            );
+            assert_eq!(
+                OPENS.load(std::sync::atomic::Ordering::Relaxed),
+                usize::from(!refused),
+                "{case}"
+            );
+            xmlSecEncCtxDestroy(ctx);
         }
         xmlSecKeysMngrDestroy(mngr);
         xsFreeDoc(doc.cast());
@@ -3225,6 +3433,58 @@ fn a_listing_runs_no_stylesheet_of_the_ciphertext_reference() {
 }
 
 #[test]
+fn a_ciphertext_reference_is_listed_under_the_decryption_policys_transform_limit() {
+    // Decryption alone reads a CipherReference, so its transform limit
+    // decides, whatever verification allows, narrower or wider.
+    own_process();
+    // SAFETY: the library, document and context set up and released here, on
+    // this thread alone.
+    unsafe {
+        start_up();
+        let doc = parsed(concat!(
+            "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+            "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#aes128-cbc\"/>",
+            "<CipherData><CipherReference URI=\"test:cipher\">",
+            "<Transforms xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\">",
+            "<ds:Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#base64\"/>",
+            "<ds:Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#base64\"/>",
+            "</Transforms></CipherReference></CipherData></EncryptedData>"
+        ));
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+        for (verification, decryption, listed) in [(1, 2, 0), (2, 1, -1)] {
+            crate::ffi::policy::republish(
+                |policy| policy.resources.max_transforms_per_reference = verification,
+                |_| {},
+            )
+            .expect("the library policy compiles");
+            xml_sec_libxml2::policy::republish_encryption(
+                |_| {},
+                |policy| policy.resources.max_transforms_per_reference = decryption,
+            )
+            .expect("the library policy compiles");
+            let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+            assert!(!ctx.is_null(), "the encryption context is created");
+            (*ctx).enc_key = aes_key();
+            (*ctx).transform_ctx.enabled_uris = 0xFFFF;
+            let mut entries: Vec<crate::ffi::resources::tests::Entry> = Vec::new();
+            assert_eq!(
+                crate::ffi::resources::xsEncCtxListResources(
+                    ctx,
+                    root,
+                    Some(crate::ffi::resources::tests::collect),
+                    (&raw mut entries).cast(),
+                ),
+                listed,
+                "verification {verification}, decryption {decryption}"
+            );
+            xmlSecEncCtxDestroy(ctx);
+        }
+        xsFreeDoc(doc);
+        shut_down();
+    }
+}
+
+#[test]
 fn added_bytes_are_held_to_the_enabled_uri_types() {
     // A context that enables no remote URI refuses the reference whether its
     // bytes come from the callbacks or were added, and so does its listing.
@@ -4165,6 +4425,54 @@ fn failure_strings_are_libxmlsec1s() {
     assert_eq!(failure_string(FAILURE_KEY_NOT_FOUND), c"KEY-NOT-FOUND");
     assert_eq!(failure_string(FAILURE_UNKNOWN), c"UNKNOWN");
     assert_eq!(failure_string(7), c"UNKNOWN");
+}
+
+#[test]
+fn a_dump_is_titled_by_the_operation_the_context_ran() {
+    // A context that has run neither operation is no decryption context.
+    use crate::ffi::transforms::{OPERATION_DECRYPT, OPERATION_ENCRYPT};
+    // SAFETY: a context created and released here.
+    unsafe {
+        let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        for (mode, operation, expected) in [
+            (
+                MODE_ENCRYPTED_DATA,
+                OPERATION_ENCRYPT,
+                ("DATA ENCRYPTION CONTEXT", "DataEncryptionContext"),
+            ),
+            (
+                MODE_ENCRYPTED_DATA,
+                OPERATION_DECRYPT,
+                ("DATA DECRYPTION CONTEXT", "DataDecryptionContext"),
+            ),
+            (
+                MODE_ENCRYPTED_DATA,
+                0,
+                ("DATA UNKNOWN CONTEXT", "DataUnknownContext"),
+            ),
+            (
+                MODE_ENCRYPTED_KEY,
+                OPERATION_ENCRYPT,
+                ("KEY ENCRYPTION CONTEXT", "KeyEncryptionContext"),
+            ),
+            (
+                MODE_ENCRYPTED_KEY,
+                OPERATION_DECRYPT,
+                ("KEY DECRYPTION CONTEXT", "KeyDecryptionContext"),
+            ),
+            (
+                MODE_ENCRYPTED_KEY,
+                0,
+                ("KEY UNKNOWN CONTEXT", "KeyUnknownContext"),
+            ),
+        ] {
+            (*ctx).mode = mode;
+            (*ctx).operation = operation;
+            assert_eq!(super::titles(&*ctx), expected);
+        }
+        (*ctx).operation = 0;
+        xmlSecEncCtxDestroy(ctx);
+    }
 }
 
 #[test]
