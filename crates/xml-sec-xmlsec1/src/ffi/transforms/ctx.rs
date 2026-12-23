@@ -200,6 +200,12 @@ impl ReadScope {
     /// The bound `limit` sets on reading: the side's own, or, while the side
     /// is unknown, the largest any side allows. The run holds the chain to
     /// the limit of the side it turns out to serve.
+    ///
+    /// Verification's limit would refuse here a chain its caller goes on to
+    /// sign within signing's limits. A chain that turns out to verify has
+    /// spent on reading at most what the policy grants another operation, and
+    /// more than its own only where the two differ. Signature, encryption and
+    /// `KeyInfo` contexts name their side before they read.
     pub(crate) fn bound(&self, limit: impl Fn(&xml_sec::policy::ResourcePolicy) -> usize) -> usize {
         use policy::Side;
         let of = |side| limit(self.pinned.of(side).resources());

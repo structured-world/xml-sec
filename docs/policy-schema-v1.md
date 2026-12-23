@@ -330,3 +330,18 @@ watcher, key loading or implicit provider selection occurs.
 `diff` classifies effective changes; a successful command does not mean every
 change is restrictive. Inspect the classifications and authenticate any approved
 relaxation before applying a replacement. See the [deployment runbook](deployment.md).
+
+## Documents Across Builds
+
+Version 1 gains fields as the typed policy gains settings, without a new schema
+version. A build reads a document only if it knows every field in it: an older
+build refuses a field added later, because it cannot enforce the setting, and
+publishes nothing. A document that names only fields the older build knows is
+read by both.
+
+The effective output names every setting of the build that wrote it, so an older
+build refuses it when the newer one added a setting, even if the source document
+does not mention it. It is a report and a round trip for that build, not an
+interchange format between builds. Deploy and keep the source document, and
+compile it with each build; before rolling a build back, check with `policy
+check` of the older build that it reads the source document.

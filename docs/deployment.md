@@ -94,4 +94,7 @@ resource bytes, so they can go to the audit log as they are; see the
 Rollback is a replacement with the earlier configuration: it is published as the
 next revision with the earlier digest. The store keeps no history; applications
 own rollback storage, redaction and correlation, and never log passwords,
-private key material, recovered plaintext or raw token errors.
+private key material, recovered plaintext or raw token errors. Store the source
+document for rollback, not the effective output: an older build refuses an
+effective output that names a setting it does not have
+([documents across builds](policy-schema-v1.md#documents-across-builds)).

@@ -42,7 +42,11 @@ has. The clean C API follows its crate version.
 
 The binary interface of `xmlsec1-rs` is not stable yet: it follows the struct
 layouts of libxmlsec1's development branch, and they change under the same
-SONAME. Recompile programs with the headers of the version they run with.
+SONAME and the same reported version. Compile a program with the headers
+installed with the library it runs with, and recompile it whenever that library
+is replaced by another build, even one reporting the same version: a program
+allocates context structs and reads their fields itself, so with the headers of
+another build their size and field offsets can be wrong.
 
 ## Next to Upstream libxmlsec1
 
