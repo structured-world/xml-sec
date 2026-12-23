@@ -18,6 +18,7 @@
 #include <xmlsec/io.h>
 #include <xmlsec/keys.h>
 #include <xmlsec/keysmngr.h>
+#include <xmlsec/membuf.h>
 #include <xmlsec/templates.h>
 #include <xmlsec/transforms.h>
 #include <xmlsec/xmldsig.h>
@@ -595,6 +596,82 @@ static void limits(const char *label, xmlSecSize references_limit, xmlSecSize tr
     xmlSecDSigCtxDestroy(ctx);
     xsFreeDoc(doc);
 }
+
+/* Whether both libraries print `line` of a dump. The transform contexts are
+ * not compared where they hold what running them leaves: libxmlsec1 marks
+ * them finished and appends its Base64 and buffer transforms, the library's
+ * core signs and verifies without running them. */
+static int comparable(const char *line) {
+    return strstr(line, "TRANSFORMS CTX (status=") == NULL &&
+           strstr(line, "<TransformCtx status=") == NULL && strstr(line, "base64") == NULL &&
+           strstr(line, "membuf-transform") == NULL;
+}
+
+/* Both debug dumps of `ctx`, its references' included, but for the lines
+ * that are not comparable. */
+static void debug_dumps(const char *label, xmlSecDSigCtxPtr ctx) {
+    char line[1024];
+    FILE *file = tmpfile();
+    printf("%s\n", label);
+    if (file == NULL) {
+        printf("  no temporary file\n");
+        return;
+    }
+    xmlSecDSigCtxDebugDump(ctx, file);
+    xmlSecDSigCtxDebugXmlDump(ctx, file);
+    rewind(file);
+    while (fgets(line, sizeof(line), file) != NULL) {
+        if (comparable(line)) {
+            fputs(line, stdout);
+        }
+    }
+    fclose(file);
+}
+
+/* The dumps of a transform without a URI and of a list of transforms. */
+static void transform_dumps(void) {
+    xmlSecTransformPtr transform = xmlSecTransformCreate(xmlSecTransformMemBufId);
+    xmlSecDSigCtxPtr ctx = xmlSecDSigCtxCreate(NULL);
+    printf("transform dumps\n");
+    xmlSecTransformDebugDump(transform, stdout);
+    xmlSecTransformDebugXmlDump(transform, stdout);
+    xmlSecTransformDestroy(transform);
+    xmlSecDSigCtxEnableReferenceTransform(ctx, xmlSecTransformExclC14NId);
+    xmlSecDSigCtxEnableReferenceTransform(ctx, xmlSecTransformSha256Id);
+    xmlSecTransformIdListDebugDump(ctx->enabledReferenceTransforms, stdout);
+    xmlSecTransformIdListDebugXmlDump(ctx->enabledReferenceTransforms, stdout);
+    xmlSecDSigCtxDestroy(ctx);
+}
+
+/* The debug dumps of a context that ran nothing, with a reference context of
+ * it, of one that signed and of one that verified, both keeping their
+ * buffers. */
+static void dumps(void) {
+    xmlDocPtr doc = signed_template(xmlSecTransformHmacSha256Id);
+    xmlSecDSigCtxPtr ctx = xmlSecDSigCtxCreate(NULL);
+    xmlSecDSigReferenceCtxPtr reference =
+        xmlSecDSigReferenceCtxCreate(ctx, xmlSecDSigReferenceOriginSignedInfo);
+    debug_dumps("dump of an unused context", ctx);
+    xmlSecDSigReferenceCtxDebugDump(reference, stdout);
+    xmlSecDSigReferenceCtxDebugXmlDump(reference, stdout);
+    xmlSecDSigReferenceCtxDestroy(reference);
+    xmlSecDSigCtxDestroy(ctx);
+
+    ctx = xmlSecDSigCtxCreate(NULL);
+    ctx->flags = XMLSEC_DSIG_FLAGS_STORE_SIGNATURE | XMLSEC_DSIG_FLAGS_STORE_SIGNEDINFO_REFERENCES;
+    ctx->signKey = hmac_key();
+    printf("  sign: %d\n", xmlSecDSigCtxSign(ctx, signature_of(doc)));
+    debug_dumps("dump of a signing context", ctx);
+    xmlSecDSigCtxDestroy(ctx);
+
+    ctx = xmlSecDSigCtxCreate(NULL);
+    ctx->flags = XMLSEC_DSIG_FLAGS_STORE_SIGNATURE | XMLSEC_DSIG_FLAGS_STORE_SIGNEDINFO_REFERENCES;
+    ctx->signKey = hmac_key();
+    printf("  verify: %d\n", xmlSecDSigCtxVerify(ctx, signature_of(doc)));
+    debug_dumps("dump of a verifying context", ctx);
+    xmlSecDSigCtxDestroy(ctx);
+    xsFreeDoc(doc);
+}
 #endif
 
 int main(void) {
@@ -657,6 +734,9 @@ int main(void) {
     limits("limits lifted", 0, 0);
     limits("references limit exceeded", 1, 2);
     limits("transforms limit exceeded", 2, 1);
+    /* master prints the limits and names a context that ran nothing. */
+    dumps();
+    transform_dumps();
     XS_MASTER_END();
 #endif
 

@@ -153,6 +153,19 @@ be accepted even when every cryptographic signature is valid.
   13.2.4.4), in the C library as in a chain read from XML. libxmlsec1 accepts
   any transform or none after it and passes its output on; this library
   refuses such a chain, the historical output included.
+- The enveloped-signature transform has no separate refusal for a `Transform`
+  node without a document. libxmlsec1 master added one because a detached
+  libxml2 subtree has a null document, which would match any other null
+  document. Here every node belongs to a document, an unlinked one included,
+  and the handle of a freed node is refused, so the case cannot arise. Input
+  from another document is refused in both.
+- A signature is made and checked by the Rust core, not by running the
+  transform contexts of the C library. After `xmlSecDSigCtxSign` or
+  `xmlSecDSigCtxVerify`, the `transformCtx` of the signature context and of its
+  references lists the transforms as they were read and stays in
+  `xmlSecTransformStatusNone`. libxmlsec1 leaves it finished, with the Base64
+  and buffer transforms it appended. The debug dumps show the difference; read
+  the outcome from the `status` of the signature and reference contexts.
 - The C library writes an RSA key's `PrivateExponent` and a DSA key's `X` under
   a private-key request and reads them back only in a `KeyInfo` outside any
   operation (a context whose `operation` is `xmlSecTransformOperationNone`), as

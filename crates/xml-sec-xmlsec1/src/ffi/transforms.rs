@@ -606,7 +606,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdListDebugXmlDump(
             let name = xml_text(&unsafe { klass_text(klass.name) });
             text.push_str("<TransformId name=\"");
             text.push_str(&name);
-            text.push_str("\" />");
+            text.push_str("\" />\n");
         }
         text.push_str("</TransformIdsList>\n");
         // SAFETY: `output` is a live stream.
@@ -1310,20 +1310,12 @@ pub(crate) unsafe extern "C" fn xmlSecTransformDebugXmlDump(
             "xmlSecTransformDebugXmlDump",
             c"output != NULL",
         );
-        // SAFETY: klass strings are NUL-terminated; `output` is live. A null
-        // string prints nothing, as libxmlsec1's string printer does.
+        // SAFETY: klass strings are NUL-terminated; `output` is live.
         unsafe {
-            let shown = |text: *const u8| {
-                if text.is_null() {
-                    String::new()
-                } else {
-                    xml_text(&klass_text(text))
-                }
-            };
             let text = format!(
                 "<Transform name=\"{}\" href=\"{}\" />\n",
-                shown(klass.name),
-                shown(klass.href)
+                xml_text(&klass_text(klass.name)),
+                xml_text(&klass_text(klass.href))
             );
             write_stream(output, &text);
         }

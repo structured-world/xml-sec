@@ -30,8 +30,8 @@ use super::transforms::ctx::{
     xmlSecTransformCtxDebugXmlDump, xmlSecTransformCtxFinalize, xmlSecTransformCtxInitialize,
 };
 use super::transforms::{
-    OPERATION_SIGN, XmlSecTransform, XmlSecTransformKlass, xmlSecTransformDebugDump,
-    xmlSecTransformDebugXmlDump, xmlSecTransformIdListGetKlass,
+    OPERATION_SIGN, OPERATION_VERIFY, XmlSecTransform, XmlSecTransformKlass,
+    xmlSecTransformDebugDump, xmlSecTransformDebugXmlDump, xmlSecTransformIdListGetKlass,
 };
 use super::tree::XmlNode;
 use super::xmltree::xmlSecPrintXmlString;
@@ -571,6 +571,19 @@ unsafe fn text_of(text: *const u8) -> std::borrow::Cow<'static, str> {
         .into()
 }
 
+/// The text title and the XML element a signature context's dumps carry for
+/// the operation it ran.
+const fn titles(operation: c_int) -> (&'static str, &'static str) {
+    match operation {
+        OPERATION_SIGN => ("SIGNATURE CONTEXT", "SignatureContext"),
+        OPERATION_VERIFY => ("VERIFICATION CONTEXT", "VerificationContext"),
+        _ => UNKNOWN_TITLES,
+    }
+}
+
+/// The titles of a context, or of its reference, that ran neither operation.
+const UNKNOWN_TITLES: (&str, &str) = ("UNKNOWN CONTEXT", "UnknownContext");
+
 /// `xmlSecDSigCtxDebugDump`.
 ///
 /// # Safety
@@ -592,18 +605,11 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxDebugDump(
         // across the dumps of its references, which read it through their
         // own pointer to it.
         unsafe {
-            write_stream(
-                output,
-                if (*ctx).operation == OPERATION_SIGN {
-                    "= SIGNATURE CONTEXT\n"
-                } else {
-                    "= VERIFICATION CONTEXT\n"
-                },
-            );
+            let (title, _) = titles((*ctx).operation);
             write_stream(
                 output,
                 &format!(
-                    "== Status: {}\n== Failure reason: {}\n== flags: 0x{:08x}\n== flags2: 0x{:08x}\n== enabled reference uris: 0x{:08x}\n",
+                    "= {title}\n== Status: {}\n== Failure reason: {}\n== flags: 0x{:08x}\n== flags2: 0x{:08x}\n== enabled reference uris: 0x{:08x}\n",
                     status_string((*ctx).status).to_string_lossy(),
                     failure_string((*ctx).failure_reason).to_string_lossy(),
                     (*ctx).flags,
@@ -686,11 +692,7 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxDebugXmlDump(
         // SAFETY: an initialized context and a live stream, read field by
         // field as in [`xmlSecDSigCtxDebugDump`].
         unsafe {
-            let element = if (*ctx).operation == OPERATION_SIGN {
-                "SignatureContext"
-            } else {
-                "VerificationContext"
-            };
+            let (_, element) = titles((*ctx).operation);
             write_stream(
                 output,
                 &format!(
@@ -999,21 +1001,21 @@ fn dumpable(ctx: *mut XmlSecDSigReferenceCtx, output: *mut c_void, here: errors:
     true
 }
 
-/// The origin's word for the reference dumps.
-fn reference_element(ctx: &XmlSecDSigReferenceCtx) -> (&'static str, &'static str) {
+/// The text title and the XML element a reference context's dumps carry for
+/// the operation its signature context ran.
+fn reference_titles(ctx: &XmlSecDSigReferenceCtx) -> (&'static str, &'static str) {
     // SAFETY: a reference context's parent outlives it while it is dumped.
-    let signing =
-        unsafe { ctx.dsig_ctx.as_ref() }.is_some_and(|dsig| dsig.operation == OPERATION_SIGN);
-    if signing {
-        (
+    let operation = unsafe { ctx.dsig_ctx.as_ref() }.map(|dsig| dsig.operation);
+    match operation {
+        Some(OPERATION_SIGN) => (
             "REFERENCE CALCULATION CONTEXT",
             "ReferenceCalculationContext",
-        )
-    } else {
-        (
+        ),
+        Some(OPERATION_VERIFY) => (
             "REFERENCE VERIFICATION CONTEXT",
             "ReferenceVerificationContext",
-        )
+        ),
+        _ => UNKNOWN_TITLES,
     }
 }
 
@@ -1033,7 +1035,7 @@ pub(crate) unsafe extern "C" fn xmlSecDSigReferenceCtxDebugDump(
         // SAFETY: an initialized context and a live stream.
         unsafe {
             let context = &mut *ctx;
-            let (title, _) = reference_element(context);
+            let (title, _) = reference_titles(context);
             write_stream(
                 output,
                 &format!(
@@ -1087,7 +1089,7 @@ pub(crate) unsafe extern "C" fn xmlSecDSigReferenceCtxDebugXmlDump(
         // SAFETY: an initialized context and a live stream.
         unsafe {
             let context = &mut *ctx;
-            let (_, element) = reference_element(context);
+            let (_, element) = reference_titles(context);
             write_stream(
                 output,
                 &format!(

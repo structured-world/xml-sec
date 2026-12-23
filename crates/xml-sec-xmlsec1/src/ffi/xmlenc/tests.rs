@@ -1057,6 +1057,118 @@ fn an_encrypted_key_read_on_its_own_takes_the_operation_of_its_key_info() {
 }
 
 #[test]
+fn an_encrypted_key_that_yields_no_key_is_refused_or_passed_over() {
+    // Several EncryptedKey elements may carry the key for different
+    // recipients, so one that does not decrypt, or decrypts to nothing, is
+    // passed over without a key unless the KeyInfo context asks to stop
+    // there. A key that decrypts but cannot be read, because no key klass is
+    // required or it is shorter than required, is refused either way.
+    own_process();
+    let stop = encrypted_key::FLAGS_ENCKEY_STOP_ON_FAILED_DECRYPTION;
+    let kw = "http://www.w3.org/2001/04/xmlenc#kw-aes128";
+    let oaep = "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p";
+    // SAFETY: the library, documents, keys and contexts set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let (wrapped, _) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x7e; 16]);
+        let empty = rsa_transported(crate::ffi::transforms::transport::rsa_oaep(), &[]);
+        let mut tampered = wrapped.clone().into_bytes();
+        tampered[0] = if tampered[0] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(tampered).expect("Base64 digits");
+        let aes = symkeys::aes();
+        let none = std::ptr::null();
+        for (case, method, value, flags, key_id, bits, status, reason) in [
+            ("tampered", kw, &tampered, 0, aes, 0, 0, None),
+            (
+                "tampered, stopping",
+                kw,
+                &tampered,
+                stop,
+                aes,
+                0,
+                -1,
+                Some(crate::ffi::errors::R_XMLSEC_FAILED),
+            ),
+            ("empty", oaep, &empty, 0, aes, 0, 0, None),
+            (
+                "empty, stopping",
+                oaep,
+                &empty,
+                stop,
+                aes,
+                0,
+                -1,
+                Some(crate::ffi::errors::R_INVALID_DATA),
+            ),
+            (
+                "no key klass",
+                kw,
+                &wrapped,
+                0,
+                none,
+                0,
+                -1,
+                Some(crate::ffi::errors::R_INVALID_KEY_DATA),
+            ),
+            (
+                "too short a key",
+                kw,
+                &wrapped,
+                0,
+                aes,
+                256,
+                -1,
+                Some(crate::ffi::errors::R_XMLSEC_FAILED),
+            ),
+        ] {
+            let doc = parsed(&format!(
+                "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">\
+                 <EncryptionMethod Algorithm=\"{method}\"/>\
+                 <CipherData><CipherValue>{value}</CipherValue></CipherData></EncryptedKey>"
+            ));
+            let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+            (*ctx).mode = MODE_ENCRYPTED_KEY;
+            (*ctx).enc_key = if method == oaep { rsa_key() } else { aes_key() };
+            let read = crate::ffi::keyinfo::xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+            (*read).operation = crate::ffi::transforms::OPERATION_DECRYPT;
+            (*read).flags |= flags;
+            (*read).key_req.key_id = key_id;
+            (*read).key_req.key_bits_size = bits;
+            let key = xmlSecKeyCreate();
+            let (result, reasons) = reported(|| {
+                encrypted_key::xmlSecEncCtxEncryptedKeyXmlRead(
+                    ctx,
+                    xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
+                    key,
+                    read,
+                )
+            });
+            assert_eq!(result, status, "{case}: {reasons:?}");
+            // The read's own report comes last, above what caused it.
+            if let Some(reason) = reason {
+                assert_eq!(reasons.last(), Some(&reason), "{case}: {reasons:?}");
+            }
+            // Only the empty key's decryption leaves a result, without data.
+            let result = (*ctx).result;
+            assert_eq!(!result.is_null(), value != &tampered, "{case}: {reasons:?}");
+            if value == &empty {
+                assert!(xmlSecBufferGetData(result).is_null(), "{case}");
+            }
+            assert!(
+                crate::ffi::keys::xmlSecKeyGetValue(key).is_null(),
+                "{case}: no key is left behind"
+            );
+            crate::ffi::keys::xmlSecKeyDestroy(key);
+            crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(read);
+            xmlSecEncCtxDestroy(ctx);
+            xsFreeDoc(doc.cast());
+        }
+        shut_down();
+    }
+}
+
+#[test]
 fn a_key_info_that_cannot_be_written_leaves_the_result_unplaced() {
     // The KeyInfo is written before the cipher value, as libxmlsec1 master
     // orders them: when no key wraps the content key, the context does not
@@ -4114,48 +4226,47 @@ fn encryption_reads_its_oaep_label_under_the_encryption_policy() {
 #[cfg(feature = "legacy-algorithms")]
 unsafe extern "C" fn rsa_or_read(node: *mut XmlNode, ctx: *mut XmlSecKeyInfoCtx) -> *mut XmlSecKey {
     if node.is_null() {
-        let pem = include_bytes!("../../../../../tests/fixtures/keys/rsa/rsa-2048-key.pem");
-        // SAFETY: a PEM buffer of the given length; the caller owns the key.
-        return unsafe {
-            crate::ffi::app::key_load_memory(
-                pem.as_ptr(),
-                pem.len(),
-                2,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        }
-        .cast();
+        return rsa_key();
     }
     // SAFETY: the operation's node and read context.
     unsafe { crate::ffi::keysmngr::xmlSecKeysMngrGetKey(node, ctx) }
 }
 
-/// The Base64 `CipherValue` of `secret` transported with RSAES-PKCS1-v1_5 to
-/// the RSA fixture key.
-///
-/// # Safety
-/// The library is started.
-#[cfg(feature = "legacy-algorithms")]
-unsafe fn rsa_1_5_transported(secret: [u8; 16]) -> String {
+/// The RSA fixture key, private; the caller owns it.
+fn rsa_key() -> *mut XmlSecKey {
     let pem = include_bytes!("../../../../../tests/fixtures/keys/rsa/rsa-2048-key.pem");
-    // SAFETY: by the caller's contract; a document, a context and a key
-    // created and released here.
-    unsafe {
-        let key = crate::ffi::app::key_load_memory(
+    // SAFETY: a PEM buffer of the given length.
+    let key = unsafe {
+        crate::ffi::app::key_load_memory(
             pem.as_ptr(),
             pem.len(),
             2,
             std::ptr::null(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-        );
-        assert!(!key.is_null(), "the fixture loads");
+        )
+    };
+    assert!(!key.is_null(), "the fixture loads");
+    key.cast()
+}
+
+/// The Base64 `CipherValue` of `secret` transported by `klass` to the RSA
+/// fixture key.
+///
+/// # Safety
+/// The library is started; `klass` is an RSA key transport klass.
+unsafe fn rsa_transported(
+    klass: *const crate::ffi::transforms::XmlSecTransformKlass,
+    secret: &[u8],
+) -> String {
+    // SAFETY: by the caller's contract; a document, a context and a key
+    // created and released here.
+    unsafe {
+        let key = rsa_key();
         let source = xsNewDoc(c"1.0".as_ptr().cast());
         let tmpl = xmlSecTmplEncDataCreate(
             source,
-            crate::ffi::transforms::transport::rsa_pkcs1(),
+            klass,
             std::ptr::null(),
             std::ptr::null(),
             std::ptr::null(),
@@ -4164,12 +4275,11 @@ unsafe fn rsa_1_5_transported(secret: [u8; 16]) -> String {
         xsDocSetRootElement(source, tmpl);
         let cipher_value = xmlSecTmplEncDataEnsureCipherValue(tmpl);
         let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
-        (*ctx).enc_key = key.cast();
+        (*ctx).enc_key = key;
         assert_eq!(
             xmlSecEncCtxBinaryEncrypt(ctx, tmpl, secret.as_ptr(), secret.len()),
             0
         );
-        (*ctx).enc_key = std::ptr::null_mut();
         xmlSecEncCtxDestroy(ctx);
         let text = xml_sec_libxml2::ffi::tree::xsNodeGetContent(cipher_value.cast());
         let value = std::ffi::CStr::from_ptr(text.cast())
@@ -4177,7 +4287,6 @@ unsafe fn rsa_1_5_transported(secret: [u8; 16]) -> String {
             .into_owned();
         crate::ffi::free(text.cast());
         xsFreeDoc(source);
-        crate::ffi::keys::xmlSecKeyDestroy(key.cast());
         value
     }
 }
@@ -4250,7 +4359,7 @@ fn an_rsa_1_5_key_serves_every_operation_without_showing_its_padding() {
     // here, on this thread alone.
     unsafe {
         start_up();
-        let value = rsa_1_5_transported([0x5a; 16]);
+        let value = rsa_transported(crate::ffi::transforms::transport::rsa_pkcs1(), &[0x5a; 16]);
         // One Base64 digit changed in the middle: a ciphertext below the
         // modulus whose padding the private key rejects.
         let mut tampered = value.clone().into_bytes();
@@ -4359,7 +4468,7 @@ fn content_made_under_an_rsa_1_5_key_decrypts_alike_whatever_its_padding() {
     // released here, on this thread alone.
     unsafe {
         start_up();
-        let value = rsa_1_5_transported([0x5a; 16]);
+        let value = rsa_transported(crate::ffi::transforms::transport::rsa_pkcs1(), &[0x5a; 16]);
         let mut tampered = value.clone().into_bytes();
         let at = tampered.len() / 2;
         tampered[at] = if tampered[at] == b'A' { b'B' } else { b'A' };

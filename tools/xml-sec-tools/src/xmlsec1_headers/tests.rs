@@ -93,6 +93,23 @@ fn the_default_flags_are_documented_as_a_runtime_setting() {
     );
 }
 
+/// The version check compares version numbers, and the struct layouts may
+/// change under the same version, so no shipped header calls a version ABI
+/// compatible.
+#[test]
+fn no_header_promises_binary_compatibility_by_version() {
+    for header in HEADERS {
+        let text = read(&format!("{TARGET}/{header}"));
+        for (number, line) in text.lines().enumerate() {
+            assert!(
+                !line.contains("ABI compatible"),
+                "{header}:{}: {line}",
+                number + 1
+            );
+        }
+    }
+}
+
 /// No shipped header promises that defining a constant while compiling an
 /// application changes a default of the library, a header line upstream adds
 /// later included; every restated line is one the headers have.

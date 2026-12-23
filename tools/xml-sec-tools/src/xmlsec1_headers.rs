@@ -115,10 +115,24 @@ pub(crate) const FIELD_READS: [(&str, &str); 1] = [(
 
 /// Documentation lines of libxmlsec1's headers that do not state what the
 /// library does, with the line that does: it is built once, not by its
-/// consumer, so a define changes no default of it; and a certificate
+/// consumer, so a define changes no default of it; a certificate
 /// verification without a time of its own uses the library policy's
-/// verification time before the system clock.
-pub(crate) const DOC_EDITS: [(&str, &str); 19] = [
+/// verification time before the system clock; and the version check compares
+/// version numbers, while the struct layouts follow libxmlsec1 master, so it
+/// promises no binary compatibility.
+pub(crate) const DOC_EDITS: [(&str, &str); 22] = [
+    (
+        " * @brief Checks if the loaded library version is ABI compatible.",
+        " * @brief Checks if the loaded library version has the caller's major version and is not older.",
+    ),
+    (
+        " * @details Macro. Returns 1 if the loaded xmlsec library version is ABI compatible with",
+        " * @details Macro. Compares version numbers only, not struct layouts: rebuild the caller with the library it runs against. Returns 1 if the loaded xmlsec library version has the major version of, and is not older than,",
+    ),
+    (
+        "    xmlSecCheckVersionABICompatible  /**< the version should be ABI compatible. */",
+        "    xmlSecCheckVersionABICompatible  /**< the major version should match and the version should not be older; struct layouts are not compared. */",
+    ),
     (
         " * changed at compile time or at runtime by setting the flags field of the",
         " * changed at runtime by setting the flags field of the",
