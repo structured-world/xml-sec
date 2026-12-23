@@ -3437,7 +3437,8 @@ fn status_and_failure_strings_are_libxmlsec1s() {
 fn dumped(dump: impl FnOnce(*mut c_void)) -> std::io::Result<String> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("dump");
-    let name = std::ffi::CString::new(path.to_string_lossy().into_owned())?;
+    // The path's own bytes: a Unix temporary directory need not be UTF-8.
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
     // SAFETY: both strings are NUL-terminated.
     let stream = unsafe { libc::fopen(name.as_ptr(), c"wb".as_ptr()) };
     if stream.is_null() {

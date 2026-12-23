@@ -262,16 +262,18 @@ allocation against individual and aggregate compiled resource limits, including
 transient reallocation if a file grows during reading. Verification also charges
 mapped bytes against the budget shared with configured certificate/key material.
 
-Four options narrow the counts one operation reads, spelled as in libxmlsec1:
+Four options set how many elements one operation reads, spelled as in libxmlsec1:
 `--max-references <count>` for the `Reference` elements of a signature,
 `SignedInfo` and its Manifests together (`sign`, `verify`), and
 `--max-transforms`, `--max-key-info-children` and `--max-x509-data-children`
 for the children of one `Transforms`, `KeyInfo` and `X509Data` (also `encrypt`
-and `decrypt`). Without the option, or with `0`, the compatibility profile's own
-limit applies, and a count above it is held to it. This differs from libxmlsec1,
-whose default for each is 10 and whose `0` lifts the limit: a document with more
-than 10 of them is processed here where libxmlsec1 needs the option, and no
-option reaches past the profile.
+and `decrypt`). Without the option the limits on references, transforms and
+`X509Data` children are 10, as in libxmlsec1, and a document with more is
+refused. `KeyInfo` children differ: libxmlsec1 counts them only up to the one
+that yields the key, while here every child is read before a key is selected, so
+without the option the compatibility profile's own limit applies and a document
+for many recipients stays readable. `0` lifts a limit only as far as that
+profile's, and a larger count is held to it; libxmlsec1's `0` sets no limit.
 
 `--url-map` supplies reference data, not external KeyInfo metadata; verification
 permits only same-document RetrievalMethod and KeyInfoReference URIs. Both commands

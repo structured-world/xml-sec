@@ -5821,13 +5821,11 @@ fn validate_resource_options(invocation: &Invocation) -> Result<(), CommandError
 /// The resource limits of the `XmlSecCompatible` profile, set by this
 /// invocation's `--max-key-info-children`, `--max-x509-data-children`,
 /// `--max-references` and `--max-transforms` and narrowed by its
-/// `--xpath-ops-limit`. Zero lifts a limit as libxmlsec1 does, up to the
-/// core's canonical value, which a larger count cannot pass either; without
-/// an option the canonical value stands, not libxmlsec1's default of 10. The
-/// core counts every `KeyInfo` child before it selects a key, where
-/// libxmlsec1 stops at the one that yields it, and the operations limit
-/// bounds the core's own `XPath` evaluation work rather than libxml2's
-/// operations.
+/// `--xpath-ops-limit`. Without its option a count starts where libxmlsec1's
+/// contexts start it, except the `KeyInfo` children. Zero lifts a limit as
+/// libxmlsec1 does, up to the core's canonical value, which a larger count
+/// cannot pass either. The operations limit bounds the core's own `XPath`
+/// evaluation work rather than libxml2's operations.
 #[expect(
     clippy::expect_used,
     reason = "the compatible profile compiles without a grant and every profile has a verification policy"
@@ -5846,36 +5844,47 @@ fn xmlsec_compatibility_resources(invocation: &Invocation) -> xml_sec::policy::R
     .expect("every profile verifies")
     .resources
     .clone();
-    // Validated before the command ran.
-    for (option, limit, ceiling) in [
+    let initial = xml_sec::policy::LibxmlsecContextLimits::INITIAL;
+    for (option, limit, ceiling, unset) in [
         (
             "max-key-info-children",
             &mut resources.max_key_info_children,
+            canonical.max_key_info_children,
+            // Not libxmlsec1's 10: it stops counting at the child that yields
+            // the key, while the core reads every child before it selects one,
+            // so 10 would refuse a document for 11 recipients that libxmlsec1
+            // decrypts with the first.
             canonical.max_key_info_children,
         ),
         (
             "max-x509-data-children",
             &mut resources.max_x509_data_children,
             canonical.max_x509_data_children,
+            initial.x509_data_children,
         ),
         (
             "max-references",
             &mut resources.max_references,
             canonical.max_references,
+            initial.references,
         ),
         (
             "max-transforms",
             &mut resources.max_transforms_per_reference,
             canonical.max_transforms_per_reference,
+            initial.transforms,
         ),
     ] {
-        if let Ok(Some(count)) = count_option(invocation, option) {
-            *limit = if count == 0 {
-                ceiling
-            } else {
-                count.min(ceiling)
-            };
-        }
+        // Validated before the command ran.
+        let count = count_option(invocation, option)
+            .ok()
+            .flatten()
+            .unwrap_or(unset);
+        *limit = if count == 0 {
+            ceiling
+        } else {
+            count.min(ceiling)
+        };
     }
     if let Ok(Some(limit)) = count_option(invocation, "xpath-ops-limit")
         && limit != 0

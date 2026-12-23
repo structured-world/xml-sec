@@ -5,8 +5,10 @@
 //! header (`xs_tree.h`), libxslt's by its security preferences header
 //! (`xs_xslt.h`), the functions that read a file or an external
 //! entity themselves or take a libxml2 parser context ([`NOT_OFFERED`]) are
-//! left out, and the Windows `TSTR` helpers declare the UTF-16 strings the
-//! library takes ([`ABI_EDITS`]). The string
+//! left out, documentation that does not state what the library does is
+//! restated ([`DOC_EDITS`]) or added ([`CALLER_NOTES`]), and the Windows
+//! `TSTR` helpers declare the UTF-16 strings the library takes
+//! ([`ABI_EDITS`]). The string
 //! constants those headers declare (`strings.h`) carry the bytes the oracle
 //! library exports under the same names, read from its shared library; its
 //! `version.h` numbers become the crate's version module and the `Version:`
@@ -211,6 +213,19 @@ pub(crate) const DOC_EDITS: [(&str, &str); 22] = [
     ),
 ];
 
+/// Functions whose headers leave out a condition the caller must meet, with
+/// the comment that states it, put before the declaration.
+pub(crate) const CALLER_NOTES: [(&str, &str); 1] = [(
+    "xmlSecEncCtxEncryptedKeyXmlRead",
+    "/**
+ * @brief Decrypts an &lt;enc:EncryptedKey/&gt; element and reads the key it carries.
+ * @details The operation comes from @p keyInfoCtx, not from @p encCtx: set
+ * keyInfoCtx->operation to the operation the key serves before the call, which
+ * fails while it is #xmlSecTransformOperationNone. Call #xmlSecEncCtxReset
+ * before reading another key with the same @p encCtx.
+ */",
+)];
+
 /// Declarations of libxmlsec1's headers whose types follow the consumer's
 /// `UNICODE` define, with the declaration of the type the library implements.
 /// libxmlsec1 fixes the width of its `TSTR` when it is built, by default with
@@ -231,8 +246,9 @@ pub(crate) const ABI_EDITS: [(&str, &str); 2] = [
 /// `header` with libxml2's includes replaced by one include of the tree
 /// header, every declaration of a [`NOT_OFFERED`] function replaced by a
 /// comment saying so, every [`FIELD_READS`] line read through the accessor,
-/// every [`DOC_EDITS`] line restated and every [`ABI_EDITS`] declaration
-/// given the library's types.
+/// every [`DOC_EDITS`] line restated, every [`CALLER_NOTES`] comment put
+/// before its declaration and every [`ABI_EDITS`] declaration given the
+/// library's types.
 pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
     let text = std::str::from_utf8(header).map_err(|_| "a header is not UTF-8")?;
     let mut lines = Vec::new();
@@ -258,13 +274,16 @@ pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
             }
             continue;
         }
-        let declared = NOT_OFFERED.iter().find(|(name, _)| {
+        let declares = |name: &str| {
             line.starts_with("XMLSEC_EXPORT")
                 && line
                     .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .any(|word| word == *name)
-        });
-        if let Some((name, reason)) = declared {
+                    .any(|word| word == name)
+        };
+        if let Some((_, note)) = CALLER_NOTES.iter().find(|(name, _)| declares(name)) {
+            lines.push(format!("{note}\n"));
+        }
+        if let Some((name, reason)) = NOT_OFFERED.iter().find(|(name, _)| declares(name)) {
             lines.push(format!("/* {name} is not offered: {reason}. */\n"));
             skipping = !line.contains(';');
             continue;

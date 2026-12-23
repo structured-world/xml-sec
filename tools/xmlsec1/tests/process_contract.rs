@@ -1698,6 +1698,63 @@ fn compatibility_cli_signs_hmac_templates_with_named_raw_keys() {
 }
 
 #[test]
+fn an_eleventh_reference_needs_the_option_as_with_libxmlsec1() {
+    // libxmlsec1 processes 10 references unless --max-references says
+    // otherwise, so a longer signature is refused in both directions until
+    // the option raises the limit or lifts it with 0.
+    let temp = tempfile::tempdir().unwrap();
+    let template = temp.path().join("template.xml");
+    let signed = temp.path().join("signed.xml");
+    let refused = temp.path().join("refused.xml");
+    let key = project_root().join("tests/fixtures/keys/hmackey.bin");
+    let reference = r##"<Reference URI="#object"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue/></Reference>"##;
+    fs::write(
+        &template,
+        signature_template_without_key_info()
+            .replace("#rsa-sha256", "#hmac-sha256")
+            .replace(reference, &reference.repeat(11)),
+    )
+    .unwrap();
+    let run = |command: &str, options: &[&str], input: &Path, output: Option<&Path>| {
+        let mut process = Command::new(binary());
+        process.arg(command).arg("--hmac-key").arg(&key);
+        process.args(options);
+        if let Some(output) = output {
+            process.arg("--output").arg(output);
+        }
+        process.arg(input).output().unwrap()
+    };
+    let assert_refused = |output: std::process::Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("maximum 10: got 11"), "{stderr}");
+    };
+
+    assert_refused(run("sign", &[], &template, Some(&refused)));
+    assert!(!refused.exists());
+    let sign = run(
+        "sign",
+        &["--max-references", "11"],
+        &template,
+        Some(&signed),
+    );
+    assert!(
+        sign.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sign.stderr)
+    );
+    assert_refused(run("verify", &[], &signed, None));
+    for count in ["11", "0"] {
+        let verify = run("verify", &["--max-references", count], &signed, None);
+        assert!(
+            verify.status.success(),
+            "{count}: {}",
+            String::from_utf8_lossy(&verify.stderr)
+        );
+    }
+}
+
+#[test]
 fn key_store_supplies_named_hmac_key_for_sign_and_verify() {
     // A libxmlsec1 key store is an input key source, not merely output of the
     // `keys` command. A missing or malformed store must not fall back to an

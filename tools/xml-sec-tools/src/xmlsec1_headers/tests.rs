@@ -1,6 +1,6 @@
 use super::{
-    DOC_EDITS, HEADERS, LEDGER, TARGET, adapted, changed_strings, copy, declared_strings,
-    differences, divergent_identifiers, installed_build, render,
+    CALLER_NOTES, DOC_EDITS, HEADERS, LEDGER, TARGET, adapted, changed_strings, copy,
+    declared_strings, differences, divergent_identifiers, installed_build, render,
 };
 use crate::test_support::read;
 
@@ -133,6 +133,31 @@ fn no_header_offers_a_compile_time_default() {
         };
         assert!(has(restated), "{restated}");
         assert!(!has(original), "{original}");
+    }
+}
+
+/// A condition the caller must meet stands right before the declaration it is
+/// about, which itself stays as it was, in the shipped header too.
+#[test]
+fn a_caller_note_stands_before_its_declaration() {
+    for (name, note) in CALLER_NOTES {
+        let declaration = format!("XMLSEC_EXPORT int {name} (void);\n");
+        let adapted = adapted(declaration.as_bytes()).expect("UTF-8");
+        let noted = format!("{note}\n{declaration}");
+        assert_eq!(String::from_utf8(adapted).expect("UTF-8"), noted);
+
+        let shipped = HEADERS
+            .iter()
+            .map(|header| read(&format!("{TARGET}/{header}")))
+            .find_map(|text| {
+                text.split_once(note)
+                    .and_then(|(_, rest)| rest.trim_start().lines().next().map(str::to_owned))
+            });
+        let declared = shipped.unwrap_or_else(|| panic!("no header has the note on {name}"));
+        assert!(
+            declared.starts_with("XMLSEC_EXPORT") && declared.contains(name),
+            "{declared}"
+        );
     }
 }
 

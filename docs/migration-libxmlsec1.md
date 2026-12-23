@@ -178,6 +178,13 @@ be accepted even when every cryptographic signature is valid.
   its key serves, in a `KeyInfo` and through `xmlSecEncCtxEncryptedKeyXmlRead`.
   libxmlsec1 encrypts the ciphertext text again for a key that signs or
   encrypts, and takes the result as that key.
+- `xmlSecEncCtxEncryptedKeyXmlRead` takes its operation from the `operation`
+  field of the `KeyInfo` context, as libxmlsec1 master does, and fails when it
+  is `xmlSecTransformOperationNone`. A program that calls it directly sets the
+  operation the key serves there (`xmlSecTransformOperationDecrypt` to decrypt
+  data with it); the operation of the encryption context has no effect. An
+  encryption context that already read a key is reset with `xmlSecEncCtxReset`
+  before it reads the next one.
 - Certificate discovery and X.509 signature verification are not application
   trust. Keep anchors, purpose, time, revocation and selected-key provenance explicit.
 - A complete CRL with a `removeFromCRL` entry is rejected: RFC 5280 section

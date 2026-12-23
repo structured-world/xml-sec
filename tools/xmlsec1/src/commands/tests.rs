@@ -39,11 +39,14 @@ fn the_command_caps_relationship_source_ids_as_libxmlsec1() {
 
 #[test]
 fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
-    // Without options the command keeps the profile's canonical limits; a
-    // count sets a child, Reference or Transform limit up to the core's
-    // canonical value, zero lifts it there, and the XPath operations limit
-    // only narrows the evaluation work.
-    type Count = (&'static str, fn(&ResourcePolicy) -> usize);
+    // Without options the command starts from the limits libxmlsec1's contexts
+    // start with, but for the KeyInfo children, which libxmlsec1 counts only
+    // to the one that yields the key and the core counts to the last; a count
+    // sets a child, Reference or Transform limit up to the core's canonical
+    // value, zero lifts it there, and the XPath operations limit only narrows
+    // the evaluation work.
+    type Count = (&'static str, usize, fn(&ResourcePolicy) -> usize);
+    let initial = xml_sec::policy::LibxmlsecContextLimits::INITIAL;
     let canonical = ResourcePolicy::default();
     let resources = |options: &[&str]| {
         let mut arguments = vec!["xmlsec1", "verify"];
@@ -57,19 +60,25 @@ fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
         canonical.max_xpath_evaluation_work
     );
     let counts: [Count; 4] = [
-        ("--max-key-info-children", |limits| {
-            limits.max_key_info_children
+        (
+            "--max-key-info-children",
+            canonical.max_key_info_children,
+            |limits| limits.max_key_info_children,
+        ),
+        (
+            "--max-x509-data-children",
+            initial.x509_data_children,
+            |limits| limits.max_x509_data_children,
+        ),
+        ("--max-references", initial.references, |limits| {
+            limits.max_references
         }),
-        ("--max-x509-data-children", |limits| {
-            limits.max_x509_data_children
-        }),
-        ("--max-references", |limits| limits.max_references),
-        ("--max-transforms", |limits| {
+        ("--max-transforms", initial.transforms, |limits| {
             limits.max_transforms_per_reference
         }),
     ];
-    for (option, limit) in counts {
-        assert_eq!(limit(&defaults), limit(&canonical), "{option}");
+    for (option, unset, limit) in counts {
+        assert_eq!(limit(&defaults), unset, "{option}");
         assert_eq!(limit(&resources(&[option, "1"])), 1, "{option}");
         for lifted in ["0", "100000"] {
             assert_eq!(
@@ -79,10 +88,10 @@ fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
             );
         }
         // No option moves another option's limit.
-        for (other, unmoved) in counts.iter().filter(|(other, _)| *other != option) {
+        for (other, unset, unmoved) in counts.iter().filter(|(other, ..)| *other != option) {
             assert_eq!(
                 unmoved(&resources(&[option, "1"])),
-                unmoved(&canonical),
+                *unset,
                 "{option} moved {other}"
             );
         }
