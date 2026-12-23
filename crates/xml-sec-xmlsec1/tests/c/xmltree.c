@@ -116,10 +116,12 @@ static void adding(void) {
            name_of(xmlSecEnsureEmptyChild(root, BAD_CAST "fresh", BAD_CAST "urn:p")));
 #if XS_MASTER_BEHAVIOR
     XS_MASTER_BEGIN();
+    /* an ancestor cannot move under its own descendant */
+    printf("  own ancestor: %d\n", xmlSecAddChildNode(empty, root) == NULL);
     dump("  tree", doc);
     XS_MASTER_END();
 #endif
-    printf("  null parent: %p\n", (void *)xmlSecAddChild(NULL, BAD_CAST "c", NULL));
+    printf("  null parent:%p\n", (void *)xmlSecAddChild(NULL, BAD_CAST "c", NULL));
     printf("  null name: %p\n", (void *)xmlSecAddNextSibling(root, NULL, NULL));
     xsFreeDoc(doc);
 }

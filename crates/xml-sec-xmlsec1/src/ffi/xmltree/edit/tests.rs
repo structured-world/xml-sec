@@ -873,6 +873,38 @@ fn an_empty_buffer_reports_that_the_document_element_stays() {
 }
 
 #[test]
+fn an_ancestor_cannot_become_a_child_of_its_descendant() {
+    // Moving an ancestor under its own descendant would detach the subtree
+    // holding both: libxmlsec1 names that before it touches the tree.
+    crate::ffi::tests::own_process();
+    let xml = "<r><a><b/></a></r>";
+    // SAFETY: handles are validated by each call; the document is freed once
+    // and the callback has the callback's signature.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        let root = xsDocGetRootElement(doc);
+        let a = nodes::first_child(root);
+        let b = nodes::first_child(a);
+        for (parent, ancestor) in [(b, a), (b, root), (a, root)] {
+            MESSAGES.lock().expect("messages").clear();
+            crate::ffi::errors::xmlSecErrorsSetCallback(Some(
+                record_message as crate::ffi::errors::ErrorsCallback,
+            ));
+            let added = xmlSecAddChildNode(parent, ancestor);
+            crate::ffi::errors::xmlSecErrorsSetCallback(None);
+            assert!(added.is_null());
+            let messages = MESSAGES.lock().expect("messages").clone();
+            assert_eq!(messages, ["child is an ancestor of parent"]);
+            assert_eq!(nodes::parent(a), root);
+            assert_eq!(nodes::parent(b), a);
+            assert!(nodes::first_child(b).is_null());
+        }
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
 fn a_buffer_replaces_a_node_in_the_namespaces_of_its_parent() {
     // libxml2 parses the buffer in the context of the node's parent, so a
     // prefix declared there is bound in the replacement.

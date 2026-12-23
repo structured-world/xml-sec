@@ -88,6 +88,39 @@ fn a_transform_joins_one_chain_once() {
     }
 }
 
+/// The two ends of one chain are free, but linking them closes it into a
+/// ring its teardown would never leave: refused, and the chain stays as it
+/// was.
+#[test]
+fn a_chain_is_not_closed_into_a_ring() {
+    // SAFETY: built-in klasses; the chain destroys its transforms.
+    unsafe {
+        let ctx = xmlSecTransformCtxCreate();
+        let first = xmlSecTransformCtxCreateAndAppend(ctx, base64());
+        let middle = xmlSecTransformCtxCreateAndAppend(ctx, base64());
+        let last = xmlSecTransformCtxCreateAndAppend(ctx, base64());
+        assert!(!first.is_null() && !middle.is_null() && !last.is_null());
+        let connected = super::xmlSecTransformConnect(last, first, ctx);
+        // Opened again before anything is asserted: a failing assertion
+        // would otherwise leave a ring behind.
+        let ends = ((*last).next, (*first).prev);
+        (*last).next = std::ptr::null_mut();
+        (*first).prev = std::ptr::null_mut();
+        assert_eq!(connected, -1);
+        assert!(ends.0.is_null() && ends.1.is_null());
+        // Two separate chains of more than one transform still join.
+        let other = xmlSecTransformCtxCreate();
+        let head = xmlSecTransformCtxCreateAndAppend(other, base64());
+        let tail = xmlSecTransformCtxCreateAndAppend(other, base64());
+        assert_eq!(super::xmlSecTransformConnect(last, head, ctx), 0);
+        (*ctx).last = tail;
+        (*other).first = std::ptr::null_mut();
+        (*other).last = std::ptr::null_mut();
+        xmlSecTransformCtxDestroy(other);
+        xmlSecTransformCtxDestroy(ctx);
+    }
+}
+
 /// Canonicalization renders one node set: a second push into the same
 /// transform is refused as an invalid status rather than accepted with no
 /// output, which would leave the second set out of what is digested.

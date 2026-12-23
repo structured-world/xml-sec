@@ -163,6 +163,9 @@ be accepted even when every cryptographic signature is valid.
   that `KeyInfo` gets the public components only.
 - Certificate discovery and X.509 signature verification are not application
   trust. Keep anchors, purpose, time, revocation and selected-key provenance explicit.
+- A complete CRL with a `removeFromCRL` entry is rejected: RFC 5280 section
+  5.3.1 admits that reason in delta CRLs only. libxmlsec1 master reads such an
+  entry as a certificate that is not revoked.
 - SAML audience/recipient/replay and SOAP/XAdES application semantics remain
   caller responsibilities. The optional XAdES adapter currently delivers B-B,
   not complete timestamp or long-term validation levels.
