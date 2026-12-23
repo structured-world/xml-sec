@@ -8595,6 +8595,63 @@ fn a_key_shared_by_eleven_objects_encrypts_and_decrypts_as_with_libxmlsec1() {
 }
 
 #[test]
+fn a_key_listed_for_another_object_decrypts_as_with_libxmlsec1() {
+    // libxmlsec1 skips the ReferenceList of an EncryptedKey, so a document
+    // whose list omits the EncryptedData the key sits in decrypts there, and
+    // the command follows it. The encrypted document keeps the list.
+    let temp = tempfile::tempdir().unwrap();
+    let template = temp.path().join("template.xml");
+    let plaintext = temp.path().join("plaintext.bin");
+    let encrypted = temp.path().join("encrypted.xml");
+    let keys = project_root().join("tests/fixtures/keys/rsa");
+    fs::write(
+        &template,
+        rsa_oaep_recipients_template([""])
+            .replace("<EncryptedData ", "<EncryptedData Id=\"object\" ")
+            .replace(
+                "</EncryptedKey>",
+                "<ReferenceList><DataReference URI=\"#other\"/></ReferenceList></EncryptedKey>",
+            ),
+    )
+    .unwrap();
+    fs::write(&plaintext, b"unlisted payload").unwrap();
+
+    let encrypt = Command::new(binary())
+        .args(["encrypt", "--pubkey-pem"])
+        .arg(keys.join("rsa-4096-pubkey.pem"))
+        .arg("--binary-data")
+        .arg(&plaintext)
+        .arg("--output")
+        .arg(&encrypted)
+        .arg(&template)
+        .output()
+        .unwrap();
+    assert!(
+        encrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&encrypt.stderr)
+    );
+    assert!(
+        fs::read_to_string(&encrypted)
+            .unwrap()
+            .contains("DataReference URI=\"#other\"")
+    );
+
+    let decrypt = Command::new(binary())
+        .args(["decrypt", "--privkey-pem"])
+        .arg(keys.join("rsa-4096-key.pem"))
+        .arg(&encrypted)
+        .output()
+        .unwrap();
+    assert!(
+        decrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decrypt.stderr)
+    );
+    assert_eq!(decrypt.stdout, b"unlisted payload");
+}
+
+#[test]
 fn encrypts_with_rsa_recipient_certificates() {
     // Donor certificate options extract the recipient public key from either
     // PEM or DER X.509 input and feed the same RSA-OAEP encryption path.

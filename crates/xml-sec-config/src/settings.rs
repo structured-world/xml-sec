@@ -2,7 +2,9 @@ use crate::{Change, Direction, Error, Profile};
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 #[cfg(feature = "xmlenc")]
-use xml_sec::policy::{DecryptionPolicy, DecryptionRequestSelections, EncryptionPolicy};
+use xml_sec::policy::{
+    DecryptionPolicy, DecryptionRequestSelections, EncryptionPolicy, ReferenceListAssociation,
+};
 #[cfg(feature = "xmlenc")]
 use xml_sec::xmlenc::{
     DataEncryptionAlgorithm, KeyTransportAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm,
@@ -838,6 +840,14 @@ fn decryption(p: &mut DecryptionPolicy, t: &Table, syntax_only: bool) -> Result<
             "request_selections" => {
                 decryption_request_selections(&mut p.request_selections, value)?;
             }
+            "reference_list_association" => {
+                p.reference_list_association = choice!(
+                    value,
+                    key,
+                    ReferenceListAssociation::Required,
+                    ReferenceListAssociation::Preferred
+                );
+            }
             _ => encryption_fields!(p, key, value),
         }
     }
@@ -1524,9 +1534,14 @@ fn decryption_snapshot(p: &DecryptionPolicy) -> Result<Value, Error> {
         resources: _,
         uris: _,
         transforms: _,
+        reference_list_association: _,
         request_selections: _,
     } = p;
     let mut t = encryption_snapshot!(p);
+    t.insert(
+        "reference_list_association".into(),
+        named(p.reference_list_association),
+    );
     t.insert(
         "transforms".into(),
         transform_snapshot(&p.transforms, TransformTable::Processing),
@@ -1801,7 +1816,8 @@ fn direction(field: &str, old: Option<&Value>, new: Option<&Value>) -> Direction
                 | "Declared"
                 | "Validated"
                 | "En319132"
-                | "Refuse",
+                | "Refuse"
+                | "Required",
             ),
         )
         | (Some("AllSupported" | "Sha1Supported"), Some("SecureSupported"))

@@ -214,8 +214,9 @@ unsafe fn names(
 ) -> Option<(Option<CString>, Option<CString>)> {
     // SAFETY: by the caller's contract; each next sibling is live.
     unsafe {
-        // The ReferenceList names the data the key serves; the core holds
-        // the decryption to it, the read passes it, as libxmlsec1 does.
+        // The ReferenceList names the data the key serves; the read passes
+        // it, as libxmlsec1 does, and the policy decides in the core whether
+        // it binds the decryption.
         if is(
             cur,
             strings::xmlSecNodeReferenceList.as_ptr(),

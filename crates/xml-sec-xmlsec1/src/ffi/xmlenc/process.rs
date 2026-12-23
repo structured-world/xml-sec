@@ -1892,9 +1892,9 @@ unsafe fn holds_key_of(ctx: &XmlSecEncCtx, source: &super::key_source::KeySource
 /// derived, an `AgreementMethod` agreed or an ML-KEM `EncryptedKey`
 /// decapsulated by its klass under the library policy included (as an
 /// `EncryptedKey` recovered by its nested context is). Such a key is offered
-/// for its own element alone, so the core holds a derived key to that
-/// `DerivedKey`'s `ReferenceList` and repeats no derivation, agreement or
-/// decapsulation; any other key, the caller's own included, is offered only
+/// for its own element alone, so the core applies the policy's reading of
+/// that `DerivedKey`'s `ReferenceList` to a derived key and repeats no
+/// derivation, agreement or decapsulation; any other key, the caller's own included, is offered only
 /// where the core takes a key directly, so it never stands for a key
 /// establishment the `KeyInfo` declares.
 struct KeyInfoKey {

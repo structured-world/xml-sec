@@ -1203,6 +1203,66 @@ fn nested_encrypted_key_recovers_the_outer_kek_not_a_second_content_key() {
     ));
 }
 
+#[test]
+fn a_nested_key_listed_for_another_key_unwraps_only_when_lists_are_preferred() {
+    // The inner EncryptedKey carries the key that wraps the outer one, but
+    // its KeyReference names another object. An unusable key that names the
+    // outer one precedes it in the second document: its failure to unwrap
+    // does not end the search.
+    let (root, intermediate, content) = ([9; 16], [7; 16], [3; 16]);
+    let wrap = KeyWrapAlgorithm::AesKw128;
+    let wrapped = |kek: &[u8], secret: &[u8]| {
+        STANDARD
+            .encode(
+                &RUST_CRYPTO_PROVIDER
+                    .wrap_key(wrap, kek, secret)
+                    .expect("the key wraps"),
+            )
+            .expect("test encoding")
+    };
+    let placeholder = "A".repeat(32);
+    let inner = |target: &str, value: &str| {
+        key("").replace(&placeholder, value).replace(
+            "</x:EncryptedKey>",
+            &format!("<x:ReferenceList><x:KeyReference URI='#{target}'/></x:ReferenceList></x:EncryptedKey>"),
+        )
+    };
+    let unlisted = inner("elsewhere", &wrapped(&root, &intermediate));
+    let unusable = inner("outer", &wrapped(&root, &[8; 16]));
+    let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+        .direct_key(content)
+        .encrypt_binary(b"nested key path")
+        .unwrap();
+    let parsed = parse_encrypted_data(&encrypted.encrypted_data_xml).unwrap();
+    let resolver = KekDecryptor::new(root);
+    for nested in [unlisted.clone(), format!("{unusable}{unlisted}")] {
+        let outer = key("<d:KeyInfo/>")
+            .replace("<x:EncryptedKey>", "<x:EncryptedKey Id='outer'>")
+            .replace(&placeholder, &wrapped(&intermediate, &content))
+            .replace("<d:KeyInfo/>", &format!("<d:KeyInfo>{nested}</d:KeyInfo>"));
+        let wire = data(&outer).replace(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+            parsed.cipher_data.inline_value().unwrap(),
+        );
+        assert!(
+            DecryptContext::new(&resolver).decrypt(&wire).is_err(),
+            "the default policy holds the key to its list"
+        );
+        let policy = DecryptionPolicy {
+            reference_list_association: xml_sec::policy::ReferenceListAssociation::Preferred,
+            ..DecryptionPolicy::default()
+        };
+        assert_eq!(
+            DecryptContext::new(&resolver)
+                .policy(policy)
+                .decrypt(&wire)
+                .unwrap()
+                .output,
+            DecryptedContent::Bytes(b"nested key path".to_vec())
+        );
+    }
+}
+
 /// Supplies the content key directly and fails every `EncryptedKey` with
 /// the error `refusal` builds.
 struct RefusingRecipients {

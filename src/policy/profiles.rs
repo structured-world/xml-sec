@@ -14,7 +14,7 @@ use super::{
 #[cfg(feature = "xmlenc")]
 use super::{
     DataEncryptionAlgorithm, DecryptionPolicy, EncryptionPolicy, KeyTransportAlgorithm,
-    KeyWrapAlgorithm, OaepDigestAlgorithm,
+    KeyWrapAlgorithm, OaepDigestAlgorithm, ReferenceListAssociation,
 };
 use crate::provider::{CryptoProvider, KeyEncapsulationAlgorithm, ProviderCapability};
 use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, sync::Arc};
@@ -1131,6 +1131,11 @@ fn decryption_profile(
             profile_transforms(true, Breadth::Strict)
         } else {
             DecryptionPolicy::default().transforms
+        },
+        reference_list_association: if compatibility {
+            ReferenceListAssociation::Preferred
+        } else {
+            ReferenceListAssociation::Required
         },
         // libxmlsec1's transform context flags select these for one operation.
         request_selections: if compatibility {

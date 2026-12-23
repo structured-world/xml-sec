@@ -2471,6 +2471,70 @@ fn cli_skips_unrelated_nested_recipients(
     }
 }
 
+/// A lone KEM recipient whose list names other data is selected, as
+/// libxmlsec1 skips the list. Where the data names its content key, an
+/// explicit key of that name decrypts without that recipient; without a name
+/// a symmetric key is refused for what the recipient needs.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn cli_uses_an_unlisted_nested_recipient(
+    xml: &str,
+    directory: &std::path::Path,
+    key: &std::path::Path,
+    content_key: &[u8],
+) {
+    let close = xml.rfind("</x:EncryptedKey>").unwrap();
+    let list = "<x:ReferenceList><x:DataReference URI=\"#other\"/></x:ReferenceList>";
+    let unnamed = format!("{}{list}{}", &xml[..close], &xml[close..]);
+    let named = format!(
+        "{}{list}<x:CarriedKeyName>session</x:CarriedKeyName>{}",
+        &xml[..close],
+        &xml[close..]
+    )
+    .replacen(
+        "<d:KeyInfo>",
+        "<d:KeyInfo><d:KeyName>session</d:KeyName>",
+        1,
+    );
+    let content = directory.join("content.bin");
+    std::fs::write(&content, content_key).unwrap();
+    let wrong = directory.join("wrong.bin");
+    std::fs::write(&wrong, vec![0; content_key.len()]).unwrap();
+    let input = directory.join("unlisted.xml");
+    for (document, option, key, refusal) in [
+        (&unnamed, "--pkcs8-der", key, None),
+        (&named, "--pkcs8-der", key, None),
+        (&named, "--aes-key:session", content.as_path(), None),
+        (
+            &named,
+            "--aes-key:session",
+            wrong.as_path(),
+            Some("XML encryption operation failed"),
+        ),
+        (
+            &unnamed,
+            "--aes-key",
+            content.as_path(),
+            Some("requires a recipient private key, not --aes-key"),
+        ),
+    ] {
+        std::fs::write(&input, document).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_xmlsec1"))
+            .args(["decrypt", option])
+            .arg(key)
+            .arg(&input)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(refusal) = refusal {
+            assert!(!output.status.success(), "{option}");
+            assert!(stderr.contains(refusal), "{option}: {stderr}");
+        } else {
+            assert!(output.status.success(), "{option}: {stderr}");
+            assert_eq!(output.stdout, b"nested KEM plaintext");
+        }
+    }
+}
+
 /// The executable must select the recipient inside `EncryptedKey` as well,
 /// rather than assuming every private recipient is RSA.
 #[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
@@ -2505,6 +2569,7 @@ fn cli_selects_nested_kem_recipient(
     );
     assert_eq!(output.stdout, b"nested KEM plaintext");
     cli_skips_unrelated_nested_recipients(xml, &input, &key);
+    cli_uses_an_unlisted_nested_recipient(xml, directory.path(), &key, content_key);
 }
 
 #[cfg(feature = "xmlenc")]

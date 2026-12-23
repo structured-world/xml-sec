@@ -2768,10 +2768,26 @@ pub struct DecryptionPolicy {
     pub key_establishment: KeyEstablishmentPolicy,
     /// XML parser rules.
     pub xml: XmlInputPolicy,
+    /// Whether the `ReferenceList` of a key keeps it from what it does not name.
+    pub reference_list_association: ReferenceListAssociation,
     /// Resource ceilings.
     pub resources: ResourcePolicy,
     /// Values a decryption request may select in place of the policy's.
     pub request_selections: DecryptionRequestSelections,
+}
+
+/// What the `ReferenceList` of an `EncryptedKey` or `DerivedKey` decides for
+/// an `EncryptedData` or wrapped key it does not name, while it names others.
+#[cfg(feature = "xmlenc")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReferenceListAssociation {
+    /// The key is not used: XML Encryption 1.1 sections 3.5.1, 3.5.2 and 3.6
+    /// define the list as the objects encrypted under the key.
+    #[default]
+    Required,
+    /// The key is used when no key source the lists allow yields a key.
+    /// libxmlsec1 skips the list, so it decrypts with such a key.
+    Preferred,
 }
 
 /// The [`RequestSelections`] that apply to decryption: a caller's

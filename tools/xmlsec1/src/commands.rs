@@ -5294,7 +5294,10 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
     // References may nominate a sibling KeyInfo, not only a descendant of the
     // selected data. With no mechanism anywhere in this same-document-only
     // source domain, keep ordinary decryption free of extra model construction.
-    let parsed = if document.descendants().any(is_kem_encrypted_key) {
+    // An explicit symmetric key can be the content key the data names, whatever
+    // recipients stand beside that name.
+    let names_symmetric_key = !aes_keys.is_empty() && content_key_name.is_some();
+    let parsed = if !names_symmetric_key && document.descendants().any(is_kem_encrypted_key) {
         Some(
             xml_sec::xmlenc::inspect_encrypted_data_node_with_context(
                 encrypted_data,
@@ -6383,31 +6386,40 @@ fn configure_wrapping_recipients(
     Ok(builder)
 }
 
-/// The `XmlSecCompatible` profile's XML input policy, whose libxmlsec1
-/// readings of X509 lookup names and `DHKeyValue` groups every command of
-/// this boundary takes from the profile itself.
+/// The verification and decryption policies of the `XmlSecCompatible` profile.
 #[expect(
     clippy::expect_used,
-    reason = "the compatible profile compiles without a grant and every profile has a verification policy"
+    reason = "the compatible profile compiles without a grant, verifies and decrypts"
 )]
-fn xmlsec_compatibility_xml_reading() -> XmlInputPolicy {
-    xml_sec::policy::PolicyCompiler::new(
+fn xmlsec_compatible_profile() -> (VerificationPolicy, DecryptionPolicy) {
+    let compiler = xml_sec::policy::PolicyCompiler::new(
         xml_sec::policy::PolicyProfile::XmlSecCompatible,
         &xml_sec::provider::RustCryptoProvider,
         None,
     )
-    .expect("the compatible profile needs no grant")
-    .policies()
-    .verification
-    .as_ref()
-    .expect("every profile verifies")
-    .xml
+    .expect("the compatible profile needs no grant");
+    let policies = compiler.policies().clone();
+    (
+        policies.verification.expect("every profile verifies"),
+        policies
+            .decryption
+            .expect("the compatible profile decrypts"),
+    )
+}
+
+/// The `XmlSecCompatible` profile's XML input policy, whose libxmlsec1
+/// readings of X509 lookup names and `DHKeyValue` groups every command of
+/// this boundary takes from the profile itself.
+fn xmlsec_compatibility_xml_reading() -> XmlInputPolicy {
+    xmlsec_compatible_profile().0.xml
 }
 
 fn xmlsec_compatibility_decryption_policy() -> DecryptionPolicy {
     let compatibility = xmlsec_compatibility_encryption_policy();
-    let reading = xmlsec_compatibility_xml_reading();
+    let (verification, decryption) = xmlsec_compatible_profile();
+    let reading = verification.xml;
     DecryptionPolicy {
+        reference_list_association: decryption.reference_list_association,
         xml: XmlInputPolicy {
             x509_name_syntax: reading.x509_name_syntax,
             dh_key_value_group: reading.dh_key_value_group,
