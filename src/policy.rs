@@ -105,7 +105,6 @@ pub(crate) mod resource_name {
     pub const XML_DEPTH: &str = "XML element depth";
     pub const XML_NAMESPACE_BINDINGS: &str = "XML namespace bindings";
     pub const SIGNATURE_REFERENCES: &str = "signature references";
-    #[cfg(feature = "xmlenc")]
     pub const ENCRYPTION_REFERENCES: &str = "encryption key references";
     pub const VERIFICATION_SIGNATURES: &str = "verification signatures";
     pub const REFERENCE_TRANSFORMS: &str = "reference transforms";
