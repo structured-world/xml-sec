@@ -1494,6 +1494,176 @@ unsafe extern "C" fn record(
     REASONS.lock().expect("one test thread").push(reason);
 }
 
+/// Reads three `Transform` children with a context whose `maxTransforms` is
+/// `limit`: the result and the reasons reported.
+fn read_three_transforms(limit: usize) -> (std::ffi::c_int, Vec<std::ffi::c_int>) {
+    let xml = b"<t:Transforms xmlns:t='http://www.w3.org/2000/09/xmldsig#'>\
+        <t:Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/>\
+        <t:Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/>\
+        <t:Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/></t:Transforms>";
+    // SAFETY: the document and context are used while live.
+    unsafe {
+        let template = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        assert!(!template.is_null());
+        let ctx = xmlSecTransformCtxCreate();
+        (*ctx).max_transforms = limit;
+        REASONS.lock().expect("one test thread").clear();
+        crate::ffi::errors::xmlSecErrorsSetCallback(Some(
+            record as crate::ffi::errors::ErrorsCallback,
+        ));
+        let read = super::ctx::xmlSecTransformCtxNodesListRead(
+            ctx,
+            nodes::first_child(template),
+            super::USAGE_DSIG_TRANSFORM,
+        );
+        crate::ffi::errors::xmlSecErrorsClearCallback();
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::document::free(template);
+        (read, REASONS.lock().expect("one test thread").clone())
+    }
+}
+
+/// A list read reaches at most the context's `maxTransforms` children: the
+/// limit itself passes, one below refuses as that limit and zero sets none.
+#[test]
+fn a_transforms_list_read_stops_at_the_contexts_limit() {
+    crate::ffi::tests::own_process();
+    let over = crate::ffi::errors::R_MAX_TRANSFORMS_CHILDREN;
+    // SAFETY: the registry is this test's alone (one process per test).
+    assert_eq!(unsafe { xmlSecTransformIdsInit() }, 0);
+    assert_eq!(read_three_transforms(3), (0, vec![]));
+    assert_eq!(read_three_transforms(0), (0, vec![]));
+    assert_eq!(read_three_transforms(2), (-1, vec![over]));
+}
+
+/// The context's `maxTransforms` only narrows the policy's limit: a list past
+/// the policy's is refused as it is read, before its transforms are built,
+/// whether the context sets a larger limit or none.
+#[test]
+fn the_contexts_max_transforms_only_narrows_the_policy_limit() {
+    crate::ffi::tests::own_process();
+    let over = crate::ffi::errors::R_MAX_TRANSFORMS_CHILDREN;
+    // SAFETY: the registry is this test's alone (one process per test).
+    assert_eq!(unsafe { xmlSecTransformIdsInit() }, 0);
+    for (policy_limit, own, refused) in [
+        (2, 10, true),
+        (2, 0, true),
+        (3, 10, false),
+        (3, 0, false),
+        (3, 2, true),
+    ] {
+        crate::ffi::policy::republish(
+            |verification| verification.resources.max_transforms_per_reference = policy_limit,
+            |signing| signing.resources.max_transforms_per_reference = policy_limit,
+        )
+        .expect("the library policy compiles");
+        xml_sec_libxml2::policy::republish_encryption(
+            |encryption| encryption.resources.max_transforms_per_reference = policy_limit,
+            |decryption| decryption.resources.max_transforms_per_reference = policy_limit,
+        )
+        .expect("the library policy compiles");
+        let expected = if refused {
+            (-1, vec![over])
+        } else {
+            (0, vec![])
+        };
+        assert_eq!(
+            read_three_transforms(own),
+            expected,
+            "policy {policy_limit}, context {own}"
+        );
+    }
+}
+
+/// A list read before the chain names its operation is not held to
+/// verification's limit: the operation appended after it decides when the
+/// chain is prepared, so what signing allows signs and what verification
+/// refuses does not verify. A context already serving verification refuses
+/// the list as it is read.
+#[test]
+fn a_list_read_before_the_operation_is_known_is_held_to_that_operations_limit() {
+    use super::ctx::{
+        serve_side, xmlSecTransformCtxNodesListRead, xmlSecTransformCtxPrepare as prepare,
+    };
+    crate::ffi::tests::own_process();
+    // The run counts the whole chain: the three transforms, the digest and
+    // the XML parser joining each canonicalization to the next.
+    crate::ffi::policy::republish(
+        |verification| verification.resources.max_transforms_per_reference = 2,
+        |signing| signing.resources.max_transforms_per_reference = 6,
+    )
+    .expect("the library policy compiles");
+    let xml = b"<t:Transforms xmlns:t='http://www.w3.org/2000/09/xmldsig#'>\
+        <t:Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/>\
+        <t:Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/>\
+        <t:Transform Algorithm='http://www.w3.org/2001/10/xml-exc-c14n#'/></t:Transforms>";
+    // SAFETY: the registry is this test's alone (one process per test); the
+    // document and contexts are used while live.
+    unsafe {
+        assert_eq!(xmlSecTransformIdsInit(), 0);
+        let template = crate::ffi::parser::xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+        assert!(!template.is_null());
+        let list = nodes::first_child(template);
+        for (operation, prepared) in [(super::OPERATION_SIGN, 0), (super::OPERATION_VERIFY, -1)] {
+            let ctx = xmlSecTransformCtxCreate();
+            assert_eq!(
+                xmlSecTransformCtxNodesListRead(ctx, list, USAGE_DSIG_TRANSFORM),
+                0,
+                "operation {operation} is not known yet"
+            );
+            let digest = xmlSecTransformCtxCreateAndAppend(ctx, super::digests::sha256());
+            assert!(!digest.is_null(), "the digest is appended");
+            (*digest).operation = operation;
+            assert_eq!(
+                prepare(ctx, super::DATA_BIN),
+                prepared,
+                "operation {operation}"
+            );
+            xmlSecTransformCtxDestroy(ctx);
+        }
+        let ctx = xmlSecTransformCtxCreate();
+        serve_side(ctx, crate::ffi::policy::Side::Verify);
+        assert_eq!(
+            xmlSecTransformCtxNodesListRead(ctx, list, USAGE_DSIG_TRANSFORM),
+            -1
+        );
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::document::free(template);
+    }
+}
+
+/// New contexts start from the settable default, 10 initially, and a copy
+/// of the preferences carries a context's own value.
+#[test]
+fn new_transform_contexts_take_the_default_max_transforms() {
+    use super::ctx::{
+        xmlSecTransformCtxCopyUserPref, xmlSecTransformCtxGetDefaultMaxTransforms as default,
+        xmlSecTransformCtxSetDefaultMaxTransforms as set_default,
+    };
+    crate::ffi::tests::own_process();
+    // SAFETY: contexts created and destroyed here; the default is this
+    // process's alone.
+    unsafe {
+        assert_eq!(default(), 10);
+        let first = xmlSecTransformCtxCreate();
+        assert_eq!((*first).max_transforms, 10);
+        set_default(4);
+        assert_eq!(default(), 4);
+        let second = xmlSecTransformCtxCreate();
+        assert_eq!((*second).max_transforms, 4);
+        assert_eq!(
+            (*first).max_transforms,
+            10,
+            "an existing context keeps its own"
+        );
+        (*first).max_transforms = 7;
+        assert_eq!(xmlSecTransformCtxCopyUserPref(second, first), 0);
+        assert_eq!((*second).max_transforms, 7);
+        xmlSecTransformCtxDestroy(second);
+        xmlSecTransformCtxDestroy(first);
+    }
+}
+
 /// The Relationship transform is an XML Signature transform: a chain that
 /// encrypts what it produces is refused as not implemented when it runs,
 /// the first point at which the chain knows it encrypts.

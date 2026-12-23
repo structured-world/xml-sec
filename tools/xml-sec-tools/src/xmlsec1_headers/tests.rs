@@ -1,6 +1,6 @@
 use super::{
-    HEADERS, LEDGER, adapted, changed_strings, copy, declared_strings, differences,
-    divergent_identifiers, installed_build, render,
+    DOC_EDITS, HEADERS, LEDGER, TARGET, adapted, changed_strings, copy, declared_strings,
+    differences, divergent_identifiers, installed_build, render,
 };
 use crate::test_support::read;
 
@@ -91,6 +91,32 @@ fn the_default_flags_are_documented_as_a_runtime_setting() {
             " * xmlSecKeyInfoCtx struct.\n",
         )
     );
+}
+
+/// No shipped header promises that defining a constant while compiling an
+/// application changes a default of the library, a header line upstream adds
+/// later included; every restated line is one the headers have.
+#[test]
+fn no_header_offers_a_compile_time_default() {
+    let headers = HEADERS.map(|header| (header, read(&format!("{TARGET}/{header}"))));
+    for (header, text) in &headers {
+        for (number, line) in text.lines().enumerate() {
+            assert!(
+                !line.contains("at compile"),
+                "{header}:{}: {line}",
+                number + 1
+            );
+        }
+    }
+    for (original, restated) in DOC_EDITS {
+        let has = |wanted: &str| {
+            headers
+                .iter()
+                .any(|(_, text)| text.lines().any(|line| line == wanted))
+        };
+        assert!(has(restated), "{restated}");
+        assert!(!has(original), "{original}");
+    }
 }
 
 /// The Windows `TSTR` helpers are declared with the UTF-16 strings the

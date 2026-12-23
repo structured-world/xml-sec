@@ -565,6 +565,36 @@ static void absent_digest_params(const char *label, const char *name, unsigned i
     xmlSecDSigCtxDestroy(ctx);
     xsFreeDoc(doc);
 }
+
+/* Signs two references of two transforms each under the context's limits on
+ * references and on Transforms children; zero lifts a limit. */
+static void limits(const char *label, xmlSecSize references_limit, xmlSecSize transforms_limit) {
+    static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
+    xmlDocPtr doc = xsReadMemory(payload, (int)strlen(payload), "doc.xml", NULL, 0);
+    xmlNodePtr signature = xmlSecTmplSignatureCreate(doc, xmlSecTransformExclC14NId,
+                                                     xmlSecTransformHmacSha256Id, NULL);
+    xmlSecDSigCtxPtr ctx = xmlSecDSigCtxCreate(NULL);
+    int i;
+    int ret;
+    xsTestAddIDs(doc, ids);
+    xmlSecAddChildNode(xsDocGetRootElement(doc), signature);
+    for (i = 0; i < 2; ++i) {
+        xmlNodePtr reference = xmlSecTmplSignatureAddReference(signature, xmlSecTransformSha256Id,
+                                                               NULL, BAD_CAST "#data", NULL);
+        xmlSecTmplReferenceAddTransform(reference, xmlSecTransformEnvelopedId);
+        xmlSecTmplReferenceAddTransform(reference, xmlSecTransformExclC14NId);
+    }
+    printf("%s\n", label);
+    printf("  defaults: references=%d transforms=%d\n", (int)ctx->maxReferences,
+           (int)ctx->transformCtx.maxTransforms);
+    ctx->maxReferences = references_limit;
+    ctx->transformCtx.maxTransforms = transforms_limit;
+    ctx->signKey = hmac_key();
+    ret = xmlSecDSigCtxSign(ctx, signature_of(doc));
+    printf("  sign: %d\n", ret < 0 ? -1 : ret);
+    xmlSecDSigCtxDestroy(ctx);
+    xsFreeDoc(doc);
+}
 #endif
 
 int main(void) {
@@ -621,6 +651,12 @@ int main(void) {
     absent_digest_params("absent digest params with a wrong digest",
                          "enveloping-sha256-rsa-sha256-absent-digest-params-bad-digest",
                          XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, 0, NULL);
+    /* master bounds the references of a signature and the children of a
+     * Transforms element. */
+    limits("limits reached", 2, 2);
+    limits("limits lifted", 0, 0);
+    limits("references limit exceeded", 1, 2);
+    limits("transforms limit exceeded", 2, 1);
     XS_MASTER_END();
 #endif
 

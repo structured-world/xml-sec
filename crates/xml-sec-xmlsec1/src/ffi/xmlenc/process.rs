@@ -28,7 +28,7 @@ use super::super::transforms::builtin::xmlSecTransformBase64GetKlass;
 use super::super::transforms::caller::KlassTransforms;
 use super::super::transforms::ctx::{
     ReadResources, ResourceScope, charge_key_info, external_spent, leave_unspent, operation_side,
-    read_resource, resource_keys, run_budget, run_policy, run_pre_execute, run_spent,
+    read_resource, resource_keys, run_budget, run_policy, run_pre_execute, run_spent, serve_side,
     xmlSecTransformCtxBinaryExecute, xmlSecTransformCtxExecute,
 };
 use super::super::transforms::ctx::{
@@ -1570,6 +1570,10 @@ unsafe fn read_cipher_reference_into(
     // SAFETY: live nodes, the context's own transform context and the
     // copy freed here.
     unsafe {
+        // Only decryption reads a CipherReference: its transforms are read
+        // under decryption's limits, not under verification's, which a chain
+        // naming no operation yet would serve.
+        serve_side(transforms, Side::Decrypt);
         let set = xmlSecTransformCtxSetUri(transforms, uri, node);
         let text = c_text(uri).unwrap_or("NULL").to_owned();
         super::super::free(uri.cast());

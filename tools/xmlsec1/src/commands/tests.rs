@@ -40,9 +40,10 @@ fn the_command_caps_relationship_source_ids_as_libxmlsec1() {
 #[test]
 fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
     // Without options the command keeps the profile's canonical limits; a
-    // count sets the KeyInfo child limit up to the core's canonical value,
-    // zero lifts it there, and the XPath operations limit only narrows the
-    // evaluation work.
+    // count sets a child, Reference or Transform limit up to the core's
+    // canonical value, zero lifts it there, and the XPath operations limit
+    // only narrows the evaluation work.
+    type Count = (&'static str, fn(&ResourcePolicy) -> usize);
     let canonical = ResourcePolicy::default();
     let resources = |options: &[&str]| {
         let mut arguments = vec!["xmlsec1", "verify"];
@@ -52,22 +53,39 @@ fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
     };
     let defaults = resources(&[]);
     assert_eq!(
-        defaults.max_key_info_children,
-        canonical.max_key_info_children
-    );
-    assert_eq!(
         defaults.max_xpath_evaluation_work,
         canonical.max_xpath_evaluation_work
     );
-    assert_eq!(
-        resources(&["--max-key-info-children", "1"]).max_key_info_children,
-        1
-    );
-    for lifted in ["0", "100000"] {
-        assert_eq!(
-            resources(&["--max-key-info-children", lifted]).max_key_info_children,
-            canonical.max_key_info_children
-        );
+    let counts: [Count; 4] = [
+        ("--max-key-info-children", |limits| {
+            limits.max_key_info_children
+        }),
+        ("--max-x509-data-children", |limits| {
+            limits.max_x509_data_children
+        }),
+        ("--max-references", |limits| limits.max_references),
+        ("--max-transforms", |limits| {
+            limits.max_transforms_per_reference
+        }),
+    ];
+    for (option, limit) in counts {
+        assert_eq!(limit(&defaults), limit(&canonical), "{option}");
+        assert_eq!(limit(&resources(&[option, "1"])), 1, "{option}");
+        for lifted in ["0", "100000"] {
+            assert_eq!(
+                limit(&resources(&[option, lifted])),
+                limit(&canonical),
+                "{option} {lifted}"
+            );
+        }
+        // No option moves another option's limit.
+        for (other, unmoved) in counts.iter().filter(|(other, _)| *other != option) {
+            assert_eq!(
+                unmoved(&resources(&[option, "1"])),
+                unmoved(&canonical),
+                "{option} moved {other}"
+            );
+        }
     }
     assert_eq!(
         resources(&["--xpath-ops-limit", "3"]).max_xpath_evaluation_work,
@@ -83,27 +101,27 @@ fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
         resources(&["--uri-read-bytes-limit", "100"]).max_external_resource_bytes,
         defaults.max_external_resource_bytes
     );
-    assert!(matches!(
-        validate_resource_options(&invocation(&[
-            "xmlsec1",
-            "verify",
-            "--uri-read-bytes-limit",
-            "-1",
-            "input.xml"
-        ])),
-        Err(CommandError::Usage(_))
-    ));
-    for invalid in ["-1", "many"] {
-        assert!(matches!(
-            validate_resource_options(&invocation(&[
+    for option in [
+        "--max-key-info-children",
+        "--max-x509-data-children",
+        "--max-references",
+        "--max-transforms",
+        "--xpath-ops-limit",
+        "--uri-read-bytes-limit",
+    ] {
+        for invalid in ["-1", "many"] {
+            let refused = validate_resource_options(&invocation(&[
                 "xmlsec1",
                 "verify",
-                "--max-key-info-children",
+                option,
                 invalid,
-                "input.xml"
-            ])),
-            Err(CommandError::Usage(_))
-        ));
+                "input.xml",
+            ]));
+            assert!(
+                matches!(&refused, Err(CommandError::Usage(message)) if message.contains(option)),
+                "{option} {invalid}: {refused:?}"
+            );
+        }
     }
 }
 

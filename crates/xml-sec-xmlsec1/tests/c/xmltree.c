@@ -273,6 +273,24 @@ static void content(void) {
     printf("  print null: ");
     fflush(stdout);
     printf(" -> %d\n", xmlSecPrintXmlString(stdout, NULL));
+    /* The release has neither function. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    printf("  set length: %d\n", xmlSecNodeSetContentLen(first, BAD_CAST "a &lt; b, unread", 8));
+    dump("  set", doc);
+    printf("  add: %d\n", xmlSecNodeAddContent(first, BAD_CAST " &amp;"));
+    printf("  joined: %s\n", xsNodeGetNext(xsNodeGetChildren(first)) == NULL ? "yes" : "no");
+    printf("  add null: %d\n", xmlSecNodeAddContent(first, NULL));
+    printf("  add empty: %d\n", xmlSecNodeAddContent(first, BAD_CAST ""));
+    printf("  add beside an element: %d\n",
+           xmlSecNodeAddContent(root, BAD_CAST "tail"));
+    dump("  added", doc);
+    printf("  clear: %d\n", xmlSecNodeSetContentLen(first, NULL, 0));
+    printf("  no node: %d %d\n", xmlSecNodeSetContentLen(NULL, BAD_CAST "x", 1),
+           xmlSecNodeAddContent(NULL, BAD_CAST "x"));
+    dump("  cleared", doc);
+    XS_MASTER_END();
+#endif
     xmlSecBufferFinalize(&buffer);
     xsFreeDoc(doc);
 }

@@ -110,6 +110,9 @@ pub(crate) const KEY_INFO_REFERENCE_DEPTH_CEILING: usize = 8;
 /// before key selection, so their count stays bounded.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const KEY_INFO_CHILD_CEILING: usize = 64;
+/// Maximum child elements of one `X509Data` read, for the same reason.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const X509_DATA_CHILD_CEILING: usize = 64;
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const ENCRYPTION_METADATA_BYTE_CEILING: usize = 4 * 1024;
 

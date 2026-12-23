@@ -651,6 +651,90 @@ fn node_content_this_tree_cannot_hold_is_refused() {
 }
 
 #[test]
+fn content_with_a_length_is_read_no_further() {
+    // The caller's buffer need not end with NUL: only `len` bytes are read,
+    // fewer when a NUL comes first, all of them up to the NUL for a negative
+    // length. Within them the content is read as xmlSecNodeSetContent reads it.
+    use crate::ffi::xmltree::content::xmlSecNodeSetContentLen;
+    let xml = "<r>old</r>";
+    // SAFETY: handles are validated by each call; the document is freed once.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        let root = xsDocGetRootElement(doc);
+        let set = |node, content: &[u8], len| xmlSecNodeSetContentLen(node, content.as_ptr(), len);
+        let exact = *b"a &lt; b";
+        assert_eq!(set(root, &exact, 8), 0);
+        assert_eq!(nodes::content(root).as_deref(), Some("a < b"));
+        assert_eq!(set(root, b"value and more\0", 5), 0);
+        assert_eq!(nodes::content(root).as_deref(), Some("value"));
+        assert_eq!(set(root, b"short\0", 64), 0);
+        assert_eq!(nodes::content(root).as_deref(), Some("short"));
+        assert_eq!(set(root, b"whole\0", -1), 0);
+        assert_eq!(nodes::content(root).as_deref(), Some("whole"));
+        let text = nodes::first_child(root);
+        assert_eq!(set(text, b"&amp;x", 5), 0);
+        assert_eq!(nodes::content(text).as_deref(), Some("&amp;"));
+        // A length that cuts a reference, or a character, leaves content
+        // the tree cannot hold: the call fails and the node keeps its own.
+        assert_eq!(set(root, b"&lt;", 3), -1);
+        assert_eq!(set(root, "\u{e9}".as_bytes(), 1), -1);
+        assert_eq!(set(doc.cast(), b"x", 1), -1);
+        assert_eq!(set(std::ptr::null_mut(), b"x", 1), -1);
+        assert_eq!(nodes::content(root).as_deref(), Some("&amp;"));
+        assert_eq!(set(root, b"x", 0), 0);
+        assert!(nodes::content(root).is_none_or(|content| content.is_empty()));
+        assert_eq!(set(root, b"x", 1), 0);
+        assert_eq!(xmlSecNodeSetContentLen(root, std::ptr::null(), 7), 0);
+        assert!(nodes::content(root).is_none_or(|content| content.is_empty()));
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
+fn added_content_extends_the_last_text_as_plain_text() {
+    // libxml2 joins added text with the text node that ends the element, so
+    // a caller holding that node sees the whole value; after another node
+    // the text is a node of its own. References are not expanded.
+    use crate::ffi::xmltree::content::xmlSecNodeAddContent;
+    let xml = "<r a=\"v\">old</r>";
+    // SAFETY: handles are validated by each call; the document is freed once.
+    unsafe {
+        let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 1);
+        assert!(!doc.is_null(), "the document parses");
+        let root = xsDocGetRootElement(doc);
+        let text = nodes::first_child(root);
+        assert_eq!(xmlSecNodeAddContent(root, c" &lt;".as_ptr().cast()), 0);
+        assert_eq!(nodes::content(text).as_deref(), Some("old &lt;"));
+        assert!(nodes::next(text).is_null(), "no second text node");
+        assert_eq!(xmlSecNodeAddContent(text, c"!".as_ptr().cast()), 0);
+        assert_eq!(nodes::content(root).as_deref(), Some("old &lt;!"));
+        let attribute = xsHasProp(root, c"a".as_ptr().cast()).cast::<XmlNode>();
+        assert_eq!(xmlSecNodeAddContent(attribute, c"&w".as_ptr().cast()), 0);
+        assert_eq!(nodes::content(attribute).as_deref(), Some("v&w"));
+
+        assert_eq!(xmlSecNodeAddContent(root, std::ptr::null()), 0);
+        assert_eq!(xmlSecNodeAddContent(root, c"".as_ptr().cast()), 0);
+        assert_eq!(nodes::content(root).as_deref(), Some("old &lt;!"));
+        assert_eq!(
+            xmlSecNodeAddContent(root, c"\xff".as_ptr().cast()),
+            -1,
+            "not UTF-8"
+        );
+        assert_eq!(
+            xmlSecNodeAddContent(doc.cast::<XmlNode>(), c"x".as_ptr().cast()),
+            -1
+        );
+        assert_eq!(
+            xmlSecNodeAddContent(std::ptr::null_mut(), c"x".as_ptr().cast()),
+            -1
+        );
+        assert_eq!(nodes::content(root).as_deref(), Some("old &lt;!"));
+        xsFreeDoc(doc);
+    }
+}
+
+#[test]
 fn a_buffer_replaces_the_document_element() {
     // The document element's parent is the document node, which libxml2
     // accepts as a parsing context: the buffer becomes the new root.

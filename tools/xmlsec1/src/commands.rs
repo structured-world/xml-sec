@@ -5803,22 +5803,31 @@ fn count_option(invocation: &Invocation, option: &str) -> Result<Option<usize>, 
         .transpose()
 }
 
-/// Refuses a `--max-key-info-children`, `--xpath-ops-limit` or
-/// `--uri-read-bytes-limit` that is not a count, before any input is read.
+/// Refuses a limit option that is not a count, before any input is read.
 fn validate_resource_options(invocation: &Invocation) -> Result<(), CommandError> {
-    count_option(invocation, "max-key-info-children")?;
-    count_option(invocation, "xpath-ops-limit")?;
-    count_option(invocation, "uri-read-bytes-limit")?;
+    for option in [
+        "max-key-info-children",
+        "max-x509-data-children",
+        "max-references",
+        "max-transforms",
+        "xpath-ops-limit",
+        "uri-read-bytes-limit",
+    ] {
+        count_option(invocation, option)?;
+    }
     Ok(())
 }
 
 /// The resource limits of the `XmlSecCompatible` profile, set by this
-/// invocation's `--max-key-info-children` and narrowed by its
+/// invocation's `--max-key-info-children`, `--max-x509-data-children`,
+/// `--max-references` and `--max-transforms` and narrowed by its
 /// `--xpath-ops-limit`. Zero lifts a limit as libxmlsec1 does, up to the
-/// core's canonical value, which a larger count cannot pass either. The core
-/// counts every `KeyInfo` child before it selects a key, where libxmlsec1
-/// stops at the one that yields it, and the operations limit bounds the
-/// core's own `XPath` evaluation work rather than libxml2's operations.
+/// core's canonical value, which a larger count cannot pass either; without
+/// an option the canonical value stands, not libxmlsec1's default of 10. The
+/// core counts every `KeyInfo` child before it selects a key, where
+/// libxmlsec1 stops at the one that yields it, and the operations limit
+/// bounds the core's own `XPath` evaluation work rather than libxml2's
+/// operations.
 #[expect(
     clippy::expect_used,
     reason = "the compatible profile compiles without a grant and every profile has a verification policy"
@@ -5838,11 +5847,35 @@ fn xmlsec_compatibility_resources(invocation: &Invocation) -> xml_sec::policy::R
     .resources
     .clone();
     // Validated before the command ran.
-    if let Ok(Some(children)) = count_option(invocation, "max-key-info-children") {
-        resources.max_key_info_children = match children {
-            0 => canonical.max_key_info_children,
-            count => count.min(canonical.max_key_info_children),
-        };
+    for (option, limit, ceiling) in [
+        (
+            "max-key-info-children",
+            &mut resources.max_key_info_children,
+            canonical.max_key_info_children,
+        ),
+        (
+            "max-x509-data-children",
+            &mut resources.max_x509_data_children,
+            canonical.max_x509_data_children,
+        ),
+        (
+            "max-references",
+            &mut resources.max_references,
+            canonical.max_references,
+        ),
+        (
+            "max-transforms",
+            &mut resources.max_transforms_per_reference,
+            canonical.max_transforms_per_reference,
+        ),
+    ] {
+        if let Ok(Some(count)) = count_option(invocation, option) {
+            *limit = if count == 0 {
+                ceiling
+            } else {
+                count.min(ceiling)
+            };
+        }
     }
     if let Ok(Some(limit)) = count_option(invocation, "xpath-ops-limit")
         && limit != 0

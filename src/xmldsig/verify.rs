@@ -3766,14 +3766,9 @@ fn validate_verification_inputs(
         .into());
     }
     for reference in &signed_info.references {
-        if reference.transforms.len() > ctx.policy.resources.max_transforms_per_reference {
-            return Err(crate::policy::PolicyViolation::ResourceLimit {
-                resource: crate::policy::resource_name::REFERENCE_TRANSFORMS,
-                maximum: ctx.policy.resources.max_transforms_per_reference,
-                actual: reference.transforms.len(),
-            }
-            .into());
-        }
+        ctx.policy
+            .resources
+            .validate_transform_count(reference.transforms.len())?;
     }
     ctx.policy
         .check_signature_algorithm(signed_info.signature_method)?;
@@ -6794,13 +6789,12 @@ fn evaluate_manifest_reference<C: VerificationCapture>(
     {
         return refused(None);
     }
-    let maximum = ctx.policy.resources.max_transforms_per_reference;
-    if reference.transforms.len() > maximum {
-        return refused(Some(PolicyViolation::ResourceLimit {
-            resource: crate::policy::resource_name::REFERENCE_TRANSFORMS,
-            maximum,
-            actual: reference.transforms.len(),
-        }));
+    if let Err(violation) = ctx
+        .policy
+        .resources
+        .validate_transform_count(reference.transforms.len())
+    {
+        return refused(Some(violation));
     }
     if let Err(violation) = ctx.policy.check_digest_algorithm(reference.digest_method) {
         return refused(Some(violation));

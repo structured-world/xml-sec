@@ -243,6 +243,9 @@ pub(crate) const OPTION_SPECS: &[OptionSpec] = &[
     ),
     option_spec!("depth", [], VALUE, false, SINGLE),
     option_spec!("max-key-info-children", [], VALUE, false, SINGLE),
+    option_spec!("max-x509-data-children", [], VALUE, false, SINGLE),
+    option_spec!("max-references", [], VALUE, false, SINGLE),
+    option_spec!("max-transforms", [], VALUE, false, SINGLE),
     option_spec!("xpath-ops-limit", [], VALUE, false, SINGLE),
     option_spec!("uri-read-bytes-limit", [], VALUE, false, SINGLE),
     option_spec!("node-id", [], VALUE, false, SINGLE),
@@ -278,6 +281,7 @@ pub(crate) const GENERIC_OPTIONS: &[&str] = &[
     // authorizes the core library to discover configuration or external data.
     "crypto",
     "crypto-config",
+    "max-transforms",
     "xpath-ops-limit",
     "uri-read-bytes-limit",
     "verbose",
@@ -313,6 +317,8 @@ pub(crate) const SIGN_OPTIONS: &[&str] = &[
     // changes nothing: signing always writes NULL DigestInfo parameters.
     "rsa-pkcs1-allow-absent-digest-params",
     "max-key-info-children",
+    "max-x509-data-children",
+    "max-references",
 ];
 pub(crate) const VERIFY_OPTIONS: &[&str] = &[
     "enabled-reference-uris",
@@ -350,6 +356,8 @@ pub(crate) const VERIFY_OPTIONS: &[&str] = &[
     "relationship-legacy",
     "rsa-pkcs1-allow-absent-digest-params",
     "max-key-info-children",
+    "max-x509-data-children",
+    "max-references",
 ];
 pub(crate) const ENCRYPT_OPTIONS: &[&str] = &[
     #[cfg(feature = "legacy-algorithms")]
@@ -373,6 +381,7 @@ pub(crate) const ENCRYPT_OPTIONS: &[&str] = &[
     "add-id-attr",
     "session-key",
     "max-key-info-children",
+    "max-x509-data-children",
 ];
 pub(crate) const DECRYPT_OPTIONS: &[&str] = &[
     #[cfg(feature = "legacy-algorithms")]
@@ -394,6 +403,7 @@ pub(crate) const DECRYPT_OPTIONS: &[&str] = &[
     "id-attr",
     "add-id-attr",
     "max-key-info-children",
+    "max-x509-data-children",
 ];
 pub(crate) const KEYS_OPTIONS: &[&str] = &["gen-key"];
 

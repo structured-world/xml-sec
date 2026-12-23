@@ -1083,6 +1083,59 @@ fn a_signing_references_stylesheet_is_read_under_the_signing_policy() {
 }
 
 #[test]
+fn a_verified_references_transforms_are_counted_under_the_verification_policy_as_read() {
+    // The operation is known when a Reference is read, verification
+    // included: a list past verification's limit is refused by the read, not
+    // left to signing's larger limit until the chain runs.
+    own_process();
+    let xml = concat!(
+        "<Reference xmlns=\"http://www.w3.org/2000/09/xmldsig#\" URI=\"\"><Transforms>",
+        "<Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/></Transforms>",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue>AAAA</DigestValue></Reference>"
+    );
+    // SAFETY: the library, a document and contexts set up and torn down
+    // here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        crate::ffi::policy::republish(
+            |verification| verification.resources.max_transforms_per_reference = 2,
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        let doc = xsReadMemory(
+            xml.as_ptr().cast(),
+            i32::try_from(xml.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).operation = crate::ffi::transforms::OPERATION_VERIFY;
+        let reference = xmlSecDSigReferenceCtxCreate(ctx, ORIGIN_SIGNED_INFO);
+        let (processed, reasons) =
+            reported(|| xmlSecDSigReferenceCtxProcessNode(reference, xsDocGetRootElement(doc)));
+        xmlSecDSigReferenceCtxDestroy(reference);
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+        assert_eq!(processed, -1);
+        assert!(
+            reasons.contains(&crate::ffi::errors::R_MAX_TRANSFORMS_CHILDREN),
+            "{reasons:?}"
+        );
+    }
+}
+
+#[test]
 fn a_fragment_of_an_external_reference_reads_the_resource_without_it() {
     // The library profile dereferences a fragment of an external resource,
     // as libxmlsec1 does: the callbacks are asked for the resource, never
@@ -3285,6 +3338,88 @@ fn references_beyond_the_policy_limit_are_refused_before_their_contexts_exist() 
 }
 
 #[test]
+fn a_contexts_max_references_counts_signed_info_and_manifests_together() {
+    // libxmlsec1's maxReferences bounds the references of one context's
+    // operations, SignedInfo's and its Manifests' together: the count itself
+    // passes, one below refuses as that limit, zero lifts it and still leaves
+    // the policy's bound. A listing before the signing takes nothing from it.
+    own_process();
+    let template = concat!(
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"#m\"><DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/>",
+        "<Object><Manifest Id=\"m\">",
+        "<Reference URI=\"#o\"><DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>",
+        "<Reference URI=\"#o\"><DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></Manifest></Object><Object Id=\"o\">data</Object></Signature>"
+    );
+    // Signs a fresh template under `limit`, after a listing if `list`.
+    let sign = |limit: usize, list: bool| {
+        // SAFETY: a document, a key and a context set up and torn down here.
+        unsafe {
+            let doc = xsReadMemory(
+                template.as_ptr().cast(),
+                i32::try_from(template.len()).expect("a short document"),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null());
+            let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
+            assert_eq!(
+                xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+                0
+            );
+            let root = xsDocGetRootElement(doc);
+            let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+            (*ctx).sign_key = hmac_key(ctx);
+            (*ctx).max_references = limit;
+            if list {
+                assert_eq!(listed_resources(ctx, root), []);
+                assert_eq!((*ctx).cur_references, 0, "a listing counts nothing");
+            }
+            let (signed, reasons) = reported(|| xmlSecDSigCtxSign(ctx, root));
+            let counted = (*ctx).cur_references;
+            xmlSecDSigCtxDestroy(ctx);
+            xsFreeDoc(doc);
+            (signed, reasons, counted)
+        }
+    };
+    // SAFETY: the library set up and torn down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+    }
+    let over = crate::ffi::errors::R_MAX_REFERENCES;
+    assert_eq!(sign(3, true), (0, vec![], 3));
+    assert_eq!(sign(0, true), (0, vec![], 3));
+    let (signed, reasons, counted) = sign(2, false);
+    assert_eq!(signed, -1);
+    assert_eq!(counted, 2, "the refused reference is not counted");
+    assert_eq!(reasons.first(), Some(&over), "{reasons:?}");
+    assert_eq!(
+        reported_messages().first().map(String::as_str),
+        Some("cur=3;max=2")
+    );
+    crate::ffi::policy::republish(|_| {}, |signing| signing.resources.max_references = 2)
+        .expect("the library policy compiles");
+    let (signed, reasons, _) = sign(0, false);
+    assert_eq!(signed, -1, "zero lifts only the context's own limit");
+    assert!(!reasons.contains(&over), "{reasons:?}");
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
 fn status_and_failure_strings_are_libxmlsec1s() {
     // The strings applications print and compare.
     assert_eq!(status_string(STATUS_SUCCEEDED), c"OK");
@@ -3306,11 +3441,13 @@ fn a_created_context_has_libxmlsec1s_defaults_and_finalizes_to_zero() {
         let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
         assert!(!ctx.is_null());
         let context = &*ctx;
-        assert_eq!(context.enabled_reference_uris, REFERENCE_URIS_DEFAULT);
+        // The empty and the same-document URI.
+        assert_eq!(context.enabled_reference_uris, 0x0003);
         assert_eq!(context.key_info_read_ctx.mode, MODE_READ);
         assert_eq!(context.key_info_write_ctx.mode, MODE_WRITE);
         assert_eq!(context.key_info_write_ctx.key_req.key_type, TYPE_PUBLIC);
         assert_eq!(context.status, STATUS_UNKNOWN);
+        assert_eq!((context.max_references, context.cur_references), (10, 0));
         assert!(xmlSecDSigCtxGetPreSignBuffer(ctx).is_null());
         xmlSecDSigCtxDestroy(ctx);
 
