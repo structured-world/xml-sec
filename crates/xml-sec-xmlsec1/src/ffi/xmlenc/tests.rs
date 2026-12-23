@@ -1169,6 +1169,96 @@ fn a_nested_key_reference_takes_the_policy_of_the_operation_its_key_serves() {
 }
 
 #[test]
+fn an_encrypted_key_read_on_its_own_takes_the_policy_of_the_operation_its_key_serves() {
+    // As above for xmlSecEncCtxEncryptedKeyXmlRead called directly, whose
+    // KeyInfo context no read has pinned: its operation, not the decryption
+    // recovering the key, governs the EncryptedKey's own RetrievalMethod. An
+    // earlier decryption refused on the same context leaves nothing behind
+    // for a verification.
+    own_process();
+    // SAFETY: the library, documents, contexts, keys and a manager set up
+    // and released here, on this thread alone.
+    unsafe {
+        start_up();
+        let (wrapped, _) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x11; 16]);
+        crate::ffi::policy::republish(
+            |verification| {
+                verification.uris.retrieval_methods = xml_sec::xmldsig::UriTypeSet::SAME_DOCUMENT;
+            },
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        xml_sec_libxml2::policy::republish_encryption(
+            |_| {},
+            |decryption| decryption.uris.retrieval_methods = xml_sec::xmldsig::UriTypeSet::ALL,
+        )
+        .expect("the library policy compiles");
+        let doc = parsed(&format!(
+            "{}{wrapped}{}",
+            concat!(
+                "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\">",
+                "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>",
+                "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">",
+                "<RetrievalMethod URI=\"http://example.com/kek\" ",
+                "Type=\"http://www.w3.org/2001/04/xmlenc#EncryptedKey\"/></KeyInfo>",
+                "<CipherData><CipherValue>",
+            ),
+            "</CipherValue></CipherData></EncryptedKey>"
+        ));
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast());
+        let mngr = xmlSecKeysMngrCreate();
+        (*mngr).get_key = Some(crate::ffi::keysmngr::xmlSecKeysMngrGetKey);
+        for (earlier, operation, refused) in [
+            (None, crate::ffi::transforms::OPERATION_VERIFY, true),
+            (
+                Some(crate::ffi::transforms::OPERATION_DECRYPT),
+                crate::ffi::transforms::OPERATION_VERIFY,
+                true,
+            ),
+            (None, crate::ffi::transforms::OPERATION_DECRYPT, false),
+        ] {
+            serve_by_uri(vec![("http://example.com/kek", b"<kek/>".to_vec())]);
+            let ctx = xmlSecEncCtxCreate(mngr);
+            (*ctx).mode = MODE_ENCRYPTED_KEY;
+            (*ctx).key_info_read_ctx.retrieval_method_ctx.enabled_uris = 0xFFFF;
+            let read_as = |operation, node| {
+                let read = crate::ffi::keyinfo::xmlSecKeyInfoCtxCreate(mngr);
+                (*read).operation = operation;
+                (*read).key_req.key_id = symkeys::hmac();
+                let key = xmlSecKeyCreate();
+                let (_, reasons) = reported(|| {
+                    encrypted_key::xmlSecEncCtxEncryptedKeyXmlRead(ctx, node, key, read)
+                });
+                assert!(crate::ffi::keys::xmlSecKeyGetValue(key).is_null());
+                crate::ffi::keys::xmlSecKeyDestroy(key);
+                crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(read);
+                reasons
+            };
+            if let Some(earlier) = earlier {
+                // Refused for its missing node, before anything is read.
+                read_as(earlier, std::ptr::null_mut());
+            }
+            let reasons = read_as(operation, root);
+            let case = format!("{earlier:?} then {operation}: {reasons:?}");
+            assert_eq!(
+                reasons.contains(&crate::ffi::errors::R_INVALID_URI_TYPE),
+                refused,
+                "{case}"
+            );
+            assert_eq!(
+                OPENS.load(std::sync::atomic::Ordering::Relaxed),
+                usize::from(!refused),
+                "{case}"
+            );
+            xmlSecEncCtxDestroy(ctx);
+        }
+        xmlSecKeysMngrDestroy(mngr);
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
+#[test]
 fn no_resource_is_read_once_a_limit_refused_a_read_of_the_operation() {
     // A refusal by a resource limit spends the operation's budget wherever
     // it happened, a key lookup's nested read included: a later read of the

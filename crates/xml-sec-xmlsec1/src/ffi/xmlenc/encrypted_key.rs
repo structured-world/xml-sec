@@ -24,7 +24,8 @@ use super::super::keysdata::{
     xmlSecKeyDataDuplicate, xmlSecKeyDataEncryptedKeyGetKlass,
 };
 use super::super::list::xmlSecPtrListEmpty;
-use super::super::transforms::ctx::{operation_side, run_budget, run_spent, seed_run};
+use super::super::policy::{self, SlotPin};
+use super::super::transforms::ctx::{operation_side, restart_run, run_budget, run_spent, seed_run};
 use super::super::transforms::ctx::{
     xmlSecTransformCtxExtraKeyDataAdopt, xmlSecTransformCtxExtraKeyDataGet,
 };
@@ -34,7 +35,7 @@ use super::super::transforms::{
 };
 use super::super::tree::{XmlNode, nodes};
 use super::super::xmltree::{trimmed_content, xmlSecFindChild};
-use super::super::{contain, free, policy};
+use super::super::{contain, free};
 use super::key_source::{self, Descriptor};
 use super::{
     MODE_ENCRYPTED_KEY, XmlSecEncCtx, process, xmlSecEncCtxCreate, xmlSecEncCtxDestroy,
@@ -333,8 +334,22 @@ pub(crate) unsafe extern "C" fn xmlSecEncCtxEncryptedKeyXmlRead(
                 return -1;
             }
         }
-        // SAFETY: by the caller's contract.
-        unsafe { recover_key(ctx, node, key, key_info) }
+        // The read is a part of the KeyInfo operation as a nested one is, so
+        // the operation the key serves governs the references of the
+        // EncryptedKey's own KeyInfo. It starts on `ctx` afresh: a call
+        // refused earlier may have left the operation it served.
+        // SAFETY: by the caller's contract; the pin outlives the read.
+        unsafe {
+            let slot = &raw mut (*key_info).reserved0;
+            let here = here!("xmlSecEncCtxEncryptedKeyXmlRead");
+            let Some(_pin) = SlotPin::hold(slot, here) else {
+                return -1;
+            };
+            if let Some(pinned) = policy::pinned(*slot) {
+                restart_run(&raw mut (*ctx).transform_ctx, pinned);
+            }
+            within_key_info(key_info, ctx, || recover_key(ctx, node, key, key_info))
+        }
     })
 }
 
@@ -676,8 +691,8 @@ unsafe fn carries_ciphertext(node: *mut XmlNode) -> bool {
 /// under it.
 ///
 /// # Safety
-/// `ctx` is a `KeyInfo` context whose nested context is `enc`; `work` runs
-/// `enc` for it.
+/// `ctx` is a `KeyInfo` context; `work` runs the encryption context `enc`
+/// for it.
 pub(super) unsafe fn within_key_info(
     ctx: *mut XmlSecKeyInfoCtx,
     enc: *mut XmlSecEncCtx,
