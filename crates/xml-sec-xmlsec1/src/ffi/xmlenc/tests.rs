@@ -1236,7 +1236,10 @@ fn an_encrypted_key_read_on_its_own_takes_the_policy_of_the_operation_its_key_se
             };
             if let Some(earlier) = earlier {
                 // Refused for its missing node, before anything is read.
-                read_as(earlier, std::ptr::null_mut());
+                assert_eq!(
+                    read_as(earlier, std::ptr::null_mut()),
+                    [crate::ffi::errors::R_ASSERTION]
+                );
             }
             let reasons = read_as(operation, root);
             let case = format!("{earlier:?} then {operation}: {reasons:?}");

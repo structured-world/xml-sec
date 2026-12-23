@@ -336,8 +336,10 @@ pub(crate) unsafe extern "C" fn xmlSecEncCtxEncryptedKeyXmlRead(
         }
         // The read is a part of the KeyInfo operation as a nested one is, so
         // the operation the key serves governs the references of the
-        // EncryptedKey's own KeyInfo. It starts on `ctx` afresh: a call
-        // refused earlier may have left the operation it served.
+        // EncryptedKey's own KeyInfo. A call refused earlier may have left
+        // the operation it served, so the run starts afresh; the rest of
+        // `ctx` is kept, and a caller that read a key with it resets it
+        // before the next one, as with libxmlsec1.
         // SAFETY: by the caller's contract; the pin outlives the read.
         unsafe {
             let slot = &raw mut (*key_info).reserved0;
