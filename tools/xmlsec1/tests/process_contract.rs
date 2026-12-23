@@ -8538,6 +8538,63 @@ fn encrypts_and_decrypts_with_an_rsa_oaep_recipient() {
 }
 
 #[test]
+fn a_key_shared_by_eleven_objects_encrypts_and_decrypts_as_with_libxmlsec1() {
+    // The ReferenceList of an EncryptedKey names the objects its key serves.
+    // libxmlsec1 skips the list, so its limit of 10 signature references must
+    // not refuse a longer one in either direction.
+    let temp = tempfile::tempdir().unwrap();
+    let template = temp.path().join("template.xml");
+    let plaintext = temp.path().join("plaintext.bin");
+    let encrypted = temp.path().join("encrypted.xml");
+    let keys = project_root().join("tests/fixtures/keys/rsa");
+    let list = (0..11).fold(String::new(), |list, index| {
+        format!("{list}<DataReference URI=\"#object{index}\"/>")
+    });
+    fs::write(
+        &template,
+        rsa_oaep_recipients_template([""])
+            .replace("<EncryptedData ", "<EncryptedData Id=\"object0\" ")
+            .replace(
+                "</EncryptedKey>",
+                &format!("<ReferenceList>{list}</ReferenceList></EncryptedKey>"),
+            ),
+    )
+    .unwrap();
+    fs::write(&plaintext, b"shared key payload").unwrap();
+
+    let encrypt = Command::new(binary())
+        .args(["encrypt", "--pubkey-pem"])
+        .arg(keys.join("rsa-4096-pubkey.pem"))
+        .arg("--binary-data")
+        .arg(&plaintext)
+        .arg("--output")
+        .arg(&encrypted)
+        .arg(&template)
+        .output()
+        .unwrap();
+    assert!(
+        encrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&encrypt.stderr)
+    );
+    let written = fs::read_to_string(&encrypted).unwrap();
+    assert_eq!(written.matches("DataReference URI").count(), 11);
+
+    let decrypt = Command::new(binary())
+        .args(["decrypt", "--privkey-pem"])
+        .arg(keys.join("rsa-4096-key.pem"))
+        .arg(&encrypted)
+        .output()
+        .unwrap();
+    assert!(
+        decrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decrypt.stderr)
+    );
+    assert_eq!(decrypt.stdout, b"shared key payload");
+}
+
+#[test]
 fn encrypts_with_rsa_recipient_certificates() {
     // Donor certificate options extract the recipient public key from either
     // PEM or DER X.509 input and feed the same RSA-OAEP encryption path.

@@ -1879,10 +1879,10 @@ fn visit_reference_list(
             }
         };
         count += 1;
-        if count > resources.max_references {
+        if count > resources.max_encryption_references {
             return Err(crate::policy::PolicyViolation::ResourceLimit {
                 resource: crate::policy::resource_name::ENCRYPTION_REFERENCES,
-                maximum: resources.max_references,
+                maximum: resources.max_encryption_references,
                 actual: count,
             }
             .into());
@@ -2356,10 +2356,10 @@ fn validate_reference_list(
         .data_references
         .len()
         .saturating_add(references.key_references.len());
-    if count > resources.max_references {
+    if count > resources.max_encryption_references {
         return Err(crate::policy::PolicyViolation::ResourceLimit {
             resource: crate::policy::resource_name::ENCRYPTION_REFERENCES,
-            maximum: resources.max_references,
+            maximum: resources.max_encryption_references,
             actual: count,
         }
         .into());

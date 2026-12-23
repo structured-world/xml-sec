@@ -96,6 +96,14 @@ fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
             );
         }
     }
+    // A signature's KeyInfo can hold an EncryptedKey, whose ReferenceList
+    // libxmlsec1 skips: neither the start value nor the option bounds it.
+    for options in [&[][..], &["--max-references", "1"]] {
+        assert_eq!(
+            resources(options).max_encryption_references,
+            canonical.max_encryption_references
+        );
+    }
     assert_eq!(
         resources(&["--xpath-ops-limit", "3"]).max_xpath_evaluation_work,
         3

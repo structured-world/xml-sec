@@ -647,6 +647,9 @@ pub struct ResourcePolicy {
     pub max_xml_parse_work_bytes: usize,
     /// Maximum independently wrapped recipients.
     pub max_encryption_recipients: usize,
+    /// Maximum `DataReference` and `KeyReference` entries of one `XMLEnc`
+    /// `ReferenceList`, counted apart from the references of a signature.
+    pub max_encryption_references: usize,
     /// Maximum caller-controlled `XMLEnc` metadata bytes per field.
     pub max_encryption_metadata_bytes: usize,
     /// Maximum key-source expansion work and concrete key or certificate
@@ -765,6 +768,7 @@ impl Default for ResourcePolicy {
             max_xml_document_bytes: crate::hard_limits::XML_DOCUMENT_BYTE_CEILING,
             max_xml_parse_work_bytes: crate::hard_limits::XML_PARSE_WORK_BYTE_CEILING,
             max_encryption_recipients: crate::hard_limits::ENCRYPTION_RECIPIENT_CEILING,
+            max_encryption_references: crate::hard_limits::ENCRYPTION_REFERENCE_CEILING,
             max_encryption_metadata_bytes: crate::hard_limits::ENCRYPTION_METADATA_BYTE_CEILING,
             max_key_candidates: crate::hard_limits::KEY_CANDIDATE_CEILING,
             max_x509_work: crate::hard_limits::X509_WORK_CEILING,
@@ -909,6 +913,11 @@ impl ResourcePolicy {
             resource_name::ENCRYPTION_RECIPIENTS,
             self.max_encryption_recipients,
             crate::hard_limits::ENCRYPTION_RECIPIENT_CEILING,
+        )?;
+        Self::within(
+            resource_name::ENCRYPTION_REFERENCES,
+            self.max_encryption_references,
+            crate::hard_limits::ENCRYPTION_REFERENCE_CEILING,
         )?;
         Self::within(
             resource_name::ENCRYPTION_METADATA_BYTES,
@@ -3013,6 +3022,9 @@ mod tests {
         );
     }
 
+    /// One policy field: its resource name, hard ceiling and accessor.
+    type ResourceCase = (&'static str, usize, fn(&mut ResourcePolicy) -> &mut usize);
+
     #[test]
     #[expect(
         clippy::expect_used,
@@ -3022,8 +3034,6 @@ mod tests {
         // Each public tuning knob is only a stricter operational limit; none
         // may raise the implementation's allocation ceiling. Exact diagnostics
         // also catch a field accidentally paired with another field's ceiling.
-        type Case = (&'static str, usize, fn(&mut ResourcePolicy) -> &mut usize);
-        // One row per policy field: resource name, hard ceiling, field.
         macro_rules! cases {
             ($($resource:ident: $ceiling:expr => $field:ident;)*) => {
                 &[$((resource_name::$resource, $ceiling, |p| &mut p.$field)),*]
@@ -3032,7 +3042,7 @@ mod tests {
         use crate::hard_limits as limit;
         let key_import_work = usize::try_from(limit::KEY_IMPORT_KDF_WORK_CEILING)
             .expect("key import work ceiling fits supported 32-bit and 64-bit targets");
-        let cases: &[Case] = cases! {
+        let cases: &[ResourceCase] = cases! {
             X509_WORK: limit::X509_WORK_CEILING => max_x509_work;
             X509_WORKSPACE_BYTES: limit::X509_WORKSPACE_BYTE_CEILING => max_x509_workspace_bytes;
             XML_NODES: limit::XML_DOCUMENT_NODE_CEILING as usize => max_xml_nodes;
@@ -3060,6 +3070,7 @@ mod tests {
             XML_DOCUMENT: limit::XML_DOCUMENT_BYTE_CEILING => max_xml_document_bytes;
             XML_PARSE_WORK_BYTES: limit::XML_PARSE_WORK_BYTE_CEILING => max_xml_parse_work_bytes;
             ENCRYPTION_RECIPIENTS: limit::ENCRYPTION_RECIPIENT_CEILING => max_encryption_recipients;
+            ENCRYPTION_REFERENCES: limit::ENCRYPTION_REFERENCE_CEILING => max_encryption_references;
             ENCRYPTION_METADATA_BYTES: limit::ENCRYPTION_METADATA_BYTE_CEILING
                 => max_encryption_metadata_bytes;
             KEY_CANDIDATES: limit::KEY_CANDIDATE_CEILING => max_key_candidates;
@@ -3148,6 +3159,7 @@ mod tests {
             max_xml_document_bytes: 0,
             max_xml_parse_work_bytes: 0,
             max_encryption_recipients: 0,
+            max_encryption_references: 0,
             max_encryption_metadata_bytes: 0,
             max_key_candidates: 0,
             max_x509_work: 0,

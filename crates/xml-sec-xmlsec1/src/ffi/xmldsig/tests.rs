@@ -3433,17 +3433,39 @@ fn status_and_failure_strings_are_libxmlsec1s() {
     assert_eq!(failure_string(-1), c"UNKNOWN");
 }
 
+/// Opens a C stream that writes to `path`.
+fn open_for_writing(path: &std::path::Path) -> std::io::Result<*mut libc::FILE> {
+    #[cfg(not(windows))]
+    let stream = {
+        // The path's own bytes: a Unix temporary directory need not be UTF-8.
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+        // SAFETY: both strings are NUL-terminated.
+        unsafe { libc::fopen(name.as_ptr(), c"wb".as_ptr()) }
+    };
+    #[cfg(windows)]
+    let stream = {
+        use std::os::windows::ffi::OsStrExt;
+        // `fopen` reads a name in the system code page; the C runtime's wide
+        // variant, which `libc` does not declare, takes the native one.
+        unsafe extern "C" {
+            fn _wfopen(name: *const u16, mode: *const u16) -> *mut libc::FILE;
+        }
+        let wide = |text: &std::ffi::OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+        let (name, mode) = (wide(path.as_os_str()), wide("wb".as_ref()));
+        // SAFETY: both strings are NUL-terminated.
+        unsafe { _wfopen(name.as_ptr(), mode.as_ptr()) }
+    };
+    if stream.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(stream)
+}
+
 /// What `dump` writes to a C stream.
 fn dumped(dump: impl FnOnce(*mut c_void)) -> std::io::Result<String> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("dump");
-    // The path's own bytes: a Unix temporary directory need not be UTF-8.
-    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
-    // SAFETY: both strings are NUL-terminated.
-    let stream = unsafe { libc::fopen(name.as_ptr(), c"wb".as_ptr()) };
-    if stream.is_null() {
-        return Err(std::io::Error::last_os_error());
-    }
+    let stream = open_for_writing(&path)?;
     dump(stream.cast());
     // SAFETY: the stream opened above, closed once.
     if unsafe { libc::fclose(stream) } != 0 {

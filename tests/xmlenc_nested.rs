@@ -1011,7 +1011,7 @@ fn detached_reference_validation_is_scoped_to_associated_keys() {
                 .find(|node| node.has_tag_name((X, "EncryptedData")))
                 .unwrap();
             let mut policy = xml_sec::policy::DecryptionPolicy::default();
-            policy.resources.max_references = 1;
+            policy.resources.max_encryption_references = 1;
             let parsed = xml_sec::xmlenc::parse_encrypted_data_node_with_policy(node, &policy);
             assert_eq!(
                 parsed.is_err(),

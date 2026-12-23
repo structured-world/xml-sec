@@ -70,6 +70,9 @@ pub(crate) const XML_PARSE_WORK_BYTE_CEILING: usize =
     XML_PARSE_WORK_PASS_CEILING * XML_DOCUMENT_BYTE_CEILING;
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const ENCRYPTION_RECIPIENT_CEILING: usize = 64;
+/// Maximum entries of one `XMLEnc` `ReferenceList`.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const ENCRYPTION_REFERENCE_CEILING: usize = 64;
 /// Maximum symmetric keys attempted by one prepared decryption operation.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const KEY_CANDIDATE_CEILING: usize = 64;

@@ -435,6 +435,7 @@ fn resources(a: &ResourcePolicy, b: &ResourcePolicy) -> ResourcePolicy {
         max_xml_document_bytes,
         max_xml_parse_work_bytes,
         max_encryption_recipients,
+        max_encryption_references,
         max_encryption_metadata_bytes,
         max_key_candidates,
         max_x509_work,
