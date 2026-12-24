@@ -15,6 +15,7 @@ use super::super::keyinfo::XmlSecKeyInfoCtx;
 use super::super::keys::{XmlSecKey, xmlSecKeyGetValue};
 use super::super::keysdata::xmlSecKeyDataBinaryValueGetBuffer;
 use super::super::policy::{self, Side, with_document_policy};
+use super::super::transforms::ciphers::HeldKey;
 use super::super::tree::XmlNode;
 
 /// The element a key came from, as the core reads it among the descriptors
@@ -76,8 +77,6 @@ pub(super) struct KeySource {
     /// The element the key came from.
     pub(super) descriptor: Descriptor,
     key: Zeroizing<Vec<u8>>,
-    /// Whether [`confirm`] found the operation's key to be this one.
-    pub(super) confirmed: bool,
 }
 
 impl KeySource {
@@ -85,6 +84,15 @@ impl KeySource {
     /// a read that does not stop on the key may have replaced them.
     pub(super) fn yielded(&self, key: &[u8]) -> bool {
         self.key.as_slice() == key
+    }
+
+    /// Whether this source yielded the whole key a cipher holds as `held`: a
+    /// lookup may return another key than the one it read, and a callback
+    /// may replace it.
+    pub(super) fn yielded_held(&self, held: &HeldKey) -> bool {
+        self.key
+            .strip_prefix(held.cipher.as_slice())
+            .is_some_and(|rest| rest == held.rest.as_slice())
     }
 }
 
@@ -116,7 +124,6 @@ pub(super) unsafe fn of(
         Some(KeySource {
             descriptor,
             key: Zeroizing::new(octets(key)?.to_vec()),
-            confirmed: false,
         })
     }
 }
@@ -125,33 +132,12 @@ pub(super) unsafe fn of(
 ///
 /// # Safety
 /// `key` is a key that outlives the octets, unchanged.
-unsafe fn octets<'k>(key: *mut XmlSecKey) -> Option<&'k [u8]> {
+pub(super) unsafe fn octets<'k>(key: *mut XmlSecKey) -> Option<&'k [u8]> {
     // SAFETY: by the caller's contract.
     unsafe {
         let buffer = xmlSecKeyDataBinaryValueGetBuffer(xmlSecKeyGetValue(key));
         let data = xmlSecBufferGetData(buffer);
         (!data.is_null()).then(|| std::slice::from_raw_parts(data, xmlSecBufferGetSize(buffer)))
-    }
-}
-
-/// Confirms the source the read with `ctx` recorded when it yielded `key`,
-/// and forgets it otherwise: a lookup may return another key than the one it
-/// read, and a callback may replace it. Called with the whole key wherever a
-/// cipher's octets are cut from it, which alone do not identify the key.
-///
-/// # Safety
-/// `ctx` is an initialized context; `key` a key.
-pub(super) unsafe fn confirm(ctx: *mut XmlSecKeyInfoCtx, key: *mut XmlSecKey) {
-    // SAFETY: by the caller's contract; the slot is null or a recorded source.
-    unsafe {
-        let Some(source) = (*ctx).reserved1.cast::<KeySource>().as_mut() else {
-            return;
-        };
-        if octets(key).is_some_and(|key| source.yielded(key)) {
-            source.confirmed = true;
-        } else {
-            forget(ctx);
-        }
     }
 }
 
