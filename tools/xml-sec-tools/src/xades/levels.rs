@@ -774,19 +774,13 @@ const DSS_SIGNATURES: [(&str, &str, &str, &str); 8] = [
 fn dss_signatures(
     corpus: &super::Corpus,
     results: &std::path::Path,
-    release: &super::dss::Release,
+    release: &mut super::dss::Release,
 ) -> Result<(), String> {
     // Per release: another release's files are other inputs under the same names.
     let directory = results.join("dss-signatures").join(&release.dss);
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let names: Vec<&str> = DSS_SIGNATURES.iter().map(|(file, ..)| *file).collect();
-    super::dss::unpack_validation_resources(
-        corpus,
-        release,
-        &names,
-        &directory,
-        &directory.join("unpack"),
-    )?;
+    super::dss::unpack_validation_resources(corpus, release, &names, &directory)?;
     let mut failures = Vec::new();
     for (file, at, level, expected) in DSS_SIGNATURES {
         let target = directory.join("validation").join(file);
@@ -841,7 +835,10 @@ pub(crate) fn run(corpus: &super::Corpus, args: &[String]) -> Result<(), crate::
 /// Compares DSS's conclusion on every fixture with `VERDICTS`.
 pub(crate) fn execute(corpus: &super::Corpus, results: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(results).map_err(|error| error.to_string())?;
-    let super::dss::Built { release, classpath } = super::dss::build(corpus, results)?;
+    let super::dss::Built {
+        mut release,
+        classpath,
+    } = super::dss::build(corpus, results)?;
     let fixtures = corpus
         .root
         .join("crates/xml-sec-xades/tests/fixtures/levels");
@@ -872,7 +869,7 @@ pub(crate) fn execute(corpus: &super::Corpus, results: &std::path::Path) -> Resu
     if !failures.is_empty() {
         return Err(format!("DSS verdict mismatch: {failures:?}"));
     }
-    dss_signatures(corpus, results, &release)
+    dss_signatures(corpus, results, &mut release)
 }
 
 /// The signed payload: a short text, or `units` elements for a sized document.

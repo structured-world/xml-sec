@@ -10,27 +10,92 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 mod tests;
 
-/// Maven Central's version list of DSS's `XAdES` module.
-const DSS_METADATA: &str =
-    "https://repo.maven.apache.org/maven2/eu/europa/ec/joinup/sd-dss/dss-xades/maven-metadata.xml";
-/// Maven Central's version list of the Maven distribution.
-const MAVEN_METADATA: &str =
-    "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/maven-metadata.xml";
-/// Maven Central's version list of the logging binding DSS's reports go through.
-const SLF4J_METADATA: &str =
-    "https://repo.maven.apache.org/maven2/org/slf4j/slf4j-simple/maven-metadata.xml";
-/// Maven Central's version list of the plugin that writes the classpath and
-/// the dependency tree. No lifecycle phase binds it, so its version is
-/// resolved here and named in each call, as the others are.
-const DEPENDENCY_PLUGIN_METADATA: &str = "https://repo.maven.apache.org/maven2/org/apache/maven/plugins/maven-dependency-plugin/maven-metadata.xml";
+/// The version list of DSS's `XAdES` module.
+const DSS_METADATA: &str = "eu/europa/ec/joinup/sd-dss/dss-xades/maven-metadata.xml";
+/// The version list of the Maven distribution.
+const MAVEN_METADATA: &str = "org/apache/maven/apache-maven/maven-metadata.xml";
+/// The version list of the logging binding DSS's reports go through.
+const SLF4J_METADATA: &str = "org/slf4j/slf4j-simple/maven-metadata.xml";
+/// The version list of the plugin that writes the classpath and the
+/// dependency tree. No lifecycle phase binds it, so its version is resolved
+/// here and named in each call, as the others are.
+const DEPENDENCY_PLUGIN_METADATA: &str =
+    "org/apache/maven/plugins/maven-dependency-plugin/maven-metadata.xml";
 /// The Maven line the build runs on.
 const MAVEN_MAJOR: u64 = 3;
 
+/// Where a run downloads Maven artifacts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// Maven Central, which publishes the releases. It can refuse a shared CI
+    /// address with 429 for longer than a run can wait.
+    Central,
+    /// Google's mirror of Maven Central, for a run Central refuses.
+    /// <https://storage-download.googleapis.com/maven-central/index.html>
+    Mirror,
+}
+
+impl Origin {
+    /// The repository URL artifact paths are resolved under.
+    const fn base(self) -> &'static str {
+        match self {
+            Self::Central => "https://repo.maven.apache.org/maven2/",
+            Self::Mirror => "https://maven-central.storage-download.googleapis.com/maven2/",
+        }
+    }
+
+    /// The log `name` of a download from here: each origin keeps its own, so
+    /// Central's refusal stays readable beside the mirror's answer.
+    fn log(self, logs: &Path, name: &str) -> PathBuf {
+        match self {
+            Self::Central => logs.join(name),
+            Self::Mirror => logs.join(format!("{name}-mirror")),
+        }
+    }
+}
+
+/// Why an attempt against an origin failed.
+#[derive(Debug)]
+enum Failure {
+    /// The origin did not deliver what it was asked for.
+    Transfer(String),
+    /// Anything another origin cannot answer: a missing artifact, a
+    /// compilation error, a command that did not run.
+    Other(String),
+}
+
+impl Failure {
+    fn into_message(self) -> String {
+        match self {
+            Self::Transfer(message) | Self::Other(message) => message,
+        }
+    }
+}
+
+/// Runs `attempt` against `origin`. When a transfer from Maven Central fails
+/// it, the mirror serves it and, through `origin`, the rest of the run; any
+/// other failure ends it.
+fn from_either_origin<T>(
+    origin: &mut Origin,
+    mut attempt: impl FnMut(Origin) -> Result<T, Failure>,
+) -> Result<T, String> {
+    match (*origin, attempt(*origin)) {
+        (Origin::Central, Err(Failure::Transfer(refused))) => {
+            eprintln!("Maven Central: {refused}; continuing with its mirror");
+            *origin = Origin::Mirror;
+            attempt(Origin::Mirror)
+                .map_err(|error| format!("{refused}; mirror: {}", error.into_message()))
+        }
+        (_, result) => result.map_err(Failure::into_message),
+    }
+}
+
 /// The DSS, Maven, slf4j and dependency-plugin releases one run builds
-/// against, resolved from Maven Central when it starts: nothing in the
-/// repository fixes any of them.
+/// against, resolved when it starts: nothing in the repository fixes any of
+/// them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Release {
+    pub(crate) origin: Origin,
     pub(crate) dss: String,
     pub(crate) maven: String,
     pub(crate) slf4j: String,
@@ -101,17 +166,23 @@ pub(crate) fn maven(corpus: &Corpus, version: &str) -> PathBuf {
     tools(corpus).join(format!("apache-maven-{version}/bin/mvn"))
 }
 
-/// `curl` arguments that fetch `url` into `output`. Maven Central answers
-/// shared CI addresses with 429 under load, often without Retry-After, and
-/// its CDN at times answers 404 for a file it serves a moment later, which
-/// curl's transient-error retries skip: every error is retried, nine times
-/// with backoff for 511 seconds in all, which a burst of 429 answers has
-/// outlasted at eight. curl admits no retry after 520 seconds, though an
-/// admitted one still sleeps its backoff, at most 256 seconds, and each
+/// `curl` arguments that fetch the artifact `path` of `origin` into `output`.
+/// Maven Central answers shared CI addresses with 429 under load, often
+/// without Retry-After, and its CDN at times answers 404 for a file it serves
+/// a moment later, which curl's transient-error retries skip: every error is
+/// retried with backoff. Central gets 63 seconds of it, because its 429
+/// answers can outlast even 511 seconds and the mirror stands by; the mirror,
+/// the last resort, gets 511. curl admits no retry after the ceiling, though
+/// an admitted one still sleeps its backoff, at most 256 seconds, and each
 /// attempt, connection included, ends within two minutes: a call ends within
 /// 896 seconds, inside the fifteen minutes any logged command gets. A retry
 /// rewrites `output` from its start.
-pub(crate) fn fetch(url: &str, output: &Path) -> Vec<std::ffi::OsString> {
+pub(crate) fn fetch(origin: Origin, path: &str, output: &Path) -> Vec<std::ffi::OsString> {
+    let (retries, ceiling) = match origin {
+        Origin::Central => ("6", "120"),
+        Origin::Mirror => ("9", "520"),
+    };
+    let url = format!("{}{path}", origin.base());
     line(&[
         &"curl",
         &"--fail",
@@ -122,29 +193,62 @@ pub(crate) fn fetch(url: &str, output: &Path) -> Vec<std::ffi::OsString> {
         &"--max-time",
         &"120",
         &"--retry",
-        &"9",
+        &retries,
         &"--retry-all-errors",
         &"--retry-max-time",
-        &"520",
+        &ceiling,
         &"--output",
         &output,
         &url,
     ])
 }
 
-/// The current DSS, Maven 3, slf4j and dependency-plugin releases, read from
-/// Maven Central into `logs`.
+/// Downloads the artifact `path` into `output`, logged in `logs` as `name`,
+/// from `origin` or the mirror behind it.
+fn download(
+    corpus: &Corpus,
+    origin: &mut Origin,
+    path: &str,
+    output: &Path,
+    logs: &Path,
+    name: &str,
+) -> Result<(), String> {
+    from_either_origin(origin, |origin| {
+        let log = origin.log(logs, name);
+        let run = corpus
+            .command(&fetch(origin, path, output), &log)
+            .map_err(Failure::Other)?;
+        if run.success() {
+            Ok(())
+        } else {
+            Err(Failure::Transfer(format!(
+                "download failed: inspect {}",
+                log.display()
+            )))
+        }
+    })
+}
+
+/// The current DSS, Maven 3, slf4j and dependency-plugin releases, their
+/// version lists read into `logs`, and the origin that answered.
 pub(crate) fn resolve(corpus: &Corpus, logs: &Path) -> Result<Release, String> {
-    let newest = |url: &str, name: &str, major: Option<u64>| -> Result<String, String> {
+    let mut origin = Origin::Central;
+    let mut newest = |path: &str, name: &str, major: Option<u64>| -> Result<String, String> {
         let file = logs.join(format!("{name}-metadata.xml"));
-        corpus.require(&fetch(url, &file), &logs.join(format!("{name}-metadata")))?;
+        let log = format!("{name}-metadata");
+        download(corpus, &mut origin, path, &file, logs, &log)?;
         newest_release_of(&xml::read(&file)?, major)
     };
+    let dss = newest(DSS_METADATA, "dss", None)?;
+    let maven = newest(MAVEN_METADATA, "maven", Some(MAVEN_MAJOR))?;
+    let slf4j = newest(SLF4J_METADATA, "slf4j", None)?;
+    let dependency_plugin = newest(DEPENDENCY_PLUGIN_METADATA, "maven-dependency-plugin", None)?;
     Ok(Release {
-        dss: newest(DSS_METADATA, "dss", None)?,
-        maven: newest(MAVEN_METADATA, "maven", Some(MAVEN_MAJOR))?,
-        slf4j: newest(SLF4J_METADATA, "slf4j", None)?,
-        dependency_plugin: newest(DEPENDENCY_PLUGIN_METADATA, "maven-dependency-plugin", None)?,
+        origin,
+        dss,
+        maven,
+        slf4j,
+        dependency_plugin,
     })
 }
 
@@ -272,21 +376,21 @@ pub(crate) fn summarize(logs: &Path) -> Result<Vec<Value>, String> {
     Ok(summary)
 }
 
-/// Downloads and checks the Maven distribution `version` once.
-fn bootstrap(corpus: &Corpus, version: &str, logs: &Path) -> Result<(), String> {
+/// Downloads and checks the Maven distribution of `release` once.
+fn bootstrap(corpus: &Corpus, release: &mut Release, logs: &Path) -> Result<(), String> {
     use sha2::Digest as _;
     let tools = tools(corpus);
     let archive = tools.join("maven.tar.gz");
-    let url = format!(
-        "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/{version}/apache-maven-{version}-bin.tar.gz"
+    let path = format!(
+        "org/apache/maven/apache-maven/{0}/apache-maven-{0}-bin.tar.gz",
+        release.maven
     );
-    corpus.require(&fetch(&url, &archive), &logs.join("download"))?;
+    let origin = &mut release.origin;
+    download(corpus, origin, &path, &archive, logs, "download")?;
     // The checksum goes to a file, not captured stdout, so a retry replaces it.
     let checksum = tools.join("maven.tar.gz.sha512");
-    corpus.require(
-        &fetch(&format!("{url}.sha512"), &checksum),
-        &logs.join("download-sha512"),
-    )?;
+    let path = format!("{path}.sha512");
+    download(corpus, origin, &path, &checksum, logs, "download-sha512")?;
     let published = read(&checksum)?;
     let published = String::from_utf8_lossy(&published);
     let expected = published.split_whitespace().next().unwrap_or_default();
@@ -307,28 +411,26 @@ pub(crate) fn build(corpus: &Corpus, logs: &Path) -> Result<Built, String> {
     let tools = tools(corpus);
     std::fs::create_dir_all(&tools).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(logs).map_err(|error| error.to_string())?;
-    let release = resolve(corpus, logs)?;
+    let mut release = resolve(corpus, logs)?;
     let mvn = maven(corpus, &release.maven);
     if !mvn.exists() {
-        bootstrap(corpus, &release.maven, logs)?;
+        bootstrap(corpus, &mut release, logs)?;
     }
     // Build output stays under target, so the repository's cargo clean removes it.
-    let mut maven = probe_maven(corpus, &release);
     let resolved = logs.join("classpath.txt");
-    let mut build = maven.clone();
-    build.extend(line(&[
+    let goals = line(&[
         &"compile",
         &release.dependency("build-classpath"),
         &format!("-Dmdep.outputFile={}", resolved.display()),
-    ]));
-    corpus.require(&build, &logs.join("build"))?;
+    ]);
+    run_maven(corpus, &mut release, &goals, logs, "build")?;
     corpus.require(&line(&[&mvn, &"-v"]), &logs.join("versions"))?;
-    maven.extend(line(&[
+    let goals = line(&[
         &release.dependency("tree"),
         &"-DoutputType=json",
         &format!("-DoutputFile={}", logs.join("dependencies.json").display()),
-    ]));
-    corpus.require(&maven, &logs.join("dependencies"))?;
+    ]);
+    run_maven(corpus, &mut release, &goals, logs, "dependencies")?;
     write_json(&logs.join("versions.json"), &release.json())?;
     let classpath = format!(
         "{}:{}",
@@ -338,21 +440,57 @@ pub(crate) fn build(corpus: &Corpus, logs: &Path) -> Result<Built, String> {
     Ok(Built { release, classpath })
 }
 
+/// Runs `goals` with the Maven of `release` over the probe project, logged in
+/// `logs` as `name`. Any goal may download what it needs, so each can meet a
+/// refusal of Maven Central and moves the run to the mirror then; a goal that
+/// fails for another reason, a compilation error or an artifact Central does
+/// not have, fails the run.
+fn run_maven(
+    corpus: &Corpus,
+    release: &mut Release,
+    goals: &[std::ffi::OsString],
+    logs: &Path,
+    name: &str,
+) -> Result<(), String> {
+    let mut origin = release.origin;
+    from_either_origin(&mut origin, |origin| {
+        release.origin = origin;
+        let mut command = probe_maven(corpus, release);
+        command.extend_from_slice(goals);
+        let log = origin.log(logs, name);
+        let run = corpus.command(&command, &log).map_err(Failure::Other)?;
+        if run.success() {
+            return Ok(());
+        }
+        let failed = format!("Maven failed: inspect {}", log.display());
+        // Maven exits with 1 for every failure. It words a failed transfer as
+        // `from/to id (URL)` and an artifact the repository lacks as
+        // `in id (URL)`; its warnings name the URL too, but the run goes on.
+        let transfer = format!("from/to central ({}", origin.base().trim_end_matches('/'));
+        let refused = String::from_utf8_lossy(&run.stdout)
+            .lines()
+            .any(|line| line.starts_with("[ERROR]") && line.contains(&transfer));
+        Err(if refused {
+            Failure::Transfer(failed)
+        } else {
+            Failure::Other(failed)
+        })
+    })
+}
+
 /// Unpacks the files `names` of DSS's own `XAdES` validation test resources
-/// from the test JAR of `release` into `directory`, under `validation/`.
-/// They come from the Maven release the probes were built against, which
-/// Maven Central publishes with its test JAR, possibly before the source tag
-/// of the same release.
+/// from the test JAR of `release` into `directory`, under `validation/`,
+/// beside the log. They come from the Maven release the probes were built
+/// against, which Maven Central publishes with its test JAR, possibly before
+/// the source tag of the same release.
 pub(crate) fn unpack_validation_resources(
     corpus: &Corpus,
-    release: &Release,
+    release: &mut Release,
     names: &[&str],
     directory: &Path,
-    log: &Path,
 ) -> Result<(), String> {
-    let mut unpack = probe_maven(corpus, release);
-    unpack.extend(unpack_arguments(release, names, directory));
-    corpus.require(&unpack, log).map(drop)
+    let goals = unpack_arguments(release, names, directory);
+    run_maven(corpus, release, &goals, directory, "unpack")
 }
 
 /// The dependency plugin's goal and parameters that unpack `names` of the
@@ -382,21 +520,28 @@ fn unpack_arguments(
     ])
 }
 
-/// The Maven of `release` over the probe project, with its local repository
-/// and the DSS and slf4j releases it builds against.
+/// The Maven of `release` over the probe project, with its local repository,
+/// the origin it downloads from and the DSS and slf4j releases it builds
+/// against.
 fn probe_maven(corpus: &Corpus, release: &Release) -> Vec<std::ffi::OsString> {
-    line(&[
-        &maven(corpus, &release.maven),
-        &"-B",
+    let project = corpus.package().join("dss");
+    let mut command = line(&[&maven(corpus, &release.maven), &"-B"]);
+    if release.origin == Origin::Mirror {
+        // As global settings: the user's own proxies and mirrors stay in
+        // force and win over these.
+        command.extend(line(&[&"-gs", &project.join("mirror-settings.xml")]));
+    }
+    command.extend(line(&[
         &"-f",
-        &corpus.package().join("dss/pom.xml"),
+        &project.join("pom.xml"),
         &format!(
             "-Dmaven.repo.local={}",
             tools(corpus).join("repository").display()
         ),
         &format!("-Ddss.version={}", release.dss),
         &format!("-Dslf4j.version={}", release.slf4j),
-    ])
+    ]));
+    command
 }
 
 /// The command that runs the DSS probe `class` on `classpath` with

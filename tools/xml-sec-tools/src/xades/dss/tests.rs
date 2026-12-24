@@ -1,4 +1,98 @@
-use super::{Release, fetch, newest_release_of, unpack_arguments};
+use super::{
+    Failure, Origin, Release, fetch, from_either_origin, newest_release_of, probe_maven,
+    unpack_arguments,
+};
+
+#[test]
+fn the_mirror_serves_the_rest_of_a_run_maven_central_refuses() {
+    // CI met 429 answers from Maven Central for all of eight and a half
+    // minutes of retries. The refused download must come from the mirror, and
+    // so must every later one, rather than wait Central out again each time.
+    let mut origin = Origin::Central;
+    let mut asked = Vec::new();
+    for _ in 0..2 {
+        let served = from_either_origin(&mut origin, |origin| {
+            asked.push(origin);
+            match origin {
+                Origin::Central => Err(Failure::Transfer("429".to_owned())),
+                Origin::Mirror => Ok("metadata"),
+            }
+        });
+        assert_eq!(served, Ok("metadata"));
+    }
+    assert_eq!(asked, [Origin::Central, Origin::Mirror, Origin::Mirror]);
+}
+
+#[test]
+fn a_run_maven_central_answers_never_asks_the_mirror() {
+    // The mirror may lag behind the newest release, so it is only a fallback.
+    let mut origin = Origin::Central;
+    let served = from_either_origin(&mut origin, |origin| Ok(origin.base()));
+    assert_eq!(served, Ok(Origin::Central.base()));
+    assert_eq!(origin, Origin::Central);
+}
+
+#[test]
+fn a_failure_the_mirror_cannot_answer_ends_the_run() {
+    // A missing artifact or a command that did not run once moved the run to
+    // the mirror and was reported as a refusal of Maven Central.
+    let mut origin = Origin::Central;
+    let mut asked = Vec::new();
+    let failed: Result<(), String> = from_either_origin(&mut origin, |origin| {
+        asked.push(origin);
+        Err(Failure::Other("no such artifact".to_owned()))
+    });
+    assert_eq!(failed, Err("no such artifact".to_owned()));
+    assert_eq!(asked, [Origin::Central]);
+    assert_eq!(origin, Origin::Central);
+}
+
+#[test]
+fn a_run_both_origins_refuse_reports_both() {
+    let mut origin = Origin::Central;
+    let refused: Result<(), String> = from_either_origin(&mut origin, |origin| {
+        Err(Failure::Transfer(format!("{origin:?} refused")))
+    });
+    let error = refused.expect_err("neither origin served it");
+    assert!(error.contains("Central refused"), "{error}");
+    assert!(error.contains("Mirror refused"), "{error}");
+}
+
+#[test]
+fn maven_downloads_from_the_origin_of_the_run() -> Result<(), Box<dyn std::error::Error>> {
+    // Maven fetches the dependencies itself: switching only the metadata
+    // downloads would leave it asking the origin that refused them. The
+    // settings are global ones, since user ones would replace the proxies and
+    // mirrors of the person running it; they keep the block on plain HTTP of
+    // the installation's settings they stand in for.
+    let corpus = crate::xades::Corpus::from_env();
+    let settings = corpus.package().join("dss/mirror-settings.xml");
+    let passes_settings = |origin| {
+        let release = Release {
+            origin,
+            dss: "6.5.2".into(),
+            maven: "3.9.9".into(),
+            slf4j: "2.0.17".into(),
+            dependency_plugin: "3.9.0".into(),
+        };
+        probe_maven(&corpus, &release)
+            .windows(2)
+            .any(|pair| pair[0] == "-gs" && pair[1] == settings.as_os_str())
+    };
+    assert!(passes_settings(Origin::Mirror));
+    assert!(!passes_settings(Origin::Central));
+    let text = std::fs::read_to_string(&settings)?;
+    let document = crate::xades::xml::parse(&text, "Maven settings")?;
+    let value = |name: &str| -> Vec<String> {
+        crate::xades::xml::below(document.root_element(), name, None)
+            .filter_map(|node| node.text().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(value("url"), [Origin::Mirror.base(), "http://0.0.0.0/"]);
+    assert_eq!(value("mirrorOf"), ["central", "external:http:*"]);
+    assert_eq!(value("blocked"), ["true"]);
+    Ok(())
+}
 
 #[test]
 fn validation_resources_are_unpacked_into_every_results_directory() {
@@ -7,6 +101,7 @@ fn validation_resources_are_unpacked_into_every_results_directory() {
     // destination, so a run into a new results directory would find the
     // marker and unpack nothing there: the unpack overwrites instead.
     let release = Release {
+        origin: Origin::Central,
         dss: "6.5.2".into(),
         maven: "3.9.9".into(),
         slf4j: "2.0.17".into(),
@@ -36,11 +131,12 @@ fn validation_resources_are_unpacked_into_every_results_directory() {
 }
 
 #[test]
-fn a_fetch_waits_out_a_burst_of_maven_central_rate_limits() {
+fn a_fetch_from_the_last_origin_waits_out_a_burst_of_rate_limits() {
     // CI met six 429 answers within 31 seconds: curl's backoff of 1, 2, 4, 8
-    // and 16 seconds without Retry-After. The retries must keep trying for
-    // minutes, bounded by an overall ceiling, before the run fails.
-    let args: Vec<String> = fetch("https://example.invalid/metadata.xml", "out.xml".as_ref())
+    // and 16 seconds without Retry-After. Nothing stands behind the mirror,
+    // so its retries must keep trying for minutes, bounded by an overall
+    // ceiling, before the run fails.
+    let args: Vec<String> = fetch(Origin::Mirror, "metadata.xml", "out.xml".as_ref())
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
