@@ -3377,6 +3377,77 @@ fn cli_leaves_the_choice_between_several_keys_to_their_kind() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Recipients of two kinds are alternatives: a key file of one that cannot be
+/// read does not stop the key of the other, and is reported when nothing else
+/// decrypts. Keys the command does not read do not count as candidates.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_uses_the_key_it_has_when_another_is_unreadable() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = write_recipient_key(&directory, &private);
+    let input = directory.path().join("mixed.xml");
+    let missing = directory.path().join("missing.der");
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let (kem, rsa, missing) = (kem.as_os_str(), rsa.as_os_str(), missing.as_os_str());
+
+    let both = format!(
+        "{}{}",
+        MixedRecipients::listed(
+            &MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", "rsa"),
+            None
+        ),
+        MixedRecipients::listed(
+            &MixedRecipients::named(&keys.encapsulated, "ml-kem-768", "kem"),
+            None
+        ),
+    );
+    let unnamed = MixedRecipients::listed(&keys.encapsulated, None);
+    let extra = (0..64)
+        .map(|index| format!("--pkcs8-der:extra{index}"))
+        .collect::<Vec<_>>();
+    let mut many = vec![("--pkcs8-der", kem)];
+    many.extend(extra.iter().map(|option| (option.as_str(), missing)));
+
+    let decrypted = "<objects>mixed recipients";
+    let mut failures = Vec::new();
+    for (case, key_info, supplied, expected) in [
+        (
+            "unreadable RSA key",
+            &both,
+            vec![("--privkey-pem:rsa", missing), ("--pkcs8-der:kem", kem)],
+            decrypted,
+        ),
+        (
+            "unreadable ML-KEM key",
+            &both,
+            vec![("--privkey-pem:rsa", rsa), ("--pkcs8-der:kem", missing)],
+            decrypted,
+        ),
+        (
+            "unreadable key and one that does not decrypt",
+            &both,
+            vec![("--privkey-pem:rsa", missing), ("--privkey-pem:kem", rsa)],
+            "missing.der",
+        ),
+        (
+            "more unused keys than the candidate limit",
+            &unnamed,
+            many,
+            decrypted,
+        ),
+    ] {
+        let output = decrypt_beside(&input, &keys.document(key_info), "", supplied);
+        if !output.contains(expected) {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The inspection names the recipient decryption falls back to: neither a
 /// listed key of another kind nor an absent `CarriedKeyName` hides it, and a
 /// listed ML-KEM recipient still comes first.

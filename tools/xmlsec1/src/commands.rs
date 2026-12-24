@@ -5269,12 +5269,17 @@ fn decrypt_with_private_keys(
     selected: SelectedPrivateKeys<'_>,
 ) -> Result<Vec<u8>, CommandError> {
     let lax_key_search = command.lax();
-    let requested = selected.requested.len();
-    let selected = [selected.requested, selected.fallback].concat();
-    KeyCandidateBudget::with_limit(policy.resources.max_key_candidates)
-        .consume(selected.len())
+    let SelectedPrivateKeys {
+        requested,
+        fallback,
+        alternatives,
+    } = selected;
+    let (requested_count, fallback_count) = (requested.len(), fallback.len());
+    let mut candidates = KeyCandidateBudget::with_limit(policy.resources.max_key_candidates);
+    candidates
+        .consume(requested_count)
         .map_err(|error| CommandError::Encryption(error.to_string()))?;
-    let mut keys = Vec::with_capacity(selected.len());
+    let mut keys = Vec::with_capacity(requested_count);
     let mut decapsulation_keys = Vec::<RecipientDecapsulationKey>::new();
     let mut last_load_error = None;
     let mut certificate_budget =
@@ -5282,9 +5287,15 @@ fn decrypt_with_private_keys(
     let mut certificate_parsing =
         xml_sec::xmldsig::parse::KeyInfoParsingSession::new(&policy.resources)
             .map_err(certificate_command_error)?;
-    for (index, option) in selected.into_iter().enumerate() {
-        if index == requested && decapsulation_keys.iter().any(|key| key.key_name.is_none()) {
-            break;
+    for (index, option) in requested.into_iter().chain(fallback).enumerate() {
+        if index == requested_count {
+            if decapsulation_keys.iter().any(|key| key.key_name.is_none()) {
+                break;
+            }
+            // Only keys about to be read count as candidates.
+            candidates
+                .consume(fallback_count)
+                .map_err(|error| CommandError::Encryption(error.to_string()))?;
         }
         let loaded = certificate_budget.with_key_import(
             &policy.resources,
@@ -5305,7 +5316,10 @@ fn decrypt_with_private_keys(
         match loaded {
             Ok(LoadedRecipientKey::Transport(key)) => keys.push(key),
             Ok(LoadedRecipientKey::Encapsulation(key)) => decapsulation_keys.push(key),
-            Err(error) if lax_key_search && lax_candidate_error_is_recoverable(&error) => {
+            Err(error)
+                if (lax_key_search || alternatives)
+                    && lax_candidate_error_is_recoverable(&error) =>
+            {
                 last_load_error = Some(error);
             }
             Err(error) => return Err(error),
@@ -5332,7 +5346,13 @@ fn decrypt_with_private_keys(
         lax_key_search,
         unnamed_single_key_fallback: private_keys.len() == 1 && private_keys[0].parameter.is_none(),
     };
-    command.decrypt(&resolver, policy)
+    command
+        .decrypt(&resolver, policy)
+        .map_err(|error| match last_load_error {
+            // The key that could not be read may be the one that was needed.
+            Some(load_error) if !lax_key_search => load_error,
+            _ => error,
+        })
 }
 
 /// The private keys given as options, in command-line order.
@@ -7001,6 +7021,7 @@ impl RequestedPrivateKeys {
         Ok(SelectedPrivateKeys {
             requested,
             fallback,
+            alternatives: true,
         })
     }
 }
@@ -7012,6 +7033,9 @@ struct SelectedPrivateKeys<'a> {
     /// without a `KeyName` only when no ML-KEM key lacks a name, and are not
     /// read otherwise.
     fallback: Vec<&'a crate::OptionValue>,
+    /// Whether each key can serve alone, beside an ML-KEM recipient: one that
+    /// cannot be read then stops decryption only when no other key works.
+    alternatives: bool,
 }
 
 impl<'a> From<Vec<&'a crate::OptionValue>> for SelectedPrivateKeys<'a> {
@@ -7019,6 +7043,7 @@ impl<'a> From<Vec<&'a crate::OptionValue>> for SelectedPrivateKeys<'a> {
         Self {
             requested,
             fallback: Vec::new(),
+            alternatives: false,
         }
     }
 }
