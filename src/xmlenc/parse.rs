@@ -378,6 +378,11 @@ impl EncryptedDataInspection {
     }
 
     /// The sole applicable KEM recipient, after encrypted-key association checks.
+    ///
+    /// The inspection holds no key. When the policy also admits a recipient
+    /// whose `ReferenceList` names only other objects, one the lists allow is
+    /// reported in its place, though the caller may hold only the other's key.
+    /// Decryption tries both through its [`DecryptionKeyResolver`](super::DecryptionKeyResolver).
     #[must_use]
     pub fn recipient_encapsulation(
         &self,

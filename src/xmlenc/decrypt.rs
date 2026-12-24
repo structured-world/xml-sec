@@ -3397,6 +3397,9 @@ impl EncapsulationSelection<'_> {
             // Selection holds no key to try. A source of another kind yields
             // the holder of a KEM key none, so execution goes on to the
             // excluded recipients; only a KEM recipient found here stops it.
+            // Whether the caller holds that recipient's key is unknown here:
+            // a caller with keys for several decrypts through a resolver,
+            // which is offered the listed and then the excluded ones.
             if *pass == AssociationPass::Unlisted && !selected_before && self.selected.is_some() {
                 break;
             }
