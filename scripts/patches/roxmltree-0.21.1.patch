@@ -318,7 +318,7 @@
      type Target = str;
  
      fn deref(&self) -> &Self::Target {
-@@ -484,36 +488,183 @@
+@@ -484,36 +488,49 @@
      }
  }
  
@@ -328,141 +328,7 @@
 +mod iterator_tests;
 +
 +#[cfg(test)]
-+mod owned_text_tests {
-+    use super::*;
-+
-+    #[cfg(feature = "xmldsig")]
-+    #[test]
-+    fn scoped_parser_retains_real_tree_storage_and_releases_failures() {
-+        // Raw parser storage, not a surrogate input reservation, must remain
-+        // charged until the tree is dropped. Partial failures release it all.
-+        use crate::xml::dom::storage::Accounted;
-+        use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
-+        let source = "<r xmlns:p='urn:p' p:a='one&#x20;two'>left<![CDATA[middle]]>right</r>";
-+        for capacity in [0, 1, 127, 1024, 1 << 20] {
-+            let memory = Memory::new(std::sync::Arc::new(MemoryAccount::new(capacity, 1 << 20)));
-+            let parsed =
-+                Document::parse_with_storage(source, ParsingOptions::default(), Accounted(&memory));
-+            match parsed {
-+                Ok(document) => {
-+                    assert_eq!(document.root_element().text(), Some("leftmiddleright"));
-+                    assert_eq!(
-+                        document.root_element().attribute(("urn:p", "a")),
-+                        Some("one two")
-+                    );
-+                    assert!(memory.used() > 0);
-+                    drop(document);
-+                }
-+                Err(Error::SharedExecution(MemoryError::LimitExceeded)) => {
-+                    assert!(capacity < 1 << 20);
-+                }
-+                Err(error) => panic!("unexpected parser error: {error}"),
-+            }
-+            assert_eq!(memory.used(), 0);
-+        }
-+    }
-+
-+    #[cfg(feature = "xmldsig")]
-+    #[test]
-+    fn scoped_parser_keeps_dynamic_error_labels_in_the_current_account() {
-+        // A fatal diagnostic must move its already-funded label out of the
-+        // callback bridge without formatting a native String or losing cause.
-+        use crate::xml::dom::storage::Accounted;
-+        use structured_asn1::memory::{Memory, MemoryAccount};
-+        let memory = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 20, 1 << 20)));
-+        let error = Document::parse_with_storage(
-+            "<unbound:root/>",
-+            ParsingOptions::default(),
-+            Accounted(&memory),
-+        )
-+        .unwrap_err();
-+        assert!(matches!(&error, Error::UnknownNamespace(name, _) if &**name == "unbound"));
-+        assert!(memory.used() > 0);
-+        drop(error);
-+        assert_eq!(memory.used(), 0);
-+    }
-+
-+    #[cfg(feature = "xmldsig")]
-+    #[test]
-+    fn scoped_parser_cannot_erase_the_current_query_work_ceiling() {
-+        // Aggregate capacity/work cannot authorize construction on a query
-+        // whose own work allowance is zero, even for malformed input.
-+        use crate::xml::dom::storage::Accounted;
-+        use structured_asn1::{
-+            Encoding, Limits, Parser,
-+            memory::{Memory, MemoryAccount, MemoryError},
-+        };
-+        let memory = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 20, 1 << 20)));
-+        let parser = Parser::new(
-+            Encoding::Der,
-+            Limits {
-+                max_work: 0,
-+                ..Default::default()
-+            },
-+            memory.clone(),
-+        );
-+        let reader = parser.read(&[], 0).unwrap();
-+        for source in ["<r/>", "<unbound:root/>"] {
-+            assert!(matches!(
-+                Document::parse_with_storage(
-+                    source,
-+                    ParsingOptions::default(),
-+                    Accounted(&reader.execution())
-+                ),
-+                Err(Error::SharedExecution(MemoryError::WorkExceeded))
-+            ));
-+        }
-+        assert_eq!(memory.used(), 0);
-+        assert_eq!(memory.work_used(), 0);
-+    }
-+
-+    #[test]
-+    fn normalization_buffer_is_adopted_without_another_allocation() {
-+        // A completed normalization buffer already owns valid UTF-8. Moving
-+        // it into the tree must not allocate a second copy or a refcount block.
-+        let source = alloc::string::String::from("normalized text");
-+        let pointer = source.as_ptr();
-+        let stored: StringStorage<'_> = StringStorage::from_owned(source);
-+        assert_eq!(stored.as_str(), "normalized text");
-+        assert_eq!(stored.as_str().as_ptr(), pointer);
-+    }
-+
-+    #[test]
-+    fn moving_text_buffers_preserves_normalization_and_coalescing() {
-+        // Ownership changes must preserve one text node across literal,
-+        // character-reference, CDATA and included internal-entity fragments.
-+        for (xml, expected) in [
-+            (
-+                "<root>left<![CDATA[middle]]>right</root>",
-+                "leftmiddleright",
-+            ),
-+            ("<root>left&#x20;right</root>", "left right"),
-+            ("<root>line\r\nnext</root>", "line\nnext"),
-+            ("<root><![CDATA[]]>after</root>", "after"),
-+            (
-+                "<!DOCTYPE root [<!ENTITY e 'entity'>]><root>before&e;after</root>",
-+                "beforeentityafter",
-+            ),
-+        ] {
-+            let document = Document::parse_with_options(
-+                xml,
-+                ParsingOptions {
-+                    allow_dtd: true,
-+                    ..ParsingOptions::default()
-+                },
-+            )
-+            .expect("fixed normalization fixture");
-+            assert_eq!(document.root_element().text(), Some(expected));
-+            assert_eq!(document.root_element().children().count(), 1);
-+        }
-+        let document = Document::parse("<root a='line\r\nnext&#xA;end'/>")
-+            .expect("fixed attribute normalization fixture");
-+        assert_eq!(
-+            document.root_element().attribute("a"),
-+            Some("line next\nend")
-+        );
-+    }
-+}
++mod owned_text_tests;
 +
 +#[derive(Debug)]
 +struct AttributeData<
@@ -515,7 +381,7 @@
      /// assert_eq!(doc.root_element().attributes().nth(1).unwrap().namespace(), Some("http://www.w3.org"));
      /// ```
      #[inline]
-@@ -525,12 +676,12 @@
+@@ -525,12 +542,12 @@
      ///
      /// # Examples
      ///
@@ -530,7 +396,7 @@
      /// assert_eq!(doc.root_element().attributes().nth(1).unwrap().name(), "a");
      /// ```
      #[inline]
-@@ -542,12 +693,12 @@
+@@ -542,12 +559,12 @@
      ///
      /// # Examples
      ///
@@ -545,7 +411,7 @@
      /// assert_eq!(doc.root_element().attributes().nth(1).unwrap().value(), "c");
      /// ```
      #[inline]
-@@ -559,22 +710,21 @@
+@@ -559,22 +576,21 @@
      ///
      /// Useful when you need a more low-level access to an allocated string.
      #[inline]
@@ -567,12 +433,12 @@
 -    /// [Document::text_pos_at]: struct.Document.html#method.text_pos_at
 -    #[deprecated(note="replaced by `range`")]
 -    #[cfg(feature = "positions")]
-+    #[deprecated(note = "replaced by `range`")]
++    #[deprecated(since = "0.1.23", note = "replaced by `range`")]
 +    #[cfg(feature = "xml-backend-roxmltree")]
      #[inline]
      pub fn position(&self) -> usize {
          self.data.range.start
-@@ -586,7 +736,7 @@
+@@ -586,7 +602,7 @@
      /// <e n:attr='value'/>
      ///    ^^^^^^^^^^^^^^
      /// ```
@@ -581,7 +447,7 @@
      #[inline]
      pub fn range(&self) -> Range<usize> {
          self.data.range.clone()
-@@ -599,9 +749,9 @@
+@@ -599,9 +615,9 @@
      ///    ^^^^^^
      /// ```
      ///
@@ -593,7 +459,7 @@
      #[inline]
      pub fn range_qname(&self) -> Range<usize> {
          let end = self.data.range.start + usize::from(self.data.qname_len);
-@@ -617,28 +767,31 @@
+@@ -617,28 +633,31 @@
      ///            ^^^^^
      /// ```
      ///
@@ -632,7 +498,7 @@
      fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
          write!(
              f,
-@@ -652,31 +805,34 @@
+@@ -652,31 +671,34 @@
  /// A namespace.
  ///
  /// Contains URI and *prefix* pair.
@@ -675,7 +541,7 @@
      /// ```
      #[inline]
      pub fn name(&self) -> Option<&'input str> {
-@@ -687,12 +843,12 @@
+@@ -687,12 +709,12 @@
      ///
      /// # Examples
      ///
@@ -690,7 +556,7 @@
      /// ```
      #[inline]
      pub fn uri(&self) -> &str {
-@@ -700,72 +856,112 @@
+@@ -700,72 +722,112 @@
      }
  }
  
@@ -831,7 +697,7 @@
  #[derive(Clone, Copy, Debug)]
  #[repr(transparent)]
  struct NamespaceIdx(u16);
-@@ -778,12 +974,26 @@
+@@ -778,12 +840,26 @@
  
  impl<'input> ExpandedNameIndexed<'input> {
      #[inline]
@@ -860,7 +726,7 @@
          ExpandedName {
              uri: self.namespace(doc).map(Namespace::uri),
              name: self.local_name,
-@@ -805,7 +1015,7 @@
+@@ -805,7 +881,7 @@
      ///
      /// # Examples
      ///
@@ -869,7 +735,7 @@
      /// let doc = roxmltree::Document::parse("<e xmlns='http://www.w3.org'/>").unwrap();
      ///
      /// assert_eq!(doc.root_element().tag_name().namespace(), Some("http://www.w3.org"));
-@@ -819,7 +1029,7 @@
+@@ -819,7 +895,7 @@
      ///
      /// # Examples
      ///
@@ -878,7 +744,7 @@
      /// let doc = roxmltree::Document::parse("<e/>").unwrap();
      ///
      /// assert_eq!(doc.root_element().tag_name().name(), "e");
-@@ -835,7 +1045,7 @@
+@@ -835,7 +911,7 @@
      ///
      /// # Example
      ///
@@ -887,7 +753,7 @@
      /// use roxmltree::ExpandedName;
      /// const DAV_HREF: ExpandedName =
      ///     ExpandedName::from_static("urn:ietf:params:xml:ns:caldav:", "calendar-data");
-@@ -857,7 +1067,7 @@
+@@ -857,7 +933,7 @@
      }
  }
  
@@ -896,7 +762,7 @@
      #[inline]
      fn from(v: &'b str) -> Self {
          ExpandedName { uri: None, name: v }
-@@ -881,7 +1091,7 @@
+@@ -881,7 +957,7 @@
  /// The implementation of the `Ord` traits for `Node` is based on the concept of *document-order*.
  /// In layman's terms, document-order is the order in which one would see each element if
  /// one opened a document in a text editor or web browser and scrolled down.
@@ -905,7 +771,7 @@
  /// to ensure consistent results from selection.
  /// One difference in `roxmltree` is that there is the notion of more than one document
  /// in existence at a time. While Nodes within the same document are in document-order,
-@@ -898,47 +1108,48 @@
+@@ -898,47 +974,48 @@
  /// The use of document-order in DOM Selectors is described here in the
  /// [W3C Selectors API Level 1](https://www.w3.org/TR/selectors-api/#the-apis)
  #[derive(Clone, Copy)]
@@ -967,7 +833,7 @@
      /// Returns node's type.
      #[inline]
      pub fn node_type(&self) -> NodeType {
-@@ -983,7 +1194,7 @@
+@@ -983,7 +1060,7 @@
  
      /// Returns node's document.
      #[inline]
@@ -976,7 +842,7 @@
          self.doc
      }
  
-@@ -993,7 +1204,7 @@
+@@ -993,7 +1070,7 @@
      ///
      /// # Examples
      ///
@@ -985,7 +851,7 @@
      /// let doc = roxmltree::Document::parse("<e xmlns='http://www.w3.org'/>").unwrap();
      ///
      /// assert_eq!(doc.root_element().tag_name().namespace(), Some("http://www.w3.org"));
-@@ -1011,7 +1222,7 @@
+@@ -1011,7 +1088,7 @@
      ///
      /// # Examples
      ///
@@ -994,7 +860,7 @@
      /// let doc = roxmltree::Document::parse("<e xmlns='http://www.w3.org'/>").unwrap();
      ///
      /// assert!(doc.root_element().has_tag_name("e"));
-@@ -1039,13 +1250,13 @@
+@@ -1039,13 +1116,13 @@
      ///
      /// # Examples
      ///
@@ -1010,7 +876,7 @@
      /// let doc = roxmltree::Document::parse("<e xmlns:n='http://www.w3.org'/>").unwrap();
      ///
      /// assert_eq!(doc.root_element().default_namespace(), None);
-@@ -1060,16 +1271,20 @@
+@@ -1060,16 +1137,20 @@
      ///
      /// # Examples
      ///
@@ -1035,7 +901,7 @@
      /// ```
      pub fn lookup_prefix(&self, uri: &str) -> Option<&'input str> {
          if uri == NS_XML_URI {
-@@ -1078,21 +1293,20 @@
+@@ -1078,21 +1159,20 @@
  
          self.namespaces()
              .find(|ns| &*ns.uri == uri)
@@ -1060,7 +926,7 @@
      /// let doc = roxmltree::Document::parse("<e xmlns='http://www.w3.org'/>").unwrap();
      ///
      /// assert_eq!(doc.root_element().lookup_namespace_uri(None), Some("http://www.w3.org"));
-@@ -1107,13 +1321,13 @@
+@@ -1107,13 +1187,13 @@
      ///
      /// # Examples
      ///
@@ -1076,7 +942,7 @@
      /// let doc = roxmltree::Document::parse(
      ///     "<e xmlns:n='http://www.w3.org' a='b' n:a='c'/>"
      /// ).unwrap();
-@@ -1133,15 +1347,19 @@
+@@ -1133,15 +1213,19 @@
      /// The same as [`attribute()`], but returns the `Attribute` itself instead of a value string.
      ///
      /// [`attribute()`]: struct.Node.html#method.attribute
@@ -1099,7 +965,7 @@
          }
      }
  
-@@ -1149,7 +1367,7 @@
+@@ -1149,7 +1233,7 @@
      ///
      /// # Examples
      ///
@@ -1108,7 +974,7 @@
      /// let doc = roxmltree::Document::parse(
      ///     "<e xmlns:n='http://www.w3.org' a='b' n:a='c'/>"
      /// ).unwrap();
-@@ -1171,7 +1389,7 @@
+@@ -1171,7 +1255,7 @@
      ///
      /// # Examples
      ///
@@ -1117,7 +983,7 @@
      /// let doc = roxmltree::Document::parse(
      ///     "<e xmlns:n='http://www.w3.org' a='b' n:a='c'/>"
      /// ).unwrap();
-@@ -1179,7 +1397,7 @@
+@@ -1179,7 +1263,7 @@
      /// assert_eq!(doc.root_element().attributes().len(), 2);
      /// ```
      #[inline]
@@ -1126,7 +992,7 @@
          Attributes::new(self)
      }
  
-@@ -1187,7 +1405,7 @@
+@@ -1187,7 +1271,7 @@
      ///
      /// # Examples
      ///
@@ -1135,7 +1001,7 @@
      /// let doc = roxmltree::Document::parse(
      ///     "<e xmlns:n='http://www.w3.org'/>"
      /// ).unwrap();
-@@ -1195,7 +1413,7 @@
+@@ -1195,7 +1279,7 @@
      /// assert_eq!(doc.root_element().namespaces().len(), 1);
      /// ```
      #[inline]
@@ -1144,7 +1010,7 @@
          let namespaces = match self.d.kind {
              NodeKind::Element { ref namespaces, .. } => {
                  &self.doc.namespaces.tree_order[namespaces.to_urange()]
-@@ -1217,7 +1435,7 @@
+@@ -1217,7 +1301,7 @@
      ///
      /// # Examples
      ///
@@ -1153,7 +1019,7 @@
      /// let doc = roxmltree::Document::parse("\
      /// <p>
      ///     text
-@@ -1230,20 +1448,20 @@
+@@ -1230,20 +1314,20 @@
      ///            Some("\n    text\n"));
      /// ```
      ///
@@ -1177,7 +1043,7 @@
          match self.d.kind {
              NodeKind::Element { .. } => match self.first_child() {
                  Some(child) if child.is_text() => match self.doc.nodes[child.id.get_usize()].kind {
-@@ -1252,8 +1470,7 @@
+@@ -1252,8 +1336,7 @@
                  },
                  _ => None,
              },
@@ -1187,7 +1053,7 @@
              _ => None,
          }
      }
-@@ -1262,7 +1479,7 @@
+@@ -1262,7 +1345,7 @@
      ///
      /// # Examples
      ///
@@ -1196,7 +1062,7 @@
      /// let doc = roxmltree::Document::parse("\
      /// <root>
      ///     text1
-@@ -1276,13 +1493,13 @@
+@@ -1276,13 +1359,13 @@
      /// ```
      #[inline]
      pub fn tail(&self) -> Option<&'a str> {
@@ -1212,7 +1078,7 @@
          if !self.is_element() {
              return None;
          }
-@@ -1298,9 +1515,12 @@
+@@ -1298,9 +1381,12 @@
  
      /// Returns node as Processing Instruction.
      #[inline]
@@ -1227,7 +1093,7 @@
              _ => None,
          }
      }
-@@ -1308,23 +1528,29 @@
+@@ -1308,23 +1394,29 @@
      /// Returns the parent of this node.
      #[inline]
      pub fn parent(&self) -> Option<Self> {
@@ -1261,7 +1127,7 @@
      }
  
      /// Returns the next sibling of this node.
-@@ -1332,7 +1558,11 @@
+@@ -1332,7 +1424,11 @@
      pub fn next_sibling(&self) -> Option<Self> {
          self.d
              .next_subtree
@@ -1274,7 +1140,7 @@
              .and_then(|node| {
                  let possibly_self = node
                      .d
-@@ -1348,31 +1578,37 @@
+@@ -1348,31 +1444,37 @@
  
      /// Returns the next sibling element of this node.
      pub fn next_sibling_element(&self) -> Option<Self> {
@@ -1319,7 +1185,7 @@
      }
  
      /// Returns true if this node has siblings.
-@@ -1389,7 +1625,7 @@
+@@ -1389,7 +1491,7 @@
  
      /// Returns an iterator over ancestor nodes starting at this node.
      #[inline]
@@ -1328,7 +1194,7 @@
          AxisIter {
              node: Some(*self),
              next: Node::parent,
-@@ -1398,7 +1634,7 @@
+@@ -1398,7 +1500,7 @@
  
      /// Returns an iterator over previous sibling nodes starting at this node.
      #[inline]
@@ -1337,7 +1203,7 @@
          AxisIter {
              node: Some(*self),
              next: Node::prev_sibling,
-@@ -1407,7 +1643,7 @@
+@@ -1407,7 +1509,7 @@
  
      /// Returns an iterator over next sibling nodes starting at this node.
      #[inline]
@@ -1346,7 +1212,7 @@
          AxisIter {
              node: Some(*self),
              next: Node::next_sibling,
-@@ -1416,7 +1652,7 @@
+@@ -1416,7 +1518,7 @@
  
      /// Returns an iterator over first children nodes starting at this node.
      #[inline]
@@ -1355,7 +1221,7 @@
          AxisIter {
              node: Some(*self),
              next: Node::first_child,
-@@ -1425,7 +1661,7 @@
+@@ -1425,7 +1527,7 @@
  
      /// Returns an iterator over last children nodes starting at this node.
      #[inline]
@@ -1364,7 +1230,7 @@
          AxisIter {
              node: Some(*self),
              next: Node::last_child,
-@@ -1434,7 +1670,7 @@
+@@ -1434,7 +1536,7 @@
  
      /// Returns an iterator over children nodes.
      #[inline]
@@ -1373,7 +1239,7 @@
          Children {
              front: self.first_child(),
              back: self.last_child(),
-@@ -1443,25 +1679,25 @@
+@@ -1443,25 +1545,25 @@
  
      /// Returns an iterator over this node and its descendants.
      #[inline]
@@ -1403,7 +1269,7 @@
      fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
          match self.d.kind {
              NodeKind::Root => write!(f, "Root"),
-@@ -1474,9 +1710,12 @@
+@@ -1474,9 +1576,12 @@
                      self.namespaces()
                  )
              }
@@ -1419,7 +1285,7 @@
              NodeKind::Comment(ref text) => write!(f, "Comment({:?})", text.as_str()),
              NodeKind::Text(ref text) => write!(f, "Text({:?})", text.as_str()),
          }
-@@ -1485,14 +1724,14 @@
+@@ -1485,14 +1590,14 @@
  
  /// Iterator over a node's attributes
  #[derive(Clone)]
@@ -1439,7 +1305,7 @@
          let attrs = match node.d.kind {
              NodeKind::Element { ref attributes, .. } => {
                  &node.doc.attributes[attributes.to_urange()]
-@@ -1506,8 +1745,8 @@
+@@ -1506,8 +1611,8 @@
      }
  }
  
@@ -1450,7 +1316,7 @@
  
      #[inline]
      fn next(&mut self) -> Option<Self::Item> {
-@@ -1531,7 +1770,7 @@
+@@ -1531,7 +1636,7 @@
      }
  }
  
@@ -1459,7 +1325,7 @@
      #[inline]
      fn next_back(&mut self) -> Option<Self::Item> {
          self.attrs.next_back().map(|attr| Attribute {
-@@ -1541,9 +1780,9 @@
+@@ -1541,9 +1646,9 @@
      }
  }
  
@@ -1471,7 +1337,7 @@
      fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
          f.debug_struct("Attributes")
              .field("attrs", &self.attrs)
-@@ -1553,13 +1792,13 @@
+@@ -1553,13 +1658,13 @@
  
  /// Iterator over specified axis.
  #[derive(Clone)]
@@ -1490,7 +1356,7 @@
  
      #[inline]
      fn next(&mut self) -> Option<Self::Item> {
-@@ -1569,7 +1808,7 @@
+@@ -1569,7 +1674,7 @@
      }
  }
  
@@ -1499,7 +1365,7 @@
      fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
          f.debug_struct("AxisIter")
              .field("node", &self.node)
-@@ -1580,13 +1819,13 @@
+@@ -1580,13 +1685,13 @@
  
  /// Iterator over children.
  #[derive(Clone, Debug)]
@@ -1518,7 +1384,7 @@
  
      #[inline]
      fn next(&mut self) -> Option<Self::Item> {
-@@ -1602,7 +1841,7 @@
+@@ -1602,7 +1707,7 @@
      }
  }
  
@@ -1527,7 +1393,7 @@
      #[inline]
      fn next_back(&mut self) -> Option<Self::Item> {
          if self.back == self.front {
-@@ -1619,22 +1858,21 @@
+@@ -1619,22 +1724,21 @@
  
  /// Iterator over a node and its descendants.
  #[derive(Clone)]
@@ -1556,7 +1422,7 @@
  
          let nodes = start.doc.nodes[from..until].iter().enumerate();
  
-@@ -1646,8 +1884,8 @@
+@@ -1646,8 +1750,8 @@
      }
  }
  
@@ -1567,7 +1433,7 @@
  
      #[inline]
      fn next(&mut self) -> Option<Self::Item> {
-@@ -1673,7 +1911,7 @@
+@@ -1673,7 +1777,7 @@
      }
  }
  
@@ -1576,7 +1442,7 @@
      #[inline]
      fn next_back(&mut self) -> Option<Self::Item> {
          self.nodes.next_back().map(|(idx, data)| Node {
-@@ -1684,9 +1922,9 @@
+@@ -1684,9 +1788,9 @@
      }
  }
  
@@ -1588,7 +1454,7 @@
      fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> {
          f.debug_struct("Descendants")
              .field("nodes", &self.nodes)
-@@ -1697,13 +1935,13 @@
+@@ -1697,13 +1801,13 @@
  
  /// Iterator over the namespaces attached to a node.
  #[derive(Clone)]
@@ -1606,7 +1472,7 @@
  
      #[inline]
      fn next(&mut self) -> Option<Self::Item> {
-@@ -1725,18 +1963,18 @@
+@@ -1725,18 +1829,18 @@
      }
  }
  
@@ -4173,4 +4039,140 @@
 +    assert_eq!(mixed.len(), 0);
 +    assert_eq!(mixed.next(), None);
 +    assert_eq!(mixed.next_back(), None);
++}
+--- a/roxmltree/src/owned_text_tests.rs
++++ b/roxmltree/src/owned_text_tests.rs
+@@ -0,0 +1,133 @@
++use super::*;
++
++#[cfg(feature = "xmldsig")]
++#[test]
++fn scoped_parser_retains_real_tree_storage_and_releases_failures() {
++    // Raw parser storage, not a surrogate input reservation, must remain
++    // charged until the tree is dropped. Partial failures release it all.
++    use crate::xml::dom::storage::Accounted;
++    use structured_asn1::memory::{Memory, MemoryAccount, MemoryError};
++    let source = "<r xmlns:p='urn:p' p:a='one&#x20;two'>left<![CDATA[middle]]>right</r>";
++    for capacity in [0, 1, 127, 1024, 1 << 20] {
++        let memory = Memory::new(std::sync::Arc::new(MemoryAccount::new(capacity, 1 << 20)));
++        let parsed =
++            Document::parse_with_storage(source, ParsingOptions::default(), Accounted(&memory));
++        match parsed {
++            Ok(document) => {
++                assert_eq!(document.root_element().text(), Some("leftmiddleright"));
++                assert_eq!(
++                    document.root_element().attribute(("urn:p", "a")),
++                    Some("one two")
++                );
++                assert!(memory.used() > 0);
++                drop(document);
++            }
++            Err(Error::SharedExecution(MemoryError::LimitExceeded)) => {
++                assert!(capacity < 1 << 20);
++            }
++            Err(error) => panic!("unexpected parser error: {error}"),
++        }
++        assert_eq!(memory.used(), 0);
++    }
++}
++
++#[cfg(feature = "xmldsig")]
++#[test]
++fn scoped_parser_keeps_dynamic_error_labels_in_the_current_account() {
++    // A fatal diagnostic must move its already-funded label out of the
++    // callback bridge without formatting a native String or losing cause.
++    use crate::xml::dom::storage::Accounted;
++    use structured_asn1::memory::{Memory, MemoryAccount};
++    let memory = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 20, 1 << 20)));
++    let error = Document::parse_with_storage(
++        "<unbound:root/>",
++        ParsingOptions::default(),
++        Accounted(&memory),
++    )
++    .unwrap_err();
++    assert!(matches!(&error, Error::UnknownNamespace(name, _) if &**name == "unbound"));
++    assert!(memory.used() > 0);
++    drop(error);
++    assert_eq!(memory.used(), 0);
++}
++
++#[cfg(feature = "xmldsig")]
++#[test]
++fn scoped_parser_cannot_erase_the_current_query_work_ceiling() {
++    // Aggregate capacity/work cannot authorize construction on a query
++    // whose own work allowance is zero, even for malformed input.
++    use crate::xml::dom::storage::Accounted;
++    use structured_asn1::{
++        Encoding, Limits, Parser,
++        memory::{Memory, MemoryAccount, MemoryError},
++    };
++    let memory = Memory::new(std::sync::Arc::new(MemoryAccount::new(1 << 20, 1 << 20)));
++    let parser = Parser::new(
++        Encoding::Der,
++        Limits {
++            max_work: 0,
++            ..Default::default()
++        },
++        memory.clone(),
++    );
++    let reader = parser.read(&[], 0).unwrap();
++    for source in ["<r/>", "<unbound:root/>"] {
++        assert!(matches!(
++            Document::parse_with_storage(
++                source,
++                ParsingOptions::default(),
++                Accounted(&reader.execution())
++            ),
++            Err(Error::SharedExecution(MemoryError::WorkExceeded))
++        ));
++    }
++    assert_eq!(memory.used(), 0);
++    assert_eq!(memory.work_used(), 0);
++}
++
++#[test]
++fn normalization_buffer_is_adopted_without_another_allocation() {
++    // A completed normalization buffer already owns valid UTF-8. Moving
++    // it into the tree must not allocate a second copy or a refcount block.
++    let source = alloc::string::String::from("normalized text");
++    let pointer = source.as_ptr();
++    let stored: StringStorage<'_> = StringStorage::from_owned(source);
++    assert_eq!(stored.as_str(), "normalized text");
++    assert_eq!(stored.as_str().as_ptr(), pointer);
++}
++
++#[test]
++fn moving_text_buffers_preserves_normalization_and_coalescing() {
++    // Ownership changes must preserve one text node across literal,
++    // character-reference, CDATA and included internal-entity fragments.
++    for (xml, expected) in [
++        (
++            "<root>left<![CDATA[middle]]>right</root>",
++            "leftmiddleright",
++        ),
++        ("<root>left&#x20;right</root>", "left right"),
++        ("<root>line\r\nnext</root>", "line\nnext"),
++        ("<root><![CDATA[]]>after</root>", "after"),
++        (
++            "<!DOCTYPE root [<!ENTITY e 'entity'>]><root>before&e;after</root>",
++            "beforeentityafter",
++        ),
++    ] {
++        let document = Document::parse_with_options(
++            xml,
++            ParsingOptions {
++                allow_dtd: true,
++                ..ParsingOptions::default()
++            },
++        )
++        .expect("fixed normalization fixture");
++        assert_eq!(document.root_element().text(), Some(expected));
++        assert_eq!(document.root_element().children().count(), 1);
++    }
++    let document = Document::parse("<root a='line\r\nnext&#xA;end'/>")
++        .expect("fixed attribute normalization fixture");
++    assert_eq!(
++        document.root_element().attribute("a"),
++        Some("line next\nend")
++    );
 +}
