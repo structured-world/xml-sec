@@ -1224,15 +1224,12 @@ fn validate_shared_anchor_extensions(
                 | oid::NAME_CONSTRAINTS
                 | oid::EXT_KEY_USAGE
         );
-        let understood = if accepted {
-            match extensions.understands(extension, &(), session.memory()) {
+        let understood = accepted
+            && match extensions.understands(extension, &(), session.memory()) {
                 Ok(value) => value,
                 Err(CallbackError::Processing(error)) => return Err(session.error(error)),
                 Err(CallbackError::Callback(error)) => match error {},
-            }
-        } else {
-            false
-        };
+            };
         if !understood {
             if kind == oid::NAME_CONSTRAINTS {
                 return Err(X509ChainError::InvalidNameConstraints { position });

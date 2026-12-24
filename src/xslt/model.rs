@@ -4274,8 +4274,8 @@ fn internal_general_entities_of<'a>(
     skip_xml_whitespace(xml, &mut header);
     let external_subset =
         xml[header..].starts_with("SYSTEM") || xml[header..].starts_with("PUBLIC");
-    let standalone = if xml.trim_start_matches('\u{feff}').starts_with("<?xml") {
-        matches!(
+    let standalone = xml.trim_start_matches('\u{feff}').starts_with("<?xml")
+        && matches!(
             Scanner::new(xml)
                 .next_event()
                 .map_err(|error| Error::Xml(error.to_string()))?,
@@ -4283,10 +4283,7 @@ fn internal_general_entities_of<'a>(
                 standalone: Some(true),
                 ..
             })
-        )
-    } else {
-        false
-    };
+        );
     let require_declared = standalone || (!external_subset && !changed);
     validate_unused_entity_graph(&declarations, require_declared, meter)?;
     validate_attribute_default_entities(&declarations, require_declared, meter)?;
