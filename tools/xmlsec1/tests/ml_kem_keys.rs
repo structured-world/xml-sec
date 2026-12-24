@@ -2773,13 +2773,15 @@ impl MixedRecipients {
 /// it wrote the plaintext.
 #[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
 fn decrypt_mixed_recipients(
-    option: &str,
-    key: &std::ffi::OsStr,
+    keys: &[(&str, &std::ffi::OsStr)],
     input: &std::ffi::OsStr,
 ) -> Result<(), String> {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_xmlsec1"))
-        .args(["decrypt", option])
-        .arg(key)
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_xmlsec1"));
+    command.arg("decrypt");
+    for (option, key) in keys {
+        command.arg(option).arg(key);
+    }
+    let output = command
         .arg(input)
         .output()
         .map_err(|error| error.to_string())?;
@@ -2890,11 +2892,97 @@ fn cli_uses_the_recipient_of_the_supplied_key() {
         ("named data, key store", &named, "--keys-file", &store),
     ] {
         let input = write("mixed.xml", keys.document(key_info).as_bytes());
-        if let Err(error) = decrypt_mixed_recipients(option, key, &input) {
+        if let Err(error) = decrypt_mixed_recipients(&[(option, key)], &input) {
             failures.push(format!("{case}: {error}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// RSA and ML-KEM private keys supplied together are each kept for the
+/// recipients of their kind: an RSA recipient's name does not drop the key an
+/// ML-KEM recipient asks for, and keys of two kinds may share a name.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_keeps_supplied_keys_of_both_kinds() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = directory.path().join("recipient.der");
+    std::fs::write(
+        &kem,
+        private
+            .to_pkcs8_der(MlKemPrivateKeyEncoding::Seed)
+            .expect("ML-KEM PKCS#8")
+            .as_bytes(),
+    )
+    .expect("test file");
+    let input = directory.path().join("mixed.xml");
+    let (kem, input) = (kem.as_os_str(), input.as_os_str());
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let other_rsa = fixture_path("keys/rsa/rsa-4096-key.pem").into_os_string();
+    let (rsa, other_rsa) = (rsa.as_os_str(), other_rsa.as_os_str());
+
+    // The name goes behind the method the key of that kind serves.
+    let recipients = |rsa_name: Option<&str>, kem_name: Option<&str>| {
+        let named = |key: &str, method: &str, name: Option<&str>| {
+            let info = name.map_or_else(String::new, |name| {
+                format!("<d:KeyInfo><d:KeyName>{name}</d:KeyName></d:KeyInfo>")
+            });
+            let method = format!("{method}\"/>");
+            assert!(key.contains(&method), "the recipient has the method");
+            MixedRecipients::listed(&key.replacen(&method, &format!("{method}{info}"), 1), None)
+        };
+        keys.document(&format!(
+            "{}{}",
+            named(&keys.rsa, "rsa-oaep-mgf1p", rsa_name),
+            named(&keys.encapsulated, "ml-kem-768", kem_name)
+        ))
+    };
+    let mut failures = Vec::new();
+    for (case, document, supplied) in [
+        (
+            "names, unusable RSA key",
+            recipients(Some("rsa"), Some("kem")),
+            [("--privkey-pem:rsa", other_rsa), ("--pkcs8-der:kem", kem)],
+        ),
+        (
+            "names, both usable",
+            recipients(Some("rsa"), Some("kem")),
+            [("--privkey-pem:rsa", rsa), ("--pkcs8-der:kem", kem)],
+        ),
+        (
+            "unnamed ML-KEM recipient, unusable RSA key",
+            recipients(Some("rsa"), None),
+            [("--privkey-pem:rsa", other_rsa), ("--pkcs8-der:kem", kem)],
+        ),
+        (
+            "one name for both kinds",
+            recipients(Some("shared"), Some("shared")),
+            [
+                ("--privkey-pem:shared", other_rsa),
+                ("--pkcs8-der:shared", kem),
+            ],
+        ),
+        (
+            "no names",
+            recipients(None, None),
+            [("--privkey-pem", other_rsa), ("--pkcs8-der", kem)],
+        ),
+    ] {
+        std::fs::write(input, document).expect("test file");
+        if let Err(error) = decrypt_mixed_recipients(&supplied, input) {
+            failures.push(format!("{case}: {error}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    // A key neither recipient names is still refused.
+    std::fs::write(input, recipients(Some("rsa"), Some("kem"))).expect("test file");
+    let refused = decrypt_mixed_recipients(&[("--pkcs8-der:other", kem)], input);
+    assert!(refused.is_err(), "no recipient names the key");
 }
 
 /// The inspection names the recipient decryption falls back to: neither a

@@ -5361,6 +5361,7 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
         &private_keys,
         &recipient_key_names,
         invocation.flag("lax-key-search"),
+        |name| has_kem_recipient && kem_recipient_may_ask_for(&document, name),
     );
     // The supplied key, not the document, decides which recipient is used.
     let may_use_other_recipient = || {
@@ -6873,10 +6874,40 @@ fn encrypted_key_recipient_names(
         .collect()
 }
 
+/// Whether an ML-KEM recipient of the document may ask for the key `name`. One
+/// without a `KeyName` asks for any, and one that refers to its names
+/// elsewhere may ask for any until the library resolves the reference.
+fn kem_recipient_may_ask_for(document: &Document<'_>, name: Option<&str>) -> bool {
+    document
+        .descendants()
+        .filter(|node| is_kem_encrypted_key(*node))
+        .any(|recipient| {
+            let Some(key_info) = direct_child_element(recipient, XMLDSIG_NS, "KeyInfo") else {
+                return true;
+            };
+            let mut key_names = key_info
+                .children()
+                .filter(|node| node.has_tag_name((XMLDSIG_NS, "KeyName")))
+                .peekable();
+            key_names.peek().is_none()
+                || key_names.any(|node| {
+                    direct_simple_text(node, "KeyName").is_ok_and(|text| Some(&*text) == name)
+                })
+                || key_info.children().any(|node| {
+                    node.has_tag_name((XMLDSIG_NS, "RetrievalMethod"))
+                        || node.has_tag_name((XMLDSIG11_NS, "KeyInfoReference"))
+                })
+        })
+}
+
+/// The private keys to load, by the names the recipients ask for. The kind of
+/// a key is known only once it is loaded, so a key an ML-KEM recipient may ask
+/// for stays beside those the other recipients name.
 fn select_recipient_private_keys<'a>(
     candidates: &[&'a crate::OptionValue],
     recipient_names: &[Option<String>],
     lax_key_search: bool,
+    kem_may_ask_for: impl Fn(Option<&str>) -> bool,
 ) -> Result<Vec<&'a crate::OptionValue>, CommandError> {
     if lax_key_search {
         return Ok(candidates.to_vec());
@@ -6904,6 +6935,7 @@ fn select_recipient_private_keys<'a>(
             recipient_names
                 .iter()
                 .any(|requested| requested.as_deref() == candidate.parameter.as_deref())
+                || kem_may_ask_for(candidate.parameter.as_deref())
         })
         .collect::<Vec<_>>();
     if matching.is_empty() {
@@ -6911,10 +6943,12 @@ fn select_recipient_private_keys<'a>(
             "template requests unknown KeyName for supplied RSA private key".into(),
         ));
     }
+    // Keys of two kinds may share a name; each opens recipients of its own kind.
     let mut seen = HashSet::new();
     if matching
         .iter()
-        .any(|candidate| !seen.insert(candidate.parameter.as_deref()))
+        .map(|candidate| candidate.parameter.as_deref())
+        .any(|name| !seen.insert(name) && !kem_may_ask_for(name))
     {
         return Err(CommandError::Usage(
             "multiple RSA private key inputs match the same template recipient identity".into(),
