@@ -245,9 +245,8 @@ unsafe fn dereference(
     }
 }
 
-/// The document `context`'s result parses into, recovering as libxmlsec1
-/// parses it, under the policy of the side `served`; null after a report. The parse
-/// runs within what the read has left of its parse work and charges it, so
+/// The document `context`'s result parses into under the policy of the side
+/// `served`; null after a report. The parse runs within what the read has left of its parse work and charges it, so
 /// references reparsing the same target, siblings included, cannot parse
 /// past the operation's allowance.
 ///

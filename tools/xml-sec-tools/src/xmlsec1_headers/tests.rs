@@ -1,6 +1,6 @@
 use super::{
-    HEADERS, LEDGER, adapted, changed_strings, copy, declared_strings, differences,
-    divergent_identifiers, installed_build, render,
+    CALLER_NOTES, DOC_EDITS, HEADERS, LEDGER, TARGET, adapted, changed_strings, copy,
+    declared_strings, differences, divergent_identifiers, installed_build, render,
 };
 use crate::test_support::read;
 
@@ -91,6 +91,74 @@ fn the_default_flags_are_documented_as_a_runtime_setting() {
             " * xmlSecKeyInfoCtx struct.\n",
         )
     );
+}
+
+/// The version check compares version numbers, and the struct layouts may
+/// change under the same version, so no shipped header calls a version ABI
+/// compatible.
+#[test]
+fn no_header_promises_binary_compatibility_by_version() {
+    for header in HEADERS {
+        let text = read(&format!("{TARGET}/{header}"));
+        for (number, line) in text.lines().enumerate() {
+            assert!(
+                !line.contains("ABI compatible"),
+                "{header}:{}: {line}",
+                number + 1
+            );
+        }
+    }
+}
+
+/// No shipped header promises that defining a constant while compiling an
+/// application changes a default of the library, a header line upstream adds
+/// later included; every restated line is one the headers have.
+#[test]
+fn no_header_offers_a_compile_time_default() {
+    let headers = HEADERS.map(|header| (header, read(&format!("{TARGET}/{header}"))));
+    for (header, text) in &headers {
+        for (number, line) in text.lines().enumerate() {
+            assert!(
+                !line.contains("at compile"),
+                "{header}:{}: {line}",
+                number + 1
+            );
+        }
+    }
+    for (original, restated) in DOC_EDITS {
+        let has = |wanted: &str| {
+            headers
+                .iter()
+                .any(|(_, text)| text.lines().any(|line| line == wanted))
+        };
+        assert!(has(restated), "{restated}");
+        assert!(!has(original), "{original}");
+    }
+}
+
+/// A condition the caller must meet stands right before the declaration it is
+/// about, which itself stays as it was, in the shipped header too.
+#[test]
+fn a_caller_note_stands_before_its_declaration() {
+    for (name, note) in CALLER_NOTES {
+        let declaration = format!("XMLSEC_EXPORT int {name} (void);\n");
+        let adapted = adapted(declaration.as_bytes()).expect("UTF-8");
+        let noted = format!("{note}\n{declaration}");
+        assert_eq!(String::from_utf8(adapted).expect("UTF-8"), noted);
+
+        let shipped = HEADERS
+            .iter()
+            .map(|header| read(&format!("{TARGET}/{header}")))
+            .find_map(|text| {
+                text.split_once(note)
+                    .and_then(|(_, rest)| rest.trim_start().lines().next().map(str::to_owned))
+            });
+        let declared = shipped.unwrap_or_else(|| panic!("no header has the note on {name}"));
+        assert!(
+            declared.starts_with("XMLSEC_EXPORT") && declared.contains(name),
+            "{declared}"
+        );
+    }
 }
 
 /// The Windows `TSTR` helpers are declared with the UTF-16 strings the

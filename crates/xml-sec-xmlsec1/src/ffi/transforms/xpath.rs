@@ -978,7 +978,10 @@ unsafe extern "C" fn collect(
 }
 
 /// A normal node set listing exactly the nodes `set` contains; failures are
-/// reported.
+/// reported. The list needs no count of its own to stay within the context's
+/// `xpathOpsLimit`: it holds each node of the document once at most, and every
+/// expression evaluated before it was charged the whole document, attributes
+/// and in-scope namespaces included, against that limit.
 ///
 /// # Safety
 /// `set` is a live node set over `doc`.

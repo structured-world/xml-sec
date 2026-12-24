@@ -58,14 +58,7 @@ pub(super) fn parse_reference<'doc>(
     let transforms = match container {
         Some(container) => {
             let count = container.children().filter(Node::is_element).count();
-            if count > resources.max_transforms_per_reference {
-                return Err(crate::policy::PolicyViolation::ResourceLimit {
-                    resource: crate::policy::resource_name::REFERENCE_TRANSFORMS,
-                    maximum: resources.max_transforms_per_reference,
-                    actual: count,
-                }
-                .into());
-            }
+            resources.validate_transform_count(count)?;
             if count == 0 {
                 return Err(XmlEncError::InvalidStructure(
                     "xenc:Transforms must contain a ds:Transform".into(),

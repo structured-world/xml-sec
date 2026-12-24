@@ -49,7 +49,11 @@ encryption; it must not preserve an unexecuted mechanism while wrapping with an
 ordinary AES key. CLI KEM encryption uses a content-key mechanism instead.
 `inspect_encrypted_data_node_with_context` retains an immutable descriptor graph
 and exposes the sole applicable KEM recipient using decryption's `DataReference`,
-`CarriedKeyName` and nested `KeyReference` predicates. When
+`CarriedKeyName` and nested `KeyReference` predicates. Under
+`ReferenceListAssociation::Preferred` a recipient the lists exclude is selected when the
+lists allow no KEM recipient at its level. A key source of another kind beside it, or a
+missing `CarriedKeyName`, does not hide it, because the holder of a KEM key reaches it. A
+caller that holds a key of another kind uses that key instead of the selected recipient. When
 `requires_document_context()` is false, its `data()` can be reused by `decrypt_data`
 without decoding recipient ciphertexts again. Otherwise decrypt the original XML
 with the same ID registrations to preserve association and `CipherReference`
@@ -308,6 +312,15 @@ requirement. Explicit
 `ReferenceList/DataReference` and `CarriedKeyName`
 metadata restricts an embedded key to the referenced `EncryptedData` or matching `ds:KeyName`.
 Association metadata may be omitted, but an explicit contradiction is skipped rather than tried.
+`DecryptionPolicy::reference_list_association` relaxes that for the `ReferenceList` of an
+`EncryptedKey` or `DerivedKey` alone. `Required`, the default, holds a key to its list, as XML
+Encryption 1.1 sections 3.5.1, 3.5.2 and 3.6 define it: the objects encrypted under the key.
+`Preferred`, which the `XmlSecCompatible` profile and the `xmlsec1` command select because
+libxmlsec1 skips the list, uses a key whose list names only other objects when no key source the
+lists allow yields a key; at a nested key-wrap level, when none of them unwraps the key. It is
+never tried beside a key the lists allow, which would make the key of AES-CBC content ambiguous. A
+listed RSA PKCS#1 v1.5 key always yields one, since invalid padding yields a substitute key rather
+than an error, so nothing is tried after it. `CarriedKeyName` binds under both values.
 Wrong-width symmetric candidates are discarded before AES-CBC ambiguity checks because they cannot
 reach the selected primitive.
 Unknown key transport and wrap URIs fail closed before an application resolver is invoked.

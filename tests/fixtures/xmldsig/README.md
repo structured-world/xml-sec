@@ -2,9 +2,10 @@
 
 This directory contains the XMLDSig test documents used by integration tests.
 They are checked into the repository so CI never depends on a local donor clone.
-The compatibility oracle is upstream libxmlsec1 at the commit
-`compatibility/libxmlsec1-donor-commit.txt` pins. `xml-sec-tools install-xmlsec1`
-records the source commit it built and
+The compatibility oracle is an installed `xmlsec1` of version 1.3.13 or newer,
+which the tests take from `XMLSEC1_BIN`. `xml-sec-tools install-xmlsec1` builds
+the newest upstream release by default; `XMLSEC1_REVISION` selects `release`,
+`master` or a full commit ID instead. It records the source commit it built and
 verifies it and the live `xmlsec1 --version` output before reusing a cached
 installation.
 
@@ -28,8 +29,8 @@ fixture provenance and CI coverage difficult to audit.
 
 Core xmlsec1-generated XMLDSig vectors used by the signing and verification
 pipeline tests. They cover RSA SHA-1/SHA-256/SHA-384/SHA-512, ECDSA P-256 and
-P-384, SHA-256/SHA-512 X.509 digest selectors, X.509 KeyInfo, and template
-signing. The EdDSA, ML-DSA and SLH-DSA signatures and templates, with and
+P-384, an ECDSA signature in libxmlsec1's ASN.1 DER framing, SHA-256/SHA-512
+X.509 digest selectors, X.509 KeyInfo, and template signing. The EdDSA, ML-DSA and SLH-DSA signatures and templates, with and
 without a `SignatureContext`, back the C library's differential program
 (`crates/xml-sec-xmlsec1/tests/c/signing.c`).
 

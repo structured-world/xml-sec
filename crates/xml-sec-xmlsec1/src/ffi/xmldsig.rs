@@ -30,12 +30,12 @@ use super::transforms::ctx::{
     xmlSecTransformCtxDebugXmlDump, xmlSecTransformCtxFinalize, xmlSecTransformCtxInitialize,
 };
 use super::transforms::{
-    OPERATION_SIGN, XmlSecTransform, XmlSecTransformKlass, xmlSecTransformDebugDump,
-    xmlSecTransformDebugXmlDump, xmlSecTransformIdListGetKlass,
+    OPERATION_SIGN, OPERATION_VERIFY, XmlSecTransform, XmlSecTransformKlass,
+    xmlSecTransformDebugDump, xmlSecTransformDebugXmlDump, xmlSecTransformIdListGetKlass,
 };
 use super::tree::XmlNode;
 use super::xmltree::xmlSecPrintXmlString;
-use super::{contain, free, malloc, write_stream};
+use super::{contain, free, malloc, policy, write_stream};
 
 pub(super) mod process;
 #[cfg(test)]
@@ -90,12 +90,11 @@ pub(crate) const TRANSFORMCTX_RELATIONSHIP_LEGACY: c_uint = 0x0004;
 /// `XMLSEC_TRANSFORMCTX_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS`.
 pub(crate) const TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS: c_uint = 0x0010;
 
-/// `xmlSecTransformUriTypeEmpty | xmlSecTransformUriTypeSameDocument`: the
-/// reference URIs a context dereferences until its caller enables more. The
-/// caller's mask restricts; it never widens the library policy.
-const REFERENCE_URIS_DEFAULT: c_uint = 0x0001 | 0x0002;
-
-/// `xmlSecDSigCtx`.
+/// `xmlSecDSigCtx`. It has no reserved member of its own, so what the library
+/// keeps with a context lives in the reserved members of the write `KeyInfo`
+/// context's key requirements, which no reset or preference copy touches:
+/// `reserved1` owns the result buffer and `reserved2` the bytes the caller
+/// supplied. They are released before that context is finalized.
 #[repr(C)]
 pub(crate) struct XmlSecDSigCtx {
     pub(crate) user_data: *mut c_void,
@@ -122,8 +121,8 @@ pub(crate) struct XmlSecDSigCtx {
     pub(crate) id: *mut u8,
     pub(crate) signed_info_references: XmlSecPtrList,
     pub(crate) manifest_references: XmlSecPtrList,
-    pub(crate) reserved0: *mut c_void,
-    pub(crate) reserved1: *mut c_void,
+    pub(crate) max_references: usize,
+    pub(crate) cur_references: usize,
 }
 
 /// `xmlSecDSigReferenceCtx`.
@@ -280,7 +279,8 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxInitialize(
                     return -1;
                 }
             }
-            context.enabled_reference_uris = REFERENCE_URIS_DEFAULT;
+            context.enabled_reference_uris = policy::CONTEXT_URIS;
+            context.max_references = policy::CONTEXT_LIMITS.references;
         }
         0
     })
@@ -298,6 +298,9 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxFinalize(ctx: *mut XmlSecDSigCtx) {
         // SAFETY: an initialized context.
         unsafe {
             let context = &mut *ctx;
+            // Kept in the write context, which its finalizing zeroes.
+            process::release(context);
+            super::resources::release(&mut context.key_info_write_ctx.key_req.reserved2);
             xmlSecTransformCtxFinalize(&raw mut context.transform_ctx);
             xmlSecKeyInfoCtxFinalize(&raw mut context.key_info_read_ctx);
             xmlSecKeyInfoCtxFinalize(&raw mut context.key_info_write_ctx);
@@ -312,8 +315,6 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxFinalize(ctx: *mut XmlSecDSigCtx) {
             if !context.id.is_null() {
                 free(context.id.cast());
             }
-            process::release(context);
-            super::resources::release(&mut context.reserved1);
             ctx.cast::<u8>().write_bytes(0, size_of::<XmlSecDSigCtx>());
         }
     });
@@ -570,6 +571,19 @@ unsafe fn text_of(text: *const u8) -> std::borrow::Cow<'static, str> {
         .into()
 }
 
+/// The text title and the XML element a signature context's dumps carry for
+/// the operation it ran.
+const fn titles(operation: c_int) -> (&'static str, &'static str) {
+    match operation {
+        OPERATION_SIGN => ("SIGNATURE CONTEXT", "SignatureContext"),
+        OPERATION_VERIFY => ("VERIFICATION CONTEXT", "VerificationContext"),
+        _ => UNKNOWN_TITLES,
+    }
+}
+
+/// The titles of a context, or of its reference, that ran neither operation.
+const UNKNOWN_TITLES: (&str, &str) = ("UNKNOWN CONTEXT", "UnknownContext");
+
 /// `xmlSecDSigCtxDebugDump`.
 ///
 /// # Safety
@@ -591,22 +605,16 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxDebugDump(
         // across the dumps of its references, which read it through their
         // own pointer to it.
         unsafe {
-            write_stream(
-                output,
-                if (*ctx).operation == OPERATION_SIGN {
-                    "= SIGNATURE CONTEXT\n"
-                } else {
-                    "= VERIFICATION CONTEXT\n"
-                },
-            );
+            let (title, _) = titles((*ctx).operation);
             write_stream(
                 output,
                 &format!(
-                    "== Status: {}\n== Failure reason: {}\n== flags: 0x{:08x}\n== flags2: 0x{:08x}\n",
+                    "= {title}\n== Status: {}\n== Failure reason: {}\n== flags: 0x{:08x}\n== flags2: 0x{:08x}\n== enabled reference uris: 0x{:08x}\n",
                     status_string((*ctx).status).to_string_lossy(),
                     failure_string((*ctx).failure_reason).to_string_lossy(),
                     (*ctx).flags,
-                    (*ctx).flags2
+                    (*ctx).flags2,
+                    (*ctx).enabled_reference_uris
                 ),
             );
             if !(*ctx).id.is_null() {
@@ -626,7 +634,14 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxDebugDump(
                 write_stream(output, "== Signature Key:\n");
                 xmlSecKeyDebugDump((*ctx).sign_key, output);
             }
-            write_stream(output, "== SignedInfo References List:\n");
+            write_stream(
+                output,
+                &format!(
+                    "== References (cur/max): {}/{}\n== SignedInfo References List:\n",
+                    (*ctx).cur_references,
+                    (*ctx).max_references
+                ),
+            );
             xmlSecPtrListDebugDump(&raw mut (*ctx).signed_info_references, output);
             write_stream(output, "== Manifest References List:\n");
             xmlSecPtrListDebugDump(&raw mut (*ctx).manifest_references, output);
@@ -677,19 +692,16 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxDebugXmlDump(
         // SAFETY: an initialized context and a live stream, read field by
         // field as in [`xmlSecDSigCtxDebugDump`].
         unsafe {
-            let element = if (*ctx).operation == OPERATION_SIGN {
-                "SignatureContext"
-            } else {
-                "VerificationContext"
-            };
+            let (_, element) = titles((*ctx).operation);
             write_stream(
                 output,
                 &format!(
-                    "<{element} status=\"{}\" failureReason=\"{}\">\n<Flags>{:08x}</Flags>\n<Flags2>{:08x}</Flags2>\n<Id>",
+                    "<{element} status=\"{}\" failureReason=\"{}\">\n<Flags>{:08x}</Flags>\n<Flags2>{:08x}</Flags2>\n<EnabledReferenceUris>0x{:08x}</EnabledReferenceUris>\n<Id>",
                     status_string((*ctx).status).to_string_lossy(),
                     failure_string((*ctx).failure_reason).to_string_lossy(),
                     (*ctx).flags,
-                    (*ctx).flags2
+                    (*ctx).flags2,
+                    (*ctx).enabled_reference_uris
                 ),
             );
             xmlSecPrintXmlString(output, (*ctx).id);
@@ -710,7 +722,14 @@ pub(crate) unsafe extern "C" fn xmlSecDSigCtxDebugXmlDump(
                 xmlSecKeyDebugXmlDump((*ctx).sign_key, output);
                 write_stream(output, "</SignatureKey>\n");
             }
-            write_stream(output, "<SignedInfoReferences>\n");
+            write_stream(
+                output,
+                &format!(
+                    "<References cur=\"{}\" max=\"{}\" />\n<SignedInfoReferences>\n",
+                    (*ctx).cur_references,
+                    (*ctx).max_references
+                ),
+            );
             xmlSecPtrListDebugXmlDump(&raw mut (*ctx).signed_info_references, output);
             write_stream(output, "</SignedInfoReferences>\n<ManifestReferences>\n");
             xmlSecPtrListDebugXmlDump(&raw mut (*ctx).manifest_references, output);
@@ -982,21 +1001,21 @@ fn dumpable(ctx: *mut XmlSecDSigReferenceCtx, output: *mut c_void, here: errors:
     true
 }
 
-/// The origin's word for the reference dumps.
-fn reference_element(ctx: &XmlSecDSigReferenceCtx) -> (&'static str, &'static str) {
+/// The text title and the XML element a reference context's dumps carry for
+/// the operation its signature context ran.
+fn reference_titles(ctx: &XmlSecDSigReferenceCtx) -> (&'static str, &'static str) {
     // SAFETY: a reference context's parent outlives it while it is dumped.
-    let signing =
-        unsafe { ctx.dsig_ctx.as_ref() }.is_some_and(|dsig| dsig.operation == OPERATION_SIGN);
-    if signing {
-        (
+    let operation = unsafe { ctx.dsig_ctx.as_ref() }.map(|dsig| dsig.operation);
+    match operation {
+        Some(OPERATION_SIGN) => (
             "REFERENCE CALCULATION CONTEXT",
             "ReferenceCalculationContext",
-        )
-    } else {
-        (
+        ),
+        Some(OPERATION_VERIFY) => (
             "REFERENCE VERIFICATION CONTEXT",
             "ReferenceVerificationContext",
-        )
+        ),
+        _ => UNKNOWN_TITLES,
     }
 }
 
@@ -1016,7 +1035,7 @@ pub(crate) unsafe extern "C" fn xmlSecDSigReferenceCtxDebugDump(
         // SAFETY: an initialized context and a live stream.
         unsafe {
             let context = &mut *ctx;
-            let (title, _) = reference_element(context);
+            let (title, _) = reference_titles(context);
             write_stream(
                 output,
                 &format!(
@@ -1070,7 +1089,7 @@ pub(crate) unsafe extern "C" fn xmlSecDSigReferenceCtxDebugXmlDump(
         // SAFETY: an initialized context and a live stream.
         unsafe {
             let context = &mut *ctx;
-            let (_, element) = reference_element(context);
+            let (_, element) = reference_titles(context);
             write_stream(
                 output,
                 &format!(

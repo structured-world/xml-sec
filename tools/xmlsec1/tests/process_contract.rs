@@ -1698,6 +1698,63 @@ fn compatibility_cli_signs_hmac_templates_with_named_raw_keys() {
 }
 
 #[test]
+fn an_eleventh_reference_needs_the_option_as_with_libxmlsec1() {
+    // libxmlsec1 processes 10 references unless --max-references says
+    // otherwise, so a longer signature is refused in both directions until
+    // the option raises the limit or lifts it with 0.
+    let temp = tempfile::tempdir().unwrap();
+    let template = temp.path().join("template.xml");
+    let signed = temp.path().join("signed.xml");
+    let refused = temp.path().join("refused.xml");
+    let key = project_root().join("tests/fixtures/keys/hmackey.bin");
+    let reference = r##"<Reference URI="#object"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue/></Reference>"##;
+    fs::write(
+        &template,
+        signature_template_without_key_info()
+            .replace("#rsa-sha256", "#hmac-sha256")
+            .replace(reference, &reference.repeat(11)),
+    )
+    .unwrap();
+    let run = |command: &str, options: &[&str], input: &Path, output: Option<&Path>| {
+        let mut process = Command::new(binary());
+        process.arg(command).arg("--hmac-key").arg(&key);
+        process.args(options);
+        if let Some(output) = output {
+            process.arg("--output").arg(output);
+        }
+        process.arg(input).output().unwrap()
+    };
+    let assert_refused = |output: std::process::Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("maximum 10: got 11"), "{stderr}");
+    };
+
+    assert_refused(run("sign", &[], &template, Some(&refused)));
+    assert!(!refused.exists());
+    let sign = run(
+        "sign",
+        &["--max-references", "11"],
+        &template,
+        Some(&signed),
+    );
+    assert!(
+        sign.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sign.stderr)
+    );
+    assert_refused(run("verify", &[], &signed, None));
+    for count in ["11", "0"] {
+        let verify = run("verify", &["--max-references", count], &signed, None);
+        assert!(
+            verify.status.success(),
+            "{count}: {}",
+            String::from_utf8_lossy(&verify.stderr)
+        );
+    }
+}
+
+#[test]
 fn key_store_supplies_named_hmac_key_for_sign_and_verify() {
     // A libxmlsec1 key store is an input key source, not merely output of the
     // `keys` command. A missing or malformed store must not fall back to an
@@ -8478,6 +8535,120 @@ fn encrypts_and_decrypts_with_an_rsa_oaep_recipient() {
         String::from_utf8_lossy(&decrypt.stderr)
     );
     assert_eq!(decrypt.stdout, fs::read(&plaintext).unwrap());
+}
+
+#[test]
+fn a_key_shared_by_eleven_objects_encrypts_and_decrypts_as_with_libxmlsec1() {
+    // The ReferenceList of an EncryptedKey names the objects its key serves.
+    // libxmlsec1 skips the list, so its limit of 10 signature references must
+    // not refuse a longer one in either direction.
+    let temp = tempfile::tempdir().unwrap();
+    let template = temp.path().join("template.xml");
+    let plaintext = temp.path().join("plaintext.bin");
+    let encrypted = temp.path().join("encrypted.xml");
+    let keys = project_root().join("tests/fixtures/keys/rsa");
+    let list = (0..11).fold(String::new(), |list, index| {
+        format!("{list}<DataReference URI=\"#object{index}\"/>")
+    });
+    fs::write(
+        &template,
+        rsa_oaep_recipients_template([""])
+            .replace("<EncryptedData ", "<EncryptedData Id=\"object0\" ")
+            .replace(
+                "</EncryptedKey>",
+                &format!("<ReferenceList>{list}</ReferenceList></EncryptedKey>"),
+            ),
+    )
+    .unwrap();
+    fs::write(&plaintext, b"shared key payload").unwrap();
+
+    let encrypt = Command::new(binary())
+        .args(["encrypt", "--pubkey-pem"])
+        .arg(keys.join("rsa-4096-pubkey.pem"))
+        .arg("--binary-data")
+        .arg(&plaintext)
+        .arg("--output")
+        .arg(&encrypted)
+        .arg(&template)
+        .output()
+        .unwrap();
+    assert!(
+        encrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&encrypt.stderr)
+    );
+    let written = fs::read_to_string(&encrypted).unwrap();
+    assert_eq!(written.matches("DataReference URI").count(), 11);
+
+    let decrypt = Command::new(binary())
+        .args(["decrypt", "--privkey-pem"])
+        .arg(keys.join("rsa-4096-key.pem"))
+        .arg(&encrypted)
+        .output()
+        .unwrap();
+    assert!(
+        decrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decrypt.stderr)
+    );
+    assert_eq!(decrypt.stdout, b"shared key payload");
+}
+
+#[test]
+fn a_key_listed_for_another_object_decrypts_as_with_libxmlsec1() {
+    // libxmlsec1 skips the ReferenceList of an EncryptedKey, so a document
+    // whose list omits the EncryptedData the key sits in decrypts there, and
+    // the command follows it. The encrypted document keeps the list.
+    let temp = tempfile::tempdir().unwrap();
+    let template = temp.path().join("template.xml");
+    let plaintext = temp.path().join("plaintext.bin");
+    let encrypted = temp.path().join("encrypted.xml");
+    let keys = project_root().join("tests/fixtures/keys/rsa");
+    fs::write(
+        &template,
+        rsa_oaep_recipients_template([""])
+            .replace("<EncryptedData ", "<EncryptedData Id=\"object\" ")
+            .replace(
+                "</EncryptedKey>",
+                "<ReferenceList><DataReference URI=\"#other\"/></ReferenceList></EncryptedKey>",
+            ),
+    )
+    .unwrap();
+    fs::write(&plaintext, b"unlisted payload").unwrap();
+
+    let encrypt = Command::new(binary())
+        .args(["encrypt", "--pubkey-pem"])
+        .arg(keys.join("rsa-4096-pubkey.pem"))
+        .arg("--binary-data")
+        .arg(&plaintext)
+        .arg("--output")
+        .arg(&encrypted)
+        .arg(&template)
+        .output()
+        .unwrap();
+    assert!(
+        encrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&encrypt.stderr)
+    );
+    assert!(
+        fs::read_to_string(&encrypted)
+            .unwrap()
+            .contains("DataReference URI=\"#other\"")
+    );
+
+    let decrypt = Command::new(binary())
+        .args(["decrypt", "--privkey-pem"])
+        .arg(keys.join("rsa-4096-key.pem"))
+        .arg(&encrypted)
+        .output()
+        .unwrap();
+    assert!(
+        decrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decrypt.stderr)
+    );
+    assert_eq!(decrypt.stdout, b"unlisted payload");
 }
 
 #[test]

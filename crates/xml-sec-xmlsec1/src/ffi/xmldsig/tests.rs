@@ -1083,6 +1083,59 @@ fn a_signing_references_stylesheet_is_read_under_the_signing_policy() {
 }
 
 #[test]
+fn a_verified_references_transforms_are_counted_under_the_verification_policy_as_read() {
+    // The operation is known when a Reference is read, verification
+    // included: a list past verification's limit is refused by the read, not
+    // left to signing's larger limit until the chain runs.
+    own_process();
+    let xml = concat!(
+        "<Reference xmlns=\"http://www.w3.org/2000/09/xmldsig#\" URI=\"\"><Transforms>",
+        "<Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/></Transforms>",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue>AAAA</DigestValue></Reference>"
+    );
+    // SAFETY: the library, a document and contexts set up and torn down
+    // here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        crate::ffi::policy::republish(
+            |verification| verification.resources.max_transforms_per_reference = 2,
+            |_| {},
+        )
+        .expect("the library policy compiles");
+        let doc = xsReadMemory(
+            xml.as_ptr().cast(),
+            i32::try_from(xml.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).operation = crate::ffi::transforms::OPERATION_VERIFY;
+        let reference = xmlSecDSigReferenceCtxCreate(ctx, ORIGIN_SIGNED_INFO);
+        let (processed, reasons) =
+            reported(|| xmlSecDSigReferenceCtxProcessNode(reference, xsDocGetRootElement(doc)));
+        xmlSecDSigReferenceCtxDestroy(reference);
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+        assert_eq!(processed, -1);
+        assert!(
+            reasons.contains(&crate::ffi::errors::R_MAX_TRANSFORMS_CHILDREN),
+            "{reasons:?}"
+        );
+    }
+}
+
+#[test]
 fn a_fragment_of_an_external_reference_reads_the_resource_without_it() {
     // The library profile dereferences a fragment of an external resource,
     // as libxmlsec1 does: the callbacks are asked for the resource, never
@@ -3285,6 +3338,88 @@ fn references_beyond_the_policy_limit_are_refused_before_their_contexts_exist() 
 }
 
 #[test]
+fn a_contexts_max_references_counts_signed_info_and_manifests_together() {
+    // libxmlsec1's maxReferences bounds the references of one context's
+    // operations, SignedInfo's and its Manifests' together: the count itself
+    // passes, one below refuses as that limit, zero lifts it and still leaves
+    // the policy's bound. A listing before the signing takes nothing from it.
+    own_process();
+    let template = concat!(
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference URI=\"#m\"><DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/>",
+        "<Object><Manifest Id=\"m\">",
+        "<Reference URI=\"#o\"><DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference>",
+        "<Reference URI=\"#o\"><DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></Manifest></Object><Object Id=\"o\">data</Object></Signature>"
+    );
+    // Signs a fresh template under `limit`, after a listing if `list`.
+    let sign = |limit: usize, list: bool| {
+        // SAFETY: a document, a key and a context set up and torn down here.
+        unsafe {
+            let doc = xsReadMemory(
+                template.as_ptr().cast(),
+                i32::try_from(template.len()).expect("a short document"),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            );
+            assert!(!doc.is_null());
+            let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
+            assert_eq!(
+                xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+                0
+            );
+            let root = xsDocGetRootElement(doc);
+            let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+            (*ctx).sign_key = hmac_key(ctx);
+            (*ctx).max_references = limit;
+            if list {
+                assert_eq!(listed_resources(ctx, root), []);
+                assert_eq!((*ctx).cur_references, 0, "a listing counts nothing");
+            }
+            let (signed, reasons) = reported(|| xmlSecDSigCtxSign(ctx, root));
+            let counted = (*ctx).cur_references;
+            xmlSecDSigCtxDestroy(ctx);
+            xsFreeDoc(doc);
+            (signed, reasons, counted)
+        }
+    };
+    // SAFETY: the library set up and torn down here, on this thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+    }
+    let over = crate::ffi::errors::R_MAX_REFERENCES;
+    assert_eq!(sign(3, true), (0, vec![], 3));
+    assert_eq!(sign(0, true), (0, vec![], 3));
+    let (signed, reasons, counted) = sign(2, false);
+    assert_eq!(signed, -1);
+    assert_eq!(counted, 2, "the refused reference is not counted");
+    assert_eq!(reasons.first(), Some(&over), "{reasons:?}");
+    assert_eq!(
+        reported_messages().first().map(String::as_str),
+        Some("cur=3;max=2")
+    );
+    crate::ffi::policy::republish(|_| {}, |signing| signing.resources.max_references = 2)
+        .expect("the library policy compiles");
+    let (signed, reasons, _) = sign(0, false);
+    assert_eq!(signed, -1, "zero lifts only the context's own limit");
+    assert!(!reasons.contains(&over), "{reasons:?}");
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
 fn status_and_failure_strings_are_libxmlsec1s() {
     // The strings applications print and compare.
     assert_eq!(status_string(STATUS_SUCCEEDED), c"OK");
@@ -3298,6 +3433,334 @@ fn status_and_failure_strings_are_libxmlsec1s() {
     assert_eq!(failure_string(-1), c"UNKNOWN");
 }
 
+/// Opens a C stream that writes to `path`.
+fn open_for_writing(path: &std::path::Path) -> std::io::Result<*mut libc::FILE> {
+    #[cfg(not(windows))]
+    let stream = {
+        // The path's own bytes: a Unix temporary directory need not be UTF-8.
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+        // SAFETY: both strings are NUL-terminated.
+        unsafe { libc::fopen(name.as_ptr(), c"wb".as_ptr()) }
+    };
+    #[cfg(windows)]
+    let stream = {
+        use std::os::windows::ffi::OsStrExt;
+        // `fopen` reads a name in the system code page; the C runtime's wide
+        // variant, which `libc` does not declare, takes the native one.
+        unsafe extern "C" {
+            fn _wfopen(name: *const u16, mode: *const u16) -> *mut libc::FILE;
+        }
+        let wide = |text: &std::ffi::OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+        let (name, mode) = (wide(path.as_os_str()), wide("wb".as_ref()));
+        // SAFETY: both strings are NUL-terminated.
+        unsafe { _wfopen(name.as_ptr(), mode.as_ptr()) }
+    };
+    if stream.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(stream)
+}
+
+/// What `dump` writes to a C stream.
+fn dumped(dump: impl FnOnce(*mut c_void)) -> std::io::Result<String> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("dump");
+    let stream = open_for_writing(&path)?;
+    dump(stream.cast());
+    // SAFETY: the stream opened above, closed once.
+    if unsafe { libc::fclose(stream) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    std::fs::read_to_string(path)
+}
+
+/// Asserts that `text` has `parts` in this order.
+fn assert_in_order(text: &str, parts: &[&str]) {
+    let mut rest = text;
+    for part in parts {
+        let Some((_, after)) = rest.split_once(part) else {
+            panic!("no {part:?} in the rest of the dump:\n{rest}\nof:\n{text}");
+        };
+        rest = after;
+    }
+}
+
+/// `bytes` as the dumps print a buffer: lowercase hexadecimal, a line break
+/// after every 32 octets.
+fn hex_lines(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    for line in bytes.chunks(32) {
+        for byte in line {
+            for digit in [byte >> 4, byte & 0xf] {
+                text.push(char::from_digit(digit.into(), 16).expect("a hexadecimal digit"));
+            }
+        }
+        if line.len() == 32 {
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// The octets of a buffer a context keeps.
+///
+/// # Safety
+/// `buffer` is null or a live buffer.
+unsafe fn kept_bytes(buffer: *mut XmlSecBuffer) -> Vec<u8> {
+    assert!(!buffer.is_null(), "the context keeps the buffer");
+    // SAFETY: a live buffer by the caller's contract.
+    unsafe {
+        std::slice::from_raw_parts(
+            xmlSecBufferGetData(buffer),
+            crate::ffi::buffer::xmlSecBufferGetSize(buffer),
+        )
+        .to_vec()
+    }
+}
+
+/// A document signed with an HMAC key and the context that signed it, keeping
+/// the signed and the digested octets.
+///
+/// # Safety
+/// The library is started; the caller releases both.
+unsafe fn signed_keeping_octets() -> (*mut Doc, *mut XmlSecDSigCtx) {
+    let template = concat!(
+        "<Envelope xmlns=\"urn:envelope\"><Data Id=\"data\">payload</Data>",
+        "<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\" Id=\"sig\"><SignedInfo>",
+        "<CanonicalizationMethod Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+        "<SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#hmac-sha256\"/>",
+        "<Reference Id=\"ref\" Type=\"urn:type\" URI=\"#data\">",
+        "<DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#sha256\"/>",
+        "<DigestValue/></Reference></SignedInfo><SignatureValue/>",
+        "</Signature></Envelope>"
+    );
+    // SAFETY: a document, a key and a context created here, by the caller's
+    // contract.
+    unsafe {
+        let doc = xsReadMemory(
+            template.as_ptr().cast(),
+            i32::try_from(template.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ids = [c"Id".as_ptr().cast::<u8>(), std::ptr::null()];
+        assert_eq!(
+            xmlSecAddIDsWithNs(doc, std::ptr::null_mut(), ids.as_ptr(), std::ptr::null()),
+            0
+        );
+        let signature = xmlSecFindNode(
+            xsDocGetRootElement(doc),
+            c"Signature".as_ptr().cast(),
+            c"http://www.w3.org/2000/09/xmldsig#".as_ptr().cast(),
+        );
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        (*ctx).flags = FLAGS_STORE_SIGNATURE | FLAGS_STORE_SIGNEDINFO_REFERENCES;
+        (*ctx).sign_key = hmac_key(ctx);
+        assert_eq!(xmlSecDSigCtxSign(ctx, signature), 0);
+        (doc, ctx)
+    }
+}
+
+#[test]
+fn a_dump_is_titled_by_the_operation_the_context_ran() -> std::io::Result<()> {
+    // As libxmlsec1 master titles them: a context that ran neither operation
+    // is an unknown one, not a verification, and so are its references.
+    own_process();
+    for (operation, title, element, reference_title, reference_element) in [
+        (
+            OPERATION_SIGN,
+            "= SIGNATURE CONTEXT\n",
+            "SignatureContext",
+            "= REFERENCE CALCULATION CONTEXT\n",
+            "ReferenceCalculationContext",
+        ),
+        (
+            OPERATION_VERIFY,
+            "= VERIFICATION CONTEXT\n",
+            "VerificationContext",
+            "= REFERENCE VERIFICATION CONTEXT\n",
+            "ReferenceVerificationContext",
+        ),
+        (
+            0,
+            "= UNKNOWN CONTEXT\n",
+            "UnknownContext",
+            "= UNKNOWN CONTEXT\n",
+            "UnknownContext",
+        ),
+    ] {
+        // SAFETY: contexts created and destroyed here, dumped to live
+        // streams.
+        unsafe {
+            let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+            let reference = xmlSecDSigReferenceCtxCreate(ctx, ORIGIN_SIGNED_INFO);
+            (*ctx).operation = operation;
+            for (text, title) in [
+                (dumped(|stream| xmlSecDSigCtxDebugDump(ctx, stream))?, title),
+                (
+                    dumped(|stream| xmlSecDSigReferenceCtxDebugDump(reference, stream))?,
+                    reference_title,
+                ),
+            ] {
+                assert!(text.starts_with(title), "{operation}: {text}");
+            }
+            for (text, element) in [
+                (
+                    dumped(|stream| xmlSecDSigCtxDebugXmlDump(ctx, stream))?,
+                    element,
+                ),
+                (
+                    dumped(|stream| xmlSecDSigReferenceCtxDebugXmlDump(reference, stream))?,
+                    reference_element,
+                ),
+            ] {
+                assert!(
+                    text.starts_with(&format!("<{element} status=\"ERROR\"")),
+                    "{operation}: {text}"
+                );
+                assert!(
+                    text.ends_with(&format!("</{element}>\n")),
+                    "{operation}: {text}"
+                );
+            }
+            (*ctx).operation = 0;
+            xmlSecDSigReferenceCtxDestroy(reference);
+            xmlSecDSigCtxDestroy(ctx);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_list_of_transforms_is_dumped_one_to_a_line() -> std::io::Result<()> {
+    // SAFETY: a context and its list created and destroyed here; the klass
+    // is static and the dump goes to a live stream.
+    unsafe {
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        let klass = super::super::transforms::builtin::xmlSecTransformBase64GetKlass();
+        assert_eq!(xmlSecDSigCtxEnableReferenceTransform(ctx, klass), 0);
+        assert_eq!(xmlSecDSigCtxEnableReferenceTransform(ctx, klass), 0);
+        let text = dumped(|stream| {
+            super::super::transforms::xmlSecTransformIdListDebugXmlDump(
+                (*ctx).enabled_reference_transforms,
+                stream,
+            );
+        })?;
+        xmlSecDSigCtxDestroy(ctx);
+        assert_eq!(
+            text,
+            concat!(
+                "<TransformIdsList>\n",
+                "<TransformId name=\"base64\" />\n",
+                "<TransformId name=\"base64\" />\n",
+                "</TransformIdsList>\n"
+            )
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_signed_contexts_dumps_show_what_it_holds() -> std::io::Result<()> {
+    // Both forms print the attributes read from the document, the methods,
+    // the key, the reference counts and, when the context keeps them, the
+    // octets that were signed and digested, in libxmlsec1 master's order.
+    own_process();
+    // SAFETY: the library, a document, a key and a context set up and torn
+    // down here, on this thread alone; the dumps go to live streams.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        assert_eq!(xmlSecCryptoDLLoadLibrary(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoAppInit(std::ptr::null()), 0);
+        assert_eq!(xmlSecCryptoInit(), 0);
+        let (doc, ctx) = signed_keeping_octets();
+        let reference = xmlSecPtrListGetItem(&raw mut (*ctx).signed_info_references, 0)
+            .cast::<XmlSecDSigReferenceCtx>();
+        let signed = kept_bytes(xmlSecDSigCtxGetPreSignBuffer(ctx));
+        assert!(signed.starts_with(b"<SignedInfo "));
+        let digested = kept_bytes(xmlSecDSigReferenceCtxGetPreDigestBuffer(reference));
+        assert_eq!(
+            digested,
+            b"<Data xmlns=\"urn:envelope\" Id=\"data\">payload</Data>"
+        );
+        let value = hex_lines(&kept_bytes((*ctx).result));
+        let digest = hex_lines(&kept_bytes((*reference).result));
+        let signed = hex_lines(&signed);
+        let digested = hex_lines(&digested);
+
+        let text = dumped(|stream| xmlSecDSigCtxDebugDump(ctx, stream))?;
+        assert_in_order(
+            &text,
+            &[
+                "= SIGNATURE CONTEXT\n== Status: OK\n== Failure reason: UNKNOWN\n",
+                "== flags: 0x0000000a\n== flags2: 0x00000000\n",
+                "== enabled reference uris: 0x00000003\n== Id: \"sig\"\n",
+                "== Key Info Read Ctx:\n",
+                "== Key Info Write Ctx:\n",
+                "== Signature Transform Ctx:\n",
+                "== Signature Method:\n",
+                "hmac-sha256",
+                "== Signature Key:\n",
+                "== References (cur/max): 1/10\n",
+                "== SignedInfo References List:\n=== list size: 1\n",
+                "= REFERENCE CALCULATION CONTEXT\n== Status: OK\n",
+                "== Id: \"ref\"\n== URI: \"#data\"\n== Type: \"urn:type\"\n",
+                "== Reference Transform Ctx:\n",
+                "== Digest Method:\n",
+                "sha256",
+                &format!("== Result - start buffer:\n{digest}\n== Result - end buffer:\n"),
+                &format!(
+                    "== PreDigest data - start buffer:\n{digested}\n== PreDigest data - end buffer:\n"
+                ),
+                "== Manifest References List:\n=== list size: 0\n",
+                &format!("== Result - start buffer:\n{value}\n== Result - end buffer:\n"),
+                &format!(
+                    "== PreSign data - start buffer:\n{signed}\n== PreSign data - end buffer:\n"
+                ),
+            ],
+        );
+
+        let xml = dumped(|stream| xmlSecDSigCtxDebugXmlDump(ctx, stream))?;
+        assert_in_order(
+            &xml,
+            &[
+                "<SignatureContext status=\"OK\" failureReason=\"UNKNOWN\">\n",
+                "<Flags>0000000a</Flags>\n<Flags2>00000000</Flags2>\n",
+                "<EnabledReferenceUris>0x00000003</EnabledReferenceUris>\n<Id>sig</Id>\n",
+                "<KeyInfoReadCtx>\n",
+                "</KeyInfoReadCtx>\n<KeyInfoWriteCtx>\n",
+                "</KeyInfoWriteCtx>\n<SignatureTransformCtx>\n",
+                // A transform without a URI, as a missing string is printed.
+                "<Transform name=\"membuf-transform\" href=\"NULL\" />\n",
+                "</SignatureTransformCtx>\n<SignatureMethod>\n",
+                "hmac-sha256",
+                "</SignatureMethod>\n<SignatureKey>\n",
+                "</SignatureKey>\n<References cur=\"1\" max=\"10\" />\n",
+                "<SignedInfoReferences>\n<List size=\"1\">\n",
+                "<ReferenceCalculationContext status=\"OK\">\n",
+                "<Id>ref</Id>\n<URI>#data</URI>\n<Type>urn:type</Type>\n",
+                "<ReferenceTransformCtx>\n",
+                "</ReferenceTransformCtx>\n<DigestMethod>\n",
+                "sha256",
+                &format!("</DigestMethod>\n<Result>{digest}</Result>\n"),
+                &format!("<PreDigestData>{digested}</PreDigestData>\n"),
+                "</ReferenceCalculationContext>\n</List>\n</SignedInfoReferences>\n",
+                "<ManifestReferences>\n<List size=\"0\">\n</List>\n</ManifestReferences>\n",
+                &format!("<Result>\n{value}\n</Result>\n"),
+                &format!("<PreSignData>\n{signed}\n</PreSignData>\n</SignatureContext>\n"),
+            ],
+        );
+        xmlSecDSigCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        assert_eq!(xmlSecCryptoShutdown(), 0);
+        assert_eq!(xmlSecCryptoAppShutdown(), 0);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_created_context_has_libxmlsec1s_defaults_and_finalizes_to_zero() {
     // SAFETY: a context created and destroyed here; a stack context
@@ -3306,11 +3769,13 @@ fn a_created_context_has_libxmlsec1s_defaults_and_finalizes_to_zero() {
         let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
         assert!(!ctx.is_null());
         let context = &*ctx;
-        assert_eq!(context.enabled_reference_uris, REFERENCE_URIS_DEFAULT);
+        // The empty and the same-document URI.
+        assert_eq!(context.enabled_reference_uris, 0x0003);
         assert_eq!(context.key_info_read_ctx.mode, MODE_READ);
         assert_eq!(context.key_info_write_ctx.mode, MODE_WRITE);
         assert_eq!(context.key_info_write_ctx.key_req.key_type, TYPE_PUBLIC);
         assert_eq!(context.status, STATUS_UNKNOWN);
+        assert_eq!((context.max_references, context.cur_references), (10, 0));
         assert!(xmlSecDSigCtxGetPreSignBuffer(ctx).is_null());
         xmlSecDSigCtxDestroy(ctx);
 

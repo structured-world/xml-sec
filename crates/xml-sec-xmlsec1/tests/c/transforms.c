@@ -377,6 +377,22 @@ int main(void) {
 
     relationship_without_source_id();
 
+    /* master refuses to close a chain into a ring; the release links it, and
+     * its teardown then never ends. */
+#if XS_MASTER_BEHAVIOR
+    {
+        xmlSecTransformPtr first;
+        XS_MASTER_BEGIN();
+        ctx = xmlSecTransformCtxCreate();
+        first = xmlSecTransformCtxCreateAndAppend(ctx, &upperKlass);
+        transform = xmlSecTransformCtxCreateAndAppend(ctx, &upperKlass);
+        printf("ring: %d\n", xmlSecTransformConnect(transform, first, ctx));
+        chain("ring", ctx);
+        xmlSecTransformCtxDestroy(ctx);
+        XS_MASTER_END();
+    }
+#endif
+
     printf("connect mismatch: %d\n", xmlSecTransformConnect(NULL, NULL, NULL));
     printf("object sizes: %d %d\n",
            xmlSecTransformBase64Id->objSize > sizeof(xmlSecTransform),

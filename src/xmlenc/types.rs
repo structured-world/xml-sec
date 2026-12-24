@@ -1169,6 +1169,23 @@ pub struct EncryptedData {
     pub cipher_data: CipherData,
 }
 
+impl EncryptedData {
+    /// Whether the name `key` carries allows it for this data. `CarriedKeyName`
+    /// identifies the transported key the `ds:KeyName` of the data refers to
+    /// (XML Encryption 1.1 section 3.5.1) and may be omitted. Decryption never
+    /// tries a direct source whose name differs.
+    ///
+    /// A caller that chooses which private keys to load can skip the
+    /// recipients this rules out.
+    #[must_use]
+    pub fn accepts_carried_key_name(&self, key: &EncryptedKey) -> bool {
+        match (key.carried_key_name.as_deref(), self.key_name.as_deref()) {
+            (Some(carried), Some(expected)) => carried == expected,
+            _ => true,
+        }
+    }
+}
+
 /// Plaintext returned from `XMLEnc` decryption.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecryptedContent {

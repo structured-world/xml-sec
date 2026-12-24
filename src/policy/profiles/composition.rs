@@ -10,7 +10,8 @@ use crate::policy::{
 };
 #[cfg(feature = "xmlenc")]
 use crate::policy::{
-    DecryptionPolicy, EncryptionPolicy, OaepDigestAlgorithm, check_content_algorithm,
+    DecryptionPolicy, EncryptionPolicy, OaepDigestAlgorithm, ReferenceListAssociation,
+    check_content_algorithm,
 };
 use crate::xmldsig::UriTypeSet;
 use alloc::collections::BTreeSet;
@@ -435,6 +436,7 @@ fn resources(a: &ResourcePolicy, b: &ResourcePolicy) -> ResourcePolicy {
         max_xml_document_bytes,
         max_xml_parse_work_bytes,
         max_encryption_recipients,
+        max_encryption_references,
         max_encryption_metadata_bytes,
         max_key_candidates,
         max_x509_work,
@@ -443,6 +445,7 @@ fn resources(a: &ResourcePolicy, b: &ResourcePolicy) -> ResourcePolicy {
         max_key_import_kdf_memory_bytes,
         max_key_info_reference_depth,
         max_key_info_children,
+        max_x509_data_children,
         max_base64_transform_input_bytes,
         max_base64_transform_output_bytes,
         max_big_integer_bytes,
@@ -785,6 +788,16 @@ fn decryption(
         rsa_keys: rsa(a.rsa_keys, b.rsa_keys),
         key_establishment: key_establishment(&a.key_establishment, &b.key_establishment),
         xml: xml(a.xml, b.xml)?,
+        // Withholding a key is a restriction: one layer that asks for it is
+        // enough.
+        reference_list_association: if a.reference_list_association
+            == ReferenceListAssociation::Required
+            || b.reference_list_association == ReferenceListAssociation::Required
+        {
+            ReferenceListAssociation::Required
+        } else {
+            ReferenceListAssociation::Preferred
+        },
         resources: resources(&a.resources, &b.resources),
         uris: uris(a.uris, b.uris),
         transforms: transforms(&a.transforms, &b.transforms)?,

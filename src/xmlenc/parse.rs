@@ -378,6 +378,11 @@ impl EncryptedDataInspection {
     }
 
     /// The sole applicable KEM recipient, after encrypted-key association checks.
+    ///
+    /// The inspection holds no key. When the policy also admits a recipient
+    /// whose `ReferenceList` names only other objects, one the lists allow is
+    /// reported in its place, though the caller may hold only the other's key.
+    /// Decryption tries both through its [`DecryptionKeyResolver`](super::DecryptionKeyResolver).
     #[must_use]
     pub fn recipient_encapsulation(
         &self,
@@ -1879,10 +1884,10 @@ fn visit_reference_list(
             }
         };
         count += 1;
-        if count > resources.max_references {
+        if count > resources.max_encryption_references {
             return Err(crate::policy::PolicyViolation::ResourceLimit {
                 resource: crate::policy::resource_name::ENCRYPTION_REFERENCES,
-                maximum: resources.max_references,
+                maximum: resources.max_encryption_references,
                 actual: count,
             }
             .into());
@@ -2356,10 +2361,10 @@ fn validate_reference_list(
         .data_references
         .len()
         .saturating_add(references.key_references.len());
-    if count > resources.max_references {
+    if count > resources.max_encryption_references {
         return Err(crate::policy::PolicyViolation::ResourceLimit {
             resource: crate::policy::resource_name::ENCRYPTION_REFERENCES,
-            maximum: resources.max_references,
+            maximum: resources.max_encryption_references,
             actual: count,
         }
         .into());

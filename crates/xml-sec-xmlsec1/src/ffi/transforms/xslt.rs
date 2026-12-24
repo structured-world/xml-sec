@@ -143,19 +143,19 @@ unsafe extern "C" fn read_node(
     );
     let here = here!("xmlSecXsltReadNode");
     // The chain may still grow (a signing transform appended after this one
-    // makes it sign), so the side is read here, not fixed: the run fixes it.
+    // makes it sign), so the side is read here, not fixed: the run fixes it
+    // and holds the stylesheet to that side's limits.
     // SAFETY: an initialized context, checked above.
-    let Some((pinned, side)) = (unsafe { read_scope(ctx, here) }) else {
+    let Some(scope) = (unsafe { read_scope(ctx, here) }) else {
         return -1;
     };
-    let resources = pinned.of(side).resources();
     // The kept markup is the stylesheet's workspace (the core charges its
     // serialization there too). Each child is written out whole before the
     // total is checked: it is a node of a document the policy already
     // admitted, so the overshoot is bounded by that document.
     let workspace = Limit {
         name: "max_xslt_workspace_bytes",
-        max: resources.max_xslt_workspace_bytes,
+        max: scope.bound(|resources| resources.max_xslt_workspace_bytes),
     };
     let mut markup = String::new();
     let mut current = nodes::first_child(node);
@@ -178,7 +178,7 @@ unsafe extern "C" fn read_node(
     // The markup is parsed once here, so the run pays its parse work first.
     let parse = Limit {
         name: "max_xml_parse_work_bytes",
-        max: resources.max_xml_parse_work_bytes,
+        max: scope.bound(|resources| resources.max_xml_parse_work_bytes),
     };
     // SAFETY: an initialized context.
     let run = unsafe { run_budget(ctx) };
