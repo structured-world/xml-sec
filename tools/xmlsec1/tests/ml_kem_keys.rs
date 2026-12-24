@@ -2776,6 +2776,19 @@ fn decrypt_mixed_recipients(
     keys: &[(&str, &std::ffi::OsStr)],
     input: &std::ffi::OsStr,
 ) -> Result<(), String> {
+    let plaintext = run_decrypt(keys, input)?;
+    if plaintext == b"mixed recipients" {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&plaintext).into_owned())
+}
+
+/// What `decrypt` wrote, or what it reported when it failed.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn run_decrypt(
+    keys: &[(&str, &std::ffi::OsStr)],
+    input: &std::ffi::OsStr,
+) -> Result<Vec<u8>, String> {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_xmlsec1"));
     command.arg("decrypt");
     for (option, key) in keys {
@@ -2785,8 +2798,8 @@ fn decrypt_mixed_recipients(
         .arg(input)
         .output()
         .map_err(|error| error.to_string())?;
-    if output.status.success() && output.stdout == b"mixed recipients" {
-        return Ok(());
+    if output.status.success() {
+        return Ok(output.stdout);
     }
     Err(String::from_utf8_lossy(&output.stderr).into_owned())
 }
@@ -2983,6 +2996,88 @@ fn cli_keeps_supplied_keys_of_both_kinds() {
     std::fs::write(input, recipients(Some("rsa"), Some("kem"))).expect("test file");
     let refused = decrypt_mixed_recipients(&[("--pkcs8-der:other", kem)], input);
     assert!(refused.is_err(), "no recipient names the key");
+}
+
+/// Only the recipients of the selected data decide which supplied keys are
+/// loaded: another object's ML-KEM recipient does not make the command read a
+/// key the selected data has no use for, while a recipient the data refers to
+/// elsewhere in the document still gets its key.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_loads_keys_for_the_recipients_of_the_selected_data() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = directory.path().join("recipient.der");
+    std::fs::write(
+        &kem,
+        private
+            .to_pkcs8_der(MlKemPrivateKeyEncoding::Seed)
+            .expect("ML-KEM PKCS#8")
+            .as_bytes(),
+    )
+    .expect("test file");
+    let missing = directory.path().join("missing.der");
+    let input = directory.path().join("objects.xml");
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let other_rsa = fixture_path("keys/rsa/rsa-4096-key.pem").into_os_string();
+
+    let named = |key: &str, method: &str, name: &str| {
+        let method = format!("{method}\"/>");
+        assert!(key.contains(&method), "the recipient has the method");
+        let info = format!("{method}<d:KeyInfo><d:KeyName>{name}</d:KeyName></d:KeyInfo>");
+        MixedRecipients::listed(&key.replacen(&method, &info, 1), None)
+    };
+    let rsa_recipient = named(&keys.rsa, "rsa-oaep-mgf1p", "rsa");
+    let kem_recipient = named(&keys.encapsulated, "ml-kem-768", "kem").replacen(
+        "<x:EncryptedKey>",
+        "<x:EncryptedKey Id=\"shared\">",
+        1,
+    );
+    let other = keys
+        .document(&kem_recipient)
+        .replacen("Id=\"data\"", "Id=\"other\"", 1);
+    let reference = "<d:RetrievalMethod URI=\"#shared\" Type=\"http://www.w3.org/2001/04/xmlenc#EncryptedKey\"/>";
+    let mut failures = Vec::new();
+    for (case, key_info, rsa, kem) in [
+        (
+            "another object's ML-KEM recipient",
+            rsa_recipient.clone(),
+            &rsa,
+            missing.as_os_str(),
+        ),
+        (
+            "referenced ML-KEM recipient",
+            format!("{rsa_recipient}{reference}"),
+            &other_rsa,
+            kem.as_os_str(),
+        ),
+    ] {
+        let selected = keys.document(&key_info).replacen(
+            "Id=\"data\"",
+            "Id=\"data\" Type=\"http://www.w3.org/2001/04/xmlenc#Content\"",
+            1,
+        );
+        std::fs::write(&input, format!("<objects>{selected}{other}</objects>")).expect("test file");
+        let supplied = [
+            ("--node-id", std::ffi::OsStr::new("data")),
+            ("--privkey-pem:rsa", rsa.as_os_str()),
+            ("--pkcs8-der:kem", kem),
+        ];
+        match run_decrypt(&supplied, input.as_os_str()) {
+            Ok(output) => {
+                let output = String::from_utf8(output).expect("UTF-8 document");
+                assert!(
+                    output.contains("<objects>mixed recipients<x:EncryptedData"),
+                    "{case}: {output}"
+                );
+            }
+            Err(error) => failures.push(format!("{case}: {error}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// The inspection names the recipient decryption falls back to: neither a
