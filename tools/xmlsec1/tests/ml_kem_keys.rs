@@ -3325,7 +3325,8 @@ fn cli_leaves_the_choice_between_several_keys_to_their_kind() {
     let kem = write_recipient_key(&directory, &private);
     let input = directory.path().join("mixed.xml");
     let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
-    let (kem, rsa) = (kem.as_os_str(), rsa.as_os_str());
+    let missing = directory.path().join("missing.der");
+    let (kem, rsa, missing) = (kem.as_os_str(), rsa.as_os_str(), missing.as_os_str());
 
     let unnamed = MixedRecipients::listed(&keys.encapsulated, None);
     let rsa_named = |name| {
@@ -3356,6 +3357,11 @@ fn cli_leaves_the_choice_between_several_keys_to_their_kind() {
             "unnamed ML-KEM recipient, unnamed ML-KEM key",
             &unnamed,
             [("--privkey-pem:a", rsa), ("--pkcs8-der", kem)],
+        ),
+        (
+            "unnamed ML-KEM key, a named key that is not needed",
+            &unnamed,
+            [("--pkcs8-der:unused", missing), ("--pkcs8-der", kem)],
         ),
         (
             "two RSA recipients, an ML-KEM key under the name of one",

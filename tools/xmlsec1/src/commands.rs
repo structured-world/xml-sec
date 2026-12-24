@@ -5266,21 +5266,26 @@ fn decrypt_with_private_keys(
     command: &DecryptCommand<'_>,
     policy: DecryptionPolicy,
     private_keys: &[&crate::OptionValue],
-    selected: Vec<&crate::OptionValue>,
+    selected: SelectedPrivateKeys<'_>,
 ) -> Result<Vec<u8>, CommandError> {
     let lax_key_search = command.lax();
+    let requested = selected.requested.len();
+    let selected = [selected.requested, selected.fallback].concat();
     KeyCandidateBudget::with_limit(policy.resources.max_key_candidates)
         .consume(selected.len())
         .map_err(|error| CommandError::Encryption(error.to_string()))?;
     let mut keys = Vec::with_capacity(selected.len());
-    let mut decapsulation_keys = Vec::new();
+    let mut decapsulation_keys = Vec::<RecipientDecapsulationKey>::new();
     let mut last_load_error = None;
     let mut certificate_budget =
         ExternalMaterialBudget::new(policy.resources.max_external_resource_total_bytes);
     let mut certificate_parsing =
         xml_sec::xmldsig::parse::KeyInfoParsingSession::new(&policy.resources)
             .map_err(certificate_command_error)?;
-    for option in selected {
+    for (index, option) in selected.into_iter().enumerate() {
+        if index == requested && decapsulation_keys.iter().any(|key| key.key_name.is_none()) {
+            break;
+        }
         let loaded = certificate_budget.with_key_import(
             &policy.resources,
             |budget, inventory, remaining| {
@@ -5440,7 +5445,8 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
             PrivateKeyRecipients::Mixed(requested) => {
                 requested.select(&private_keys, command.lax())?
             }
-            _ => select_recipient_private_keys(&private_keys, &recipient_key_names, command.lax())?,
+            _ => select_recipient_private_keys(&private_keys, &recipient_key_names, command.lax())?
+                .into(),
         };
         decrypt_with_private_keys(&command, policy, &private_keys, selected)?
     } else {
@@ -6978,22 +6984,42 @@ impl RequestedPrivateKeys {
         &self,
         candidates: &[&'a crate::OptionValue],
         lax_key_search: bool,
-    ) -> Result<Vec<&'a crate::OptionValue>, CommandError> {
+    ) -> Result<SelectedPrivateKeys<'a>, CommandError> {
         let sole_unnamed = matches!(candidates, [candidate] if candidate.parameter.is_none());
-        if lax_key_search || self.any || sole_unnamed {
-            return Ok(candidates.to_vec());
+        if lax_key_search || sole_unnamed {
+            return Ok(candidates.to_vec().into());
         }
-        let matching = candidates
-            .iter()
-            .copied()
-            .filter(|candidate| self.names.contains(&candidate.parameter))
-            .collect::<Vec<_>>();
-        if matching.is_empty() {
+        let (requested, others) = candidates.iter().copied().partition::<Vec<_>, _>(|key| {
+            self.names.contains(&key.parameter) || (self.any && key.parameter.is_none())
+        });
+        let fallback = if self.any { others } else { Vec::new() };
+        if requested.is_empty() && fallback.is_empty() {
             return Err(CommandError::Usage(
                 "template requests unknown KeyName for supplied recipient private key".into(),
             ));
         }
-        Ok(matching)
+        Ok(SelectedPrivateKeys {
+            requested,
+            fallback,
+        })
+    }
+}
+
+/// The supplied private keys decryption may load, in the order to load them.
+struct SelectedPrivateKeys<'a> {
+    requested: Vec<&'a crate::OptionValue>,
+    /// Keys whose names no recipient asks for. They serve an ML-KEM recipient
+    /// without a `KeyName` only when no ML-KEM key lacks a name, and are not
+    /// read otherwise.
+    fallback: Vec<&'a crate::OptionValue>,
+}
+
+impl<'a> From<Vec<&'a crate::OptionValue>> for SelectedPrivateKeys<'a> {
+    fn from(requested: Vec<&'a crate::OptionValue>) -> Self {
+        Self {
+            requested,
+            fallback: Vec::new(),
+        }
     }
 }
 
