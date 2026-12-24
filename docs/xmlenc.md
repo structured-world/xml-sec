@@ -50,9 +50,10 @@ ordinary AES key. CLI KEM encryption uses a content-key mechanism instead.
 `inspect_encrypted_data_node_with_context` retains an immutable descriptor graph
 and exposes the sole applicable KEM recipient using decryption's `DataReference`,
 `CarriedKeyName` and nested `KeyReference` predicates. Under
-`ReferenceListAssociation::Preferred` a recipient the lists exclude is selected only where
-no other key source stands beside it, and, for data with a `KeyName`, only when its
-`CarriedKeyName` is that name. When
+`ReferenceListAssociation::Preferred` a recipient the lists exclude is selected when the
+lists allow no KEM recipient at its level. A key source of another kind beside it, or a
+missing `CarriedKeyName`, does not hide it, because the holder of a KEM key reaches it. A
+caller that holds a key of another kind uses that key instead of the selected recipient. When
 `requires_document_context()` is false, its `data()` can be reused by `decrypt_data`
 without decoding recipient ciphertexts again. Otherwise decrypt the original XML
 with the same ID registrations to preserve association and `CipherReference`

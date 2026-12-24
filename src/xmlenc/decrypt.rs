@@ -3358,11 +3358,10 @@ struct EncapsulationSelection<'a> {
     selected: Option<EncapsulationRecipient>,
 }
 
-/// The key sources of the data (`parent` absent) or of one wrapped key.
+/// The sources that may hold a KEM recipient, of the data (`parent` absent) or
+/// of one wrapped key.
 struct KeySourceLevel<'a> {
     methods: &'a [crate::key_establishment::EncapsulationMechanism],
-    agreements: &'a [super::AgreementMethod],
-    derived: &'a [super::DerivedKey],
     keys: &'a [EncryptedKey],
     parent: Option<&'a EncryptedKey>,
 }
@@ -3373,6 +3372,7 @@ impl EncapsulationSelection<'_> {
         level: &KeySourceLevel<'_>,
         document: Option<KeySourceDocument<'_, '_>>,
     ) -> Result<(), XmlEncError> {
+        let selected_before = self.selected.is_some();
         for method in 0..level.methods.len() {
             if self.selected.is_some() {
                 return Err(XmlEncError::InvalidStructure(
@@ -3393,15 +3393,11 @@ impl EncapsulationSelection<'_> {
             None => (self.data.id.as_deref(), ReferenceKind::Data),
         };
         let target = ReferenceTarget::new(document, id, self.semantics);
-        // Selection holds no key to try, so a source without an objecting list
-        // stands for the key it may yield and leaves the others unselected.
-        let mut listed_source = !level.methods.is_empty()
-            || !level.agreements.is_empty()
-            || level.derived.iter().any(|derived| {
-                AssociationPass::Listed.takes(derived.reference_list.as_ref(), target, kind)
-            });
         for pass in AssociationPass::of(self.association) {
-            if *pass == AssociationPass::Unlisted && listed_source {
+            // Selection holds no key to try. A source of another kind yields
+            // the holder of a KEM key none, so execution goes on to the
+            // excluded recipients; only a KEM recipient found here stops it.
+            if *pass == AssociationPass::Unlisted && !selected_before && self.selected.is_some() {
                 break;
             }
             let mut document = document;
@@ -3412,16 +3408,6 @@ impl EncapsulationSelection<'_> {
                 {
                     continue;
                 }
-                // The data's KeyName may name a key the recipient holds; only
-                // a key carrying that name is certainly the one it means.
-                if *pass == AssociationPass::Unlisted
-                    && level.parent.is_none()
-                    && self.data.key_name.is_some()
-                    && key.carried_key_name.is_none()
-                {
-                    continue;
-                }
-                listed_source = true;
                 // Parsing bounds every key-indirection path by this absolute
                 // ceiling; selection needs no heap allocation or ciphertext copy.
                 debug_assert!(self.depth < self.path.len());
@@ -3430,8 +3416,6 @@ impl EncapsulationSelection<'_> {
                 self.visit(
                     &KeySourceLevel {
                         methods: &key.sources.encapsulation_methods,
-                        agreements: &key.sources.agreement_methods,
-                        derived: &key.sources.derived_keys,
                         keys: &key.sources.encrypted_keys,
                         parent: Some(key),
                     },
@@ -3462,8 +3446,6 @@ pub(super) fn select_encapsulation_recipient<'doc>(
     selection.visit(
         &KeySourceLevel {
             methods: &data.encapsulation_methods,
-            agreements: &data.agreement_methods,
-            derived: &data.derived_keys,
             keys: &data.encrypted_keys,
             parent: None,
         },

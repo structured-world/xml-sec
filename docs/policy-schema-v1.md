@@ -340,6 +340,12 @@ build refuses a field added later, because it cannot enforce the setting, and
 publishes nothing. A document that names only fields the older build knows is
 read by both.
 
+`max_references` bounds the references of a signature. A build that knows
+`max_encryption_references` bounds an XML Encryption `ReferenceList` by that
+field alone, where an older build used `max_references`. A profile that lowered
+`max_references` to bound those lists too must also set
+`max_encryption_references`; otherwise the inherited limit applies to them.
+
 The effective output names every setting of the build that wrote it, so an older
 build refuses it when the newer one added a setting, even if the source document
 does not mention it. It is a report and a round trip for that build, not an

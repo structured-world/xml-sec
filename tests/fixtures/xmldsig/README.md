@@ -2,8 +2,10 @@
 
 This directory contains the XMLDSig test documents used by integration tests.
 They are checked into the repository so CI never depends on a local donor clone.
-The compatibility oracle is the newest upstream libxmlsec1 release at the time
-of the run. `xml-sec-tools install-xmlsec1` records the source commit it built and
+The compatibility oracle is an installed `xmlsec1` of version 1.3.13 or newer,
+which the tests take from `XMLSEC1_BIN`. `xml-sec-tools install-xmlsec1` builds
+the newest upstream release by default; `XMLSEC1_REVISION` selects `release`,
+`master` or a full commit ID instead. It records the source commit it built and
 verifies it and the live `xmlsec1 --version` output before reusing a cached
 installation.
 
