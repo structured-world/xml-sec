@@ -2288,6 +2288,12 @@ fn import_explicit_private_key(
         },
     )
     .map_err(|error| match error {
+        // The file holds no PEM key: name it, as reading an RSA key does.
+        key_material::KeyMaterialError::KeyStore(key_manager::KeyStoreError::Selection(
+            "invalid PEM key" | "PEM key is not ASCII text",
+        )) => CommandError::Key(key_material::KeyMaterialError::UnsupportedPrivateKey(
+            import.path.to_owned(),
+        )),
         key_material::KeyMaterialError::KeyStore(error) => CommandError::KeyStore(error),
         error => CommandError::Key(error),
     })?;
@@ -4841,7 +4847,7 @@ struct DecryptCommand<'a> {
     id_attributes: &'a [IdAttributeRegistration],
     xml_backend: XmlBackend,
     /// Whether a private key may be of either kind: the document holds an
-    /// ML-KEM `EncryptedKey`, or names do not tell the supplied keys apart.
+    /// ML-KEM `EncryptedKey`, or several keys are supplied.
     keys_of_either_kind: bool,
 }
 
@@ -5374,14 +5380,14 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
     // selected data. With no mechanism anywhere in this same-document-only
     // source domain, keep ordinary decryption free of extra model construction.
     let has_kem_recipient = document.descendants().any(is_kem_encrypted_key);
-    let repeated_names = repeated_key_names(&private_keys);
+    let several_keys = private_keys.len() > 1;
     let recipients = if has_kem_recipient && !private_keys.is_empty() {
         PrivateKeyRecipients::of(
             invocation,
             encrypted_data,
             &policy,
             &id_attributes,
-            &repeated_names,
+            several_keys,
         )?
     } else {
         PrivateKeyRecipients::Transport
@@ -5420,7 +5426,7 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
         standalone,
         id_attributes: &id_attributes,
         xml_backend,
-        keys_of_either_kind: has_kem_recipient || !repeated_names.is_empty(),
+        keys_of_either_kind: has_kem_recipient || several_keys,
     };
     let bytes = if let Some(parsed) = parsed {
         decrypt_with_encapsulation(&command, policy, parsed, !aes_keys.is_empty())?
@@ -5884,9 +5890,18 @@ impl NamedRecipientDecryptor {
         )
             -> Result<Vec<xml_sec::provider::RecoveredContentKey>, XmlEncError>,
     ) -> Result<Vec<xml_sec::provider::RecoveredContentKey>, XmlEncError> {
+        let has_unnamed_key = self
+            .decapsulation_keys
+            .iter()
+            .any(|key| key.key_name.is_none());
         let names_key = |key_name: Option<&str>| {
             let mut names = mechanism_key_names(descriptor).peekable();
-            names.peek().is_none() || names.any(|name| Some(name) == key_name)
+            if names.peek().is_none() {
+                // A recipient without a name means the key without one, and
+                // any key only when every key has a name.
+                return key_name.is_none() || !has_unnamed_key;
+            }
+            names.any(|name| Some(name) == key_name)
         };
         let mut resolved = Vec::new();
         let mut last_error = XmlEncError::KeyNotFound;
@@ -6907,16 +6922,6 @@ fn mechanism_key_names(mechanism: &EncapsulationMechanism) -> impl Iterator<Item
         })
 }
 
-/// The names, or the absence of one, that several supplied keys share. Only
-/// their kinds, known once they are loaded, can tell such keys apart.
-fn repeated_key_names(keys: &[&crate::OptionValue]) -> Vec<Option<String>> {
-    let mut seen = HashSet::new();
-    keys.iter()
-        .filter(|key| !seen.insert(key.parameter.as_deref()))
-        .map(|key| key.parameter.clone())
-        .collect()
-}
-
 /// What the recipients of the selected data that take a private key ask for.
 #[derive(Default)]
 struct RequestedPrivateKeys {
@@ -6967,14 +6972,6 @@ impl RequestedPrivateKeys {
         }
     }
 
-    /// Whether one of these names is asked for. A recipient without a
-    /// `KeyName` asks for a key without a name.
-    fn asks_for_any_of(&self, names: &[Option<String>]) -> bool {
-        names
-            .iter()
-            .any(|name| self.names.contains(name) || (self.any && name.is_none()))
-    }
-
     /// The supplied keys to load. Their kind is known only once they are
     /// loaded, so a name counts whichever kind of recipient asks for it.
     fn select<'a>(
@@ -7004,10 +7001,10 @@ impl RequestedPrivateKeys {
 enum PrivateKeyRecipients {
     /// No ML-KEM recipient.
     Transport,
-    /// At most one ML-KEM recipient and no other, whose key the names select.
+    /// At most one ML-KEM recipient and no other, for the one supplied key.
     Encapsulation,
-    /// An ML-KEM recipient beside others, or several supplied keys for it: the
-    /// kinds of the loaded keys decide.
+    /// An ML-KEM recipient beside others, or several supplied keys. A name
+    /// does not tell the kind of a key, so the loaded keys decide.
     Mixed(RequestedPrivateKeys),
 }
 
@@ -7020,13 +7017,13 @@ impl PrivateKeyRecipients {
         encrypted_data: Node<'_, '_>,
         policy: &DecryptionPolicy,
         id_attributes: &[IdAttributeRegistration],
-        repeated_names: &[Option<String>],
+        several_keys: bool,
     ) -> Result<Self, CommandError> {
         let document = encrypted_data.document();
         let encapsulations = document
             .descendants()
             .filter(|node| is_kem_encrypted_key(*node));
-        if repeated_names.is_empty()
+        if !several_keys
             && encapsulations.take(2).count() < 2
             && !has_key_transport_recipient(document)
         {
@@ -7044,7 +7041,7 @@ impl PrivateKeyRecipients {
         let requested = RequestedPrivateKeys::of(&data);
         Ok(match (requested.encapsulations, requested.transports) {
             (0, _) => Self::Transport,
-            (1, 0) if !requested.asks_for_any_of(repeated_names) => Self::Encapsulation,
+            (1, 0) if !several_keys => Self::Encapsulation,
             _ => Self::Mixed(requested),
         })
     }

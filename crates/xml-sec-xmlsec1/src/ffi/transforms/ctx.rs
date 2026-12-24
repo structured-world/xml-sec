@@ -201,8 +201,10 @@ impl ReadScope {
     /// is unknown, the largest any side allows. The run holds the chain to
     /// the limit of the side it turns out to serve.
     ///
-    /// Verification's limit would refuse here a chain its caller goes on to
-    /// sign within signing's limits. A chain that turns out to verify has
+    /// This holds for the number of transforms and for the bytes and parse
+    /// work of a stylesheet alike: verification's limit would refuse here a
+    /// chain, or a stylesheet in it, that its caller goes on to sign within
+    /// signing's limits. A chain that turns out to verify has
     /// spent on reading at most what the policy grants another operation, and
     /// more than its own only where the two differ. Signature, encryption and
     /// `KeyInfo` contexts name their side before they read.

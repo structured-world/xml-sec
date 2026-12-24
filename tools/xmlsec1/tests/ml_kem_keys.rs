@@ -3311,6 +3311,66 @@ fn cli_tells_keys_apart_by_kind_once_loaded() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// With several supplied keys only their kinds tell whose each one is: neither
+/// a name nor the lack of one makes the command take an RSA key for an ML-KEM
+/// recipient or the other way round.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_leaves_the_choice_between_several_keys_to_their_kind() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = write_recipient_key(&directory, &private);
+    let input = directory.path().join("mixed.xml");
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let (kem, rsa) = (kem.as_os_str(), rsa.as_os_str());
+
+    let unnamed = MixedRecipients::listed(&keys.encapsulated, None);
+    let rsa_named = |name| {
+        MixedRecipients::listed(
+            &MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", name),
+            None,
+        )
+    };
+    let two_rsa = format!("{}{}", rsa_named("b"), rsa_named("a"));
+    let mut failures = Vec::new();
+    for (case, key_info, supplied) in [
+        (
+            "unnamed ML-KEM recipient, one name for both keys",
+            &unnamed,
+            [("--privkey-pem:shared", rsa), ("--pkcs8-der:shared", kem)],
+        ),
+        (
+            "unnamed ML-KEM recipient, a name for each key",
+            &unnamed,
+            [("--privkey-pem:a", rsa), ("--pkcs8-der:b", kem)],
+        ),
+        (
+            "unnamed ML-KEM recipient, unnamed RSA key",
+            &unnamed,
+            [("--privkey-pem", rsa), ("--pkcs8-der:b", kem)],
+        ),
+        (
+            "unnamed ML-KEM recipient, unnamed ML-KEM key",
+            &unnamed,
+            [("--privkey-pem:a", rsa), ("--pkcs8-der", kem)],
+        ),
+        (
+            "two RSA recipients, an ML-KEM key under the name of one",
+            &two_rsa,
+            [("--pkcs8-der:b", kem), ("--privkey-pem:a", rsa)],
+        ),
+    ] {
+        let output = decrypt_beside(&input, &keys.document(key_info), "", supplied);
+        if !output.contains("<objects>mixed recipients") {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The inspection names the recipient decryption falls back to: neither a
 /// listed key of another kind nor an absent `CarriedKeyName` hides it, and a
 /// listed ML-KEM recipient still comes first.
