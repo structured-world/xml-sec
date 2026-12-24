@@ -76,6 +76,8 @@ pub(super) struct KeySource {
     /// The element the key came from.
     pub(super) descriptor: Descriptor,
     key: Zeroizing<Vec<u8>>,
+    /// Whether [`confirm`] found the operation's key to be this one.
+    pub(super) confirmed: bool,
 }
 
 impl KeySource {
@@ -83,14 +85,6 @@ impl KeySource {
     /// a read that does not stop on the key may have replaced them.
     pub(super) fn yielded(&self, key: &[u8]) -> bool {
         self.key.as_slice() == key
-    }
-
-    /// Whether `key`, the octets a decryption runs with, can come from the
-    /// key this source yielded, of which a cipher takes the leading octets.
-    /// Those octets do not identify the key: [`confirm`] compared the whole
-    /// one, and this refuses a key a callback put in its place since.
-    pub(super) fn yielded_cipher_key(&self, key: &[u8]) -> bool {
-        self.key.starts_with(key)
     }
 }
 
@@ -122,6 +116,7 @@ pub(super) unsafe fn of(
         Some(KeySource {
             descriptor,
             key: Zeroizing::new(octets(key)?.to_vec()),
+            confirmed: false,
         })
     }
 }
@@ -139,19 +134,22 @@ unsafe fn octets<'k>(key: *mut XmlSecKey) -> Option<&'k [u8]> {
     }
 }
 
-/// Forgets the source the read with `ctx` recorded unless it yielded `key`,
-/// the key the read selected: a lookup may return another key than the one
-/// it read. Called before a cipher cuts the key to its width.
+/// Confirms the source the read with `ctx` recorded when it yielded `key`,
+/// and forgets it otherwise: a lookup may return another key than the one it
+/// read, and a callback may replace it. Called with the whole key wherever a
+/// cipher's octets are cut from it, which alone do not identify the key.
 ///
 /// # Safety
 /// `ctx` is an initialized context; `key` a key.
 pub(super) unsafe fn confirm(ctx: *mut XmlSecKeyInfoCtx, key: *mut XmlSecKey) {
     // SAFETY: by the caller's contract; the slot is null or a recorded source.
     unsafe {
-        let Some(source) = (*ctx).reserved1.cast::<KeySource>().as_ref() else {
+        let Some(source) = (*ctx).reserved1.cast::<KeySource>().as_mut() else {
             return;
         };
-        if !octets(key).is_some_and(|key| source.yielded(key)) {
+        if octets(key).is_some_and(|key| source.yielded(key)) {
+            source.confirmed = true;
+        } else {
             forget(ctx);
         }
     }

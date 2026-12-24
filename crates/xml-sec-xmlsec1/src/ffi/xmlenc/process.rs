@@ -1608,12 +1608,13 @@ unsafe fn read_cipher_reference_into(
 /// (`read_method_and_key`), with the algorithm the core runs it under:
 /// libxmlsec1 decrypts with the method's key, whatever a callback did to the
 /// context's since. A klass of the caller's own keeps its key where only it
-/// can read it, so the context's key stands for that one.
+/// can read it, so the context's key stands for that one, and the `KeyInfo`
+/// source is confirmed against the key as it is now.
 ///
 /// # Safety
 /// The context's method and key are set.
 unsafe fn content_key(
-    ctx: &XmlSecEncCtx,
+    ctx: &mut XmlSecEncCtx,
 ) -> Option<(DataEncryptionAlgorithm, Arc<Zeroizing<Vec<u8>>>)> {
     // SAFETY: the method's klass and the key's value outlive the call.
     unsafe {
@@ -1628,6 +1629,7 @@ unsafe fn content_key(
         if data.is_null() || size < algorithm.key_len() {
             return None;
         }
+        super::key_source::confirm(&raw mut ctx.key_info_read_ctx, ctx.enc_key);
         // libxmlsec1 takes the leading bytes of a longer key.
         let bytes = std::slice::from_raw_parts(data, algorithm.key_len()).to_vec();
         Some((algorithm, Arc::new(Zeroizing::new(bytes))))
@@ -2390,7 +2392,7 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     // SAFETY: the context's read KeyInfo context.
     let source = unsafe { super::key_source::take(&raw mut ctx.key_info_read_ctx) };
     let source = source
-        .filter(|source| source.yielded_cipher_key(&key))
+        .filter(|source| source.confirmed)
         .map(|source| source.descriptor);
     let resolver = KeyInfoKey::new(
         SymmetricKeyDecryptor::shared(key, algorithm.key_kind()),

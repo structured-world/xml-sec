@@ -291,10 +291,107 @@ unsafe extern "C" fn another_key_of_the_same_prefix(
         let found = crate::ffi::keysmngr::xmlSecKeysMngrGetKey(node, ctx);
         assert!(!found.is_null());
         crate::ffi::keys::xmlSecKeyDestroy(found);
-        let mut key = derived();
-        key[16..].fill(0);
-        xmlSecKeyReadMemory(symkeys::aes(), key.as_ptr(), key.len())
+        longer_key()
     }
+}
+
+/// A 32-octet key beginning with the 16 octets a 16-octet derivation yields.
+fn longer_key() -> *mut XmlSecKey {
+    let mut key = derived();
+    key[16..].fill(0);
+    // SAFETY: the AES klass copies the octets.
+    unsafe { xmlSecKeyReadMemory(symkeys::aes(), key.as_ptr(), key.len()) }
+}
+
+/// A pre-execute callback that replaces the key of the encryption context
+/// its `user_data` points to by [`longer_key`].
+unsafe extern "C" fn lengthen_context_key(
+    ctx: *mut crate::ffi::transforms::XmlSecTransformCtx,
+) -> c_int {
+    // SAFETY: the test points `user_data` at the live context that owns the
+    // chain and its key.
+    unsafe {
+        let key = &raw mut (*(*ctx).user_data.cast::<XmlSecEncCtx>()).enc_key;
+        crate::ffi::keys::xmlSecKeyDestroy(key.read());
+        key.write(longer_key());
+    }
+    0
+}
+
+/// `setKeyReq` of an application's AES-128 klass: a key to decrypt with.
+unsafe extern "C" fn require_aes128(
+    _transform: *mut crate::ffi::transforms::XmlSecTransform,
+    req: *mut crate::ffi::keys::XmlSecKeyReq,
+) -> c_int {
+    // SAFETY: the dispatcher passes the operation's key requirements.
+    unsafe {
+        (*req).key_id = symkeys::aes();
+        (*req).key_type = crate::ffi::keys::TYPE_SYMMETRIC;
+        // `xmlSecKeyUsageDecrypt`.
+        (*req).key_usage = 0x0000_0008;
+        (*req).key_bits_size = 128;
+    }
+    0
+}
+
+/// `setKey` of an application's klass, which keeps its key to itself.
+unsafe extern "C" fn accept_key(
+    _transform: *mut crate::ffi::transforms::XmlSecTransform,
+    _key: *mut c_void,
+) -> c_int {
+    0
+}
+
+#[test]
+fn a_key_replaced_under_an_application_klass_does_not_stand_for_a_derivation() {
+    // An application's cipher klass keeps its key to itself, so the
+    // context's key is used. One a callback put there after the KeyInfo was
+    // read is not the key the DerivedKey derived, even beginning with it.
+    with_library(|| {
+        let plaintext = b"derived content";
+        let xml = template("master", "")
+            .replace("aes256-gcm", "aes128-gcm")
+            .replace("<xenc11:KeyLength>32<", "<xenc11:KeyLength>16<");
+        // SAFETY: the library is initialized; every object is released, the
+        // klass after the contexts that use it.
+        unsafe {
+            let builtin = &*crate::ffi::transforms::ciphers::aes128_gcm();
+            let klass = crate::ffi::transforms::XmlSecTransformKlass {
+                obj_size: size_of::<crate::ffi::transforms::XmlSecTransform>(),
+                initialize: None,
+                finalize: None,
+                set_key_req: Some(require_aes128),
+                set_key: Some(accept_key),
+                ..*builtin
+            };
+            let doc = encrypted_with_derived(plaintext, &xml);
+            // Without an EncryptionMethod the context's default klass runs.
+            let method = first_element(xsDocGetRootElement(doc.cast()).cast());
+            xml_sec_libxml2::ffi::tree::xsUnlinkNode(method.cast());
+            xml_sec_libxml2::ffi::tree::xsFreeNode(method.cast());
+            let mngr = manager_with_master(c"master");
+            for (replace, expected) in [(false, Some(&plaintext[..])), (true, None)] {
+                let ctx = xmlSecEncCtxCreate(mngr);
+                (*ctx).def_enc_method_id = &raw const klass;
+                if replace {
+                    (*ctx).transform_ctx.user_data = ctx.cast();
+                    (*ctx).transform_ctx.pre_exec_callback = Some(lengthen_context_key);
+                }
+                let result = xmlSecEncCtxDecryptToBuffer(ctx, xsDocGetRootElement(doc.cast()));
+                assert!(std::ptr::eq((*(*ctx).enc_method).id, &raw const klass));
+                let found = (!result.is_null()).then(|| {
+                    std::slice::from_raw_parts(
+                        xmlSecBufferGetData(result),
+                        xmlSecBufferGetSize(result),
+                    )
+                });
+                assert_eq!(found, expected, "replaced: {replace}");
+                xmlSecEncCtxDestroy(ctx);
+            }
+            xmlSecKeysMngrDestroy(mngr);
+            xsFreeDoc(doc.cast());
+        }
+    });
 }
 
 #[test]
