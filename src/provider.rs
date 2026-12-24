@@ -49,9 +49,17 @@ pub use key_encapsulation::{
 /// which: the content work decides every outcome. Debug output never exposes
 /// key bytes.
 #[cfg(feature = "xmlenc")]
-pub struct RecoveredContentKey {
-    bytes: zeroize::Zeroizing<Vec<u8>>,
-    opaque: Option<Arc<dyn ContentDecryptionKey>>,
+pub struct RecoveredContentKey(ContentKeyMaterial);
+
+/// Who holds a content key.
+#[cfg(feature = "xmlenc")]
+enum ContentKeyMaterial {
+    /// Octets this operation recovered.
+    Owned(zeroize::Zeroizing<Vec<u8>>),
+    /// Octets of a key object the caller holds as well.
+    Shared(Arc<zeroize::Zeroizing<Vec<u8>>>),
+    /// A handle whose octets cannot be exported.
+    Opaque(Arc<dyn ContentDecryptionKey>),
 }
 
 #[cfg(feature = "xmlenc")]
@@ -72,36 +80,52 @@ impl RecoveredContentKey {
     /// the caller; this constructor proves neither integrity nor identity.
     #[must_use]
     pub fn confirmed(bytes: Vec<u8>) -> Self {
-        Self {
-            bytes: zeroize::Zeroizing::new(bytes),
-            opaque: None,
-        }
+        Self(ContentKeyMaterial::Owned(zeroize::Zeroizing::new(bytes)))
+    }
+
+    /// The key object `key`, which the caller may hold as well: its octets are
+    /// used in place, never copied, and wiped when the last holder releases
+    /// them. It proves as little as [`Self::confirmed`].
+    #[must_use]
+    pub fn shared(key: Arc<zeroize::Zeroizing<Vec<u8>>>) -> Self {
+        Self(ContentKeyMaterial::Shared(key))
     }
 
     /// Retain a non-exportable content key until the content operation ends.
     pub fn opaque(key: Arc<dyn ContentDecryptionKey>) -> Self {
-        Self {
-            bytes: zeroize::Zeroizing::new(Vec::new()),
-            opaque: Some(key),
+        Self(ContentKeyMaterial::Opaque(key))
+    }
+
+    /// The key's octets, `None` for an opaque handle.
+    fn octets(&self) -> Option<&[u8]> {
+        match &self.0 {
+            ContentKeyMaterial::Owned(bytes) => Some(bytes),
+            ContentKeyMaterial::Shared(bytes) => Some(bytes),
+            ContentKeyMaterial::Opaque(_) => None,
         }
     }
 
     /// Public content-key width without exposing the key value.
     #[must_use]
     pub fn key_len(&self) -> usize {
-        self.opaque
-            .as_ref()
-            .map_or(self.bytes.len(), |key| key.key_len())
+        match &self.0 {
+            ContentKeyMaterial::Owned(bytes) => bytes.len(),
+            ContentKeyMaterial::Shared(bytes) => bytes.len(),
+            ContentKeyMaterial::Opaque(key) => key.key_len(),
+        }
     }
 
     pub(crate) fn same_candidate(&self, other: &Self) -> bool {
         use subtle::ConstantTimeEq;
 
-        match (&self.opaque, &other.opaque) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        if let (ContentKeyMaterial::Opaque(a), ContentKeyMaterial::Opaque(b)) = (&self.0, &other.0)
+        {
+            return Arc::ptr_eq(a, b);
+        }
+        match (self.octets(), other.octets()) {
             // Width is public algorithm metadata; secret bytes must not
             // select an early-exit comparison path.
-            (None, None) => bool::from(self.bytes.as_slice().ct_eq(other.bytes.as_slice())),
+            (Some(a), Some(b)) => bool::from(a.ct_eq(b)),
             _ => false,
         }
     }
@@ -113,25 +137,27 @@ impl RecoveredContentKey {
         ciphertext: &[u8],
         parameters: Option<crate::xmlenc::ChaChaParametersRef<'_>>,
     ) -> Result<Vec<u8>, ProviderError> {
-        match &self.opaque {
-            Some(_) if parameters.is_some() => Err(ProviderError::Unsupported {
-                operation: ProviderOperation::Decrypt,
-                algorithm: Some(algorithm.uri().into()),
-            }),
-            Some(key) => provider.decrypt_content_key(algorithm, key.as_ref(), ciphertext),
-            None => provider.decrypt_data_with_parameters(
-                algorithm,
-                &self.bytes,
-                ciphertext,
-                parameters,
-            ),
-        }
+        let bytes: &[u8] = match &self.0 {
+            ContentKeyMaterial::Opaque(_) if parameters.is_some() => {
+                return Err(ProviderError::Unsupported {
+                    operation: ProviderOperation::Decrypt,
+                    algorithm: Some(algorithm.uri().into()),
+                });
+            }
+            ContentKeyMaterial::Opaque(key) => {
+                return provider.decrypt_content_key(algorithm, key.as_ref(), ciphertext);
+            }
+            ContentKeyMaterial::Owned(bytes) => bytes,
+            ContentKeyMaterial::Shared(bytes) => bytes,
+        };
+        provider.decrypt_data_with_parameters(algorithm, bytes, ciphertext, parameters)
     }
 
     #[cfg(test)]
     pub(crate) fn bytes(&self) -> &[u8] {
-        &self.bytes
+        self.octets().unwrap_or_default()
     }
+
     /// A nested transport feeds a wrapping operation, not a content cipher.
     /// The wrap's own integrity check decides, under a recovered key and a
     /// substitute alike.
@@ -142,11 +168,8 @@ impl RecoveredContentKey {
         ciphertext: &[u8],
         output_len: usize,
     ) -> Result<Self, ProviderError> {
-        if self.opaque.is_some() {
-            return Err(ProviderError::KeyNotExportable);
-        }
-        let bytes =
-            zeroize::Zeroizing::new(provider.unwrap_key(algorithm, &self.bytes, ciphertext)?);
+        let key = self.octets().ok_or(ProviderError::KeyNotExportable)?;
+        let bytes = zeroize::Zeroizing::new(provider.unwrap_key(algorithm, key, ciphertext)?);
         if bytes.len() != output_len {
             return Err(ProviderError::InvalidOutputSize {
                 operation: ProviderOperation::KeyUnwrap,
@@ -154,23 +177,23 @@ impl RecoveredContentKey {
                 actual: bytes.len(),
             });
         }
-        Ok(Self {
-            bytes,
-            opaque: None,
-        })
+        Ok(Self(ContentKeyMaterial::Owned(bytes)))
     }
 
     /// The recovered key's octets. The returned allocation is caller-owned;
     /// the caller is responsible for zeroizing it when no longer needed (for
-    /// example with `Zeroizing`).
+    /// example with `Zeroizing`). A shared key another holder still uses is
+    /// copied.
     ///
     /// # Errors
     /// Returns `KeyNotExportable` for an opaque handle.
-    pub fn into_key(mut self) -> Result<Vec<u8>, ProviderError> {
-        if self.opaque.is_some() {
-            return Err(ProviderError::KeyNotExportable);
-        }
-        Ok(core::mem::take(&mut *self.bytes))
+    pub fn into_key(self) -> Result<Vec<u8>, ProviderError> {
+        let mut bytes = match self.0 {
+            ContentKeyMaterial::Owned(bytes) => bytes,
+            ContentKeyMaterial::Shared(bytes) => Arc::unwrap_or_clone(bytes),
+            ContentKeyMaterial::Opaque(_) => return Err(ProviderError::KeyNotExportable),
+        };
+        Ok(core::mem::take(&mut *bytes))
     }
 }
 
@@ -553,7 +576,10 @@ pub enum ProviderInputError {
     ///
     /// Explicit MGF parameters are valid for both RSA-OAEP URIs, so current providers never
     /// return this reason.
-    #[deprecated(note = "explicit MGF parameters are supported for both RSA-OAEP URIs")]
+    #[deprecated(
+        since = "0.1.16",
+        note = "explicit MGF parameters are supported for both RSA-OAEP URIs"
+    )]
     #[error("legacy RSA-OAEP requires MGF1-SHA1")]
     LegacyRsaOaepMgf,
 }

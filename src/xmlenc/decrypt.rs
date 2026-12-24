@@ -1712,26 +1712,27 @@ impl<'a> DecryptContext<'a> {
     }
 }
 
-/// Resolver for direct, pre-shared AES content keys, zeroized on drop.
+/// Resolver for direct, pre-shared content keys. Clones, the keys it offers
+/// and a caller that handed it a [shared key](Self::shared) hold one key
+/// object, wiped when its last holder releases it.
 #[derive(Clone)]
 pub struct SymmetricKeyDecryptor {
-    key: Vec<u8>,
+    key: Arc<zeroize::Zeroizing<Vec<u8>>>,
     kind: crate::key_manager::SymmetricKeyKind,
 }
 
 impl zeroize::Zeroize for SymmetricKeyDecryptor {
+    /// Wipes the key, or releases it when another holder still uses it.
     fn zeroize(&mut self) {
-        self.key.zeroize();
+        match Arc::get_mut(&mut self.key) {
+            Some(key) => key.zeroize(),
+            None => self.key = Arc::default(),
+        }
     }
 }
 
+// The key object wipes itself when its last holder drops it.
 impl zeroize::ZeroizeOnDrop for SymmetricKeyDecryptor {}
-
-impl Drop for SymmetricKeyDecryptor {
-    fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(self);
-    }
-}
 
 impl fmt::Debug for SymmetricKeyDecryptor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1752,10 +1753,25 @@ impl SymmetricKeyDecryptor {
     /// from the document. `XMLEnc` 1.1 §6.1.3 recommends key separation:
     /// <https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-backwards-compatibility-attacks>
     pub fn with_kind(key: impl Into<Vec<u8>>, kind: crate::key_manager::SymmetricKeyKind) -> Self {
-        Self {
-            key: key.into(),
-            kind,
+        Self::shared(Arc::new(zeroize::Zeroizing::new(key.into())), kind)
+    }
+
+    /// Offer the key object `key` of the trusted family `kind`: decryption
+    /// uses the caller's own object, not a copy of it.
+    #[must_use]
+    pub fn shared(
+        key: Arc<zeroize::Zeroizing<Vec<u8>>>,
+        kind: crate::key_manager::SymmetricKeyKind,
+    ) -> Self {
+        Self { key, kind }
+    }
+
+    /// Whether the key's family and width are those of `algorithm`.
+    fn check(&self, algorithm: DataEncryptionAlgorithm) -> Result<(), XmlEncError> {
+        if self.kind != algorithm.key_kind() {
+            return Err(XmlEncError::KeyNotFound);
         }
+        validate_key_len(algorithm, &self.key)
     }
 }
 
@@ -1766,7 +1782,7 @@ impl DecryptionKeyResolver for SymmetricKeyDecryptor {
 
     fn resolve_content_keys_with_policy(
         &self,
-        provider: &dyn crate::provider::CryptoProvider,
+        _provider: &dyn crate::provider::CryptoProvider,
         algorithm: DataEncryptionAlgorithm,
         encrypted_key: Option<&EncryptedKey>,
         policy: &crate::policy::DecryptionPolicy,
@@ -1777,8 +1793,9 @@ impl DecryptionKeyResolver for SymmetricKeyDecryptor {
             return Err(XmlEncError::KeyNotFound);
         }
         budget.consume(1)?;
-        Ok(vec![crate::provider::RecoveredContentKey::confirmed(
-            self.resolve_key(provider, algorithm, None)?,
+        self.check(algorithm)?;
+        Ok(vec![crate::provider::RecoveredContentKey::shared(
+            Arc::clone(&self.key),
         )])
     }
 
@@ -1788,11 +1805,8 @@ impl DecryptionKeyResolver for SymmetricKeyDecryptor {
         algorithm: DataEncryptionAlgorithm,
         _encrypted_key: Option<&EncryptedKey>,
     ) -> Result<Vec<u8>, XmlEncError> {
-        if self.kind != algorithm.key_kind() {
-            return Err(XmlEncError::KeyNotFound);
-        }
-        validate_key_len(algorithm, &self.key)?;
-        Ok(self.key.clone())
+        self.check(algorithm)?;
+        Ok(self.key.to_vec())
     }
 }
 
@@ -4134,6 +4148,34 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_key_is_offered_as_the_callers_own_object() {
+        // A caller that keeps its key object, as an encryption method of the
+        // C library does, has the core decrypt with that object: every
+        // candidate offered is the same storage, and taking the octets out of
+        // one leaves the caller's in place.
+        use super::DecryptionKeyResolver;
+        let key = std::sync::Arc::new(zeroize::Zeroizing::new(vec![0x63; 16]));
+        let algorithm = super::DataEncryptionAlgorithm::Aes128Gcm;
+        let resolver =
+            super::SymmetricKeyDecryptor::shared(std::sync::Arc::clone(&key), algorithm.key_kind());
+        let mut offered = resolver
+            .resolve_content_keys_with_policy(
+                crate::provider::default_provider(),
+                algorithm,
+                None,
+                &crate::policy::DecryptionPolicy::default(),
+                &mut super::KeyCandidateBudget::for_operation(),
+            )
+            .expect("the key is offered");
+        let candidate = offered.pop().expect("one candidate");
+        assert!(offered.is_empty());
+        assert_eq!(candidate.bytes().as_ptr(), key.as_ptr());
+        assert_eq!(candidate.key_len(), 16);
+        assert_eq!(candidate.into_key().expect("octets"), [0x63; 16]);
+        assert_eq!(key.as_slice(), [0x63; 16]);
+    }
+
+    #[test]
     fn owned_secret_wipe_reuses_storage_and_preserves_independent_clones() {
         // Ownership transfer and wiping must not introduce an extra secret copy.
         use zeroize::Zeroize;
@@ -4143,10 +4185,15 @@ mod tests {
         let mut direct = super::SymmetricKeyDecryptor::new(bytes);
         assert_eq!(direct.key.as_ptr(), pointer);
         assert_eq!(direct.key.capacity(), capacity);
-        let clone = direct.clone();
+        let mut clone = direct.clone();
+        assert_eq!(clone.key.as_ptr(), pointer);
         direct.zeroize();
-        assert_eq!(direct.key, b"");
-        assert_eq!(clone.key, [0x63; 32]);
+        assert_eq!(direct.key.as_slice(), b"");
+        assert_eq!(clone.key.as_slice(), [0x63; 32]);
+        // The last holder wipes the storage itself.
+        clone.zeroize();
+        assert_eq!(clone.key.as_ptr(), pointer);
+        assert_eq!(clone.key.as_slice(), b"");
 
         let bytes = vec![0x74; 32];
         let pointer = bytes.as_ptr();

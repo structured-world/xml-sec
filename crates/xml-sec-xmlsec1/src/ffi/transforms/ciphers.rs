@@ -15,6 +15,7 @@
 //! libxmlsec1 does.
 
 use std::ffi::{c_int, c_uint, c_void};
+use std::sync::Arc;
 
 use xml_sec::policy::PolicyViolation;
 use xml_sec::xmlenc::{
@@ -74,8 +75,9 @@ impl Method {
 
 /// The state of a cipher transform.
 struct Cipher {
-    /// The key bytes, from `setKey`.
-    key: Option<Zeroizing<Vec<u8>>>,
+    /// The key bytes, from `setKey`; a decryption the core runs holds the
+    /// same object ([`held_key`]).
+    key: Option<Arc<Zeroizing<Vec<u8>>>>,
     /// The input collected so far.
     data: Zeroizing<Vec<u8>>,
     /// The library policy the run started under, taken at the first
@@ -348,10 +350,29 @@ unsafe extern "C" fn set_key(transform: *mut XmlSecTransform, key: *mut c_void) 
             // libxmlsec1 takes the leading bytes of a longer key.
             let bytes =
                 std::slice::from_raw_parts(xmlSecBufferGetData(buffer), algorithm.key_len());
-            cipher.key = Some(Zeroizing::new(bytes.to_vec()));
+            cipher.key = Some(Arc::new(Zeroizing::new(bytes.to_vec())));
         }
         0
     })
+}
+
+/// The key object `transform` was given, shared with it: it stays the same
+/// key whatever happens to the transform or to the key it was read from.
+/// `None` for a transform of another module's klass, or without a key.
+///
+/// # Safety
+/// `transform` is null or a transform; a transform of these klasses was
+/// initialized.
+pub(crate) unsafe fn held_key(transform: *mut XmlSecTransform) -> Option<Arc<Zeroizing<Vec<u8>>>> {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let (object, _) = valid(transform)?;
+        method(object.id)?;
+        (*transform.cast::<WithContext<Cipher>>())
+            .context
+            .key
+            .clone()
+    }
 }
 
 /// The run's admission of `method` for `operation` under `pinned`; a content

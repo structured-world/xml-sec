@@ -84,6 +84,12 @@ impl KeySource {
     pub(super) fn yielded(&self, key: &[u8]) -> bool {
         self.key.as_slice() == key
     }
+
+    /// Whether `key`, the key a cipher took, is the one this source yielded:
+    /// a cipher takes the leading octets of a longer key.
+    pub(super) fn yielded_cipher_key(&self, key: &[u8]) -> bool {
+        self.key.starts_with(key)
+    }
 }
 
 /// The source by which the element `node` yielded `key`, the element read by
