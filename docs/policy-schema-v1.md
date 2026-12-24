@@ -59,7 +59,7 @@ a disabled operation. Encryption tables require an encryption-enabled build.
 | `key_transport_algorithms` | encrypt, decrypt | Key-transport URI array or `"default"` |
 | `key_wrap_algorithms` | encrypt, decrypt | Key-wrap URI array or `"default"` |
 | `oaep_digests` | encrypt, decrypt | OAEP digest URI array or `"default"` |
-| `reference_list_association` | decrypt | `Required` (XML Encryption 1.1 section 3.6, the default): a key whose `ReferenceList` names only other objects is not used; `Preferred`: it is used when no key source the lists allow yields a key, as libxmlsec1 skips the list. `XmlSecCompatible` selects `Preferred`; composition keeps `Required` when either layer selects it |
+| `reference_list_association` | decrypt | `Required` (XML Encryption 1.1 section 3.6, the default): a key whose `ReferenceList` names only other objects is not used; `Preferred`: it is used when no key source the lists allow yields a key, as libxmlsec1 skips the list. The C library offers only the key of the first `KeyInfo` child that yields one, as libxmlsec1 does, so a later listed child does not come before it. `XmlSecCompatible` selects `Preferred`; composition keeps `Required` when either layer selects it |
 | `key_establishment`, `xml`, `resources`, `validity` | all | Nested settings below |
 
 Names and enum spellings are case-sensitive. URI arrays contain exact public

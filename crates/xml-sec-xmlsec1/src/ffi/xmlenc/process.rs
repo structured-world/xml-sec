@@ -1901,6 +1901,11 @@ unsafe fn settle_decryption(
 /// derivation, agreement or decapsulation; any other key, the caller's own included, is offered only
 /// where the core takes a key directly, so it never stands for a key
 /// establishment the `KeyInfo` declares.
+///
+/// A later child whose `ReferenceList` names the data is not read once an
+/// earlier one yielded a key: libxmlsec1 stops there too, and reading the
+/// listed child first would refuse content encrypted under the first key,
+/// which libxmlsec1 decrypts.
 struct KeyInfoKey {
     key: SymmetricKeyDecryptor,
     source: Option<Descriptor>,

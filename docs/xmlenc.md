@@ -320,7 +320,11 @@ libxmlsec1 skips the list, uses a key whose list names only other objects when n
 lists allow yields a key; at a nested key-wrap level, when none of them unwraps the key. It is
 never tried beside a key the lists allow, which would make the key of AES-CBC content ambiguous. A
 listed RSA PKCS#1 v1.5 key always yields one, since invalid padding yields a substitute key rather
-than an error, so nothing is tried after it. `CarriedKeyName` binds under both values.
+than an error, so nothing is tried after it. The order covers the key sources offered to the
+operation: the C library offers one key, from the first `KeyInfo` child that yields one, and reads
+no later child, listed or not. libxmlsec1 does the same, and reading a later listed child first
+would refuse content encrypted under the first key, which libxmlsec1 decrypts. `CarriedKeyName`
+binds under both values.
 Wrong-width symmetric candidates are discarded before AES-CBC ambiguity checks because they cannot
 reach the selected primitive.
 Unknown key transport and wrap URIs fail closed before an application resolver is invoked.

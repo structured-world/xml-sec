@@ -2787,6 +2787,10 @@ pub enum ReferenceListAssociation {
     Required,
     /// The key is used when no key source the lists allow yields a key.
     /// libxmlsec1 skips the list, so it decrypts with such a key.
+    ///
+    /// The order covers the sources offered to the operation. The C library
+    /// offers one key, from the first `KeyInfo` child that yields one, as
+    /// libxmlsec1 does; a later child is not read, whatever its list names.
     Preferred,
 }
 
