@@ -277,6 +277,49 @@ fn a_key_not_derived_does_not_stand_for_a_derivation() {
     });
 }
 
+/// A keys manager's lookup that reads the `KeyInfo` and returns a longer key
+/// than the 16 octets it found, which that key begins with.
+///
+/// # Safety
+/// A lookup of a keys manager, called with its operation's node and context.
+unsafe extern "C" fn another_key_of_the_same_prefix(
+    node: *mut XmlNode,
+    ctx: *mut XmlSecKeyInfoCtx,
+) -> *mut XmlSecKey {
+    // SAFETY: by the caller's contract; the found key is released here.
+    unsafe {
+        let found = crate::ffi::keysmngr::xmlSecKeysMngrGetKey(node, ctx);
+        assert!(!found.is_null());
+        crate::ffi::keys::xmlSecKeyDestroy(found);
+        let mut key = derived();
+        key[16..].fill(0);
+        xmlSecKeyReadMemory(symkeys::aes(), key.as_ptr(), key.len())
+    }
+}
+
+#[test]
+fn a_key_sharing_a_cipher_prefix_does_not_stand_for_a_derivation() {
+    // AES-128 takes the leading 16 octets of a longer key. A lookup that
+    // returns a longer key beginning with the derived octets returns a key
+    // the DerivedKey did not derive, so it does not vouch for that key.
+    with_library(|| {
+        let plaintext = b"derived content";
+        let xml = template("master", "")
+            .replace("aes256-gcm", "aes128-gcm")
+            .replace("<xenc11:KeyLength>32<", "<xenc11:KeyLength>16<");
+        // SAFETY: the library is initialized; every object is released.
+        unsafe {
+            let doc = encrypted_with_derived(plaintext, &xml);
+            let mngr = manager_with_master(c"master");
+            assert_eq!(decrypted(doc, mngr, 0).as_deref(), Some(&plaintext[..]));
+            (*mngr).get_key = Some(another_key_of_the_same_prefix);
+            assert_eq!(decrypted(doc, mngr, 0), None);
+            xmlSecKeysMngrDestroy(mngr);
+            xsFreeDoc(doc.cast());
+        }
+    });
+}
+
 #[test]
 fn a_generation_derives_under_the_policy_of_its_operation() {
     // A generation on a fresh context reads its method before the chain

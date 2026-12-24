@@ -85,8 +85,10 @@ impl KeySource {
         self.key.as_slice() == key
     }
 
-    /// Whether `key`, the key a cipher took, is the one this source yielded:
-    /// a cipher takes the leading octets of a longer key.
+    /// Whether `key`, the octets a decryption runs with, can come from the
+    /// key this source yielded, of which a cipher takes the leading octets.
+    /// Those octets do not identify the key: [`confirm`] compared the whole
+    /// one, and this refuses a key a callback put in its place since.
     pub(super) fn yielded_cipher_key(&self, key: &[u8]) -> bool {
         self.key.starts_with(key)
     }
@@ -117,16 +119,41 @@ pub(super) unsafe fn of(
                         .with_view(|view| parse(view.document().root_element(), &pinned.decryption))
                 })
         })?;
-        let buffer = xmlSecKeyDataBinaryValueGetBuffer(xmlSecKeyGetValue(key));
-        let data = xmlSecBufferGetData(buffer);
-        if data.is_null() {
-            return None;
-        }
-        let key = std::slice::from_raw_parts(data, xmlSecBufferGetSize(buffer));
         Some(KeySource {
             descriptor,
-            key: Zeroizing::new(key.to_vec()),
+            key: Zeroizing::new(octets(key)?.to_vec()),
         })
+    }
+}
+
+/// The octets of `key`'s binary value; `None` when it holds none.
+///
+/// # Safety
+/// `key` is a key that outlives the octets, unchanged.
+unsafe fn octets<'k>(key: *mut XmlSecKey) -> Option<&'k [u8]> {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let buffer = xmlSecKeyDataBinaryValueGetBuffer(xmlSecKeyGetValue(key));
+        let data = xmlSecBufferGetData(buffer);
+        (!data.is_null()).then(|| std::slice::from_raw_parts(data, xmlSecBufferGetSize(buffer)))
+    }
+}
+
+/// Forgets the source the read with `ctx` recorded unless it yielded `key`,
+/// the key the read selected: a lookup may return another key than the one
+/// it read. Called before a cipher cuts the key to its width.
+///
+/// # Safety
+/// `ctx` is an initialized context; `key` a key.
+pub(super) unsafe fn confirm(ctx: *mut XmlSecKeyInfoCtx, key: *mut XmlSecKey) {
+    // SAFETY: by the caller's contract; the slot is null or a recorded source.
+    unsafe {
+        let Some(source) = (*ctx).reserved1.cast::<KeySource>().as_ref() else {
+            return;
+        };
+        if !octets(key).is_some_and(|key| source.yielded(key)) {
+            forget(ctx);
+        }
     }
 }
 
@@ -175,17 +202,7 @@ pub(crate) unsafe fn take_encapsulation(
     // SAFETY: by the caller's contract.
     unsafe {
         let source = take(ctx)?;
-        if key.is_null() {
-            return None;
-        }
-        let buffer = xmlSecKeyDataBinaryValueGetBuffer(xmlSecKeyGetValue(key));
-        let data = xmlSecBufferGetData(buffer);
-        if data.is_null()
-            || !source.yielded(std::slice::from_raw_parts(
-                data,
-                xmlSecBufferGetSize(buffer),
-            ))
-        {
+        if key.is_null() || !octets(key).is_some_and(|key| source.yielded(key)) {
             return None;
         }
         match source.descriptor {

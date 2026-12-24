@@ -1396,6 +1396,7 @@ unsafe fn read_method_and_key(ctx: &mut XmlSecEncCtx, add_base64: bool) -> c_int
         if ctx.operation == OPERATION_ENCRYPT && !admit_kem_content(ctx, here) {
             return -1;
         }
+        super::key_source::confirm(read, ctx.enc_key);
         if xmlSecTransformSetKey(ctx.enc_method, ctx.enc_key.cast()) < 0 {
             errors::internal(here, method_name, c"xmlSecTransformSetKey");
             return -1;
