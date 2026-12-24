@@ -3448,6 +3448,71 @@ fn cli_uses_the_key_it_has_when_another_is_unreadable() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Only the recipients decryption tries make the command read keys: one the
+/// lists leave for later costs nothing when a listed one opens the data. A
+/// failure past the key is reported beside the key that could not be read.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_reads_a_key_when_its_recipient_is_tried() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = write_recipient_key(&directory, &private);
+    let input = directory.path().join("mixed.xml");
+    let missing = directory.path().join("missing.der");
+    let (kem, missing) = (kem.as_os_str(), missing.as_os_str());
+
+    let named = MixedRecipients::named(&keys.encapsulated, "ml-kem-768", "kem");
+    let listed_beside_unlisted = format!(
+        "{}{}",
+        MixedRecipients::listed(&keys.encapsulated, Some("other")),
+        MixedRecipients::listed(&named, Some("data")),
+    );
+    let extra = (0..64)
+        .map(|index| format!("--pkcs8-der:extra{index}"))
+        .collect::<Vec<_>>();
+    let mut supplied = vec![("--pkcs8-der:kem", kem)];
+    supplied.extend(extra.iter().map(|option| (option.as_str(), missing)));
+    let output = decrypt_beside(
+        &input,
+        &keys.document(&listed_beside_unlisted),
+        "",
+        supplied,
+    );
+    assert!(
+        output.contains("<objects>mixed recipients"),
+        "{output:.200}"
+    );
+
+    // The plaintext is no element, so its replacement fails with the key found.
+    let both = format!(
+        "{}{}",
+        MixedRecipients::listed(
+            &MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", "rsa"),
+            None
+        ),
+        MixedRecipients::listed(&named, None),
+    );
+    let element = keys.document(&both).replacen(
+        "Id=\"data\"",
+        "Id=\"data\" Type=\"http://www.w3.org/2001/04/xmlenc#Element\"",
+        1,
+    );
+    std::fs::write(&input, format!("<objects>{element}</objects>")).expect("test file");
+    let node = ("--node-id", std::ffi::OsStr::new("data"));
+    let readable = [node, ("--pkcs8-der:kem", kem)];
+    let failure = run_decrypt(&readable, input.as_os_str()).expect_err("not an element");
+    let unreadable = [node, ("--privkey-pem:rsa", missing), readable[1]];
+    let reported = run_decrypt(&unreadable, input.as_os_str()).expect_err("not an element");
+    assert!(
+        reported.contains(failure.trim()),
+        "{failure}\n---\n{reported}"
+    );
+    assert!(reported.contains("missing.der"), "{reported}");
+}
+
 /// The inspection names the recipient decryption falls back to: neither a
 /// listed key of another kind nor an absent `CarriedKeyName` hides it, and a
 /// listed ML-KEM recipient still comes first.

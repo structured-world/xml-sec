@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
@@ -110,6 +111,11 @@ pub enum CommandError {
     InvalidSignature,
     #[error("XML encryption operation failed: {0}")]
     Encryption(String),
+    #[error("{error}; a supplied private key could not be read: {unreadable}")]
+    BesideUnreadableKey {
+        error: Box<CommandError>,
+        unreadable: Box<CommandError>,
+    },
     #[error("requested capability is not available")]
     CapabilityUnavailable,
     #[error("invalid internal command contract: {0}")]
@@ -5274,85 +5280,158 @@ fn decrypt_with_private_keys(
         fallback,
         alternatives,
     } = selected;
-    let (requested_count, fallback_count) = (requested.len(), fallback.len());
-    let mut candidates = KeyCandidateBudget::with_limit(policy.resources.max_key_candidates);
-    candidates
-        .consume(requested_count)
-        .map_err(|error| CommandError::Encryption(error.to_string()))?;
-    let mut keys = Vec::with_capacity(requested_count);
-    let mut decapsulation_keys = Vec::<RecipientDecapsulationKey>::new();
-    let mut last_load_error = None;
-    let mut certificate_budget =
-        ExternalMaterialBudget::new(policy.resources.max_external_resource_total_bytes);
-    let mut certificate_parsing =
-        xml_sec::xmldsig::parse::KeyInfoParsingSession::new(&policy.resources)
-            .map_err(certificate_command_error)?;
-    for (index, option) in requested.into_iter().chain(fallback).enumerate() {
-        if index == requested_count {
-            if decapsulation_keys.iter().any(|key| key.key_name.is_none()) {
-                break;
-            }
-            // Only keys about to be read count as candidates.
-            candidates
-                .consume(fallback_count)
-                .map_err(|error| CommandError::Encryption(error.to_string()))?;
-        }
-        let loaded = certificate_budget.with_key_import(
-            &policy.resources,
-            |budget, inventory, remaining| {
-                load_recipient_private_key(
-                    command,
-                    option,
-                    budget,
-                    inventory,
-                    RecipientImportLimits {
-                        policy: &policy,
-                        remaining,
-                    },
-                    &mut certificate_parsing,
-                )
-            },
-        );
-        match loaded {
-            Ok(LoadedRecipientKey::Transport(key)) => keys.push(key),
-            Ok(LoadedRecipientKey::Encapsulation(key)) => decapsulation_keys.push(key),
-            Err(error)
-                if (lax_key_search || alternatives)
-                    && lax_candidate_error_is_recoverable(&error) =>
-            {
-                last_load_error = Some(error);
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    if keys.is_empty() && decapsulation_keys.is_empty() {
-        return Err(last_load_error
+    let import_policy = policy.clone();
+    let mut loader = RecipientKeyLoader {
+        command,
+        policy: &import_policy,
+        candidates: KeyCandidateBudget::with_limit(import_policy.resources.max_key_candidates),
+        material: ExternalMaterialBudget::new(
+            import_policy.resources.max_external_resource_total_bytes,
+        ),
+        parsing: xml_sec::xmldsig::parse::KeyInfoParsingSession::new(&import_policy.resources)
+            .map_err(certificate_command_error)?,
+        skips_unreadable: lax_key_search || alternatives,
+        unreadable: None,
+    };
+    let LoadedPrivateKeys {
+        transports,
+        encapsulations,
+    } = loader.load(&requested)?;
+    if transports.is_empty() && encapsulations.is_empty() && fallback.is_empty() {
+        return Err(loader
+            .unreadable
             .unwrap_or_else(|| CommandError::Usage("no compatible RSA private key input".into())));
     }
-    if !lax_key_search {
-        // Keys of two kinds may share a name: each opens its own recipients.
-        refuse_repeated_names(
-            "RSA private key",
-            keys.iter().map(|key| key.key_name.as_deref()),
-        )?;
-        refuse_repeated_names(
-            "ML-KEM private key",
-            decapsulation_keys.iter().map(|key| key.key_name.as_deref()),
-        )?;
-    }
     let resolver = NamedRecipientDecryptor {
-        keys,
-        decapsulation_keys,
+        keys: transports,
+        decapsulation_keys: encapsulations,
+        fallback: Some(FallbackRecipientKeys {
+            options: fallback,
+            loader: RefCell::new(loader),
+            loaded: OnceCell::new(),
+            refused: Cell::new(None),
+        }),
         lax_key_search,
         unnamed_single_key_fallback: private_keys.len() == 1 && private_keys[0].parameter.is_none(),
     };
-    command
-        .decrypt(&resolver, policy)
-        .map_err(|error| match last_load_error {
-            // The key that could not be read may be the one that was needed.
-            Some(load_error) if !lax_key_search => load_error,
+    let decrypted = command.decrypt(&resolver, policy);
+    let Some(fallback) = resolver.fallback else {
+        return decrypted;
+    };
+    decrypted.map_err(|error| {
+        if let Some(refused) = fallback.refused.into_inner() {
+            return refused;
+        }
+        match fallback.loader.into_inner().unreadable {
+            // The unread key may be the one that was needed; the failure
+            // itself may lie past any key, so neither hides the other.
+            Some(unreadable) if !lax_key_search => CommandError::BesideUnreadableKey {
+                error: Box::new(error),
+                unreadable: Box::new(unreadable),
+            },
             _ => error,
+        }
+    })
+}
+
+/// Explicit private keys by the kind they turned out to be.
+struct LoadedPrivateKeys {
+    transports: Vec<RecipientPrivateKey>,
+    encapsulations: Vec<RecipientDecapsulationKey>,
+}
+
+/// Reads recipient private keys for one decryption, every batch under the
+/// same limits.
+struct RecipientKeyLoader<'a> {
+    command: &'a DecryptCommand<'a>,
+    policy: &'a DecryptionPolicy,
+    candidates: KeyCandidateBudget,
+    material: ExternalMaterialBudget,
+    parsing: xml_sec::xmldsig::parse::KeyInfoParsingSession<'a>,
+    /// Whether another key may serve in place of one that cannot be read.
+    skips_unreadable: bool,
+    /// Why the last key passed over could not be read.
+    unreadable: Option<CommandError>,
+}
+
+impl RecipientKeyLoader<'_> {
+    fn load(&mut self, options: &[&crate::OptionValue]) -> Result<LoadedPrivateKeys, CommandError> {
+        self.candidates
+            .consume(options.len())
+            .map_err(|error| CommandError::Encryption(error.to_string()))?;
+        let mut transports = Vec::with_capacity(options.len());
+        let mut encapsulations = Vec::<RecipientDecapsulationKey>::new();
+        for option in options {
+            let loaded = self.material.with_key_import(
+                &self.policy.resources,
+                |budget, inventory, remaining| {
+                    load_recipient_private_key(
+                        self.command,
+                        option,
+                        budget,
+                        inventory,
+                        RecipientImportLimits {
+                            policy: self.policy,
+                            remaining,
+                        },
+                        &mut self.parsing,
+                    )
+                },
+            );
+            match loaded {
+                Ok(LoadedRecipientKey::Transport(key)) => transports.push(key),
+                Ok(LoadedRecipientKey::Encapsulation(key)) => encapsulations.push(key),
+                Err(error)
+                    if self.skips_unreadable && lax_candidate_error_is_recoverable(&error) =>
+                {
+                    self.unreadable = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if !self.command.lax() {
+            // Keys of two kinds may share a name: each opens its own
+            // recipients. Keys of one name are read in one batch.
+            refuse_repeated_names(
+                "RSA private key",
+                transports.iter().map(|key| key.key_name.as_deref()),
+            )?;
+            refuse_repeated_names(
+                "ML-KEM private key",
+                encapsulations.iter().map(|key| key.key_name.as_deref()),
+            )?;
+        }
+        Ok(LoadedPrivateKeys {
+            transports,
+            encapsulations,
         })
+    }
+}
+
+/// The supplied keys no recipient names, read once decryption tries an ML-KEM
+/// recipient without a `KeyName` and no ML-KEM key lacks a name.
+struct FallbackRecipientKeys<'a> {
+    options: Vec<&'a crate::OptionValue>,
+    loader: RefCell<RecipientKeyLoader<'a>>,
+    loaded: OnceCell<Vec<RecipientDecapsulationKey>>,
+    /// Why reading them ended the decryption.
+    refused: Cell<Option<CommandError>>,
+}
+
+impl FallbackRecipientKeys<'_> {
+    fn decapsulation_keys(&self) -> Result<&[RecipientDecapsulationKey], XmlEncError> {
+        if let Some(keys) = self.loaded.get() {
+            return Ok(keys);
+        }
+        match self.loader.borrow_mut().load(&self.options) {
+            // An RSA key among them opens nothing: its name was not asked for.
+            Ok(keys) => Ok(self.loaded.get_or_init(|| keys.encapsulations)),
+            Err(error) => {
+                self.refused.set(Some(error));
+                Err(XmlEncError::KeyResolverAborted)
+            }
+        }
+    }
 }
 
 /// The private keys given as options, in command-line order.
@@ -5750,14 +5829,15 @@ impl DecryptionKeyResolver for CandidateSymmetricKeyDecryptor<'_> {
     }
 }
 
-struct NamedRecipientDecryptor {
+struct NamedRecipientDecryptor<'a> {
     keys: Vec<RecipientPrivateKey>,
     decapsulation_keys: Vec<RecipientDecapsulationKey>,
+    fallback: Option<FallbackRecipientKeys<'a>>,
     lax_key_search: bool,
     unnamed_single_key_fallback: bool,
 }
 
-impl DecryptionKeyResolver for NamedRecipientDecryptor {
+impl DecryptionKeyResolver for NamedRecipientDecryptor<'_> {
     fn resolve_encapsulation_content_keys_with_policy(
         &self,
         provider: &dyn CryptoProvider,
@@ -5905,7 +5985,7 @@ impl DecryptionKeyResolver for NamedRecipientDecryptor {
     }
 }
 
-impl NamedRecipientDecryptor {
+impl NamedRecipientDecryptor<'_> {
     /// The keys `resolve` recovers from `descriptor` with the ML-KEM keys its
     /// recipient names allow.
     fn decapsulated(
@@ -5929,9 +6009,17 @@ impl NamedRecipientDecryptor {
             }
             names.any(|name| Some(name) == key_name)
         };
+        let fallback = match &self.fallback {
+            Some(fallback)
+                if !has_unnamed_key && mechanism_key_names(descriptor).next().is_none() =>
+            {
+                fallback.decapsulation_keys()?
+            }
+            _ => &[],
+        };
         let mut resolved = Vec::new();
         let mut last_error = XmlEncError::KeyNotFound;
-        for key in &self.decapsulation_keys {
+        for key in self.decapsulation_keys.iter().chain(fallback) {
             if !self.lax_key_search
                 && !self.unnamed_single_key_fallback
                 && !names_key(key.key_name.as_deref())
