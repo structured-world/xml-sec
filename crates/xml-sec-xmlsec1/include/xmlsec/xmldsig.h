@@ -152,7 +152,7 @@ struct _xmlSecDSigCtx {
     unsigned int                flags;  /**< the XML Digital Signature processing flags. */
     unsigned int                flags2;  /**< reserved for future. */
     xmlSecKeyInfoCtx            keyInfoReadCtx;  /**< the reading key context. */
-    xmlSecKeyInfoCtx            keyInfoWriteCtx;  /**< the writing key context (not used for signature verification). */
+    xmlSecKeyInfoCtx            keyInfoWriteCtx;  /**< the writing key context (not used for signature verification). Reset it or copy preferences into it, but never initialize or finalize it separately: it holds state this context owns. */
     xmlSecTransformCtx          transformCtx;  /**< the &lt;dsig:SignedInfo/&gt; node processing context. */
     xmlSecTransformUriType      enabledReferenceUris;  /**< the URI types allowed for &lt;dsig:Reference/&gt; node. */
     xmlSecPtrListPtr            enabledReferenceTransforms;  /**< the list of transforms allowed in &lt;dsig:Reference/&gt; node. */

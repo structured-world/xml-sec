@@ -357,7 +357,16 @@ pub(crate) unsafe extern "C" fn xmlSecEncCtxEncryptedKeyXmlRead(
             if let Some(pinned) = policy::pinned(*slot) {
                 restart_run(&raw mut (*ctx).transform_ctx, pinned);
             }
-            within_key_info(key_info, ctx, || recover_key(ctx, node, key, key_info))
+            // A transport recovering a key of a fixed width learns it from
+            // the requirements of `key_info`, lent for this read alone:
+            // `ctx` may outlive it.
+            let parent = std::mem::replace(
+                &mut (*ctx).transform_ctx.parent_key_info_ctx,
+                key_info.cast(),
+            );
+            let read = within_key_info(key_info, ctx, || recover_key(ctx, node, key, key_info));
+            (*ctx).transform_ctx.parent_key_info_ctx = parent;
+            read
         }
     })
 }
@@ -654,12 +663,11 @@ pub(crate) unsafe extern "C" fn xml_read(
             }
             // A key an ML-KEM EncryptedKey decapsulated is taken by the
             // decryption reading with this context for that encapsulation
-            // alone, as the core reads it among the key sources.
-            if recovers
-                && !(*key).value.is_null()
-                && let Some(source) = key_source::of(ctx, node, key, Descriptor::encapsulation)
-            {
-                key_source::record(ctx, Some(source));
+            // alone, as the core reads it among the key sources; any other
+            // for what the element's ReferenceList admits.
+            if recovers && !(*key).value.is_null() {
+                let source = key_source::of(ctx, node, key, Descriptor::encrypted_key);
+                key_source::record(ctx, source);
             }
             read
         }

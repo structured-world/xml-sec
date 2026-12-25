@@ -151,6 +151,8 @@ unsafe fn decrypted(
     unsafe {
         let ctx = xmlSecEncCtxCreate(mngr);
         (*ctx).key_info_read_ctx.flags = flags;
+        // A derived key may unwrap the key that decrypts.
+        (*ctx).key_info_read_ctx.max_encrypted_key_level = 2;
         let result = xmlSecEncCtxDecryptToBuffer(ctx, xsDocGetRootElement(doc.cast()));
         let plaintext = (!result.is_null()).then(|| {
             std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result))
@@ -218,6 +220,7 @@ unsafe fn decrypted_requiring_lists(
     // SAFETY: by the caller's contract; a context created and released here.
     unsafe {
         let ctx = xmlSecEncCtxCreate(mngr);
+        (*ctx).key_info_read_ctx.max_encrypted_key_level = 2;
         crate::ffi::transforms::ctx::pin_run(&raw mut (*ctx).transform_ctx, &pinned);
         let result = xmlSecEncCtxDecryptToBuffer(ctx, xsDocGetRootElement(doc.cast()));
         let plaintext = (!result.is_null()).then(|| {
@@ -254,6 +257,87 @@ fn a_reference_list_binds_the_derived_key_only_under_a_policy_requiring_it() {
                     decrypted_requiring_lists(doc, mngr).as_deref(),
                     required,
                     "{uri}"
+                );
+                xsFreeDoc(doc.cast());
+            }
+            xmlSecKeysMngrDestroy(mngr);
+        }
+    });
+}
+
+#[test]
+fn a_reference_list_binds_a_derived_key_that_unwraps_another() {
+    // A derived key that wraps the content key names the EncryptedKey by a
+    // KeyReference (XML Encryption 1.1 sections 3.5.2 and 3.6): a policy
+    // that requires the association unwraps nothing else with it.
+    with_library(|| {
+        let plaintext = b"wrapped";
+        let content_key = [0x31_u8; 32];
+        let wrapped = structured_base64::STANDARD
+            .encode(
+                &RUST_CRYPTO_PROVIDER
+                    .wrap_key(
+                        xml_sec::xmlenc::KeyWrapAlgorithm::AesKw256,
+                        &derived(),
+                        &content_key,
+                    )
+                    .expect("the provider wraps"),
+            )
+            .expect("a short key");
+        let content = structured_base64::STANDARD
+            .encode(
+                &RUST_CRYPTO_PROVIDER
+                    .encrypt_data(
+                        xml_sec::xmlenc::DataEncryptionAlgorithm::Aes256Gcm,
+                        &content_key,
+                        plaintext,
+                    )
+                    .expect("the provider encrypts"),
+            )
+            .expect("a short content");
+        // SAFETY: the library is initialized; every object is released.
+        unsafe {
+            let mngr = manager_with_master(c"master");
+            for (reference, admitted) in [
+                ("<xenc:KeyReference URI=\"#wrapped\"/>", true),
+                ("<xenc:KeyReference URI=\"#other\"/>", false),
+            ] {
+                let list = format!("<xenc:ReferenceList>{reference}</xenc:ReferenceList>");
+                let xml = template("master", &list)
+                    .replace(
+                        "<xenc:CipherValue/>",
+                        &format!("<xenc:CipherValue>{content}</xenc:CipherValue>"),
+                    )
+                    .replace(
+                        "<ds:KeyInfo>",
+                        "<ds:KeyInfo><xenc:EncryptedKey Id=\"wrapped\"><xenc:EncryptionMethod \
+                         Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes256\"/><ds:KeyInfo>",
+                    )
+                    .replace(
+                        "</ds:KeyInfo>",
+                        &format!(
+                            "</ds:KeyInfo><xenc:CipherData><xenc:CipherValue>{wrapped}\
+                             </xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo>"
+                        ),
+                    );
+                let doc: *mut crate::ffi::tree::XmlDoc = xsReadMemory(
+                    xml.as_ptr().cast(),
+                    c_int::try_from(xml.len()).expect("a short document"),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                )
+                .cast();
+                assert!(!doc.is_null());
+                assert_eq!(
+                    decrypted(doc, mngr, 0).as_deref(),
+                    Some(&plaintext[..]),
+                    "{reference}"
+                );
+                assert_eq!(
+                    decrypted_requiring_lists(doc, mngr).as_deref(),
+                    admitted.then_some(&plaintext[..]),
+                    "{reference}"
                 );
                 xsFreeDoc(doc.cast());
             }

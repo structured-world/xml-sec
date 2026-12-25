@@ -1,13 +1,15 @@
-//! The `KeyInfo` child a read derived, agreed or decapsulated its key by, with the octets
-//! it yielded, kept in the read context's `reserved1` until the decryption
-//! reading with that context takes the key: the core takes such a key for
-//! that element alone. A signature operation takes an ML-KEM `EncryptedKey`
+//! The `KeyInfo` child a read derived, agreed, decapsulated or recovered its
+//! key by, with the octets it yielded, kept in the read context's `reserved1`
+//! until the decryption reading with that context takes the key: the core
+//! takes a derived, agreed or decapsulated key for that element alone, and
+//! decides by the element's `ReferenceList` what its key opens. A signature operation takes an ML-KEM `EncryptedKey`
 //! its read decapsulated, or its write encapsulated, the same way.
 
 use xml_sec::Node;
-use xml_sec::policy::DecryptionPolicy;
+use xml_sec::document::external::ExternalNode;
+use xml_sec::policy::{DecryptionPolicy, ReferenceListAssociation};
 use xml_sec::provider::KeyEncapsulationAlgorithm;
-use xml_sec::xmlenc::{AgreementMethod, DerivedKey};
+use xml_sec::xmlenc::{AgreementMethod, DerivedKey, ReferenceList};
 use zeroize::Zeroizing;
 
 use super::super::buffer::{xmlSecBufferGetData, xmlSecBufferGetSize};
@@ -16,7 +18,7 @@ use super::super::keys::{XmlSecKey, xmlSecKeyGetValue};
 use super::super::keysdata::xmlSecKeyDataBinaryValueGetBuffer;
 use super::super::policy::{self, Side, with_document_policy};
 use super::super::transforms::ciphers::HeldKey;
-use super::super::tree::XmlNode;
+use super::super::tree::{XmlNode, nodes};
 
 /// The element a key came from, as the core reads it among the descriptors
 /// of an `EncryptedData`'s `KeyInfo`.
@@ -34,9 +36,29 @@ pub(super) enum Descriptor {
         /// The FIPS 203 ciphertext.
         ciphertext: Vec<u8>,
     },
+    /// Any other `EncryptedKey`, by the list the policy binds its key to.
+    /// The core takes the key directly once that list admits the element.
+    Transported(ReferenceList),
 }
 
 impl Descriptor {
+    /// The list naming what the key opens, if the element carries one.
+    fn references(&self) -> Option<&ReferenceList> {
+        match self {
+            Self::Derived(derived) => derived.reference_list.as_ref(),
+            Self::Transported(references) => Some(references),
+            Self::Agreement(_) | Self::Encapsulation { .. } => None,
+        }
+    }
+
+    /// The `EncryptedKey` element `node` under `policy`: an ML-KEM
+    /// encapsulation, or the list that binds its key; `None` for a key
+    /// nothing binds.
+    pub(super) fn encrypted_key(node: Node<'_, '_>, policy: &DecryptionPolicy) -> Option<Self> {
+        Self::encapsulation(node, policy)
+            .or_else(|| ReferenceList::binding_encrypted_key(node, policy).map(Self::Transported))
+    }
+
     /// The `DerivedKey` element `node` under `policy`.
     pub(super) fn derived(node: Node<'_, '_>, policy: &DecryptionPolicy) -> Option<Self> {
         DerivedKey::from_element(node, policy)
@@ -141,6 +163,41 @@ pub(super) unsafe fn octets<'k>(key: *mut XmlSecKey) -> Option<&'k [u8]> {
     }
 }
 
+/// Whether the source the read with `ctx` recorded lets `key` open `target`,
+/// the element being decrypted under `policy`: the core reads the list. A key
+/// that source did not yield, set by the caller or found by its name, is
+/// bound to nothing.
+///
+/// # Safety
+/// `ctx` is an initialized context; `key` a key; `target` a live node.
+pub(super) unsafe fn admits(
+    ctx: *const XmlSecKeyInfoCtx,
+    key: *mut XmlSecKey,
+    target: *mut XmlNode,
+    policy: &DecryptionPolicy,
+) -> bool {
+    // SAFETY: by the caller's contract; the slot is null or a recorded source.
+    let (source, octets) = unsafe { ((*ctx).reserved1.cast::<KeySource>().as_ref(), octets(key)) };
+    let Some(references) = source
+        .filter(|source| octets.is_some_and(|octets| source.yielded(octets)))
+        .and_then(|source| source.descriptor.references())
+        .filter(|_| policy.reference_list_association == ReferenceListAssociation::Required)
+    else {
+        return true;
+    };
+    // The references resolve in the element's own document; one that cannot
+    // be read names nothing.
+    let Some((_, target_node)) = nodes::tree_node(target) else {
+        return false;
+    };
+    xml_sec_libxml2::document::snapshot(target, policy).is_ok_and(|(document, _)| {
+        document.with_view(|view| {
+            view.node_of_external(ExternalNode::from(target_node))
+                .is_some_and(|target| references.admits(target, policy))
+        })
+    })
+}
+
 /// Makes `source` the one the read with `ctx` recorded, forgetting an
 /// earlier one; with none, the read records nothing.
 ///
@@ -194,7 +251,7 @@ pub(crate) unsafe fn take_encapsulation(
                 algorithm,
                 ciphertext,
             } => Some((algorithm, ciphertext)),
-            Descriptor::Derived(_) | Descriptor::Agreement(_) => None,
+            Descriptor::Derived(_) | Descriptor::Agreement(_) | Descriptor::Transported(_) => None,
         }
     }
 }

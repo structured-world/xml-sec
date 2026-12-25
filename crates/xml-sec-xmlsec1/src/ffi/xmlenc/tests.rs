@@ -1057,6 +1057,174 @@ fn an_encrypted_key_read_on_its_own_takes_the_operation_of_its_key_info() {
 }
 
 #[test]
+fn an_encrypted_key_read_on_its_own_takes_the_key_width_of_its_key_info() {
+    // An ML-KEM secret is 32 octets and the key it stands for is as wide as
+    // the KeyInfo context requires: read directly, the key is cut to that
+    // width as it is for an EncryptedKey in a KeyInfo. The requirements are
+    // borrowed for the call: a context reading the next key with another
+    // KeyInfo context does not keep them.
+    own_process();
+    // SAFETY: the library, a document, keys and contexts set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let doc = parsed(include_str!(
+            "../../../../../tests/fixtures/xmlenc/aleksey-xmlenc-01/enc-aes128gcm-kt-ml-kem-512.xml"
+        ));
+        let node = crate::ffi::xmltree::xmlSecFindNode(
+            xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()).cast(),
+            c"EncryptedKey".as_ptr().cast(),
+            c"http://www.w3.org/2001/04/xmlenc#".as_ptr().cast(),
+        );
+        assert!(!node.is_null());
+        let pem =
+            include_bytes!("../../../../../tests/fixtures/xmldsig/keys/ml-kem/ml-kem-512-key.pem");
+        for (bits, width) in [(128, 16), (0, 32)] {
+            let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+            (*ctx).mode = MODE_ENCRYPTED_KEY;
+            (*ctx).enc_key = crate::ffi::app::key_load_memory(
+                pem.as_ptr(),
+                pem.len(),
+                2, // xmlSecKeyDataFormatPem
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+            .cast();
+            let read = crate::ffi::keyinfo::xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+            (*read).operation = crate::ffi::transforms::OPERATION_DECRYPT;
+            (*read).key_req.key_id = symkeys::aes();
+            (*read).key_req.key_bits_size = bits;
+            let key = xmlSecKeyCreate();
+            assert_eq!(
+                encrypted_key::xmlSecEncCtxEncryptedKeyXmlRead(ctx, node.cast(), key, read),
+                0
+            );
+            let value = crate::ffi::keys::xmlSecKeyGetValue(key);
+            assert!(!value.is_null(), "{bits}");
+            let buffer = crate::ffi::keysdata::xmlSecKeyDataBinaryValueGetBuffer(value);
+            assert_eq!(xmlSecBufferGetSize(buffer), width, "{bits}");
+            assert!((*ctx).transform_ctx.parent_key_info_ctx.is_null());
+            crate::ffi::keys::xmlSecKeyDestroy(key);
+            crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(read);
+            xmlSecEncCtxDestroy(ctx);
+        }
+        xsFreeDoc(doc.cast());
+        shut_down();
+    }
+}
+
+/// What decrypting `doc` with a context over `mngr` yields under the library
+/// policy with `association`, `None` when it fails.
+///
+/// # Safety
+/// The library is initialized; `doc` and `mngr` are live.
+unsafe fn decrypted_associating(
+    doc: *mut crate::ffi::tree::XmlDoc,
+    mngr: *mut crate::ffi::keysmngr::XmlSecKeysMngr,
+    association: xml_sec::policy::ReferenceListAssociation,
+) -> Option<Vec<u8>> {
+    let mut pinned =
+        crate::ffi::policy::Pinned::current(here!("test")).expect("the library policy compiles");
+    std::sync::Arc::make_mut(&mut pinned.decryption).reference_list_association = association;
+    // SAFETY: by the caller's contract; a context created and released here.
+    unsafe {
+        let ctx = xmlSecEncCtxCreate(mngr);
+        // An EncryptedKey may name the key that wraps it by another.
+        (*ctx).key_info_read_ctx.max_encrypted_key_level = 2;
+        crate::ffi::transforms::ctx::pin_run(&raw mut (*ctx).transform_ctx, &pinned);
+        let result = xmlSecEncCtxDecryptToBuffer(
+            ctx,
+            xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
+        );
+        let plaintext = (!result.is_null()).then(|| {
+            std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result))
+                .to_vec()
+        });
+        xmlSecEncCtxDestroy(ctx);
+        plaintext
+    }
+}
+
+#[test]
+fn a_reference_list_binds_a_transported_key_only_under_a_policy_requiring_it() {
+    // XML Encryption 1.1 section 3.6: the list names what is encrypted under
+    // the key, data by DataReference and wrapped keys by KeyReference. A
+    // policy that requires the association refuses the key for anything
+    // else, at the content and at a wrapped key alike. libxmlsec1 skips the
+    // list, whatever it names.
+    use xml_sec::policy::ReferenceListAssociation::{Preferred, Required};
+    own_process();
+    let plaintext = b"listed";
+    // SAFETY: the library, documents, keys and contexts set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let (content, _) = encrypted(crate::ffi::transforms::ciphers::aes128_gcm(), plaintext);
+        // Every key is [`aes_key`], so each level wraps those octets.
+        let (wrapped, _) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x5a; 16]);
+        let mngr = xmlSecKeysMngrCreate();
+        assert_eq!(
+            crate::ffi::crypto::xmlSecCryptoAppDefaultKeysMngrInit(mngr.cast()),
+            0
+        );
+        let stored = aes_key();
+        assert_eq!(
+            crate::ffi::keys::xmlSecKeySetName(stored, c"kek".as_ptr().cast()),
+            0
+        );
+        assert_eq!(
+            crate::ffi::crypto::xmlSecCryptoAppDefaultKeysMngrAdoptKey(mngr.cast(), stored.cast()),
+            0
+        );
+        let key = |id: &str, key_info: &str, list: &str| {
+            format!(
+                "<EncryptedKey Id=\"{id}\"><EncryptionMethod \
+                 Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>\
+                 <ds:KeyInfo>{key_info}</ds:KeyInfo>\
+                 <CipherData><CipherValue>{wrapped}</CipherValue></CipherData>{list}</EncryptedKey>"
+            )
+        };
+        let list = |kind: &str, uri: &str| {
+            format!("<ReferenceList><{kind} URI=\"{uri}\"/></ReferenceList>")
+        };
+        let named = "<ds:KeyName>kek</ds:KeyName>";
+        let nested = |list: &str| key("outer", &key("inner", named, list), "");
+        for (key_info, allowed) in [
+            (key("k", named, ""), true),
+            (key("k", named, &list("DataReference", "#data")), true),
+            (key("k", named, &list("DataReference", "#other")), false),
+            (key("k", named, &list("KeyReference", "#data")), false),
+            (nested(""), true),
+            (nested(&list("KeyReference", "#outer")), true),
+            (nested(&list("KeyReference", "#other")), false),
+            (nested(&list("DataReference", "#data")), false),
+        ] {
+            let doc = parsed(&format!(
+                "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\" \
+                 xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" Id=\"data\">\
+                 <EncryptionMethod Algorithm=\"http://www.w3.org/2009/xmlenc11#aes128-gcm\"/>\
+                 <ds:KeyInfo>{key_info}</ds:KeyInfo>\
+                 <CipherData><CipherValue>{content}</CipherValue></CipherData></EncryptedData>"
+            ));
+            assert_eq!(
+                decrypted_associating(doc, mngr, Preferred).as_deref(),
+                Some(&plaintext[..]),
+                "{key_info}"
+            );
+            assert_eq!(
+                decrypted_associating(doc, mngr, Required).as_deref(),
+                allowed.then_some(&plaintext[..]),
+                "{key_info}"
+            );
+            xsFreeDoc(doc.cast());
+        }
+        xmlSecKeysMngrDestroy(mngr);
+        shut_down();
+    }
+}
+
+#[test]
 fn an_encrypted_key_that_yields_no_key_is_refused_or_passed_over() {
     // Several EncryptedKey elements may carry the key for different
     // recipients, so one that does not decrypt, or decrypts to nothing, is

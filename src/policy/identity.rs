@@ -8,9 +8,7 @@ use alloc::string::String;
 ///
 /// The trusted application (or `xml-sec-config`) assigns it when it publishes
 /// a compiled snapshot; it is audit metadata and never grants permission.
-/// Equal digests mean equal effective settings, whatever the revision. Compare
-/// digests of one build only: a build with another set of settings digests
-/// them differently.
+/// Equal digests mean equal effective settings, whatever the revision.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PolicyIdentity {
     profile: String,

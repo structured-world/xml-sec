@@ -1522,6 +1522,103 @@ fn pkcs12_signing_ignores_unrelated_ca_certificate() {
     assert!(candidate.leaf_certificate_der.is_none());
 }
 
+/// Asserts that `load`, given a limit on the external material and what
+/// earlier inputs already used of it, imports the PKCS#12 bundle within the
+/// limit less that use and refuses it one octet short.
+fn assert_pkcs12_import_counts_prior_material(
+    bundle: &[u8],
+    load: impl Fn(usize, usize) -> Result<(), CommandError>,
+) {
+    // The smallest limit that admits the bundle with nothing read before it.
+    let mut refused = bundle.len();
+    let mut admitted = bundle.len() * 64;
+    load(admitted, 0).expect("64 times its size admits the bundle");
+    while admitted - refused > 1 {
+        let limit = refused + (admitted - refused) / 2;
+        if load(limit, 0).is_ok() {
+            admitted = limit;
+        } else {
+            refused = limit;
+        }
+    }
+    let earlier = 1000;
+    load(admitted + earlier, earlier).expect("room for the bundle beside earlier material");
+    assert!(matches!(
+        load(admitted + earlier - 1, earlier),
+        Err(CommandError::KeyStore(key_manager::KeyStoreError::Policy(
+            _
+        )))
+    ));
+}
+
+#[test]
+fn pkcs12_imports_include_prior_external_material() {
+    // The octets an import decodes and copies stay live beside every key and
+    // certificate the operation read before, so both imports, of a signing
+    // and of a recipient key, are bounded by what those left.
+    let bundle = structured_base64::STANDARD
+        .decode(
+            include_str!("../../../../tests/fixtures/keys/pkcs12/rsa-key-unrelated-ca.p12.b64")
+                .trim()
+                .as_bytes(),
+        )
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("key.p12");
+    fs::write(&path, &bundle).unwrap();
+    let parsed = invocation(&[
+        "xmlsec1",
+        "decrypt",
+        "--pkcs12",
+        path.to_str().unwrap(),
+        "--pwd",
+        "secret",
+        "input.xml",
+    ]);
+    let option = parsed.values("pkcs12").next().unwrap();
+    assert_pkcs12_import_counts_prior_material(&bundle, |limit, earlier| {
+        let mut policy = SigningPolicy::default();
+        policy.resources.max_external_resource_total_bytes = limit;
+        let mut budget = ExternalMaterialBudget::new(limit);
+        budget.charge(earlier)?;
+        prepare_signing_key_candidate(
+            option,
+            SignatureAlgorithm::RsaSha256,
+            &policy,
+            Some(b"secret"),
+            &mut budget,
+            default_provider(),
+        )
+        .map(drop)
+    });
+    assert_pkcs12_import_counts_prior_material(&bundle, |limit, earlier| {
+        let mut policy = xml_sec::policy::DecryptionPolicy::default();
+        policy.resources.max_external_resource_total_bytes = limit;
+        let mut budget = ExternalMaterialBudget::new(limit);
+        budget.charge(earlier)?;
+        let command = DecryptCommand {
+            invocation: &parsed,
+            xml: "",
+            encrypted_data_id: None,
+            standalone: false,
+            id_attributes: &[],
+            xml_backend: XmlBackend::default(),
+            keys_of_either_kind: false,
+        };
+        load_pkcs12_recipient(
+            &command,
+            option,
+            &mut budget,
+            &mut KeyInventory::default(),
+            RecipientImportLimits {
+                policy: &policy,
+                remaining: &policy.resources,
+            },
+        )
+        .map(drop)
+    });
+}
+
 struct CountingVerificationKey {
     accepts: bool,
     calls: Rc<Cell<usize>>,

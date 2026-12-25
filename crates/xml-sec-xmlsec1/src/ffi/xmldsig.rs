@@ -94,7 +94,10 @@ pub(crate) const TRANSFORMCTX_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS: c_uint = 0x0
 /// keeps with a context lives in the reserved members of the write `KeyInfo`
 /// context's key requirements, which no reset or preference copy touches:
 /// `reserved1` owns the result buffer and `reserved2` the bytes the caller
-/// supplied. They are released before that context is finalized.
+/// supplied. They are released before that context is finalized. A caller may
+/// reset the member or copy preferences into it, but not initialize or
+/// finalize it apart from its `xmlSecDSigCtx`: that zeroes the slots, so what
+/// they own would leak and the supplied bytes be forgotten.
 #[repr(C)]
 pub(crate) struct XmlSecDSigCtx {
     pub(crate) user_data: *mut c_void,

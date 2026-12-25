@@ -2782,7 +2782,9 @@ pub struct DecryptionPolicy {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReferenceListAssociation {
     /// The key is not used: XML Encryption 1.1 sections 3.5.1, 3.5.2 and 3.6
-    /// define the list as the objects encrypted under the key.
+    /// define the list as the objects encrypted under the key. A caller that
+    /// recovers keys itself, as the C library does, asks
+    /// [`crate::xmlenc::ReferenceList::admits`].
     #[default]
     Required,
     /// The key is used when no key source the lists allow yields a key, or

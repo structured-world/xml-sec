@@ -325,8 +325,11 @@ between the two would be ambiguous. When no key decrypts, the error is that of t
 allow, unless that was only that no key is held for it. The order covers the key sources offered to
 the operation: the C library offers one key, from the first `KeyInfo` child that yields one, and reads
 no later child, listed or not. libxmlsec1 does the same, and reading a later listed child first
-would refuse content encrypted under the first key, which libxmlsec1 decrypts. `CarriedKeyName`
-binds under both values.
+would refuse content encrypted under the first key, which libxmlsec1 decrypts. Under `Required` the
+C library refuses that one key when the `ReferenceList` of the `EncryptedKey` or `DerivedKey` it came
+from does not name the `EncryptedData` or wrapped key being decrypted; a caller that recovers keys
+itself applies the same rule with `ReferenceList::binding_encrypted_key` and `ReferenceList::admits`.
+`CarriedKeyName` binds under both values.
 Wrong-width symmetric candidates are discarded before AES-CBC ambiguity checks because they cannot
 reach the selected primitive.
 Unknown key transport and wrap URIs fail closed before an application resolver is invoked.

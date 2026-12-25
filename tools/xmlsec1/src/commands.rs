@@ -1211,7 +1211,8 @@ fn pkcs12_signing_candidate(
         .and_then(|value| std::str::from_utf8(value).ok())
         .ok_or(key_manager::KeyStoreError::ProtectedContainer)?;
     let name = option.parameter.clone().unwrap_or_else(|| "pkcs12".into());
-    inventory.add_pkcs12(name.clone(), &bytes, password, resources)?;
+    let remaining = remaining_workspace(resources, material_budget, bytes.len())?;
+    inventory.add_pkcs12(name.clone(), &bytes, password, &remaining)?;
     let key = inventory.signing_key_with_provider(&name, algorithm, policy, provider)?;
     let imported = inventory
         .private_keys()
@@ -5137,7 +5138,8 @@ fn load_pkcs12_recipient(
         .and_then(|value| std::str::from_utf8(value).ok())
         .ok_or(key_manager::KeyStoreError::ProtectedContainer)?;
     let name = option.parameter.clone().unwrap_or_else(|| "pkcs12".into());
-    inventory.add_pkcs12(name, &bytes, password, limits.remaining)?;
+    let remaining = remaining_workspace(limits.remaining, budget, bytes.len())?;
+    inventory.add_pkcs12(name, &bytes, password, &remaining)?;
     let imported = inventory
         .private_keys()
         .first()

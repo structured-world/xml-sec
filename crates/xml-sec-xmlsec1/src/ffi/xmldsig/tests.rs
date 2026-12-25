@@ -1533,6 +1533,35 @@ unsafe fn add_resource(ctx: *mut XmlSecDSigCtx, key: &std::ffi::CStr, bytes: &[u
 }
 
 #[test]
+fn a_write_key_info_context_keeps_supplied_bytes_over_a_reset_and_a_copy() {
+    // The signature context keeps the bytes a caller supplied in its write
+    // KeyInfo context. Resetting that member or copying preferences into it,
+    // which callers do, neither forgets nor releases them.
+    own_process();
+    // SAFETY: the library and contexts set up and torn down here, on this
+    // thread alone.
+    unsafe {
+        assert_eq!(xmlSecInit(), 0);
+        let ctx = xmlSecDSigCtxCreate(std::ptr::null_mut());
+        add_resource(ctx, c"test:payload.bin", b"supplied");
+        let supplied = (*ctx).key_info_write_ctx.key_req.reserved2;
+        assert!(!supplied.is_null());
+        let write = &raw mut (*ctx).key_info_write_ctx;
+        crate::ffi::keyinfo::xmlSecKeyInfoCtxReset(write);
+        assert_eq!((*ctx).key_info_write_ctx.key_req.reserved2, supplied);
+        let preferences = crate::ffi::keyinfo::xmlSecKeyInfoCtxCreate(std::ptr::null_mut());
+        assert_eq!(
+            crate::ffi::keyinfo::xmlSecKeyInfoCtxCopyUserPref(write, preferences),
+            0
+        );
+        assert_eq!((*ctx).key_info_write_ctx.key_req.reserved2, supplied);
+        crate::ffi::keyinfo::xmlSecKeyInfoCtxDestroy(preferences);
+        xmlSecDSigCtxDestroy(ctx);
+        assert_eq!(xmlSecShutdown(), 0);
+    }
+}
+
+#[test]
 fn a_template_lists_its_references_and_signs_from_added_bytes() {
     // Each external Reference is listed under the key its XML Base resolves
     // it to, attributed to its element. Once their bytes are added nothing

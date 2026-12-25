@@ -215,8 +215,8 @@ unsafe fn names(
     // SAFETY: by the caller's contract; each next sibling is live.
     unsafe {
         // The ReferenceList names the data the key serves; the read passes
-        // it, as libxmlsec1 does, and the policy decides in the core whether
-        // it binds the decryption.
+        // it, as libxmlsec1 does, and the policy decides in the core, once
+        // the element to decrypt is known, whether it binds the decryption.
         if is(
             cur,
             strings::xmlSecNodeReferenceList.as_ptr(),
