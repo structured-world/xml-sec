@@ -32,9 +32,9 @@ pub(crate) enum Origin {
     Central,
     /// Google's mirror of Maven Central, for a run Central refuses.
     /// <https://storage-download.googleapis.com/maven-central/index.html>
-    /// It then supplies all Central would have: Maven, its plugins and the DSS
-    /// JARs, code this run executes. It is trusted with that as Central is; a
-    /// mirror of less could not carry the run.
+    /// It is trusted as Central is, by decision: it may supply Maven, its
+    /// plugins and the DSS JARs, all of them code this run executes. No step
+    /// tells afterwards which of the two an artifact came from, or needs to.
     Mirror,
 }
 
@@ -430,11 +430,10 @@ pub(crate) fn summarize(logs: &Path) -> Result<Vec<Value>, String> {
 
 /// Downloads and checks the Maven distribution of `release` once.
 ///
-/// The archive and its SHA-512 may both come from the mirror, and an unpacked
-/// Maven is reused whichever origin served it: the sum catches a damaged
-/// download, it does not vouch for the origin. Either origin is trusted with
-/// code this run executes, since the plugins and DSS JARs Maven downloads come
-/// from it as well.
+/// The SHA-512 catches a damaged download. It is no evidence of the origin and
+/// need not be: [`Origin::Mirror`] is trusted as Central is, so the archive and
+/// the sum may both come from it, and a Maven it served stays in use once
+/// Central answers again, as the plugins and JARs in the local repository do.
 fn bootstrap(corpus: &Corpus, release: &mut Release, logs: &Path) -> Result<(), String> {
     use sha2::Digest as _;
     let tools = tools(corpus);
@@ -590,7 +589,12 @@ fn probe_maven(corpus: &Corpus, release: &Release) -> Vec<std::ffi::OsString> {
         &"-B",
         // The address of the project's own `central` repository. A settings
         // file would replace the installation's, and a mirror in it would win
-        // over a user's mirror of every repository.
+        // over a user's mirror of every repository. The id stays `central` for
+        // the mirror too, or a user's mirror of `central` would not replace it.
+        // Credentials the settings hold for `central` do not follow: Maven
+        // 3.10 binds them to the origin https://repo.maven.apache.org and,
+        // unless the settings themselves name another, sends them nowhere
+        // else, even to an address that answers 401.
         &format!("-Dcentral.url={}", release.origin.base()),
         &"-f",
         &project.join("pom.xml"),

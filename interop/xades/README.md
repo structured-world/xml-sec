@@ -25,8 +25,14 @@ All validation runs are local; fixtures are never uploaded to online validators.
   mirror of it, and the logs of those downloads end in `-mirror`; an artifact Central lacks
   or a fault of the machine itself, such as a full disk, fails the run. Maven gets either
   address as the project's own `central` repository, so the Maven settings of the user and
-  the installation stay in force. What an earlier run left in `.tools/xades-dss` is reused,
-  whichever of the two served it.
+  the installation stay in force. Maven does not send the credentials those settings hold for
+  `central` to the mirror, unless they name its address: it binds them to Central's own.
+  Google's mirror is trusted as Maven Central is, by decision: either may supply Maven, its
+  plugins and the DSS JARs, all of them code the run executes. So what an earlier run left in
+  `.tools/xades-dss` is reused whichever of the two served it, also once Central answers
+  again. The SHA-512 checked when Maven is unpacked detects a damaged download; it is not
+  evidence of the origin. To run on Central alone, block the mirror's host and delete
+  `.tools/xades-dss` first.
   Expectations are in `dss-evidence/expectations.json` and
   `dss-investigation/*expectations.json`; CI compares fresh observations with them.
   Dependency trees, actual outputs and full reports are run artifacts, excluded from Git and the bundle.
