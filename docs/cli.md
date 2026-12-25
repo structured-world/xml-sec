@@ -449,6 +449,8 @@ before retained DER is deduplicated.
 Repeatable named private keys form one resolver: each nested `EncryptedKey` is
 matched to its own key, and duplicate keys for the same recipient fail as
 ambiguous instead of preventing distinct recipients from sharing an invocation.
+With several keys, each is read when decryption tries a recipient that asks for
+it, so the key of a recipient that is never tried is neither checked nor charged.
 Strict verification treats every selected public-key option as explicit
 configuration and fails on any load, certificate-resolution, or key-policy
 error. Only `--lax-key-search` may skip an unusable verification candidate.

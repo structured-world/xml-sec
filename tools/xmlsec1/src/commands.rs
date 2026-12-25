@@ -5276,11 +5276,10 @@ fn decrypt_with_private_keys(
     selected: SelectedPrivateKeys<'_>,
 ) -> Result<Vec<u8>, CommandError> {
     let lax_key_search = command.lax();
-    let SelectedPrivateKeys {
-        requested,
-        fallback,
-        alternatives,
-    } = selected;
+    let (ahead, on_demand, alternatives) = match selected {
+        SelectedPrivateKeys::Ahead(keys) => (keys, Vec::new(), false),
+        SelectedPrivateKeys::OnDemand { keys, alternatives } => (Vec::new(), keys, alternatives),
+    };
     let import_policy = policy.clone();
     let mut loader = RecipientKeyLoader {
         command,
@@ -5297,8 +5296,8 @@ fn decrypt_with_private_keys(
     let LoadedPrivateKeys {
         transports,
         encapsulations,
-    } = loader.load(&requested)?;
-    if transports.is_empty() && encapsulations.is_empty() && fallback.is_empty() {
+    } = loader.load(&ahead)?;
+    if transports.is_empty() && encapsulations.is_empty() && on_demand.is_empty() {
         return Err(loader
             .unreadable
             .unwrap_or_else(|| CommandError::Usage("no compatible RSA private key input".into())));
@@ -5306,24 +5305,19 @@ fn decrypt_with_private_keys(
     let resolver = NamedRecipientDecryptor {
         keys: transports,
         decapsulation_keys: encapsulations,
-        fallback: Some(FallbackRecipientKeys {
-            options: fallback,
-            loader: RefCell::new(loader),
-            loaded: OnceCell::new(),
-            refused: Cell::new(None),
-        }),
+        on_demand: Some(OnDemandRecipientKeys::new(on_demand, loader)),
         lax_key_search,
         unnamed_single_key_fallback: private_keys.len() == 1 && private_keys[0].parameter.is_none(),
     };
     let decrypted = command.decrypt(&resolver, policy);
-    let Some(fallback) = resolver.fallback else {
+    let Some(on_demand) = resolver.on_demand else {
         return decrypted;
     };
     decrypted.map_err(|error| {
-        if let Some(refused) = fallback.refused.into_inner() {
+        if let Some(refused) = on_demand.refused.into_inner() {
             return refused;
         }
-        match fallback.loader.into_inner().unreadable {
+        match on_demand.loader.into_inner().unreadable {
             // The unread key may be the one that was needed; the failure
             // itself may lie past any key, so neither hides the other.
             Some(unreadable) if !lax_key_search => CommandError::BesideUnreadableKey {
@@ -5409,29 +5403,89 @@ impl RecipientKeyLoader<'_> {
     }
 }
 
-/// The supplied keys no recipient names, read once decryption tries an ML-KEM
-/// recipient without a `KeyName` and no ML-KEM key lacks a name.
-struct FallbackRecipientKeys<'a> {
+/// The supplied keys of one name, or of none, read together: only then does a
+/// repeated name show.
+struct SameNameKeys<'a> {
+    name: Option<&'a str>,
     options: Vec<&'a crate::OptionValue>,
+    loaded: OnceCell<LoadedPrivateKeys>,
+}
+
+/// Supplied keys that are read, and charged to the limits of the operation,
+/// when decryption tries a recipient that asks for them. The library decides
+/// which recipients it tries, so a key of any other costs nothing and cannot
+/// stop the command.
+struct OnDemandRecipientKeys<'a> {
+    /// In the command-line order of each name's first key.
+    by_name: Vec<SameNameKeys<'a>>,
     loader: RefCell<RecipientKeyLoader<'a>>,
-    loaded: OnceCell<Vec<RecipientDecapsulationKey>>,
-    /// Why reading them ended the decryption.
+    /// Why reading a key ended the decryption.
     refused: Cell<Option<CommandError>>,
 }
 
-impl FallbackRecipientKeys<'_> {
-    fn decapsulation_keys(&self) -> Result<&[RecipientDecapsulationKey], XmlEncError> {
-        if let Some(keys) = self.loaded.get() {
-            return Ok(keys);
+impl<'a> OnDemandRecipientKeys<'a> {
+    fn new(options: Vec<&'a crate::OptionValue>, loader: RecipientKeyLoader<'a>) -> Self {
+        let mut by_name = Vec::<SameNameKeys<'a>>::new();
+        for option in options {
+            let name = option.parameter.as_deref();
+            match by_name.iter_mut().find(|keys| keys.name == name) {
+                Some(keys) => keys.options.push(option),
+                None => by_name.push(SameNameKeys {
+                    name,
+                    options: vec![option],
+                    loaded: OnceCell::new(),
+                }),
+            }
         }
-        match self.loader.borrow_mut().load(&self.options) {
-            // An RSA key among them opens nothing: its name was not asked for.
-            Ok(keys) => Ok(self.loaded.get_or_init(|| keys.encapsulations)),
+        Self {
+            by_name,
+            loader: RefCell::new(loader),
+            refused: Cell::new(None),
+        }
+    }
+
+    fn read<'k>(&self, keys: &'k SameNameKeys<'a>) -> Result<&'k LoadedPrivateKeys, XmlEncError> {
+        if let Some(loaded) = keys.loaded.get() {
+            return Ok(loaded);
+        }
+        match self.loader.borrow_mut().load(&keys.options) {
+            Ok(loaded) => Ok(keys.loaded.get_or_init(|| loaded)),
             Err(error) => {
                 self.refused.set(Some(error));
                 Err(XmlEncError::KeyResolverAborted)
             }
         }
+    }
+
+    /// The keys under `name`, or those without one.
+    fn named(&self, name: Option<&str>) -> Result<Option<&LoadedPrivateKeys>, XmlEncError> {
+        self.by_name
+            .iter()
+            .find(|keys| keys.name == name)
+            .map(|keys| self.read(keys))
+            .transpose()
+    }
+
+    /// The ML-KEM keys `descriptor` names. One without a name means the key
+    /// without one, and any key only when every ML-KEM key has a name.
+    fn encapsulations(
+        &self,
+        descriptor: &EncapsulationMechanism,
+    ) -> Result<Vec<&RecipientDecapsulationKey>, XmlEncError> {
+        let names = mechanism_key_names(descriptor).collect::<Vec<_>>();
+        if names.is_empty()
+            && let Some(unnamed) = self.named(None)?
+            && !unnamed.encapsulations.is_empty()
+        {
+            return Ok(unnamed.encapsulations.iter().collect());
+        }
+        let mut found = Vec::new();
+        for keys in &self.by_name {
+            if names.is_empty() || keys.name.is_some_and(|name| names.contains(&name)) {
+                found.extend(&self.read(keys)?.encapsulations);
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -5827,7 +5881,7 @@ impl DecryptionKeyResolver for CandidateSymmetricKeyDecryptor<'_> {
 struct NamedRecipientDecryptor<'a> {
     keys: Vec<RecipientPrivateKey>,
     decapsulation_keys: Vec<RecipientDecapsulationKey>,
-    fallback: Option<FallbackRecipientKeys<'a>>,
+    on_demand: Option<OnDemandRecipientKeys<'a>>,
     lax_key_search: bool,
     unnamed_single_key_fallback: bool,
 }
@@ -5873,7 +5927,7 @@ impl DecryptionKeyResolver for NamedRecipientDecryptor<'_> {
         };
         let mut resolved = Vec::new();
         let mut last_error = XmlEncError::KeyNotFound;
-        for key in self.applicable_keys(recipient) {
+        for key in self.applicable_keys(recipient)? {
             budget.consume(1)?;
             match key.inner.resolve_key_encryption_keys_with_policy(
                 provider,
@@ -5903,7 +5957,7 @@ impl DecryptionKeyResolver for NamedRecipientDecryptor<'_> {
             return Err(XmlEncError::KeyNotFound);
         };
         let mut last_error = None;
-        for key in self.applicable_keys(encrypted_key) {
+        for key in self.applicable_keys(encrypted_key)? {
             match key
                 .inner
                 .resolve_key(provider, algorithm, Some(encrypted_key))
@@ -5960,7 +6014,7 @@ impl DecryptionKeyResolver for NamedRecipientDecryptor<'_> {
         };
         let mut resolved = Vec::new();
         let mut last_error = None;
-        for key in self.applicable_keys(encrypted_key) {
+        for key in self.applicable_keys(encrypted_key)? {
             budget.consume(1)?;
             match key.inner.resolve_key_with_policy(
                 provider,
@@ -6004,23 +6058,18 @@ impl NamedRecipientDecryptor<'_> {
             }
             names.any(|name| Some(name) == key_name)
         };
-        let fallback = match &self.fallback {
-            Some(fallback)
-                if !has_unnamed_key && mechanism_key_names(descriptor).next().is_none() =>
-            {
-                fallback.decapsulation_keys()?
-            }
-            _ => &[],
+        let ahead = self.decapsulation_keys.iter().filter(|key| {
+            self.lax_key_search
+                || self.unnamed_single_key_fallback
+                || names_key(key.key_name.as_deref())
+        });
+        let on_demand = match &self.on_demand {
+            Some(keys) => keys.encapsulations(descriptor)?,
+            None => Vec::new(),
         };
         let mut resolved = Vec::new();
         let mut last_error = XmlEncError::KeyNotFound;
-        for key in self.decapsulation_keys.iter().chain(fallback) {
-            if !self.lax_key_search
-                && !self.unnamed_single_key_fallback
-                && !names_key(key.key_name.as_deref())
-            {
-                continue;
-            }
+        for key in ahead.chain(on_demand) {
             match resolve(&key.inner) {
                 Ok(mut keys) => resolved.append(&mut keys),
                 Err(
@@ -6042,12 +6091,21 @@ impl NamedRecipientDecryptor<'_> {
     fn applicable_keys<'a>(
         &'a self,
         encrypted_key: &'a EncryptedKey,
-    ) -> impl Iterator<Item = &'a RecipientPrivateKey> {
-        self.keys.iter().filter(|key| {
-            self.lax_key_search
-                || self.unnamed_single_key_fallback
-                || encrypted_key.key_name.as_deref() == key.key_name.as_deref()
-        })
+    ) -> Result<impl Iterator<Item = &'a RecipientPrivateKey>, XmlEncError> {
+        let name = encrypted_key.key_name.as_deref();
+        let on_demand = match &self.on_demand {
+            Some(keys) => keys.named(name)?,
+            None => None,
+        };
+        Ok(self
+            .keys
+            .iter()
+            .filter(move |key| {
+                self.lax_key_search
+                    || self.unnamed_single_key_fallback
+                    || name == key.key_name.as_deref()
+            })
+            .chain(on_demand.into_iter().flat_map(|keys| &keys.transports)))
     }
 }
 
@@ -7089,45 +7147,36 @@ impl RequestedPrivateKeys {
     ) -> Result<SelectedPrivateKeys<'a>, CommandError> {
         let sole_unnamed = matches!(candidates, [candidate] if candidate.parameter.is_none());
         if lax_key_search || sole_unnamed {
-            return Ok(candidates.to_vec().into());
+            return Ok(SelectedPrivateKeys::Ahead(candidates.to_vec()));
         }
-        let (requested, others) = candidates.iter().copied().partition::<Vec<_>, _>(|key| {
-            self.names.contains(&key.parameter) || (self.any && key.parameter.is_none())
-        });
-        let fallback = if self.any { others } else { Vec::new() };
-        if requested.is_empty() && fallback.is_empty() {
+        if !self.any
+            && !candidates
+                .iter()
+                .any(|key| self.names.contains(&key.parameter))
+        {
             return Err(CommandError::Usage(
                 "template requests unknown KeyName for supplied recipient private key".into(),
             ));
         }
-        Ok(SelectedPrivateKeys {
-            requested,
-            fallback,
+        Ok(SelectedPrivateKeys::OnDemand {
+            keys: candidates.to_vec(),
             alternatives: true,
         })
     }
 }
 
-/// The supplied private keys decryption may load, in the order to load them.
-struct SelectedPrivateKeys<'a> {
-    requested: Vec<&'a crate::OptionValue>,
-    /// Keys whose names no recipient asks for. They serve an ML-KEM recipient
-    /// without a `KeyName` only when no ML-KEM key lacks a name, and are not
-    /// read otherwise.
-    fallback: Vec<&'a crate::OptionValue>,
-    /// Whether each key can serve alone, beside an ML-KEM recipient: one that
-    /// cannot be read then stops decryption only when no other key works.
-    alternatives: bool,
-}
-
-impl<'a> From<Vec<&'a crate::OptionValue>> for SelectedPrivateKeys<'a> {
-    fn from(requested: Vec<&'a crate::OptionValue>) -> Self {
-        Self {
-            requested,
-            fallback: Vec::new(),
-            alternatives: false,
-        }
-    }
+/// The supplied private keys decryption may use, by when they are read.
+enum SelectedPrivateKeys<'a> {
+    /// Before decryption: every recipient may use each of them.
+    Ahead(Vec<&'a crate::OptionValue>),
+    /// When a recipient that asks for them is tried.
+    OnDemand {
+        keys: Vec<&'a crate::OptionValue>,
+        /// Whether each key can serve alone, beside an ML-KEM recipient: one
+        /// that cannot be read then stops decryption only when no other key
+        /// works.
+        alternatives: bool,
+    },
 }
 
 /// Which recipients of the selected data a private key can open.
@@ -7185,7 +7234,7 @@ impl PrivateKeyRecipients {
         };
         let sole_unnamed = matches!(candidates, [candidate] if candidate.parameter.is_none());
         if command.lax() || sole_unnamed {
-            return Ok(candidates.to_vec().into());
+            return Ok(SelectedPrivateKeys::Ahead(candidates.to_vec()));
         }
         let requested = match requested {
             Some(requested) => requested,
@@ -7196,7 +7245,7 @@ impl PrivateKeyRecipients {
                 command.id_attributes,
             )?,
         };
-        select_transport_private_keys(candidates, &requested.names).map(Into::into)
+        select_transport_private_keys(candidates, &requested.names)
     }
 }
 
@@ -7205,7 +7254,7 @@ impl PrivateKeyRecipients {
 fn select_transport_private_keys<'a>(
     candidates: &[&'a crate::OptionValue],
     recipient_names: &[Option<String>],
-) -> Result<Vec<&'a crate::OptionValue>, CommandError> {
+) -> Result<SelectedPrivateKeys<'a>, CommandError> {
     if recipient_names.is_empty() {
         let requested_names: [&str; 0] = [];
         let wrapped = candidates
@@ -7214,7 +7263,11 @@ fn select_transport_private_keys<'a>(
             .map(|candidate| (candidate, ()))
             .collect::<Vec<_>>();
         return named_candidate_search(&wrapped, &requested_names, false, true, "RSA private key")
-            .map(|selected| selected.into_iter().map(|(option, ())| option).collect());
+            .map(|selected| {
+                SelectedPrivateKeys::Ahead(
+                    selected.into_iter().map(|(option, ())| option).collect(),
+                )
+            });
     }
     let matching = candidates
         .iter()
@@ -7226,7 +7279,10 @@ fn select_transport_private_keys<'a>(
             "template requests unknown KeyName for supplied RSA private key".into(),
         ));
     }
-    Ok(matching)
+    Ok(SelectedPrivateKeys::OnDemand {
+        keys: matching,
+        alternatives: false,
+    })
 }
 
 /// Refuse two keys of one kind under the same name, or both without one: the

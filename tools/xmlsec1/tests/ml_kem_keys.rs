@@ -3503,26 +3503,60 @@ fn cli_reads_a_key_when_its_recipient_is_tried() {
     let (kem, missing) = (kem.as_os_str(), missing.as_os_str());
 
     let named = MixedRecipients::named(&keys.encapsulated, "ml-kem-768", "kem");
-    let listed_beside_unlisted = format!(
+    // With the key of the listed recipient, 64 more pass the candidate limit.
+    let mut failures = Vec::new();
+    for (case, unlisted, option) in [
+        (
+            "keys under names no recipient has",
+            keys.encapsulated.clone(),
+            "--pkcs8-der:extra",
+        ),
+        (
+            "keys without a name",
+            keys.encapsulated.clone(),
+            "--pkcs8-der",
+        ),
+        (
+            "keys of a named ML-KEM recipient",
+            MixedRecipients::named(&keys.encapsulated, "ml-kem-768", "other"),
+            "--pkcs8-der:other",
+        ),
+        (
+            "keys of a named RSA recipient",
+            MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", "other"),
+            "--privkey-pem:other",
+        ),
+    ] {
+        let key_info = format!(
+            "{}{}",
+            MixedRecipients::listed(&unlisted, Some("other")),
+            MixedRecipients::listed(&named, Some("data")),
+        );
+        let supplied = std::iter::once(("--pkcs8-der:kem", kem))
+            .chain(std::iter::repeat_n((option, missing), 64));
+        let output = decrypt_beside(&input, &keys.document(&key_info), "", supplied);
+        if !output.contains("<objects>mixed recipients") {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    // The same holds where every recipient takes an RSA key.
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let rsa_listed = |name, target| {
+        let recipient = MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", name);
+        MixedRecipients::listed(&recipient, Some(target))
+    };
+    let key_info = format!(
         "{}{}",
-        MixedRecipients::listed(&keys.encapsulated, Some("other")),
-        MixedRecipients::listed(&named, Some("data")),
+        rsa_listed("other", "other"),
+        rsa_listed("rsa", "data")
     );
-    let extra = (0..64)
-        .map(|index| format!("--pkcs8-der:extra{index}"))
-        .collect::<Vec<_>>();
-    let mut supplied = vec![("--pkcs8-der:kem", kem)];
-    supplied.extend(extra.iter().map(|option| (option.as_str(), missing)));
-    let output = decrypt_beside(
-        &input,
-        &keys.document(&listed_beside_unlisted),
-        "",
-        supplied,
-    );
-    assert!(
-        output.contains("<objects>mixed recipients"),
-        "{output:.200}"
-    );
+    let supplied = std::iter::once(("--privkey-pem:rsa", rsa.as_os_str()))
+        .chain(std::iter::repeat_n(("--privkey-pem:other", missing), 64));
+    let output = decrypt_beside(&input, &keys.document(&key_info), "", supplied);
+    if !output.contains("<objects>mixed recipients") {
+        failures.push(format!("RSA recipients only: {output:.200}"));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     // The plaintext is no element, so its replacement fails with the key found.
     let both = format!(

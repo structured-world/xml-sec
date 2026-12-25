@@ -2726,7 +2726,7 @@ fn recipient_resolver_bounds_applicable_private_keys_before_unwrap() {
             },
         ],
         decapsulation_keys: Vec::new(),
-        fallback: None,
+        on_demand: None,
         lax_key_search: true,
         unnamed_single_key_fallback: false,
     };

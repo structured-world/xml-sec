@@ -189,7 +189,10 @@ be accepted even when every cryptographic signature is valid.
   trust. Keep anchors, purpose, time, revocation and selected-key provenance explicit.
 - A complete CRL with a `removeFromCRL` entry is rejected: RFC 5280 section
   5.3.1 admits that reason in delta CRLs only. libxmlsec1 master reads such an
-  entry as a certificate that is not revoked.
+  entry as a certificate that is not revoked. An entry with a
+  `certificateIssuer` extension is rejected unless the extension is critical and
+  the CRL is indirect (RFC 5280 section 5.3.3); master compares its names in any
+  CRL.
 - SAML audience/recipient/replay and SOAP/XAdES application semantics remain
   caller responsibilities. The optional XAdES adapter currently delivers B-B,
   not complete timestamp or long-term validation levels.
