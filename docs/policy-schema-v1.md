@@ -334,11 +334,12 @@ relaxation before applying a replacement. See the [deployment runbook](deploymen
 
 ## Documents Across Builds
 
-Version 1 gains fields as the typed policy gains settings, without a new schema
-version. A build reads a document only if it knows every field in it: an older
-build refuses a field added later, because it cannot enforce the setting, and
-publishes nothing. A document that names only fields the older build knows is
-read by both.
+Version 1 gains fields and values as the typed policy gains settings, without a
+new schema version. A build reads a document only if it knows every field in it
+and every value those fields hold, such as a mode name or an algorithm URI: an
+older build refuses a field or a value added later, because it cannot enforce
+the setting, and publishes nothing. A document whose fields and values the older
+build all knows is read by both.
 
 `max_references` bounds the references of a signature. A build that knows
 `max_encryption_references` bounds an XML Encryption `ReferenceList` by that

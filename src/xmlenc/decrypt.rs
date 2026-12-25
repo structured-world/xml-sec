@@ -1422,24 +1422,26 @@ impl<'a> DecryptContext<'a> {
             )
         };
         match attempt(candidates.keys) {
-            Err(XmlEncError::AeadAuthenticationFailed) if candidates.withheld => {}
-            decided => return decided,
+            Err(CandidateFailure::NotDecrypted(XmlEncError::AeadAuthenticationFailed))
+                if candidates.withheld => {}
+            decided => return decided.map_err(CandidateFailure::into_error),
         }
         let keys = resolve_withheld_candidates(search)?;
         let Ok(keys) = compatible_decryption_key_candidates(algorithm, keys) else {
             return Err(XmlEncError::AeadAuthenticationFailed);
         };
         validate_decryption_key_candidates(algorithm, keys.len())?;
-        attempt(keys).map_err(|error| match error {
-            // The withheld key did not decrypt either, for a reason of its
-            // provider: the failure to report stays that of the key the lists
-            // allow. Any other error is the policy's or that of content this
-            // key did decrypt.
-            XmlEncError::Provider(_) => XmlEncError::AeadAuthenticationFailed,
-            error => error,
+        attempt(keys).map_err(|failure| match failure {
+            // No withheld key decrypted either: the failure to report stays
+            // that of the key the lists allow.
+            CandidateFailure::NotDecrypted(_) => XmlEncError::AeadAuthenticationFailed,
+            CandidateFailure::AfterDecryption(error) => error,
         })
     }
 
+    /// Decrypt with the first of `keys` whose content is accepted. When none
+    /// is, a failure of content a key did decrypt is reported over that of a
+    /// key that did not.
     fn decrypt_prepared_candidates<T>(
         &self,
         keys: Vec<crate::provider::RecoveredContentKey>,
@@ -1448,11 +1450,10 @@ impl<'a> DecryptContext<'a> {
         ciphertext: &[u8],
         operation: &DecryptionExecution,
         accept: &mut impl FnMut(DecryptedContent, &XmlParseWorkBudget) -> Result<T, XmlEncError>,
-    ) -> Result<T, XmlEncError> {
-        let mut last_error = None;
+    ) -> Result<T, CandidateFailure> {
+        let mut last_failure = CandidateFailure::NotDecrypted(XmlEncError::KeyNotFound);
         for key in keys {
-            let attempt = (|| {
-                validate_content_key_len(algorithm, key.key_len())?;
+            let decrypted = validate_content_key_len(algorithm, key.key_len()).and_then(|()| {
                 let result = key.decrypt(
                     self.provider,
                     algorithm,
@@ -1468,9 +1469,19 @@ impl<'a> DecryptContext<'a> {
                 // no outcome depends on the padding (XML Encryption 1.1
                 // section 6.1.2; draft-irtf-cfrg-rsa-guidance-10 section 7.3).
                 // https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-bleichenbacher-attack
-                let plaintext = result.map_err(|error| {
-                    map_data_decryption_error(algorithm, ciphertext.len(), error)
-                })?;
+                result
+                    .map_err(|error| map_data_decryption_error(algorithm, ciphertext.len(), error))
+            });
+            let plaintext = match decrypted {
+                Ok(plaintext) => plaintext,
+                Err(error) => {
+                    if let CandidateFailure::NotDecrypted(last) = &mut last_failure {
+                        *last = error;
+                    }
+                    continue;
+                }
+            };
+            let accepted = (|| {
                 validate_provider_plaintext_len(algorithm, ciphertext.len(), plaintext.len())?;
                 validate_plaintext_len(
                     plaintext.len(),
@@ -1484,12 +1495,12 @@ impl<'a> DecryptContext<'a> {
                 };
                 accept(content, &operation.budgets().xml_parse)
             })();
-            match attempt {
+            match accepted {
                 Ok(output) => return Ok(output),
-                Err(error) => last_error = Some(error),
+                Err(error) => last_failure = CandidateFailure::AfterDecryption(error),
             }
         }
-        Err(last_error.unwrap_or(XmlEncError::KeyNotFound))
+        Err(last_failure)
     }
 
     /// Parse an XML decryption input under the operation's XML input policy.
@@ -4043,6 +4054,23 @@ fn validate_plaintext_len(actual: usize, maximum: usize) -> Result<(), XmlEncErr
     }
 }
 
+/// Why no candidate key yielded the content. The stage tells whether a key was
+/// the content's; the error alone does not, since a provider fails in both.
+enum CandidateFailure {
+    /// No key decrypted the content.
+    NotDecrypted(XmlEncError),
+    /// A key decrypted the content and what it yielded was refused.
+    AfterDecryption(XmlEncError),
+}
+
+impl CandidateFailure {
+    fn into_error(self) -> XmlEncError {
+        match self {
+            Self::NotDecrypted(error) | Self::AfterDecryption(error) => error,
+        }
+    }
+}
+
 fn map_data_decryption_error(
     algorithm: DataEncryptionAlgorithm,
     ciphertext_len: usize,
@@ -5157,6 +5185,15 @@ mod tests {
                 .clone())
         }
 
+        fn decrypt_content_key(
+            &self,
+            algorithm: DataEncryptionAlgorithm,
+            key: &dyn crate::provider::ContentDecryptionKey,
+            ciphertext: &[u8],
+        ) -> Result<Vec<u8>, crate::provider::ProviderError> {
+            key.decrypt_with_provider(self, algorithm, ciphertext)
+        }
+
         fn wrap_key(
             &self,
             algorithm: KeyWrapAlgorithm,
@@ -6195,13 +6232,18 @@ mod tests {
         assert_ne!(wrong_key, XmlEncError::KeyNotFound.to_string());
     }
 
-    /// A content key whose execution domain refuses the work.
-    #[derive(Default)]
-    struct RefusingContentKey(crate::provider::ProviderBinding);
+    /// What the execution domain of a content key answers to the work.
+    type ContentWork = fn() -> Result<Vec<u8>, crate::provider::ProviderError>;
 
-    impl crate::provider::ContentDecryptionKey for RefusingContentKey {
+    /// A content key with a fixed answer.
+    struct FixedContentKey {
+        binding: crate::provider::ProviderBinding,
+        work: ContentWork,
+    }
+
+    impl crate::provider::ContentDecryptionKey for FixedContentKey {
         fn provider_binding(&self) -> &crate::provider::ProviderBinding {
-            &self.0
+            &self.binding
         }
 
         fn key_len(&self) -> usize {
@@ -6214,14 +6256,16 @@ mod tests {
             _algorithm: DataEncryptionAlgorithm,
             _ciphertext: &[u8],
         ) -> Result<Vec<u8>, crate::provider::ProviderError> {
-            Err(crate::provider::ProviderError::KeyNotExportable)
+            (self.work)()
         }
     }
 
-    /// Holds a wrong key for "listed" and a refusing one for any other.
-    struct WrongThenRefusing;
+    /// Holds for a recipient the key its `Id` describes: "wrong" does not
+    /// authenticate the content, "refusing" cannot run, and "truncating"
+    /// decrypts it but returns too little.
+    struct NamedContentKeys;
 
-    impl DecryptionKeyResolver for WrongThenRefusing {
+    impl DecryptionKeyResolver for NamedContentKeys {
         fn resolve_key(
             &self,
             _provider: &dyn crate::provider::CryptoProvider,
@@ -6242,41 +6286,82 @@ mod tests {
             policy.validate()?;
             let encrypted_key = encrypted_key.ok_or(XmlEncError::KeyNotFound)?;
             budget.consume(1)?;
-            Ok(vec![if encrypted_key.id.as_deref() == Some("listed") {
-                crate::provider::RecoveredContentKey::confirmed(vec![0x5a; 16])
-            } else {
-                crate::provider::RecoveredContentKey::opaque(
-                    Arc::new(RefusingContentKey::default()),
-                )
-            }])
+            let work: ContentWork = match encrypted_key.id.as_deref() {
+                Some("wrong") => || Err(crate::provider::ProviderError::AuthenticationFailed),
+                Some("refusing") => || Err(crate::provider::ProviderError::KeyNotExportable),
+                Some("truncating") => || Ok(Vec::new()),
+                _ => return Err(XmlEncError::KeyNotFound),
+            };
+            Ok(vec![crate::provider::RecoveredContentKey::opaque(
+                Arc::new(FixedContentKey {
+                    binding: crate::provider::ProviderBinding::default(),
+                    work,
+                }),
+            )])
         }
+    }
+
+    /// The failure of content whose recipients, each an `Id` and the URI its
+    /// list names, all fail under [`NamedContentKeys`].
+    fn failure_of_recipients(recipients: &[(&str, &str)]) -> XmlEncError {
+        let recipients = recipients
+            .iter()
+            .map(|(id, uri)| associated_encrypted_key(id, Some(uri), None))
+            .collect();
+        DecryptContext::new(&NamedContentKeys)
+            .provider(&PermissiveUnwrapProvider::default())
+            .policy(preferring_policy())
+            .decrypt_data(&encrypted_data_with_recipients(
+                &[0x59; 16],
+                recipients,
+                None,
+            ))
+            .expect_err("no recipient yields the content")
     }
 
     #[test]
     fn a_provider_failure_under_an_unlisted_key_does_not_replace_the_listed_failure() {
         // The key meant for the data failed to authenticate it; that a key
         // listed for other objects could not run says nothing about this data.
-        let listed = associated_encrypted_key("listed", Some("#target"), None);
-        let unlisted = associated_encrypted_key("unlisted", Some("#other"), None);
-        let decrypt = |recipients| {
-            DecryptContext::new(&WrongThenRefusing)
-                .policy(preferring_policy())
-                .decrypt_data(&encrypted_data_with_recipients(
-                    &[0x59; 16],
-                    recipients,
-                    None,
-                ))
-                .expect_err("no key decrypts")
-        };
         assert!(matches!(
-            decrypt(vec![unlisted.clone()]),
-            XmlEncError::Provider(_)
+            failure_of_recipients(&[("refusing", "#other")]),
+            XmlEncError::Provider(crate::provider::ProviderError::KeyNotExportable)
         ));
-        let error = decrypt(vec![listed, unlisted]);
+        let error = failure_of_recipients(&[("wrong", "#target"), ("refusing", "#other")]);
         assert!(
             matches!(error, XmlEncError::AeadAuthenticationFailed),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn a_failure_after_decryption_outlives_the_keys_that_do_not_decrypt() {
+        // The truncating key is the content's: what its provider returned for
+        // it is the fault, whichever pass offered it and whichever key that
+        // does not decrypt was tried before or after.
+        for recipients in [
+            &[("wrong", "#target"), ("truncating", "#other")][..],
+            &[
+                ("wrong", "#target"),
+                ("truncating", "#other"),
+                ("refusing", "#other"),
+            ],
+            &[("truncating", "#target"), ("wrong", "#target")],
+            &[
+                ("truncating", "#target"),
+                ("wrong", "#target"),
+                ("refusing", "#other"),
+            ],
+        ] {
+            let error = failure_of_recipients(recipients);
+            assert!(
+                matches!(
+                    error,
+                    XmlEncError::Provider(crate::provider::ProviderError::InvalidOutputSize { .. })
+                ),
+                "{recipients:?}: {error:?}"
+            );
+        }
     }
 
     #[test]
