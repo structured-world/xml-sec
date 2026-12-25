@@ -119,10 +119,16 @@ pub(crate) const FIELD_READS: [(&str, &str); 1] = [(
 /// library does, with the line that does: it is built once, not by its
 /// consumer, so a define changes no default of it; a certificate
 /// verification without a time of its own uses the library policy's
-/// verification time before the system clock; and the version check compares
+/// verification time before the system clock; the version check compares
 /// version numbers, while the struct layouts follow libxmlsec1 master, so it
-/// promises no binary compatibility.
-pub(crate) const DOC_EDITS: [(&str, &str); 22] = [
+/// promises no binary compatibility; and a signature context keeps state of
+/// its own in its write `KeyInfo` context, which the caller must not
+/// initialize or finalize.
+pub(crate) const DOC_EDITS: [(&str, &str); 23] = [
+    (
+        "    xmlSecKeyInfoCtx            keyInfoWriteCtx;  /**< the writing key context (not used for signature verification). */",
+        "    xmlSecKeyInfoCtx            keyInfoWriteCtx;  /**< the writing key context (not used for signature verification). Reset it or copy preferences into it, but never initialize or finalize it separately: it holds state this context owns. */",
+    ),
     (
         " * @brief Checks if the loaded library version is ABI compatible.",
         " * @brief Checks if the loaded library version has the caller's major version and is not older.",

@@ -1673,7 +1673,7 @@ unsafe fn content_key(ctx: &mut XmlSecEncCtx) -> Option<ContentKey> {
                 .map(|source| source.descriptor)
                 // The core declares no key establishment for a transported
                 // key: it takes one directly, admitted when it was read.
-                .filter(|descriptor| !matches!(descriptor, Descriptor::Transported(_))),
+                .filter(Descriptor::is_established),
         })
     }
 }

@@ -1225,6 +1225,100 @@ fn a_reference_list_binds_a_transported_key_only_under_a_policy_requiring_it() {
 }
 
 #[test]
+fn a_key_whose_source_cannot_be_read_opens_nothing_when_its_list_is_required() {
+    // The chain unwraps the outer key without projecting the document, so a
+    // policy that refuses to project the inner EncryptedKey leaves its list
+    // unread. Such a key is not one without a list: a policy that requires
+    // the association refuses it, one that does not still uses it.
+    use xml_sec::policy::ReferenceListAssociation::{Preferred, Required};
+    own_process();
+    // SAFETY: the library, a document, keys and contexts set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        let (wrapped, _) = encrypted(crate::ffi::transforms::ciphers::kw_aes128(), &[0x5a; 16]);
+        let mngr = xmlSecKeysMngrCreate();
+        assert_eq!(
+            crate::ffi::crypto::xmlSecCryptoAppDefaultKeysMngrInit(mngr.cast()),
+            0
+        );
+        let stored = aes_key();
+        assert_eq!(
+            crate::ffi::keys::xmlSecKeySetName(stored, c"kek".as_ptr().cast()),
+            0
+        );
+        assert_eq!(
+            crate::ffi::crypto::xmlSecCryptoAppDefaultKeysMngrAdoptKey(mngr.cast(), stored.cast()),
+            0
+        );
+        let method = "<EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>";
+        let data = format!("<CipherData><CipherValue>{wrapped}</CipherValue></CipherData>");
+        let doc = parsed(&format!(
+            "<EncryptedKey xmlns=\"http://www.w3.org/2001/04/xmlenc#\" \
+             xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" Id=\"outer\">{method}<ds:KeyInfo>\
+             <EncryptedKey>{method}<ds:KeyInfo><ds:KeyName>kek</ds:KeyName></ds:KeyInfo>{data}\
+             <ReferenceList><KeyReference URI=\"#other\"/></ReferenceList></EncryptedKey>\
+             </ds:KeyInfo>{data}</EncryptedKey>"
+        ));
+        for (association, opened) in [(Preferred, true), (Required, false)] {
+            let mut pinned = crate::ffi::policy::Pinned::current(here!("test"))
+                .expect("the library policy compiles");
+            let policy = std::sync::Arc::make_mut(&mut pinned.decryption);
+            policy.reference_list_association = association;
+            policy.resources.max_xml_nodes = 1;
+            let ctx = xmlSecEncCtxCreate(mngr);
+            (*ctx).mode = MODE_ENCRYPTED_KEY;
+            (*ctx).key_info_read_ctx.max_encrypted_key_level = 2;
+            crate::ffi::transforms::ctx::pin_run(&raw mut (*ctx).transform_ctx, &pinned);
+            let result = xmlSecEncCtxDecryptToBuffer(
+                ctx,
+                xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc.cast()),
+            );
+            assert_eq!(!result.is_null(), opened, "{association:?}");
+            xmlSecEncCtxDestroy(ctx);
+        }
+        xsFreeDoc(doc.cast());
+        xmlSecKeysMngrDestroy(mngr);
+        shut_down();
+    }
+}
+
+#[test]
+fn a_key_without_octets_is_passed_over_without_a_report() {
+    // Admission looks at the octets of every recovered key. An RSA or ML-KEM
+    // key has none, which is no failure: the application's callback hears
+    // nothing, and the key's own layout is not read as a buffer.
+    own_process();
+    // SAFETY: the library and keys set up and released here, on this thread.
+    unsafe {
+        start_up();
+        for pem in [
+            &include_bytes!("../../../../../tests/fixtures/keys/rsa/rsa-2048-key.pem")[..],
+            &include_bytes!("../../../../../tests/fixtures/xmldsig/keys/ml-kem/ml-kem-512-key.pem")
+                [..],
+        ] {
+            let key: *mut XmlSecKey = crate::ffi::app::key_load_memory(
+                pem.as_ptr(),
+                pem.len(),
+                2, // xmlSecKeyDataFormatPem
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+            .cast();
+            assert!(!key.is_null());
+            let (found, reasons) = reported(|| key_source::octets(key).is_some());
+            assert_eq!((found, reasons), (false, Vec::new()));
+            crate::ffi::keys::xmlSecKeyDestroy(key);
+        }
+        let key = aes_key();
+        assert_eq!(key_source::octets(key), Some(&[0x5a; 16][..]));
+        crate::ffi::keys::xmlSecKeyDestroy(key);
+        shut_down();
+    }
+}
+
+#[test]
 fn an_encrypted_key_that_yields_no_key_is_refused_or_passed_over() {
     // Several EncryptedKey elements may carry the key for different
     // recipients, so one that does not decrypt, or decrypts to nothing, is

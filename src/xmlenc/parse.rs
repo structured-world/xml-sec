@@ -391,6 +391,92 @@ impl EncryptedDataInspection {
             .as_ref()
             .map(|recipient| recipient.mechanism(&self.data))
     }
+
+    /// Whether `document` holds an ML-KEM `EncryptedKey` anywhere. A `KeyInfo`
+    /// reference may name one beside the encrypted data, so the whole document
+    /// counts; without one, no inspection is needed to choose a recipient.
+    #[must_use]
+    pub fn document_holds_encapsulation(document: &Document<'_>) -> bool {
+        document.descendants().any(is_encapsulation)
+    }
+
+    /// Whether one ML-KEM `EncryptedKey` is the only recipient in `document` a
+    /// private key can open. Beside another encapsulation or a key transport,
+    /// a private key may be for either, so its own kind decides.
+    #[must_use]
+    pub fn sole_private_key_recipient_is_encapsulation(document: &Document<'_>) -> bool {
+        let encapsulations = document
+            .descendants()
+            .filter(|node| is_encapsulation(*node));
+        encapsulations.take(2).count() == 1
+            && !document.descendants().any(|node| {
+                encrypted_key_method(node)
+                    .is_some_and(|uri| super::KeyTransportAlgorithm::from_uri(uri).is_ok())
+            })
+    }
+
+    /// Whether a symmetric key may open the `EncryptedData` element
+    /// `encrypted_data` without any ML-KEM recipient: the data names its
+    /// content key by a `KeyName`, or carries an `EncryptedKey` wrapped with a
+    /// symmetric key that no encapsulation inside it supplies.
+    ///
+    /// ```
+    /// use xml_sec::{XmlDomDocument, xmlenc::EncryptedDataInspection};
+    ///
+    /// let document = XmlDomDocument::parse(
+    ///     r#"<EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#">
+    ///     <KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#"><KeyName>content</KeyName></KeyInfo>
+    ///     </EncryptedData>"#,
+    /// )?;
+    /// let data = document.root_element();
+    /// assert!(EncryptedDataInspection::symmetric_key_may_open(data));
+    /// assert!(!EncryptedDataInspection::has_key_wrap_recipient(data));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn symmetric_key_may_open(encrypted_data: Node<'_, '_>) -> bool {
+        key_info_children(encrypted_data).any(|node| {
+            node.has_tag_name((XMLDSIG_NS, "KeyName"))
+                || is_key_wrap(node) && !node.descendants().any(is_encapsulation)
+        })
+    }
+
+    /// Whether the `EncryptedData` element `encrypted_data` carries an
+    /// `EncryptedKey` wrapped with a symmetric key, whatever supplies that key.
+    #[must_use]
+    pub fn has_key_wrap_recipient(encrypted_data: Node<'_, '_>) -> bool {
+        key_info_children(encrypted_data).any(is_key_wrap)
+    }
+}
+
+/// The children of the direct `KeyInfo` of `encrypted_data`.
+fn key_info_children<'a, 'input>(
+    encrypted_data: Node<'a, 'input>,
+) -> impl Iterator<Item = Node<'a, 'input>> {
+    encrypted_data
+        .children()
+        .filter(|node| node.has_tag_name((XMLDSIG_NS, "KeyInfo")))
+        .flat_map(Node::children)
+}
+
+/// An `EncryptedKey` transporting its key through ML-KEM.
+fn is_encapsulation(node: Node<'_, '_>) -> bool {
+    crate::key_establishment::encapsulation_algorithm(node).is_some()
+}
+
+/// An `EncryptedKey` wrapped with a symmetric key.
+fn is_key_wrap(node: Node<'_, '_>) -> bool {
+    encrypted_key_method(node).is_some_and(|uri| super::KeyWrapAlgorithm::from_uri(uri).is_ok())
+}
+
+/// The `EncryptionMethod` algorithm of an `EncryptedKey`.
+fn encrypted_key_method<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    if !node.has_tag_name((XMLENC_NS, "EncryptedKey")) {
+        return None;
+    }
+    node.children()
+        .find(|child| child.has_tag_name((XMLENC_NS, "EncryptionMethod")))?
+        .attribute("Algorithm")
 }
 
 /// Inspect recipient selection using the same source identities and association
@@ -3271,6 +3357,55 @@ mod tests {
                 .as_deref(),
             None
         );
+    }
+
+    #[test]
+    fn recipients_are_classified_by_the_kind_of_key_that_opens_them() {
+        // A caller holding one key decides from this which recipient it is
+        // for. An encapsulation inside a wrapped key supplies the wrapping
+        // key, so that recipient is not one for a symmetric key.
+        let key = |method: &str, inner: &str| {
+            format!(
+                r#"<EncryptedKey><EncryptionMethod Algorithm="{method}"/><ds:KeyInfo>{inner}</ds:KeyInfo></EncryptedKey>"#
+            )
+        };
+        let kem = key(
+            crate::provider::KeyEncapsulationAlgorithm::MlKem768.uri(),
+            "",
+        );
+        let wrap = |inner: &str| key("http://www.w3.org/2001/04/xmlenc#kw-aes128", inner);
+        let rsa = key("http://www.w3.org/2009/xmlenc11#rsa-oaep", "");
+        let name = "<ds:KeyName>content</ds:KeyName>";
+        // Key info; then: holds an encapsulation, it is the sole private-key
+        // recipient, a symmetric key may open the data, a key-wrap recipient.
+        for (key_info, expected) in [
+            (String::new(), [false, false, false, false]),
+            (name.to_owned(), [false, false, true, false]),
+            (kem.clone(), [true, true, false, false]),
+            (format!("{kem}{kem}"), [true, false, false, false]),
+            (format!("{kem}{rsa}"), [true, false, false, false]),
+            (rsa.clone(), [false, false, false, false]),
+            (format!("{kem}{name}"), [true, true, true, false]),
+            (wrap(name), [false, false, true, true]),
+            (wrap(&kem), [true, true, false, true]),
+            (format!("{}{kem}", wrap(name)), [true, true, true, true]),
+        ] {
+            let xml = format!(
+                r#"<EncryptedData xmlns="{XMLENC_NS}" xmlns:ds="{XMLDSIG_NS}"><ds:KeyInfo>{key_info}</ds:KeyInfo></EncryptedData>"#
+            );
+            let document = Document::parse(&xml).expect("well-formed");
+            let data = document.root_element();
+            assert_eq!(
+                [
+                    EncryptedDataInspection::document_holds_encapsulation(&document),
+                    EncryptedDataInspection::sole_private_key_recipient_is_encapsulation(&document),
+                    EncryptedDataInspection::symmetric_key_may_open(data),
+                    EncryptedDataInspection::has_key_wrap_recipient(data),
+                ],
+                expected,
+                "{key_info}"
+            );
+        }
     }
 
     #[test]

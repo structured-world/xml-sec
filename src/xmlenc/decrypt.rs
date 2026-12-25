@@ -3588,15 +3588,15 @@ impl super::ReferenceList {
         }
     }
 
-    /// The list that binds the key of the `EncryptedKey` element `node` under
-    /// `policy`, for a caller that recovers the key itself and then asks
-    /// [`Self::admits`]; `None` when nothing binds it: the element carries no
-    /// list, or the policy's
+    /// The list that binds the key the `EncryptedKey` or `DerivedKey` element
+    /// `node` yields under `policy`, for a caller that recovers the key itself
+    /// and then asks [`Self::admits`]; `None` when nothing binds it: the
+    /// element carries no list, or the policy's
     /// [`ReferenceListAssociation`](crate::policy::ReferenceListAssociation)
     /// does not require one to name what the key opens. A list that cannot be
     /// read within the policy's limits names nothing.
     #[must_use]
-    pub fn binding_encrypted_key(
+    pub fn binding_key_source(
         node: crate::xml::dom::Node<'_, '_>,
         policy: &crate::policy::DecryptionPolicy,
     ) -> Option<Self> {
@@ -3620,12 +3620,34 @@ impl super::ReferenceList {
     /// `EncryptedKey` or `EncryptedData` element of the document the
     /// references are resolved in: a `KeyReference` names the first, a
     /// `DataReference` the second. Always so when the policy does not require
-    /// the association.
+    /// the association. `id_attributes` are the ID attributes the caller's
+    /// decryption registers with [`DecryptContext::id_attributes`], so that a
+    /// reference names the same element to both.
+    ///
+    /// ```
+    /// use xml_sec::{IdAttributeRegistration, XmlDomDocument};
+    /// use xml_sec::{policy::DecryptionPolicy, xmlenc::ReferenceList};
+    ///
+    /// let document = XmlDomDocument::parse(
+    ///     r##"<r xmlns="http://www.w3.org/2001/04/xmlenc#"><EncryptedData Key="d"/>
+    ///     <EncryptedKey><ReferenceList><DataReference URI="#d"/></ReferenceList></EncryptedKey></r>"##,
+    /// )?;
+    /// let mut elements = document.root_element().children().filter(|node| node.is_element());
+    /// let (Some(data), Some(key)) = (elements.next(), elements.next()) else {
+    ///     return Ok(());
+    /// };
+    /// let policy = DecryptionPolicy::default();
+    /// let bound = ReferenceList::binding_key_source(key, &policy);
+    /// let ids = [IdAttributeRegistration::global("Key")];
+    /// assert!(bound.is_some_and(|list| list.admits(data, &policy, &ids)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn admits<'doc>(
         &self,
         target: crate::xml::dom::Node<'doc, 'doc>,
         policy: &crate::policy::DecryptionPolicy,
+        id_attributes: &[crate::IdAttributeRegistration],
     ) -> bool {
         if policy.reference_list_association != crate::policy::ReferenceListAssociation::Required {
             return true;
@@ -3635,8 +3657,11 @@ impl super::ReferenceList {
         } else {
             ReferenceKind::Data
         };
-        let resolver = crate::xmldsig::uri::UriReferenceResolver::new(target.document())
-            .with_same_document_id_semantics(policy.transforms.same_document_id_semantics);
+        let resolver = crate::xmldsig::uri::UriReferenceResolver::with_id_registrations(
+            target.document(),
+            id_attributes,
+        )
+        .with_same_document_id_semantics(policy.transforms.same_document_id_semantics);
         self.of_kind(kind)
             .iter()
             .any(|uri| resolver.same_document_reference_targets(uri, target.id()))
@@ -6066,28 +6091,54 @@ mod tests {
                     .expect("the element")
             };
             let source = element("source");
-            let bound = crate::xmlenc::ReferenceList::binding_encrypted_key(source, &required);
+            let bound = crate::xmlenc::ReferenceList::binding_key_source(source, &required);
             assert_eq!(bound.is_none(), list.is_empty(), "{list}");
             for (id, admitted) in [("data", data), ("key", key)] {
                 assert_eq!(
                     bound
                         .as_ref()
-                        .is_none_or(|bound| bound.admits(element(id), &required)),
+                        .is_none_or(|bound| bound.admits(element(id), &required, &[])),
                     admitted,
                     "{list} for {id}"
                 );
                 assert!(
-                    bound
-                        .as_ref()
-                        .is_none_or(|bound| bound.admits(element(id), &preferring_policy())),
+                    bound.as_ref().is_none_or(|bound| bound.admits(
+                        element(id),
+                        &preferring_policy(),
+                        &[]
+                    )),
                     "{list} for {id}"
                 );
             }
             assert_eq!(
-                crate::xmlenc::ReferenceList::binding_encrypted_key(source, &preferring_policy()),
+                crate::xmlenc::ReferenceList::binding_key_source(source, &preferring_policy()),
                 None
             );
         }
+    }
+
+    #[test]
+    fn a_recovered_key_opens_data_named_by_a_registered_id() {
+        // A caller that registers an ID attribute for its decryption asks the
+        // list with the same registrations: the reference names the data
+        // there too, and nothing without them.
+        let policy = crate::policy::DecryptionPolicy::default();
+        let xml = format!(
+            r##"<r xmlns="{XMLENC_NS}"><EncryptedData ExternalId="data"/><EncryptedKey><ReferenceList><DataReference URI="#data"/></ReferenceList></EncryptedKey></r>"##
+        );
+        let document = Document::parse(&xml).expect("well-formed");
+        let element = |name| {
+            document
+                .descendants()
+                .find(|node| node.has_tag_name((XMLENC_NS, name)))
+                .expect("the element")
+        };
+        let bound =
+            crate::xmlenc::ReferenceList::binding_key_source(element("EncryptedKey"), &policy)
+                .expect("the key carries a list");
+        let registered = [crate::IdAttributeRegistration::global("ExternalId")];
+        assert!(bound.admits(element("EncryptedData"), &policy, &registered));
+        assert!(!bound.admits(element("EncryptedData"), &policy, &[]));
     }
 
     #[test]

@@ -32,8 +32,8 @@ use xml_sec::{
     },
     xmlenc::{
         DataEncryptionAlgorithm, DecryptContext, DecryptedContent, DecryptionKeyResolver,
-        EncapsulationDecryptor, EncryptedDataBuilder, EncryptedDataType, EncryptedKey,
-        EncryptionMethod, EncryptionRecipient, KekDecryptor, KeyCandidateBudget,
+        EncapsulationDecryptor, EncryptedDataBuilder, EncryptedDataInspection, EncryptedDataType,
+        EncryptedKey, EncryptionMethod, EncryptionRecipient, KekDecryptor, KeyCandidateBudget,
         KeyTransportAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm, PrivateKeyDecryptor,
         RsaOaepParameters, XmlEncError, validate_encryption_recipient, validate_rsa_recipient_key,
     },
@@ -4804,52 +4804,6 @@ fn direct_encrypted_keys<'a, 'input>(key_info: Node<'a, 'input>) -> Vec<Node<'a,
         .collect()
 }
 
-/// Whether any direct `EncryptedKey` recipient wraps its key symmetrically.
-fn has_key_wrap_recipient(encrypted_data: Node<'_, '_>) -> bool {
-    encrypted_data
-        .children()
-        .filter(|node| node.has_tag_name((XMLDSIG_NS, "KeyInfo")))
-        .flat_map(Node::children)
-        .any(is_wrapped_key)
-}
-
-/// An `EncryptedKey` wrapped with a symmetric key.
-fn is_wrapped_key(node: Node<'_, '_>) -> bool {
-    encrypted_key_method(node).is_some_and(|uri| KeyWrapAlgorithm::from_uri(uri).is_ok())
-}
-
-/// Whether the only recipient of the document a private key can open is one
-/// ML-KEM `EncryptedKey`. Beside another, a private key may be of either kind,
-/// so it is loaded once and used as what it is.
-fn has_sole_kem_recipient(document: &Document<'_>) -> bool {
-    let encapsulations = document
-        .descendants()
-        .filter(|node| is_kem_encrypted_key(*node));
-    encapsulations.take(2).count() == 1
-        && !document.descendants().any(|node| {
-            encrypted_key_method(node)
-                .is_some_and(|uri| KeyTransportAlgorithm::from_uri(uri).is_ok())
-        })
-}
-
-/// Whether a direct `EncryptedKey` is wrapped with a symmetric key that no
-/// ML-KEM recipient inside it supplies.
-fn has_symmetric_recipient(encrypted_data: Node<'_, '_>) -> bool {
-    encrypted_data
-        .children()
-        .filter(|node| node.has_tag_name((XMLDSIG_NS, "KeyInfo")))
-        .flat_map(Node::children)
-        .any(|node| is_wrapped_key(node) && !node.descendants().any(is_kem_encrypted_key))
-}
-
-/// The `EncryptionMethod` algorithm of an `EncryptedKey`.
-fn encrypted_key_method<'a>(node: Node<'a, '_>) -> Option<&'a str> {
-    if !node.has_tag_name((XMLENC_NS, "EncryptedKey")) {
-        return None;
-    }
-    direct_child_element(node, XMLENC_NS, "EncryptionMethod")?.attribute("Algorithm")
-}
-
 /// One `decrypt` invocation's input document, selected data and backends.
 struct DecryptCommand<'a> {
     invocation: &'a Invocation,
@@ -5567,7 +5521,7 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
     let symmetric_names = SymmetricKeyNames::new(
         content_key_name.as_deref(),
         &recipient_key_names,
-        has_key_wrap_recipient(encrypted_data),
+        EncryptedDataInspection::has_key_wrap_recipient(encrypted_data),
     );
     let aes_keys = invocation
         .ordered_values(&["aes-key", "des-key"])
@@ -5587,16 +5541,15 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
     // References may nominate a sibling KeyInfo, not only a descendant of the
     // selected data. With no mechanism anywhere in this same-document-only
     // source domain, keep ordinary decryption free of extra model construction.
-    let has_kem_recipient = document.descendants().any(is_kem_encrypted_key);
+    let has_kem_recipient = EncryptedDataInspection::document_holds_encapsulation(&document);
     let several_keys = private_keys.len() > 1;
     // One key and one recipient it can be for: the inspection names the kind.
-    let sole_encapsulation = private_keys.len() == 1 && has_sole_kem_recipient(&document);
+    let sole_encapsulation = private_keys.len() == 1
+        && EncryptedDataInspection::sole_private_key_recipient_is_encapsulation(&document);
     // The supplied key, not the document, decides which recipient is used.
     let may_use_other_recipient = || {
         if has_key_store || !aes_keys.is_empty() {
-            // A symmetric key can be the content key the data names, or the
-            // key of a wrapped recipient, whatever else stands beside them.
-            content_key_name.is_some() || has_symmetric_recipient(encrypted_data)
+            EncryptedDataInspection::symmetric_key_may_open(encrypted_data)
         } else {
             !private_keys.is_empty() && !sole_encapsulation
         }

@@ -327,8 +327,10 @@ the operation: the C library offers one key, from the first `KeyInfo` child that
 no later child, listed or not. libxmlsec1 does the same, and reading a later listed child first
 would refuse content encrypted under the first key, which libxmlsec1 decrypts. Under `Required` the
 C library refuses that one key when the `ReferenceList` of the `EncryptedKey` or `DerivedKey` it came
-from does not name the `EncryptedData` or wrapped key being decrypted; a caller that recovers keys
-itself applies the same rule with `ReferenceList::binding_encrypted_key` and `ReferenceList::admits`.
+from does not name the `EncryptedData` or wrapped key being decrypted, or when the policy did not let
+that element be read, so its list is unknown. A caller that recovers keys itself applies the same rule
+with `ReferenceList::binding_key_source` and `ReferenceList::admits`, given the ID attributes its
+decryption registers.
 `CarriedKeyName` binds under both values.
 Wrong-width symmetric candidates are discarded before AES-CBC ambiguity checks because they cannot
 reach the selected primitive.
