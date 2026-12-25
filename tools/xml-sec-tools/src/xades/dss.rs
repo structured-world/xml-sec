@@ -593,6 +593,53 @@ fn probe_maven(corpus: &Corpus, release: &Release) -> Vec<std::ffi::OsString> {
     ])
 }
 
+/// Checks with the Maven of `release` that a user's mirror of every repository
+/// stays in force whichever origin the run downloads from. The mirror is an
+/// empty directory and so is the local repository, so Maven must fail, having
+/// asked that mirror and neither origin.
+fn check_user_mirror(corpus: &Corpus, release: &Release, logs: &Path) -> Result<(), String> {
+    let directory = logs.join("user-mirror");
+    let empty = directory.join("empty");
+    std::fs::create_dir_all(&empty).map_err(|error| error.to_string())?;
+    let settings = directory.join("settings.xml");
+    let text = format!(
+        "<settings><mirrors><mirror><id>user-mirror</id><url>file://{}</url>\
+         <mirrorOf>*</mirrorOf></mirror></mirrors></settings>",
+        empty.display()
+    );
+    std::fs::write(&settings, text).map_err(|error| error.to_string())?;
+    for origin in [Origin::Central, Origin::Mirror] {
+        let release = Release {
+            origin,
+            ..release.clone()
+        };
+        let mut command = probe_maven(corpus, &release);
+        let repository = directory.join(format!("{origin:?}-repository"));
+        command.extend(line(&[
+            &"-s",
+            &settings,
+            // Replaces the filled repository named before it.
+            &format!("-Dmaven.repo.local={}", repository.display()),
+            &release.dependency("tree"),
+        ]));
+        let log = directory.join(format!("{origin:?}"));
+        let run = corpus.command(&command, &log)?;
+        let output = String::from_utf8_lossy(&run.stdout);
+        let asked = |url: &str| output.contains(url.trim_end_matches('/'));
+        if run.success()
+            || !output.contains("Downloading from user-mirror:")
+            || asked(Origin::Central.base())
+            || asked(Origin::Mirror.base())
+        {
+            return Err(format!(
+                "Maven did not keep to the user's mirror: inspect {}",
+                log.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The command that runs the DSS probe `class` on `classpath` with
 /// `arguments`.
 pub(crate) fn java(
@@ -615,6 +662,7 @@ pub(crate) fn execute(corpus: &Corpus, logs: &Path) -> Result<(), String> {
         return Err("results already exist; select a fresh --results directory".into());
     }
     let Built { release, classpath } = build(corpus, logs)?;
+    check_user_mirror(corpus, &release, logs)?;
     let package = corpus.package();
     let cases: Value = serde_json::from_str(&xml::read(&package.join("cases.json"))?)
         .map_err(|error| error.to_string())?;
