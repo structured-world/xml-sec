@@ -32,6 +32,9 @@ pub(crate) enum Origin {
     Central,
     /// Google's mirror of Maven Central, for a run Central refuses.
     /// <https://storage-download.googleapis.com/maven-central/index.html>
+    /// It then supplies all Central would have: Maven, its plugins and the DSS
+    /// JARs, code this run executes. It is trusted with that as Central is; a
+    /// mirror of less could not carry the run.
     Mirror,
 }
 
@@ -262,6 +265,9 @@ fn undelivered(run: &super::process::Logged) -> bool {
     // `000` without an answer.
     match String::from_utf8_lossy(&run.stdout).trim() {
         "404" | "410" => false,
+        // 403 included: it refuses this address, as 429 does, and says nothing
+        // about the artifact. A network that forbids the mirror too refuses
+        // the request there, and the run ends.
         status if status.starts_with(['4', '5']) => true,
         // curl reports a full disk or a missing directory as 23, but some
         // builds, over HTTP/2, as the 56 of a broken connection: only the
@@ -523,6 +529,8 @@ fn run_maven(
         // Maven exits with 1 for every failure. It words a failed transfer as
         // `from/to id (URL)` and an artifact the repository lacks as
         // `in id (URL)`; its warnings name the URL too, but the run goes on.
+        // A full disk is a `FileSystemException` with the local path and no
+        // repository, so it is not taken for a refusal.
         let transfer = format!("from/to central ({}", origin.base().trim_end_matches('/'));
         let refused = String::from_utf8_lossy(&run.stdout)
             .lines()
