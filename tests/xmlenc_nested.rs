@@ -138,7 +138,12 @@ fn private_key_recipients_follow_nesting_and_references() {
     let wire = format!(
         "<root xmlns:x='{X}' xmlns:d='{D}'>{}{}{}</root>",
         data(&format!(
-            "<d:KeyName>content</d:KeyName>{}{}{}<d:RetrievalMethod URI='#detached'/>",
+            "<d:KeyName>content</d:KeyName>{}{}{}{}<d:RetrievalMethod URI='#detached'/>",
+            key(&format!(
+                "<d:KeyInfo>{}</d:KeyInfo>",
+                transport("", "below an unsupported method", "")
+            ))
+            .replacen(&format!("{X}kw-aes128"), "urn:unsupported:wrap", 1),
             key(&format!(
                 "<d:KeyInfo>{}</d:KeyInfo>",
                 transport("", "nested", "")
@@ -1285,7 +1290,9 @@ fn a_nested_key_listed_for_another_key_unwraps_only_when_lists_are_preferred() {
         .unwrap();
     let parsed = parse_encrypted_data(&encrypted.encrypted_data_xml).unwrap();
     let resolver = KekDecryptor::new(root);
-    for nested in [unlisted.clone(), format!("{unusable}{unlisted}")] {
+    // A list naming only data says of a key what one naming another key does.
+    let data_only = unlisted.replace("x:KeyReference", "x:DataReference");
+    for nested in [unlisted.clone(), data_only, format!("{unusable}{unlisted}")] {
         let outer = key("<d:KeyInfo/>")
             .replace("<x:EncryptedKey>", "<x:EncryptedKey Id='outer'>")
             .replace(&placeholder, &wrapped(&intermediate, &content))

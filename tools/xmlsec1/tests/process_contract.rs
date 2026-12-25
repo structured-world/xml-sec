@@ -512,6 +512,75 @@ fn decrypt_selects_an_rsa_key_named_by_a_nested_recipient() {
     }
 }
 
+#[test]
+fn decrypt_reads_no_key_named_below_an_unsupported_key_method() {
+    // Nothing unwraps the outer key of the first recipient, so the key its
+    // nested recipient names cannot serve. Reading it would let a file that is
+    // absent stop the recipient that decrypts.
+    let directory = tempfile::tempdir().unwrap();
+    let content = [3; 16];
+    let public = pem::parse(include_str!(
+        "../../../tests/fixtures/keys/rsa/rsa-2048-pubkey.pem"
+    ))
+    .unwrap();
+    let transported = default_provider()
+        .transport_key(
+            &xml_sec::provider::RustCryptoRsaPublicKey::from_spki_der(public.contents()).unwrap(),
+            &xml_sec::xmlenc::RsaOaepParameters::legacy(),
+            &content,
+        )
+        .unwrap();
+    let recipient = |method: &str, key_info: &str| {
+        format!(
+            "<xenc:EncryptedKey><xenc:EncryptionMethod Algorithm='{method}'/><ds:KeyInfo>{key_info}</ds:KeyInfo><xenc:CipherData><xenc:CipherValue>{}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey>",
+            base64(&transported)
+        )
+    };
+    let oaep = "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p";
+    let keys = format!(
+        "<ds:KeyInfo xmlns:ds='http://www.w3.org/2000/09/xmldsig#'>{}{}</ds:KeyInfo>",
+        recipient(
+            "urn:unsupported:wrap",
+            &recipient(oaep, "<ds:KeyName>absent</ds:KeyName>")
+        ),
+        recipient(oaep, "<ds:KeyName>mine</ds:KeyName>"),
+    );
+    let generated = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+        .direct_key(content)
+        .encrypt_xml("<secret>direct RSA recipient</secret>")
+        .unwrap();
+    let input = directory.path().join("input.xml");
+    fs::write(
+        &input,
+        format!(
+            "<root>{}</root>",
+            generated.encrypted_data_xml.replacen(
+                "<xenc:CipherData>",
+                &format!("{keys}<xenc:CipherData>"),
+                1
+            )
+        ),
+    )
+    .unwrap();
+    let output = Command::new(binary())
+        .arg("decrypt")
+        .arg("--privkey-pem:absent")
+        .arg(directory.path().join("absent.pem"))
+        .arg("--privkey-pem:mine")
+        .arg(project_root().join("tests/fixtures/keys/rsa/rsa-2048-key.pem"))
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("<secret>direct RSA recipient</secret>")
+    );
+}
+
 fn project_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

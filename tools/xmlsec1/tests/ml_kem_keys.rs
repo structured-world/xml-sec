@@ -2471,6 +2471,43 @@ fn cli_skips_unrelated_nested_recipients(
     }
 }
 
+/// Nothing unwraps a key of an unknown method, so the KEM recipient nested in
+/// it is no second recipient beside the usable one.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn cli_skips_a_recipient_below_an_unsupported_method(
+    xml: &str,
+    input: &std::path::Path,
+    key: &std::path::Path,
+) {
+    let key_start = xml.find("<x:EncryptedKey>").unwrap();
+    let unusable = xml[key_start..xml.rfind("</x:EncryptedKey>").unwrap()].replacen(
+        "http://www.w3.org/2001/04/xmlenc#kw-aes256",
+        "urn:unsupported:wrap",
+        1,
+    );
+    std::fs::write(
+        input,
+        format!(
+            "{}{unusable}</x:EncryptedKey>{}",
+            &xml[..key_start],
+            &xml[key_start..]
+        ),
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_xmlsec1"))
+        .args(["decrypt", "--pkcs8-der"])
+        .arg(key)
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"nested KEM plaintext");
+}
+
 /// A lone KEM recipient whose list names other data is selected, as
 /// libxmlsec1 skips the list. Where the data names its content key, an
 /// explicit key of that name decrypts without that recipient; without a name
@@ -2569,6 +2606,7 @@ fn cli_selects_nested_kem_recipient(
     );
     assert_eq!(output.stdout, b"nested KEM plaintext");
     cli_skips_unrelated_nested_recipients(xml, &input, &key);
+    cli_skips_a_recipient_below_an_unsupported_method(xml, &input, &key);
     cli_uses_an_unlisted_nested_recipient(xml, directory.path(), &key, content_key);
 }
 

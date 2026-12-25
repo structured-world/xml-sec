@@ -1137,6 +1137,15 @@ impl EncryptionKeySources {
     }
 }
 
+impl EncryptedKey {
+    /// Whether a key its nested sources yield can open it: they supply a
+    /// key-encryption key, which only a key-wrap method takes. Decryption
+    /// reaches nothing nested in a key of any other method.
+    pub(super) fn is_unwrapped_by_its_sources(&self) -> bool {
+        KeyWrapAlgorithm::from_uri(&self.encryption_method.algorithm).is_ok()
+    }
+}
+
 /// References associated with an `EncryptedKey`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceList {
@@ -1184,8 +1193,9 @@ impl EncryptedData {
     /// The recipients a private key opens, those nested in a wrapped key
     /// included, since theirs is the key that opens it. Recipients whose
     /// `CarriedKeyName` rules them out for this data are left out: decryption
-    /// never tries them. A `ReferenceList` is not consulted, as the policy
-    /// decides what it means.
+    /// never tries them. So are recipients nested in a key this build does not
+    /// unwrap. A `ReferenceList` is not consulted, as the policy decides what
+    /// it means.
     ///
     /// A caller holding several private keys can load only those the
     /// recipients name. Parsing resolves same-document `KeyInfo` references,
@@ -1220,8 +1230,14 @@ impl EncryptedData {
             .filter(|key| self.accepts_carried_key_name(key))
             .collect::<Vec<_>>();
         while let Some(key) = pending.pop() {
-            if KeyTransportAlgorithm::from_uri(&key.encryption_method.algorithm).is_ok() {
-                recipients.push(PrivateKeyRecipient::Transport(key));
+            if key.sources.is_empty() {
+                if KeyTransportAlgorithm::from_uri(&key.encryption_method.algorithm).is_ok() {
+                    recipients.push(PrivateKeyRecipient::Transport(key));
+                }
+                continue;
+            }
+            if !key.is_unwrapped_by_its_sources() {
+                continue;
             }
             recipients.extend(
                 key.sources

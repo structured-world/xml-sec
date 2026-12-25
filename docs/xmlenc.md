@@ -49,9 +49,11 @@ encryption; it must not preserve an unexecuted mechanism while wrapping with an
 ordinary AES key. CLI KEM encryption uses a content-key mechanism instead.
 `inspect_encrypted_data_node_with_context` retains an immutable descriptor graph
 and exposes the sole applicable KEM recipient using decryption's `DataReference`,
-`CarriedKeyName` and nested `KeyReference` predicates. Under
-`ReferenceListAssociation::Preferred` a recipient the lists exclude is selected when the
-lists allow no KEM recipient at its level. A key source of another kind beside it, or a
+`CarriedKeyName` and nested `KeyReference` predicates. The inspection holds no key, so
+the recipient it reports is not the list of what decryption can try. Under
+`ReferenceListAssociation::Preferred` a recipient the lists exclude is selected only when the
+lists allow no KEM recipient at its level; a caller that may hold the key of the excluded one
+decrypts through a resolver that can offer both. A key source of another kind beside it, or a
 missing `CarriedKeyName`, does not hide it, because the holder of a KEM key reaches it. A
 caller that holds a key of another kind uses that key instead of the selected recipient. When
 `requires_document_context()` is false, its `data()` can be reused by `decrypt_data`
@@ -309,6 +311,7 @@ requirement. Explicit
 `ReferenceList/DataReference` and `CarriedKeyName`
 metadata restricts an embedded key to the referenced `EncryptedData` or matching `ds:KeyName`.
 Association metadata may be omitted, but an explicit contradiction is skipped rather than tried.
+A `ReferenceList` that names only keys excludes data, and one that names only data excludes keys.
 `DecryptionPolicy::reference_list_association` relaxes that for the `ReferenceList` of an
 `EncryptedKey` or `DerivedKey` alone. `Required`, the default, holds a key to its list, as XML
 Encryption 1.1 sections 3.5.1, 3.5.2 and 3.6 define it: the objects encrypted under the key.

@@ -1430,7 +1430,14 @@ impl<'a> DecryptContext<'a> {
             return Err(XmlEncError::AeadAuthenticationFailed);
         };
         validate_decryption_key_candidates(algorithm, keys.len())?;
-        attempt(keys)
+        attempt(keys).map_err(|error| match error {
+            // The withheld key did not decrypt either, for a reason of its
+            // provider: the failure to report stays that of the key the lists
+            // allow. Any other error is the policy's or that of content this
+            // key did decrypt.
+            XmlEncError::Provider(_) => XmlEncError::AeadAuthenticationFailed,
+            error => error,
+        })
     }
 
     fn decrypt_prepared_candidates<T>(
@@ -3486,6 +3493,7 @@ impl EncapsulationSelection<'_> {
                 let source = take_key_document(&mut document, key)?;
                 if !pass.takes(key.reference_list.as_ref(), target, kind)
                     || (level.parent.is_none() && !self.data.accepts_carried_key_name(key))
+                    || !key.is_unwrapped_by_its_sources()
                 {
                     continue;
                 }
@@ -3547,13 +3555,14 @@ fn reference_list_applies_to_target(
     let Some(references) = references else {
         return true;
     };
+    // XMLEnc 1.1 §3.6: the list names the data and the keys encrypted under
+    // the key, so one naming only the other kind excludes the target. A list
+    // that names nothing is refused before any key source is resolved.
+    // https://www.w3.org/TR/2013/REC-xmlenc-core1-20130411/#sec-ReferenceList
     let uris = match kind {
         ReferenceKind::Data => &references.data_references,
         ReferenceKind::Key => &references.key_references,
     };
-    if uris.is_empty() {
-        return true;
-    }
     for uri in uris {
         if target.matches(uri) {
             return true;
@@ -6184,6 +6193,138 @@ mod tests {
         let wrong_key = failure(|| Ok(vec![0x5a; 16]));
         assert_ne!(wrong_key, width(2).to_string());
         assert_ne!(wrong_key, XmlEncError::KeyNotFound.to_string());
+    }
+
+    /// A content key whose execution domain refuses the work.
+    #[derive(Default)]
+    struct RefusingContentKey(crate::provider::ProviderBinding);
+
+    impl crate::provider::ContentDecryptionKey for RefusingContentKey {
+        fn provider_binding(&self) -> &crate::provider::ProviderBinding {
+            &self.0
+        }
+
+        fn key_len(&self) -> usize {
+            16
+        }
+
+        fn decrypt_with_provider(
+            &self,
+            _provider: &dyn crate::provider::CryptoProvider,
+            _algorithm: DataEncryptionAlgorithm,
+            _ciphertext: &[u8],
+        ) -> Result<Vec<u8>, crate::provider::ProviderError> {
+            Err(crate::provider::ProviderError::KeyNotExportable)
+        }
+    }
+
+    /// Holds a wrong key for "listed" and a refusing one for any other.
+    struct WrongThenRefusing;
+
+    impl DecryptionKeyResolver for WrongThenRefusing {
+        fn resolve_key(
+            &self,
+            _provider: &dyn crate::provider::CryptoProvider,
+            _algorithm: DataEncryptionAlgorithm,
+            _encrypted_key: Option<&EncryptedKey>,
+        ) -> Result<Vec<u8>, XmlEncError> {
+            Err(XmlEncError::KeyNotFound)
+        }
+
+        fn resolve_content_keys_with_policy(
+            &self,
+            _provider: &dyn crate::provider::CryptoProvider,
+            _algorithm: DataEncryptionAlgorithm,
+            encrypted_key: Option<&EncryptedKey>,
+            policy: &crate::policy::DecryptionPolicy,
+            budget: &mut KeyCandidateBudget,
+        ) -> Result<Vec<crate::provider::RecoveredContentKey>, XmlEncError> {
+            policy.validate()?;
+            let encrypted_key = encrypted_key.ok_or(XmlEncError::KeyNotFound)?;
+            budget.consume(1)?;
+            Ok(vec![if encrypted_key.id.as_deref() == Some("listed") {
+                crate::provider::RecoveredContentKey::confirmed(vec![0x5a; 16])
+            } else {
+                crate::provider::RecoveredContentKey::opaque(
+                    Arc::new(RefusingContentKey::default()),
+                )
+            }])
+        }
+    }
+
+    #[test]
+    fn a_provider_failure_under_an_unlisted_key_does_not_replace_the_listed_failure() {
+        // The key meant for the data failed to authenticate it; that a key
+        // listed for other objects could not run says nothing about this data.
+        let listed = associated_encrypted_key("listed", Some("#target"), None);
+        let unlisted = associated_encrypted_key("unlisted", Some("#other"), None);
+        let decrypt = |recipients| {
+            DecryptContext::new(&WrongThenRefusing)
+                .policy(preferring_policy())
+                .decrypt_data(&encrypted_data_with_recipients(
+                    &[0x59; 16],
+                    recipients,
+                    None,
+                ))
+                .expect_err("no key decrypts")
+        };
+        assert!(matches!(
+            decrypt(vec![unlisted.clone()]),
+            XmlEncError::Provider(_)
+        ));
+        let error = decrypt(vec![listed, unlisted]);
+        assert!(
+            matches!(error, XmlEncError::AeadAuthenticationFailed),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_list_naming_only_keys_does_not_offer_its_key_for_data() {
+        // XML Encryption 1.1 section 3.6: the list names what is encrypted
+        // under the key. One naming only keys excludes the data, so its key is
+        // no candidate beside the valid one, which would make AES-CBC
+        // ambiguous.
+        let correct = vec![0x5b_u8; 16];
+        let resolver = OrderedRecipientResolver {
+            wrong: vec![0x5c; 16],
+            correct: correct.clone(),
+        };
+        let algorithm = DataEncryptionAlgorithm::Aes128Cbc;
+        let mut keys_only = associated_encrypted_key("first", None, None);
+        keys_only.reference_list = Some(crate::xmlenc::ReferenceList {
+            data_references: Vec::new(),
+            key_references: vec!["#wrapped".into()],
+        });
+        let mut encrypted = encrypted_data_with_recipients(
+            &correct,
+            vec![
+                keys_only,
+                associated_encrypted_key("second", Some("#target"), None),
+            ],
+            None,
+        );
+        encrypted.encryption_method.algorithm = algorithm.uri().into();
+        encrypted.cipher_data = CipherData::Value {
+            value: crate::base64::encode(
+                &crate::provider::default_provider()
+                    .encrypt_data(algorithm, &correct, b"payload")
+                    .expect("test encryption must succeed"),
+            ),
+        };
+        for policy in [
+            crate::policy::DecryptionPolicy::default(),
+            preferring_policy(),
+        ] {
+            assert_eq!(
+                DecryptContext::new(&resolver)
+                    .policy(policy)
+                    .decrypt_data(&encrypted)
+                    .expect("the key listed for the data decrypts")
+                    .output,
+                DecryptedContent::Bytes(b"payload".to_vec())
+            );
+        }
     }
 
     #[test]
