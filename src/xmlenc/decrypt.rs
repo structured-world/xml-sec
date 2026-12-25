@@ -6192,7 +6192,7 @@ mod tests {
         // is recorded and its key never worked with.
         let key = vec![0x5b_u8; 16];
         let mut refused = associated_encrypted_key("refused", None, None);
-        refused.encryption_method.algorithm = KeyTransportAlgorithm::RsaPkcs1v15.uri().into();
+        refused.encryption_method.algorithm = KeyTransportAlgorithm::RsaOaepMgf1p.uri().into();
         let encrypted = encrypted_data_with_recipients(
             &key,
             vec![refused, associated_encrypted_key("permitted", None, None)],
@@ -6203,6 +6203,10 @@ mod tests {
             key,
         };
         let decrypted = DecryptContext::new(&resolver)
+            .policy(crate::policy::DecryptionPolicy {
+                key_transport_algorithms: Some([KeyTransportAlgorithm::RsaOaep11].into()),
+                ..crate::policy::DecryptionPolicy::default()
+            })
             .decrypt_data(&encrypted)
             .expect("the permitted recipient decrypts");
         assert_eq!(
@@ -6215,7 +6219,7 @@ mod tests {
                 decision,
                 crate::policy::PolicyDecision::Rejected(
                     crate::policy::PolicyViolation::Algorithm { algorithm, .. }
-                ) if algorithm == KeyTransportAlgorithm::RsaPkcs1v15.uri()
+                ) if algorithm == KeyTransportAlgorithm::RsaOaepMgf1p.uri()
             )),
             "{:?}",
             decrypted.policy
