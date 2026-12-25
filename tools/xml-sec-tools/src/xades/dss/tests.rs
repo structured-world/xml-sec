@@ -109,8 +109,26 @@ fn attempt(
     use std::io::{BufRead as _, Write as _};
     let server = std::net::TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/artifact", server.local_addr()?);
+    // A curl that did not start never connects: the wait for it is bounded, so
+    // the test fails then instead of hanging.
+    let patience = std::time::Duration::from_secs(10);
+    server.set_nonblocking(true)?;
     let answer = std::thread::spawn(move || -> std::io::Result<()> {
-        let (mut stream, _) = server.accept()?;
+        let started = std::time::Instant::now();
+        let mut stream = loop {
+            match server.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && started.elapsed() < patience =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(patience))?;
         let request = std::io::BufReader::new(stream.try_clone()?);
         for line in request.lines() {
             if line?.is_empty() {
@@ -124,7 +142,10 @@ fn attempt(
     // A proxy of the person running the tests has no way to this server.
     command.extend(["--noproxy".into(), "*".into()]);
     let outcome = transfer(&corpus, &command, &directory.join("log"));
-    answer.join().map_err(|_| "the server panicked")??;
+    answer
+        .join()
+        .map_err(|_| "the server panicked")?
+        .map_err(|error| format!("the server met no request: {error}; curl: {outcome:?}"))?;
     Ok(outcome)
 }
 
@@ -137,6 +158,9 @@ fn a_download_central_refuses_or_breaks_off_goes_to_the_mirror()
         "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\ncut",
         "",
+        // Answers that are not valid HTTP.
+        "HTTP/1.1 200 OK\r\nContent-Length: none\r\nConnection: close\r\n\r\nbody",
+        "not an HTTP answer\r\n\r\n",
     ] {
         let outcome = attempt(directory.path(), response, &directory.path().join("out"))?;
         assert!(

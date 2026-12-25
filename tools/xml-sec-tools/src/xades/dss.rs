@@ -260,11 +260,15 @@ fn undelivered(run: &super::process::Logged) -> bool {
         // builds, over HTTP/2, as the 56 of a broken connection: only the
         // message tells the two apart.
         _ if String::from_utf8_lossy(&run.stderr).contains("writing output") => false,
-        // Name resolution, connection, HTTP/2 framing, partial file, timeout,
-        // TLS handshake, empty reply, send, receive, HTTP/2 stream.
+        // Every exit code an HTTPS download can owe to the other side: an
+        // answer that is not HTTP (1) or not parseable (8), name resolution,
+        // connection, HTTP/2 framing, partial file, timeout, TLS handshake,
+        // empty reply, send, receive, transfer encoding, HTTP/2 stream,
+        // HTTP/3, QUIC. A certificate this machine does not trust (60) is no
+        // reason to go elsewhere: it ends the run.
         _ => matches!(
             run.code,
-            Some(6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92)
+            Some(1 | 6 | 7 | 8 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 61 | 92 | 95 | 96)
         ),
     }
 }
