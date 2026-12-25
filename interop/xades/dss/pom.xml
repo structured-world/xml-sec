@@ -4,8 +4,16 @@
   <!-- `xml-sec-tools xades` passes the current DSS and slf4j releases as
        dss.version and slf4j.version, and calls the dependency plugin by its
        current release, which it records with the others; the compiler is
-       the one the current Maven binds to the compile phase. -->
+       the one the current Maven binds to the compile phase. It passes the
+       address of Maven Central, or of the mirror standing in for it, as
+       central.url; a mirror in the user's own settings still replaces it. -->
   <properties><maven.compiler.release>17</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+  <repositories>
+    <repository><id>central</id><url>${central.url}</url><snapshots><enabled>false</enabled></snapshots></repository>
+  </repositories>
+  <pluginRepositories>
+    <pluginRepository><id>central</id><url>${central.url}</url><snapshots><enabled>false</enabled></snapshots></pluginRepository>
+  </pluginRepositories>
   <dependencies>
     <dependency><groupId>eu.europa.ec.joinup.sd-dss</groupId><artifactId>dss-xades</artifactId><version>${dss.version}</version></dependency>
     <dependency><groupId>eu.europa.ec.joinup.sd-dss</groupId><artifactId>dss-validation</artifactId><version>${dss.version}</version></dependency>

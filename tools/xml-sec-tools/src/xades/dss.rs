@@ -182,7 +182,17 @@ pub(crate) fn fetch(origin: Origin, path: &str, output: &Path) -> Vec<std::ffi::
         Origin::Central => ("6", "120"),
         Origin::Mirror => ("9", "520"),
     };
-    let url = format!("{}{path}", origin.base());
+    curl(
+        &format!("{}{path}", origin.base()),
+        retries,
+        ceiling,
+        output,
+    )
+}
+
+/// `curl` arguments that fetch `url` into `output`, retrying any error up to
+/// `retries` times within `ceiling` seconds, and print the HTTP status.
+fn curl(url: &str, retries: &str, ceiling: &str, output: &Path) -> Vec<std::ffi::OsString> {
     line(&[
         &"curl",
         &"--fail",
@@ -197,6 +207,8 @@ pub(crate) fn fetch(origin: Origin, path: &str, output: &Path) -> Vec<std::ffi::
         &"--retry-all-errors",
         &"--retry-max-time",
         &ceiling,
+        &"--write-out",
+        &"%{http_code}",
         &"--output",
         &output,
         &url,
@@ -214,19 +226,47 @@ fn download(
     name: &str,
 ) -> Result<(), String> {
     from_either_origin(origin, |origin| {
-        let log = origin.log(logs, name);
-        let run = corpus
-            .command(&fetch(origin, path, output), &log)
-            .map_err(Failure::Other)?;
-        if run.success() {
-            Ok(())
-        } else {
-            Err(Failure::Transfer(format!(
-                "download failed: inspect {}",
-                log.display()
-            )))
-        }
+        transfer(
+            corpus,
+            &fetch(origin, path, output),
+            &origin.log(logs, name),
+        )
     })
+}
+
+/// Runs the `curl` command `fetch`, logged in `log`, and tells why it failed.
+fn transfer(corpus: &Corpus, fetch: &[std::ffi::OsString], log: &Path) -> Result<(), Failure> {
+    let run = corpus.command(fetch, log).map_err(Failure::Other)?;
+    if run.success() {
+        return Ok(());
+    }
+    let failed = format!("download failed: inspect {}", log.display());
+    Err(if undelivered(&run) {
+        Failure::Transfer(failed)
+    } else {
+        Failure::Other(failed)
+    })
+}
+
+/// Whether the origin is why the `curl` command `run` failed: it refused the
+/// request, was out of reach or broke the transfer off. An artifact it lacks
+/// and a fault of this machine are failures another origin cannot answer.
+fn undelivered(run: &super::process::Logged) -> bool {
+    // The status of the last attempt; `000` without an answer.
+    match String::from_utf8_lossy(&run.stdout).trim() {
+        "404" | "410" => false,
+        status if status.starts_with(['4', '5']) => true,
+        // curl reports a full disk or a missing directory as 23, but some
+        // builds, over HTTP/2, as the 56 of a broken connection: only the
+        // message tells the two apart.
+        _ if String::from_utf8_lossy(&run.stderr).contains("writing output") => false,
+        // Name resolution, connection, HTTP/2 framing, partial file, timeout,
+        // TLS handshake, empty reply, send, receive, HTTP/2 stream.
+        _ => matches!(
+            run.code,
+            Some(6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92)
+        ),
+    }
 }
 
 /// The current DSS, Maven 3, slf4j and dependency-plugin releases, their
@@ -377,6 +417,12 @@ pub(crate) fn summarize(logs: &Path) -> Result<Vec<Value>, String> {
 }
 
 /// Downloads and checks the Maven distribution of `release` once.
+///
+/// The archive and its SHA-512 may both come from the mirror, and an unpacked
+/// Maven is reused whichever origin served it: the sum catches a damaged
+/// download, it does not vouch for the origin. Either origin is trusted with
+/// code this run executes, since the plugins and DSS JARs Maven downloads come
+/// from it as well.
 fn bootstrap(corpus: &Corpus, release: &mut Release, logs: &Path) -> Result<(), String> {
     use sha2::Digest as _;
     let tools = tools(corpus);
@@ -525,13 +571,13 @@ fn unpack_arguments(
 /// against.
 fn probe_maven(corpus: &Corpus, release: &Release) -> Vec<std::ffi::OsString> {
     let project = corpus.package().join("dss");
-    let mut command = line(&[&maven(corpus, &release.maven), &"-B"]);
-    if release.origin == Origin::Mirror {
-        // As global settings: the user's own proxies and mirrors stay in
-        // force and win over these.
-        command.extend(line(&[&"-gs", &project.join("mirror-settings.xml")]));
-    }
-    command.extend(line(&[
+    line(&[
+        &maven(corpus, &release.maven),
+        &"-B",
+        // The address of the project's own `central` repository. A settings
+        // file would replace the installation's, and a mirror in it would win
+        // over a user's mirror of every repository.
+        &format!("-Dcentral.url={}", release.origin.base()),
         &"-f",
         &project.join("pom.xml"),
         &format!(
@@ -540,8 +586,7 @@ fn probe_maven(corpus: &Corpus, release: &Release) -> Vec<std::ffi::OsString> {
         ),
         &format!("-Ddss.version={}", release.dss),
         &format!("-Dslf4j.version={}", release.slf4j),
-    ]));
-    command
+    ])
 }
 
 /// The command that runs the DSS probe `class` on `classpath` with

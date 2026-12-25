@@ -22,9 +22,11 @@ All validation runs are local; fixtures are never uploaded to online validators.
   slf4j binding and the dependency plugin it calls, in `versions.json` of its DSS build
   directory; nothing in the repository fixes them. When a transfer from Maven Central fails,
   as it does for a rate-limited CI address, the rest of the run downloads from Google's
-  mirror of it (`dss/mirror-settings.xml`, below the user's own Maven settings), and the
-  logs of those downloads end in `-mirror`; an artifact Central lacks fails the run. What an
-  earlier run left in `.tools/xades-dss` is reused, whichever of the two served it.
+  mirror of it, and the logs of those downloads end in `-mirror`; an artifact Central lacks
+  or a fault of the machine itself, such as a full disk, fails the run. Maven gets either
+  address as the project's own `central` repository, so the Maven settings of the user and
+  the installation stay in force. What an earlier run left in `.tools/xades-dss` is reused,
+  whichever of the two served it.
   Expectations are in `dss-evidence/expectations.json` and
   `dss-investigation/*expectations.json`; CI compares fresh observations with them.
   Dependency trees, actual outputs and full reports are run artifacts, excluded from Git and the bundle.

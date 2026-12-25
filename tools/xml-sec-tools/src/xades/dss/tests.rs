@@ -1,6 +1,6 @@
 use super::{
-    Failure, Origin, Release, fetch, from_either_origin, newest_release_of, probe_maven,
-    unpack_arguments,
+    Failure, Origin, Release, curl, fetch, from_either_origin, newest_release_of, probe_maven,
+    transfer, unpack_arguments,
 };
 
 #[test]
@@ -62,12 +62,12 @@ fn a_run_both_origins_refuse_reports_both() {
 fn maven_downloads_from_the_origin_of_the_run() -> Result<(), Box<dyn std::error::Error>> {
     // Maven fetches the dependencies itself: switching only the metadata
     // downloads would leave it asking the origin that refused them. The
-    // settings are global ones, since user ones would replace the proxies and
-    // mirrors of the person running it; they keep the block on plain HTTP of
-    // the installation's settings they stand in for.
+    // origin once came in a settings file of ours, which replaced the
+    // installation's settings and took precedence over a user's mirror of
+    // every repository: it is the project's own repository address instead,
+    // which any mirror configured for `central` or `*` still replaces.
     let corpus = crate::xades::Corpus::from_env();
-    let settings = corpus.package().join("dss/mirror-settings.xml");
-    let passes_settings = |origin| {
+    for origin in [Origin::Central, Origin::Mirror] {
         let release = Release {
             origin,
             dss: "6.5.2".into(),
@@ -75,22 +75,118 @@ fn maven_downloads_from_the_origin_of_the_run() -> Result<(), Box<dyn std::error
             slf4j: "2.0.17".into(),
             dependency_plugin: "3.9.0".into(),
         };
-        probe_maven(&corpus, &release)
-            .windows(2)
-            .any(|pair| pair[0] == "-gs" && pair[1] == settings.as_os_str())
-    };
-    assert!(passes_settings(Origin::Mirror));
-    assert!(!passes_settings(Origin::Central));
-    let text = std::fs::read_to_string(&settings)?;
-    let document = crate::xades::xml::parse(&text, "Maven settings")?;
-    let value = |name: &str| -> Vec<String> {
-        crate::xades::xml::below(document.root_element(), name, None)
-            .filter_map(|node| node.text().map(str::to_owned))
-            .collect()
-    };
-    assert_eq!(value("url"), [Origin::Mirror.base(), "http://0.0.0.0/"]);
-    assert_eq!(value("mirrorOf"), ["central", "external:http:*"]);
-    assert_eq!(value("blocked"), ["true"]);
+        let command = probe_maven(&corpus, &release);
+        let address = format!("-Dcentral.url={}", origin.base());
+        assert!(
+            command.iter().any(|arg| *arg == *address),
+            "{origin:?}: {command:?}"
+        );
+        for settings in ["-s", "--settings", "-gs", "--global-settings"] {
+            assert!(!command.iter().any(|arg| arg == settings), "{command:?}");
+        }
+    }
+    let text = std::fs::read_to_string(corpus.package().join("dss/pom.xml"))?;
+    let document = crate::xades::xml::parse(&text, "Maven project")?;
+    for list in ["repository", "pluginRepository"] {
+        let declared: Vec<_> = crate::xades::xml::below(document.root_element(), list, None)
+            .map(|repository| {
+                ["id", "url"].map(|name| crate::xades::xml::text_at(repository, &[name]))
+            })
+            .collect();
+        let expected = ["central", "${central.url}"].map(|value| Some(value.to_owned()));
+        assert_eq!(declared, [expected], "{list}");
+    }
+    Ok(())
+}
+
+/// The outcome of one real `curl` attempt into `output` against a local
+/// server that answers one request with `response`.
+fn attempt(
+    directory: &std::path::Path,
+    response: &'static str,
+    output: &std::path::Path,
+) -> Result<Result<(), Failure>, Box<dyn std::error::Error>> {
+    use std::io::{BufRead as _, Write as _};
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/artifact", server.local_addr()?);
+    let answer = std::thread::spawn(move || -> std::io::Result<()> {
+        let (mut stream, _) = server.accept()?;
+        let request = std::io::BufReader::new(stream.try_clone()?);
+        for line in request.lines() {
+            if line?.is_empty() {
+                break;
+            }
+        }
+        stream.write_all(response.as_bytes())
+    });
+    let corpus = crate::xades::Corpus::from_env();
+    let mut command = curl(&url, "0", "0", output);
+    // A proxy of the person running the tests has no way to this server.
+    command.extend(["--noproxy".into(), "*".into()]);
+    let outcome = transfer(&corpus, &command, &directory.join("log"));
+    answer.join().map_err(|_| "the server panicked")??;
+    Ok(outcome)
+}
+
+#[test]
+fn a_download_central_refuses_or_breaks_off_goes_to_the_mirror()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    for response in [
+        "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\ncut",
+        "",
+    ] {
+        let outcome = attempt(directory.path(), response, &directory.path().join("out"))?;
+        assert!(
+            matches!(outcome, Err(Failure::Transfer(_))),
+            "{response:?}: {outcome:?}"
+        );
+    }
+    // Nothing listens on a port whose listener is gone.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let mut command = curl(
+        &format!("http://{closed}/artifact"),
+        "0",
+        "0",
+        &directory.path().join("out"),
+    );
+    command.extend(["--noproxy".into(), "*".into()]);
+    let corpus = crate::xades::Corpus::from_env();
+    let outcome = transfer(&corpus, &command, &directory.path().join("log"));
+    assert!(matches!(outcome, Err(Failure::Transfer(_))), "{outcome:?}");
+    Ok(())
+}
+
+#[test]
+fn an_artifact_central_lacks_ends_the_run() -> Result<(), Box<dyn std::error::Error>> {
+    // Any failed download once moved the run to the mirror, which could then
+    // serve a file Central does not publish.
+    let directory = tempfile::tempdir()?;
+    for response in [
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ] {
+        let outcome = attempt(directory.path(), response, &directory.path().join("out"))?;
+        assert!(
+            matches!(outcome, Err(Failure::Other(_))),
+            "{response:?}: {outcome:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_download_that_cannot_be_written_ends_the_run() -> Result<(), Box<dyn std::error::Error>> {
+    // A fault of this machine was once reported as a refusal of Maven Central.
+    let directory = tempfile::tempdir()?;
+    let outcome = attempt(
+        directory.path(),
+        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody",
+        &directory.path().join("missing/out"),
+    )?;
+    assert!(matches!(outcome, Err(Failure::Other(_))), "{outcome:?}");
     Ok(())
 }
 

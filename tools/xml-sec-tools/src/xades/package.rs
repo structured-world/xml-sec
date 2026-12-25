@@ -14,13 +14,12 @@ const NOTICES: [&str; 2] = ["LICENSE", "LICENSE-THIRD-PARTY"];
 const COMMIT: &str = "COMMIT";
 
 /// Maintained corpus files outside the per-case directories.
-const DOCUMENTS: [&str; 25] = [
+const DOCUMENTS: [&str; 24] = [
     ".gitattributes",
     "README.md",
     "PROVENANCE.md",
     "SHA256SUMS",
     "cases.json",
-    "dss/mirror-settings.xml",
     "dss/pom.xml",
     "dss/src/main/java/Probe.java",
     "dss/src/main/java/BindingProbe.java",
