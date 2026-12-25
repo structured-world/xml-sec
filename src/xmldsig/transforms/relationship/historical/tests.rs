@@ -306,6 +306,39 @@ fn a_part_read_from_an_entity_is_refused_rather_than_guessed() {
     );
 }
 
+#[cfg(feature = "xml-backend-xmloxide")]
+#[test]
+fn an_identifier_given_by_a_dtd_default_selects_and_sorts() {
+    // An Id an ATTLIST default supplies is the element's Id (XML 1.0 section
+    // 3.3.2): it selects the Relationship and places it in the sorted output.
+    // The backend is named because the roxmltree one supplies no defaults.
+    let xml = format!(
+        "<!DOCTYPE Relationships [<!ATTLIST Relationship Id CDATA 'a'>]><Relationships xmlns=\"{REL}\"><Relationship Id=\"b\" Type=\"urn:t\" Target=\"b\"/><Relationship Type=\"urn:t\" Target=\"a\"/></Relationships>"
+    );
+    let document = Document::parse_with_options_and_backend(
+        &xml,
+        crate::xml::dom::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+        crate::xml::dom::XmlBackend::Xmloxide,
+    )
+    .expect("well-formed part with an internal subset");
+    let bytes = normalize_in(
+        &document,
+        &ids(&["a", "b"]),
+        &TransformExecutionBudget::default(),
+        &Native,
+    )
+    .expect("the part has a historical output");
+    assert_eq!(
+        String::from_utf8(bytes).expect("UTF-8 output"),
+        format!(
+            "<Relationships xmlns=\"{REL}\"><Relationship Id=\"a\" Target=\"a\" TargetMode=\"Internal\" Type=\"urn:t\"></Relationship><Relationship Id=\"b\" Target=\"b\" TargetMode=\"Internal\" Type=\"urn:t\"></Relationship></Relationships>"
+        )
+    );
+}
+
 #[test]
 fn the_current_execution_bounds_the_output_at_its_exact_cost() {
     // Every frame, list and output buffer is charged to the current

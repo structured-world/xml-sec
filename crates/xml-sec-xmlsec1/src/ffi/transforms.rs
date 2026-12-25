@@ -606,7 +606,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformIdListDebugXmlDump(
             let name = xml_text(&unsafe { klass_text(klass.name) });
             text.push_str("<TransformId name=\"");
             text.push_str(&name);
-            text.push_str("\" />");
+            text.push_str("\" />\n");
         }
         text.push_str("</TransformIdsList>\n");
         // SAFETY: `output` is a live stream.
@@ -1310,24 +1310,37 @@ pub(crate) unsafe extern "C" fn xmlSecTransformDebugXmlDump(
             "xmlSecTransformDebugXmlDump",
             c"output != NULL",
         );
-        // SAFETY: klass strings are NUL-terminated; `output` is live. A null
-        // string prints nothing, as libxmlsec1's string printer does.
+        // SAFETY: klass strings are NUL-terminated; `output` is live.
         unsafe {
-            let shown = |text: *const u8| {
-                if text.is_null() {
-                    String::new()
-                } else {
-                    xml_text(&klass_text(text))
-                }
-            };
             let text = format!(
                 "<Transform name=\"{}\" href=\"{}\" />\n",
-                shown(klass.name),
-                shown(klass.href)
+                xml_text(&klass_text(klass.name)),
+                xml_text(&klass_text(klass.href))
             );
             write_stream(output, &text);
         }
     });
+}
+
+/// Whether linking `left` before `right` closes their chain into a ring: both
+/// ends are free when `left` is the tail and `right` the head of one chain. A
+/// tail has a transform before it and a head one after it, so any other pair
+/// needs no walk.
+///
+/// # Safety
+/// Both are valid transforms, linked only to valid transforms.
+unsafe fn closes_ring(left: *mut XmlSecTransform, right: *mut XmlSecTransform) -> bool {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        if (*left).prev.is_null() {
+            return false;
+        }
+        let mut member = (*right).next;
+        while !member.is_null() && member != left {
+            member = (*member).next;
+        }
+        !member.is_null()
+    }
 }
 
 /// `xmlSecTransformConnect`: links `left` to `right`, inserting the XML
@@ -1390,6 +1403,17 @@ pub(crate) unsafe extern "C" fn xmlSecTransformConnect(
             );
             return -1;
         }
+        // SAFETY: valid transforms, linked to valid transforms.
+        if unsafe { closes_ring(left, right) } {
+            errors::report(
+                here,
+                left_klass.name.cast(),
+                std::ptr::null(),
+                errors::R_INVALID_OPERATION,
+                "transforms already belong to the same chain",
+            );
+            return -1;
+        }
         // SAFETY: valid transforms and a context.
         let (left_type, right_type) = unsafe {
             (
@@ -1401,10 +1425,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformConnect(
             || (left_type & DATA_XML != 0 && right_type & DATA_XML != 0)
         {
             // SAFETY: both transforms are valid.
-            unsafe {
-                (*left).next = right;
-                (*right).prev = left;
-            }
+            unsafe { link(left, right) };
             return 0;
         } else if left_type & DATA_BIN != 0 && right_type & DATA_XML != 0 {
             parser::xml_parser()
@@ -1435,13 +1456,23 @@ pub(crate) unsafe extern "C" fn xmlSecTransformConnect(
                 errors::internal(here, (*middle_id).name.cast(), c"xmlSecTransformCreate");
                 return -1;
             }
-            (*left).next = middle;
-            (*middle).prev = left;
-            (*middle).next = right;
-            (*right).prev = middle;
+            link(left, middle);
+            link(middle, right);
         }
         0
     })
+}
+
+/// Makes `left` and `right` neighbours.
+///
+/// # Safety
+/// Both are valid transforms.
+unsafe fn link(left: *mut XmlSecTransform, right: *mut XmlSecTransform) {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        (*left).next = right;
+        (*right).prev = left;
+    }
 }
 
 /// Whether `transform` finished its data stream: every byte pushed or popped

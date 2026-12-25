@@ -175,32 +175,75 @@ fn pushed_input_past_the_document_size_is_refused_at_the_push() {
     );
 }
 
+/// The result of reading a chain of one [`FIXED`] stylesheet in a context
+/// that serves `side`, or whose operation is not known yet, when
+/// verification has the resource limits `edit` leaves.
+fn read_stylesheet(
+    side: Option<policy::Side>,
+    edit: impl FnOnce(&mut xml_sec::policy::ResourcePolicy),
+) -> c_int {
+    use super::super::ctx::{
+        pin_run, serve_side, xmlSecTransformCtxCreate, xmlSecTransformCtxDestroy,
+        xmlSecTransformCtxNodesListRead,
+    };
+    let mut pinned = policy::Pinned::current(here!("test")).expect("the library policy compiles");
+    edit(&mut std::sync::Arc::make_mut(&mut pinned.verification).resources);
+    let text = transforms(&[FIXED]);
+    // SAFETY: a document and a context, created and released here.
+    unsafe {
+        assert_eq!(super::super::xmlSecTransformIdsInit(), 0);
+        let doc = xml_sec_libxml2::ffi::tree::xsReadMemory(
+            text.as_ptr().cast(),
+            c_int::try_from(text.len()).expect("a short document"),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        assert!(!doc.is_null());
+        let ctx = xmlSecTransformCtxCreate();
+        assert!(!ctx.is_null(), "the transform context is created");
+        pin_run(ctx, &pinned);
+        if let Some(side) = side {
+            serve_side(ctx, side);
+        }
+        let root = xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc);
+        let read = xmlSecTransformCtxNodesListRead(ctx, root, USAGE_DSIG_TRANSFORM);
+        xmlSecTransformCtxDestroy(ctx);
+        xml_sec_libxml2::ffi::tree::xsFreeDoc(doc);
+        read
+    }
+}
+
 // Reading a stylesheet is bounded by the operation's policy: markup past the
 // XSLT workspace is refused when the transform reads it, and so is markup
-// whose parse the operation's parse work cannot pay.
+// whose parse the operation's parse work cannot pay. Another operation, or one
+// not known yet, is not held to verification's limits as it reads; a chain
+// that turns out to verify is refused by them when it runs.
 #[test]
 fn reading_a_stylesheet_follows_the_operations_limits() {
-    assert_eq!(run_chain(&[FIXED], |_| {}, b"<in/>", 64).0, 0);
-    assert_eq!(
-        run_chain(
+    let workspace = |resources: &mut xml_sec::policy::ResourcePolicy| {
+        resources.max_xslt_workspace_bytes = 64;
+    };
+    let parse = |resources: &mut xml_sec::policy::ResourcePolicy| {
+        resources.max_xml_parse_work_bytes = 64;
+    };
+    let verify = Some(policy::Side::Verify);
+    assert_eq!(read_stylesheet(verify, |_| {}), 0);
+    assert_eq!(read_stylesheet(verify, workspace), -1);
+    assert_eq!(read_stylesheet(verify, parse), -1);
+    for side in [Some(policy::Side::Sign), None] {
+        assert_eq!(read_stylesheet(side, workspace), 0, "{side:?}");
+        assert_eq!(read_stylesheet(side, parse), 0, "{side:?}");
+    }
+    for limit in [workspace, parse] {
+        let (read, ran) = run_chain(
             &[FIXED],
-            |policy| policy.resources.max_xslt_workspace_bytes = 64,
+            |policy| limit(&mut policy.resources),
             b"<in/>",
-            64
-        )
-        .0,
-        -1
-    );
-    assert_eq!(
-        run_chain(
-            &[FIXED],
-            |policy| policy.resources.max_xml_parse_work_bytes = 64,
-            b"<in/>",
-            64
-        )
-        .0,
-        -1
-    );
+            64,
+        );
+        assert_eq!((read, ran.map(|(status, _)| status)), (0, Some(-1)));
+    }
 }
 
 // Reading a stylesheet leaves the operation open: a signing transform the

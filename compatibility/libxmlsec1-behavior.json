@@ -484,11 +484,23 @@
       "donor_anchors": [
         {
           "source": "src/xmldsig.c",
-          "needle": "xmlNodeSetContentLen(dsigCtx->signValueNode, outBuf, outLen);"
+          "needle": "xmlNodeSetContentLen(dsigCtx->signValueNode, outBuf, outLen);",
+          "only_in": "release"
         },
         {
           "source": "src/xmldsig.c",
-          "needle": "xmlNodeSetContentLen(digestValueNode, outBuf, outLen);"
+          "needle": "xmlNodeSetContentLen(digestValueNode, outBuf, outLen);",
+          "only_in": "release"
+        },
+        {
+          "source": "src/xmldsig.c",
+          "needle": "xmlSecNodeSetContentLen(dsigCtx->signValueNode, outBuf, outLen);",
+          "only_in": "master"
+        },
+        {
+          "source": "src/xmldsig.c",
+          "needle": "xmlSecNodeSetContentLen(digestValueNode, outBuf, outLen);",
+          "only_in": "master"
         }
       ]
     }

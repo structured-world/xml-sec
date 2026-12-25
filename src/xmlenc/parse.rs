@@ -378,6 +378,11 @@ impl EncryptedDataInspection {
     }
 
     /// The sole applicable KEM recipient, after encrypted-key association checks.
+    ///
+    /// The inspection holds no key. When the policy also admits a recipient
+    /// whose `ReferenceList` names only other objects, one the lists allow is
+    /// reported in its place, though the caller may hold only the other's key.
+    /// Decryption tries both through its [`DecryptionKeyResolver`](super::DecryptionKeyResolver).
     #[must_use]
     pub fn recipient_encapsulation(
         &self,
@@ -1879,10 +1884,10 @@ fn visit_reference_list(
             }
         };
         count += 1;
-        if count > resources.max_references {
+        if count > resources.max_encryption_references {
             return Err(crate::policy::PolicyViolation::ResourceLimit {
                 resource: crate::policy::resource_name::ENCRYPTION_REFERENCES,
-                maximum: resources.max_references,
+                maximum: resources.max_encryption_references,
                 actual: count,
             }
             .into());
@@ -2356,10 +2361,10 @@ fn validate_reference_list(
         .data_references
         .len()
         .saturating_add(references.key_references.len());
-    if count > resources.max_references {
+    if count > resources.max_encryption_references {
         return Err(crate::policy::PolicyViolation::ResourceLimit {
             resource: crate::policy::resource_name::ENCRYPTION_REFERENCES,
-            maximum: resources.max_references,
+            maximum: resources.max_encryption_references,
             actual: count,
         }
         .into());
@@ -3281,10 +3286,21 @@ mod tests {
             "<xenc:ReferenceList><xenc:Unexpected URI=\"#data\"/></xenc:ReferenceList>",
         ] {
             let xml = template.replace("{reference_list}", malformed);
-            assert!(
-                parse_encrypted_data(&xml).is_err(),
-                "malformed list must fail: {malformed}"
-            );
+            // `Preferred` admits a key whose list names other objects, not one
+            // whose list is malformed.
+            for reference_list_association in [
+                crate::policy::ReferenceListAssociation::Required,
+                crate::policy::ReferenceListAssociation::Preferred,
+            ] {
+                let policy = crate::policy::DecryptionPolicy {
+                    reference_list_association,
+                    ..Default::default()
+                };
+                assert!(
+                    parse_encrypted_data_with_policy(&xml, &policy).is_err(),
+                    "malformed list must fail under {reference_list_association:?}: {malformed}"
+                );
+            }
         }
     }
 

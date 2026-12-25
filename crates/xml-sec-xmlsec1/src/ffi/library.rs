@@ -260,9 +260,14 @@ pub(crate) unsafe extern "C" fn xmlSecPrintfOneString(tmpl: *const u8, text: *co
     })
 }
 
-/// `xmlSecCheckVersionExt`: 1 when a caller built against libxmlsec1
-/// `major.minor.subminor` can use this library under `mode`, otherwise 0
-/// with libxmlsec1's report.
+/// `xmlSecCheckVersionExt`: 1 when the version `major.minor.subminor` a caller
+/// was built against is acceptable under `mode`, otherwise 0 with libxmlsec1's
+/// report.
+///
+/// As in libxmlsec1, only version numbers are compared. Two builds of one
+/// version can differ in struct layouts, which this does not detect: until the
+/// binary interface is stable, a caller is compiled with the headers of the
+/// exact build it runs with.
 ///
 /// # Safety
 /// Callable at any time.

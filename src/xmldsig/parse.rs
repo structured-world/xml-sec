@@ -105,7 +105,6 @@ const MAX_X509_SERIAL_NUMBER_RAW_TEXT_LEN: usize = 16_384;
 // leading decimal zeroes.
 const MAX_X509_SERIAL_NUMBER_VALUE_DIGITS: usize = 49;
 const MAX_X509_SERIAL_NUMBER_BYTES: usize = 20;
-const MAX_X509_DATA_ENTRY_COUNT: usize = 64;
 pub(crate) const MAX_X509_DATA_TOTAL_BINARY_LEN: usize = 1_048_576;
 
 /// Parameters of RFC 9231 section 2.3.9 RSA-PSS, not algorithm permissions.
@@ -2939,16 +2938,16 @@ pub(crate) fn parse_x509_data_in_session(
         ..X509DataInfo::default()
     };
     let values = (resources, xml.empty_x509_values);
-    for child in element_children(node) {
+    for (index, child) in element_children(node).enumerate() {
+        resources.validate_x509_data_children(index + 1)?;
         let entry = match (child.tag_name().namespace(), child.tag_name().name()) {
             (Some(XMLDSIG_NS), "X509Certificate") => {
                 ensure_no_element_children(child, "X509Certificate")?;
-                // Only a certificate that carries a value is an entry and a
-                // candidate, both admitted before its bytes are decoded; an
-                // ignored empty element is neither.
+                // Only a certificate that carries a value is a candidate,
+                // admitted before its bytes are decoded; an ignored empty
+                // element is none.
                 let Some(cert) =
                     decode_x509_base64(child, "X509Certificate", total_binary_len, values, || {
-                        ensure_x509_data_entry_budget(&info)?;
                         charge_embedded_key_candidate(embedded_key_candidates, resources)
                     })?
                 else {
@@ -2961,7 +2960,6 @@ pub(crate) fn parse_x509_data_in_session(
             }
             (Some(XMLDSIG_NS), "X509SubjectName") => {
                 ensure_no_element_children(child, "X509SubjectName")?;
-                ensure_x509_data_entry_budget(&info)?;
                 let subject_name = collect_text_content_bounded(
                     child,
                     MAX_X509_SUBJECT_NAME_TEXT_LEN,
@@ -2976,16 +2974,13 @@ pub(crate) fn parse_x509_data_in_session(
                 else {
                     continue;
                 };
-                ensure_x509_data_entry_budget(&info)?;
                 info.issuer_serials.push(issuer_serial);
                 X509EntryKind::IssuerSerial
             }
             (Some(XMLDSIG_NS), "X509SKI") => {
                 ensure_no_element_children(child, "X509SKI")?;
                 let Some(ski) =
-                    decode_x509_base64(child, "X509SKI", total_binary_len, values, || {
-                        ensure_x509_data_entry_budget(&info)
-                    })?
+                    decode_x509_base64(child, "X509SKI", total_binary_len, values, || Ok(()))?
                 else {
                     continue;
                 };
@@ -2995,9 +2990,7 @@ pub(crate) fn parse_x509_data_in_session(
             (Some(XMLDSIG_NS), "X509CRL") => {
                 ensure_no_element_children(child, "X509CRL")?;
                 let Some(crl) =
-                    decode_x509_base64(child, "X509CRL", total_binary_len, values, || {
-                        ensure_x509_data_entry_budget(&info)
-                    })?
+                    decode_x509_base64(child, "X509CRL", total_binary_len, values, || Ok(()))?
                 else {
                     continue;
                 };
@@ -3010,9 +3003,7 @@ pub(crate) fn parse_x509_data_in_session(
                 // A digest-less X509Digest names no certificate whatever its
                 // Algorithm, as libxmlsec1 takes it under `Ignore`.
                 let Some(digest) =
-                    decode_x509_base64(child, "X509Digest", total_binary_len, values, || {
-                        ensure_x509_data_entry_budget(&info)
-                    })?
+                    decode_x509_base64(child, "X509Digest", total_binary_len, values, || Ok(()))?
                 else {
                     continue;
                 };
@@ -4115,21 +4106,6 @@ fn selector_digest_error(
         ) => limit(reason),
         error => error.into(),
     }
-}
-
-fn ensure_x509_data_entry_budget(info: &X509DataInfo) -> Result<(), ParseError> {
-    let total_entries = info.certificates.len()
-        + info.subject_names.len()
-        + info.issuer_serials.len()
-        + info.skis.len()
-        + info.crls.len()
-        + info.digests.len();
-    if total_entries >= MAX_X509_DATA_ENTRY_COUNT {
-        return Err(ParseError::InvalidStructure(
-            "X509Data contains too many entries".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn add_x509_data_usage(total_binary_len: &mut usize, delta: usize) -> Result<(), ParseError> {
@@ -5550,42 +5526,54 @@ BA== </Modulus>
     }
 
     #[test]
-    fn an_ignored_empty_value_takes_no_x509_data_entry() {
-        // An ignored empty value is no entry: after the entry limit is
-        // reached by populated values, a trailing empty one still parses,
-        // as it does when placed first; an issuer serial with an empty
-        // component as well.
+    fn every_x509_data_child_counts_against_the_policy() {
+        // `max_x509_data_children` counts the child elements themselves, as
+        // libxmlsec1's `maxX509DataChildren` does: an ignored empty value and
+        // an unknown extension yield nothing and still count. Counting starts
+        // again in the next `X509Data`.
         use crate::policy::{EmptyX509Values, ResourcePolicy, XmlInputPolicy};
-        let skis = "<X509SKI>AQ==</X509SKI>".repeat(MAX_X509_DATA_ENTRY_COUNT);
-        let xml = format!(
-            "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data>\
-             {skis}<X509SKI/><X509IssuerSerial><X509IssuerName/>\
-             <X509SerialNumber>1</X509SerialNumber></X509IssuerSerial></X509Data></KeyInfo>"
-        );
+        let data = "<X509Data><X509SKI>AQ==</X509SKI><X509SKI/>\
+                    <extension xmlns=\"urn:test\"/></X509Data>";
+        let xml =
+            format!("<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">{data}{data}</KeyInfo>");
         let doc = Document::parse(&xml).unwrap();
-        let resources = ResourcePolicy::default();
-        let key_info = parse_key_info_in_session(
-            doc.root_element(),
-            crate::provider::default_provider(),
-            &XmlBaseResolutionBudget::default(),
-            &resources,
-            SourceContext {
-                xml: XmlInputPolicy {
-                    empty_x509_values: EmptyX509Values::Ignore,
-                    ..XmlInputPolicy::default()
+        let parse = |max_x509_data_children: usize| {
+            let resources = ResourcePolicy {
+                max_x509_data_children,
+                ..ResourcePolicy::default()
+            };
+            parse_key_info_in_session(
+                doc.root_element(),
+                crate::provider::default_provider(),
+                &XmlBaseResolutionBudget::default(),
+                &resources,
+                SourceContext {
+                    xml: XmlInputPolicy {
+                        empty_x509_values: EmptyX509Values::Ignore,
+                        ..XmlInputPolicy::default()
+                    },
+                    ..SourceContext::default()
                 },
-                ..SourceContext::default()
-            },
-            None,
-            &mut KeyInfoParseUsage::new(&resources),
-        )
-        .expect("the trailing empty value takes no entry");
-        match &key_info.sources[..] {
-            [KeyInfoSource::X509Data(data)] => {
-                assert_eq!(data.skis.len(), MAX_X509_DATA_ENTRY_COUNT);
-            }
-            other => panic!("unexpected sources: {other:?}"),
-        }
+                None,
+                &mut KeyInfoParseUsage::new(&resources),
+            )
+        };
+        let key_info = parse(3).expect("three children are at the limit");
+        assert!(matches!(
+            &key_info.sources[..],
+            [KeyInfoSource::X509Data(first), KeyInfoSource::X509Data(second)]
+                if first.skis.len() == 1 && second.skis.len() == 1
+        ));
+        assert!(matches!(
+            parse(2),
+            Err(ParseError::Policy(
+                crate::policy::PolicyViolation::ResourceLimit {
+                    resource: crate::policy::resource_name::X509_DATA_CHILDREN,
+                    maximum: 2,
+                    actual: 3,
+                }
+            ))
+        ));
     }
 
     #[test]
@@ -5878,10 +5866,10 @@ BA== </Modulus>
     }
 
     #[test]
-    fn parse_key_info_rejects_x509_data_exceeding_entry_budget() {
+    fn parse_key_info_rejects_x509_data_exceeding_the_default_child_limit() {
         use core::fmt::Write as _;
         let mut subjects = String::new();
-        for idx in 0..=MAX_X509_DATA_ENTRY_COUNT {
+        for idx in 0..=64 {
             write!(subjects, "<X509SubjectName>CN={idx}</X509SubjectName>")
                 .expect("writing to a String cannot fail");
         }
@@ -5890,8 +5878,16 @@ BA== </Modulus>
         );
         let doc = Document::parse(&xml).unwrap();
 
-        let err = parse_key_info(doc.root_element()).unwrap_err();
-        assert!(matches!(err, ParseError::InvalidStructure(_)));
+        assert!(matches!(
+            parse_key_info(doc.root_element()),
+            Err(ParseError::Policy(
+                crate::policy::PolicyViolation::ResourceLimit {
+                    resource: crate::policy::resource_name::X509_DATA_CHILDREN,
+                    maximum: 64,
+                    actual: 65,
+                }
+            ))
+        ));
     }
 
     #[test]
@@ -6988,23 +6984,30 @@ BA== </Modulus>
     }
 
     #[test]
-    fn parse_ec_key_value_marks_missing_named_curve_uri_invalid() {
-        let xml = r#"<KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#"
+    fn parse_ec_key_value_marks_missing_or_empty_named_curve_uri_invalid() {
+        // An empty name is malformed, not a curve this library lacks: that
+        // one is reported as unsupported.
+        for uri in ["", r#" URI="""#, r#" URI="urn:oid:""#] {
+            let xml = format!(
+                r#"<KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#"
                               xmlns:dsig11="http://www.w3.org/2009/xmldsig11#">
             <KeyValue>
                 <dsig11:ECKeyValue>
-                    <dsig11:NamedCurve/>
+                    <dsig11:NamedCurve{uri}/>
                     <dsig11:PublicKey>BA==</dsig11:PublicKey>
                 </dsig11:ECKeyValue>
             </KeyValue>
-        </KeyInfo>"#;
-        let doc = Document::parse(xml).unwrap();
+        </KeyInfo>"#
+            );
+            let doc = Document::parse(&xml).unwrap();
 
-        let key_info = parse_key_info(doc.root_element()).unwrap();
-        assert_eq!(
-            key_info.sources,
-            vec![KeyInfoSource::KeyValue(KeyValueInfo::InvalidEcKeyValue)]
-        );
+            let key_info = parse_key_info(doc.root_element()).unwrap();
+            assert_eq!(
+                key_info.sources,
+                vec![KeyInfoSource::KeyValue(KeyValueInfo::InvalidEcKeyValue)],
+                "NamedCurve{uri}"
+            );
+        }
     }
 
     #[test]

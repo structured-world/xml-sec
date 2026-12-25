@@ -1137,6 +1137,15 @@ impl EncryptionKeySources {
     }
 }
 
+impl EncryptedKey {
+    /// Whether a key its nested sources yield can open it: they supply a
+    /// key-encryption key, which only a key-wrap method takes. Decryption
+    /// reaches nothing nested in a key of any other method.
+    pub(super) fn is_unwrapped_by_its_sources(&self) -> bool {
+        KeyWrapAlgorithm::from_uri(&self.encryption_method.algorithm).is_ok()
+    }
+}
+
 /// References associated with an `EncryptedKey`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferenceList {
@@ -1167,6 +1176,19 @@ pub struct EncryptedData {
     pub agreement_methods: Vec<super::AgreementMethod>,
     /// Content ciphertext in base64 form.
     pub cipher_data: CipherData,
+}
+
+impl EncryptedData {
+    /// Whether the name `key` carries allows it for this data. `CarriedKeyName`
+    /// identifies the transported key the `ds:KeyName` of the data refers to
+    /// (XML Encryption 1.1 section 3.5.1) and may be omitted. Decryption never
+    /// tries a direct source whose name differs.
+    pub(super) fn accepts_carried_key_name(&self, key: &EncryptedKey) -> bool {
+        match (key.carried_key_name.as_deref(), self.key_name.as_deref()) {
+            (Some(carried), Some(expected)) => carried == expected,
+            _ => true,
+        }
+    }
 }
 
 /// Plaintext returned from `XMLEnc` decryption.

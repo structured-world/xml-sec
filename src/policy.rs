@@ -53,8 +53,8 @@ pub use audit::{
 mod profiles;
 #[cfg(feature = "xmldsig")]
 pub use profiles::{
-    CompiledPolicies, Denials, PolicyCompileContext, PolicyCompiler, PolicyProfile, PolicySet,
-    PolicyValidity, SignatureConstraints,
+    CompiledPolicies, Denials, LibxmlsecContextLimits, PolicyCompileContext, PolicyCompiler,
+    PolicyProfile, PolicySet, PolicyValidity, SignatureConstraints,
 };
 
 /// Permission for the unbounded parameterized RSA-PSS family.
@@ -105,7 +105,6 @@ pub(crate) mod resource_name {
     pub const XML_DEPTH: &str = "XML element depth";
     pub const XML_NAMESPACE_BINDINGS: &str = "XML namespace bindings";
     pub const SIGNATURE_REFERENCES: &str = "signature references";
-    #[cfg(feature = "xmlenc")]
     pub const ENCRYPTION_REFERENCES: &str = "encryption key references";
     pub const VERIFICATION_SIGNATURES: &str = "verification signatures";
     pub const REFERENCE_TRANSFORMS: &str = "reference transforms";
@@ -141,6 +140,7 @@ pub(crate) mod resource_name {
     pub const KEY_ESTABLISHMENT_MODULAR_WORK: &str = "key establishment modular work";
     pub const KEY_INFO_REFERENCE_DEPTH: &str = "KeyInfoReference depth";
     pub const KEY_INFO_CHILDREN: &str = "KeyInfo children";
+    pub const X509_DATA_CHILDREN: &str = "X509Data children";
     pub const BASE64_TRANSFORM_INPUT_BYTES: &str = "Base64 transform input bytes";
     pub const BASE64_TRANSFORM_OUTPUT_BYTES: &str = "Base64 transform output bytes";
     pub const BIG_INTEGER_BYTES: &str = "big integer bytes";
@@ -646,6 +646,9 @@ pub struct ResourcePolicy {
     pub max_xml_parse_work_bytes: usize,
     /// Maximum independently wrapped recipients.
     pub max_encryption_recipients: usize,
+    /// Maximum `DataReference` and `KeyReference` entries of one `XMLEnc`
+    /// `ReferenceList`, counted apart from the references of a signature.
+    pub max_encryption_references: usize,
     /// Maximum caller-controlled `XMLEnc` metadata bytes per field.
     pub max_encryption_metadata_bytes: usize,
     /// Maximum key-source expansion work and concrete key or certificate
@@ -671,6 +674,8 @@ pub struct ResourcePolicy {
     /// Maximum child elements of one `KeyInfo`, known or not, read for a key.
     /// Every child is read before a key is selected, so all of them count.
     pub max_key_info_children: usize,
+    /// Maximum child elements of one `X509Data`, known or not, empty or not.
+    pub max_x509_data_children: usize,
     /// Maximum bytes accepted by Base64 transforms before decoding.
     pub max_base64_transform_input_bytes: usize,
     /// Maximum cumulative bytes emitted by Base64 transforms in one operation.
@@ -762,6 +767,7 @@ impl Default for ResourcePolicy {
             max_xml_document_bytes: crate::hard_limits::XML_DOCUMENT_BYTE_CEILING,
             max_xml_parse_work_bytes: crate::hard_limits::XML_PARSE_WORK_BYTE_CEILING,
             max_encryption_recipients: crate::hard_limits::ENCRYPTION_RECIPIENT_CEILING,
+            max_encryption_references: crate::hard_limits::ENCRYPTION_REFERENCE_CEILING,
             max_encryption_metadata_bytes: crate::hard_limits::ENCRYPTION_METADATA_BYTE_CEILING,
             max_key_candidates: crate::hard_limits::KEY_CANDIDATE_CEILING,
             max_x509_work: crate::hard_limits::X509_WORK_CEILING,
@@ -773,6 +779,7 @@ impl Default for ResourcePolicy {
             max_key_import_kdf_memory_bytes: crate::hard_limits::KEY_IMPORT_KDF_MEMORY_CEILING,
             max_key_info_reference_depth: crate::hard_limits::KEY_INFO_REFERENCE_DEPTH_CEILING,
             max_key_info_children: crate::hard_limits::KEY_INFO_CHILD_CEILING,
+            max_x509_data_children: crate::hard_limits::X509_DATA_CHILD_CEILING,
             max_base64_transform_input_bytes:
                 crate::hard_limits::BASE64_TRANSFORM_INPUT_BYTE_CEILING,
             max_base64_transform_output_bytes:
@@ -907,6 +914,11 @@ impl ResourcePolicy {
             crate::hard_limits::ENCRYPTION_RECIPIENT_CEILING,
         )?;
         Self::within(
+            resource_name::ENCRYPTION_REFERENCES,
+            self.max_encryption_references,
+            crate::hard_limits::ENCRYPTION_REFERENCE_CEILING,
+        )?;
+        Self::within(
             resource_name::ENCRYPTION_METADATA_BYTES,
             self.max_encryption_metadata_bytes,
             crate::hard_limits::ENCRYPTION_METADATA_BYTE_CEILING,
@@ -955,6 +967,11 @@ impl ResourcePolicy {
                 resource_name::KEY_INFO_CHILDREN,
                 self.max_key_info_children,
                 crate::hard_limits::KEY_INFO_CHILD_CEILING,
+            ),
+            (
+                resource_name::X509_DATA_CHILDREN,
+                self.max_x509_data_children,
+                crate::hard_limits::X509_DATA_CHILD_CEILING,
             ),
             (
                 resource_name::BASE64_TRANSFORM_INPUT_BYTES,
@@ -1143,6 +1160,32 @@ impl ResourcePolicy {
         Ok(())
     }
 
+    /// Reject a transform chain of `actual` transforms beyond this policy
+    /// snapshot.
+    ///
+    /// # Errors
+    /// Returns a `ResourceLimit` for counts above `max_transforms_per_reference`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let mut resources = xml_sec::policy::ResourcePolicy::default();
+    /// resources.max_transforms_per_reference = 2;
+    /// assert!(resources.validate_transform_count(2).is_ok());
+    /// assert!(resources.validate_transform_count(3).is_err());
+    /// ```
+    #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+    pub fn validate_transform_count(&self, actual: usize) -> Result<(), PolicyViolation> {
+        if actual > self.max_transforms_per_reference {
+            return Err(PolicyViolation::ResourceLimit {
+                resource: resource_name::REFERENCE_TRANSFORMS,
+                maximum: self.max_transforms_per_reference,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
     #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
     /// Reject aggregate key-candidate work beyond this policy snapshot.
     ///
@@ -1187,6 +1230,23 @@ impl ResourcePolicy {
             return Err(PolicyViolation::ResourceLimit {
                 resource: resource_name::KEY_INFO_CHILDREN,
                 maximum: self.max_key_info_children,
+                actual,
+            });
+        }
+        Ok(())
+    }
+
+    /// Reject the `actual`-th child element of one `X509Data` beyond this
+    /// policy snapshot.
+    ///
+    /// # Errors
+    /// Returns a `ResourceLimit` when `actual` exceeds `max_x509_data_children`.
+    #[cfg(feature = "xmldsig")]
+    pub fn validate_x509_data_children(&self, actual: usize) -> Result<(), PolicyViolation> {
+        if actual > self.max_x509_data_children {
+            return Err(PolicyViolation::ResourceLimit {
+                resource: resource_name::X509_DATA_CHILDREN,
+                maximum: self.max_x509_data_children,
                 actual,
             });
         }
@@ -2708,10 +2768,31 @@ pub struct DecryptionPolicy {
     pub key_establishment: KeyEstablishmentPolicy,
     /// XML parser rules.
     pub xml: XmlInputPolicy,
+    /// Whether the `ReferenceList` of a key keeps it from what it does not name.
+    pub reference_list_association: ReferenceListAssociation,
     /// Resource ceilings.
     pub resources: ResourcePolicy,
     /// Values a decryption request may select in place of the policy's.
     pub request_selections: DecryptionRequestSelections,
+}
+
+/// What the `ReferenceList` of an `EncryptedKey` or `DerivedKey` decides for
+/// an `EncryptedData` or wrapped key it does not name, while it names others.
+#[cfg(feature = "xmlenc")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReferenceListAssociation {
+    /// The key is not used: XML Encryption 1.1 sections 3.5.1, 3.5.2 and 3.6
+    /// define the list as the objects encrypted under the key.
+    #[default]
+    Required,
+    /// The key is used when no key source the lists allow yields a key, or
+    /// when authenticated content fails under every key they yield.
+    /// libxmlsec1 skips the list, so it decrypts with such a key.
+    ///
+    /// The order covers the sources offered to the operation. The C library
+    /// offers one key, from the first `KeyInfo` child that yields one, as
+    /// libxmlsec1 does; a later child is not read, whatever its list names.
+    Preferred,
 }
 
 /// The [`RequestSelections`] that apply to decryption: a caller's
@@ -2961,6 +3042,9 @@ mod tests {
         );
     }
 
+    /// One policy field: its resource name, hard ceiling and accessor.
+    type ResourceCase = (&'static str, usize, fn(&mut ResourcePolicy) -> &mut usize);
+
     #[test]
     #[expect(
         clippy::expect_used,
@@ -2970,8 +3054,6 @@ mod tests {
         // Each public tuning knob is only a stricter operational limit; none
         // may raise the implementation's allocation ceiling. Exact diagnostics
         // also catch a field accidentally paired with another field's ceiling.
-        type Case = (&'static str, usize, fn(&mut ResourcePolicy) -> &mut usize);
-        // One row per policy field: resource name, hard ceiling, field.
         macro_rules! cases {
             ($($resource:ident: $ceiling:expr => $field:ident;)*) => {
                 &[$((resource_name::$resource, $ceiling, |p| &mut p.$field)),*]
@@ -2980,7 +3062,7 @@ mod tests {
         use crate::hard_limits as limit;
         let key_import_work = usize::try_from(limit::KEY_IMPORT_KDF_WORK_CEILING)
             .expect("key import work ceiling fits supported 32-bit and 64-bit targets");
-        let cases: &[Case] = cases! {
+        let cases: &[ResourceCase] = cases! {
             X509_WORK: limit::X509_WORK_CEILING => max_x509_work;
             X509_WORKSPACE_BYTES: limit::X509_WORKSPACE_BYTE_CEILING => max_x509_workspace_bytes;
             XML_NODES: limit::XML_DOCUMENT_NODE_CEILING as usize => max_xml_nodes;
@@ -3007,8 +3089,8 @@ mod tests {
                 => max_encryption_plaintext_bytes;
             XML_DOCUMENT: limit::XML_DOCUMENT_BYTE_CEILING => max_xml_document_bytes;
             XML_PARSE_WORK_BYTES: limit::XML_PARSE_WORK_BYTE_CEILING => max_xml_parse_work_bytes;
-            ENCRYPTION_RECIPIENTS: limit::ENCRYPTION_RECIPIENT_CEILING
-                => max_encryption_recipients;
+            ENCRYPTION_RECIPIENTS: limit::ENCRYPTION_RECIPIENT_CEILING => max_encryption_recipients;
+            ENCRYPTION_REFERENCES: limit::ENCRYPTION_REFERENCE_CEILING => max_encryption_references;
             ENCRYPTION_METADATA_BYTES: limit::ENCRYPTION_METADATA_BYTE_CEILING
                 => max_encryption_metadata_bytes;
             KEY_CANDIDATES: limit::KEY_CANDIDATE_CEILING => max_key_candidates;
@@ -3018,6 +3100,7 @@ mod tests {
             KEY_INFO_REFERENCE_DEPTH: limit::KEY_INFO_REFERENCE_DEPTH_CEILING
                 => max_key_info_reference_depth;
             KEY_INFO_CHILDREN: limit::KEY_INFO_CHILD_CEILING => max_key_info_children;
+            X509_DATA_CHILDREN: limit::X509_DATA_CHILD_CEILING => max_x509_data_children;
             BASE64_TRANSFORM_INPUT_BYTES: limit::BASE64_TRANSFORM_INPUT_BYTE_CEILING
                 => max_base64_transform_input_bytes;
             BASE64_TRANSFORM_OUTPUT_BYTES: limit::BASE64_TRANSFORM_OUTPUT_BYTE_CEILING
@@ -3096,6 +3179,7 @@ mod tests {
             max_xml_document_bytes: 0,
             max_xml_parse_work_bytes: 0,
             max_encryption_recipients: 0,
+            max_encryption_references: 0,
             max_encryption_metadata_bytes: 0,
             max_key_candidates: 0,
             max_x509_work: 0,
@@ -3104,6 +3188,7 @@ mod tests {
             max_key_import_kdf_memory_bytes: 0,
             max_key_info_reference_depth: 0,
             max_key_info_children: 0,
+            max_x509_data_children: 0,
             max_base64_transform_input_bytes: 0,
             max_base64_transform_output_bytes: 0,
             max_big_integer_bytes: 0,

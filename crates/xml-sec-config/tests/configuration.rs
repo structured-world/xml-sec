@@ -1110,6 +1110,54 @@ fn key_names_follow_the_specification_in_every_base_profile() {
     ));
 }
 
+#[cfg(feature = "xmlenc")]
+#[test]
+fn reference_list_association_follows_the_base_and_only_narrows() {
+    // libxmlsec1 skips a key's ReferenceList, so the compatible base prefers
+    // the lists and every other one requires them. A layer may ask for the
+    // stricter reading; asking for the other one leaves its base's.
+    use xml_sec::policy::ReferenceListAssociation::{Preferred, Required};
+    let base = |base: &str, extra: &str| {
+        Configuration::from_str(
+            &format!("schema_version = 1\n[profiles.team]\nbase = '{base}'\n{extra}"),
+            LoadLimits::default(),
+        )
+    };
+    let layer =
+        |value: &str| format!("[profiles.team.decryption]\nreference_list_association='{value}'");
+    for (name, extra, expected) in [
+        ("XmlSecCompatible", String::new(), Preferred),
+        ("XmlSecCompatible", layer("Preferred"), Preferred),
+        ("XmlSecCompatible", layer("Required"), Required),
+        ("Modern", String::new(), Required),
+        ("Modern", layer("Preferred"), Required),
+    ] {
+        let config = base(name, &extra).expect("strict config");
+        assert_eq!(
+            effective(&config, "team")
+                .compiled()
+                .decryption()
+                .unwrap()
+                .reference_list_association,
+            expected,
+            "{name}: {extra}"
+        );
+    }
+    for (name, extra) in [
+        ("Modern", layer("Ignored")),
+        (
+            "Modern",
+            "[profiles.team.encryption]\nreference_list_association='Required'".into(),
+        ),
+    ] {
+        assert!(matches!(
+            base(name, &extra),
+            Err(xml_sec_config::Error::Schema(message))
+                if message.contains("reference_list_association")
+        ));
+    }
+}
+
 #[test]
 fn dh_key_value_group_follows_the_base_and_layers_must_agree() {
     // The libxmlsec1-compatible base reads a DHKeyValue as libxmlsec1 does,

@@ -452,7 +452,8 @@ unsafe extern "C" fn read_node(
         let scope = unsafe {
             match known {
                 Some(side) => run_policy(ctx, here).map(|pinned| (pinned, side)),
-                None => read_scope(ctx, here),
+                None => read_scope(ctx, here)
+                    .map(|scope| (scope.pinned, scope.side.unwrap_or(Side::Verify))),
             }
         };
         let Some((pinned, side)) = scope else {

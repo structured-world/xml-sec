@@ -114,15 +114,30 @@ fn reason_table_matches_libxmlsec1() {
             text(xmlSecErrorsGetMsg(41)).as_deref(),
             Some("maximum number of KeyInfo children")
         );
-        assert_eq!(xmlSecErrorsGetCode(54), 100);
-        assert_eq!(xmlSecErrorsGetCode(55), 101);
-        assert_eq!(xmlSecErrorsGetCode(56), 102);
+        assert_eq!(xmlSecErrorsGetCode(42), 55);
         assert_eq!(
-            text(xmlSecErrorsGetMsg(56)).as_deref(),
+            text(xmlSecErrorsGetMsg(42)).as_deref(),
+            Some("maximum number of X509Data children")
+        );
+        assert_eq!(xmlSecErrorsGetCode(43), 56);
+        assert_eq!(
+            text(xmlSecErrorsGetMsg(43)).as_deref(),
+            Some("maximum number of Transforms children")
+        );
+        assert_eq!(xmlSecErrorsGetCode(44), 57);
+        assert_eq!(
+            text(xmlSecErrorsGetMsg(44)).as_deref(),
+            Some("maximum number of references")
+        );
+        assert_eq!(xmlSecErrorsGetCode(57), 100);
+        assert_eq!(xmlSecErrorsGetCode(58), 101);
+        assert_eq!(xmlSecErrorsGetCode(59), 102);
+        assert_eq!(
+            text(xmlSecErrorsGetMsg(59)).as_deref(),
             Some("dynamic library loading failed")
         );
-        assert_eq!(xmlSecErrorsGetCode(57), 0);
-        assert!(xmlSecErrorsGetMsg(57).is_null());
+        assert_eq!(xmlSecErrorsGetCode(60), 0);
+        assert!(xmlSecErrorsGetMsg(60).is_null());
         assert_eq!(xmlSecErrorsGetCode(usize::MAX), 0);
     }
 }
