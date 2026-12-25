@@ -275,15 +275,12 @@ integrations; prefer authenticated AES-GCM and RSA-OAEP for new output.
 
 Use `EncryptionRecipient::rsa_pkcs1v15` (or `provider_pkcs1v15`) for RSA-1.5, not
 `rsa_oaep` with altered parameters. `XMLEnc` 1.1 §5.5.1 defines no OAEP children for this method;
-the parser rejects them. Fixed-width recovery retains its padding-validity mask alongside a
-zeroized content-key candidate; invalid padding selects a fallback key derived from the private
-key and the ciphertext, the same on every replay of one ciphertext. Content decryption
-runs before the operation checks that mask, and an invalid recovery can never release plaintext,
-even when CBC padding happens to succeed. This does not authenticate CBC or eliminate its
-chosen-ciphertext risks (`XMLEnc` 1.1 §6.1.2); use CBC only with a separately authenticated boundary.
-`DecryptionKeyResolver` wrappers must forward `resolve_content_keys_with_policy` to preserve
-this state. The low-level byte-returning resolver APIs reject invalid recovery rather than
-exposing fallback key bytes. See [the RSA recovery adaptation](rsa-recovery-patch.md).
+the parser rejects them. Invalid padding yields a substitute key derived from the private key and
+the ciphertext, the same on every replay of one ciphertext. No operation, the byte-returning
+resolver APIs included, can tell it from a recovered key: the work done with the key decides every
+outcome. Content decrypted under a substitute may therefore pass CBC padding and return
+unauthenticated bytes, as under any wrong key (`XMLEnc` 1.1 §6.1.2); use CBC only with a separately
+authenticated boundary. See [the RSA recovery adaptation](rsa-recovery-patch.md).
 `TripleDES` wrapping follows RFC 3217 §§2–3, including its SHA-1 checksum and fixed outer IV;
 it does not reinterpret arbitrary AES key bytes as DES parity-normalized bytes.
 `SymmetricKeyDecryptor::new` and `KekDecryptor::new` bind keys to AES, irrespective of length. For `TripleDES`, explicitly
@@ -317,11 +314,13 @@ Association metadata may be omitted, but an explicit contradiction is skipped ra
 Encryption 1.1 sections 3.5.1, 3.5.2 and 3.6 define it: the objects encrypted under the key.
 `Preferred`, which the `XmlSecCompatible` profile and the `xmlsec1` command select because
 libxmlsec1 skips the list, uses a key whose list names only other objects when no key source the
-lists allow yields a key; at a nested key-wrap level, when none of them unwraps the key. It is
-never tried beside a key the lists allow, which would make the key of AES-CBC content ambiguous. A
-listed RSA PKCS#1 v1.5 key always yields one, since invalid padding yields a substitute key rather
-than an error, so nothing is tried after it. The order covers the key sources offered to the
-operation: the C library offers one key, from the first `KeyInfo` child that yields one, and reads
+lists allow yields a key, or when authenticated content fails under every key they yield; at a
+nested key-wrap level, when none of them unwraps the key. A listed RSA PKCS#1 v1.5 or ML-KEM
+recipient of another party yields a wrong key rather than an error, and only the content shows it.
+For AES-CBC content, which cannot, no such key is tried once the lists allow one: the choice
+between the two would be ambiguous. When no key decrypts, the error is that of the source the lists
+allow, unless that was only that no key is held for it. The order covers the key sources offered to
+the operation: the C library offers one key, from the first `KeyInfo` child that yields one, and reads
 no later child, listed or not. libxmlsec1 does the same, and reading a later listed child first
 would refuse content encrypted under the first key, which libxmlsec1 decrypts. `CarriedKeyName`
 binds under both values.

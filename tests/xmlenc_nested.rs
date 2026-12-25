@@ -1263,6 +1263,57 @@ fn a_nested_key_listed_for_another_key_unwraps_only_when_lists_are_preferred() {
     }
 }
 
+#[test]
+fn a_nested_listed_key_that_fails_is_reported_over_an_unlisted_one() {
+    // Both nested keys are for the caller. The listed one unwraps, but to a
+    // key that does not wrap the outer one; the unlisted one is truncated.
+    // The default, which never tries the latter, reports the same failure.
+    let (root, intermediate, content) = ([9; 16], [7; 16], [3; 16]);
+    let wrapped = |kek: &[u8], secret: &[u8]| {
+        STANDARD
+            .encode(
+                &RUST_CRYPTO_PROVIDER
+                    .wrap_key(KeyWrapAlgorithm::AesKw128, kek, secret)
+                    .expect("the key wraps"),
+            )
+            .expect("test encoding")
+    };
+    let placeholder = "A".repeat(32);
+    let inner = |target: &str, value: &str| {
+        key("").replace(&placeholder, value).replace(
+            "</x:EncryptedKey>",
+            &format!("<x:ReferenceList><x:KeyReference URI='#{target}'/></x:ReferenceList></x:EncryptedKey>"),
+        )
+    };
+    let nested = format!(
+        "{}{}",
+        inner("outer", &wrapped(&root, &[8; 16])),
+        inner("elsewhere", &"A".repeat(16))
+    );
+    let wire = data(
+        &key("<d:KeyInfo/>")
+            .replace("<x:EncryptedKey>", "<x:EncryptedKey Id='outer'>")
+            .replace(&placeholder, &wrapped(&intermediate, &content))
+            .replace("<d:KeyInfo/>", &format!("<d:KeyInfo>{nested}</d:KeyInfo>")),
+    );
+    let resolver = KekDecryptor::new(root);
+    let [required, preferred] = [
+        xml_sec::policy::ReferenceListAssociation::Required,
+        xml_sec::policy::ReferenceListAssociation::Preferred,
+    ]
+    .map(|reference_list_association| {
+        DecryptContext::new(&resolver)
+            .policy(DecryptionPolicy {
+                reference_list_association,
+                ..DecryptionPolicy::default()
+            })
+            .decrypt(&wire)
+            .expect_err("no nested key unwraps the outer one")
+            .to_string()
+    });
+    assert_eq!(preferred, required);
+}
+
 /// Supplies the content key directly and fails every `EncryptedKey` with
 /// the error `refusal` builds.
 struct RefusingRecipients {

@@ -2785,7 +2785,8 @@ pub enum ReferenceListAssociation {
     /// define the list as the objects encrypted under the key.
     #[default]
     Required,
-    /// The key is used when no key source the lists allow yields a key.
+    /// The key is used when no key source the lists allow yields a key, or
+    /// when authenticated content fails under every key they yield.
     /// libxmlsec1 skips the list, so it decrypts with such a key.
     ///
     /// The order covers the sources offered to the operation. The C library

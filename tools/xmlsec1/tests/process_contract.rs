@@ -426,6 +426,90 @@ fn decrypt_nested_wrapping_keys_through_the_cli() {
     assert_eq!(fs::read(&output).unwrap(), b"preserved");
 }
 
+/// The name of an RSA key may stand in a recipient inside a wrapped key, or
+/// in one a reference leads to. A name no recipient has is still refused.
+#[test]
+fn decrypt_selects_an_rsa_key_named_by_a_nested_recipient() {
+    let directory = tempfile::tempdir().unwrap();
+    let (intermediate, content) = ([7; 16], [3; 16]);
+    let wrap = xml_sec::xmlenc::KeyWrapAlgorithm::AesKw128;
+    let public = pem::parse(include_str!(
+        "../../../tests/fixtures/keys/rsa/rsa-2048-pubkey.pem"
+    ))
+    .unwrap();
+    let transported = default_provider()
+        .transport_key(
+            &xml_sec::provider::RustCryptoRsaPublicKey::from_spki_der(public.contents()).unwrap(),
+            &xml_sec::xmlenc::RsaOaepParameters::legacy(),
+            &intermediate,
+        )
+        .unwrap();
+    let wrapped = default_provider()
+        .wrap_key(wrap, &intermediate, &content)
+        .unwrap();
+    let recipient = format!(
+        "<ds:KeyInfo xmlns:ds='http://www.w3.org/2000/09/xmldsig#' xmlns:xenc='http://www.w3.org/2001/04/xmlenc#' Id='recipient'><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm='http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p'/><ds:KeyInfo><ds:KeyName>mine</ds:KeyName></ds:KeyInfo><xenc:CipherData><xenc:CipherValue>{}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo>",
+        base64(&transported)
+    );
+    let generated = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+        .direct_key(content)
+        .encrypt_xml("<secret>nested RSA recipient</secret>")
+        .unwrap();
+    let document = |inner: &str, sibling: &str| {
+        let keys = format!(
+            "<ds:KeyInfo xmlns:ds='http://www.w3.org/2000/09/xmldsig#'><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm='{}'/>{inner}<xenc:CipherData><xenc:CipherValue>{}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo>",
+            wrap.uri(),
+            base64(&wrapped)
+        );
+        let data = generated.encrypted_data_xml.replacen(
+            "<xenc:CipherData>",
+            &format!("{keys}<xenc:CipherData>"),
+            1,
+        );
+        format!("<root>{sibling}{data}</root>")
+    };
+    let reference = "<ds:KeyInfo><i:KeyInfoReference xmlns:i='http://www.w3.org/2009/xmldsig11#' URI='#recipient'/></ds:KeyInfo>";
+    let rsa = project_root().join("tests/fixtures/keys/rsa/rsa-2048-key.pem");
+    let other = project_root().join("tests/fixtures/keys/rsa/rsa-4096-key.pem");
+    let input = directory.path().join("input.xml");
+    let run = |xml: &str, keys: &[(&str, &Path)]| {
+        fs::write(&input, xml).unwrap();
+        let mut command = Command::new(binary());
+        command.arg("decrypt");
+        for (option, key) in keys {
+            command.arg(option).arg(key);
+        }
+        command.arg(&input).output().unwrap()
+    };
+    let nested = document(&recipient, "");
+    let mine = ("--privkey-pem:mine", rsa.as_path());
+    for (case, xml, keys) in [
+        ("nested", &nested, vec![mine]),
+        (
+            "nested beside another key",
+            &nested,
+            vec![("--privkey-pem:other", other.as_path()), mine],
+        ),
+        ("referenced", &document(reference, &recipient), vec![mine]),
+    ] {
+        let result = run(xml, &keys);
+        assert!(
+            result.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stdout)
+                .contains("<secret>nested RSA recipient</secret>"),
+            "{case}"
+        );
+    }
+    let refused = run(&nested, &[("--privkey-pem:other", rsa.as_path())]);
+    assert!(!refused.status.success());
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains("unknown KeyName"), "{error}");
+}
+
 fn project_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
