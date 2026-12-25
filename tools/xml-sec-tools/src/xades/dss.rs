@@ -252,14 +252,21 @@ fn transfer(corpus: &Corpus, fetch: &[std::ffi::OsString], log: &Path) -> Result
 /// request, was out of reach or broke the transfer off. An artifact it lacks
 /// and a fault of this machine are failures another origin cannot answer.
 fn undelivered(run: &super::process::Logged) -> bool {
-    // The status of the last attempt; `000` without an answer.
+    // Every attempt reports its error on a line of its own; the exit code and
+    // the status belong to the last one.
+    let errors = String::from_utf8_lossy(&run.stderr);
+    let last_error = errors
+        .lines()
+        .rfind(|line| line.starts_with("curl: ("))
+        .unwrap_or_default();
+    // `000` without an answer.
     match String::from_utf8_lossy(&run.stdout).trim() {
         "404" | "410" => false,
         status if status.starts_with(['4', '5']) => true,
         // curl reports a full disk or a missing directory as 23, but some
         // builds, over HTTP/2, as the 56 of a broken connection: only the
         // message tells the two apart.
-        _ if String::from_utf8_lossy(&run.stderr).contains("writing output") => false,
+        _ if last_error.contains("writing output") => false,
         // Every exit code an HTTPS download can owe to the other side: an
         // answer that is not HTTP (1) or not parseable (8), name resolution,
         // connection, HTTP/2 framing, partial file, timeout, TLS handshake,

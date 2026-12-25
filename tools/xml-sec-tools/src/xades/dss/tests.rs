@@ -106,6 +106,17 @@ fn attempt(
     response: &'static str,
     output: &std::path::Path,
 ) -> Result<Result<(), Failure>, Box<dyn std::error::Error>> {
+    attempts(directory, response, output, "0")
+}
+
+/// As [`attempt`], with up to `retries` more attempts, which find the server
+/// gone.
+fn attempts(
+    directory: &std::path::Path,
+    response: &'static str,
+    output: &std::path::Path,
+    retries: &str,
+) -> Result<Result<(), Failure>, Box<dyn std::error::Error>> {
     use std::io::{BufRead as _, Write as _};
     let server = std::net::TcpListener::bind("127.0.0.1:0")?;
     let url = format!("http://{}/artifact", server.local_addr()?);
@@ -138,7 +149,7 @@ fn attempt(
         stream.write_all(response.as_bytes())
     });
     let corpus = crate::xades::Corpus::from_env();
-    let mut command = curl(&url, "0", "0", output);
+    let mut command = curl(&url, retries, "0", output);
     // A proxy of the person running the tests has no way to this server.
     command.extend(["--noproxy".into(), "*".into()]);
     let outcome = transfer(&corpus, &command, &directory.join("log"));
@@ -211,6 +222,26 @@ fn a_download_that_cannot_be_written_ends_the_run() -> Result<(), Box<dyn std::e
         &directory.path().join("missing/out"),
     )?;
     assert!(matches!(outcome, Err(Failure::Other(_))), "{outcome:?}");
+    Ok(())
+}
+
+#[test]
+fn the_last_attempt_decides_why_a_download_failed() -> Result<(), Box<dyn std::error::Error>> {
+    // The first attempt cannot write its answer, the second is refused: the
+    // message of the first once hid that Central was out of reach.
+    let directory = tempfile::tempdir()?;
+    let outcome = attempts(
+        directory.path(),
+        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody",
+        &directory.path().join("missing/out"),
+        "1",
+    )?;
+    let errors = std::fs::read_to_string(directory.path().join("log.stderr"))?;
+    assert!(errors.contains("writing output"), "{errors}");
+    assert!(
+        matches!(outcome, Err(Failure::Transfer(_))),
+        "{outcome:?}: {errors}"
+    );
     Ok(())
 }
 
