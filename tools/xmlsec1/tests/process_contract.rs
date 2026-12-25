@@ -504,10 +504,12 @@ fn decrypt_selects_an_rsa_key_named_by_a_nested_recipient() {
             "{case}"
         );
     }
-    let refused = run(&nested, &[("--privkey-pem:other", rsa.as_path())]);
-    assert!(!refused.status.success());
-    let error = String::from_utf8_lossy(&refused.stderr);
-    assert!(error.contains("unknown KeyName"), "{error}");
+    for xml in [&nested, &document(reference, &recipient)] {
+        let refused = run(xml, &[("--privkey-pem:other", rsa.as_path())]);
+        assert!(!refused.status.success());
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(error.contains("unknown KeyName"), "{error}");
+    }
 }
 
 fn project_root() -> &'static Path {

@@ -1174,16 +1174,75 @@ impl EncryptedData {
     /// identifies the transported key the `ds:KeyName` of the data refers to
     /// (XML Encryption 1.1 section 3.5.1) and may be omitted. Decryption never
     /// tries a direct source whose name differs.
-    ///
-    /// A caller that chooses which private keys to load can skip the
-    /// recipients this rules out.
-    #[must_use]
-    pub fn accepts_carried_key_name(&self, key: &EncryptedKey) -> bool {
+    pub(super) fn accepts_carried_key_name(&self, key: &EncryptedKey) -> bool {
         match (key.carried_key_name.as_deref(), self.key_name.as_deref()) {
             (Some(carried), Some(expected)) => carried == expected,
             _ => true,
         }
     }
+
+    /// The recipients a private key opens, those nested in a wrapped key
+    /// included, since theirs is the key that opens it. Recipients whose
+    /// `CarriedKeyName` rules them out for this data are left out: decryption
+    /// never tries them. A `ReferenceList` is not consulted, as the policy
+    /// decides what it means.
+    ///
+    /// A caller holding several private keys can load only those the
+    /// recipients name. Parsing resolves same-document `KeyInfo` references,
+    /// so the recipients they lead to are listed too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::xmlenc::{EncryptedData, PrivateKeyRecipient};
+    ///
+    /// fn transport_key_names(data: &EncryptedData) -> Vec<Option<&str>> {
+    ///     data.private_key_recipients()
+    ///         .into_iter()
+    ///         .filter_map(|recipient| match recipient {
+    ///             PrivateKeyRecipient::Transport(key) => Some(key.key_name.as_deref()),
+    ///             _ => None,
+    ///         })
+    ///         .collect()
+    /// }
+    /// ```
+    #[must_use]
+    pub fn private_key_recipients(&self) -> Vec<PrivateKeyRecipient<'_>> {
+        let mut recipients = self
+            .encapsulation_methods
+            .iter()
+            .map(PrivateKeyRecipient::Encapsulation)
+            .collect::<Vec<_>>();
+        let mut pending = self
+            .encrypted_keys
+            .iter()
+            .rev()
+            .filter(|key| self.accepts_carried_key_name(key))
+            .collect::<Vec<_>>();
+        while let Some(key) = pending.pop() {
+            if KeyTransportAlgorithm::from_uri(&key.encryption_method.algorithm).is_ok() {
+                recipients.push(PrivateKeyRecipient::Transport(key));
+            }
+            recipients.extend(
+                key.sources
+                    .encapsulation_methods
+                    .iter()
+                    .map(PrivateKeyRecipient::Encapsulation),
+            );
+            pending.extend(key.sources.encrypted_keys.iter().rev());
+        }
+        recipients
+    }
+}
+
+/// A recipient of [`EncryptedData`] that a private key opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PrivateKeyRecipient<'a> {
+    /// A key transported to an RSA public key.
+    Transport(&'a EncryptedKey),
+    /// A key established with an ML-KEM public key.
+    Encapsulation(&'a crate::key_establishment::EncapsulationMechanism),
 }
 
 /// Plaintext returned from `XMLEnc` decryption.

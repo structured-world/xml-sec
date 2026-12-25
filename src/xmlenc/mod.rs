@@ -62,8 +62,8 @@ pub use types::{
     ChaChaParameters, ChaChaParametersRef, CipherData, DataEncryptionAlgorithm, DecryptedContent,
     DocumentEncryptionOptions, EncryptedData, EncryptedDataType, EncryptedKey,
     EncryptionKeySources, EncryptionMethod, EncryptionRecipient, EncryptionResult,
-    KeyTransportAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm, ReferenceList, ReplacementMode,
-    RsaOaepParameters, XmlEncError,
+    KeyTransportAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm, PrivateKeyRecipient,
+    ReferenceList, ReplacementMode, RsaOaepParameters, XmlEncError,
 };
 
 /// The longest RSA key-transport ciphertext any operation admits: the width

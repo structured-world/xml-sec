@@ -32,10 +32,11 @@ use xml_sec::{
     },
     xmlenc::{
         DataEncryptionAlgorithm, DecryptContext, DecryptedContent, DecryptionKeyResolver,
-        EncapsulationDecryptor, EncryptedData, EncryptedDataBuilder, EncryptedDataType,
-        EncryptedKey, EncryptionMethod, EncryptionRecipient, KekDecryptor, KeyCandidateBudget,
+        EncapsulationDecryptor, EncryptedDataBuilder, EncryptedDataType, EncryptedKey,
+        EncryptionMethod, EncryptionRecipient, KekDecryptor, KeyCandidateBudget,
         KeyTransportAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm, PrivateKeyDecryptor,
-        RsaOaepParameters, XmlEncError, validate_encryption_recipient, validate_rsa_recipient_key,
+        PrivateKeyRecipient, RsaOaepParameters, XmlEncError, validate_encryption_recipient,
+        validate_rsa_recipient_key,
     },
 };
 use xml_sec::{
@@ -4821,12 +4822,9 @@ fn is_wrapped_key(node: Node<'_, '_>) -> bool {
 /// Beside one a private key may be of either kind, so it is loaded once and
 /// used as what it is.
 fn has_key_transport_recipient(document: &Document<'_>) -> bool {
-    document.descendants().any(is_transported_key)
-}
-
-/// An `EncryptedKey` transported to an RSA key.
-fn is_transported_key(node: Node<'_, '_>) -> bool {
-    encrypted_key_method(node).is_some_and(|uri| KeyTransportAlgorithm::from_uri(uri).is_ok())
+    document.descendants().any(|node| {
+        encrypted_key_method(node).is_some_and(|uri| KeyTransportAlgorithm::from_uri(uri).is_ok())
+    })
 }
 
 /// Whether a direct `EncryptedKey` is wrapped with a symmetric key that no
@@ -5497,7 +5495,7 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
             several_keys,
         )?
     } else {
-        PrivateKeyRecipients::Transport
+        PrivateKeyRecipients::Transport(None)
     };
     // The supplied key, not the document, decides which recipient is used.
     let may_use_other_recipient = || {
@@ -5543,11 +5541,7 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
         let has_recipient_names = !recipient_key_names.is_empty();
         decrypt_with_stored_keys(&command, policy, &symmetric_names, has_recipient_names)?
     } else if !private_keys.is_empty() {
-        let selected = if let PrivateKeyRecipients::Mixed(requested) = &recipients {
-            requested.select(&private_keys, command.lax())?
-        } else {
-            select_recipient_private_keys(&private_keys, encrypted_data, command.lax())?.into()
-        };
+        let selected = recipients.select(&command, encrypted_data, &policy, &private_keys)?;
         decrypt_with_private_keys(&command, policy, &private_keys, selected)?
     } else {
         return Err(CommandError::Usage(
@@ -7003,76 +6997,26 @@ fn encrypted_key_recipient_names(
         .into_iter()
         .flat_map(Node::children)
         .filter(|node| is_recipient_encrypted_key(*node))
-        .map(|encrypted_key| recipient_key_name(encrypted_key_info(encrypted_key)?))
-        .collect()
-}
-
-fn encrypted_key_info<'a, 'input>(
-    encrypted_key: Node<'a, 'input>,
-) -> Result<Option<Node<'a, 'input>>, CommandError> {
-    singleton_direct_child(
-        encrypted_key,
-        XMLDSIG_NS,
-        "KeyInfo",
-        "EncryptedKey contains more than one direct KeyInfo",
-    )
-}
-
-/// The `KeyName` in the `KeyInfo` of an `EncryptedKey`.
-fn recipient_key_name(key_info: Option<Node<'_, '_>>) -> Result<Option<String>, CommandError> {
-    key_info.map_or(Ok(None), |key_info| {
-        optional_direct_child_text(
-            key_info,
-            XMLDSIG_NS,
-            "KeyName",
-            "EncryptedKey KeyInfo contains more than one direct KeyName",
-        )
-    })
-}
-
-/// What the recipients of the selected data ask of an RSA private key.
-struct TransportRecipientNames {
-    /// The names of the recipients in the data, one inside a wrapped key
-    /// included, since its key opens the wrapped one.
-    names: Vec<Option<String>>,
-    /// Whether the names may not be all: the data lists no `EncryptedKey`, or
-    /// a reference leads to recipients that are resolved only by decryption.
-    incomplete: bool,
-}
-
-impl TransportRecipientNames {
-    fn of(encrypted_data: Node<'_, '_>) -> Result<Self, CommandError> {
-        let mut names = Vec::new();
-        let mut has_recipients = false;
-        let mut has_references = false;
-        let mut pending = singleton_direct_child(
-            encrypted_data,
-            XMLDSIG_NS,
-            "KeyInfo",
-            "EncryptedData contains more than one direct KeyInfo",
-        )?
-        .into_iter()
-        .collect::<Vec<_>>();
-        while let Some(key_info) = pending.pop() {
-            for source in key_info.children() {
-                has_references |= source.has_tag_name((XMLDSIG_NS, "RetrievalMethod"))
-                    || source.has_tag_name((XMLDSIG11_NS, "KeyInfoReference"));
-                if !is_recipient_encrypted_key(source) {
-                    continue;
-                }
-                has_recipients = true;
-                let nested = encrypted_key_info(source)?;
-                if is_transported_key(source) {
-                    names.push(recipient_key_name(nested)?);
-                }
-                pending.extend(nested);
-            }
-        }
-        Ok(Self {
-            names,
-            incomplete: has_references || !has_recipients,
+        .map(|encrypted_key| {
+            let key_info = singleton_direct_child(
+                encrypted_key,
+                XMLDSIG_NS,
+                "KeyInfo",
+                "EncryptedKey contains more than one direct KeyInfo",
+            )?;
+            key_info
+                .map(|key_info| {
+                    optional_direct_child_text(
+                        key_info,
+                        XMLDSIG_NS,
+                        "KeyName",
+                        "EncryptedKey KeyInfo contains more than one direct KeyName",
+                    )
+                })
+                .transpose()
+                .map(Option::flatten)
         })
-    }
+        .collect()
 }
 
 /// The names in the `KeyInfo` of an ML-KEM mechanism.
@@ -7098,43 +7042,42 @@ struct RequestedPrivateKeys {
 }
 
 impl RequestedPrivateKeys {
-    /// Of the recipients decryption can try for `data`: a key it will never
-    /// use must not be read.
-    fn of(data: &EncryptedData) -> Self {
+    /// Of the recipients decryption can try for `encrypted_data`: a key it
+    /// will never use must not be read. Same-document references are resolved,
+    /// so another object's recipients count only when this data refers to them.
+    fn of(
+        invocation: &Invocation,
+        encrypted_data: Node<'_, '_>,
+        policy: &DecryptionPolicy,
+        id_attributes: &[IdAttributeRegistration],
+    ) -> Result<Self, CommandError> {
+        let data = xml_sec::xmlenc::parse_encrypted_data_node_with_context(
+            encrypted_data,
+            policy,
+            selected_xml_backend(invocation)?,
+            selected_provider(invocation)?,
+            id_attributes,
+        )
+        .map_err(|error| CommandError::Encryption(error.to_string()))?;
         let mut requested = Self::default();
-        requested.collect(
-            &data.encapsulation_methods,
-            data.encrypted_keys
-                .iter()
-                .filter(|key| data.accepts_carried_key_name(key)),
-        );
-        requested
-    }
-
-    /// Add the recipients among these key sources and, as parsing bounds the
-    /// nesting, among the sources of each wrapped key.
-    fn collect<'a>(
-        &mut self,
-        mechanisms: &[EncapsulationMechanism],
-        encrypted_keys: impl Iterator<Item = &'a EncryptedKey>,
-    ) {
-        for mechanism in mechanisms {
-            self.encapsulations += 1;
-            let known = self.names.len();
-            self.names
-                .extend(mechanism_key_names(mechanism).map(|name| Some(name.to_owned())));
-            self.any |= self.names.len() == known;
-        }
-        for key in encrypted_keys {
-            if KeyTransportAlgorithm::from_uri(&key.encryption_method.algorithm).is_ok() {
-                self.transports += 1;
-                self.names.push(key.key_name.clone());
+        for recipient in data.private_key_recipients() {
+            match recipient {
+                PrivateKeyRecipient::Transport(key) => {
+                    requested.transports += 1;
+                    requested.names.push(key.key_name.clone());
+                }
+                PrivateKeyRecipient::Encapsulation(mechanism) => {
+                    requested.encapsulations += 1;
+                    let known = requested.names.len();
+                    requested
+                        .names
+                        .extend(mechanism_key_names(mechanism).map(|name| Some(name.to_owned())));
+                    requested.any |= requested.names.len() == known;
+                }
+                _ => {}
             }
-            self.collect(
-                &key.sources.encapsulation_methods,
-                key.sources.encrypted_keys.iter(),
-            );
         }
+        Ok(requested)
     }
 
     /// The supplied keys to load. Their kind is known only once they are
@@ -7189,8 +7132,8 @@ impl<'a> From<Vec<&'a crate::OptionValue>> for SelectedPrivateKeys<'a> {
 
 /// Which recipients of the selected data a private key can open.
 enum PrivateKeyRecipients {
-    /// No ML-KEM recipient.
-    Transport,
+    /// No ML-KEM recipient. The request is there when telling that took it.
+    Transport(Option<RequestedPrivateKeys>),
     /// At most one ML-KEM recipient and no other, for the one supplied key.
     Encapsulation,
     /// An ML-KEM recipient beside others, or several supplied keys. A name
@@ -7200,8 +7143,6 @@ enum PrivateKeyRecipients {
 
 impl PrivateKeyRecipients {
     /// The recipients of `encrypted_data`, whose document has an ML-KEM one.
-    /// Same-document references are resolved, so another object's recipients
-    /// count only when this data refers to them.
     fn of(
         invocation: &Invocation,
         encrypted_data: Node<'_, '_>,
@@ -7220,60 +7161,72 @@ impl PrivateKeyRecipients {
             // Nothing to tell apart: the inspection parses the data once.
             return Ok(Self::Encapsulation);
         }
-        let data = xml_sec::xmlenc::parse_encrypted_data_node_with_context(
-            encrypted_data,
-            policy,
-            selected_xml_backend(invocation)?,
-            selected_provider(invocation)?,
-            id_attributes,
-        )
-        .map_err(|error| CommandError::Encryption(error.to_string()))?;
-        let requested = RequestedPrivateKeys::of(&data);
+        let requested =
+            RequestedPrivateKeys::of(invocation, encrypted_data, policy, id_attributes)?;
         Ok(match (requested.encapsulations, requested.transports) {
-            (0, _) => Self::Transport,
+            (0, _) => Self::Transport(Some(requested)),
             (1, 0) if !several_keys => Self::Encapsulation,
             _ => Self::Mixed(requested),
         })
+    }
+
+    /// The supplied keys to load for these recipients of `encrypted_data`.
+    fn select<'a>(
+        self,
+        command: &DecryptCommand<'_>,
+        encrypted_data: Node<'_, '_>,
+        policy: &DecryptionPolicy,
+        candidates: &[&'a crate::OptionValue],
+    ) -> Result<SelectedPrivateKeys<'a>, CommandError> {
+        let requested = match self {
+            Self::Mixed(requested) => return requested.select(candidates, command.lax()),
+            Self::Transport(requested) => requested,
+            Self::Encapsulation => None,
+        };
+        let sole_unnamed = matches!(candidates, [candidate] if candidate.parameter.is_none());
+        if command.lax() || sole_unnamed {
+            return Ok(candidates.to_vec().into());
+        }
+        let requested = match requested {
+            Some(requested) => requested,
+            None => RequestedPrivateKeys::of(
+                command.invocation,
+                encrypted_data,
+                policy,
+                command.id_attributes,
+            )?,
+        };
+        select_transport_private_keys(candidates, &requested.names).map(Into::into)
     }
 }
 
 /// The private keys to load, by the names the RSA recipients ask for. Keys of
 /// one name are told apart by kind once they are loaded.
-fn select_recipient_private_keys<'a>(
+fn select_transport_private_keys<'a>(
     candidates: &[&'a crate::OptionValue],
-    encrypted_data: Node<'_, '_>,
-    lax_key_search: bool,
+    recipient_names: &[Option<String>],
 ) -> Result<Vec<&'a crate::OptionValue>, CommandError> {
-    if lax_key_search {
-        return Ok(candidates.to_vec());
+    if recipient_names.is_empty() {
+        let requested_names: [&str; 0] = [];
+        let wrapped = candidates
+            .iter()
+            .copied()
+            .map(|candidate| (candidate, ()))
+            .collect::<Vec<_>>();
+        return named_candidate_search(&wrapped, &requested_names, false, true, "RSA private key")
+            .map(|selected| selected.into_iter().map(|(option, ())| option).collect());
     }
-    if let [candidate] = candidates
-        && candidate.parameter.is_none()
-    {
-        return Ok(vec![*candidate]);
-    }
-    let recipients = TransportRecipientNames::of(encrypted_data)?;
     let matching = candidates
         .iter()
         .copied()
-        .filter(|candidate| recipients.names.contains(&candidate.parameter))
+        .filter(|candidate| recipient_names.contains(&candidate.parameter))
         .collect::<Vec<_>>();
-    if !matching.is_empty() {
-        return Ok(matching);
-    }
-    if !recipients.incomplete {
+    if matching.is_empty() {
         return Err(CommandError::Usage(
             "template requests unknown KeyName for supplied RSA private key".into(),
         ));
     }
-    let requested_names: [&str; 0] = [];
-    let wrapped = candidates
-        .iter()
-        .copied()
-        .map(|candidate| (candidate, ()))
-        .collect::<Vec<_>>();
-    named_candidate_search(&wrapped, &requested_names, false, true, "RSA private key")
-        .map(|selected| selected.into_iter().map(|(option, ())| option).collect())
+    Ok(matching)
 }
 
 /// Refuse two keys of one kind under the same name, or both without one: the

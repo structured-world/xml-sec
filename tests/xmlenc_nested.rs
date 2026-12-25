@@ -5,7 +5,7 @@ use xml_sec::policy::DecryptionPolicy;
 use xml_sec::provider::{CryptoProvider, RUST_CRYPTO_PROVIDER};
 use xml_sec::xmlenc::{
     DataEncryptionAlgorithm, DecryptContext, DecryptedContent, EncryptedDataBuilder, KekDecryptor,
-    KeyWrapAlgorithm,
+    KeyWrapAlgorithm, PrivateKeyRecipient,
 };
 use xml_sec::xmlenc::{XmlEncError, parse_encrypted_data};
 
@@ -120,6 +120,56 @@ fn nested_key_sources_are_preserved_instead_of_silently_discarded() {
     let wire = data(&key(&format!("<d:KeyInfo>{}</d:KeyInfo>", key(""))));
     let parsed = parse_encrypted_data(&wire).unwrap();
     assert_eq!(parsed.encrypted_keys[0].sources.encrypted_keys.len(), 1);
+}
+
+#[test]
+fn private_key_recipients_follow_nesting_and_references() {
+    // A caller loads only the private keys these recipients name, so one left
+    // out, inside a wrapped key or behind a reference, loses its key, and one
+    // decryption never tries must not have its key read.
+    let transport = |attributes: &str, name: &str, carried: &str| {
+        key(&format!(
+            "<d:KeyInfo><d:KeyName>{name}</d:KeyName></d:KeyInfo>"
+        ))
+        .replace("<x:EncryptedKey>", &format!("<x:EncryptedKey{attributes}>"))
+        .replace("kw-aes128", "rsa-oaep-mgf1p")
+        .replace("</x:EncryptedKey>", &format!("{carried}</x:EncryptedKey>"))
+    };
+    let wire = format!(
+        "<root xmlns:x='{X}' xmlns:d='{D}'>{}{}{}</root>",
+        data(&format!(
+            "<d:KeyName>content</d:KeyName>{}{}{}<d:RetrievalMethod URI='#detached'/>",
+            key(&format!(
+                "<d:KeyInfo>{}</d:KeyInfo>",
+                transport("", "nested", "")
+            )),
+            transport("", "direct", ""),
+            transport(
+                "",
+                "ruled out",
+                "<x:CarriedKeyName>other</x:CarriedKeyName>"
+            ),
+        )),
+        transport(" Id='detached'", "referenced", ""),
+        transport(" Id='unrelated'", "unrelated", ""),
+    );
+    let document = xml_sec::XmlDomDocument::parse(&wire).unwrap();
+    let node = document
+        .descendants()
+        .find(|node| node.has_tag_name((X, "EncryptedData")))
+        .unwrap();
+    let parsed =
+        xml_sec::xmlenc::parse_encrypted_data_node_with_policy(node, &DecryptionPolicy::default())
+            .unwrap();
+    let names = parsed
+        .private_key_recipients()
+        .into_iter()
+        .map(|recipient| match recipient {
+            PrivateKeyRecipient::Transport(key) => key.key_name.as_deref(),
+            other => panic!("not an RSA recipient: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(names, [Some("nested"), Some("direct"), Some("referenced")]);
 }
 
 #[test]
