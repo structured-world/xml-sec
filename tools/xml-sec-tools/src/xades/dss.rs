@@ -195,9 +195,13 @@ pub(crate) fn fetch(origin: Origin, path: &str, output: &Path) -> Vec<std::ffi::
 
 /// `curl` arguments that fetch `url` into `output`, retrying any error up to
 /// `retries` times within `ceiling` seconds, and print the HTTP status.
+/// HTTP/1.1, because over HTTP/2 some builds of curl exit with the 56 of a
+/// broken connection when they cannot write `output`; over HTTP/1.1 that is
+/// 23.
 fn curl(url: &str, retries: &str, ceiling: &str, output: &Path) -> Vec<std::ffi::OsString> {
     line(&[
         &"curl",
+        &"--http1.1",
         &"--fail",
         &"--silent",
         &"--show-error",
@@ -255,33 +259,24 @@ fn transfer(corpus: &Corpus, fetch: &[std::ffi::OsString], log: &Path) -> Result
 /// request, was out of reach or broke the transfer off. An artifact it lacks
 /// and a fault of this machine are failures another origin cannot answer.
 fn undelivered(run: &super::process::Logged) -> bool {
-    // Every attempt reports its error on a line of its own; the exit code and
-    // the status belong to the last one.
-    let errors = String::from_utf8_lossy(&run.stderr);
-    let last_error = errors
-        .lines()
-        .rfind(|line| line.starts_with("curl: ("))
-        .unwrap_or_default();
-    // `000` without an answer.
+    // The status and the exit code belong to the last attempt; the messages
+    // cover every attempt and differ between versions of curl, so they decide
+    // nothing. The status is `000` without an answer.
     match String::from_utf8_lossy(&run.stdout).trim() {
         "404" | "410" => false,
         // 403 included: it refuses this address, as 429 does, and says nothing
         // about the artifact. A network that forbids the mirror too refuses
         // the request there, and the run ends.
         status if status.starts_with(['4', '5']) => true,
-        // curl reports a full disk or a missing directory as 23, but some
-        // builds, over HTTP/2, as the 56 of a broken connection: only the
-        // message tells the two apart.
-        _ if last_error.contains("writing output") => false,
-        // Every exit code an HTTPS download can owe to the other side: an
-        // answer that is not HTTP (1) or not parseable (8), name resolution,
-        // connection, HTTP/2 framing, partial file, timeout, TLS handshake,
-        // empty reply, send, receive, transfer encoding, HTTP/2 stream,
-        // HTTP/3, QUIC. A certificate this machine does not trust (60) is no
-        // reason to go elsewhere: it ends the run.
+        // Every exit code an HTTP/1.1 download over TLS can owe to the other
+        // side: an answer that is not HTTP (1) or not parseable (8), name
+        // resolution, connection, partial file, timeout, TLS handshake, empty
+        // reply, send, receive, transfer encoding. A full disk or a missing
+        // directory (23) is a fault of this machine, and a certificate it does
+        // not trust (60) is no reason to go elsewhere: both end the run.
         _ => matches!(
             run.code,
-            Some(1 | 6 | 7 | 8 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 61 | 92 | 95 | 96)
+            Some(1 | 6 | 7 | 8 | 18 | 28 | 35 | 52 | 55 | 56 | 61)
         ),
     }
 }
@@ -609,20 +604,28 @@ fn probe_maven(corpus: &Corpus, release: &Release) -> Vec<std::ffi::OsString> {
 }
 
 /// Checks with the Maven of `release` that a user's mirror of every repository
-/// stays in force whichever origin the run downloads from. The mirror is an
-/// empty directory and so is the local repository, so Maven must fail, having
-/// asked that mirror and neither origin.
+/// stays in force whichever origin the run downloads from. Neither the mirror
+/// nor the local repository holds anything, so Maven must fail, having asked
+/// that mirror and neither origin. The settings and `MAVEN_ARGS` of this
+/// machine play no part: what is checked is the command of the run.
 fn check_user_mirror(corpus: &Corpus, release: &Release, logs: &Path) -> Result<(), String> {
+    /// A path that cannot exist, since `/dev/null` is no directory.
+    const MIRROR: &str = "file:///dev/null/user-mirror";
     let directory = logs.join("user-mirror");
-    let empty = directory.join("empty");
-    std::fs::create_dir_all(&empty).map_err(|error| error.to_string())?;
-    let settings = directory.join("settings.xml");
-    let text = format!(
-        "<settings><mirrors><mirror><id>user-mirror</id><url>file://{}</url>\
-         <mirrorOf>*</mirrorOf></mirror></mirrors></settings>",
-        empty.display()
-    );
-    std::fs::write(&settings, text).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let write = |name: &str, text: &str| -> Result<PathBuf, String> {
+        let file = directory.join(name);
+        std::fs::write(&file, text).map_err(|error| error.to_string())?;
+        Ok(file)
+    };
+    let installation = write("installation-settings.xml", "<settings/>")?;
+    let user = write(
+        "user-settings.xml",
+        &format!(
+            "<settings><mirrors><mirror><id>user-mirror</id><url>{MIRROR}</url>\
+             <mirrorOf>*</mirrorOf></mirror></mirrors></settings>"
+        ),
+    )?;
     for origin in [Origin::Central, Origin::Mirror] {
         let release = Release {
             origin,
@@ -631,18 +634,28 @@ fn check_user_mirror(corpus: &Corpus, release: &Release, logs: &Path) -> Result<
         let mut command = probe_maven(corpus, &release);
         let repository = directory.join(format!("{origin:?}-repository"));
         command.extend(line(&[
+            &"-gs",
+            &installation,
             &"-s",
-            &settings,
+            &user,
             // Replaces the filled repository named before it.
             &format!("-Dmaven.repo.local={}", repository.display()),
             &release.dependency("tree"),
         ]));
         let log = directory.join(format!("{origin:?}"));
-        let run = corpus.command(&command, &log)?;
+        let run = super::process::run(
+            &command,
+            &log,
+            &corpus.root,
+            &[("MAVEN_ARGS".into(), String::new())],
+            super::process::DEADLINE,
+        )?;
         let output = String::from_utf8_lossy(&run.stdout);
         let asked = |url: &str| output.contains(url.trim_end_matches('/'));
         if run.success()
-            || !output.contains("Downloading from user-mirror:")
+            // The error names the repository, which the progress of a download
+            // does only when it is shown.
+            || !output.contains(&format!("in user-mirror ({MIRROR})"))
             || asked(Origin::Central.base())
             || asked(Origin::Mirror.base())
         {

@@ -237,7 +237,7 @@ fn the_last_attempt_decides_why_a_download_failed() -> Result<(), Box<dyn std::e
         "1",
     )?;
     let errors = std::fs::read_to_string(directory.path().join("log.stderr"))?;
-    assert!(errors.contains("writing output"), "{errors}");
+    assert!(errors.contains("curl: (23)"), "{errors}");
     assert!(
         matches!(outcome, Err(Failure::Transfer(_))),
         "{outcome:?}: {errors}"
