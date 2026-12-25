@@ -5216,13 +5216,10 @@ impl<'a> Execution<'a> {
         }
         let (data_type, data_type_bytes) = data_type.into_parts();
         let (order, order_bytes) = order.into_parts();
-        let (case_order, case_order_bytes) = case_order.map_or_else(
-            || (None, 0),
-            |value| {
-                let (value, bytes) = value.into_parts();
-                (Some(value), bytes)
-            },
-        );
+        let (case_order, case_order_bytes) = case_order.map_or((None, 0), |value| {
+            let (value, bytes) = value.into_parts();
+            (Some(value), bytes)
+        });
         let spec = EvaluatedSort {
             data_type,
             order,
@@ -7804,10 +7801,9 @@ fn value_string<'a>(
             .iter()
             .filter_map(|node| source.document_order_key(node).map(|key| (key, node)))
             .min_by_key(|(key, _)| *key)
-            .map_or_else(
-                || Ok(Cow::Borrowed("")),
-                |(_, node)| node_reference_string(node, source, meter, concurrent_owned_bytes),
-            ),
+            .map_or(Ok(Cow::Borrowed("")), |(_, node)| {
+                node_reference_string(node, source, meter, concurrent_owned_bytes)
+            }),
         Value::Boolean(true) => Ok(Cow::Borrowed("true")),
         Value::Boolean(false) => Ok(Cow::Borrowed("false")),
         Value::Number(value) => {

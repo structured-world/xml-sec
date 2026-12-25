@@ -111,10 +111,9 @@ impl<'a> Name<'a> {
     /// Materialize the lexical qualified name.
     #[must_use]
     pub fn qualified(self) -> Cow<'a, str> {
-        self.prefix().map_or_else(
-            || Cow::Borrowed(self.local),
-            |prefix| Cow::Owned(format!("{prefix}:{}", self.local)),
-        )
+        self.prefix().map_or(Cow::Borrowed(self.local), |prefix| {
+            Cow::Owned(format!("{prefix}:{}", self.local))
+        })
     }
 }
 

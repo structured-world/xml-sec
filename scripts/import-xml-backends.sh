@@ -10,7 +10,7 @@ case "$backend" in
   roxmltree)
     version=0.21.1
     checksum=f1964b10c76125c36f8afe190065a4bf9a87bf324842c05701330bba9f1cacbb
-    files=(lib.rs parse.rs tokenizer.rs tokenizer_tests.rs iterator_tests.rs)
+    files=(lib.rs parse.rs tokenizer.rs tokenizer_tests.rs iterator_tests.rs owned_text_tests.rs)
     notices=(README.md LICENSE-APACHE LICENSE-MIT)
     ;;
   xmloxide)

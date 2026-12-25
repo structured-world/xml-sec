@@ -277,6 +277,219 @@ fn a_key_not_derived_does_not_stand_for_a_derivation() {
     });
 }
 
+/// A keys manager's lookup that reads the `KeyInfo` and returns a longer key
+/// than the 16 octets it found, which that key begins with.
+///
+/// # Safety
+/// A lookup of a keys manager, called with its operation's node and context.
+unsafe extern "C" fn another_key_of_the_same_prefix(
+    node: *mut XmlNode,
+    ctx: *mut XmlSecKeyInfoCtx,
+) -> *mut XmlSecKey {
+    // SAFETY: by the caller's contract; the found key is released here.
+    unsafe {
+        let found = crate::ffi::keysmngr::xmlSecKeysMngrGetKey(node, ctx);
+        assert!(!found.is_null());
+        crate::ffi::keys::xmlSecKeyDestroy(found);
+        longer_key()
+    }
+}
+
+/// A 32-octet key beginning with the 16 octets a 16-octet derivation yields.
+fn longer_key() -> *mut XmlSecKey {
+    let mut key = derived();
+    key[16..].fill(0);
+    // SAFETY: the AES klass copies the octets.
+    unsafe { xmlSecKeyReadMemory(symkeys::aes(), key.as_ptr(), key.len()) }
+}
+
+/// A pre-execute callback that replaces the key of the encryption context
+/// its `user_data` points to by [`longer_key`].
+unsafe extern "C" fn lengthen_context_key(
+    ctx: *mut crate::ffi::transforms::XmlSecTransformCtx,
+) -> c_int {
+    // SAFETY: the test points `user_data` at the live context that owns the
+    // chain and its key.
+    unsafe {
+        let key = &raw mut (*(*ctx).user_data.cast::<XmlSecEncCtx>()).enc_key;
+        crate::ffi::keys::xmlSecKeyDestroy(key.read());
+        key.write(longer_key());
+    }
+    0
+}
+
+/// A pre-execute callback.
+type Callback = unsafe extern "C" fn(*mut crate::ffi::transforms::XmlSecTransformCtx) -> c_int;
+
+/// A pre-execute callback that replaces the key of the encryption context
+/// its `user_data` points to by the 16 octets a derivation yields.
+unsafe extern "C" fn restore_context_key(
+    ctx: *mut crate::ffi::transforms::XmlSecTransformCtx,
+) -> c_int {
+    // SAFETY: the test points `user_data` at the live context that owns the
+    // chain and its key.
+    unsafe {
+        let key = &raw mut (*(*ctx).user_data.cast::<XmlSecEncCtx>()).enc_key;
+        crate::ffi::keys::xmlSecKeyDestroy(key.read());
+        key.write(xmlSecKeyReadMemory(symkeys::aes(), derived().as_ptr(), 16));
+    }
+    0
+}
+
+/// A pre-execute callback that hands [`longer_key`] to the method of the
+/// encryption context its `user_data` points to through the klass's own
+/// `setKey`, which `xmlSecTransformSetKey` would call.
+unsafe extern "C" fn rekey_method_by_its_klass(
+    ctx: *mut crate::ffi::transforms::XmlSecTransformCtx,
+) -> c_int {
+    // SAFETY: the test points `user_data` at the live context that owns the
+    // chain; the klass copies the key's octets.
+    unsafe {
+        let method = (*(*ctx).user_data.cast::<XmlSecEncCtx>()).enc_method;
+        let Some(set_key) = (*(*method).id).set_key else {
+            return -1;
+        };
+        let key = longer_key();
+        let status = set_key(method, key.cast());
+        crate::ffi::keys::xmlSecKeyDestroy(key);
+        status
+    }
+}
+
+#[test]
+fn a_key_handed_to_the_method_does_not_stand_for_a_derivation() {
+    // The method decrypts with the key it holds. One a callback handed it
+    // after the KeyInfo was read is not the key the DerivedKey derived, even
+    // beginning with it, though the context's key still is.
+    with_library(|| {
+        let xml = template("master", "")
+            .replace("aes256-gcm", "aes128-gcm")
+            .replace("<xenc11:KeyLength>32<", "<xenc11:KeyLength>16<");
+        // SAFETY: the library is initialized; every object is released.
+        unsafe {
+            let doc = encrypted_with_derived(b"derived content", &xml);
+            let mngr = manager_with_master(c"master");
+            let ctx = xmlSecEncCtxCreate(mngr);
+            (*ctx).transform_ctx.user_data = ctx.cast();
+            (*ctx).transform_ctx.pre_exec_callback = Some(rekey_method_by_its_klass);
+            assert!(xmlSecEncCtxDecryptToBuffer(ctx, xsDocGetRootElement(doc.cast())).is_null());
+            xmlSecEncCtxDestroy(ctx);
+            xmlSecKeysMngrDestroy(mngr);
+            xsFreeDoc(doc.cast());
+        }
+    });
+}
+
+/// `setKeyReq` of an application's AES-128 klass: a key to decrypt with.
+unsafe extern "C" fn require_aes128(
+    _transform: *mut crate::ffi::transforms::XmlSecTransform,
+    req: *mut crate::ffi::keys::XmlSecKeyReq,
+) -> c_int {
+    // SAFETY: the dispatcher passes the operation's key requirements.
+    unsafe {
+        (*req).key_id = symkeys::aes();
+        (*req).key_type = crate::ffi::keys::TYPE_SYMMETRIC;
+        // `xmlSecKeyUsageDecrypt`.
+        (*req).key_usage = 0x0000_0008;
+        (*req).key_bits_size = 128;
+    }
+    0
+}
+
+/// `setKey` of an application's klass, which keeps its key to itself.
+unsafe extern "C" fn accept_key(
+    _transform: *mut crate::ffi::transforms::XmlSecTransform,
+    _key: *mut c_void,
+) -> c_int {
+    0
+}
+
+#[test]
+fn an_application_klass_takes_a_derivation_only_with_the_key_it_yielded() {
+    // An application's cipher klass keeps its key to itself, so the
+    // context's key is used, as it is once the callbacks ran. One a callback
+    // put there is not the key the DerivedKey derived, even beginning with
+    // it; the derived key a callback put back in place of another is.
+    with_library(|| {
+        let plaintext = b"derived content";
+        let xml = template("master", "")
+            .replace("aes256-gcm", "aes128-gcm")
+            .replace("<xenc11:KeyLength>32<", "<xenc11:KeyLength>16<");
+        // SAFETY: the library is initialized; every object is released, the
+        // klass after the contexts that use it.
+        unsafe {
+            let builtin = &*crate::ffi::transforms::ciphers::aes128_gcm();
+            let klass = crate::ffi::transforms::XmlSecTransformKlass {
+                obj_size: size_of::<crate::ffi::transforms::XmlSecTransform>(),
+                initialize: None,
+                finalize: None,
+                set_key_req: Some(require_aes128),
+                set_key: Some(accept_key),
+                ..*builtin
+            };
+            let doc = encrypted_with_derived(plaintext, &xml);
+            // Without an EncryptionMethod the context's default klass runs.
+            let method = first_element(xsDocGetRootElement(doc.cast()).cast());
+            xml_sec_libxml2::ffi::tree::xsUnlinkNode(method.cast());
+            xml_sec_libxml2::ffi::tree::xsFreeNode(method.cast());
+            let mngr = manager_with_master(c"master");
+            let lookup = (*mngr).get_key;
+            let cases: [(&str, _, Option<Callback>, _); 3] = [
+                ("derived", lookup, None, Some(&plaintext[..])),
+                ("replaced", lookup, Some(lengthen_context_key), None),
+                (
+                    "restored",
+                    Some(another_key_of_the_same_prefix),
+                    Some(restore_context_key),
+                    Some(&plaintext[..]),
+                ),
+            ];
+            for (case, get_key, callback, expected) in cases {
+                (*mngr).get_key = get_key;
+                let ctx = xmlSecEncCtxCreate(mngr);
+                (*ctx).def_enc_method_id = &raw const klass;
+                (*ctx).transform_ctx.user_data = ctx.cast();
+                (*ctx).transform_ctx.pre_exec_callback = callback;
+                let result = xmlSecEncCtxDecryptToBuffer(ctx, xsDocGetRootElement(doc.cast()));
+                assert!(std::ptr::eq((*(*ctx).enc_method).id, &raw const klass));
+                let found = (!result.is_null()).then(|| {
+                    std::slice::from_raw_parts(
+                        xmlSecBufferGetData(result),
+                        xmlSecBufferGetSize(result),
+                    )
+                });
+                assert_eq!(found, expected, "{case}");
+                xmlSecEncCtxDestroy(ctx);
+            }
+            xmlSecKeysMngrDestroy(mngr);
+            xsFreeDoc(doc.cast());
+        }
+    });
+}
+
+#[test]
+fn a_key_sharing_a_cipher_prefix_does_not_stand_for_a_derivation() {
+    // AES-128 takes the leading 16 octets of a longer key. A lookup that
+    // returns a longer key beginning with the derived octets returns a key
+    // the DerivedKey did not derive, so it does not vouch for that key.
+    with_library(|| {
+        let plaintext = b"derived content";
+        let xml = template("master", "")
+            .replace("aes256-gcm", "aes128-gcm")
+            .replace("<xenc11:KeyLength>32<", "<xenc11:KeyLength>16<");
+        // SAFETY: the library is initialized; every object is released.
+        unsafe {
+            let doc = encrypted_with_derived(plaintext, &xml);
+            let mngr = manager_with_master(c"master");
+            assert_eq!(decrypted(doc, mngr, 0).as_deref(), Some(&plaintext[..]));
+            (*mngr).get_key = Some(another_key_of_the_same_prefix);
+            assert_eq!(decrypted(doc, mngr, 0), None);
+            xmlSecKeysMngrDestroy(mngr);
+            xsFreeDoc(doc.cast());
+        }
+    });
+}
+
 #[test]
 fn a_generation_derives_under_the_policy_of_its_operation() {
     // A generation on a fresh context reads its method before the chain

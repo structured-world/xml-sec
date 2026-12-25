@@ -7,6 +7,7 @@
 //! context's result and, when the element's `Type` asks, replaces it.
 
 use std::ffi::c_int;
+use std::sync::Arc;
 
 use xml_sec::document::external::ExternalNode;
 use xml_sec::xmlenc::{
@@ -20,8 +21,7 @@ use super::super::buffer::{
 };
 use super::super::errors::{self, here};
 use super::super::keyinfo::xmlSecKeyInfoNodeWrite;
-use super::super::keys::{xmlSecKeyGetValue, xmlSecKeyMatch};
-use super::super::keysdata::xmlSecKeyDataBinaryValueGetBuffer;
+use super::super::keys::xmlSecKeyMatch;
 use super::super::policy::{Pinned, Side, SlotPin};
 use super::super::strings;
 use super::super::transforms::builtin::xmlSecTransformBase64GetKlass;
@@ -1602,25 +1602,46 @@ unsafe fn read_cipher_reference_into(
     0
 }
 
-/// The content key of the context's key for its method, with the family the
-/// core's resolver needs.
+/// The key a decryption hands the core.
+struct ContentKey {
+    /// The algorithm the core runs it under.
+    algorithm: DataEncryptionAlgorithm,
+    /// The octets, the object the method holds.
+    octets: Arc<Zeroizing<Vec<u8>>>,
+    /// The `KeyInfo` child that yielded this very key, if one did.
+    source: Option<Descriptor>,
+}
+
+/// The content key the context's method holds, the very object it was given:
+/// libxmlsec1 decrypts with the method's key, whatever a callback did to the
+/// context's since. A klass of the caller's own keeps its key where only it
+/// can read it, so the context's key stands for that one. The key and its
+/// source are taken together, once the callbacks ran.
 ///
 /// # Safety
 /// The context's method and key are set.
-unsafe fn content_key(ctx: &XmlSecEncCtx) -> Option<(DataEncryptionAlgorithm, Zeroizing<Vec<u8>>)> {
-    // SAFETY: the method's klass and the key's value outlive the call.
+unsafe fn content_key(ctx: &mut XmlSecEncCtx) -> Option<ContentKey> {
+    use super::super::transforms::ciphers::{HeldKey, held_key};
+    // SAFETY: the method, its klass and the key's value outlive the call.
     unsafe {
+        let source = super::key_source::take(&raw mut ctx.key_info_read_ctx);
         let href = c_text((*(*ctx.enc_method).id).href)?;
         let algorithm = DataEncryptionAlgorithm::from_uri(href).ok()?;
-        let buffer = xmlSecKeyDataBinaryValueGetBuffer(xmlSecKeyGetValue(ctx.enc_key));
-        let data = xmlSecBufferGetData(buffer);
-        let size = xmlSecBufferGetSize(buffer);
-        if data.is_null() || size < algorithm.key_len() {
-            return None;
-        }
-        // libxmlsec1 takes the leading bytes of a longer key.
-        let bytes = std::slice::from_raw_parts(data, algorithm.key_len()).to_vec();
-        Some((algorithm, Zeroizing::new(bytes)))
+        let of_context;
+        let held = if let Some(held) = held_key(ctx.enc_method) {
+            held
+        } else {
+            let key = super::key_source::octets(ctx.enc_key)?;
+            of_context = HeldKey::of(key, algorithm.key_len())?;
+            &of_context
+        };
+        Some(ContentKey {
+            algorithm,
+            octets: Arc::clone(&held.cipher),
+            source: source
+                .filter(|source| source.yielded_held(held))
+                .map(|source| source.descriptor),
+        })
     }
 }
 
@@ -1858,23 +1879,6 @@ unsafe fn settle_decryption(
                 name: resource,
                 max: maximum,
             }));
-    }
-}
-
-/// Whether the context's key holds the octets `source` yielded.
-///
-/// # Safety
-/// The context's key is set.
-unsafe fn holds_key_of(ctx: &XmlSecEncCtx, source: &super::key_source::KeySource) -> bool {
-    // SAFETY: the key's value outlives the call.
-    unsafe {
-        let buffer = xmlSecKeyDataBinaryValueGetBuffer(xmlSecKeyGetValue(ctx.enc_key));
-        let data = xmlSecBufferGetData(buffer);
-        !data.is_null()
-            && source.yielded(std::slice::from_raw_parts(
-                data,
-                xmlSecBufferGetSize(buffer),
-            ))
     }
 }
 
@@ -2335,7 +2339,12 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
         return std::ptr::null_mut();
     };
     // SAFETY: the method and key were read.
-    let Some((algorithm, key)) = (unsafe { content_key(ctx) }) else {
+    let Some(ContentKey {
+        algorithm,
+        octets,
+        source,
+    }) = (unsafe { content_key(ctx) })
+    else {
         errors::internal(here, std::ptr::null(), c"xmlSecKeyGetValue");
         return std::ptr::null_mut();
     };
@@ -2394,14 +2403,8 @@ unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut Xml
     // Asked after once the core ran: one key per CipherReference read, if any.
     let prefetched: Vec<String> = read.by_key.keys().cloned().collect();
     let resources = super::super::resources::with_supplied(read.by_key, supplied);
-    // SAFETY: the context's read KeyInfo context.
-    let source = unsafe { super::key_source::take(&raw mut ctx.key_info_read_ctx) };
-    // SAFETY: the context's key was read.
-    let source = source
-        .filter(|source| unsafe { holds_key_of(ctx, source) })
-        .map(|source| source.descriptor);
     let resolver = KeyInfoKey::new(
-        SymmetricKeyDecryptor::with_kind(key.to_vec(), algorithm.key_kind()),
+        SymmetricKeyDecryptor::shared(octets, algorithm.key_kind()),
         source,
     );
     // The klasses a CipherReference's chain read run from the snapshot's

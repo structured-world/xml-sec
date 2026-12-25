@@ -3784,6 +3784,46 @@ fn a_pre_execute_key_change_refuses_decryption() {
     }
 }
 
+/// A pre-execute callback that replaces the key of the encryption context
+/// its `user_data` points to, releasing the one the method was given.
+unsafe extern "C" fn replace_context_key(
+    ctx: *mut crate::ffi::transforms::XmlSecTransformCtx,
+) -> std::ffi::c_int {
+    // SAFETY: the test points `user_data` at the live context that owns the
+    // chain and its key.
+    unsafe {
+        let key = &raw mut (*(*ctx).user_data.cast::<XmlSecEncCtx>()).enc_key;
+        crate::ffi::keys::xmlSecKeyDestroy(key.read());
+        key.write(aes_key_of([0x11; 16]));
+    }
+    0
+}
+
+#[test]
+fn a_replaced_context_key_leaves_the_method_its_own() {
+    // libxmlsec1 hands the context's key to the encryption method once, when
+    // it reads the EncryptedData, and decrypts with the key the method holds:
+    // a callback replacing the context's key afterwards changes nothing.
+    own_process();
+    // SAFETY: the library, a document, a context and keys set up and
+    // released here, on this thread alone.
+    unsafe {
+        start_up();
+        let (doc, tmpl) = encrypted_element(b"<Data>first key</Data>");
+        let ctx = xmlSecEncCtxCreate(std::ptr::null_mut());
+        (*ctx).enc_key = aes_key();
+        (*ctx).transform_ctx.user_data = ctx.cast();
+        (*ctx).transform_ctx.pre_exec_callback = Some(replace_context_key);
+        let (status, reasons) = reported(|| xmlSecEncCtxDecrypt(ctx, tmpl));
+        assert_eq!(status, 0, "{reasons:?}");
+        assert_eq!((*ctx).result_replaced, 1);
+        assert_ne!(xml_sec_libxml2::ffi::tree::xsDocGetRootElement(doc), tmpl);
+        xmlSecEncCtxDestroy(ctx);
+        xsFreeDoc(doc);
+        shut_down();
+    }
+}
+
 #[test]
 fn encryption_reads_its_oaep_label_under_the_encryption_policy() {
     // The context knows its operation before it reads the EncryptionMethod:

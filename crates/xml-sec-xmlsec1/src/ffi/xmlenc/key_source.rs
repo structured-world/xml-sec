@@ -15,6 +15,7 @@ use super::super::keyinfo::XmlSecKeyInfoCtx;
 use super::super::keys::{XmlSecKey, xmlSecKeyGetValue};
 use super::super::keysdata::xmlSecKeyDataBinaryValueGetBuffer;
 use super::super::policy::{self, Side, with_document_policy};
+use super::super::transforms::ciphers::HeldKey;
 use super::super::tree::XmlNode;
 
 /// The element a key came from, as the core reads it among the descriptors
@@ -84,6 +85,15 @@ impl KeySource {
     pub(super) fn yielded(&self, key: &[u8]) -> bool {
         self.key.as_slice() == key
     }
+
+    /// Whether this source yielded the whole key a cipher holds as `held`: a
+    /// lookup may return another key than the one it read, and a callback
+    /// may replace it.
+    pub(super) fn yielded_held(&self, held: &HeldKey) -> bool {
+        self.key
+            .strip_prefix(held.cipher.as_slice())
+            .is_some_and(|rest| rest == held.rest.as_slice())
+    }
 }
 
 /// The source by which the element `node` yielded `key`, the element read by
@@ -111,16 +121,23 @@ pub(super) unsafe fn of(
                         .with_view(|view| parse(view.document().root_element(), &pinned.decryption))
                 })
         })?;
-        let buffer = xmlSecKeyDataBinaryValueGetBuffer(xmlSecKeyGetValue(key));
-        let data = xmlSecBufferGetData(buffer);
-        if data.is_null() {
-            return None;
-        }
-        let key = std::slice::from_raw_parts(data, xmlSecBufferGetSize(buffer));
         Some(KeySource {
             descriptor,
-            key: Zeroizing::new(key.to_vec()),
+            key: Zeroizing::new(octets(key)?.to_vec()),
         })
+    }
+}
+
+/// The octets of `key`'s binary value; `None` when it holds none.
+///
+/// # Safety
+/// `key` is a key that outlives the octets, unchanged.
+pub(super) unsafe fn octets<'k>(key: *mut XmlSecKey) -> Option<&'k [u8]> {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let buffer = xmlSecKeyDataBinaryValueGetBuffer(xmlSecKeyGetValue(key));
+        let data = xmlSecBufferGetData(buffer);
+        (!data.is_null()).then(|| std::slice::from_raw_parts(data, xmlSecBufferGetSize(buffer)))
     }
 }
 
@@ -169,17 +186,7 @@ pub(crate) unsafe fn take_encapsulation(
     // SAFETY: by the caller's contract.
     unsafe {
         let source = take(ctx)?;
-        if key.is_null() {
-            return None;
-        }
-        let buffer = xmlSecKeyDataBinaryValueGetBuffer(xmlSecKeyGetValue(key));
-        let data = xmlSecBufferGetData(buffer);
-        if data.is_null()
-            || !source.yielded(std::slice::from_raw_parts(
-                data,
-                xmlSecBufferGetSize(buffer),
-            ))
-        {
+        if key.is_null() || !octets(key).is_some_and(|key| source.yielded(key)) {
             return None;
         }
         match source.descriptor {

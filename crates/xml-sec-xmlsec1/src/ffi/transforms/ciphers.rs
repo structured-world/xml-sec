@@ -15,6 +15,7 @@
 //! libxmlsec1 does.
 
 use std::ffi::{c_int, c_uint, c_void};
+use std::sync::Arc;
 
 use xml_sec::policy::PolicyViolation;
 use xml_sec::xmlenc::{
@@ -72,10 +73,34 @@ impl Method {
     }
 }
 
+/// A key as a cipher holds it: libxmlsec1 takes the leading octets of a
+/// longer key, which alone do not identify the key they came from.
+pub(crate) struct HeldKey {
+    /// The octets the cipher runs with, one object shared with whatever
+    /// decrypts by them.
+    pub(crate) cipher: Arc<Zeroizing<Vec<u8>>>,
+    /// The octets of the key past them, empty for a key of the cipher's size.
+    pub(crate) rest: Zeroizing<Vec<u8>>,
+}
+
+impl HeldKey {
+    /// `key` as a cipher taking `size` octets holds it; `None` for a shorter
+    /// key.
+    pub(crate) fn of(key: &[u8], size: usize) -> Option<Self> {
+        let (cipher, rest) = key.split_at_checked(size)?;
+        Some(Self {
+            cipher: Arc::new(Zeroizing::new(cipher.to_vec())),
+            rest: Zeroizing::new(rest.to_vec()),
+        })
+    }
+}
+
 /// The state of a cipher transform.
 struct Cipher {
-    /// The key bytes, from `setKey`.
-    key: Option<Zeroizing<Vec<u8>>>,
+    /// The key, from `setKey`; a decryption the core runs holds the same
+    /// object ([`held_key`]). Behind a pointer: the size of a transform
+    /// object is a part of the ABI.
+    key: Option<Box<HeldKey>>,
     /// The input collected so far.
     data: Zeroizing<Vec<u8>>,
     /// The library policy the run started under, taken at the first
@@ -340,18 +365,36 @@ unsafe extern "C" fn set_key(transform: *mut XmlSecTransform, key: *mut c_void) 
                 return -1;
             }
             let buffer = xmlSecKeyDataBinaryValueGetBuffer(value);
-            let size = xmlSecBufferGetSize(buffer);
-            if size < algorithm.key_len() || xmlSecBufferGetData(buffer).is_null() {
+            let (data, size) = (xmlSecBufferGetData(buffer), xmlSecBufferGetSize(buffer));
+            let held = (!data.is_null())
+                .then(|| std::slice::from_raw_parts(data, size))
+                .and_then(|key| HeldKey::of(key, algorithm.key_len()));
+            if held.is_none() {
                 errors::size_more_than(here, name_of(object), "key", size, algorithm.key_len());
                 return -1;
             }
-            // libxmlsec1 takes the leading bytes of a longer key.
-            let bytes =
-                std::slice::from_raw_parts(xmlSecBufferGetData(buffer), algorithm.key_len());
-            cipher.key = Some(Zeroizing::new(bytes.to_vec()));
+            cipher.key = held.map(Box::new);
         }
         0
     })
+}
+
+/// The key `transform` was given last. `None` for a transform of another
+/// module's klass, or without a key.
+///
+/// # Safety
+/// `transform` is null or a transform; a transform of these klasses was
+/// initialized, and is neither rekeyed nor released while the key is read.
+pub(crate) unsafe fn held_key<'k>(transform: *mut XmlSecTransform) -> Option<&'k HeldKey> {
+    // SAFETY: by the caller's contract.
+    unsafe {
+        let (object, _) = valid(transform)?;
+        method(object.id)?;
+        (*transform.cast::<WithContext<Cipher>>())
+            .context
+            .key
+            .as_deref()
+    }
 }
 
 /// The run's admission of `method` for `operation` under `pinned`; a content
@@ -472,7 +515,7 @@ fn collect(
     if !last {
         return 0;
     }
-    let Some(key) = cipher.key.as_deref() else {
+    let Some(key) = cipher.key.as_ref().map(|held| &*held.cipher) else {
         errors::assertion(here, c"ctx->keyInitialized != 0");
         return -1;
     };
