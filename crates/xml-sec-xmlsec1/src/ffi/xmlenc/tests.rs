@@ -1115,7 +1115,7 @@ fn an_encrypted_key_read_on_its_own_takes_the_key_width_of_its_key_info() {
 }
 
 /// What decrypting `doc` with a context over `mngr` yields under the library
-/// policy with `association`, `None` when it fails.
+/// policy with `association` and the read `flags`, `None` when it fails.
 ///
 /// # Safety
 /// The library is initialized; `doc` and `mngr` are live.
@@ -1123,6 +1123,7 @@ unsafe fn decrypted_associating(
     doc: *mut crate::ffi::tree::XmlDoc,
     mngr: *mut crate::ffi::keysmngr::XmlSecKeysMngr,
     association: xml_sec::policy::ReferenceListAssociation,
+    flags: std::ffi::c_uint,
 ) -> Option<Vec<u8>> {
     let mut pinned =
         crate::ffi::policy::Pinned::current(here!("test")).expect("the library policy compiles");
@@ -1132,6 +1133,7 @@ unsafe fn decrypted_associating(
         let ctx = xmlSecEncCtxCreate(mngr);
         // An EncryptedKey may name the key that wraps it by another.
         (*ctx).key_info_read_ctx.max_encrypted_key_level = 2;
+        (*ctx).key_info_read_ctx.flags |= flags;
         crate::ffi::transforms::ctx::pin_run(&raw mut (*ctx).transform_ctx, &pinned);
         let result = xmlSecEncCtxDecryptToBuffer(
             ctx,
@@ -1190,7 +1192,16 @@ fn a_reference_list_binds_a_transported_key_only_under_a_policy_requiring_it() {
         };
         let named = "<ds:KeyName>kek</ds:KeyName>";
         let nested = |list: &str| key("outer", &key("inner", named, list), "");
+        let stop = encrypted_key::FLAGS_ENCKEY_STOP_ON_FAILED_DECRYPTION;
+        let missing = "<ds:KeyName>missing</ds:KeyName>";
         for (key_info, allowed) in [
+            // A withheld key is not tried, so one that no key unwraps does
+            // not end a read that stops on the first failure.
+            (
+                key("a", missing, &list("DataReference", "#other"))
+                    + &key("k", named, &list("DataReference", "#data")),
+                true,
+            ),
             (key("k", named, ""), true),
             (key("k", named, &list("DataReference", "#data")), true),
             (key("k", named, &list("DataReference", "#other")), false),
@@ -1224,13 +1235,21 @@ fn a_reference_list_binds_a_transported_key_only_under_a_policy_requiring_it() {
                  <CipherData><CipherValue>{content}</CipherValue></CipherData></EncryptedData>"
             ));
             assert_eq!(
-                decrypted_associating(doc, mngr, Preferred).as_deref(),
+                decrypted_associating(doc, mngr, Preferred, 0).as_deref(),
                 Some(&plaintext[..]),
                 "{key_info}"
             );
+            for flags in [0, stop] {
+                assert_eq!(
+                    decrypted_associating(doc, mngr, Required, flags).as_deref(),
+                    allowed.then_some(&plaintext[..]),
+                    "{flags:#x}: {key_info}"
+                );
+            }
+            // Under the other policy the failed first key does end that read.
             assert_eq!(
-                decrypted_associating(doc, mngr, Required).as_deref(),
-                allowed.then_some(&plaintext[..]),
+                decrypted_associating(doc, mngr, Preferred, stop).is_none(),
+                key_info.contains(missing),
                 "{key_info}"
             );
             xsFreeDoc(doc.cast());

@@ -39,7 +39,7 @@ use super::encrypted_key::{
     FLAGS_ENCKEY_STOP_ON_FAILED_DECRYPTION, level_allowed, level_open, map_operation,
     within_key_info, xmlSecKeyInfoCtxCreateEncCtx,
 };
-use super::key_source::{self, Descriptor};
+use super::key_source::{self, Candidate, Descriptor};
 use super::process::{add_ids, first_element, is, next_element};
 use super::{FAILURE_KEY_NOT_FOUND, FAILURE_UNKNOWN, XmlSecEncCtx};
 
@@ -434,6 +434,9 @@ pub(crate) unsafe extern "C" fn xml_read(
             if !level_allowed(ctx, id, here) || !level_open(ctx, id, here, false) {
                 return -1;
             }
+            let Some(candidate) = Candidate::admitted(ctx, node, Descriptor::derived) else {
+                return 0;
+            };
             let name = (*id).name.cast();
             if xmlSecKeyInfoCtxCreateEncCtx(ctx) < 0 {
                 errors::internal(here, name, c"xmlSecKeyInfoCtxCreateEncCtx");
@@ -482,11 +485,7 @@ pub(crate) unsafe extern "C" fn xml_read(
                 xmlSecKeyDestroy(generated);
                 return 0;
             }
-            let source = key_source::of(ctx, node, generated, Descriptor::derived);
-            if !key_source::admits(ctx, source.as_ref()) {
-                xmlSecKeyDestroy(generated);
-                return 0;
-            }
+            let source = candidate.yielded(ctx, generated);
             let copied = xmlSecKeyCopy(key, generated);
             xmlSecKeyDestroy(generated);
             if copied < 0 {

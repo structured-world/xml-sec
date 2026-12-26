@@ -493,8 +493,9 @@ impl RequestedSymmetricKeys {
             return Err(duplicate_data_key_info());
         }
         let info = parse_data_key_sources(encrypted_data, key_info, parsing, false, &mut budget)?;
+        let has_encrypted_key = !info.encrypted_keys.is_empty();
         let wrapping_key_names = super::decrypt::requested_wrapping_key_names(
-            &info.encrypted_keys,
+            info.encrypted_keys,
             info.key_name.as_deref(),
             &references.bind_document(encrypted_data.document()),
             encrypted_data.id(),
@@ -504,7 +505,7 @@ impl RequestedSymmetricKeys {
         Ok(Self {
             content_key_name: info.key_name,
             wrapping_key_names,
-            has_encrypted_key: !info.encrypted_keys.is_empty(),
+            has_encrypted_key,
         })
     }
 

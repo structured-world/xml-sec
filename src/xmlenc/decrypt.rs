@@ -3566,7 +3566,7 @@ pub(super) fn select_encapsulation_recipient<'doc>(
 /// for the wrapping key of a key without sources of its own, and otherwise only
 /// for what those sources need; it skips a key no pass of the policy takes.
 pub(super) fn requested_wrapping_key_names<'doc>(
-    keys: &[EncryptedKey],
+    keys: Vec<EncryptedKey>,
     content_key_name: Option<&str>,
     references: &super::cipher_reference::BoundCipherReferenceContext<'doc, 'doc>,
     target: crate::NodeId,
@@ -3583,7 +3583,7 @@ pub(super) fn requested_wrapping_key_names<'doc>(
         target,
         origins,
     };
-    search.visit(keys, None, Some(document))?;
+    search.visit(keys, ReferenceKind::Data, None, Some(document))?;
     Ok(search.names)
 }
 
@@ -3595,39 +3595,40 @@ struct WrappingKeyNames<'a> {
 }
 
 impl WrappingKeyNames<'_> {
-    /// Visits the `keys` of the data (`parent` absent) or of one wrapped key,
-    /// which `document` places. Parsing bounded the nesting.
+    /// Visits the `keys` of the data or of one wrapped key, as `kind` says;
+    /// `id` is that key's `Id`, and `document` places the element. Parsing
+    /// bounded the nesting.
     fn visit(
         &mut self,
-        keys: &[EncryptedKey],
-        parent: Option<&EncryptedKey>,
+        keys: Vec<EncryptedKey>,
+        kind: ReferenceKind,
+        id: Option<&str>,
         mut document: Option<KeySourceDocument<'_, '_>>,
     ) -> Result<(), XmlEncError> {
         let semantics = self.policy.transforms.same_document_id_semantics;
-        let target = ReferenceTarget::new(
-            document,
-            parent.and_then(|key| key.id.as_deref()),
-            semantics,
-        );
-        let kind = match parent {
-            Some(_) => ReferenceKind::Key,
-            None => ReferenceKind::Data,
-        };
+        let target = ReferenceTarget::new(document, id, semantics);
         let passes = AssociationPass::of(self.policy.reference_list_association);
         for key in keys {
-            let source = take_key_document(&mut document, key)?;
+            let source = take_key_document(&mut document, &key)?;
             if !passes
                 .iter()
                 .any(|pass| pass.takes(key.reference_list.as_ref(), target, kind))
-                || (parent.is_none() && !key.carries_key_named(self.content_key_name))
+                || (matches!(kind, ReferenceKind::Data)
+                    && !key.carries_key_named(self.content_key_name))
                 || !key.is_unwrapped_by_its_sources()
             {
                 continue;
             }
             if key.sources.is_empty() {
-                self.names.push(key.key_name.clone());
+                self.names.push(key.key_name);
+            } else {
+                self.visit(
+                    key.sources.encrypted_keys,
+                    ReferenceKind::Key,
+                    key.id.as_deref(),
+                    source,
+                )?;
             }
-            self.visit(&key.sources.encrypted_keys, Some(key), source)?;
         }
         Ok(())
     }

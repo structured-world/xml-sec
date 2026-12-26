@@ -131,6 +131,16 @@ pub(super) struct KeySource {
 }
 
 impl KeySource {
+    /// `descriptor` with the octets of `key`; `None` when it holds none.
+    ///
+    /// # Safety
+    /// `key` is a key.
+    unsafe fn new(descriptor: Descriptor, key: *mut XmlSecKey) -> Option<Self> {
+        // SAFETY: by the caller's contract.
+        let key = Zeroizing::new(unsafe { octets(key) }?.to_vec());
+        Some(Self { descriptor, key })
+    }
+
     /// Whether `key` holds the octets this source yielded: a later child of
     /// a read that does not stop on the key may have replaced them.
     pub(super) fn yielded(&self, key: &[u8]) -> bool {
@@ -159,13 +169,29 @@ pub(super) unsafe fn of(
     ctx: *mut XmlSecKeyInfoCtx,
     node: *mut XmlNode,
     key: *mut XmlSecKey,
-    parse: fn(Node<'_, '_>, &DecryptionPolicy) -> Option<Descriptor>,
+    parse: Parse,
 ) -> Option<KeySource> {
+    // SAFETY: by the caller's contract.
+    unsafe { KeySource::new(describe(ctx, node, parse)?, key) }
+}
+
+/// Reads a descriptor from its element.
+type Parse = fn(Node<'_, '_>, &DecryptionPolicy) -> Option<Descriptor>;
+
+/// What the element `node` says of its key, as [`of`] reads it.
+///
+/// # Safety
+/// `ctx` is an initialized context; `node` a live node.
+unsafe fn describe(
+    ctx: *const XmlSecKeyInfoCtx,
+    node: *mut XmlNode,
+    parse: Parse,
+) -> Option<Descriptor> {
     // SAFETY: by the caller's contract.
     unsafe {
         let pinned = policy::pinned((*ctx).reserved0)?;
         let operation = pinned.of(Side::Decrypt);
-        let descriptor = with_document_policy!(operation, |policy| {
+        with_document_policy!(operation, |policy| {
             xml_sec_libxml2::document::subtree(node, policy).map_or(
                 Some(Descriptor::Unread),
                 |document| {
@@ -173,10 +199,6 @@ pub(super) unsafe fn of(
                         .with_view(|view| parse(view.document().root_element(), &pinned.decryption))
                 },
             )
-        })?;
-        Some(KeySource {
-            descriptor,
-            key: Zeroizing::new(octets(key)?.to_vec()),
         })
     }
 }
@@ -202,29 +224,83 @@ pub(super) unsafe fn octets<'k>(key: *mut XmlSecKey) -> Option<&'k [u8]> {
     }
 }
 
-/// Whether the key `source` yielded may open the element the read with `ctx`
-/// is for: the core reads the list. A read passes over a key that may not and
-/// goes on to the next element, as the core goes on to the next key source. A
-/// key from an element the policy left unread opens nothing while the policy
-/// requires a list to name what a key opens; a read for no decryption, and a
-/// key without a source, are bound to nothing.
-///
-/// # Safety
-/// `ctx` is an initialized context.
-pub(super) unsafe fn admits(ctx: *const XmlSecKeyInfoCtx, source: Option<&KeySource>) -> bool {
-    // SAFETY: by the caller's contract; the slot is null or a pin.
-    let (pinned, target) = unsafe {
-        let slot = (*ctx).reserved0;
-        (policy::pinned(slot), policy::opens(slot))
-    };
-    let (Some(source), Some(pinned), Some(target)) = (source, pinned, target) else {
-        return true;
-    };
-    let policy: &DecryptionPolicy = &pinned.decryption;
-    if policy.reference_list_association != ReferenceListAssociation::Required {
-        return true;
+/// An element whose key a read is about to take.
+pub(super) struct Candidate {
+    /// What the element says, if anything binds its key; nothing yet while
+    /// `unread` holds the element.
+    descriptor: Option<Descriptor>,
+    /// The element to read once it yields a key: only a policy that requires
+    /// a list to admit the key has it read ahead.
+    unread: Option<(*mut XmlNode, Parse)>,
+}
+
+impl Candidate {
+    /// The element `node`, unless the policy keeps its key from the element
+    /// the read with `ctx` is for: the core reads the list. A read passes over
+    /// such an element without recovering its key and goes on to the next, as
+    /// the core goes on to the next key source. An element the policy left
+    /// unread is withheld while the policy requires a list to name what a key
+    /// opens; a read for no decryption withholds nothing.
+    ///
+    /// # Safety
+    /// `ctx` is an initialized context; `node` a live node that outlives the
+    /// candidate.
+    pub(super) unsafe fn admitted(
+        ctx: *const XmlSecKeyInfoCtx,
+        node: *mut XmlNode,
+        parse: Parse,
+    ) -> Option<Self> {
+        // SAFETY: by the caller's contract; the slot is null or a pin.
+        let (pinned, target) = unsafe {
+            let slot = (*ctx).reserved0;
+            (policy::pinned(slot), policy::opens(slot))
+        };
+        match (pinned, target) {
+            (Some(pinned), Some(target))
+                if pinned.decryption.reference_list_association
+                    == ReferenceListAssociation::Required =>
+            {
+                // SAFETY: by the caller's contract.
+                let descriptor = unsafe { describe(ctx, node, parse) };
+                descriptor
+                    .as_ref()
+                    .is_none_or(|descriptor| admits(descriptor, target, &pinned.decryption))
+                    .then_some(Self {
+                        descriptor,
+                        unread: None,
+                    })
+            }
+            _ => Some(Self {
+                descriptor: None,
+                unread: Some((node, parse)),
+            }),
+        }
     }
-    let references = match source.descriptor.binding() {
+
+    /// The source by which the element yielded `key`, as [`of`] gives it.
+    ///
+    /// # Safety
+    /// `ctx` is the context the candidate was admitted under; `key` a key.
+    pub(super) unsafe fn yielded(
+        self,
+        ctx: *const XmlSecKeyInfoCtx,
+        key: *mut XmlSecKey,
+    ) -> Option<KeySource> {
+        // SAFETY: by the caller's contract.
+        unsafe {
+            let descriptor = match self.unread {
+                Some((node, parse)) => describe(ctx, node, parse),
+                None => self.descriptor,
+            }?;
+            KeySource::new(descriptor, key)
+        }
+    }
+}
+
+/// Whether `descriptor` lets its key open `target` under a `policy` that
+/// requires a list to name what a key opens.
+fn admits(descriptor: &Descriptor, target: *mut XmlNode, policy: &DecryptionPolicy) -> bool {
+    let references = match descriptor.binding() {
         Binding::Unbound => return true,
         Binding::Unknown => return false,
         Binding::To(references) => references,

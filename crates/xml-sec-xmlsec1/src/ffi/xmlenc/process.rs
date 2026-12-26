@@ -1911,7 +1911,7 @@ unsafe fn settle_decryption(
 /// stands for a key establishment the `KeyInfo` declares.
 ///
 /// A policy that requires a `ReferenceList` to name what its key opens is
-/// applied where the key is read (`key_source::admits`): the read passes over
+/// applied where the key is read (`key_source::Candidate`): the read passes over
 /// a key the list withholds and takes the next child's. Under a policy that
 /// only prefers the listed key the first key is taken whatever its list names,
 /// and a later child whose list names the data is not read: libxmlsec1 stops
