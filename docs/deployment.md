@@ -82,8 +82,13 @@ or a database, debouncing changes and retrying failed reads stay with it.
 Each publication carries a `PolicyIdentity`: the profile name, the schema
 version, a revision that increases by one per publication of the store (also
 under concurrent publishers), and the SHA-256 of the canonical effective
-settings. Equal digests mean equal enforced settings whatever the file layout,
-so a digest change, not a revision change, shows that enforcement changed.
+settings. Within one build, equal digests mean equal enforced settings whatever
+the file layout, so a digest change, not a revision change, shows that
+enforcement changed. Digests of different builds are not comparable: a build
+that adds a setting writes it into the effective settings, so the same source
+document gets another digest there. Record the build with the digest, and after
+an upgrade or a downgrade take the digest of the running build as the new
+reference.
 Every operation returns it in its `PolicyAudit`, together with the decisions
 its policy made: the algorithms and URI classes it permitted, the Manifest
 processing it applied, the exception grant it ran under and the inputs it
@@ -92,6 +97,9 @@ resource bytes, so they can go to the audit log as they are; see the
 [Rust API guide](rust-api.md#policy-audit).
 
 Rollback is a replacement with the earlier configuration: it is published as the
-next revision with the earlier digest. The store keeps no history; applications
-own rollback storage, redaction and correlation, and never log passwords,
-private key material, recovered plaintext or raw token errors.
+next revision, with the earlier digest when the same build published both. The
+store keeps no history; applications own rollback storage, redaction and
+correlation, and never log passwords, private key material, recovered plaintext
+or raw token errors. Store the source document for rollback, not the effective output: an older build refuses an
+effective output that names a setting it does not have
+([documents across builds](policy-schema-v1.md#documents-across-builds)).

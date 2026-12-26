@@ -151,6 +151,8 @@ unsafe fn decrypted(
     unsafe {
         let ctx = xmlSecEncCtxCreate(mngr);
         (*ctx).key_info_read_ctx.flags = flags;
+        // A derived key may unwrap the key that decrypts.
+        (*ctx).key_info_read_ctx.max_encrypted_key_level = 2;
         let result = xmlSecEncCtxDecryptToBuffer(ctx, xsDocGetRootElement(doc.cast()));
         let plaintext = (!result.is_null()).then(|| {
             std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result))
@@ -202,12 +204,41 @@ fn a_derived_key_needs_its_master_key() {
     });
 }
 
+/// What [`decrypted`] yields under a policy that holds a key to its
+/// `ReferenceList`.
+///
+/// # Safety
+/// The library is initialized; `doc` and `mngr` are live.
+unsafe fn decrypted_requiring_lists(
+    doc: *mut crate::ffi::tree::XmlDoc,
+    mngr: *mut XmlSecKeysMngr,
+) -> Option<Vec<u8>> {
+    let mut pinned =
+        crate::ffi::policy::Pinned::current(here!("test")).expect("the library policy compiles");
+    std::sync::Arc::make_mut(&mut pinned.decryption).reference_list_association =
+        xml_sec::policy::ReferenceListAssociation::Required;
+    // SAFETY: by the caller's contract; a context created and released here.
+    unsafe {
+        let ctx = xmlSecEncCtxCreate(mngr);
+        (*ctx).key_info_read_ctx.max_encrypted_key_level = 2;
+        crate::ffi::transforms::ctx::pin_run(&raw mut (*ctx).transform_ctx, &pinned);
+        let result = xmlSecEncCtxDecryptToBuffer(ctx, xsDocGetRootElement(doc.cast()));
+        let plaintext = (!result.is_null()).then(|| {
+            std::slice::from_raw_parts(xmlSecBufferGetData(result), xmlSecBufferGetSize(result))
+                .to_vec()
+        });
+        xmlSecEncCtxDestroy(ctx);
+        plaintext
+    }
+}
+
 #[test]
-fn a_reference_list_names_the_data_the_derived_key_serves() {
+fn a_reference_list_binds_the_derived_key_only_under_a_policy_requiring_it() {
     // The ReferenceList lists the data encrypted under the derived key (XML
-    // Encryption 1.1 section 3.5.2): a list naming this EncryptedData
-    // decrypts it, one naming other data does not. Departure: libxmlsec1
-    // reads past the list and decrypts either.
+    // Encryption 1.1 section 3.5.2). libxmlsec1 reads past the list and
+    // decrypts whatever it names, and so does the library's own policy; one
+    // that requires the association passes over a key listed for other data
+    // and takes the next one.
     with_library(|| {
         let plaintext = b"listed";
         let list = |uri: &str| {
@@ -216,9 +247,29 @@ fn a_reference_list_names_the_data_the_derived_key_serves() {
         // SAFETY: the library is initialized; every object is released.
         unsafe {
             let mngr = manager_with_master(c"master");
-            for (uri, expected) in [("#data", Some(&plaintext[..])), ("#other", None)] {
-                let doc = encrypted_with_derived(plaintext, &template("master", &list(uri)));
-                assert_eq!(decrypted(doc, mngr, 0).as_deref(), expected, "{uri}");
+            let first = template("master", &list("#other"));
+            let listed = template("master", &list("#data"));
+            let (second, _) = listed
+                .split_once("<ds:KeyInfo>")
+                .and_then(|(_, rest)| rest.split_once("</ds:KeyInfo>"))
+                .expect("a KeyInfo");
+            let both = first.replace("</ds:KeyInfo>", &format!("{second}</ds:KeyInfo>"));
+            for (uri, xml, required) in [
+                ("#data", &listed, Some(&plaintext[..])),
+                ("#other", &first, None),
+                ("#other, then #data", &both, Some(&plaintext[..])),
+            ] {
+                let doc = encrypted_with_derived(plaintext, xml);
+                assert_eq!(
+                    decrypted(doc, mngr, 0).as_deref(),
+                    Some(&plaintext[..]),
+                    "{uri}"
+                );
+                assert_eq!(
+                    decrypted_requiring_lists(doc, mngr).as_deref(),
+                    required,
+                    "{uri}"
+                );
                 xsFreeDoc(doc.cast());
             }
             xmlSecKeysMngrDestroy(mngr);
@@ -227,11 +278,93 @@ fn a_reference_list_names_the_data_the_derived_key_serves() {
 }
 
 #[test]
-fn a_derived_key_serves_only_the_data_its_list_names() {
+fn a_reference_list_binds_a_derived_key_that_unwraps_another() {
+    // A derived key that wraps the content key names the EncryptedKey by a
+    // KeyReference (XML Encryption 1.1 sections 3.5.2 and 3.6): a policy
+    // that requires the association unwraps nothing else with it.
+    with_library(|| {
+        let plaintext = b"wrapped";
+        let content_key = [0x31_u8; 32];
+        let wrapped = structured_base64::STANDARD
+            .encode(
+                &RUST_CRYPTO_PROVIDER
+                    .wrap_key(
+                        xml_sec::xmlenc::KeyWrapAlgorithm::AesKw256,
+                        &derived(),
+                        &content_key,
+                    )
+                    .expect("the provider wraps"),
+            )
+            .expect("a short key");
+        let content = structured_base64::STANDARD
+            .encode(
+                &RUST_CRYPTO_PROVIDER
+                    .encrypt_data(
+                        xml_sec::xmlenc::DataEncryptionAlgorithm::Aes256Gcm,
+                        &content_key,
+                        plaintext,
+                    )
+                    .expect("the provider encrypts"),
+            )
+            .expect("a short content");
+        // SAFETY: the library is initialized; every object is released.
+        unsafe {
+            let mngr = manager_with_master(c"master");
+            for (reference, admitted) in [
+                ("<xenc:KeyReference URI=\"#wrapped\"/>", true),
+                ("<xenc:KeyReference URI=\"#other\"/>", false),
+            ] {
+                let list = format!("<xenc:ReferenceList>{reference}</xenc:ReferenceList>");
+                let xml = template("master", &list)
+                    .replace(
+                        "<xenc:CipherValue/>",
+                        &format!("<xenc:CipherValue>{content}</xenc:CipherValue>"),
+                    )
+                    .replace(
+                        "<ds:KeyInfo>",
+                        "<ds:KeyInfo><xenc:EncryptedKey Id=\"wrapped\"><xenc:EncryptionMethod \
+                         Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes256\"/><ds:KeyInfo>",
+                    )
+                    .replace(
+                        "</ds:KeyInfo>",
+                        &format!(
+                            "</ds:KeyInfo><xenc:CipherData><xenc:CipherValue>{wrapped}\
+                             </xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo>"
+                        ),
+                    );
+                let doc: *mut crate::ffi::tree::XmlDoc = xsReadMemory(
+                    xml.as_ptr().cast(),
+                    c_int::try_from(xml.len()).expect("a short document"),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                )
+                .cast();
+                assert!(!doc.is_null());
+                assert_eq!(
+                    decrypted(doc, mngr, 0).as_deref(),
+                    Some(&plaintext[..]),
+                    "{reference}"
+                );
+                assert_eq!(
+                    decrypted_requiring_lists(doc, mngr).as_deref(),
+                    admitted.then_some(&plaintext[..]),
+                    "{reference}"
+                );
+                xsFreeDoc(doc.cast());
+            }
+            xmlSecKeysMngrDestroy(mngr);
+        }
+    });
+}
+
+#[test]
+fn the_key_read_first_never_stands_for_a_listed_derived_key() {
     // The read derives the key of the first DerivedKey, whose list names
     // other data; the second names this EncryptedData but its master key is
-    // absent. The first key decrypts nothing outside its list, whichever
-    // DerivedKey of the KeyInfo the decryption asks for its key.
+    // absent. The first key decrypts as libxmlsec1 decrypts with it, but is
+    // never offered as the second one's: a policy that holds keys to their
+    // lists finds no key.
     with_library(|| {
         let second = "<xenc11:DerivedKey>\
              <xenc11:KeyDerivationMethod Algorithm=\"http://www.w3.org/2009/xmlenc11#pbkdf2\">\
@@ -251,7 +384,11 @@ fn a_derived_key_serves_only_the_data_its_list_names() {
         unsafe {
             let doc = encrypted_with_derived(b"listed elsewhere", &xml);
             let mngr = manager_with_master(c"master");
-            assert_eq!(decrypted(doc, mngr, 0), None);
+            assert_eq!(
+                decrypted(doc, mngr, 0).as_deref(),
+                Some(&b"listed elsewhere"[..])
+            );
+            assert_eq!(decrypted_requiring_lists(doc, mngr), None);
             xmlSecKeysMngrDestroy(mngr);
             xsFreeDoc(doc.cast());
         }

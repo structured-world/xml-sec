@@ -24,7 +24,8 @@ use super::super::keysdata::{
     xmlSecKeyDataDuplicate, xmlSecKeyDataEncryptedKeyGetKlass,
 };
 use super::super::list::xmlSecPtrListEmpty;
-use super::super::transforms::ctx::{operation_side, run_budget, run_spent, seed_run};
+use super::super::policy::{self, SlotPin};
+use super::super::transforms::ctx::{operation_side, restart_run, run_budget, run_spent, seed_run};
 use super::super::transforms::ctx::{
     xmlSecTransformCtxExtraKeyDataAdopt, xmlSecTransformCtxExtraKeyDataGet,
 };
@@ -34,8 +35,8 @@ use super::super::transforms::{
 };
 use super::super::tree::{XmlNode, nodes};
 use super::super::xmltree::{trimmed_content, xmlSecFindChild};
-use super::super::{contain, free, policy};
-use super::key_source::{self, Descriptor};
+use super::super::{contain, free};
+use super::key_source::{self, Candidate, Descriptor};
 use super::{
     MODE_ENCRYPTED_KEY, XmlSecEncCtx, process, xmlSecEncCtxCreate, xmlSecEncCtxDestroy,
     xmlSecEncCtxReset,
@@ -275,9 +276,11 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxCreateEncCtx(ctx: *mut XmlSecKey
 }
 
 /// `xmlSecEncCtxEncryptedKeyXmlRead`: decrypts the `EncryptedKey` `node`
-/// with `ctx` and reads the recovered bytes into `key` as a key of the klass
-/// `key_info` requires. A key that does not decrypt leaves `key` empty for
-/// the next recipient unless `key_info` stops on it.
+/// with `ctx` for the operation of `key_info`, and reads the recovered bytes
+/// into `key` as a key of the klass `key_info` requires; an empty template is
+/// encrypted when that operation signs or encrypts. A key that does not
+/// decrypt leaves `key` empty for the next recipient unless `key_info` stops
+/// on it, so a caller checks `key`'s value, not the return value alone.
 ///
 /// # Safety
 /// `ctx` is null or an initialized context; `node` null or a live node;
@@ -316,72 +319,134 @@ pub(crate) unsafe extern "C" fn xmlSecEncCtxEncryptedKeyXmlRead(
             c"keyInfoCtx != NULL",
             -1
         );
-        let here = here!("xmlSecEncCtxEncryptedKeyXmlRead");
-        // SAFETY: by the caller's contract; the result is the nested
-        // context's buffer.
+        // A fresh context has no operation and a used one keeps its last,
+        // which would wrap the ciphertext instead of decrypting it. The
+        // direction is chosen as for an EncryptedKey in a KeyInfo: libxmlsec1
+        // wraps the ciphertext text of a key that signs or encrypts and
+        // takes the wrap for that key.
+        // SAFETY: a context each; a node that is not null is live.
         unsafe {
-            let result = if (*ctx).operation == OPERATION_DECRYPT {
-                process::decrypt_to_buffer(&mut *ctx, node)
-            } else {
-                process::encrypt_or_decrypt_to_buffer(&mut *ctx, node)
-            };
-            if result.is_null() || xmlSecBufferGetData(result).is_null() {
-                // Several EncryptedKey elements may carry the key for
-                // different recipients.
-                if (*key_info).flags & FLAGS_ENCKEY_STOP_ON_FAILED_DECRYPTION != 0 {
-                    // A decryption that ran but produced nothing is reported
-                    // as empty data, not as a failed call.
-                    if result.is_null() {
-                        errors::internal(
-                            here,
-                            std::ptr::null(),
-                            c"xmlSecEncCtxEncryptOrDecryptToBuffer",
-                        );
-                    } else {
-                        errors::other(
-                            here,
-                            errors::R_INVALID_DATA,
-                            std::ptr::null(),
-                            Some("decrypted <enc:EncryptedKey/> data is empty"),
-                        );
-                    }
-                    return -1;
-                }
-                return 0;
-            }
-            let id = (*key_info).key_req.key_id;
-            if id.is_null() {
-                errors::report(
-                    here,
+            let requested = (*key_info).operation;
+            (*ctx).operation = map_operation(requested);
+            if (*ctx).operation == 0 {
+                errors::internal_with(
+                    here!("xmlSecEncCtxEncryptedKeyXmlRead"),
                     std::ptr::null(),
-                    std::ptr::null(),
-                    errors::R_INVALID_KEY_DATA,
-                    "key id is not set",
+                    c"invalid operation",
+                    &format!("operation={requested}"),
                 );
                 return -1;
             }
-            if xmlSecKeyDataBinRead(
-                id,
-                key.cast(),
-                xmlSecBufferGetData(result),
-                xmlSecBufferGetSize(result),
-                key_info.cast(),
-            ) < 0
-            {
-                errors::internal(here, std::ptr::null(), c"xmlSecKeyDataBinRead");
-                return -1;
-            }
-            if !kem_data_to_key(ctx, key, here) {
-                errors::internal(
-                    here,
-                    std::ptr::null(),
-                    c"xmlSecEncCtxEncryptedKeyAppendKemDataIfPresentToKey",
-                );
-                return -1;
+            if !node.is_null() && carries_ciphertext(node) {
+                (*ctx).operation = OPERATION_DECRYPT;
             }
         }
-        0
+        // The read is a part of the KeyInfo operation as a nested one is, so
+        // the operation the key serves governs the references of the
+        // EncryptedKey's own KeyInfo. A call refused earlier may have left
+        // the operation it served, so the run starts afresh; the rest of
+        // `ctx` is kept, and a caller that read a key with it resets it
+        // before the next one, as with libxmlsec1.
+        // SAFETY: by the caller's contract; the pin outlives the read.
+        unsafe {
+            let slot = &raw mut (*key_info).reserved0;
+            let here = here!("xmlSecEncCtxEncryptedKeyXmlRead");
+            let Some(_pin) = SlotPin::hold(slot, here) else {
+                return -1;
+            };
+            if let Some(pinned) = policy::pinned(*slot) {
+                restart_run(&raw mut (*ctx).transform_ctx, pinned);
+            }
+            // A transport recovering a key of a fixed width learns it from
+            // the requirements of `key_info`, lent for this read alone:
+            // `ctx` may outlive it.
+            let parent = std::mem::replace(
+                &mut (*ctx).transform_ctx.parent_key_info_ctx,
+                key_info.cast(),
+            );
+            let read = within_key_info(key_info, ctx, || recover_key(ctx, node, key, key_info));
+            (*ctx).transform_ctx.parent_key_info_ctx = parent;
+            read
+        }
     })
+}
+
+/// Reads the key of the `EncryptedKey` `node` into `key` in the operation
+/// `ctx` is set to, as [`xmlSecEncCtxEncryptedKeyXmlRead`] describes.
+///
+/// # Safety
+/// `ctx` and `key_info` are initialized contexts; `node` is null or a live
+/// node; `key` is a key without a value.
+unsafe fn recover_key(
+    ctx: *mut XmlSecEncCtx,
+    node: *mut XmlNode,
+    key: *mut XmlSecKey,
+    key_info: *mut XmlSecKeyInfoCtx,
+) -> c_int {
+    let here = here!("xmlSecEncCtxEncryptedKeyXmlRead");
+    // SAFETY: by the caller's contract; the result is `ctx`'s buffer.
+    unsafe {
+        let result = if (*ctx).operation == OPERATION_DECRYPT {
+            process::decrypt_to_buffer(&mut *ctx, node)
+        } else {
+            process::encrypt_or_decrypt_to_buffer(&mut *ctx, node)
+        };
+        if result.is_null() || xmlSecBufferGetData(result).is_null() {
+            // Several EncryptedKey elements may carry the key for
+            // different recipients.
+            if (*key_info).flags & FLAGS_ENCKEY_STOP_ON_FAILED_DECRYPTION != 0 {
+                // A decryption that ran but produced nothing is reported
+                // as empty data, not as a failed call.
+                if result.is_null() {
+                    errors::internal(
+                        here,
+                        std::ptr::null(),
+                        c"xmlSecEncCtxEncryptOrDecryptToBuffer",
+                    );
+                } else {
+                    errors::other(
+                        here,
+                        errors::R_INVALID_DATA,
+                        std::ptr::null(),
+                        Some("decrypted <enc:EncryptedKey/> data is empty"),
+                    );
+                }
+                return -1;
+            }
+            return 0;
+        }
+        let id = (*key_info).key_req.key_id;
+        if id.is_null() {
+            errors::report(
+                here,
+                std::ptr::null(),
+                std::ptr::null(),
+                errors::R_INVALID_KEY_DATA,
+                "key id is not set",
+            );
+            return -1;
+        }
+        if xmlSecKeyDataBinRead(
+            id,
+            key.cast(),
+            xmlSecBufferGetData(result),
+            xmlSecBufferGetSize(result),
+            key_info.cast(),
+        ) < 0
+        {
+            errors::internal(here, std::ptr::null(), c"xmlSecKeyDataBinRead");
+            return -1;
+        }
+        if !kem_data_to_key(ctx, key, here) {
+            errors::internal(
+                here,
+                std::ptr::null(),
+                c"xmlSecEncCtxEncryptedKeyAppendKemDataIfPresentToKey",
+            );
+            return -1;
+        }
+    }
+    0
 }
 
 /// `xmlSecEncCtxEncryptedKeyXmlWrite`: encrypts `key`'s binary value into
@@ -578,6 +643,9 @@ pub(crate) unsafe extern "C" fn xml_read(
             if !level_open(ctx, id, here, recovers) {
                 return -1;
             }
+            let Some(candidate) = Candidate::admitted(ctx, node, Descriptor::encrypted_key) else {
+                return 0;
+            };
             let name = (*id).name.cast();
             if xmlSecKeyInfoCtxCreateEncCtx(ctx) < 0 {
                 errors::internal(here, name, c"xmlSecKeyInfoCtxCreateEncCtx");
@@ -591,21 +659,17 @@ pub(crate) unsafe extern "C" fn xml_read(
             // A transport recovering a key of a fixed width learns it from
             // the requirements of this context.
             (*enc).transform_ctx.parent_key_info_ctx = ctx.cast();
-            let read = within_key_info(ctx, enc, || {
-                xmlSecEncCtxEncryptedKeyXmlRead(enc, node, key, ctx)
-            });
+            let read = within_key_info(ctx, enc, || recover_key(enc, node, key, ctx));
             if read < 0 {
                 errors::internal(here, name, c"xmlSecEncCtxEncryptedKeyXmlRead");
                 return read;
             }
             // A key an ML-KEM EncryptedKey decapsulated is taken by the
             // decryption reading with this context for that encapsulation
-            // alone, as the core reads it among the key sources.
-            if recovers
-                && !(*key).value.is_null()
-                && let Some(source) = key_source::of(ctx, node, key, Descriptor::encapsulation)
-            {
-                key_source::record(ctx, Some(source));
+            // alone, as the core reads it among the key sources; any other
+            // for what the element's ReferenceList admits.
+            if recovers && !(*key).value.is_null() {
+                key_source::record(ctx, candidate.yielded(ctx, key));
             }
             read
         }
@@ -646,8 +710,8 @@ unsafe fn carries_ciphertext(node: *mut XmlNode) -> bool {
 /// under it.
 ///
 /// # Safety
-/// `ctx` is a `KeyInfo` context whose nested context is `enc`; `work` runs
-/// `enc` for it.
+/// `ctx` is a `KeyInfo` context; `work` runs the encryption context `enc`
+/// for it.
 pub(super) unsafe fn within_key_info(
     ctx: *mut XmlSecKeyInfoCtx,
     enc: *mut XmlSecEncCtx,

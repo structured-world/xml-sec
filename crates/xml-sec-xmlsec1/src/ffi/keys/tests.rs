@@ -265,6 +265,24 @@ fn a_sized_name_leaves_out_its_terminating_nul_and_refuses_an_inner_one() {
 }
 
 #[test]
+fn a_sized_name_of_no_bytes_is_an_empty_name() {
+    // Only a null name leaves the key without one: a caller that passes a
+    // name of size zero named the key with the empty string, and a store
+    // tells that apart from a key that has no name.
+    // SAFETY: a key created and destroyed here.
+    unsafe {
+        let key = hmac_key(c"k");
+        assert_eq!(xmlSecKeySetNameEx(key, c"x".as_ptr().cast(), 0), 0);
+        let name = xmlSecKeyGetName(key);
+        assert!(!name.is_null());
+        assert_eq!(CStr::from_ptr(name.cast()), c"");
+        assert_eq!(xmlSecKeySetNameEx(key, std::ptr::null(), 0), 0);
+        assert!(xmlSecKeyGetName(key).is_null());
+        xmlSecKeyDestroy(key);
+    }
+}
+
+#[test]
 fn a_store_the_manager_already_owns_is_adopted_again_unchanged() {
     // Adopting the store the manager returns, or a data store it holds,
     // keeps it: releasing it first would leave the manager a freed store.

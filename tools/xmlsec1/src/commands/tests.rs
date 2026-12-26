@@ -39,10 +39,14 @@ fn the_command_caps_relationship_source_ids_as_libxmlsec1() {
 
 #[test]
 fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
-    // Without options the command keeps the profile's canonical limits; a
-    // count sets the KeyInfo child limit up to the core's canonical value,
-    // zero lifts it there, and the XPath operations limit only narrows the
-    // evaluation work.
+    // Without options the command starts from the limits libxmlsec1's contexts
+    // start with, but for the KeyInfo children, which libxmlsec1 counts only
+    // to the one that yields the key and the core counts to the last; a count
+    // sets a child, Reference or Transform limit up to the core's canonical
+    // value, zero lifts it there, and the XPath operations limit only narrows
+    // the evaluation work.
+    type Count = (&'static str, usize, fn(&ResourcePolicy) -> usize);
+    let initial = xml_sec::policy::LibxmlsecContextLimits::INITIAL;
     let canonical = ResourcePolicy::default();
     let resources = |options: &[&str]| {
         let mut arguments = vec!["xmlsec1", "verify"];
@@ -52,21 +56,52 @@ fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
     };
     let defaults = resources(&[]);
     assert_eq!(
-        defaults.max_key_info_children,
-        canonical.max_key_info_children
-    );
-    assert_eq!(
         defaults.max_xpath_evaluation_work,
         canonical.max_xpath_evaluation_work
     );
-    assert_eq!(
-        resources(&["--max-key-info-children", "1"]).max_key_info_children,
-        1
-    );
-    for lifted in ["0", "100000"] {
+    let counts: [Count; 4] = [
+        (
+            "--max-key-info-children",
+            canonical.max_key_info_children,
+            |limits| limits.max_key_info_children,
+        ),
+        (
+            "--max-x509-data-children",
+            initial.x509_data_children,
+            |limits| limits.max_x509_data_children,
+        ),
+        ("--max-references", initial.references, |limits| {
+            limits.max_references
+        }),
+        ("--max-transforms", initial.transforms, |limits| {
+            limits.max_transforms_per_reference
+        }),
+    ];
+    for (option, unset, limit) in counts {
+        assert_eq!(limit(&defaults), unset, "{option}");
+        assert_eq!(limit(&resources(&[option, "1"])), 1, "{option}");
+        for lifted in ["0", "100000"] {
+            assert_eq!(
+                limit(&resources(&[option, lifted])),
+                limit(&canonical),
+                "{option} {lifted}"
+            );
+        }
+        // No option moves another option's limit.
+        for (other, unset, unmoved) in counts.iter().filter(|(other, ..)| *other != option) {
+            assert_eq!(
+                unmoved(&resources(&[option, "1"])),
+                *unset,
+                "{option} moved {other}"
+            );
+        }
+    }
+    // A signature's KeyInfo can hold an EncryptedKey, whose ReferenceList
+    // libxmlsec1 skips: neither the start value nor the option bounds it.
+    for options in [&[][..], &["--max-references", "1"]] {
         assert_eq!(
-            resources(&["--max-key-info-children", lifted]).max_key_info_children,
-            canonical.max_key_info_children
+            resources(options).max_encryption_references,
+            canonical.max_encryption_references
         );
     }
     assert_eq!(
@@ -83,27 +118,27 @@ fn resource_options_set_the_compatible_limits_as_libxmlsec1_reads_them() {
         resources(&["--uri-read-bytes-limit", "100"]).max_external_resource_bytes,
         defaults.max_external_resource_bytes
     );
-    assert!(matches!(
-        validate_resource_options(&invocation(&[
-            "xmlsec1",
-            "verify",
-            "--uri-read-bytes-limit",
-            "-1",
-            "input.xml"
-        ])),
-        Err(CommandError::Usage(_))
-    ));
-    for invalid in ["-1", "many"] {
-        assert!(matches!(
-            validate_resource_options(&invocation(&[
+    for option in [
+        "--max-key-info-children",
+        "--max-x509-data-children",
+        "--max-references",
+        "--max-transforms",
+        "--xpath-ops-limit",
+        "--uri-read-bytes-limit",
+    ] {
+        for invalid in ["-1", "many"] {
+            let refused = validate_resource_options(&invocation(&[
                 "xmlsec1",
                 "verify",
-                "--max-key-info-children",
+                option,
                 invalid,
-                "input.xml"
-            ])),
-            Err(CommandError::Usage(_))
-        ));
+                "input.xml",
+            ]));
+            assert!(
+                matches!(&refused, Err(CommandError::Usage(message)) if message.contains(option)),
+                "{option} {invalid}: {refused:?}"
+            );
+        }
     }
 }
 
@@ -1487,6 +1522,103 @@ fn pkcs12_signing_ignores_unrelated_ca_certificate() {
     assert!(candidate.leaf_certificate_der.is_none());
 }
 
+/// Asserts that `load`, given a limit on the external material and what
+/// earlier inputs already used of it, imports the PKCS#12 bundle within the
+/// limit less that use and refuses it one octet short.
+fn assert_pkcs12_import_counts_prior_material(
+    bundle: &[u8],
+    load: impl Fn(usize, usize) -> Result<(), CommandError>,
+) {
+    // The smallest limit that admits the bundle with nothing read before it.
+    let mut refused = bundle.len();
+    let mut admitted = bundle.len() * 64;
+    load(admitted, 0).expect("64 times its size admits the bundle");
+    while admitted - refused > 1 {
+        let limit = refused + (admitted - refused) / 2;
+        if load(limit, 0).is_ok() {
+            admitted = limit;
+        } else {
+            refused = limit;
+        }
+    }
+    let earlier = 1000;
+    load(admitted + earlier, earlier).expect("room for the bundle beside earlier material");
+    assert!(matches!(
+        load(admitted + earlier - 1, earlier),
+        Err(CommandError::KeyStore(key_manager::KeyStoreError::Policy(
+            _
+        )))
+    ));
+}
+
+#[test]
+fn pkcs12_imports_include_prior_external_material() {
+    // The octets an import decodes and copies stay live beside every key and
+    // certificate the operation read before, so both imports, of a signing
+    // and of a recipient key, are bounded by what those left.
+    let bundle = structured_base64::STANDARD
+        .decode(
+            include_str!("../../../../tests/fixtures/keys/pkcs12/rsa-key-unrelated-ca.p12.b64")
+                .trim()
+                .as_bytes(),
+        )
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("key.p12");
+    fs::write(&path, &bundle).unwrap();
+    let parsed = invocation(&[
+        "xmlsec1",
+        "decrypt",
+        "--pkcs12",
+        path.to_str().unwrap(),
+        "--pwd",
+        "secret",
+        "input.xml",
+    ]);
+    let option = parsed.values("pkcs12").next().unwrap();
+    assert_pkcs12_import_counts_prior_material(&bundle, |limit, earlier| {
+        let mut policy = SigningPolicy::default();
+        policy.resources.max_external_resource_total_bytes = limit;
+        let mut budget = ExternalMaterialBudget::new(limit);
+        budget.charge(earlier)?;
+        prepare_signing_key_candidate(
+            option,
+            SignatureAlgorithm::RsaSha256,
+            &policy,
+            Some(b"secret"),
+            &mut budget,
+            default_provider(),
+        )
+        .map(drop)
+    });
+    assert_pkcs12_import_counts_prior_material(&bundle, |limit, earlier| {
+        let mut policy = xml_sec::policy::DecryptionPolicy::default();
+        policy.resources.max_external_resource_total_bytes = limit;
+        let mut budget = ExternalMaterialBudget::new(limit);
+        budget.charge(earlier)?;
+        let command = DecryptCommand {
+            invocation: &parsed,
+            xml: "",
+            encrypted_data_id: None,
+            standalone: false,
+            id_attributes: &[],
+            xml_backend: XmlBackend::default(),
+            keys_of_either_kind: false,
+        };
+        load_pkcs12_recipient(
+            &command,
+            option,
+            &mut budget,
+            &mut KeyInventory::default(),
+            RecipientImportLimits {
+                policy: &policy,
+                remaining: &policy.resources,
+            },
+        )
+        .map(drop)
+    });
+}
+
 struct CountingVerificationKey {
     accepts: bool,
     calls: Rc<Cell<usize>>,
@@ -2224,7 +2356,8 @@ fn generated_recipient_replaces_a_split_stale_key_name() {
         .descendants()
         .find(|node| node.has_tag_name((XMLDSIG_NS, "KeyName")))
         .expect("recipient name remains present");
-    assert_eq!(direct_simple_text(key_name, "KeyName").unwrap(), "valid");
+    let text = key_name.children().filter_map(Node::text);
+    assert_eq!(text.collect::<String>(), "valid");
 }
 
 #[test]
@@ -2690,6 +2823,8 @@ fn recipient_resolver_bounds_applicable_private_keys_before_unwrap() {
                 key_name: None,
             },
         ],
+        decapsulation_keys: Vec::new(),
+        on_demand: None,
         lax_key_search: true,
         unnamed_single_key_fallback: false,
     };

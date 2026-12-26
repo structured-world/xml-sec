@@ -268,8 +268,9 @@ fn fixture_file_count_matches_expected() {
         // and key; the absent DigestInfo parameters vectors add two signatures.
         // The EdDSA, ML-DSA and SLH-DSA signatures without a context add 13
         // signatures and their templates, the two DEREncodedKeyValue ones
-        // theirs, and two templates sign with a context.
-        ("xmldsig", 459),
+        // theirs, and two templates sign with a context. The ECDSA signature
+        // in ASN.1 framing adds one.
+        ("xmldsig", 460),
         ("saml", 2),
         // Complete Merlin, Phaos and Aleksey snapshots, plus shared XDH keys.
         // Agreement recipes additionally need all 66 EC and 12 DHX key files.

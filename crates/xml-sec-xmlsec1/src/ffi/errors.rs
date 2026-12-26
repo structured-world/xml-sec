@@ -96,6 +96,12 @@ pub(crate) const R_KEY_NOT_FOUND: c_int = 45;
 pub(crate) const R_KEYDATA_DISABLED: c_int = 46;
 /// `XMLSEC_ERRORS_R_MAX_KEYINFO_CHILDREN`.
 pub(crate) const R_MAX_KEYINFO_CHILDREN: c_int = 54;
+/// `XMLSEC_ERRORS_R_MAX_X509DATA_CHILDREN`.
+pub(crate) const R_MAX_X509DATA_CHILDREN: c_int = 55;
+/// `XMLSEC_ERRORS_R_MAX_TRANSFORMS_CHILDREN`.
+pub(crate) const R_MAX_TRANSFORMS_CHILDREN: c_int = 56;
+/// `XMLSEC_ERRORS_R_MAX_REFERENCES`.
+pub(crate) const R_MAX_REFERENCES: c_int = 57;
 /// `XMLSEC_ERRORS_R_DSIG_NO_REFERENCES`.
 pub(crate) const R_DSIG_NO_REFERENCES: c_int = 81;
 /// `XMLSEC_ERRORS_R_ASSERTION`.
@@ -107,7 +113,7 @@ pub(crate) const R_DL_FAILED: c_int = 102;
 
 /// libxmlsec1's reason table, in its order; positions past it hold no code
 /// and no message.
-static TABLE: [(c_int, &CStr); 57] = [
+static TABLE: [(c_int, &CStr); 60] = [
     (1, c"xmlsec library function failed"),
     (2, c"malloc function failed"),
     (3, c"strdup function failed"),
@@ -150,6 +156,9 @@ static TABLE: [(c_int, &CStr); 57] = [
     (52, c"key retrieval type mismatch"),
     (53, c"maximum KeyInfoReference level"),
     (54, c"maximum number of KeyInfo children"),
+    (55, c"maximum number of X509Data children"),
+    (56, c"maximum number of Transforms children"),
+    (57, c"maximum number of references"),
     (61, c"maximum encrypted key level"),
     (71, c"certificate verification failed"),
     (72, c"certificate is not found"),
@@ -920,6 +929,23 @@ pub(crate) fn limit_exceeded(here: Here, object: *const c_char, limit: &str, max
         R_INVALID_SIZE,
         &format!("limit={limit}; max={max}"),
     );
+}
+
+/// The core's refusal `violation` of one element too many in `object`, under
+/// libxmlsec1's reason `code` for that limit.
+pub(crate) fn count_refused(
+    here: Here,
+    object: &CStr,
+    code: c_int,
+    violation: &xml_sec::policy::PolicyViolation,
+) {
+    let message = match violation {
+        xml_sec::policy::PolicyViolation::ResourceLimit {
+            maximum, actual, ..
+        } => format!("cur={actual};max={maximum}"),
+        other => other.to_string(),
+    };
+    report(here, object.as_ptr(), std::ptr::null(), code, &message);
 }
 
 /// libxmlsec1's `xmlSecStrdupError`: copying `text` failed.

@@ -28,7 +28,7 @@ use super::super::transforms::builtin::xmlSecTransformBase64GetKlass;
 use super::super::transforms::caller::KlassTransforms;
 use super::super::transforms::ctx::{
     ReadResources, ResourceScope, charge_key_info, external_spent, leave_unspent, operation_side,
-    read_resource, resource_keys, run_budget, run_policy, run_pre_execute, run_spent,
+    read_resource, resource_keys, run_budget, run_policy, run_pre_execute, run_spent, serve_side,
     xmlSecTransformCtxBinaryExecute, xmlSecTransformCtxExecute,
 };
 use super::super::transforms::ctx::{
@@ -799,7 +799,7 @@ pub(super) unsafe fn uri_encrypt(
 }
 
 /// libxmlsec1's `xmlSecEncCtxEncDataNodeWrite`: the method's parameters,
-/// the cipher value and the `KeyInfo` of the template.
+/// the `KeyInfo` and the cipher value of the template.
 ///
 /// # Safety
 /// The template was read and its result computed.
@@ -819,6 +819,12 @@ unsafe fn write_enc_data(ctx: &mut XmlSecEncCtx) -> c_int {
             errors::internal(here, object.as_ptr(), c"writeNode");
             return -1;
         }
+        // Before the cipher value, so a key no recipient can be given leaves
+        // the result out of the document.
+        if !ctx.key_info_node.is_null() && write_key_info(ctx, here) < 0 {
+            errors::internal(here, std::ptr::null(), c"xmlSecKeyInfoNodeWrite");
+            return -1;
+        }
         if !ctx.cipher_value_node.is_null() {
             let data = xmlSecBufferGetData(ctx.result);
             let size = xmlSecBufferGetSize(ctx.result);
@@ -832,10 +838,6 @@ unsafe fn write_enc_data(ctx: &mut XmlSecEncCtx) -> c_int {
                 return -1;
             }
             ctx.result_replaced = 1;
-        }
-        if !ctx.key_info_node.is_null() && write_key_info(ctx, here) < 0 {
-            errors::internal(here, std::ptr::null(), c"xmlSecKeyInfoNodeWrite");
-            return -1;
         }
     }
     0
@@ -1276,7 +1278,12 @@ unsafe fn read_key(ctx: &mut XmlSecEncCtx, here: errors::Here) -> bool {
             run_budget(transforms)
                 .key_candidates
                 .within(pinned.of(side).resources().max_key_candidates),
-        );
+        )
+        .opening(if ctx.operation == OPERATION_DECRYPT {
+            ctx.enc_data_node
+        } else {
+            std::ptr::null_mut()
+        });
         let mngr = (*read).keys_mngr;
         if let Some(get_key) = mngr.as_ref().and_then(|mngr| mngr.get_key) {
             ctx.enc_key = get_key(ctx.key_info_node, read);
@@ -1570,6 +1577,10 @@ unsafe fn read_cipher_reference_into(
     // SAFETY: live nodes, the context's own transform context and the
     // copy freed here.
     unsafe {
+        // Only decryption reads a CipherReference: its transforms are read
+        // under decryption's limits, not under verification's, which a chain
+        // naming no operation yet would serve.
+        serve_side(transforms, Side::Decrypt);
         let set = xmlSecTransformCtxSetUri(transforms, uri, node);
         let text = c_text(uri).unwrap_or("NULL").to_owned();
         super::super::free(uri.cast());
@@ -1640,7 +1651,10 @@ unsafe fn content_key(ctx: &mut XmlSecEncCtx) -> Option<ContentKey> {
             octets: Arc::clone(&held.cipher),
             source: source
                 .filter(|source| source.yielded_held(held))
-                .map(|source| source.descriptor),
+                .map(|source| source.descriptor)
+                // The core declares no key establishment for a transported
+                // key: it takes one directly, admitted when it was read.
+                .filter(Descriptor::is_established),
         })
     }
 }
@@ -1890,11 +1904,19 @@ unsafe fn settle_decryption(
 /// derived, an `AgreementMethod` agreed or an ML-KEM `EncryptedKey`
 /// decapsulated by its klass under the library policy included (as an
 /// `EncryptedKey` recovered by its nested context is). Such a key is offered
-/// for its own element alone, so the core holds a derived key to that
-/// `DerivedKey`'s `ReferenceList` and repeats no derivation, agreement or
-/// decapsulation; any other key, the caller's own included, is offered only
-/// where the core takes a key directly, so it never stands for a key
-/// establishment the `KeyInfo` declares.
+/// for its own element alone, so the core applies the policy's reading of
+/// that `DerivedKey`'s `ReferenceList` to a derived key and repeats no
+/// derivation, agreement or decapsulation; any other key, the caller's own
+/// included, is offered only where the core takes a key directly, so it never
+/// stands for a key establishment the `KeyInfo` declares.
+///
+/// A policy that requires a `ReferenceList` to name what its key opens is
+/// applied where the key is read (`key_source::Candidate`): the read passes over
+/// a key the list withholds and takes the next child's. Under a policy that
+/// only prefers the listed key the first key is taken whatever its list names,
+/// and a later child whose list names the data is not read: libxmlsec1 stops
+/// there too, and reading the listed child first would refuse content
+/// encrypted under the first key, which libxmlsec1 decrypts.
 struct KeyInfoKey {
     key: SymmetricKeyDecryptor,
     source: Option<Descriptor>,
@@ -2281,11 +2303,6 @@ unsafe fn list_decryption(
         .ok()
 }
 
-/// Runs the core decryption of the `EncryptedData` element `node` and makes
-/// the plaintext the context's result, a buffer of its method.
-///
-/// # Safety
-/// `node` is a live node; the context's method and key are set.
 /// The decryption policy of the revision `pinned` for the rest of the
 /// operation the key read began: the context's relationship edition, and
 /// only what the operation left unspent of its budgets; `None` once that
@@ -2331,6 +2348,11 @@ unsafe fn charge_failed_read(
     run.refused_by = run.refused_by.or(refused_by);
 }
 
+/// Runs the core decryption of the `EncryptedData` element `node` and makes
+/// the plaintext the context's result, a buffer of its method.
+///
+/// # Safety
+/// `node` is a live node; the context's method and key are set.
 unsafe fn run_decryption(ctx: &mut XmlSecEncCtx, node: *mut XmlNode) -> *mut XmlSecBuffer {
     let here = here!("xmlSecEncCtxDecryptToBuffer");
     // The revision the key was read under (`read_method_and_key`).

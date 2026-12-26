@@ -261,7 +261,21 @@ accepted and enable no source. Mapped file capacity is checked before
 allocation against individual and aggregate compiled resource limits, including
 transient reallocation if a file grows during reading. Verification also charges
 mapped bytes against the budget shared with configured certificate/key material.
-This option supplies reference data, not external KeyInfo metadata; verification
+
+Four options set how many elements one operation reads, spelled as in libxmlsec1:
+`--max-references <count>` for the `Reference` elements of a signature,
+`SignedInfo` and its Manifests together (`sign`, `verify`), and
+`--max-transforms`, `--max-key-info-children` and `--max-x509-data-children`
+for the children of one `Transforms`, `KeyInfo` and `X509Data` (also `encrypt`
+and `decrypt`). Without the option the limits on references, transforms and
+`X509Data` children are 10, as in libxmlsec1, and a document with more is
+refused. `KeyInfo` children differ: libxmlsec1 counts them only up to the one
+that yields the key, while here every child is read before a key is selected, so
+without the option the compatibility profile's own limit applies and a document
+for many recipients stays readable. `0` lifts a limit only as far as that
+profile's, and a larger count is held to it; libxmlsec1's `0` sets no limit.
+
+`--url-map` supplies reference data, not external KeyInfo metadata; verification
 permits only same-document RetrievalMethod and KeyInfoReference URIs. Both commands
 use the 2012 OPC Relationship Transform normalization contract; package-level
 conformance is separate from XMLDSig signature verification. `--relationship-legacy`
@@ -435,6 +449,10 @@ before retained DER is deduplicated.
 Repeatable named private keys form one resolver: each nested `EncryptedKey` is
 matched to its own key, and duplicate keys for the same recipient fail as
 ambiguous instead of preventing distinct recipients from sharing an invocation.
+Without `--lax-key-search`, each of several keys is read when decryption tries a
+recipient that asks for it, so the key of a recipient that is never tried is
+neither checked nor charged. With it, and for a single unnamed key, every key is
+read, checked and charged before decryption starts.
 Strict verification treats every selected public-key option as explicit
 configuration and fails on any load, certificate-resolution, or key-policy
 error. Only `--lax-key-search` may skip an unusable verification candidate.

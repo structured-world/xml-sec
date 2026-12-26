@@ -44,7 +44,10 @@ capi = []
 [package.metadata.capi.library]
 name = "xmlsec1-rs"
 # The libxmlsec1 version the library implements and reports
-# (`XMLSEC_VERSION`); the SONAME carries its major version.
+# (`XMLSEC_VERSION`); the SONAME carries its major version. It does not change
+# with a struct layout: the layouts follow libxmlsec1's development branch, no
+# binary package is released and the binary interface is not promised stable,
+# so programs are recompiled for the exact build (docs/packaging.md).
 version = "1.3.14"
 version_suffix_components = 1
 

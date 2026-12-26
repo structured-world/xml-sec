@@ -146,6 +146,43 @@ fn the_xpath_ops_limit_narrows_the_evaluation_work() {
     }
 }
 
+/// The context's `xpathOpsLimit` also bounds the nodes a Filter 2.0 union
+/// lists to stay within the input, as with libxmlsec1 master: the evaluation
+/// work grows with the document, so an expression as cheap as `/` over more
+/// nodes than the limit is refused before anything is listed.
+#[test]
+fn the_xpath_ops_limit_bounds_the_nodes_a_union_lists() {
+    let many = "<n/>".repeat(200);
+    let xml = format!(
+        "<r xmlns:f='http://www.w3.org/2002/06/xmldsig-filter2'><a>x</a>{many}\
+         <t><f:XPath Filter='union'>/</f:XPath></t></r>"
+    );
+    for (limit, expected) in [(100, -1), (10_000, 0), (0, 0)] {
+        // SAFETY: the document, node sets, transform and context are used
+        // while live and released here.
+        unsafe {
+            let doc = xmlSecParseMemory(xml.as_ptr(), xml.len(), 0);
+            assert!(!doc.is_null());
+            let root = nodes::first_child(doc);
+            let a = xmlSecFindNode(root, c"a".as_ptr().cast(), std::ptr::null());
+            let t = xmlSecFindNode(root, c"t".as_ptr().cast(), std::ptr::null());
+            let ctx = xmlSecTransformCtxCreate();
+            (*ctx).xpath_ops_limit = limit;
+            let transform = xmlSecTransformCreate(xpath2());
+            let read = (*xpath2()).read_node.expect("Filter 2.0 reads its element");
+            assert_eq!(read(transform, t, ctx), 0);
+            let input = xmlSecNodeSetGetChildren(doc, a, 1, 0);
+            (*transform).here_node = t;
+            (*transform).in_nodes = input;
+            assert_eq!(execute(transform, 1, ctx), expected, "limit {limit}");
+            xmlSecTransformDestroy(transform);
+            xmlSecNodeSetDestroy(input);
+            xmlSecTransformCtxDestroy(ctx);
+            xmlFreeDoc(doc);
+        }
+    }
+}
+
 /// `here()` is the element bearing the expression (`XMLDSig` 1.1 section
 /// 6.6.3: the parent of the text node holding it), the `ds:XPath` child, not
 /// the enclosing transform element, as libxmlsec1 also binds it.

@@ -443,6 +443,14 @@ impl StoredPrivateKey {
         PrivateKeyIdentity::decode(&self.pkcs8_der)?.spki_der()
     }
 
+    /// The ML-KEM parameter set of this key by its PKCS#8 algorithm, `None` for
+    /// a key of another kind.
+    #[must_use]
+    pub fn encapsulation_algorithm(&self) -> Option<crate::provider::KeyEncapsulationAlgorithm> {
+        let info = PrivateKeyInfoRef::try_from(self.pkcs8_der()).ok()?;
+        crate::provider::KeyEncapsulationAlgorithm::from_oid(info.algorithm.oid)
+    }
+
     /// Import an explicitly selected recipient into the operation's crypto engine.
     ///
     /// # Errors
@@ -1670,13 +1678,7 @@ impl KeyInventory {
             ));
         }
         check_selected_material_size(entry.pkcs8_der.len(), &policy.resources)?;
-        // Borrow public PKCS#1 components before bigint decoding: import
-        // permission is not an exemption from the decryption snapshot.
-        let info = PrivateKeyInfoRef::try_from(entry.pkcs8_der())
-            .map_err(|_| KeyStoreError::Selection("incompatible RSA decryption key"))?;
-        if let Some(algorithm) =
-            crate::provider::KeyEncapsulationAlgorithm::from_oid(info.algorithm.oid)
-        {
+        if let Some(algorithm) = entry.encapsulation_algorithm() {
             let key = entry.decapsulation_key(
                 provider,
                 algorithm,
@@ -1687,6 +1689,10 @@ impl KeyInventory {
                 crate::xmlenc::EncapsulationDecryptor::provider_key(key),
             ));
         }
+        // Borrow public PKCS#1 components before bigint decoding: import
+        // permission is not an exemption from the decryption snapshot.
+        let info = PrivateKeyInfoRef::try_from(entry.pkcs8_der())
+            .map_err(|_| KeyStoreError::Selection("incompatible RSA decryption key"))?;
         let components = pkcs1::RsaPrivateKeyRef::from_der(info.private_key.as_bytes())
             .map_err(|_| KeyStoreError::Selection("incompatible RSA decryption key"))?;
         policy.rsa_keys.validate_components(

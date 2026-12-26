@@ -5,8 +5,10 @@
 //! header (`xs_tree.h`), libxslt's by its security preferences header
 //! (`xs_xslt.h`), the functions that read a file or an external
 //! entity themselves or take a libxml2 parser context ([`NOT_OFFERED`]) are
-//! left out, and the Windows `TSTR` helpers declare the UTF-16 strings the
-//! library takes ([`ABI_EDITS`]). The string
+//! left out, documentation that does not state what the library does is
+//! restated ([`DOC_EDITS`]) or added ([`CALLER_NOTES`]), and the Windows
+//! `TSTR` helpers declare the UTF-16 strings the library takes
+//! ([`ABI_EDITS`]). The string
 //! constants those headers declare (`strings.h`) carry the bytes the oracle
 //! library exports under the same names, read from its shared library; its
 //! `version.h` numbers become the crate's version module and the `Version:`
@@ -115,19 +117,157 @@ pub(crate) const FIELD_READS: [(&str, &str); 1] = [(
 
 /// Documentation lines of libxmlsec1's headers that do not state what the
 /// library does, with the line that does: it is built once, not by its
-/// consumer, so a define changes no default of it; and a certificate
+/// consumer, so a define changes no default of it; a certificate
 /// verification without a time of its own uses the library policy's
-/// verification time before the system clock.
-pub(crate) const DOC_EDITS: [(&str, &str); 2] = [
+/// verification time before the system clock; the version check compares
+/// version numbers, while the struct layouts follow libxmlsec1 master, so it
+/// promises no binary compatibility; a signature context keeps state of its
+/// own in its write `KeyInfo` context, which the caller must not initialize
+/// or finalize; and a context's limit narrows the library policy's, so zero
+/// lifts the context's limit and leaves the policy's in force.
+pub(crate) const DOC_EDITS: [(&str, &str); 32] = [
+    (
+        " * Note: 0 disables the limit.",
+        " * Note: 0 disables only this limit. The library policy has its own, which a context can narrow but not widen.",
+    ),
+    (
+        " * Note: 0 means unlimited.",
+        " * Note: 0 sets no limit here. The library policy has its own, which a context can narrow but not widen.",
+    ),
+    (
+        "    xmlSecSize                          maxKeyInfoChildren;  /**< the max number of child elements of the <dsig:KeyInfo /> element processed when reading; the remaining child elements are ignored and the #XMLSEC_ERRORS_R_MAX_KEYINFO_CHILDREN error is reported when the limit is reached; the default value is 10; 0 disables the limit. */",
+        "    xmlSecSize                          maxKeyInfoChildren;  /**< the max number of child elements of the <dsig:KeyInfo /> element processed when reading; processing is aborted and the #XMLSEC_ERRORS_R_MAX_KEYINFO_CHILDREN error is reported when the limit is reached; the default value is 10; 0 leaves only the library policy's limit, which this one can narrow but not widen. */",
+    ),
+    (
+        "    xmlSecSize                          maxX509DataChildren;  /**< the max number of child elements of the <dsig:X509Data /> element processed when reading; processing is aborted and the #XMLSEC_ERRORS_R_MAX_X509DATA_CHILDREN error is reported when the limit is reached; the default value is 10; 0 disables the limit. */",
+        "    xmlSecSize                          maxX509DataChildren;  /**< the max number of child elements of the <dsig:X509Data /> element processed when reading; processing is aborted and the #XMLSEC_ERRORS_R_MAX_X509DATA_CHILDREN error is reported when the limit is reached; the default value is 10; 0 leaves only the library policy's limit, which this one can narrow but not widen. */",
+    ),
+    (
+        "    unsigned int                                maxDepth;  /**< the maximum depth for transforms (eg Relationship Transform) execution (if 0 then depth check is disabled). */",
+        "    unsigned int                                maxDepth;  /**< the maximum depth for transforms (eg Relationship Transform) execution (0 leaves only the library policy's limit, which this one can narrow but not widen). */",
+    ),
+    (
+        "    xmlSecSize                                  uriReadBytesLimit;  /**< the limit on the total number of bytes read from a data source uri (if 0 then the limit is disabled). */",
+        "    xmlSecSize                                  uriReadBytesLimit;  /**< the limit on the total number of bytes read from a data source uri (0 leaves only the library policy's limit, which this one can narrow but not widen). */",
+    ),
+    (
+        "    xmlSecSize                                  xpathOpsLimit;  /**< the limit on the number of XPath operations per XPath expression performed by XPath, XPath2 and XPointer transforms; also bounds the size of the node set materialized by the XPath2 union clip (if 0 then the limits are disabled). */",
+        "    xmlSecSize                                  xpathOpsLimit;  /**< the limit on the number of XPath operations per XPath expression performed by XPath, XPath2 and XPointer transforms; also bounds the size of the node set materialized by the XPath2 union clip (0 leaves only the library policy's limits, which this one can narrow but not widen). */",
+    ),
+    (
+        "    xmlSecSize                                  maxTransforms;  /**< the limit on the number of <dsig:Transforms /> child elements (ie <dsig:Transform /> elements) processed when reading (if 0 then the limit check is disabled). */",
+        "    xmlSecSize                                  maxTransforms;  /**< the limit on the number of <dsig:Transforms /> child elements (ie <dsig:Transform /> elements) processed when reading (0 leaves only the library policy's limit, which this one can narrow but not widen). */",
+    ),
+    (
+        "    xmlSecSize                  maxReferences;  /**< the max total number of &lt;dsig:Reference/&gt; elements processed for this signature (both the &lt;dsig:SignedInfo/&gt; and the &lt;dsig:Manifest/&gt; references); the processing is aborted and the #XMLSEC_ERRORS_R_MAX_REFERENCES error is reported when the limit is reached; the default value is 10; 0 disables the limit. */",
+        "    xmlSecSize                  maxReferences;  /**< the max total number of &lt;dsig:Reference/&gt; elements processed for this signature (both the &lt;dsig:SignedInfo/&gt; and the &lt;dsig:Manifest/&gt; references); the processing is aborted and the #XMLSEC_ERRORS_R_MAX_REFERENCES error is reported when the limit is reached; the default value is 10; 0 leaves only the library policy's limit, which this one can narrow but not widen. */",
+    ),
+    (
+        "    xmlSecKeyInfoCtx            keyInfoWriteCtx;  /**< the writing key context (not used for signature verification). */",
+        "    xmlSecKeyInfoCtx            keyInfoWriteCtx;  /**< the writing key context (not used for signature verification). Reset it or copy preferences into it, but never initialize or finalize it separately: it holds state this context owns. */",
+    ),
+    (
+        " * @brief Checks if the loaded library version is ABI compatible.",
+        " * @brief Checks if the loaded library version has the caller's major version and is not older.",
+    ),
+    (
+        " * @details Macro. Returns 1 if the loaded xmlsec library version is ABI compatible with",
+        " * @details Macro. Compares version numbers only, not struct layouts: rebuild the caller with the library it runs against. Returns 1 if the loaded xmlsec library version has the major version of, and is not older than,",
+    ),
+    (
+        "    xmlSecCheckVersionABICompatible  /**< the version should be ABI compatible. */",
+        "    xmlSecCheckVersionABICompatible  /**< the major version should match and the version should not be older; struct layouts are not compared. */",
+    ),
     (
         " * changed at compile time or at runtime by setting the flags field of the",
         " * changed at runtime by setting the flags field of the",
+    ),
+    (
+        " * are defined with reasonable default values but can be overridden at compile",
+        " * have the values the library was built with: defining one of them while",
+    ),
+    (
+        " * time using -D&lt;CONSTANT_NAME&gt;=&lt;value&gt; CFLAGS or similar mechanisms.",
+        " * building an application changes no default or limit of the library.",
+    ),
+    (
+        " * elements processed when reading is 10 but it can be changed at compile time or",
+        " * elements processed when reading is 10 but it can be changed",
+    ),
+    (
+        " * is 1 but it can be changed at compile time or at runtime by",
+        " * is 1 but it can be changed at runtime by",
+    ),
+    (
+        " * is 1 but it can be changed at compile or at runtime by  setting the maxRetrievalMethodLevel",
+        " * is 1 but it can be changed at runtime by setting the maxRetrievalMethodLevel",
+    ),
+    (
+        " * changed at compile or at runtime by setting the maxEncryptedKeyLevel field of",
+        " * changed at runtime by setting the maxEncryptedKeyLevel field of",
+    ),
+    (
+        " * @details The default max certificate chain length is 9 but it can be changed at compile",
+        " * @details The default max certificate chain length is 9 but it can be changed",
+    ),
+    (
+        " * or at runtime by setting the certsVerificationDepth field of the xmlSecKeyInfoCtx struct.",
+        " * at runtime by setting the certsVerificationDepth field of the xmlSecKeyInfoCtx struct.",
+    ),
+    (
+        " * per signature is 10 but it can be changed at compile time or at runtime by setting",
+        " * per signature is 10 but it can be changed at runtime by setting",
+    ),
+    (
+        " * @details The default binary chunk size is 64 KB but it can be changed at compile",
+        " * @details The default binary chunk size is 64 KB but it can be changed",
+    ),
+    (
+        " * time or at runtime using the #xmlSecTransformCtxSetDefaultBinaryChunkSize function.",
+        " * at runtime using the #xmlSecTransformCtxSetDefaultBinaryChunkSize function.",
+    ),
+    (
+        " * @details The default max depth is 16 levels but it can be changed at compile",
+        " * @details The default max depth is 16 levels but it can be changed",
+    ),
+    (
+        " * time or at runtime using the #xmlSecTransformCtxSetDefaultMaxDepth function.",
+        " * at runtime using the #xmlSecTransformCtxSetDefaultMaxDepth function.",
+    ),
+    (
+        " * from a uri. It can be changed at compile time or at runtime using the",
+        " * from a uri. It can be changed at runtime using the",
+    ),
+    (
+        " * @details The default XPath operations limit is 1000000 but it can be changed at compile",
+        " * @details The default XPath operations limit is 1000000 but it can be changed",
+    ),
+    (
+        " * time or at runtime using the #xmlSecTransformCtxSetDefaultXpathOpsLimit function.",
+        " * at runtime using the #xmlSecTransformCtxSetDefaultXpathOpsLimit function.",
+    ),
+    (
+        " * is 10 but it can be changed at compile time or at runtime using the",
+        " * is 10 but it can be changed at runtime using the",
     ),
     (
         "    time_t                              certsVerificationTime;  /**< the time to use for X509 certificates verification (\"not valid before\" and \"not valid after\" checks); if not positive (0 by default) then we verify certificates against the system's clock \"now\". */",
         "    time_t                              certsVerificationTime;  /**< the time to use for X509 certificates verification (\"not valid before\" and \"not valid after\" checks); if not positive (0 by default) then we verify certificates at the verification time the library policy sets, or, when it sets none, against the system's clock \"now\". */",
     ),
 ];
+
+/// Functions whose headers leave out a condition the caller must meet, with
+/// the comment that states it, put before the declaration.
+pub(crate) const CALLER_NOTES: [(&str, &str); 1] = [(
+    "xmlSecEncCtxEncryptedKeyXmlRead",
+    "/**
+ * @brief Decrypts an &lt;enc:EncryptedKey/&gt; element and reads the key it carries.
+ * @details The operation comes from @p keyInfoCtx, not from @p encCtx: set
+ * keyInfoCtx->operation to the operation the key serves before the call, which
+ * fails while it is #xmlSecTransformOperationNone. Call #xmlSecEncCtxReset
+ * before reading another key with the same @p encCtx.
+ */",
+)];
 
 /// Declarations of libxmlsec1's headers whose types follow the consumer's
 /// `UNICODE` define, with the declaration of the type the library implements.
@@ -149,8 +289,9 @@ pub(crate) const ABI_EDITS: [(&str, &str); 2] = [
 /// `header` with libxml2's includes replaced by one include of the tree
 /// header, every declaration of a [`NOT_OFFERED`] function replaced by a
 /// comment saying so, every [`FIELD_READS`] line read through the accessor,
-/// every [`DOC_EDITS`] line restated and every [`ABI_EDITS`] declaration
-/// given the library's types.
+/// every [`DOC_EDITS`] line restated, every [`CALLER_NOTES`] comment put
+/// before its declaration and every [`ABI_EDITS`] declaration given the
+/// library's types.
 pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
     let text = std::str::from_utf8(header).map_err(|_| "a header is not UTF-8")?;
     let mut lines = Vec::new();
@@ -176,13 +317,16 @@ pub(crate) fn adapted(header: &[u8]) -> Result<Vec<u8>, String> {
             }
             continue;
         }
-        let declared = NOT_OFFERED.iter().find(|(name, _)| {
+        let declares = |name: &str| {
             line.starts_with("XMLSEC_EXPORT")
                 && line
                     .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .any(|word| word == *name)
-        });
-        if let Some((name, reason)) = declared {
+                    .any(|word| word == name)
+        };
+        if let Some((_, note)) = CALLER_NOTES.iter().find(|(name, _)| declares(name)) {
+            lines.push(format!("{note}\n"));
+        }
+        if let Some((name, reason)) = NOT_OFFERED.iter().find(|(name, _)| declares(name)) {
             lines.push(format!("/* {name} is not offered: {reason}. */\n"));
             skipping = !line.contains(';');
             continue;

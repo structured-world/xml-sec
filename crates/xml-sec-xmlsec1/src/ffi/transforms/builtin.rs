@@ -1537,6 +1537,9 @@ unsafe extern "C" fn enveloped_execute(
     // SAFETY: an enveloped transform read from a live `dsig:Transform`.
     unsafe {
         let name = name_of(transform);
+        // libxmlsec1 also refuses a here node without a document, whose null
+        // would equal another null. A node of this tree always has one, an
+        // unlinked node included, and a freed node's handle is refused.
         if !object.in_nodes.is_null() && (*object.in_nodes).doc != nodes::doc(object.here_node) {
             errors::other(
                 here,

@@ -913,6 +913,63 @@ fn element_encryption_in_place_has_reciprocal_libxmlsec1_interoperability() {
     assert_eq!(document_body(&run(&mut command)), order);
 }
 
+#[test]
+fn both_commands_decrypt_with_a_key_listed_for_another_object() {
+    // libxmlsec1 encrypts the template with its ReferenceList untouched and
+    // skips the list when it decrypts; the list names only another object.
+    require_key_establishment_oracle();
+    let plaintext = b"listed for another object";
+    let template = TemporaryFile::write("unlisted-template", "xml", br##"<EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#" Id="object"><EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#aes128-gcm"/><ds:KeyInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><EncryptedKey><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/><ds:KeyInfo><ds:KeyName>recipient</ds:KeyName></ds:KeyInfo><CipherData><CipherValue/></CipherData><ReferenceList><DataReference URI="#other"/></ReferenceList></EncryptedKey></ds:KeyInfo><CipherData><CipherValue/></CipherData></EncryptedData>"##);
+    let data = TemporaryFile::write("unlisted-plain", "bin", plaintext);
+    let encrypted = TemporaryFile::path("unlisted-encrypted", "xml");
+    let encryption = xmlsec1::command()
+        .args(["encrypt", "--pubkey-pem:recipient"])
+        .arg(fixture_name!("tests/fixtures/keys/rsa/rsa-2048-pubkey.pem"))
+        .args(["--session-key", "aes-128", "--binary-data"])
+        .arg(&data.path)
+        .arg("--output")
+        .arg(&encrypted.path)
+        .arg(&template.path)
+        .output()
+        .expect("the oracle runs");
+    assert!(
+        encryption.status.success(),
+        "{}",
+        String::from_utf8_lossy(&encryption.stderr)
+    );
+    let wire = fs::read_to_string(&encrypted.path).expect("the oracle writes its document");
+    assert!(wire.contains("URI=\"#other\""), "{wire}");
+    for mut command in [
+        xmlsec1::command(),
+        std::process::Command::new(env!("CARGO_BIN_EXE_xmlsec1")),
+    ] {
+        let output = command
+            .args(["decrypt", "--privkey-pem:recipient"])
+            .arg(fixture_name!("tests/fixtures/keys/rsa/rsa-2048-key.pem"))
+            .arg(&encrypted.path)
+            .output()
+            .expect("the command runs");
+        assert!(
+            output.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, plaintext, "{command:?}");
+    }
+
+    // The default policy of the library holds the key to its list.
+    let private = rsa::PrivateKey::from_pkcs8_pem(
+        &fs::read_to_string(fixture_name!("tests/fixtures/keys/rsa/rsa-2048-key.pem"))
+            .expect("the private key fixture"),
+    )
+    .expect("a PKCS#8 key");
+    let resolver = xml_sec::xmlenc::PrivateKeyDecryptor::new(private);
+    assert!(matches!(
+        xml_sec::xmlenc::DecryptContext::new(&resolver).decrypt(&wire),
+        Err(xml_sec::xmlenc::XmlEncError::KeyNotFound)
+    ));
+}
+
 const KDF_SECRET: &[u8] = b"xml-sec public interoperability test secret";
 const KDF_PLAINTEXT: &[u8] = b"independent XML key derivation interoperability";
 

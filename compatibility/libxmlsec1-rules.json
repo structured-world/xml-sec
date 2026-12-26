@@ -307,9 +307,9 @@
     {
       "id": "native-cli-resource-options",
       "kinds": ["cli-option"],
-      "name_regex": "^--(?:max-key-info-children|xpath-ops-limit|uri-read-bytes-limit)$",
+      "name_regex": "^--(?:max-key-info-children|max-references|max-transforms|max-x509-data-children|xpath-ops-limit|uri-read-bytes-limit)$",
       "outcome": "compatibility-profile-only",
-      "rationale": "The native CLI maps this libxmlsec1 limit onto the compatibility profile's typed resource policy: the KeyInfo child count, which the core takes over every child before selecting a key (libxmlsec1 stops at the child that yields it) and caps at its own ceiling, so the profile keeps that ceiling rather than libxmlsec1's default of 10; the XPath evaluation work, which the core measures itself rather than in libxml2 operations; and the octets one URI the command reads (a --url-map file) may give, one less than the URI read limit because libxmlsec1 fails a URI once the octets read reach it, leaving the material limit of embedded keys and certificates alone.",
+      "rationale": "The native CLI maps this libxmlsec1 limit onto the compatibility profile's typed resource policy: the KeyInfo child count, which the core takes over every child before selecting a key (libxmlsec1 stops at the child that yields it); the X509Data child count, over every child of one X509Data; the transform count of one reference; the reference count over SignedInfo and its Manifests together; each 10 when the option is absent, as in libxmlsec1, except the KeyInfo child count, which then keeps the core's own ceiling because 10 over every child would refuse documents libxmlsec1 reads; each capped at that ceiling, to which 0 lifts it where libxmlsec1 sets no limit; the XPath evaluation work, which the core measures itself rather than in libxml2 operations; and the octets one URI the command reads (a --url-map file) may give, one less than the URI read limit because libxmlsec1 fails a URI once the octets read reach it, leaving the material limit of embedded keys and certificates alone.",
       "evidence": "native-cli-tests"
     },
     {
@@ -445,7 +445,7 @@
       "only_in": "release",
       "kinds": ["struct-layout"],
       "followed": false,
-      "rationale": "Master changed the layout (new fields in xmlSecTransformCtx, xmlSecTransform, xmlSecNodeSet and xmlSecKeyInfoCtx, version fields at the head of xmlSecCryptoDLFunctions, renamed deprecated members); the library has master's layout. Release sources naming a member that keeps its name compile; a member master renames or removes, such as xmlSecKeyInfoCtx.deprecated0, does not compile against this header; binaries built against the release are outside every claimed tier."
+      "rationale": "Master changed the layout (new fields in xmlSecTransformCtx, xmlSecTransform, xmlSecNodeSet and xmlSecKeyInfoCtx, the reference limit and count in place of the reserved members of xmlSecDSigCtx, version fields at the head of xmlSecCryptoDLFunctions, renamed deprecated members); the library has master's layout. Release sources naming a member that keeps its name compile; a member master renames or removes, such as xmlSecKeyInfoCtx.deprecated0, does not compile against this header; binaries built against the release are outside every claimed tier."
     },
     {
       "id": "release-cli-options",

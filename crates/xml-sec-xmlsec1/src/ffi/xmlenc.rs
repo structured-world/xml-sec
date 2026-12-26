@@ -29,8 +29,8 @@ use super::transforms::ctx::{
     xmlSecTransformCtxReset,
 };
 use super::transforms::{
-    OPERATION_ENCRYPT, XmlSecTransform, XmlSecTransformKlass, xmlSecTransformDebugDump,
-    xmlSecTransformDebugXmlDump,
+    OPERATION_DECRYPT, OPERATION_ENCRYPT, XmlSecTransform, XmlSecTransformKlass,
+    xmlSecTransformDebugDump, xmlSecTransformDebugXmlDump,
 };
 use super::tree::{XmlNode, nodes};
 use super::xmltree::xmlSecPrintXmlString;
@@ -446,14 +446,20 @@ fn failure_string(reason: c_int) -> &'static std::ffi::CStr {
     }
 }
 
-/// The dump titles of the context's mode and operation.
+/// The dump titles of the context's mode and operation; a context that ran
+/// neither operation says so.
 fn titles(ctx: &XmlSecEncCtx) -> (&'static str, &'static str) {
-    let encrypting = ctx.operation == OPERATION_ENCRYPT;
-    match (ctx.mode, encrypting) {
-        (MODE_ENCRYPTED_KEY, true) => ("KEY ENCRYPTION CONTEXT", "KeyEncryptionContext"),
-        (MODE_ENCRYPTED_KEY, false) => ("KEY DECRYPTION CONTEXT", "KeyDecryptionContext"),
-        (_, true) => ("DATA ENCRYPTION CONTEXT", "DataEncryptionContext"),
-        (_, false) => ("DATA DECRYPTION CONTEXT", "DataDecryptionContext"),
+    match (ctx.mode, ctx.operation) {
+        (MODE_ENCRYPTED_KEY, OPERATION_ENCRYPT) => {
+            ("KEY ENCRYPTION CONTEXT", "KeyEncryptionContext")
+        }
+        (MODE_ENCRYPTED_KEY, OPERATION_DECRYPT) => {
+            ("KEY DECRYPTION CONTEXT", "KeyDecryptionContext")
+        }
+        (MODE_ENCRYPTED_KEY, _) => ("KEY UNKNOWN CONTEXT", "KeyUnknownContext"),
+        (_, OPERATION_ENCRYPT) => ("DATA ENCRYPTION CONTEXT", "DataEncryptionContext"),
+        (_, OPERATION_DECRYPT) => ("DATA DECRYPTION CONTEXT", "DataDecryptionContext"),
+        _ => ("DATA UNKNOWN CONTEXT", "DataUnknownContext"),
     }
 }
 

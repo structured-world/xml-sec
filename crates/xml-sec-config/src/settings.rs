@@ -2,7 +2,9 @@ use crate::{Change, Direction, Error, Profile};
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
 #[cfg(feature = "xmlenc")]
-use xml_sec::policy::{DecryptionPolicy, DecryptionRequestSelections, EncryptionPolicy};
+use xml_sec::policy::{
+    DecryptionPolicy, DecryptionRequestSelections, EncryptionPolicy, ReferenceListAssociation,
+};
 #[cfg(feature = "xmlenc")]
 use xml_sec::xmlenc::{
     DataEncryptionAlgorithm, KeyTransportAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm,
@@ -196,9 +198,10 @@ macro_rules! resource_fields {
         max_canonicalized_bytes, max_external_resource_bytes, max_external_resource_total_bytes,
         max_detached_payload_bytes, max_detached_payload_total_bytes,
         max_encryption_plaintext_bytes, max_xml_document_bytes, max_xml_parse_work_bytes,
-        max_encryption_recipients, max_encryption_metadata_bytes, max_key_candidates,
+        max_encryption_recipients, max_encryption_references, max_encryption_metadata_bytes, max_key_candidates,
         max_x509_work, max_x509_workspace_bytes, max_key_import_kdf_work, max_key_import_kdf_memory_bytes,
-        max_key_info_reference_depth, max_key_info_children, max_base64_transform_input_bytes,
+        max_key_info_reference_depth, max_key_info_children, max_x509_data_children,
+        max_base64_transform_input_bytes,
         max_base64_transform_output_bytes, max_big_integer_bytes, max_big_integer_text_bytes,
         max_xpath_expressions, max_xpath_expression_bytes, max_xpath_expression_complexity,
         max_xpath_context_evaluations, max_xpath_evaluation_work, max_xpath_mirror_string_bytes,
@@ -836,6 +839,14 @@ fn decryption(p: &mut DecryptionPolicy, t: &Table, syntax_only: bool) -> Result<
             "transforms" => transforms(&mut p.transforms, value, TransformTable::Processing)?,
             "request_selections" => {
                 decryption_request_selections(&mut p.request_selections, value)?;
+            }
+            "reference_list_association" => {
+                p.reference_list_association = choice!(
+                    value,
+                    key,
+                    ReferenceListAssociation::Required,
+                    ReferenceListAssociation::Preferred
+                );
             }
             _ => encryption_fields!(p, key, value),
         }
@@ -1523,9 +1534,14 @@ fn decryption_snapshot(p: &DecryptionPolicy) -> Result<Value, Error> {
         resources: _,
         uris: _,
         transforms: _,
+        reference_list_association: _,
         request_selections: _,
     } = p;
     let mut t = encryption_snapshot!(p);
+    t.insert(
+        "reference_list_association".into(),
+        named(p.reference_list_association),
+    );
     t.insert(
         "transforms".into(),
         transform_snapshot(&p.transforms, TransformTable::Processing),
@@ -1800,7 +1816,8 @@ fn direction(field: &str, old: Option<&Value>, new: Option<&Value>) -> Direction
                 | "Declared"
                 | "Validated"
                 | "En319132"
-                | "Refuse",
+                | "Refuse"
+                | "Required",
             ),
         )
         | (Some("AllSupported" | "Sha1Supported"), Some("SecureSupported"))

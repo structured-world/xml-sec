@@ -145,6 +145,13 @@ XMLSEC_EXPORT const char*       xmlSecEncCtxGetFailureReasonString  (xmlSecEncFa
 
 
 
+/**
+ * @brief Decrypts an &lt;enc:EncryptedKey/&gt; element and reads the key it carries.
+ * @details The operation comes from @p keyInfoCtx, not from @p encCtx: set
+ * keyInfoCtx->operation to the operation the key serves before the call, which
+ * fails while it is #xmlSecTransformOperationNone. Call #xmlSecEncCtxReset
+ * before reading another key with the same @p encCtx.
+ */
 XMLSEC_EXPORT int               xmlSecEncCtxEncryptedKeyXmlRead     (xmlSecEncCtxPtr encCtx,
                                                                      xmlNodePtr node,
                                                                      xmlSecKeyPtr key,

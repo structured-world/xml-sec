@@ -204,7 +204,7 @@ struct _xmlSecKeyInfoCtx {
     xmlSecKeyInfoMode                   mode;  /**< do we read or write <dsig:KeyInfo /> element. */
     xmlSecPtrList                       enabledKeyData;  /**< the list of enabled #xmlSecKeyDataId (if list is empty then all data ids are enabled). */
     int                                 base64LineSize;  /**< the maximum column size for base64 encoding. */
-    xmlSecSize                          maxKeyInfoChildren;  /**< the max number of child elements of the <dsig:KeyInfo /> element processed when reading; the remaining child elements are ignored and the #XMLSEC_ERRORS_R_MAX_KEYINFO_CHILDREN error is reported when the limit is reached; the default value is 10; 0 disables the limit. */
+    xmlSecSize                          maxKeyInfoChildren;  /**< the max number of child elements of the <dsig:KeyInfo /> element processed when reading; processing is aborted and the #XMLSEC_ERRORS_R_MAX_KEYINFO_CHILDREN error is reported when the limit is reached; the default value is 10; 0 leaves only the library policy's limit, which this one can narrow but not widen. */
 
     /* RetrievalMethod */
     xmlSecTransformCtx                  retrievalMethodCtx;  /**< the transforms context for <dsig:RetrievalMethod /> element processing. */
@@ -224,6 +224,7 @@ struct _xmlSecKeyInfoCtx {
     /* x509 certificates */
     time_t                              certsVerificationTime;  /**< the time to use for X509 certificates verification ("not valid before" and "not valid after" checks); if not positive (0 by default) then we verify certificates at the verification time the library policy sets, or, when it sets none, against the system's clock "now". */
     int                                 certsVerificationDepth;  /**< the max certificate chain length (default is 9). */
+    xmlSecSize                          maxX509DataChildren;  /**< the max number of child elements of the <dsig:X509Data /> element processed when reading; processing is aborted and the #XMLSEC_ERRORS_R_MAX_X509DATA_CHILDREN error is reported when the limit is reached; the default value is 10; 0 leaves only the library policy's limit, which this one can narrow but not widen. */
 #endif /* XMLSEC_NO_X509 */
 
     /* internal data */

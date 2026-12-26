@@ -41,15 +41,6 @@ pub(crate) type PreExecuteCallback = Option<unsafe extern "C" fn(*mut XmlSecTran
 const FLAGS_USE_VISA3D_HACK: c_uint = 0x0001;
 /// `XMLSEC_TRANSFORMCTX_FLAGS_ALLOW_EMPTY_INPUT`.
 pub(crate) const FLAGS_ALLOW_EMPTY_INPUT: c_uint = 0x0008;
-/// `xmlSecTransformUriTypeEmpty | xmlSecTransformUriTypeSameDocument`: the
-/// URIs a context dereferences until the caller enables more.
-///
-/// This is the documented initial value of the caller-owned `enabledUris`
-/// field of the libxmlsec1 ABI (`transforms.h`), not a deployment default.
-/// It never widens the compiled policy: a dereference needs both the
-/// caller's mask and the policy's URI classes, so a program written for
-/// libxmlsec1 that leaves the mask alone keeps its opt-in for external URIs.
-const URI_TYPES_DEFAULT: c_uint = 0x0001 | 0x0002;
 /// `xmlSecNodeSetTree`.
 const TREE: c_int = 2;
 /// `xmlSecNodeSetTreeWithoutComments`.
@@ -64,6 +55,7 @@ pub(crate) struct XmlSecTransformCtx {
     pub(crate) binary_chunk_size: usize,
     pub(crate) uri_read_bytes_limit: usize,
     pub(crate) xpath_ops_limit: usize,
+    pub(crate) max_transforms: usize,
     pub(crate) enabled_uris: c_uint,
     pub(crate) enabled_transforms: XmlSecPtrList,
     pub(crate) pre_exec_callback: PreExecuteCallback,
@@ -155,24 +147,24 @@ pub(crate) const fn operation_side(operation: c_int) -> Option<policy::Side> {
     }
 }
 
-/// The operation the chain of `ctx` serves: the first of its transforms that
-/// signs, encrypts or decrypts names it, verification otherwise.
+/// The operation the chain of `ctx` names: that of its first transform that
+/// signs, encrypts or decrypts. A chain naming none verifies when it runs.
 ///
 /// # Safety
 /// `ctx` is an initialized context whose chain is live.
-unsafe fn chain_side(ctx: *mut XmlSecTransformCtx) -> policy::Side {
+unsafe fn chain_side(ctx: *mut XmlSecTransformCtx) -> Option<policy::Side> {
     // SAFETY: by the caller's contract.
     let mut current = unsafe { (*ctx).first };
     while !current.is_null() {
         // SAFETY: the chain's transforms are live.
         unsafe {
             if let Some(side) = operation_side((*current).operation) {
-                return side;
+                return Some(side);
             }
             current = (*current).next;
         }
     }
-    policy::Side::Verify
+    None
 }
 
 /// The policy revision the run of `ctx` runs under and the side of it that
@@ -189,31 +181,61 @@ pub(crate) unsafe fn run_scope(
     // SAFETY: by the caller's contract.
     unsafe {
         let pinned = run_policy(ctx, here)?;
-        let side = chain_side(ctx);
+        let side = chain_side(ctx).unwrap_or(policy::Side::Verify);
         let run = run_budget(ctx);
         Some((pinned, *run.side.get_or_insert(side)))
     }
 }
 
+/// The policy a transform is read under while the caller still builds its
+/// chain: the revision of the run and the side it serves, when that is known.
+pub(crate) struct ReadScope {
+    pub(crate) pinned: policy::Pinned,
+    /// `None` until the run or a transform of the chain names an operation:
+    /// one appended later may still sign, encrypt or decrypt.
+    pub(crate) side: Option<policy::Side>,
+}
+
+impl ReadScope {
+    /// The bound `limit` sets on reading: the side's own, or, while the side
+    /// is unknown, the largest any side allows. The run holds the chain to
+    /// the limit of the side it turns out to serve.
+    ///
+    /// This holds for the number of transforms and for the bytes and parse
+    /// work of a stylesheet alike: verification's limit would refuse here a
+    /// chain, or a stylesheet in it, that its caller goes on to sign within
+    /// signing's limits. A chain that turns out to verify has
+    /// spent on reading at most what the policy grants another operation, and
+    /// more than its own only where the two differ. Signature, encryption and
+    /// `KeyInfo` contexts name their side before they read.
+    pub(crate) fn bound(&self, limit: impl Fn(&xml_sec::policy::ResourcePolicy) -> usize) -> usize {
+        use policy::Side;
+        let of = |side| limit(self.pinned.of(side).resources());
+        match self.side {
+            Some(side) => of(side),
+            None => of(Side::Verify)
+                .max(of(Side::Sign))
+                .max(of(Side::Encrypt))
+                .max(of(Side::Decrypt)),
+        }
+    }
+}
+
 /// The policy revision the run of `ctx` runs under and the side its chain
-/// serves as built so far, leaving the side unfixed: a transform read while
-/// the caller still builds the chain takes its limits from it, and
-/// [`run_scope`] fixes the side when the chain runs.
+/// serves as built so far, leaving the side unfixed: [`run_scope`] fixes it
+/// when the chain runs.
 ///
 /// # Safety
 /// `ctx` is an initialized context whose chain is live.
 pub(crate) unsafe fn read_scope(
     ctx: *mut XmlSecTransformCtx,
     here: errors::Here,
-) -> Option<(policy::Pinned, policy::Side)> {
+) -> Option<ReadScope> {
     // SAFETY: by the caller's contract.
     unsafe {
         let pinned = run_policy(ctx, here)?;
-        let side = match run_budget(ctx).side {
-            Some(side) => side,
-            None => chain_side(ctx),
-        };
-        Some((pinned, side))
+        let side = run_budget(ctx).side.or_else(|| chain_side(ctx));
+        Some(ReadScope { pinned, side })
     }
 }
 
@@ -621,19 +643,41 @@ pub(crate) fn charge(
 /// The binary chunk size of contexts initialized from now on (64 KiB).
 static DEFAULT_CHUNK_SIZE: AtomicUsize = AtomicUsize::new(64 * 1024);
 /// The maximum transform depth of contexts initialized from now on.
-static DEFAULT_MAX_DEPTH: AtomicU32 = AtomicU32::new(16);
-/// The `XPath` operations limit of contexts initialized from now on, the
-/// documented initial value of the libxmlsec1 ABI. It is not a policy
-/// default: a context's limit only narrows the pinned policy's
+static DEFAULT_MAX_DEPTH: AtomicU32 = AtomicU32::new(policy::CONTEXT_LIMITS.transform_depth);
+/// The `XPath` operations limit of contexts initialized from now on. A
+/// context's limit only narrows the pinned policy's
 /// `max_xpath_evaluation_work`, and 0 leaves the policy's alone.
-static DEFAULT_XPATH_OPS_LIMIT: AtomicUsize = AtomicUsize::new(1_000_000);
+static DEFAULT_XPATH_OPS_LIMIT: AtomicUsize =
+    AtomicUsize::new(policy::CONTEXT_LIMITS.xpath_operations);
 
-/// The `uriReadBytesLimit` of contexts initialized from now on, the
-/// documented initial value of the libxmlsec1 ABI: 0, no limit of the
-/// context's own. Like the `XPath` operations limit it is not a policy
-/// default: a context's limit only narrows the pinned policy's
-/// `max_external_resource_bytes`.
-static DEFAULT_URI_READ_BYTES_LIMIT: AtomicUsize = AtomicUsize::new(0);
+/// The `uriReadBytesLimit` of contexts initialized from now on. A context's
+/// limit only narrows the pinned policy's `max_external_resource_bytes`.
+static DEFAULT_URI_READ_BYTES_LIMIT: AtomicUsize =
+    AtomicUsize::new(policy::CONTEXT_LIMITS.uri_read_bytes);
+
+/// The `maxTransforms` of contexts initialized from now on. The pinned
+/// policy's `max_transforms_per_reference` bounds every chain that runs, and
+/// a context's limit can only refuse a longer list earlier.
+static DEFAULT_MAX_TRANSFORMS: AtomicUsize = AtomicUsize::new(policy::CONTEXT_LIMITS.transforms);
+
+/// `xmlSecTransformCtxGetDefaultMaxTransforms`.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformCtxGetDefaultMaxTransforms() -> usize {
+    DEFAULT_MAX_TRANSFORMS.load(Ordering::Relaxed)
+}
+
+/// `xmlSecTransformCtxSetDefaultMaxTransforms`: 0 lifts the context's own
+/// limit.
+///
+/// # Safety
+/// Callable at any time.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecTransformCtxSetDefaultMaxTransforms(limit: usize) {
+    DEFAULT_MAX_TRANSFORMS.store(limit, Ordering::Relaxed);
+}
 
 /// `xmlSecTransformCtxGetDefaultUriReadBytesLimit`.
 ///
@@ -963,11 +1007,14 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxInitialize(
                 );
                 return -1;
             }
-            (*ctx).enabled_uris = URI_TYPES_DEFAULT;
+            // A dereference needs both this mask and the policy's URI
+            // classes, so external URIs stay the caller's opt-in.
+            (*ctx).enabled_uris = policy::CONTEXT_URIS;
             (*ctx).binary_chunk_size = xmlSecTransformCtxGetDefaultBinaryChunkSize();
             (*ctx).max_depth = xmlSecTransformCtxGetDefaultMaxDepth();
             (*ctx).uri_read_bytes_limit = xmlSecTransformCtxGetDefaultUriReadBytesLimit();
             (*ctx).xpath_ops_limit = xmlSecTransformCtxGetDefaultXpathOpsLimit();
+            (*ctx).max_transforms = xmlSecTransformCtxGetDefaultMaxTransforms();
         }
         0
     })
@@ -1031,8 +1078,8 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxReset(ctx: *mut XmlSecTransfor
 }
 
 /// `xmlSecTransformCtxCopyUserPref`: copies the user settings (user data,
-/// flags, depth, chunk size, URI read and `XPath` limits, enabled URIs and
-/// transforms, pre-execute callback).
+/// flags, depth, chunk size, URI read, `XPath` and `Transform` count limits,
+/// enabled URIs and transforms, pre-execute callback).
 ///
 /// # Safety
 /// Each pointer is null or an initialized context.
@@ -1067,6 +1114,7 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxCopyUserPref(
             target.binary_chunk_size = source.binary_chunk_size;
             target.uri_read_bytes_limit = source.uri_read_bytes_limit;
             target.xpath_ops_limit = source.xpath_ops_limit;
+            target.max_transforms = source.max_transforms;
             target.enabled_uris = source.enabled_uris;
             target.pre_exec_callback = source.pre_exec_callback;
             // The copy appends, so the destination's own list is emptied
@@ -1550,7 +1598,10 @@ pub(crate) unsafe fn ctx_node_read_for(
 
 /// `xmlSecTransformCtxNodesListRead`: reads every `dsig:Transform` child of
 /// `node` in order and appends it, marked as specified by the document; any
-/// other element child fails the read.
+/// other element child fails the read, and so does a child past the policy's
+/// `max_transforms_per_reference`, which the context's `maxTransforms`
+/// narrows unless it is 0. While the chain names no operation, the policy's
+/// is the largest of any operation's, and the run applies its own.
 ///
 /// # Safety
 /// As for [`xmlSecTransformCtxNodeRead`].
@@ -1571,11 +1622,33 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxNodesListRead(
         let here = here!("xmlSecTransformCtxNodesListRead");
         // SAFETY: by the caller's contract.
         unsafe {
+            let Some(scope) = read_scope(ctx, here) else {
+                return -1;
+            };
+            let mut resources = scope.pinned.verification.resources.clone();
+            resources.max_transforms_per_reference =
+                scope.bound(|resources| resources.max_transforms_per_reference);
+            policy::narrow(
+                &mut resources.max_transforms_per_reference,
+                (*ctx).max_transforms,
+            );
             let mut current = next_element(nodes::first_child(node));
+            let mut children = 0_usize;
             while !current.is_null()
                 && xmlSecCheckNodeName(current, xmlSecNodeTransform.as_ptr(), xmlSecDSigNs.as_ptr())
                     != 0
             {
+                // Bounded by the document's element count, which fits usize.
+                children += 1;
+                if let Err(violation) = resources.validate_transform_count(children) {
+                    errors::count_refused(
+                        here,
+                        c"Transforms",
+                        errors::R_MAX_TRANSFORMS_CHILDREN,
+                        &violation,
+                    );
+                    return -1;
+                }
                 let transform = xmlSecTransformNodeRead(current, usage, ctx);
                 if transform.is_null() {
                     let name = name_for_report(current);
@@ -2701,8 +2774,14 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxDebugDump(
             write_stream(
                 output,
                 &format!(
-                    "== TRANSFORMS CTX (status={})\n== flags: 0x{:08x}\n== maxDepth: {}\n",
-                    context.status, context.flags, context.max_depth
+                    "== TRANSFORMS CTX (status={})\n== flags: 0x{:08x}\n== maxDepth: {}\n== maxTransforms: {}\n== uriReadBytesLimit: {}\n== xpathOpsLimit: {}\n== enabled uris: 0x{:08x}\n",
+                    context.status,
+                    context.flags,
+                    context.max_depth,
+                    context.max_transforms,
+                    context.uri_read_bytes_limit,
+                    context.xpath_ops_limit,
+                    context.enabled_uris
                 ),
             );
             if xmlSecPtrListGetSize(&raw mut context.enabled_transforms) > 0 {
@@ -2754,8 +2833,14 @@ pub(crate) unsafe extern "C" fn xmlSecTransformCtxDebugXmlDump(
             write_stream(
                 output,
                 &format!(
-                    "<TransformCtx status=\"{}\">\n<Flags>{:08x}</Flags>\n<MaxDepth>{}</MaxDepth>\n",
-                    context.status, context.flags, context.max_depth
+                    "<TransformCtx status=\"{}\">\n<Flags>{:08x}</Flags>\n<MaxDepth>{}</MaxDepth>\n<MaxTransforms>{}</MaxTransforms>\n<UriReadBytesLimit>{}</UriReadBytesLimit>\n<XPathOpsLimit>{}</XPathOpsLimit>\n<EnabledUris>0x{:08x}</EnabledUris>\n",
+                    context.status,
+                    context.flags,
+                    context.max_depth,
+                    context.max_transforms,
+                    context.uri_read_bytes_limit,
+                    context.xpath_ops_limit,
+                    context.enabled_uris
                 ),
             );
             if xmlSecPtrListGetSize(&raw mut context.enabled_transforms) > 0 {
