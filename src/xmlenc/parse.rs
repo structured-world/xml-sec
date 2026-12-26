@@ -3450,14 +3450,10 @@ mod tests {
         };
         let rsa = key("http://www.w3.org/2009/xmlenc11#rsa-oaep", "", "AAAA");
         let name = "<ds:KeyName>mine</ds:KeyName>";
-        let compatible = crate::policy::PolicyCompiler::new(
-            crate::policy::PolicyProfile::XmlSecCompatible,
-            crate::provider::default_provider(),
-            None,
-        )
-        .expect("compatibility profile");
-        let policy = compatible.policies().decryption.as_ref();
-        let policy = policy.expect("the profile decrypts");
+        // Named here rather than taken from a profile, which permits ML-KEM
+        // only in a build whose provider implements it.
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.key_establishment.encapsulation_algorithms = [algorithm].into();
         // Key info; then: holds an encapsulation, it is the sole private-key
         // recipient; the content key's name, the wrapping keys' names.
         let mine = Some("mine");
@@ -3496,7 +3492,7 @@ mod tests {
             );
             let requested = RequestedSymmetricKeys::inspect(
                 data,
-                policy,
+                &policy,
                 crate::XmlBackend::default(),
                 crate::provider::default_provider(),
                 &[],
