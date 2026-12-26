@@ -649,8 +649,9 @@ itself asks the operation which ones it needs: `VerifyContext::key_resources` li
 the signature value is checked, and `SignContext::needed_resources` the external `Reference`s of
 the template (also on a `SignContext::without_key`, before the signer chose its key). Each
 `ExternalResource` names its kind, its element, the URI as written and the key the bytes are
-supplied under; a supplied external `KeyInfo` document is read, so what it names is listed by the
-next call. A verified signature's `Reference`s are never listed before the signature value
+supplied under; a resource several elements name is listed once, on the first of them in document
+order. A supplied external `KeyInfo` document is read, so what it names is listed by the next
+call. A verified signature's `Reference`s are never listed before the signature value
 verified.
 
 A resource is supplied under its URI resolved against XML Base, without a fragment: RFC 3986

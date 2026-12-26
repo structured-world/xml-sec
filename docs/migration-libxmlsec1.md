@@ -139,6 +139,17 @@ be accepted even when every cryptographic signature is valid.
   Do not copy CLI permissions into a production library profile indiscriminately.
 - `XmlSecCompatible` preserves specific documented reading semantics; it does
   not mean every native backend, option, callback or struct is supported.
+- Verification checks the `SignatureValue` before it reads anything a Reference
+  names, and then gives every Reference its own result. libxmlsec1 digests the
+  References first and stops at the first mismatch, so its input callbacks also
+  run for a forged signature and may not run for every file of a changed one.
+- libxmlsec1 hands its input callbacks the `URI` attribute as written; this
+  library resolves it against the inherited `xml:base` first (XML Base,
+  RFC 3986 section 5). Neither decodes percent escapes: the
+  callback, or the caller that adds the bytes, does so once when it turns the
+  URI into a file name. A relative name such as `contract.pdf` is a local file
+  to this library and libxmlsec1 master, and a remote one to libxmlsec1 1.3.13,
+  so a caller that enables `xmlSecTransformUriTypeLocal` alone refuses it there.
 - The OPC Relationship transform reads the inclusive C14N of the node set it
   is given (XMLDSig 1.1 section 4.4.3.2). libxmlsec1 serializes the whole
   document instead, so it refuses any node set it cannot see covers the
