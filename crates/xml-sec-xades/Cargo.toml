@@ -1,6 +1,6 @@
 [package]
 name = "xml-sec-xades"
-version = "0.1.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0 AND MIT"
@@ -22,7 +22,7 @@ include = [
 features = ["produce", "xslt"]
 
 [dependencies]
-xml-sec = { version = "0.10.1", path = "../..", default-features = false, features = ["xmldsig", "c14n", "cms"] }
+xml-sec = { version = "0.11.0", path = "../..", default-features = false, features = ["xmldsig", "c14n", "cms"] }
 structured-xades = { version = "0.34.5", default-features = false, features = ["alloc"] }
 structured-asn1 = { version = "0.34", default-features = false, features = ["alloc"] }
 structured-pkix = { version = "0.34", default-features = false, features = ["alloc"] }

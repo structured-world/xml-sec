@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/structured-world/xml-sec/compare/v0.10.1...v0.11.0) - 2026-12-26
+
+### Added
+
+- *(xmlsec1)* [**breaking**] follow libxmlsec1 master ([#614](https://github.com/structured-world/xml-sec/pull/614))
+- *(xades)* [**breaking**] read the trusted-list profile from the verified session ([#598](https://github.com/structured-world/xml-sec/pull/598))
+- *(xmlsec1)* [**breaking**] stylesheet resources through the caller's callbacks ([#591](https://github.com/structured-world/xml-sec/pull/591))
+
+### Fixed
+
+- *(xmlsec1)* decrypt with the key the encryption method holds ([#611](https://github.com/structured-world/xml-sec/pull/611))
+- *(xml)* normalize CDATA and comment line ends; check DCC offline ([#595](https://github.com/structured-world/xml-sec/pull/595))
+- *(xml-input)* bound UTF-8 and US-ASCII input before validating it ([#589](https://github.com/structured-world/xml-sec/pull/589))
+- *(xmldsig)* [**breaking**] follow libxmlsec1 master and RFC 9231bis v12 ([#580](https://github.com/structured-world/xml-sec/pull/580))
+
 ## [0.10.1](https://github.com/structured-world/xml-sec/compare/v0.10.0...v0.10.1) - 2026-12-12
 
 ### Added
