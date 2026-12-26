@@ -6,7 +6,7 @@ use super::{
     OperationExecutionContext, Recipients, XMLENC_NS, XmlDocument, XmlEncError,
     cipher_reference_node, compile_decryption_plan, resolve_key_cipher_references,
 };
-use crate::xmldsig::external::ExternalResource;
+use crate::xmldsig::external::{ExternalResource, keep_first_of_each_key};
 
 impl DecryptContext<'_> {
     /// The external resources decrypting the `EncryptedData` element
@@ -19,7 +19,8 @@ impl DecryptContext<'_> {
     /// The caller fetches them itself and passes their bytes with
     /// [`Self::external_resources`]; a supplied key document is read as
     /// decryption reads it, so what it names in turn is listed by the next
-    /// call. A resolver that supplies the content key itself consults no
+    /// call. A resource several elements name is listed once, on the first of
+    /// them. A resolver that supplies the content key itself consults no
     /// `EncryptedKey`, so none of theirs is listed.
     ///
     /// The listing discards ciphertext and runs no `CipherReference`
@@ -130,6 +131,7 @@ impl DecryptContext<'_> {
             // Arena ids follow document order; the stable sort keeps the
             // reading order of the resources one instruction leads to.
             missing.sort_by_key(|entry| entry.element);
+            keep_first_of_each_key(&mut missing, |entry| &entry.key);
             missing
                 .into_iter()
                 .map(|entry| {

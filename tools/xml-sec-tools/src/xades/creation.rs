@@ -1104,24 +1104,17 @@ pub(crate) fn execute(corpus: &Corpus, results: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// DSS makes every form with the creation fixtures' signer, and xml-sec
-/// validates each signature at B-B against the fixtures' root.
-fn forms(
+/// The password of [`signer_store`]'s PKCS#12 file.
+pub(super) const STORE_PASSWORD: &str = "dss";
+
+/// Writes the signer of `fixtures` to `work` as another implementation takes
+/// it: `signer.pem`, `intermediate.pem` and, returned, a PKCS#12 store of the
+/// key with both certificates.
+pub(super) fn signer_store(
     corpus: &Corpus,
-    results: &Path,
-    classpath: &str,
     fixtures: &Path,
-) -> Result<Vec<Value>, String> {
-    let work = results.join("dss-forms");
-    std::fs::create_dir_all(&work).map_err(|error| error.to_string())?;
-    let write = |name: &str, content: &[u8]| {
-        std::fs::write(work.join(name), content).map_err(|error| format!("write {name}: {error}"))
-    };
-    write("document.xml", FORM_DOCUMENT.as_bytes())?;
-    for (name, content) in FORM_DETACHED {
-        write(name, content.as_bytes())?;
-    }
-    // DSS takes the signer as a PKCS#12 store with its chain.
+    work: &Path,
+) -> Result<std::path::PathBuf, String> {
     for certificate in ["signer", "intermediate"] {
         corpus.require(
             &line(&[
@@ -1152,12 +1145,33 @@ fn forms(
             &"-name",
             &"signer",
             &"-passout",
-            &"pass:dss",
+            &format!("pass:{STORE_PASSWORD}"),
             &"-out",
             &store,
         ]),
         &work.join("signer-p12"),
     )?;
+    Ok(store)
+}
+
+/// DSS makes every form with the creation fixtures' signer, and xml-sec
+/// validates each signature at B-B against the fixtures' root.
+fn forms(
+    corpus: &Corpus,
+    results: &Path,
+    classpath: &str,
+    fixtures: &Path,
+) -> Result<Vec<Value>, String> {
+    let work = results.join("dss-forms");
+    std::fs::create_dir_all(&work).map_err(|error| error.to_string())?;
+    let write = |name: &str, content: &[u8]| {
+        std::fs::write(work.join(name), content).map_err(|error| format!("write {name}: {error}"))
+    };
+    write("document.xml", FORM_DOCUMENT.as_bytes())?;
+    for (name, content) in FORM_DETACHED {
+        write(name, content.as_bytes())?;
+    }
+    let store = signer_store(corpus, fixtures, &work)?;
     let level_probe = line(&[
         &"cargo",
         &"run",

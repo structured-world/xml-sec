@@ -519,10 +519,11 @@ fn a_listing_names_the_resource_without_the_fragment() {
         .policy(signing(ExternalResourceFragments::Dereference))
         .needed_resources(&document)
         .expect("the listing completes");
-    assert!(
-        listed.iter().all(|resource| resource.key == "doc.xml"),
-        "{listed:?}"
-    );
+    let keys: Vec<_> = listed
+        .iter()
+        .map(|resource| resource.key.as_str())
+        .collect();
+    assert_eq!(keys, ["doc.xml"]);
     let key = HmacSigningKey::new(SECRET.to_vec()).expect("test key");
     let signed = SignContext::new(&key)
         .policy(signing(ExternalResourceFragments::Dereference))

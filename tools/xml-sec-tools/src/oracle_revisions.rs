@@ -1,8 +1,9 @@
-//! `oracle-revisions release|main`: the upstream revisions the libxmlsec1,
-//! libxslt and OpenSSL oracles are built from, resolved when the command
-//! runs, printed as `name=value` lines for a CI step's outputs. Each oracle
-//! is built twice: from its newest release, which gates a merge, and from its
-//! main head, which reports drift. No revision is stored in the repository.
+//! `oracle-revisions release|main [libdigidocpp]`: the upstream revisions the
+//! libxmlsec1, libxslt and OpenSSL oracles are built from, or with
+//! `libdigidocpp` that oracle's alone, resolved when the command runs, printed
+//! as `name=value` lines for a CI step's outputs. Each oracle is built twice:
+//! from its newest release, which gates a merge, and from its main head, which
+//! reports drift. No revision is stored in the repository.
 
 use crate::repo::{Failure, Run, Step, System};
 
@@ -15,6 +16,8 @@ pub(crate) const XMLSEC1: &str = "https://github.com/lsh123/xmlsec.git";
 pub(crate) const LIBXSLT: &str = "https://github.com/GNOME/libxslt.git";
 /// The OpenSSL repository its releases and main head come from.
 pub(crate) const OPENSSL: &str = "https://github.com/openssl/openssl.git";
+/// The libdigidocpp repository CI checks out.
+pub(crate) const LIBDIGIDOCPP: &str = "https://github.com/open-eid/libdigidocpp.git";
 const MASTER: &str = "refs/heads/master";
 
 /// Which build of an oracle a run asks for.
@@ -67,6 +70,10 @@ pub(crate) struct Tags {
 }
 
 const LIBXSLT_TAGS: Tags = Tags {
+    prefix: "v",
+    separator: '.',
+};
+const LIBDIGIDOCPP_TAGS: Tags = Tags {
     prefix: "v",
     separator: '.',
 };
@@ -231,7 +238,19 @@ pub(crate) fn openssl_main(run: &mut impl Run) -> Result<String, String> {
     head(run, "OpenSSL master", OPENSSL, MASTER)
 }
 
-/// The `name=value` lines naming the oracle revisions of `build`.
+/// The libdigidocpp oracle's commit.
+fn libdigidocpp(run: &mut impl Run, build: Build) -> Result<String, String> {
+    match build {
+        Build::Release => {
+            let label = "libdigidocpp releases";
+            release(run, label, LIBDIGIDOCPP, LIBDIGIDOCPP_TAGS).map(|(_, commit)| commit)
+        }
+        Build::Main => head(run, "libdigidocpp master", LIBDIGIDOCPP, MASTER),
+    }
+}
+
+/// The `name=value` lines naming the revisions of `build` of the oracles the
+/// jobs share; [`libdigidocpp_line`] names the one that has jobs of its own.
 pub(crate) fn lines(run: &mut impl Run, build: Build) -> Result<String, String> {
     let (xmlsec1, xmlsec1_label) = xmlsec1(run, build)?;
     let (libxslt, label) = libxslt(run, build)?;
@@ -244,13 +263,30 @@ pub(crate) fn lines(run: &mut impl Run, build: Build) -> Result<String, String> 
     ))
 }
 
-pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<(), Failure> {
-    let args: Vec<String> = args.collect();
-    let build = match args.as_slice() {
-        [build] => Build::parse(build),
+/// The `libdigidocpp=commit` line of `build`, for the jobs that build it.
+fn libdigidocpp_line(run: &mut impl Run, build: Build) -> Result<String, String> {
+    Ok(format!("libdigidocpp={}\n", libdigidocpp(run, build)?))
+}
+
+/// The build the command's arguments name, and whether they select
+/// libdigidocpp instead of the oracles the other jobs share.
+fn selection(args: &[String]) -> Option<(Build, bool)> {
+    match args {
+        [build] => Some((Build::parse(build)?, false)),
+        [build, oracle] if oracle == "libdigidocpp" => Some((Build::parse(build)?, true)),
         _ => None,
     }
-    .ok_or("usage: oracle-revisions release|main")?;
-    print!("{}", lines(&mut System, build)?);
+}
+
+pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<(), Failure> {
+    let args: Vec<String> = args.collect();
+    let (build, digidoc) =
+        selection(&args).ok_or("usage: oracle-revisions release|main [libdigidocpp]")?;
+    let resolved = if digidoc {
+        libdigidocpp_line(&mut System, build)?
+    } else {
+        lines(&mut System, build)?
+    };
+    print!("{resolved}");
     Ok(())
 }

@@ -247,6 +247,9 @@ checked on signatures DSS itself produced. Signatures created by `xml-sec-xades`
 EU DSS as XAdES-BASELINE-B in every packaging mode. The lifecycle is also run in both directions:
 each implementation creates signatures the other augments to B-LTA and renews, every step validated
 by the side that did not make it, with the remaining differences recorded and explained.
+Signatures over the files of ASiC-S and ASiC-E containers are compared with libdigidocpp; the
+[adapter's README](crates/xml-sec-xades/README.md#files-of-an-asic-container) shows how a caller
+passes those files.
 
 XAdES is opt-in. Depending on `xml-sec` alone does not pull in the adapter,
 even with all core features enabled. Add `xml-sec-xades` for validation or

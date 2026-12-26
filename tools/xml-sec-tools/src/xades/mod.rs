@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod asic;
 pub(crate) mod augmentation;
 pub(crate) mod binding;
 pub(crate) mod catalogue;
@@ -388,11 +389,12 @@ pub(crate) fn absolute(path: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
-    let usage = "usage: xades check|corpus|creation|dss|dss-catalogue|dss-corpus|binding|fixtures|levels|lifecycle|package ...";
+    let usage = "usage: xades asic|check|corpus|creation|dss|dss-catalogue|dss-corpus|binding|fixtures|levels|lifecycle|package ...";
     let action = args.next().ok_or(usage)?;
     let args: Vec<String> = args.collect();
     let corpus = Corpus::from_env();
     match action.as_str() {
+        "asic" => asic::run(&corpus, &args),
         "check" => check::run(&corpus, &args),
         "corpus" => corpus::run(&corpus, &args),
         "creation" => creation::run(&corpus, &args),

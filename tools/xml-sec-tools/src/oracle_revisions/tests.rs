@@ -1,4 +1,7 @@
-use super::{Build, LIBXSLT_TAGS, OPENSSL_TAGS, XMLSEC1_TAGS, head, lines, newest_release};
+use super::{
+    Build, LIBXSLT_TAGS, OPENSSL_TAGS, XMLSEC1_TAGS, head, libdigidocpp_line, lines,
+    newest_release, selection,
+};
 use crate::repo::{Run, Step};
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::ExitStatus;
@@ -173,6 +176,55 @@ fn release_and_main_lines_name_every_oracle() {
             .iter()
             .any(|asked| asked.contains("openssl/openssl"))
     );
+    // libdigidocpp is asked for by its own selection alone: its repository
+    // failing must not stop a job that does not build it.
+    assert!(
+        !remote
+            .asked
+            .iter()
+            .any(|asked| asked.contains("libdigidocpp")),
+        "{:?}",
+        remote.asked
+    );
+}
+
+#[test]
+fn the_libdigidocpp_selection_asks_for_its_repository_alone() {
+    for (build, commit) in [(Build::Release, B), (Build::Main, D)] {
+        let mut remote = Remote {
+            tags: format!("{A}\trefs/tags/v4.5.2\n{B}\trefs/tags/v4.5.2^{{}}\n"),
+            heads: format!("{D}\trefs/heads/master\n"),
+            asked: Vec::new(),
+        };
+        assert_eq!(
+            libdigidocpp_line(&mut remote, build).unwrap(),
+            format!("libdigidocpp={commit}\n")
+        );
+        assert_eq!(remote.asked.len(), 1, "{:?}", remote.asked);
+        assert!(
+            remote.asked[0].contains("open-eid/libdigidocpp"),
+            "{:?}",
+            remote.asked
+        );
+    }
+}
+
+#[test]
+fn a_selection_is_a_build_and_optionally_libdigidocpp() {
+    let select = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+        selection(&args)
+    };
+    assert_eq!(select(&["release"]), Some((Build::Release, false)));
+    assert_eq!(select(&["main", "libdigidocpp"]), Some((Build::Main, true)));
+    for args in [
+        &[][..],
+        &["libdigidocpp"],
+        &["release", "openssl"],
+        &["release", "libdigidocpp", "main"],
+    ] {
+        assert_eq!(select(args), None, "{args:?}");
+    }
 }
 
 #[test]

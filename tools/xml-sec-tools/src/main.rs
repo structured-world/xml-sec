@@ -57,7 +57,7 @@ commands:
   install-xmlsec1
   kernel-examples roxmltree|xmloxide ROOT SOURCE...
   libxslt-fixtures [--check]
-  oracle-revisions release|main
+  oracle-revisions release|main [libdigidocpp]
   package xmlsec1-rs|xml-sec|xml-sec-fips --prefix DIR [--destdir DIR] [--libdir DIR] [--profile NAME] [--check|--coexist]
   pedantic-lints TOOLCHAIN...
   pkcs11-tests MODULE [--workspace] ARGS...
@@ -66,7 +66,7 @@ commands:
   security-corpus check|report|import LIBXML2_SOURCE DATA_DIR LIBXSLT_SOURCE
   shared-pkix
   wasm-smoke
-  xades check|corpus|dss|binding|fixtures|package ...
+  xades asic|check|corpus|creation|dss|dss-catalogue|dss-corpus|binding|fixtures|levels|lifecycle|package ...
   xmlsec1-headers [--check]
   xslt-conformance [--cache-managed]";
 
