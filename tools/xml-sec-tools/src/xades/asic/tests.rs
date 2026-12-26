@@ -1,6 +1,8 @@
 #[cfg(unix)]
 use super::Digidoc;
-use super::{Case, Finding, Report, case, parameters, problems, report};
+use super::{
+    Case, Finding, Report, Snapshot, case, parameters, problems, report, verification_problems,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -115,6 +117,9 @@ fn a_check_that_did_not_finish_is_no_report() {
     let silent = finished.replace(&format!("    Exception:\n{UNSIGNED_PROPERTIES}\n"), "");
     assert!(!silent.contains("Exception"));
     assert!(report(&silent, Some(1)).is_err());
+    // A crash is named as one, not as an output of the wrong form.
+    let crashed = report(started, None).expect_err("no report");
+    assert!(crashed.starts_with("ended by a signal"), "{crashed}");
     // The same holds for a container it refuses to open.
     let refused = refusal("CRC mismatch for 'contract.txt'");
     assert!(report(&refused, None).is_err());
@@ -265,6 +270,62 @@ fn an_outcome_other_than_the_recorded_one_is_a_problem_on_either_side() {
     let unsigned = case("b.asice", "valid", &[Finding::Uncovered]);
     let covered = problems(&unsigned, &ours("valid", true, &read), &theirs(&read, &[]));
     assert_eq!(covered, ["libdigidocpp: {}, {Uncovered} expected"]);
+}
+
+#[test]
+fn a_file_other_than_the_one_xml_sec_judged_is_no_snapshot() -> Result<(), String> {
+    // The two reports would otherwise be about different containers of one name.
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join("a.asice");
+    std::fs::write(&path, b"judged").map_err(|error| error.to_string())?;
+    let ours = json!({ "sha256": crate::xades::digest(b"judged") });
+    assert_eq!(Snapshot::read(&path, &ours)?.bytes, b"judged");
+    std::fs::write(&path, b"another").map_err(|error| error.to_string())?;
+    let Err(error) = Snapshot::read(&path, &ours) else {
+        return Err("another file was accepted".into());
+    };
+    assert!(error.contains("xml-sec judged"), "{error}");
+    // A verdict that names no bytes is about none.
+    assert!(Snapshot::read(&path, &json!({})).is_err());
+    Ok(())
+}
+
+#[test]
+fn libdigidocpp_opens_the_judged_bytes_whatever_became_of_the_file() -> Result<(), String> {
+    // Its build runs between xml-sec's verdict and its own, and can rewrite
+    // the container on disk.
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join("a.asice");
+    std::fs::write(&path, b"judged").map_err(|error| error.to_string())?;
+    let ours = json!({ "sha256": crate::xades::digest(b"judged") });
+    let snapshot = Snapshot::read(&path, &ours)?;
+    std::fs::write(&path, b"rewritten").map_err(|error| error.to_string())?;
+    let opened = snapshot.opened("a.asice", |copy| {
+        assert!(copy.ends_with("a.asice"));
+        crate::xades::read(copy)
+    })?;
+    assert_eq!(opened, b"judged");
+    // A copy that changed during the run may have been read before or after.
+    let error = snapshot.opened("a.asice", |copy| crate::xades::write(copy, b"swapped"));
+    assert_eq!(
+        error,
+        Err("a.asice changed while libdigidocpp read it".to_owned())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_container_libdigidocpp_signed_must_cover_exactly_the_files_given_to_it() {
+    let files = ["contract.txt", "test file.txt", "test%20file.txt"];
+    assert_eq!(
+        verification_problems(&ours("valid", true, &files)),
+        Vec::<String>::new()
+    );
+    let missed = verification_problems(&ours("valid", true, &files[..2]));
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    assert!(missed[0].contains("were signed"), "{missed:?}");
+    let forged = verification_problems(&ours("SignatureMismatch", false, &[]));
+    assert_eq!(forged.len(), 3, "{forged:?}");
 }
 
 #[test]

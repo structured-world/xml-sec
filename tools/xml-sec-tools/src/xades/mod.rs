@@ -389,12 +389,13 @@ pub(crate) fn absolute(path: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Failure> {
-    let usage = "usage: xades asic|check|corpus|creation|dss|dss-catalogue|dss-corpus|binding|fixtures|levels|lifecycle|package ...";
+    let usage = "usage: xades asic|asic-verify|check|corpus|creation|dss|dss-catalogue|dss-corpus|binding|fixtures|levels|lifecycle|package ...";
     let action = args.next().ok_or(usage)?;
     let args: Vec<String> = args.collect();
     let corpus = Corpus::from_env();
     match action.as_str() {
         "asic" => asic::run(&corpus, &args),
+        "asic-verify" => asic::run_verify(&corpus, &args),
         "check" => check::run(&corpus, &args),
         "corpus" => corpus::run(&corpus, &args),
         "creation" => creation::run(&corpus, &args),

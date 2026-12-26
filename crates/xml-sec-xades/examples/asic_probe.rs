@@ -25,7 +25,8 @@ use xml_sec::policy::{Instant, SigningPolicy, VerificationPolicy};
 use xml_sec::xmldsig::uri::LazyExternalResources;
 use xml_sec::xmldsig::{
     DefaultKeyResolver, DigestAlgorithm, DsigStatus, KeyResolverConfig, RsaSigningKey,
-    SignatureAlgorithm, UriTypeSet, VerificationRequest, VerifyContext, with_verified_request,
+    SignatureAlgorithm, UriTypeSet, VerificationRequest, VerifyContext, compute_digest,
+    with_verified_request,
 };
 use xml_sec_xades::properties::Properties;
 use xml_sec_xades::{
@@ -460,13 +461,25 @@ const TRUSTED_LIST: &str = concat!(
 /// The verdict on `package`, whose signature file is
 /// `META-INF/signatures.xml` or, as libdigidocpp names it, `signatures0.xml`.
 fn outcome(fixtures: &Fixtures, package: &Package) -> Result<serde_json::Value, String> {
-    package.try_open(&account(), |members| {
+    let mut verdict = package.try_open(&account(), |members| {
         fixtures.verdict(members, SIGNATURES).or_else(|first| {
             fixtures
                 .verdict(members, "META-INF/signatures0.xml")
                 .map_err(|second| format!("{first}; {second}"))
         })
-    })?
+    })??;
+    verdict["sha256"] = sha256(&package.0).into();
+    Ok(verdict)
+}
+
+/// SHA-256 of `bytes` in lowercase hex: the container a verdict is about.
+fn sha256(bytes: &[u8]) -> String {
+    compute_digest(DigestAlgorithm::Sha256, bytes)
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").expect("a String accepts every write");
+            hex
+        })
 }
 
 /// Print the verdict on the container at `path`.

@@ -668,7 +668,11 @@ fn the_heaviest_jobs_free_hosted_runner_disk_before_restoring_any_cache() {
 
 /// Jobs outside the required aggregate: they report upstream drift and may
 /// fail without blocking a merge.
-const ADVISORY_JOBS: [&str; 2] = ["upstream-master", "asic-upstream-master"];
+const ADVISORY_JOBS: [&str; 3] = [
+    "upstream-master",
+    "asic-upstream-master",
+    "asic-upstream-master-verification",
+];
 
 /// The id of the step in `body` that resolves the oracle revisions the
 /// `oracle-revisions` arguments `selection` name (`release`, `main`, or
@@ -807,6 +811,45 @@ fn a_job_that_runs_libdigidocpp_saves_no_shared_cache() {
         .collect();
     assert!(save.contains(&"default: 'false'"), "{save:?}");
     assert!(cache.contains("save-if: ${{ inputs.save }}\n"));
+}
+
+#[test]
+fn a_container_libdigidocpp_signed_is_verified_where_its_code_never_ran() {
+    // On the machine that built and ran libdigidocpp, its code could have
+    // changed the verifier or its inputs. The container leaves that machine as
+    // an artifact, and a job without libdigidocpp's source builds the verifier.
+    // It runs also when the comparison reported a difference, so one direction
+    // never hides the other.
+    let workflow = read(".github/workflows/ci.yml");
+    for (signing, verifying) in [
+        ("asic-oracle", "asic-verification"),
+        ("asic-upstream-master", "asic-upstream-master-verification"),
+    ] {
+        let signer = section(&workflow, signing);
+        assert!(signer.contains("-- xades asic --results"), "{signing}");
+        assert!(!signer.contains("xades asic-verify"), "{signing}");
+        let artifact = format!("name: {signing}-container\n");
+        assert_eq!(count(signer, &artifact), 1, "{signing}");
+
+        let verifier = section(&workflow, verifying);
+        assert!(!verifier.contains("libdigidocpp\n"), "{verifying}");
+        assert!(!verifier.contains("LIBDIGIDOCPP"), "{verifying}");
+        assert!(
+            verifier.contains(&format!("    needs: {signing}\n")),
+            "{verifying}"
+        );
+        assert!(
+            verifier.contains("    if: ${{ !cancelled() }}\n"),
+            "{verifying}"
+        );
+        assert!(
+            verifier.contains(&format!(
+                "uses: actions/download-artifact@v8\n        with:\n          {artifact}"
+            )),
+            "{verifying}"
+        );
+        assert!(verifier.contains("-- xades asic-verify"), "{verifying}");
+    }
 }
 
 #[test]

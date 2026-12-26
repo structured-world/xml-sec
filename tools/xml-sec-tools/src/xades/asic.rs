@@ -1,11 +1,18 @@
-//! `xades asic [--results DIR]`: `ASiC` containers in both directions with
-//! libdigidocpp, built from the source in `LIBDIGIDOCPP_SOURCE_DIR` against
-//! the libxmlsec1 pkg-config finds. The `asic_probe` example signs containers
-//! with the creation fixtures and reports xml-sec's outcome of each;
-//! `digidoc-tool` must report the outcome [`CASES`] records for the same file,
-//! differences included. Then `digidoc-tool` signs a container, and both must
-//! accept it. Nothing is fetched: the trusted list `digidoc-tool` insists on
-//! is one the probe signs for the fixture CAs.
+//! `ASiC` containers in both directions with libdigidocpp.
+//!
+//! `xades asic [--results DIR]` builds it from the source in
+//! `LIBDIGIDOCPP_SOURCE_DIR` against the libxmlsec1 pkg-config finds. The
+//! `asic_probe` example signs containers with the creation fixtures and
+//! reports xml-sec's outcome of each; `digidoc-tool` must report the outcome
+//! [`CASES`] records for the same bytes, differences included. Then
+//! `digidoc-tool` signs `containers/digidoc.asice` and must accept it. Nothing
+//! is fetched: the trusted list `digidoc-tool` insists on is one the probe
+//! signs for the fixture CAs.
+//!
+//! `xades asic-verify CONTAINER [--results DIR]` is xml-sec's verdict on that
+//! container. It is a command of its own so it can run where libdigidocpp's
+//! code never did: a machine that built and ran it could have changed the
+//! verifier.
 
 use super::creation::{STORE_PASSWORD, signer_store};
 use super::process::{self, DEADLINE, Logged};
@@ -121,13 +128,16 @@ struct Report {
 /// Reads the documents and the signature's diagnostics of `output`, which
 /// `digidoc-tool` printed before it exited with `code`.
 fn report(output: &str, code: Option<i32>) -> Result<Report, String> {
+    let Some(code) = code else {
+        return Err(format!("ended by a signal after: {output}"));
+    };
     let documents = output
         .lines()
         .filter_map(|line| line.strip_prefix("  Document ("))
         .filter_map(|line| Some(line.split_once("): ")?.1.rsplit_once(" (")?.0.to_owned()))
         .collect();
     // The one refusal the record knows; after any other nothing was compared.
-    if code == Some(1)
+    if code == 1
         && output.contains("\nFailed to parse container\n")
         && output.contains("CRC mismatch for '")
     {
@@ -142,9 +152,9 @@ fn report(output: &str, code: Option<i32>) -> Result<Report, String> {
     // The verdict on the container comes after every check, and the exit code
     // repeats it. A run that ended earlier may lack findings it never printed.
     let accepted = match code {
-        Some(0) => true,
-        Some(1) => false,
-        _ => return Err(format!("ended with {code:?}: {output}")),
+        0 => true,
+        1 => false,
+        _ => return Err(format!("ended with {code}: {output}")),
     };
     let verdict = if accepted {
         "Container is valid"
@@ -152,7 +162,7 @@ fn report(output: &str, code: Option<i32>) -> Result<Report, String> {
         "Container is invalid"
     };
     if !output.lines().any(|line| line == verdict) {
-        return Err(format!("exit code {code:?} without its verdict: {output}"));
+        return Err(format!("exit code {code} without its verdict: {output}"));
     }
     // The diagnostics run from their heading to the next empty line.
     let diagnostics: Vec<&str> = output
@@ -209,8 +219,13 @@ fn members(ours: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-/// How the outcomes of one container differ from the recorded ones.
-fn problems(case: &Case, ours: &Value, theirs: &Report) -> Vec<String> {
+/// The names of [`FILES`].
+fn signed_files() -> BTreeSet<String> {
+    FILES.iter().map(|(name, _)| (*name).to_owned()).collect()
+}
+
+/// How xml-sec's outcome of `case` differs from the recorded one.
+fn own_problems(case: &Case, ours: &Value) -> Vec<String> {
     let mut problems = Vec::new();
     if ours["status"] != case.status {
         problems.push(format!(
@@ -222,6 +237,27 @@ fn problems(case: &Case, ours: &Value, theirs: &Report) -> Vec<String> {
     if ours["basic"] != (case.status == "valid") {
         problems.push(format!("xml-sec: XAdES-BASELINE-B is {}", ours["basic"]));
     }
+    problems
+}
+
+/// How xml-sec's verdict on the container of [`FILES`] that libdigidocpp
+/// signed differs from a valid signature over exactly those files. What the
+/// container must hold is stated here and not taken from libdigidocpp.
+fn verification_problems(ours: &Value) -> Vec<String> {
+    let mut problems = own_problems(&case(SIGNED, "valid", &[]), ours);
+    if members(ours) != signed_files() {
+        problems.push(format!(
+            "xml-sec read {:?}, {:?} were signed",
+            members(ours),
+            signed_files()
+        ));
+    }
+    problems
+}
+
+/// How the outcomes of one container differ from the recorded ones.
+fn problems(case: &Case, ours: &Value, theirs: &Report) -> Vec<String> {
+    let mut problems = own_problems(case, ours);
     let expected: Vec<BTreeSet<Finding>> = std::iter::once(case.findings)
         .chain(case.unreleased)
         .map(|findings| findings.iter().cloned().collect())
@@ -251,6 +287,46 @@ fn reports(run: &Logged) -> Result<Vec<Value>, String> {
         .lines()
         .map(|line| serde_json::from_str(line).map_err(|error| format!("{line}: {error}")))
         .collect()
+}
+
+/// A container's bytes, held in this process: libdigidocpp's build and tool
+/// can rewrite every file they find on disk, and not these.
+struct Snapshot {
+    bytes: Vec<u8>,
+    sha256: String,
+}
+
+impl Snapshot {
+    /// The file at `path`, which xml-sec's verdict `ours` must be about.
+    fn read(path: &Path, ours: &Value) -> Result<Self, String> {
+        let bytes = super::read(path)?;
+        let sha256 = super::digest(&bytes);
+        if ours["sha256"] != sha256.as_str() {
+            return Err(format!(
+                "{} is {sha256}, xml-sec judged {}",
+                path.display(),
+                ours["sha256"]
+            ));
+        }
+        Ok(Self { bytes, sha256 })
+    }
+
+    /// Runs `open` on a copy named `name` in a new directory. Its report
+    /// counts only when the copy still holds these bytes afterwards.
+    fn opened<T>(
+        &self,
+        name: &str,
+        open: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let path = directory.path().join(name);
+        super::write(&path, &self.bytes)?;
+        let report = open(&path)?;
+        if super::read(&path)? != self.bytes {
+            return Err(format!("{name} changed while libdigidocpp read it"));
+        }
+        Ok(report)
+    }
 }
 
 /// The configuration file that keeps libdigidocpp's trusted lists in the
@@ -401,10 +477,9 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
     let fixtures = corpus
         .root
         .join("crates/xml-sec-xades/tests/fixtures/creation");
-    // xml-sec's outcomes on the containers it signs are read before any of
-    // libdigidocpp runs, its CMake files included, so nothing it changes on
-    // disk can alter them. The containers it opens are not guarded against its
-    // own code: what it reports of them is its word either way.
+    // xml-sec's outcomes and the bytes they are about are read into this
+    // process before any of libdigidocpp runs, its CMake files included, so
+    // nothing it changes on disk can alter either.
     let probe = corpus.build_example(
         "asic_probe",
         &["produce"],
@@ -415,13 +490,30 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
         &line(&[&probe, &"create", &fixtures, &containers]),
         &results.join("xml-sec-create"),
     )?)?;
+    if created.len() != CASES.len() {
+        return Err(format!(
+            "asic_probe reports {} containers, {} expected",
+            created.len(),
+            CASES.len()
+        ));
+    }
+    let mut judged = Vec::with_capacity(CASES.len());
+    for case in &CASES {
+        let ours = created
+            .iter()
+            .find(|ours| ours["container"] == case.container)
+            .ok_or_else(|| format!("no xml-sec report of {}", case.container))?;
+        let snapshot = Snapshot::read(&containers.join(case.container), ours)?;
+        judged.push((case, ours, snapshot));
+    }
+    let trusted_list = super::read(&containers.join(TRUST_LIST))?;
+
     let digidoc = Digidoc::build(corpus, source, results)?;
     let store = signer_store(corpus, &fixtures, &digidoc.configuration)?;
-    std::fs::copy(
-        containers.join(TRUST_LIST),
-        digidoc.configuration.join("tsl").join(TRUST_LIST),
-    )
-    .map_err(|error| format!("copy the trusted list: {error}"))?;
+    super::write(
+        &digidoc.configuration.join("tsl").join(TRUST_LIST),
+        trusted_list,
+    )?;
     // The versions of libdigidocpp and of the libraries it runs with.
     let version = digidoc.run(&line(&[&"version"]), &results.join("libdigidocpp-version"))?;
     let version = String::from_utf8_lossy(&version.stdout).into_owned();
@@ -429,10 +521,9 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
 
     let mut rows = Vec::new();
     let mut failed = Vec::new();
-    let mut compare = |case: &Case, ours: Option<&Value>| -> Result<(), String> {
-        let path = containers.join(case.container);
-        let theirs = digidoc.open(&path, &results.join(format!("{}-open", case.container)))?;
-        let ours = ours.ok_or_else(|| format!("no xml-sec report of {}", case.container))?;
+    for (case, ours, snapshot) in &judged {
+        let log = results.join(format!("{}-open", case.container));
+        let theirs = snapshot.opened(case.container, |path| digidoc.open(path, &log))?;
         let problems = problems(case, ours, &theirs);
         println!(
             "{}: xml-sec {}, libdigidocpp {:?}",
@@ -444,38 +535,35 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
         rows.push(json!({
             "container": case.container,
             "xml-sec": ours,
-            "libdigidocpp": format!("{:?}", theirs.findings),
+            "libdigidocpp": {
+                "sha256": snapshot.sha256,
+                "findings": format!("{:?}", theirs.findings),
+            },
             "problems": problems,
         }));
-        Ok(())
-    };
-    let named = |name: &str| created.iter().find(|ours| ours["container"] == name);
-    if created.len() != CASES.len() {
-        return Err(format!(
-            "asic_probe reports {} containers, {} expected",
-            created.len(),
-            CASES.len()
-        ));
-    }
-    for case in &CASES {
-        compare(case, named(case.container))?;
     }
 
-    // The other direction: libdigidocpp signs, so the probe can only run after
-    // it. The container is libdigidocpp's own: one that wanted a valid outcome
-    // here would sign a valid container, so a runner of its own for the probe
-    // would make the outcome no more trustworthy.
+    // The other direction: libdigidocpp signs, and accepts its own container.
+    // xml-sec's verdict on it is `verify`'s, on a machine of its own.
     let signed = containers.join(SIGNED);
     digidoc.create(&store, results, &signed)?;
-    let verified = reports(&corpus.require(
-        &line(&[&probe, &"verify", &fixtures, &signed]),
-        &results.join("xml-sec-verify"),
-    )?)?;
-    compare(&case(SIGNED, "valid", &[]), verified.first())?;
+    let theirs = digidoc.open(&signed, &results.join(format!("{SIGNED}-open")))?;
+    println!("{SIGNED}: libdigidocpp {:?}", theirs.findings);
+    let accepted = Report {
+        documents: signed_files(),
+        findings: BTreeSet::new(),
+    };
+    if theirs != accepted {
+        failed.push(format!("{SIGNED}: {theirs:?}, {accepted:?} expected"));
+    }
 
     super::write_json(
         &results.join("summary.json"),
-        &json!({ "libdigidocpp": version.lines().collect::<Vec<_>>(), "containers": rows }),
+        &json!({
+            "libdigidocpp": version.lines().collect::<Vec<_>>(),
+            "containers": rows,
+            "signed": { "container": SIGNED, "sha256": super::digest(&super::read(&signed)?) },
+        }),
     )?;
     if !failed.is_empty() {
         return Err(format!(
@@ -489,6 +577,57 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
         results.display()
     );
     Ok(())
+}
+
+/// xml-sec's verdict on `container`, which libdigidocpp signed over [`FILES`].
+fn verify(corpus: &Corpus, results: &Path, container: &Path) -> Result<(), String> {
+    if results.exists() {
+        return Err(format!("results directory exists: {}", results.display()));
+    }
+    std::fs::create_dir_all(results).map_err(|error| error.to_string())?;
+    let probe = corpus.build_example(
+        "asic_probe",
+        &["produce"],
+        Build::Dev,
+        &results.join("asic-probe-build"),
+    )?;
+    let fixtures = corpus
+        .root
+        .join("crates/xml-sec-xades/tests/fixtures/creation");
+    let verdicts = reports(&corpus.require(
+        &line(&[&probe, &"verify", &fixtures, &container]),
+        &results.join("xml-sec-verify"),
+    )?)?;
+    let [ours] = verdicts.as_slice() else {
+        return Err(format!(
+            "{} xml-sec reports of one container",
+            verdicts.len()
+        ));
+    };
+    let problems = verification_problems(ours);
+    super::write_json(
+        &results.join("summary.json"),
+        &json!({ "xml-sec": ours, "problems": problems }),
+    )?;
+    if !problems.is_empty() {
+        return Err(format!("{}: {}", container.display(), problems.join("; ")));
+    }
+    println!(
+        "{} {}: xml-sec accepts it",
+        container.display(),
+        ours["sha256"]
+    );
+    Ok(())
+}
+
+pub(crate) fn run_verify(corpus: &Corpus, args: &[String]) -> Result<(), crate::repo::Failure> {
+    let default = corpus.root.join("target/xades-asic-verify-results");
+    let (container, results) = match args {
+        [container] => (container, default),
+        [container, option, results] if option == "--results" => (container, absolute(results)?),
+        _ => return Err("usage: xades asic-verify CONTAINER [--results DIR]".into()),
+    };
+    Ok(verify(corpus, &results, &absolute(container)?)?)
 }
 
 pub(crate) fn run(corpus: &Corpus, args: &[String]) -> Result<(), crate::repo::Failure> {
