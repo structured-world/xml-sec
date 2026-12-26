@@ -3222,6 +3222,87 @@ fn cli_tries_every_recipient_of_the_selected_data() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A symmetric key opens a recipient the data only refers to, although ML-KEM
+/// recipients stand in the data itself; a wrapped key whose own wrapping key
+/// comes from a referenced encapsulation still asks for the private key.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_uses_a_symmetric_key_for_a_referenced_recipient() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let input = directory.path().join("objects.xml");
+    let wrapping_key = directory.path().join("wrapping.bin");
+    std::fs::write(&wrapping_key, keys.wrapping_key).expect("test file");
+
+    let namespaces = "xmlns:x=\"http://www.w3.org/2001/04/xmlenc#\" xmlns:d=\"http://www.w3.org/2000/09/xmldsig#\"";
+    let key_info =
+        |content: &str| format!("<d:KeyInfo {namespaces} Id=\"shared\">{content}</d:KeyInfo>");
+    let reference =
+        "<i:KeyInfoReference xmlns:i=\"http://www.w3.org/2009/xmldsig11#\" URI=\"#shared\"/>";
+    let retrieval = "<d:RetrievalMethod URI=\"#shared\" Type=\"http://www.w3.org/2001/04/xmlenc#EncryptedKey\"/>";
+    let wrapped = MixedRecipients::listed(&keys.wrapped, Some("data"));
+    let kem = MixedRecipients::listed(&keys.encapsulated, Some("other"));
+    let mechanism = format!("{}</x:EncryptedKey>", keys.direct);
+    assert!(keys.encapsulated.contains(&mechanism), "the wrap holds it");
+    let wrapped_by_reference = MixedRecipients::listed(
+        &keys.encapsulated.replacen(&mechanism, reference, 1),
+        Some("data"),
+    );
+    let decrypted = "<objects>mixed recipients<";
+    let private_key_needed = "requires a recipient private key, not --aes-key";
+    let mut failures = Vec::new();
+    for (case, selected, other, expected) in [
+        (
+            "KeyInfoReference",
+            format!("{reference}{kem}"),
+            key_info(&wrapped),
+            decrypted,
+        ),
+        (
+            "RetrievalMethod",
+            format!("{retrieval}{kem}"),
+            wrapped.replacen(
+                "<x:EncryptedKey>",
+                &format!("<x:EncryptedKey {namespaces} Id=\"shared\">"),
+                1,
+            ),
+            decrypted,
+        ),
+        (
+            "two ML-KEM recipients",
+            format!("{reference}{kem}{kem}"),
+            key_info(&wrapped),
+            decrypted,
+        ),
+        (
+            "only a referenced ML-KEM recipient",
+            reference.to_owned(),
+            key_info(&kem),
+            private_key_needed,
+        ),
+        (
+            "a wrapped key under a referenced encapsulation",
+            wrapped_by_reference,
+            key_info(&mechanism),
+            private_key_needed,
+        ),
+    ] {
+        let output = decrypt_beside(
+            &input,
+            &keys.document(&selected),
+            &other,
+            [("--aes-key", wrapping_key.as_os_str())],
+        );
+        if !output.contains(expected) {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The document with the content of `selected`, which stands beside `other`,
 /// decrypted in place, or what the command reported.
 #[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]

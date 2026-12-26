@@ -614,7 +614,7 @@ struct _xmlSecCryptoDLFunctions {
  * excessive processing of child elements. The default max number of &lt;dsig:KeyInfo/&gt; child
  * elements processed when reading is 10 but it can be changed
  * at runtime by setting the maxKeyInfoChildren field of the xmlSecKeyInfoCtx struct.
- * Note: 0 disables the limit.
+ * Note: 0 disables only this limit. The library policy has its own, which a context can narrow but not widen.
  */
 #if !defined(XMLSEC_KEYINFO_DEFAULT_MAX_KEYINFO_CHILDREN)
 #define XMLSEC_KEYINFO_DEFAULT_MAX_KEYINFO_CHILDREN             10
@@ -626,7 +626,7 @@ struct _xmlSecCryptoDLFunctions {
  * excessive processing of child elements. The default max number of &lt;dsig:X509Data/&gt; child
  * elements processed when reading is 10 but it can be changed
  * at runtime by setting the maxX509DataChildren field of the xmlSecKeyInfoCtx struct.
- * Note: 0 disables the limit.
+ * Note: 0 disables only this limit. The library policy has its own, which a context can narrow but not widen.
  */
 #if !defined(XMLSEC_KEYINFO_DEFAULT_MAX_X509DATA_CHILDREN)
 #define XMLSEC_KEYINFO_DEFAULT_MAX_X509DATA_CHILDREN            10
@@ -700,7 +700,7 @@ struct _xmlSecCryptoDLFunctions {
  * &lt;dsig:Manifest/&gt; references. The default max total number of references processed
  * per signature is 10 but it can be changed at runtime by setting
  * the maxReferences field of the xmlSecDSigCtx struct.
- * Note: 0 disables the limit.
+ * Note: 0 disables only this limit. The library policy has its own, which a context can narrow but not widen.
  */
 #if !defined(XMLSEC_DSIG_CTX_DEFAULT_MAX_REFERENCES)
 #define XMLSEC_DSIG_CTX_DEFAULT_MAX_REFERENCES                  10
@@ -729,7 +729,7 @@ struct _xmlSecCryptoDLFunctions {
  * @details By default the limit is disabled (0) because many applications read large documents
  * from a uri. It can be changed at runtime using the
  * #xmlSecTransformCtxSetDefaultUriReadBytesLimit function.
- * Note: 0 means unlimited.
+ * Note: 0 sets no limit here. The library policy has its own, which a context can narrow but not widen.
  */
 #if !defined(XMLSEC_TRANSFORM_CTX_DEFAULT_URI_READ_BYTES_LIMIT)
 #define XMLSEC_TRANSFORM_CTX_DEFAULT_URI_READ_BYTES_LIMIT       ((xmlSecSize)0)
@@ -739,7 +739,7 @@ struct _xmlSecCryptoDLFunctions {
  * @brief The default XPath operations limit for transform contexts.
  * @details The default XPath operations limit is 1000000 but it can be changed
  * at runtime using the #xmlSecTransformCtxSetDefaultXpathOpsLimit function.
- * Note: 0 means unlimited.
+ * Note: 0 sets no limit here. The library policy has its own, which a context can narrow but not widen.
  */
 #if !defined(XMLSEC_TRANSFORM_CTX_DEFAULT_XPATH_OPS_LIMIT)
 #define XMLSEC_TRANSFORM_CTX_DEFAULT_XPATH_OPS_LIMIT            ((xmlSecSize)1000000)
@@ -750,7 +750,7 @@ struct _xmlSecCryptoDLFunctions {
  * @details The default max number of Transforms child elements (ie &lt;dsig:Transform/&gt; elements)
  * is 10 but it can be changed at runtime using the
  * #xmlSecTransformCtxSetDefaultMaxTransforms function.
- * Note: 0 disables the limit.
+ * Note: 0 disables only this limit. The library policy has its own, which a context can narrow but not widen.
  */
 #if !defined(XMLSEC_TRANSFORM_CTX_DEFAULT_MAX_TRANSFORMS_CHILDREN)
 #define XMLSEC_TRANSFORM_CTX_DEFAULT_MAX_TRANSFORMS_CHILDREN    ((xmlSecSize)10)

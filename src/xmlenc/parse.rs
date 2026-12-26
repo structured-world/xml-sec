@@ -418,10 +418,18 @@ impl EncryptedDataInspection {
     /// Whether a symmetric key may open the `EncryptedData` element
     /// `encrypted_data` without any ML-KEM recipient: the data names its
     /// content key by a `KeyName`, or carries an `EncryptedKey` wrapped with a
-    /// symmetric key that no encapsulation inside it supplies.
+    /// symmetric key that no encapsulation inside it supplies. A key reached
+    /// through a `KeyInfoReference` or `RetrievalMethod` counts as one in its
+    /// place; the arguments are those of the decryption, so that both follow
+    /// the same references.
+    ///
+    /// # Errors
+    /// When the data refers to key information, as
+    /// [`parse_encrypted_data_node_with_context`]; otherwise never.
     ///
     /// ```
-    /// use xml_sec::{XmlDomDocument, xmlenc::EncryptedDataInspection};
+    /// use xml_sec::{XmlBackend, XmlDomDocument, xmlenc::EncryptedDataInspection};
+    /// use xml_sec::{policy::DecryptionPolicy, provider::default_provider};
     ///
     /// let document = XmlDomDocument::parse(
     ///     r#"<EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#">
@@ -429,16 +437,47 @@ impl EncryptedDataInspection {
     ///     </EncryptedData>"#,
     /// )?;
     /// let data = document.root_element();
-    /// assert!(EncryptedDataInspection::symmetric_key_may_open(data));
+    /// assert!(EncryptedDataInspection::symmetric_key_may_open(
+    ///     data,
+    ///     &DecryptionPolicy::default(),
+    ///     XmlBackend::default(),
+    ///     default_provider(),
+    ///     &[],
+    /// )?);
     /// assert!(!EncryptedDataInspection::has_key_wrap_recipient(data));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[must_use]
-    pub fn symmetric_key_may_open(encrypted_data: Node<'_, '_>) -> bool {
-        key_info_children(encrypted_data).any(|node| {
+    pub fn symmetric_key_may_open(
+        encrypted_data: Node<'_, '_>,
+        policy: &crate::policy::DecryptionPolicy,
+        backend: crate::XmlBackend,
+        provider: &dyn crate::provider::CryptoProvider,
+        id_attributes: &[crate::IdAttributeRegistration],
+    ) -> Result<bool, XmlEncError> {
+        let opened_in_place = key_info_children(encrypted_data).any(|node| {
             node.has_tag_name((XMLDSIG_NS, "KeyName"))
-                || is_key_wrap(node) && !node.descendants().any(is_encapsulation)
-        })
+                || is_key_wrap(node)
+                    && !node
+                        .descendants()
+                        .any(|inner| is_encapsulation(inner) || is_key_info_reference(inner))
+        });
+        // Without a reference the elements in place are all there is, and the
+        // descriptor graph need not be built.
+        if opened_in_place || !encrypted_data.descendants().any(is_key_info_reference) {
+            return Ok(opened_in_place);
+        }
+        let data = parse_encrypted_data_node_with_context(
+            encrypted_data,
+            policy,
+            backend,
+            provider,
+            id_attributes,
+        )?;
+        Ok(data.key_name.is_some()
+            || data
+                .encrypted_keys
+                .iter()
+                .any(|key| key.is_unwrapped_by_its_sources() && !holds_encapsulation(key)))
     }
 
     /// Whether the `EncryptedData` element `encrypted_data` carries an
@@ -462,6 +501,19 @@ fn key_info_children<'a, 'input>(
 /// An `EncryptedKey` transporting its key through ML-KEM.
 fn is_encapsulation(node: Node<'_, '_>) -> bool {
     crate::key_establishment::encapsulation_algorithm(node).is_some()
+}
+
+/// An element standing for key information kept elsewhere.
+fn is_key_info_reference(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((XMLDSIG_NS, "RetrievalMethod"))
+        || node.has_tag_name((crate::xmldsig::parse::XMLDSIG11_NS, "KeyInfoReference"))
+}
+
+/// Whether an encapsulation supplies the wrapping key of `key` or of a key
+/// nested in it. Parsing bounds the nesting.
+fn holds_encapsulation(key: &EncryptedKey) -> bool {
+    !key.sources.encapsulation_methods.is_empty()
+        || key.sources.encrypted_keys.iter().any(holds_encapsulation)
 }
 
 /// An `EncryptedKey` wrapped with a symmetric key.
@@ -1760,12 +1812,7 @@ fn preflight_encrypted_key_sources(
         }
         // Unused recipients remain skippable; only indirect work requires
         // validating the key method at this stage.
-        if key_info_node.is_some_and(|info| {
-            info.descendants().any(|child| {
-                child.has_tag_name((XMLDSIG_NS, "RetrievalMethod"))
-                    || child.has_tag_name((crate::xmldsig::parse::XMLDSIG11_NS, "KeyInfoReference"))
-            })
-        }) {
+        if key_info_node.is_some_and(|info| info.descendants().any(is_key_info_reference)) {
             references.validate_method(encryption_method, false, budget.provider)?;
         }
         references.preflight_cipher_data(cipher_data)?;
@@ -3399,7 +3446,14 @@ mod tests {
                 [
                     EncryptedDataInspection::document_holds_encapsulation(&document),
                     EncryptedDataInspection::sole_private_key_recipient_is_encapsulation(&document),
-                    EncryptedDataInspection::symmetric_key_may_open(data),
+                    EncryptedDataInspection::symmetric_key_may_open(
+                        data,
+                        &crate::policy::DecryptionPolicy::default(),
+                        crate::XmlBackend::default(),
+                        crate::provider::default_provider(),
+                        &[],
+                    )
+                    .expect("nothing is referred to"),
                     EncryptedDataInspection::has_key_wrap_recipient(data),
                 ],
                 expected,

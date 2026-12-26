@@ -5549,12 +5549,19 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
     // The supplied key, not the document, decides which recipient is used.
     let may_use_other_recipient = || {
         if has_key_store || !aes_keys.is_empty() {
-            EncryptedDataInspection::symmetric_key_may_open(encrypted_data)
+            EncryptedDataInspection::symmetric_key_may_open(
+                encrypted_data,
+                &policy,
+                xml_backend,
+                selected_provider(invocation)?,
+                &id_attributes,
+            )
+            .map_err(|error| CommandError::Encryption(error.to_string()))
         } else {
-            !private_keys.is_empty() && !sole_encapsulation
+            Ok(!private_keys.is_empty() && !sole_encapsulation)
         }
     };
-    let parsed = if has_kem_recipient && !may_use_other_recipient() {
+    let parsed = if has_kem_recipient && !may_use_other_recipient()? {
         Some(
             xml_sec::xmlenc::inspect_encrypted_data_node_with_context(
                 encrypted_data,

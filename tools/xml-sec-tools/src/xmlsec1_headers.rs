@@ -121,10 +121,47 @@ pub(crate) const FIELD_READS: [(&str, &str); 1] = [(
 /// verification without a time of its own uses the library policy's
 /// verification time before the system clock; the version check compares
 /// version numbers, while the struct layouts follow libxmlsec1 master, so it
-/// promises no binary compatibility; and a signature context keeps state of
-/// its own in its write `KeyInfo` context, which the caller must not
-/// initialize or finalize.
-pub(crate) const DOC_EDITS: [(&str, &str); 23] = [
+/// promises no binary compatibility; a signature context keeps state of its
+/// own in its write `KeyInfo` context, which the caller must not initialize
+/// or finalize; and a context's limit narrows the library policy's, so zero
+/// lifts the context's limit and leaves the policy's in force.
+pub(crate) const DOC_EDITS: [(&str, &str); 32] = [
+    (
+        " * Note: 0 disables the limit.",
+        " * Note: 0 disables only this limit. The library policy has its own, which a context can narrow but not widen.",
+    ),
+    (
+        " * Note: 0 means unlimited.",
+        " * Note: 0 sets no limit here. The library policy has its own, which a context can narrow but not widen.",
+    ),
+    (
+        "    xmlSecSize                          maxKeyInfoChildren;  /**< the max number of child elements of the <dsig:KeyInfo /> element processed when reading; the remaining child elements are ignored and the #XMLSEC_ERRORS_R_MAX_KEYINFO_CHILDREN error is reported when the limit is reached; the default value is 10; 0 disables the limit. */",
+        "    xmlSecSize                          maxKeyInfoChildren;  /**< the max number of child elements of the <dsig:KeyInfo /> element processed when reading; processing is aborted and the #XMLSEC_ERRORS_R_MAX_KEYINFO_CHILDREN error is reported when the limit is reached; the default value is 10; 0 leaves only the library policy's limit, which this one can narrow but not widen. */",
+    ),
+    (
+        "    xmlSecSize                          maxX509DataChildren;  /**< the max number of child elements of the <dsig:X509Data /> element processed when reading; processing is aborted and the #XMLSEC_ERRORS_R_MAX_X509DATA_CHILDREN error is reported when the limit is reached; the default value is 10; 0 disables the limit. */",
+        "    xmlSecSize                          maxX509DataChildren;  /**< the max number of child elements of the <dsig:X509Data /> element processed when reading; processing is aborted and the #XMLSEC_ERRORS_R_MAX_X509DATA_CHILDREN error is reported when the limit is reached; the default value is 10; 0 leaves only the library policy's limit, which this one can narrow but not widen. */",
+    ),
+    (
+        "    unsigned int                                maxDepth;  /**< the maximum depth for transforms (eg Relationship Transform) execution (if 0 then depth check is disabled). */",
+        "    unsigned int                                maxDepth;  /**< the maximum depth for transforms (eg Relationship Transform) execution (0 leaves only the library policy's limit, which this one can narrow but not widen). */",
+    ),
+    (
+        "    xmlSecSize                                  uriReadBytesLimit;  /**< the limit on the total number of bytes read from a data source uri (if 0 then the limit is disabled). */",
+        "    xmlSecSize                                  uriReadBytesLimit;  /**< the limit on the total number of bytes read from a data source uri (0 leaves only the library policy's limit, which this one can narrow but not widen). */",
+    ),
+    (
+        "    xmlSecSize                                  xpathOpsLimit;  /**< the limit on the number of XPath operations per XPath expression performed by XPath, XPath2 and XPointer transforms; also bounds the size of the node set materialized by the XPath2 union clip (if 0 then the limits are disabled). */",
+        "    xmlSecSize                                  xpathOpsLimit;  /**< the limit on the number of XPath operations per XPath expression performed by XPath, XPath2 and XPointer transforms; also bounds the size of the node set materialized by the XPath2 union clip (0 leaves only the library policy's limits, which this one can narrow but not widen). */",
+    ),
+    (
+        "    xmlSecSize                                  maxTransforms;  /**< the limit on the number of <dsig:Transforms /> child elements (ie <dsig:Transform /> elements) processed when reading (if 0 then the limit check is disabled). */",
+        "    xmlSecSize                                  maxTransforms;  /**< the limit on the number of <dsig:Transforms /> child elements (ie <dsig:Transform /> elements) processed when reading (0 leaves only the library policy's limit, which this one can narrow but not widen). */",
+    ),
+    (
+        "    xmlSecSize                  maxReferences;  /**< the max total number of &lt;dsig:Reference/&gt; elements processed for this signature (both the &lt;dsig:SignedInfo/&gt; and the &lt;dsig:Manifest/&gt; references); the processing is aborted and the #XMLSEC_ERRORS_R_MAX_REFERENCES error is reported when the limit is reached; the default value is 10; 0 disables the limit. */",
+        "    xmlSecSize                  maxReferences;  /**< the max total number of &lt;dsig:Reference/&gt; elements processed for this signature (both the &lt;dsig:SignedInfo/&gt; and the &lt;dsig:Manifest/&gt; references); the processing is aborted and the #XMLSEC_ERRORS_R_MAX_REFERENCES error is reported when the limit is reached; the default value is 10; 0 leaves only the library policy's limit, which this one can narrow but not widen. */",
+    ),
     (
         "    xmlSecKeyInfoCtx            keyInfoWriteCtx;  /**< the writing key context (not used for signature verification). */",
         "    xmlSecKeyInfoCtx            keyInfoWriteCtx;  /**< the writing key context (not used for signature verification). Reset it or copy preferences into it, but never initialize or finalize it separately: it holds state this context owns. */",
