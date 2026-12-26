@@ -668,12 +668,13 @@ fn the_heaviest_jobs_free_hosted_runner_disk_before_restoring_any_cache() {
 
 /// Jobs outside the required aggregate: they report upstream drift and may
 /// fail without blocking a merge.
-const ADVISORY_JOBS: [&str; 1] = ["upstream-master"];
+const ADVISORY_JOBS: [&str; 2] = ["upstream-master", "asic-upstream-master"];
 
-/// The id of the step in `body` that resolves the oracle revisions of
-/// `build` (`release` or `main`), if any.
-fn revision_step(body: &str, build: &str) -> Option<String> {
-    let command = format!("-- oracle-revisions {build} >> \"$GITHUB_OUTPUT\"");
+/// The id of the step in `body` that resolves the oracle revisions the
+/// `oracle-revisions` arguments `selection` name (`release`, `main`, or
+/// either with `libdigidocpp`), if any.
+fn revision_step(body: &str, selection: &str) -> Option<String> {
+    let command = format!("-- oracle-revisions {selection} >> \"$GITHUB_OUTPUT\"");
     let mut id = None;
     for line in body.lines().map(str::trim) {
         if let Some(name) = line.strip_prefix("id: ") {
@@ -690,9 +691,11 @@ fn revision_step(body: &str, build: &str) -> Option<String> {
 fn every_oracle_is_a_resolved_release_or_main_head() {
     // No libxmlsec1 or libxslt commit and no OpenSSL version is stored: every
     // required job builds the newest releases a step of its own resolves when
-    // it runs, and the advisory job builds the main heads. A checkout, a build
+    // it runs, and the advisory jobs build the main heads. A checkout, a build
     // and its cache key all take the revision from that one step, so a
-    // release landing mid-run cannot make them disagree.
+    // release landing mid-run cannot make them disagree. Only a job that
+    // builds libdigidocpp resolves it, so its repository being unreachable
+    // stops no other job.
     for stored in [
         "compatibility/libxslt-1.1.45-donor-commit.txt",
         "compatibility/libxmlsec1-donor-commit.txt",
@@ -730,6 +733,15 @@ fn every_oracle_is_a_resolved_release_or_main_head() {
             for revision in given("XMLSEC1_REVISION: ") {
                 assert_eq!(revision, installer, "{path} {job}");
             }
+            let digidoc = given("repository: open-eid/libdigidocpp").len();
+            let digidoc_step = revision_step(&body, &format!("{build} libdigidocpp"));
+            assert_eq!(digidoc_step.is_some(), digidoc > 0, "{path} {job}");
+            if let Some(step) = digidoc_step {
+                let checkout = format!(
+                    "repository: open-eid/libdigidocpp\n          ref: ${{{{ steps.{step}.outputs.libdigidocpp }}}}\n"
+                );
+                assert_eq!(body.matches(&checkout).count(), digidoc, "{path} {job}");
+            }
             if libxslt.is_empty() && !body.contains("xmlsec-oracle-cache") {
                 // A build without a cache resolves the release itself and
                 // fetches its own source.
@@ -763,6 +775,38 @@ fn every_oracle_is_a_resolved_release_or_main_head() {
         }
         assert_eq!(builds, expected_builds, "{path}");
     }
+}
+
+#[test]
+fn a_job_that_runs_libdigidocpp_saves_no_shared_cache() {
+    // Caches are saved after a job's last step, so what a compromised
+    // libdigidocpp changed on disk would reach every job restoring them, the
+    // libxmlsec1 oracle of other checks included. That holds for its master
+    // in an advisory job as for its release in the required one.
+    let workflow = read(".github/workflows/ci.yml");
+    let mut compared = 0;
+    for (job, body) in jobs(&workflow) {
+        if !body.contains("repository: open-eid/libdigidocpp\n") {
+            continue;
+        }
+        compared += 1;
+        for saved in ["xmlsec-oracle-cache", "actions/cache", "save: "] {
+            assert!(!body.contains(saved), "{job}: {saved}");
+        }
+    }
+    assert_eq!(compared, 2);
+    // The jobs give the build cache no `save` input, so the action's default
+    // decides, and it must reach the step that saves.
+    let cache = read(".github/actions/rust-build-cache/action.yml");
+    let save: Vec<&str> = cache
+        .lines()
+        .skip_while(|line| *line != "  save:")
+        .skip(1)
+        .take_while(|line| line.starts_with("    "))
+        .map(str::trim)
+        .collect();
+    assert!(save.contains(&"default: 'false'"), "{save:?}");
+    assert!(cache.contains("save-if: ${{ inputs.save }}\n"));
 }
 
 #[test]

@@ -10,7 +10,7 @@ use super::{
     prepare_verification_signature, selected_signature, verification_resolver,
 };
 use crate::XmlDocument;
-use crate::xmldsig::external::ExternalResource;
+use crate::xmldsig::external::{ExternalResource, keep_first_of_each_key};
 use alloc::vec::Vec;
 
 /// A capture that tracks each `KeyInfo` source's element, so a missing
@@ -31,7 +31,8 @@ impl VerifyContext<'_> {
     /// The caller fetches them itself and passes their bytes with
     /// [`Self::external_resources`]; a supplied external `KeyInfo` document is
     /// read as verification reads it, so what it names in turn is listed by
-    /// the next call. The signature's `Reference`s are never listed: they are
+    /// the next call. A resource several elements name is listed once, on the
+    /// first of them. The signature's `Reference`s are never listed: they are
     /// read only after the signature value verified
     /// ([`Self::lazy_external_resources`], [`super::VerifiedSession::pending_detached`]).
     /// A context with its own key reads no `KeyInfo` and lists nothing.
@@ -343,6 +344,7 @@ fn list_key_resources(
     // Arena ids follow document order; the stable sort keeps the reading
     // order of the resources one instruction leads to.
     attributed.sort_by_key(|(node, ..)| *node);
+    keep_first_of_each_key(&mut attributed, |(.., key)| key);
     let mut listed = Vec::with_capacity(attributed.len());
     for (node, through_retrieved, kind, key) in attributed {
         let node = document.get_node(node).ok_or(

@@ -48,7 +48,7 @@ typedef enum {
 
 /*
  * Called once per external resource an operation needs that the context has
- * no bytes for. element is the element of the operation's tree that names
+ * no bytes for, on the first element in document order that names it. element is the element of the operation's tree that names
  * the resource or, when throughRetrieved is not 0, that retrieved the
  * external document naming it. uri is the URI attribute as element writes
  * it, or NULL for a resource a retrieved document names. key is the URI

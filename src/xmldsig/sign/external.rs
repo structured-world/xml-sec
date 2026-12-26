@@ -6,7 +6,7 @@ use super::{
     XmlDocument, collect_signing_reference_inputs, generated_c14n_edits, signing_reference_origin,
     signing_signature_index,
 };
-use crate::xmldsig::external::{ExternalResource, ExternalResourceKind};
+use crate::xmldsig::external::{ExternalResource, ExternalResourceKind, keep_first_of_each_key};
 
 impl SignContext<'_> {
     /// The external data signing `document` digests that the caller has not
@@ -18,6 +18,8 @@ impl SignContext<'_> {
     /// The caller fetches them itself and passes their bytes with
     /// [`Self::external_resources`]. Each is keyed by its URI resolved against
     /// the XML Base its `Reference` inherits, the key signing looks it up by.
+    /// A resource several `Reference`s name is listed once, on the first of
+    /// them; signing digests it for each.
     ///
     /// # Errors
     /// The refusal signing would report before digesting: an invalid policy,
@@ -120,21 +122,24 @@ impl SignContext<'_> {
                     )
                     .map_err(super::SigningDigestError::from)?;
                 if let Some(key) = missing {
-                    listed.push((
-                        origin.id(),
-                        ExternalResource::named_by(
-                            ExternalResourceKind::Reference,
-                            origin,
-                            view.node_identity(origin),
-                            false,
-                            key,
-                        ),
-                    ));
+                    listed.push((origin, key));
                 }
             }
             // Arena ids follow document order.
-            listed.sort_by_key(|(node, _)| *node);
-            Ok(listed.into_iter().map(|(_, resource)| resource).collect())
+            listed.sort_by_key(|(origin, _)| origin.id());
+            keep_first_of_each_key(&mut listed, |(_, key)| key);
+            Ok(listed
+                .into_iter()
+                .map(|(origin, key)| {
+                    ExternalResource::named_by(
+                        ExternalResourceKind::Reference,
+                        origin,
+                        view.node_identity(origin),
+                        false,
+                        key,
+                    )
+                })
+                .collect())
         })
     }
 }

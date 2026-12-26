@@ -32,7 +32,9 @@ thiserror = { version = "2", default-features = false }
 structured-base64 = { version = "0.34", features = ["alloc"], optional = true }
 
 [dev-dependencies]
+structured-asic = { version = "0.34", features = ["alloc", "std"] }
 structured-base64 = { version = "0.34", features = ["alloc"] }
+crc32fast = "1"
 divan = "0.1.21"
 roxmltree = "0.21"
 serde_json = "1"
@@ -64,7 +66,7 @@ xml-backend-roxmltree = ["xml-sec/xml-backend-roxmltree"]
 # in a separate build whose timings are never reported. The library is unchanged.
 allocation-profile = []
 
-# The corpus probe's own unit tests run with the package's tests.
+# A probe with `test` has unit tests of its own that run with the package's.
 [[example]]
 name = "corpus_probe"
 test = true
@@ -72,6 +74,11 @@ test = true
 [[example]]
 name = "create_probe"
 required-features = ["produce", "xslt"]
+
+[[example]]
+name = "asic_probe"
+test = true
+required-features = ["produce"]
 
 [[example]]
 name = "properties_probe"

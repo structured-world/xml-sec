@@ -76,6 +76,11 @@
 
 extern crate alloc;
 
+/// Runs the README's example as a doctest.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct Readme;
+
 use structured_asn1::memory::{MemoryError, Work};
 use xml_sec::document::{DocumentIdentity, NodeIdentity};
 use xml_sec::xmldsig::extension::{ScalarError, TreeError};

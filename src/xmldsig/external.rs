@@ -9,7 +9,9 @@
 //! fetch none of them.
 
 use alloc::borrow::ToOwned;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use crate::NodeIdentity;
 use crate::xml::dom::Node;
@@ -38,6 +40,19 @@ impl ExternalResource {
     }
 }
 
+/// Keeps the first of `entries` under each key: the caller supplies a
+/// resource once, however many elements name it.
+pub(crate) fn keep_first_of_each_key<T>(entries: &mut Vec<T>, key: impl Fn(&T) -> &str) {
+    let mut seen = BTreeSet::new();
+    let first: Vec<bool> = entries
+        .iter()
+        .map(|entry| seen.insert(key(entry)))
+        .collect();
+    let mut first = first.into_iter();
+    // One flag per entry, so the default is never taken.
+    entries.retain(|_| first.next().unwrap_or(true));
+}
+
 /// The element kind that names an external resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -54,7 +69,8 @@ pub enum ExternalResourceKind {
     Reference,
 }
 
-/// One external resource an operation needs.
+/// One external resource an operation needs. A listing holds each resource
+/// once, on the first element in document order that names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExternalResource {

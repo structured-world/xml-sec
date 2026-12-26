@@ -265,11 +265,10 @@ pub(super) fn add_signing_local_resources(
         .map_err(|error| CommandError::Signature(error.to_string()))?;
     let named = mapped_uris(invocation);
     for resource in needed {
-        // The listing names a resource once per Reference; one read and one
-        // charge serve every Reference to it.
+        // The listing names a resource once: one read and one charge serve
+        // every Reference to it.
         if resource.kind != xml_sec::xmldsig::ExternalResourceKind::Reference
             || named.contains(resource.key.as_str())
-            || mapped.contains_key(&resource.key)
         {
             continue;
         }

@@ -16,10 +16,11 @@ env:
   # RSA-PSS vectors always run; CI additionally requires reciprocal live checks.
   OPENSSL_BIN: openssl
   RUSTFLAGS: -Dwarnings
-  # Every oracle (libxmlsec1, libxslt, OpenSSL) is the newest upstream
-  # release, which `oracle-revisions release` resolves in each job that
-  # builds it; the upstream-master job builds their main heads to report
-  # drift. No oracle revision is stored in the repository.
+  # Every oracle (libxmlsec1, libxslt, OpenSSL, libdigidocpp) is the newest
+  # upstream release, which `oracle-revisions release` resolves in each job
+  # that builds it; the upstream-master and asic-upstream-master jobs build
+  # their main heads to report drift. No oracle revision is stored in the
+  # repository.
   XMLSEC1_PREFIX: ${{ github.workspace }}/.tools/xmlsec1
   XMLSEC1_BIN: ${{ github.workspace }}/.tools/xmlsec1/bin/xmlsec1
   LD_LIBRARY_PATH: ${{ github.workspace }}/.tools/xmlsec1/lib
@@ -527,7 +528,7 @@ jobs:
       # Setup runs first and stops the job when it fails; every check below
       # runs once setup succeeded, whatever an earlier check reported, so
       # one drift never hides another.
-      - name: Resolve the libxmlsec1, libxslt and OpenSSL main heads
+      - name: Resolve the oracles' main heads
         id: master-heads
         run: cargo run --quiet -p xml-sec-tools -- oracle-revisions main >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
@@ -636,6 +637,38 @@ jobs:
       - name: Qualify the libxmlsec1-compatible library against the oracle
         if: ${{ !cancelled() && steps.master-oracle.outcome == 'success' }}
         run: cargo run --quiet -p xml-sec-tools -- capi --xmlsec1
+
+  # Advisory as well, and a job of its own for the reason asic-oracle is: it
+  # saves no cache, so what libdigidocpp master changes on disk reaches no
+  # other job.
+  asic-upstream-master:
+    name: ASiC upstream main drift (advisory)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-build-cache
+        with:
+          domain: ordinary
+      - name: Resolve libdigidocpp's main head
+        id: digidoc-head
+        run: cargo run --quiet -p xml-sec-tools -- oracle-revisions main libdigidocpp >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: open-eid/libdigidocpp
+          ref: ${{ steps.digidoc-head.outputs.libdigidocpp }}
+          path: donors/libdigidocpp
+          persist-credentials: false
+      - name: Install libdigidocpp's build dependencies
+        uses: ./.github/actions/apt-packages
+        with:
+          packages: build-essential cmake libssl-dev libxml2-dev libxmlsec1-dev pkg-config zlib1g-dev
+      - name: Compare ASiC containers with libdigidocpp master
+        env:
+          LIBDIGIDOCPP_SOURCE_DIR: ${{ github.workspace }}/donors/libdigidocpp
+        run: cargo run --quiet -p xml-sec-tools -- xades asic --results "$RUNNER_TEMP/xades-asic"
 
   build:
     runs-on: ubuntu-latest
@@ -796,7 +829,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    needs: [test-matrix, feature-contract, capi-sanitizers, capi-abi, c-packages, xslt-oracle, pkcs11, benchmark-comparison, capability-ledger, build, alloc-only, clippy, fmt, fuzz-smoke, hardening, coverage]
+    needs: [test-matrix, feature-contract, capi-sanitizers, capi-abi, c-packages, xslt-oracle, asic-oracle, pkcs11, benchmark-comparison, capability-ledger, build, alloc-only, clippy, fmt, fuzz-smoke, hardening, coverage]
     if: ${{ always() }}
     steps:
       - run: test "${{ needs.test-matrix.result }}" = "success"
@@ -805,6 +838,7 @@ jobs:
       - run: test "${{ needs.capi-abi.result }}" = "success"
       - run: test "${{ needs.c-packages.result }}" = "success"
       - run: test "${{ needs.xslt-oracle.result }}" = "success"
+      - run: test "${{ needs.asic-oracle.result }}" = "success"
       - run: test "${{ needs.pkcs11.result }}" = "success"
       - run: test "${{ needs.benchmark-comparison.result }}" = "success"
       - run: test "${{ needs.capability-ledger.result }}" = "success"
@@ -830,7 +864,7 @@ jobs:
       - uses: ./.github/actions/rust-build-cache
         with:
           domain: ordinary
-      - name: Resolve the newest libxmlsec1, libxslt and OpenSSL releases
+      - name: Resolve the oracles' newest releases
         id: xslt-releases
         run: cargo run --quiet -p xml-sec-tools -- oracle-revisions release >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
@@ -939,6 +973,48 @@ jobs:
         with:
           name: xslt-performance
           path: ${{ runner.temp }}/xslt-performance
+          if-no-files-found: error
+          retention-days: 7
+
+  # A job of its own that saves no cache, so what libdigidocpp's build and
+  # tool change on disk reaches no other required check. It links the
+  # distribution's libxmlsec1.
+  asic-oracle:
+    name: ASiC interoperability oracle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-build-cache
+        with:
+          domain: ordinary
+      - name: Resolve the newest libdigidocpp release
+        id: digidoc-release
+        run: cargo run --quiet -p xml-sec-tools -- oracle-revisions release libdigidocpp >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: open-eid/libdigidocpp
+          ref: ${{ steps.digidoc-release.outputs.libdigidocpp }}
+          path: donors/libdigidocpp
+          persist-credentials: false
+      - name: Install libdigidocpp's build dependencies
+        uses: ./.github/actions/apt-packages
+        with:
+          packages: build-essential cmake libssl-dev libxml2-dev libxmlsec1-dev pkg-config zlib1g-dev
+      - name: Compare ASiC containers with libdigidocpp
+        id: digidoc
+        env:
+          LIBDIGIDOCPP_SOURCE_DIR: ${{ github.workspace }}/donors/libdigidocpp
+        run: cargo run --quiet -p xml-sec-tools -- xades asic --results "$RUNNER_TEMP/xades-asic"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.digidoc.outcome != 'skipped'
+        with:
+          name: xades-asic
+          path: |
+            ${{ runner.temp }}/xades-asic
+            !${{ runner.temp }}/xades-asic/libdigidocpp
           if-no-files-found: error
           retention-days: 7
 
