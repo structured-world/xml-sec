@@ -432,6 +432,11 @@ pub struct RequestedSymmetricKeys {
     pub wrapping_key_names: Vec<Option<String>>,
     /// Whether the data has a wrapped or transported content key at all.
     pub has_encrypted_key: bool,
+    /// Whether the data has a content key wrapped with a symmetric key, be it
+    /// the caller's or one the wrapped key's own sources supply. A key of the
+    /// caller without the name of the content key is then a wrapping key at
+    /// most, also when `wrapping_key_names` asks for none.
+    pub has_wrapped_key: bool,
 }
 
 impl RequestedSymmetricKeys {
@@ -442,8 +447,9 @@ impl RequestedSymmetricKeys {
     /// another key. The arguments are those of the decryption, so that both
     /// find the same keys.
     ///
-    /// Only the key information is read. The document is not parsed again and
-    /// the content is not examined; decryption checks both under the policy.
+    /// Only the key information is read. The document is not parsed again, and
+    /// neither the content nor the ciphertext a `CipherReference` of an
+    /// `EncryptedKey` names is; decryption checks them under the policy.
     ///
     /// # Errors
     /// For an invalid policy, malformed or unresolvable key information, or
@@ -479,7 +485,9 @@ impl RequestedSymmetricKeys {
         require_element(encrypted_data, XMLENC_NS, "EncryptedData")?;
         policy.validate()?;
         let parse_budget = XmlParseWorkBudget::from_resources(&policy.resources);
-        let references = super::CipherReferenceContext::new(policy, None, backend, id_attributes)?;
+        // A name does not depend on the ciphertext of the key that carries it.
+        let references = super::CipherReferenceContext::new(policy, None, backend, id_attributes)?
+            .declining_recipients(true);
         let parsing = ParsingPolicy::from(policy);
         let mut shared = SharedKeySourceParseBudget::new(parsing, Some(&references))?;
         let mut budget = KeySourceParseBudget::new(parsing, id_attributes, provider, &mut shared);
@@ -494,6 +502,10 @@ impl RequestedSymmetricKeys {
         }
         let info = parse_data_key_sources(encrypted_data, key_info, parsing, false, &mut budget)?;
         let has_encrypted_key = !info.encrypted_keys.is_empty();
+        let has_wrapped_key = info
+            .encrypted_keys
+            .iter()
+            .any(EncryptedKey::is_unwrapped_by_its_sources);
         let wrapping_key_names = super::decrypt::requested_wrapping_key_names(
             info.encrypted_keys,
             info.key_name.as_deref(),
@@ -506,6 +518,7 @@ impl RequestedSymmetricKeys {
             content_key_name: info.key_name,
             wrapping_key_names,
             has_encrypted_key,
+            has_wrapped_key,
         })
     }
 
@@ -3507,9 +3520,10 @@ mod tests {
                 (content, wrapping),
                 "{key_info}"
             );
+            let has_wrapped = key_info.contains("kw-aes128");
             assert_eq!(
-                requested.has_encrypted_key,
-                key_info.contains("kw-aes128") || key_info.contains("rsa-oaep"),
+                (requested.has_wrapped_key, requested.has_encrypted_key),
+                (has_wrapped, has_wrapped || key_info.contains("rsa-oaep")),
                 "{key_info}"
             );
         }
@@ -3585,6 +3599,31 @@ mod tests {
                 assert_eq!(requested.may_open(), !expected.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn a_wrapping_key_name_is_read_without_the_wrapped_key() {
+        // The ciphertext of a retrieved key is an external resource the caller
+        // may not have supplied yet. Its key's name does not depend on it.
+        let xml = format!(
+            r##"<r xmlns:ds="{XMLDSIG_NS}"><EncryptedData xmlns="{XMLENC_NS}"><ds:KeyInfo><ds:RetrievalMethod URI="#k" Type="{XMLENC_NS}EncryptedKey"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms></ds:RetrievalMethod></ds:KeyInfo></EncryptedData>
+            <EncryptedKey xmlns="{XMLENC_NS}" Id="k"><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#kw-aes128"/><ds:KeyInfo><ds:KeyName>mine</ds:KeyName></ds:KeyInfo><CipherData><CipherReference URI="https://example.test/wrapped.bin"/></CipherData></EncryptedKey></r>"##
+        );
+        let document = Document::parse(&xml).expect("well-formed");
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.uris.references = crate::xmldsig::UriTypeSet::ALL;
+        let requested = RequestedSymmetricKeys::inspect(
+            document
+                .descendants()
+                .find(|node| node.has_tag_name((XMLENC_NS, "EncryptedData")))
+                .expect("the document holds the data"),
+            &policy,
+            crate::XmlBackend::default(),
+            crate::provider::default_provider(),
+            &[],
+        )
+        .expect("the names are in the document");
+        assert_eq!(requested.wrapping_key_names, [Some("mine".to_owned())]);
     }
 
     #[test]

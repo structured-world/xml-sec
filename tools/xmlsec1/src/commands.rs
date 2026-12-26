@@ -673,12 +673,28 @@ fn load_xml_key_stores<P: xml_sec::document::XmlDocumentPolicy>(
     Ok(importer.finish())
 }
 
+/// The store entries for the one key `requested_names` describe: without
+/// `lax`, several matches are ambiguous.
 fn select_store_candidates<'a, T>(
     entries: impl Iterator<Item = &'a T>,
     requested_names: &[impl AsRef<str>],
     lax: bool,
     max_candidates: usize,
     name: impl Fn(&T) -> &str,
+) -> Result<Vec<&'a T>, CommandError> {
+    matching_store_candidates(entries, requested_names, lax, max_candidates, name, false)
+}
+
+/// The entries `requested_names` name, all of them without names, then under
+/// `lax` the others. Without it, several matches are refused unless each name
+/// asks for a key of its own (`key_per_name`): a store holds one key a name.
+fn matching_store_candidates<'a, T>(
+    entries: impl Iterator<Item = &'a T>,
+    requested_names: &[impl AsRef<str>],
+    lax: bool,
+    max_candidates: usize,
+    name: impl Fn(&T) -> &str,
+    key_per_name: bool,
 ) -> Result<Vec<&'a T>, CommandError> {
     // Policy caps candidates per stage, not the sum of selection and crypto
     // attempts. Bound this scan independently before materializing matches.
@@ -704,7 +720,7 @@ fn select_store_candidates<'a, T>(
             fallback.push(entry);
         }
     }
-    if !lax && named.len() > 1 {
+    if !lax && named.len() > 1 && (requested_names.is_empty() || !key_per_name) {
         return Err(CommandError::Usage(
             "multiple matching keys in --keys-file".into(),
         ));
@@ -4859,7 +4875,9 @@ impl<'a> From<&'a RequestedSymmetricKeys> for SymmetricKeyNames<'a> {
                 .into_iter()
                 .chain(keys.wrapping_key_names.iter().flatten().map(String::as_str))
                 .collect(),
-            wrapping_only: !keys.wrapping_key_names.is_empty() && content_key_name.is_none(),
+            // Not whether a wrapping key is asked for: a wrapped key that its
+            // own source unwraps asks for none, and still is the content key.
+            wrapping_only: keys.has_wrapped_key && content_key_name.is_none(),
         }
     }
 }
@@ -5022,12 +5040,14 @@ fn decrypt_with_stored_keys(
             "--keys-file does not supply RSA recipient private keys for decrypt: RSAKeyValue imports are public-only; use --privkey-pem, --privkey-der, or --pkcs12".into(),
         ));
     }
-    let selected = select_store_candidates(
+    // The content key and each wrapping key have a name of their own.
+    let selected = matching_store_candidates(
         store.symmetric_keys().iter().filter(decryption_key),
         &names.requested,
         command.lax(),
         policy.resources.max_key_candidates,
         |entry| &entry.name,
+        true,
     )?;
     KeyCandidateBudget::with_limit(policy.resources.max_key_candidates)
         .consume(selected.len())

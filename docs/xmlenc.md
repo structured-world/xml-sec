@@ -293,7 +293,10 @@ the same family boundary without copying key material. Both families may supply 
 key-wrap method. Key names identify the wrapping recipient, not the generated content key, wherever
 its `EncryptedKey` stands: in the data, behind a `KeyInfoReference` or `RetrievalMethod`, beside the
 data with a `ReferenceList` naming it, or inside another `EncryptedKey`. `RequestedSymmetricKeys`
-gives an application the same names before it loads any key.
+gives an application the same names before it loads any key, and reads no ciphertext for them. Its
+`has_wrapped_key` says that the content key comes wrapped: the CLI then uses a supplied symmetric key
+directly on the data only when the data names its content key, also when the wrapped key's own source
+supplies the wrapping key.
 That typed-input check validates the top-level content `EncryptionMethod` and every embedded key
 method before resolver dispatch, and bounds both encoded and projected decoded `CipherValue`
 sizes. Callers therefore cannot bypass parser structural or allocation limits by constructing the

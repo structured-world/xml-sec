@@ -426,6 +426,134 @@ fn decrypt_nested_wrapping_keys_through_the_cli() {
     assert_eq!(fs::read(&output).unwrap(), b"preserved");
 }
 
+/// A key store entry holding an AES key under `name`.
+fn stored_aes_key(name: &str, key: &[u8]) -> String {
+    format!(
+        "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><KeyName>{name}</KeyName><KeyValue><AESKeyValue xmlns=\"http://www.aleksey.com/xmlsec/2002\">{}</AESKeyValue></KeyValue></KeyInfo>",
+        base64(key)
+    )
+}
+
+/// An AES-128 `EncryptedKey` with the key information `key_info`.
+fn wrapped_aes_key(key_info: &str, wrapped: &[u8]) -> String {
+    format!(
+        "<EncryptedKey xmlns='http://www.w3.org/2001/04/xmlenc#'><EncryptionMethod Algorithm='http://www.w3.org/2001/04/xmlenc#kw-aes128'/><KeyInfo xmlns='http://www.w3.org/2000/09/xmldsig#'>{key_info}</KeyInfo><CipherData><CipherValue>{}</CipherValue></CipherData></EncryptedKey>",
+        base64(wrapped)
+    )
+}
+
+/// Encrypts `plaintext` under `content`, with the key information `key_info`.
+fn encrypted_with_key_info(content: [u8; 16], plaintext: &[u8], key_info: &str) -> String {
+    EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+        .direct_key(content)
+        .encrypt_binary(plaintext)
+        .unwrap()
+        .encrypted_data_xml
+        .replacen(
+            "<xenc:CipherData>",
+            &format!("<KeyInfo xmlns='http://www.w3.org/2000/09/xmldsig#'>{key_info}</KeyInfo><xenc:CipherData>"),
+            1,
+        )
+}
+
+#[test]
+fn a_supplied_key_does_not_replace_a_wrapped_content_key() {
+    // The wrapped key's own source supplies the wrapping key, so no key of the
+    // caller is asked for. The content key is still the one that is wrapped: a
+    // supplied key that happens to open the data was never unwrapped from it.
+    let directory = tempfile::tempdir().unwrap();
+    let content = [3; 16];
+    let source = "<EncryptedKey xmlns='http://www.w3.org/2001/04/xmlenc#'><EncryptionMethod Algorithm='http://www.w3.org/2009/xmlenc11#rsa-oaep'/><CipherData><CipherValue>AA==</CipherValue></CipherData></EncryptedKey>";
+    let input = directory.path().join("input.xml");
+    let key = directory.path().join("content.bin");
+    let store = directory.path().join("keys.xml");
+    fs::write(&key, content).unwrap();
+    fs::write(
+        &store,
+        format!(
+            "<Keys xmlns=\"http://www.aleksey.com/xmlsec/2002\">{}</Keys>",
+            stored_aes_key("any", &content)
+        ),
+    )
+    .unwrap();
+    for (key_info, opened) in [
+        (source.to_owned(), true),
+        (wrapped_aes_key(source, &[0; 24]), false),
+    ] {
+        fs::write(
+            &input,
+            encrypted_with_key_info(content, b"wrapped only", &key_info),
+        )
+        .unwrap();
+        for (option, value) in [("--aes-key", &key), ("--keys-file", &store)] {
+            let result = Command::new(binary())
+                .args(["decrypt", option])
+                .arg(value)
+                .arg(&input)
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.success(),
+                opened,
+                "{option} {key_info}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn stored_keys_are_selected_for_each_requested_name() {
+    // The data names its content key and carries a wrapped copy under another
+    // name. Each name has one key in the store, so neither is ambiguous. Data
+    // that names no key leaves the choice between two stored ones open.
+    let directory = tempfile::tempdir().unwrap();
+    let (content, kek) = ([3; 16], [7; 16]);
+    let wrapped = default_provider()
+        .wrap_key(xml_sec::xmlenc::KeyWrapAlgorithm::AesKw128, &kek, &content)
+        .unwrap();
+    let key_info = format!(
+        "<KeyName>session</KeyName>{}",
+        wrapped_aes_key("<KeyName>kek</KeyName>", &wrapped)
+    );
+    let input = directory.path().join("input.xml");
+    let store = directory.path().join("keys.xml");
+    fs::write(
+        &input,
+        encrypted_with_key_info(content, b"named keys", &key_info),
+    )
+    .unwrap();
+    let session = stored_aes_key("session", &content);
+    let run = |entries: &str| {
+        fs::write(
+            &store,
+            format!("<Keys xmlns=\"http://www.aleksey.com/xmlsec/2002\">{entries}</Keys>"),
+        )
+        .unwrap();
+        Command::new(binary())
+            .args(["decrypt", "--keys-file"])
+            .arg(&store)
+            .arg(&input)
+            .output()
+            .unwrap()
+    };
+    let kek = stored_aes_key("kek", &kek);
+    for entries in [format!("{session}{kek}"), format!("{kek}{session}")] {
+        let result = run(&entries);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.stdout, b"named keys");
+    }
+    fs::write(&input, encrypted_with_key_info(content, b"named keys", "")).unwrap();
+    let ambiguous = run(&format!("{session}{kek}"));
+    assert!(!ambiguous.status.success());
+    let error = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(error.contains("multiple matching keys"), "{error}");
+}
+
 /// The name of an RSA key may stand in a recipient inside a wrapped key, or
 /// in one a reference leads to. A name no recipient has is still refused.
 #[test]
