@@ -528,6 +528,8 @@ static void kem_signature_round_trip(const char *name, const char *public, const
     xsFreeDoc(doc);
 }
 
+/* Everything to the matching #endif before main() uses what only master has:
+ * a build against the release compiles none of it. */
 #if XS_MASTER_BEHAVIOR
 /* A SignedInfo pre-execute callback that asks for absent DigestInfo
  * parameters on the chain it is given. */
@@ -672,7 +674,7 @@ static void dumps(void) {
     xmlSecDSigCtxDestroy(ctx);
     xsFreeDoc(doc);
 }
-#endif
+#endif /* XS_MASTER_BEHAVIOR */
 
 int main(void) {
     xmlDocPtr doc;
@@ -738,7 +740,7 @@ int main(void) {
     dumps();
     transform_dumps();
     XS_MASTER_END();
-#endif
+#endif /* XS_MASTER_BEHAVIOR */
 
     doc = sign("hmac sign", xmlSecTransformHmacSha256Id, hmac_key());
     verify("hmac verify", doc, hmac_key(), 0);

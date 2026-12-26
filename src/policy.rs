@@ -647,7 +647,10 @@ pub struct ResourcePolicy {
     /// Maximum independently wrapped recipients.
     pub max_encryption_recipients: usize,
     /// Maximum `DataReference` and `KeyReference` entries of one `XMLEnc`
-    /// `ReferenceList`, counted apart from the references of a signature.
+    /// `ReferenceList`, counted apart from the references of a signature: a
+    /// key may be shared by more objects than one signature should cover, so
+    /// a lowered [`max_references`](Self::max_references) does not carry over
+    /// and a policy that bounds these lists sets this field.
     pub max_encryption_references: usize,
     /// Maximum caller-controlled `XMLEnc` metadata bytes per field.
     pub max_encryption_metadata_bytes: usize,
@@ -2788,7 +2791,8 @@ pub enum ReferenceListAssociation {
     #[default]
     Required,
     /// The key is used when no key source the lists allow yields a key, or
-    /// when authenticated content fails under every key they yield.
+    /// when none of the keys they yield decrypts authenticated content,
+    /// whether it fails to authenticate it or its provider cannot run it.
     /// libxmlsec1 skips the list, so it decrypts with such a key.
     ///
     /// The order covers the sources offered to the operation. The C library

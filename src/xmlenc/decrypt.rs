@@ -1421,20 +1421,28 @@ impl<'a> DecryptContext<'a> {
                 accept,
             )
         };
-        match attempt(candidates.keys) {
-            Err(CandidateFailure::NotDecrypted(XmlEncError::AeadAuthenticationFailed))
-                if candidates.withheld => {}
+        let listed_failure = match attempt(candidates.keys) {
+            // Whether a listed key failed to authenticate the content or its
+            // provider refused to run it, it did not decrypt. Ciphertext too
+            // short for the algorithm fails so under every key.
+            Err(CandidateFailure::NotDecrypted(error))
+                if candidates.withheld
+                    && algorithm.is_authenticated()
+                    && !matches!(error, XmlEncError::DataTooShort { .. }) =>
+            {
+                error
+            }
             decided => return decided.map_err(CandidateFailure::into_error),
-        }
+        };
         let keys = resolve_withheld_candidates(search)?;
         let Ok(keys) = compatible_decryption_key_candidates(algorithm, keys) else {
-            return Err(XmlEncError::AeadAuthenticationFailed);
+            return Err(listed_failure);
         };
         validate_decryption_key_candidates(algorithm, keys.len())?;
         attempt(keys).map_err(|failure| match failure {
             // No withheld key decrypted either: the failure to report stays
             // that of the key the lists allow.
-            CandidateFailure::NotDecrypted(_) => XmlEncError::AeadAuthenticationFailed,
+            CandidateFailure::NotDecrypted(_) => listed_failure,
             CandidateFailure::AfterDecryption(error) => error,
         })
     }
@@ -2708,7 +2716,7 @@ fn resolve_withheld_candidates(
 ) -> Result<Vec<crate::provider::RecoveredContentKey>, XmlEncError> {
     let budget = &mut *search.operation.budgets().key_candidates.borrow_mut();
     let mut keys = Vec::new();
-    // The content failed under a key the lists allow: that is the failure to
+    // No key the lists allow decrypted the content: that is the failure to
     // report, so what keeps these sources from yielding a key is not.
     let mut unreported = None;
     search.associated_sources(
@@ -3730,11 +3738,24 @@ impl super::ReferenceList {
         } else {
             ReferenceKind::Data
         };
+        let semantics = policy.transforms.same_document_id_semantics;
+        // A reference names the target by the value of one of its attributes
+        // or, when empty, as the document element. The document's IDs are
+        // indexed only for a list that may name it, not for every other key.
+        let may_name = |uri: &String| {
+            uri.is_empty()
+                || target
+                    .attributes()
+                    .any(|attribute| reference_targets_id(uri, attribute.value(), semantics))
+        };
+        if !self.of_kind(kind).iter().any(may_name) {
+            return false;
+        }
         let resolver = crate::xmldsig::uri::UriReferenceResolver::with_id_registrations(
             target.document(),
             id_attributes,
         )
-        .with_same_document_id_semantics(policy.transforms.same_document_id_semantics);
+        .with_same_document_id_semantics(semantics);
         self.of_kind(kind)
             .iter()
             .any(|uri| resolver.same_document_reference_targets(uri, target.id()))
@@ -6558,18 +6579,31 @@ mod tests {
     fn decrypted_by_recipients(
         recipients: &[(&str, &str)],
     ) -> Result<Audited<DecryptedContent>, XmlEncError> {
+        content_by_recipients(DataEncryptionAlgorithm::Aes128Gcm, recipients)
+    }
+
+    /// As [`decrypted_by_recipients`], for content of `algorithm`.
+    fn content_by_recipients(
+        algorithm: DataEncryptionAlgorithm,
+        recipients: &[(&str, &str)],
+    ) -> Result<Audited<DecryptedContent>, XmlEncError> {
         let recipients = recipients
             .iter()
             .map(|(id, uri)| associated_encrypted_key(id, Some(uri), None))
             .collect();
+        let mut data = encrypted_data_with_recipients(&[0x59; 16], recipients, None);
+        data.encryption_method.algorithm = algorithm.uri().into();
+        data.cipher_data = CipherData::Value {
+            value: crate::base64::encode(
+                &crate::provider::default_provider()
+                    .encrypt_data(algorithm, &[0x59; 16], b"payload")
+                    .expect("test encryption must succeed"),
+            ),
+        };
         DecryptContext::new(&NamedContentKeys)
             .provider(&PermissiveUnwrapProvider::default())
             .policy(preferring_policy())
-            .decrypt_data(&encrypted_data_with_recipients(
-                &[0x59; 16],
-                recipients,
-                None,
-            ))
+            .decrypt_data(&data)
     }
 
     /// The failure of content whose `recipients` all fail.
@@ -6594,6 +6628,41 @@ mod tests {
                 "{listed:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_unlisted_key_is_tried_when_the_only_listed_key_cannot_run() {
+        // A listed key of the right width whose provider refuses to use it
+        // decrypts nothing, as one that fails to authenticate the content:
+        // the key listed for other objects still opens it. Its own failure
+        // leaves the listed key's to report.
+        let decrypted = decrypted_by_recipients(&[("refusing", "#target"), ("right", "#other")]);
+        assert_eq!(
+            decrypted.expect("the unlisted key decrypts").output,
+            DecryptedContent::Bytes(b"payload".to_vec())
+        );
+        let error = failure_of_recipients(&[("refusing", "#target"), ("wrong", "#other")]);
+        assert!(
+            matches!(
+                error,
+                XmlEncError::Provider(crate::provider::ProviderError::KeyNotExportable)
+            ),
+            "{error:?}"
+        );
+        // AES-CBC content does not tell a wrong key, so beside a listed key
+        // no other is taken on chance.
+        let error = content_by_recipients(
+            DataEncryptionAlgorithm::Aes128Cbc,
+            &[("refusing", "#target"), ("right", "#other")],
+        )
+        .expect_err("the unlisted key is not tried");
+        assert!(
+            matches!(
+                error,
+                XmlEncError::Provider(crate::provider::ProviderError::KeyNotExportable)
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]

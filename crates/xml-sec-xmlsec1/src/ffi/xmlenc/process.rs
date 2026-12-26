@@ -1271,6 +1271,11 @@ unsafe fn read_key(ctx: &mut XmlSecEncCtx, here: errors::Here) -> bool {
             return false;
         };
         let side = operation_side(ctx.operation).unwrap_or(Side::Decrypt);
+        let outer = (*transforms)
+            .parent_key_info_ctx
+            .cast::<super::super::keyinfo::XmlSecKeyInfoCtx>()
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |outer| outer.reserved0);
         let _read_pin = SlotPin::hold_pinned(
             &raw mut (*read).reserved0,
             pinned.clone(),
@@ -1279,6 +1284,7 @@ unsafe fn read_key(ctx: &mut XmlSecEncCtx, here: errors::Here) -> bool {
                 .key_candidates
                 .within(pinned.of(side).resources().max_key_candidates),
         )
+        .sharing_document(outer)
         .opening(if ctx.operation == OPERATION_DECRYPT {
             ctx.enc_data_node
         } else {
@@ -1635,6 +1641,10 @@ unsafe fn content_key(ctx: &mut XmlSecEncCtx) -> Option<ContentKey> {
     use super::super::transforms::ciphers::{HeldKey, held_key};
     // SAFETY: the method, its klass and the key's value outlive the call.
     unsafe {
+        // The first KeyInfo child that yielded a key is the one recorded.
+        // Under `Preferred` its list may name only other objects while a
+        // later child's names this data: libxmlsec1 decrypts with the first
+        // one too, and the listed one would not open content under it.
         let source = super::key_source::take(&raw mut ctx.key_info_read_ctx);
         let href = c_text((*(*ctx.enc_method).id).href)?;
         let algorithm = DataEncryptionAlgorithm::from_uri(href).ok()?;

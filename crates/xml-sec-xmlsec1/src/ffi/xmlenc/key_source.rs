@@ -7,7 +7,6 @@
 //! write encapsulated, the same way.
 
 use xml_sec::Node;
-use xml_sec::document::external::ExternalNode;
 use xml_sec::policy::{DecryptionPolicy, ReferenceListAssociation};
 use xml_sec::provider::KeyEncapsulationAlgorithm;
 use xml_sec::xmlenc::{AgreementMethod, DerivedKey, ReferenceList};
@@ -19,7 +18,7 @@ use super::super::keys::{TYPE_SYMMETRIC, XmlSecKey};
 use super::super::keysdata::{BINARY_SIZE, xmlSecKeyDataBinaryValueGetBuffer};
 use super::super::policy::{self, Side, with_document_policy};
 use super::super::transforms::ciphers::HeldKey;
-use super::super::tree::{XmlNode, nodes};
+use super::super::tree::XmlNode;
 
 /// The element a key came from, as the core reads it among the descriptors
 /// of an `EncryptedData`'s `KeyInfo`.
@@ -256,7 +255,7 @@ impl Candidate {
             (policy::pinned(slot), policy::opens(slot))
         };
         match (pinned, target) {
-            (Some(pinned), Some(target))
+            (Some(pinned), Some((target, document)))
                 if pinned.decryption.reference_list_association
                     == ReferenceListAssociation::Required =>
             {
@@ -264,12 +263,18 @@ impl Candidate {
                 let descriptor = unsafe { describe(ctx, node, parse) };
                 descriptor
                     .as_ref()
-                    .is_none_or(|descriptor| admits(descriptor, target, &pinned.decryption))
+                    .is_none_or(|descriptor| {
+                        admits(descriptor, target, document, &pinned.decryption)
+                    })
                     .then_some(Self {
                         descriptor,
                         unread: None,
                     })
             }
+            // `Preferred` keeps no key from the element, and this read stops
+            // on the first child that yields one, as libxmlsec1 does: a later
+            // child whose list names the element is not looked for, because
+            // its key would not open content encrypted under the first.
             _ => Some(Self {
                 descriptor: None,
                 unread: Some((node, parse)),
@@ -297,9 +302,14 @@ impl Candidate {
     }
 }
 
-/// Whether `descriptor` lets its key open `target` under a `policy` that
-/// requires a list to name what a key opens.
-fn admits(descriptor: &Descriptor, target: *mut XmlNode, policy: &DecryptionPolicy) -> bool {
+/// Whether `descriptor` lets its key open `target`, an element of `document`,
+/// under a `policy` that requires a list to name what a key opens.
+fn admits(
+    descriptor: &Descriptor,
+    target: *mut XmlNode,
+    document: &policy::ReadDocument,
+    policy: &DecryptionPolicy,
+) -> bool {
     let references = match descriptor.binding() {
         Binding::Unbound => return true,
         Binding::Unknown => return false,
@@ -308,15 +318,11 @@ fn admits(descriptor: &Descriptor, target: *mut XmlNode, policy: &DecryptionPoli
     // The references resolve in the element's own document; one that cannot
     // be read names nothing. The tree carries the IDs the application
     // registered, so no attribute is registered beside them.
-    let Some((_, target_node)) = nodes::tree_node(target) else {
-        return false;
-    };
-    xml_sec_libxml2::document::snapshot(target, policy).is_ok_and(|(document, _)| {
-        document.with_view(|view| {
-            view.node_of_external(ExternalNode::from(target_node))
-                .is_some_and(|target| references.admits(target, policy, &[]))
+    document
+        .with_element(target, policy, |target| {
+            references.admits(target, policy, &[])
         })
-    })
+        .unwrap_or(false)
 }
 
 /// Makes `source` the one the read with `ctx` recorded, forgetting an

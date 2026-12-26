@@ -1260,6 +1260,73 @@ fn a_reference_list_binds_a_transported_key_only_under_a_policy_requiring_it() {
 }
 
 #[test]
+fn a_preferring_read_keeps_the_key_of_the_first_child_whatever_a_later_list_names() {
+    // The two children yield different keys. libxmlsec1 takes the first one,
+    // so content under it decrypts and content under the listed second one
+    // does not; a policy that requires the list takes the second. Taking the
+    // listed child first in both cases would refuse the first document.
+    use xml_sec::policy::ReferenceListAssociation::{Preferred, Required};
+    own_process();
+    let plaintext = b"first child";
+    // SAFETY: the library, documents, keys and contexts set up and released
+    // here, on this thread alone.
+    unsafe {
+        start_up();
+        // The content key is [`aes_key`]; the other key does not open it.
+        let (content, _) = encrypted(crate::ffi::transforms::ciphers::aes128_gcm(), plaintext);
+        let wrap = crate::ffi::transforms::ciphers::kw_aes128;
+        let (right, _) = encrypted(wrap(), &[0x5a; 16]);
+        let (wrong, _) = encrypted(wrap(), &[0x33; 16]);
+        let mngr = xmlSecKeysMngrCreate();
+        assert_eq!(
+            crate::ffi::crypto::xmlSecCryptoAppDefaultKeysMngrInit(mngr.cast()),
+            0
+        );
+        let stored = aes_key();
+        assert_eq!(
+            crate::ffi::keys::xmlSecKeySetName(stored, c"kek".as_ptr().cast()),
+            0
+        );
+        assert_eq!(
+            crate::ffi::crypto::xmlSecCryptoAppDefaultKeysMngrAdoptKey(mngr.cast(), stored.cast()),
+            0
+        );
+        let key = |wrapped: &str, uri: &str| {
+            format!(
+                "<EncryptedKey><EncryptionMethod \
+                 Algorithm=\"http://www.w3.org/2001/04/xmlenc#kw-aes128\"/>\
+                 <ds:KeyInfo><ds:KeyName>kek</ds:KeyName></ds:KeyInfo>\
+                 <CipherData><CipherValue>{wrapped}</CipherValue></CipherData>\
+                 <ReferenceList><DataReference URI=\"{uri}\"/></ReferenceList></EncryptedKey>"
+            )
+        };
+        for (first, listed, association) in
+            [(&right, &wrong, Preferred), (&wrong, &right, Required)]
+        {
+            let doc = parsed(&format!(
+                "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\" \
+                 xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" Id=\"data\">\
+                 <EncryptionMethod Algorithm=\"http://www.w3.org/2009/xmlenc11#aes128-gcm\"/>\
+                 <ds:KeyInfo>{}{}</ds:KeyInfo>\
+                 <CipherData><CipherValue>{content}</CipherValue></CipherData></EncryptedData>",
+                key(first, "#other"),
+                key(listed, "#data"),
+            ));
+            for tried in [Preferred, Required] {
+                assert_eq!(
+                    decrypted_associating(doc, mngr, tried, 0).as_deref(),
+                    (tried == association).then_some(&plaintext[..]),
+                    "{tried:?} where {association:?} finds the key"
+                );
+            }
+            xsFreeDoc(doc.cast());
+        }
+        xmlSecKeysMngrDestroy(mngr);
+        shut_down();
+    }
+}
+
+#[test]
 fn a_key_whose_source_cannot_be_read_opens_nothing_when_its_list_is_required() {
     // The chain unwraps the outer key without projecting the document, so a
     // policy that refuses to project the inner EncryptedKey leaves its list

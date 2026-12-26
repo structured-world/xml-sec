@@ -323,7 +323,8 @@ A `ReferenceList` that names only keys excludes data, and one that names only da
 Encryption 1.1 sections 3.5.1, 3.5.2 and 3.6 define it: the objects encrypted under the key.
 `Preferred`, which the `XmlSecCompatible` profile and the `xmlsec1` command select because
 libxmlsec1 skips the list, uses a key whose list names only other objects when no key source the
-lists allow yields a key, or when authenticated content fails under every key they yield; at a
+lists allow yields a key, or when none of the keys they yield decrypts authenticated content,
+whether it fails to authenticate it or its provider cannot run it; at a
 nested key-wrap level, when none of them unwraps the key. A listed RSA PKCS#1 v1.5 or ML-KEM
 recipient of another party yields a wrong key rather than an error, and only the content shows it.
 For AES-CBC content, which cannot, no such key is tried once the lists allow one: the choice

@@ -4,12 +4,16 @@
 //! budgets and XML input rules as a core operation, and sign and verify
 //! under its algorithm, key and HMAC rules.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_uint, c_void};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::errors::{self, Here};
-use super::tree::XmlNode;
+use super::tree::{XmlNode, nodes};
+
+use xml_sec::document::external::ExternalNode;
+use xml_sec::{Node, XmlDocument};
 
 use xml_sec::policy::{
     DecryptionPolicy, EncryptionPolicy, LibxmlsecContextLimits, ResourcePolicy, SigningPolicy,
@@ -323,6 +327,48 @@ struct Operation {
     /// The element a `KeyInfo` read finds the decryption key of; null for
     /// any other read.
     opens: Cell<*mut XmlNode>,
+    /// The document that element's references resolve in.
+    document: ReadDocument,
+}
+
+/// The document a `KeyInfo` read resolves `ReferenceList` entries in,
+/// projected once however many key elements ask: a read and the reads nested
+/// in it share it, as the core reads one document for a whole operation. The
+/// IDs are those the document had when the first list was looked at.
+#[derive(Clone, Default)]
+pub(crate) struct ReadDocument(Rc<RefCell<Option<Projection>>>);
+
+/// A document's slot and what the policy let of it be projected.
+type Projection = (usize, Option<XmlDocument>);
+
+impl ReadDocument {
+    /// What `work` tells of the element `target` in its document, read under
+    /// `policy`; `None` when the document or the element cannot be read.
+    pub(crate) fn with_element<R>(
+        &self,
+        target: *mut XmlNode,
+        policy: &DecryptionPolicy,
+        work: impl FnOnce(Node<'_, '_>) -> R,
+    ) -> Option<R> {
+        let (slot, target_node) = nodes::tree_node(target)?;
+        let mut held = self.0.borrow_mut();
+        // A nested read may be for an element of another document, one a
+        // RetrievalMethod brought in.
+        let projection = match held.take().filter(|(of, _)| *of == slot) {
+            Some(projection) => projection,
+            None => (
+                slot,
+                xml_sec_libxml2::document::snapshot(target, policy)
+                    .ok()
+                    .map(|(document, _)| document),
+            ),
+        };
+        let (_, document) = held.insert(projection);
+        document.as_ref()?.with_view(|view| {
+            view.node_of_external(ExternalNode::from(target_node))
+                .map(work)
+        })
+    }
 }
 
 /// A pin in a context's reserved slot for one call: the outermost call of an
@@ -376,10 +422,30 @@ impl SlotPin {
                 spent: Cell::new(spent),
                 key_candidates: Cell::new(candidates),
                 opens: Cell::new(std::ptr::null_mut()),
+                document: ReadDocument::default(),
             };
             *slot = Box::into_raw(Box::new(operation)).cast();
         }
         Self { slot, owned: true }
+    }
+
+    /// Makes the read under this pin share the document of the read pinned in
+    /// `outer`, the one it is nested in, if there is one.
+    ///
+    /// # Safety
+    /// `outer` is null or a pin.
+    pub(crate) unsafe fn sharing_document(self, outer: *mut c_void) -> Self {
+        // SAFETY: by the caller's contract; the slot holds a pin while the
+        // guard lives, and only an owned one is this read's own.
+        unsafe {
+            if self.owned
+                && let Some(outer) = outer.cast::<Operation>().as_ref()
+            {
+                let document = outer.document.clone();
+                (*(*self.slot).cast::<Operation>()).document = document;
+            }
+        }
+        self
     }
 
     /// Makes the read under this pin one for the key that decrypts `target`,
@@ -430,15 +496,15 @@ pub(crate) unsafe fn pinned<'a>(slot: *mut c_void) -> Option<&'a Pinned> {
 }
 
 /// The element the read pinned in `slot` finds the decryption key of, if it
-/// reads for one.
+/// reads for one, and the document its references resolve in.
 ///
 /// # Safety
-/// `slot` is null or a pin.
-pub(crate) unsafe fn opens(slot: *mut c_void) -> Option<*mut XmlNode> {
+/// `slot` is null or a pin that outlives the borrow.
+pub(crate) unsafe fn opens<'a>(slot: *mut c_void) -> Option<(*mut XmlNode, &'a ReadDocument)> {
     // SAFETY: by the caller's contract.
     unsafe { slot.cast::<Operation>().as_ref() }
-        .map(|operation| operation.opens.get())
-        .filter(|target| !target.is_null())
+        .map(|operation| (operation.opens.get(), &operation.document))
+        .filter(|(target, _)| !target.is_null())
 }
 
 /// What the operation pinned in `slot` has spent so far, if one is pinned.
