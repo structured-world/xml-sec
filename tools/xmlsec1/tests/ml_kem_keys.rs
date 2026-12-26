@@ -3303,6 +3303,182 @@ fn cli_uses_a_symmetric_key_for_a_referenced_recipient() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Refers to the key of [`shared_key`].
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+const SHARED_KEY_REFERENCE: &str =
+    "<i:KeyInfoReference xmlns:i=\"http://www.w3.org/2009/xmldsig11#\" URI=\"#shared\"/>";
+
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+const KEY_NAMESPACES: &str =
+    "xmlns:x=\"http://www.w3.org/2001/04/xmlenc#\" xmlns:d=\"http://www.w3.org/2000/09/xmldsig#\"";
+
+/// A `KeyInfo` beside the data, with the wrapped `key` for it.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn shared_key(key: &str) -> String {
+    let key = MixedRecipients::listed(key, Some("data"));
+    format!("<d:KeyInfo {KEY_NAMESPACES} Id=\"shared\">{key}</d:KeyInfo>")
+}
+
+/// The wrapped `key` beside the data, bound to it only by its `ReferenceList`.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn detached_key(key: &str) -> String {
+    MixedRecipients::listed(key, Some("data")).replacen(
+        "<x:EncryptedKey>",
+        &format!("<x:EncryptedKey {KEY_NAMESPACES}>"),
+        1,
+    )
+}
+
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn encode_base64(bytes: &[u8]) -> String {
+    structured_base64::STANDARD
+        .encode(bytes)
+        .expect("test encoding")
+}
+
+/// A symmetric key is never offered as the content key of data that asks for a
+/// wrapping key, wherever the wrapped key stands and whether or not an ML-KEM
+/// recipient stands beside it. CBC content shows it: without authentication
+/// two candidate keys are ambiguous.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_offers_a_wrapping_key_only_for_wrapped_keys() {
+    use xml_sec::xmlenc::DataEncryptionAlgorithm;
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let input = directory.path().join("objects.xml");
+    let wrapping_key = directory.path().join("wrapping.bin");
+    std::fs::write(&wrapping_key, keys.wrapping_key).expect("test file");
+    let content = RustCryptoProvider
+        .encrypt_data(
+            DataEncryptionAlgorithm::Aes256Cbc,
+            &keys.content_key,
+            b"mixed recipients",
+        )
+        .expect("content encryption");
+    let content = encode_base64(&content);
+    let (gcm, cbc) = (
+        DataEncryptionAlgorithm::Aes256Gcm.uri(),
+        DataEncryptionAlgorithm::Aes256Cbc.uri(),
+    );
+
+    let kem = MixedRecipients::listed(&keys.direct, None);
+    let (shared, detached) = (shared_key(&keys.wrapped), detached_key(&keys.wrapped));
+    let mut failures = Vec::new();
+    for (case, key_info, other) in [
+        (
+            "referenced beside ML-KEM",
+            format!("{SHARED_KEY_REFERENCE}{kem}"),
+            &shared,
+        ),
+        ("referenced", SHARED_KEY_REFERENCE.to_owned(), &shared),
+        ("detached beside ML-KEM", kem, &detached),
+        ("detached", String::new(), &detached),
+    ] {
+        let selected = keys
+            .document(&key_info)
+            .replacen(&keys.ciphertext, &content, 1)
+            .replacen(gcm, cbc, 1);
+        let supplied = [("--aes-key", wrapping_key.as_os_str())];
+        let output = decrypt_beside(&input, &selected, other, supplied);
+        if !output.contains("<objects>mixed recipients<") {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Of several symmetric keys the command takes the one named by a wrapped key
+/// that decryption reaches: one the data refers to, one bound to the data by
+/// its `ReferenceList`, or one that wraps another wrapping key.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_selects_a_symmetric_key_by_the_name_of_any_wrapped_key() {
+    use xml_sec::xmlenc::KeyWrapAlgorithm;
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let input = directory.path().join("objects.xml");
+    let write = |name: &str, bytes: &[u8]| {
+        let path = directory.path().join(name);
+        std::fs::write(&path, bytes).expect("test file");
+        path.into_os_string()
+    };
+    let (root, unrelated) = ([6; 32], [1; 32]);
+    let wrapping_key = write("wrapping.bin", &keys.wrapping_key);
+    let root_key = write("root.bin", &root);
+    let other_key = write("other.bin", &unrelated);
+    let entry = |name: &str, key: &[u8]| {
+        format!(
+            "<d:KeyInfo xmlns:d=\"http://www.w3.org/2000/09/xmldsig#\"><d:KeyName>{name}</d:KeyName><d:KeyValue><AESKeyValue>{}</AESKeyValue></d:KeyValue></d:KeyInfo>",
+            encode_base64(key)
+        )
+    };
+    let store = write(
+        "keys.xml",
+        format!(
+            "<Keys xmlns=\"http://www.aleksey.com/xmlsec/2002\">{}{}</Keys>",
+            entry("other", &unrelated),
+            entry("mine", &keys.wrapping_key)
+        )
+        .as_bytes(),
+    );
+
+    let kem = MixedRecipients::listed(&keys.direct, None);
+    let named = MixedRecipients::named(&keys.wrapped, "kw-aes256", "mine");
+    let (shared, detached) = (shared_key(&named), detached_key(&named));
+    // The wrapping key is itself wrapped, with the key named "root".
+    let method = format!("{}\"/>", KeyWrapAlgorithm::AesKw256.uri());
+    let inner = RustCryptoProvider
+        .wrap_key(KeyWrapAlgorithm::AesKw256, &root, &keys.wrapping_key)
+        .expect("AES key wrap");
+    let nested = keys.wrapped.replacen(
+        &method,
+        &format!(
+            "{method}<d:KeyInfo><x:EncryptedKey><x:EncryptionMethod Algorithm=\"{method}<d:KeyInfo><d:KeyName>root</d:KeyName></d:KeyInfo><x:CipherData><x:CipherValue>{}</x:CipherValue></x:CipherData></x:EncryptedKey></d:KeyInfo>",
+            encode_base64(&inner)
+        ),
+        1,
+    );
+    let nested = MixedRecipients::listed(&nested, None);
+    let beside_kem = format!("{SHARED_KEY_REFERENCE}{kem}");
+    let mine = vec![
+        ("--aes-key:other", &other_key),
+        ("--aes-key:mine", &wrapping_key),
+    ];
+    let rooted = vec![
+        ("--aes-key:other", &other_key),
+        ("--aes-key:root", &root_key),
+    ];
+    let stored = vec![("--keys-file", &store)];
+    let alone = SHARED_KEY_REFERENCE;
+    let mut failures = Vec::new();
+    for (case, key_info, other, supplied) in [
+        ("options beside ML-KEM", &*beside_kem, &*shared, &mine),
+        ("store beside ML-KEM", &beside_kem, &shared, &stored),
+        ("options", alone, &shared, &mine),
+        ("store", alone, &shared, &stored),
+        ("detached beside ML-KEM", &kem, &detached, &mine),
+        ("detached", "", &detached, &mine),
+        ("nested", &nested, "", &rooted),
+    ] {
+        let selected = keys.document(key_info);
+        let supplied = supplied
+            .iter()
+            .map(|(option, key)| (*option, key.as_os_str()));
+        let output = decrypt_beside(&input, &selected, other, supplied);
+        if !output.contains("<objects>mixed recipients<") {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The document with the content of `selected`, which stands beside `other`,
 /// decrypted in place, or what the command reported.
 #[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]

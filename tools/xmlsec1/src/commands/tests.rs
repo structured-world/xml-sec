@@ -2356,7 +2356,8 @@ fn generated_recipient_replaces_a_split_stale_key_name() {
         .descendants()
         .find(|node| node.has_tag_name((XMLDSIG_NS, "KeyName")))
         .expect("recipient name remains present");
-    assert_eq!(direct_simple_text(key_name, "KeyName").unwrap(), "valid");
+    let text = key_name.children().filter_map(Node::text);
+    assert_eq!(text.collect::<String>(), "valid");
 }
 
 #[test]

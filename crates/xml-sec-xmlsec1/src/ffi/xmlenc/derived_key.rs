@@ -483,6 +483,10 @@ pub(crate) unsafe extern "C" fn xml_read(
                 return 0;
             }
             let source = key_source::of(ctx, node, generated, Descriptor::derived);
+            if !key_source::admits(ctx, source.as_ref()) {
+                xmlSecKeyDestroy(generated);
+                return 0;
+            }
             let copied = xmlSecKeyCopy(key, generated);
             xmlSecKeyDestroy(generated);
             if copied < 0 {

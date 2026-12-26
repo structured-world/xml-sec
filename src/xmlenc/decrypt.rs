@@ -3561,6 +3561,78 @@ pub(super) fn select_encapsulation_recipient<'doc>(
     Ok(selection.selected)
 }
 
+/// The names of the caller's symmetric keys that unwrapping the `EncryptedKey`
+/// elements `keys` of the data asks for, in document order. Key resolution asks
+/// for the wrapping key of a key without sources of its own, and otherwise only
+/// for what those sources need; it skips a key no pass of the policy takes.
+pub(super) fn requested_wrapping_key_names<'doc>(
+    keys: &[EncryptedKey],
+    content_key_name: Option<&str>,
+    references: &super::cipher_reference::BoundCipherReferenceContext<'doc, 'doc>,
+    target: crate::NodeId,
+    origins: &[Option<crate::NodeId>],
+    policy: &crate::policy::DecryptionPolicy,
+) -> Result<Vec<Option<String>>, XmlEncError> {
+    let mut search = WrappingKeyNames {
+        content_key_name,
+        policy,
+        names: Vec::new(),
+    };
+    let document = KeySourceDocument {
+        references,
+        target,
+        origins,
+    };
+    search.visit(keys, None, Some(document))?;
+    Ok(search.names)
+}
+
+/// The walk of [`requested_wrapping_key_names`].
+struct WrappingKeyNames<'a> {
+    content_key_name: Option<&'a str>,
+    policy: &'a crate::policy::DecryptionPolicy,
+    names: Vec<Option<String>>,
+}
+
+impl WrappingKeyNames<'_> {
+    /// Visits the `keys` of the data (`parent` absent) or of one wrapped key,
+    /// which `document` places. Parsing bounded the nesting.
+    fn visit(
+        &mut self,
+        keys: &[EncryptedKey],
+        parent: Option<&EncryptedKey>,
+        mut document: Option<KeySourceDocument<'_, '_>>,
+    ) -> Result<(), XmlEncError> {
+        let semantics = self.policy.transforms.same_document_id_semantics;
+        let target = ReferenceTarget::new(
+            document,
+            parent.and_then(|key| key.id.as_deref()),
+            semantics,
+        );
+        let kind = match parent {
+            Some(_) => ReferenceKind::Key,
+            None => ReferenceKind::Data,
+        };
+        let passes = AssociationPass::of(self.policy.reference_list_association);
+        for key in keys {
+            let source = take_key_document(&mut document, key)?;
+            if !passes
+                .iter()
+                .any(|pass| pass.takes(key.reference_list.as_ref(), target, kind))
+                || (parent.is_none() && !key.carries_key_named(self.content_key_name))
+                || !key.is_unwrapped_by_its_sources()
+            {
+                continue;
+            }
+            if key.sources.is_empty() {
+                self.names.push(key.key_name.clone());
+            }
+            self.visit(&key.sources.encrypted_keys, Some(key), source)?;
+        }
+        Ok(())
+    }
+}
+
 fn reference_list_applies_to_target(
     references: Option<&super::ReferenceList>,
     target: ReferenceTarget<'_, '_>,

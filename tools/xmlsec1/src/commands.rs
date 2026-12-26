@@ -35,7 +35,8 @@ use xml_sec::{
         EncapsulationDecryptor, EncryptedDataBuilder, EncryptedDataInspection, EncryptedDataType,
         EncryptedKey, EncryptionMethod, EncryptionRecipient, KekDecryptor, KeyCandidateBudget,
         KeyTransportAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm, PrivateKeyDecryptor,
-        RsaOaepParameters, XmlEncError, validate_encryption_recipient, validate_rsa_recipient_key,
+        RequestedSymmetricKeys, RsaOaepParameters, XmlEncError, validate_encryption_recipient,
+        validate_rsa_recipient_key,
     },
 };
 use xml_sec::{
@@ -4196,19 +4197,6 @@ fn singleton_direct_child<'a, 'input>(
     Ok(child)
 }
 
-fn direct_simple_text(node: Node<'_, '_>, field: &str) -> Result<String, CommandError> {
-    if node.children().any(|child| child.is_element()) {
-        return Err(CommandError::Encryption(format!(
-            "{field} must not contain element children"
-        )));
-    }
-    Ok(node
-        .children()
-        .filter(Node::is_text)
-        .filter_map(Node::text)
-        .collect())
-}
-
 fn same_direct_simple_text(
     left: Node<'_, '_>,
     right: Node<'_, '_>,
@@ -4862,26 +4850,16 @@ struct SymmetricKeyNames<'a> {
     wrapping_only: bool,
 }
 
-impl<'a> SymmetricKeyNames<'a> {
-    /// Recipient names request a symmetric key only of wrapped recipients.
-    fn new(
-        content_key_name: Option<&'a str>,
-        recipient_key_names: &'a [Option<String>],
-        has_wrap_recipients: bool,
-    ) -> Self {
+impl<'a> From<&'a RequestedSymmetricKeys> for SymmetricKeyNames<'a> {
+    fn from(keys: &'a RequestedSymmetricKeys) -> Self {
+        let content_key_name = keys.content_key_name.as_deref();
         Self {
             content_key_name,
             requested: content_key_name
                 .into_iter()
-                .chain(
-                    recipient_key_names
-                        .iter()
-                        .flatten()
-                        .filter(|_| has_wrap_recipients)
-                        .map(String::as_str),
-                )
+                .chain(keys.wrapping_key_names.iter().flatten().map(String::as_str))
                 .collect(),
-            wrapping_only: has_wrap_recipients && content_key_name.is_none(),
+            wrapping_only: !keys.wrapping_key_names.is_empty() && content_key_name.is_none(),
         }
     }
 }
@@ -4968,8 +4946,9 @@ fn decrypt_with_explicit_symmetric_keys(
     command: &DecryptCommand<'_>,
     policy: DecryptionPolicy,
     aes_keys: &[&crate::OptionValue],
-    names: &SymmetricKeyNames<'_>,
+    requested: &RequestedSymmetricKeys,
 ) -> Result<Vec<u8>, CommandError> {
+    let names = SymmetricKeyNames::from(requested);
     let candidates = aes_keys
         .iter()
         .copied()
@@ -5016,9 +4995,9 @@ fn decrypt_with_explicit_symmetric_keys(
 fn decrypt_with_stored_keys(
     command: &DecryptCommand<'_>,
     policy: DecryptionPolicy,
-    names: &SymmetricKeyNames<'_>,
-    has_recipient_names: bool,
+    requested: &RequestedSymmetricKeys,
 ) -> Result<Vec<u8>, CommandError> {
+    let names = SymmetricKeyNames::from(requested);
     let mut budget =
         ExternalMaterialBudget::new(policy.resources.max_external_resource_total_bytes);
     let store = load_xml_key_stores(
@@ -5030,7 +5009,7 @@ fn decrypt_with_stored_keys(
     let decryption_key = |entry: &&key_manager::StoredSymmetricKey| {
         entry.kind.is_encryption_key() && entry.usages.allows(key_manager::KeyUsage::Decrypt)
     };
-    if has_recipient_names
+    if requested.has_encrypted_key
         && !store
             .symmetric_keys()
             .iter()
@@ -5516,13 +5495,6 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
     let document = parse_encryption_document(&xml, policy.xml, &policy.resources, xml_backend)?;
     let encrypted_data = select_encrypted_data(&document, encrypted_data_id, &id_attributes)?;
     let standalone = encrypted_data == document.root_element();
-    let content_key_name = encrypted_data_key_name(encrypted_data)?;
-    let recipient_key_names = encrypted_key_recipient_names(encrypted_data)?;
-    let symmetric_names = SymmetricKeyNames::new(
-        content_key_name.as_deref(),
-        &recipient_key_names,
-        EncryptedDataInspection::has_key_wrap_recipient(encrypted_data),
-    );
     let aes_keys = invocation
         .ordered_values(&["aes-key", "des-key"])
         .collect::<Vec<_>>();
@@ -5546,22 +5518,26 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
     // One key and one recipient it can be for: the inspection names the kind.
     let sole_encapsulation = private_keys.len() == 1
         && EncryptedDataInspection::sole_private_key_recipient_is_encapsulation(&document);
-    // The supplied key, not the document, decides which recipient is used.
-    let may_use_other_recipient = || {
-        if has_key_store || !aes_keys.is_empty() {
-            EncryptedDataInspection::symmetric_key_may_open(
+    let symmetric_keys = if has_key_store || !aes_keys.is_empty() {
+        Some(
+            RequestedSymmetricKeys::inspect(
                 encrypted_data,
                 &policy,
                 xml_backend,
                 selected_provider(invocation)?,
                 &id_attributes,
             )
-            .map_err(|error| CommandError::Encryption(error.to_string()))
-        } else {
-            Ok(!private_keys.is_empty() && !sole_encapsulation)
-        }
+            .map_err(|error| CommandError::Encryption(error.to_string()))?,
+        )
+    } else {
+        None
     };
-    let parsed = if has_kem_recipient && !may_use_other_recipient()? {
+    // The supplied key, not the document, decides which recipient is used.
+    let may_use_other_recipient = symmetric_keys.as_ref().map_or(
+        !private_keys.is_empty() && !sole_encapsulation,
+        RequestedSymmetricKeys::may_open,
+    );
+    let parsed = if has_kem_recipient && !may_use_other_recipient {
         Some(
             xml_sec::xmlenc::inspect_encrypted_data_node_with_context(
                 encrypted_data,
@@ -5589,11 +5565,12 @@ fn decrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
     };
     let bytes = if let Some(parsed) = parsed {
         decrypt_with_encapsulation(&command, policy, parsed, !aes_keys.is_empty())?
-    } else if !aes_keys.is_empty() {
-        decrypt_with_explicit_symmetric_keys(&command, policy, &aes_keys, &symmetric_names)?
-    } else if has_key_store {
-        let has_recipient_names = !recipient_key_names.is_empty();
-        decrypt_with_stored_keys(&command, policy, &symmetric_names, has_recipient_names)?
+    } else if let Some(requested) = &symmetric_keys {
+        if aes_keys.is_empty() {
+            decrypt_with_stored_keys(&command, policy, requested)?
+        } else {
+            decrypt_with_explicit_symmetric_keys(&command, policy, &aes_keys, requested)?
+        }
     } else if !private_keys.is_empty() {
         decrypt_with_private_keys(&command, policy, &private_keys, has_kem_recipient)?
     } else {
@@ -6998,78 +6975,6 @@ fn certificate_operation_error(
         xml_sec::xmldsig::ParseError::Policy(error) => CommandError::Policy(error),
         error => diagnostic(error.to_string()),
     }
-}
-
-fn encrypted_data_key_name(encrypted_data: Node<'_, '_>) -> Result<Option<String>, CommandError> {
-    let Some(key_info) = singleton_direct_child(
-        encrypted_data,
-        XMLDSIG_NS,
-        "KeyInfo",
-        "EncryptedData contains more than one direct KeyInfo",
-    )?
-    else {
-        return Ok(None);
-    };
-    optional_direct_child_text(
-        key_info,
-        XMLDSIG_NS,
-        "KeyName",
-        "KeyInfo contains more than one direct KeyName",
-    )
-}
-
-fn optional_direct_child_text(
-    parent: Node<'_, '_>,
-    namespace: &str,
-    name: &str,
-    duplicate_error: &str,
-) -> Result<Option<String>, CommandError> {
-    let mut children = parent
-        .children()
-        .filter(|node| node.has_tag_name((namespace, name)));
-    let value = children
-        .next()
-        .map(|node| direct_simple_text(node, name))
-        .transpose()?;
-    if children.next().is_some() {
-        return Err(CommandError::Encryption(duplicate_error.into()));
-    }
-    Ok(value)
-}
-
-fn encrypted_key_recipient_names(
-    encrypted_data: Node<'_, '_>,
-) -> Result<Vec<Option<String>>, CommandError> {
-    let key_info = singleton_direct_child(
-        encrypted_data,
-        XMLDSIG_NS,
-        "KeyInfo",
-        "EncryptedData contains more than one direct KeyInfo",
-    )?;
-    key_info
-        .into_iter()
-        .flat_map(Node::children)
-        .filter(|node| is_recipient_encrypted_key(*node))
-        .map(|encrypted_key| {
-            let key_info = singleton_direct_child(
-                encrypted_key,
-                XMLDSIG_NS,
-                "KeyInfo",
-                "EncryptedKey contains more than one direct KeyInfo",
-            )?;
-            key_info
-                .map(|key_info| {
-                    optional_direct_child_text(
-                        key_info,
-                        XMLDSIG_NS,
-                        "KeyName",
-                        "EncryptedKey KeyInfo contains more than one direct KeyName",
-                    )
-                })
-                .transpose()
-                .map(Option::flatten)
-        })
-        .collect()
 }
 
 /// The names in the `KeyInfo` of an ML-KEM mechanism.

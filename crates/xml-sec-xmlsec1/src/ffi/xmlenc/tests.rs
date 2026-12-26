@@ -1199,6 +1199,22 @@ fn a_reference_list_binds_a_transported_key_only_under_a_policy_requiring_it() {
             (nested(&list("KeyReference", "#outer")), true),
             (nested(&list("KeyReference", "#other")), false),
             (nested(&list("DataReference", "#data")), false),
+            // The read passes over a key its list withholds and takes the
+            // next one, as the core does.
+            (
+                key("a", named, &list("DataReference", "#other"))
+                    + &key("k", named, &list("DataReference", "#data")),
+                true,
+            ),
+            (
+                key(
+                    "outer",
+                    &(key("a", named, &list("KeyReference", "#other"))
+                        + &key("inner", named, &list("KeyReference", "#outer"))),
+                    "",
+                ),
+                true,
+            ),
         ] {
             let doc = parsed(&format!(
                 "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\" \

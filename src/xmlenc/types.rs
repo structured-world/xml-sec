@@ -1144,6 +1144,16 @@ impl EncryptedKey {
     pub(super) fn is_unwrapped_by_its_sources(&self) -> bool {
         KeyWrapAlgorithm::from_uri(&self.encryption_method.algorithm).is_ok()
     }
+
+    /// Whether the name this key carries allows it for data whose `ds:KeyName`
+    /// is `key_name`. `CarriedKeyName` identifies the transported key that name
+    /// refers to (XML Encryption 1.1 section 3.5.1) and may be omitted.
+    pub(super) fn carries_key_named(&self, key_name: Option<&str>) -> bool {
+        match (self.carried_key_name.as_deref(), key_name) {
+            (Some(carried), Some(expected)) => carried == expected,
+            _ => true,
+        }
+    }
 }
 
 /// References associated with an `EncryptedKey`.
@@ -1179,15 +1189,10 @@ pub struct EncryptedData {
 }
 
 impl EncryptedData {
-    /// Whether the name `key` carries allows it for this data. `CarriedKeyName`
-    /// identifies the transported key the `ds:KeyName` of the data refers to
-    /// (XML Encryption 1.1 section 3.5.1) and may be omitted. Decryption never
+    /// Whether the name `key` carries allows it for this data. Decryption never
     /// tries a direct source whose name differs.
     pub(super) fn accepts_carried_key_name(&self, key: &EncryptedKey) -> bool {
-        match (key.carried_key_name.as_deref(), self.key_name.as_deref()) {
-            (Some(carried), Some(expected)) => carried == expected,
-            _ => true,
-        }
+        key.carries_key_named(self.key_name.as_deref())
     }
 }
 

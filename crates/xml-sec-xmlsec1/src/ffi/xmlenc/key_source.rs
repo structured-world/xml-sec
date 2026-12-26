@@ -202,29 +202,26 @@ pub(super) unsafe fn octets<'k>(key: *mut XmlSecKey) -> Option<&'k [u8]> {
     }
 }
 
-/// Whether the source the read with `ctx` recorded lets `key` open `target`,
-/// the element being decrypted under `policy`: the core reads the list. A key
-/// that source did not yield, set by the caller or found by its name, is
-/// bound to nothing; one from an element the policy left unread opens
-/// nothing while the policy requires a list to name what a key opens.
+/// Whether the key `source` yielded may open the element the read with `ctx`
+/// is for: the core reads the list. A read passes over a key that may not and
+/// goes on to the next element, as the core goes on to the next key source. A
+/// key from an element the policy left unread opens nothing while the policy
+/// requires a list to name what a key opens; a read for no decryption, and a
+/// key without a source, are bound to nothing.
 ///
 /// # Safety
-/// `ctx` is an initialized context; `key` a key; `target` a live node.
-pub(super) unsafe fn admits(
-    ctx: *const XmlSecKeyInfoCtx,
-    key: *mut XmlSecKey,
-    target: *mut XmlNode,
-    policy: &DecryptionPolicy,
-) -> bool {
-    if policy.reference_list_association != ReferenceListAssociation::Required {
-        return true;
-    }
-    // SAFETY: by the caller's contract; the slot is null or a recorded source.
-    let Some(source) = (unsafe { (*ctx).reserved1.cast::<KeySource>().as_ref() }) else {
+/// `ctx` is an initialized context.
+pub(super) unsafe fn admits(ctx: *const XmlSecKeyInfoCtx, source: Option<&KeySource>) -> bool {
+    // SAFETY: by the caller's contract; the slot is null or a pin.
+    let (pinned, target) = unsafe {
+        let slot = (*ctx).reserved0;
+        (policy::pinned(slot), policy::opens(slot))
+    };
+    let (Some(source), Some(pinned), Some(target)) = (source, pinned, target) else {
         return true;
     };
-    // SAFETY: by the caller's contract.
-    if !unsafe { octets(key) }.is_some_and(|octets| source.yielded(octets)) {
+    let policy: &DecryptionPolicy = &pinned.decryption;
+    if policy.reference_list_association != ReferenceListAssociation::Required {
         return true;
     }
     let references = match source.descriptor.binding() {

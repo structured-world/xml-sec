@@ -1278,7 +1278,12 @@ unsafe fn read_key(ctx: &mut XmlSecEncCtx, here: errors::Here) -> bool {
             run_budget(transforms)
                 .key_candidates
                 .within(pinned.of(side).resources().max_key_candidates),
-        );
+        )
+        .opening(if ctx.operation == OPERATION_DECRYPT {
+            ctx.enc_data_node
+        } else {
+            std::ptr::null_mut()
+        });
         let mngr = (*read).keys_mngr;
         if let Some(get_key) = mngr.as_ref().and_then(|mngr| mngr.get_key) {
             ctx.enc_key = get_key(ctx.key_info_node, read);
@@ -1289,29 +1294,6 @@ unsafe fn read_key(ctx: &mut XmlSecEncCtx, here: errors::Here) -> bool {
             pinned.of(side).resources(),
             here,
         )
-    }
-}
-
-/// Whether the key read for a decryption may open the context's element, an
-/// `EncryptedData` or a wrapped `EncryptedKey`, by the `ReferenceList` of the
-/// key source that yielded it.
-///
-/// # Safety
-/// The context's element nodes were read and its key set.
-unsafe fn key_opens_element(ctx: &mut XmlSecEncCtx, here: errors::Here) -> bool {
-    if ctx.operation != OPERATION_DECRYPT {
-        return true;
-    }
-    // SAFETY: the context's nodes and its own members.
-    unsafe {
-        run_policy(&raw mut ctx.transform_ctx, here).is_some_and(|pinned| {
-            super::key_source::admits(
-                &raw const ctx.key_info_read_ctx,
-                ctx.enc_key,
-                ctx.enc_data_node,
-                &pinned.decryption,
-            )
-        })
     }
 }
 
@@ -1402,7 +1384,6 @@ unsafe fn read_method_and_key(ctx: &mut XmlSecEncCtx, add_base64: bool) -> c_int
         // `xmlSecKeyMatch` is tri-state: only 1 is a match, an error is not.
         if ctx.enc_key.is_null()
             || xmlSecKeyMatch(ctx.enc_key, std::ptr::null(), &raw mut (*read).key_req) != 1
-            || !key_opens_element(ctx, here)
         {
             let method = c_text((*(*ctx.enc_method).id).name).unwrap_or("NULL");
             errors::other(
@@ -1927,14 +1908,15 @@ unsafe fn settle_decryption(
 /// that `DerivedKey`'s `ReferenceList` to a derived key and repeats no
 /// derivation, agreement or decapsulation; any other key, the caller's own
 /// included, is offered only where the core takes a key directly, so it never
-/// stands for a key establishment the `KeyInfo` declares. The `ReferenceList`
-/// of the `EncryptedKey` a recovered key came from was applied where the key
-/// was read (`key_opens_element`).
+/// stands for a key establishment the `KeyInfo` declares.
 ///
-/// A later child whose `ReferenceList` names the data is not read once an
-/// earlier one yielded a key: libxmlsec1 stops there too, and reading the
-/// listed child first would refuse content encrypted under the first key,
-/// which libxmlsec1 decrypts.
+/// A policy that requires a `ReferenceList` to name what its key opens is
+/// applied where the key is read (`key_source::admits`): the read passes over
+/// a key the list withholds and takes the next child's. Under a policy that
+/// only prefers the listed key the first key is taken whatever its list names,
+/// and a later child whose list names the data is not read: libxmlsec1 stops
+/// there too, and reading the listed child first would refuse content
+/// encrypted under the first key, which libxmlsec1 decrypts.
 struct KeyInfoKey {
     key: SymmetricKeyDecryptor,
     source: Option<Descriptor>,

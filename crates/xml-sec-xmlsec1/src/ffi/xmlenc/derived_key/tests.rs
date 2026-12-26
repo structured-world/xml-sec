@@ -237,7 +237,8 @@ fn a_reference_list_binds_the_derived_key_only_under_a_policy_requiring_it() {
     // The ReferenceList lists the data encrypted under the derived key (XML
     // Encryption 1.1 section 3.5.2). libxmlsec1 reads past the list and
     // decrypts whatever it names, and so does the library's own policy; one
-    // that requires the association refuses a list naming other data.
+    // that requires the association passes over a key listed for other data
+    // and takes the next one.
     with_library(|| {
         let plaintext = b"listed";
         let list = |uri: &str| {
@@ -246,8 +247,19 @@ fn a_reference_list_binds_the_derived_key_only_under_a_policy_requiring_it() {
         // SAFETY: the library is initialized; every object is released.
         unsafe {
             let mngr = manager_with_master(c"master");
-            for (uri, required) in [("#data", Some(&plaintext[..])), ("#other", None)] {
-                let doc = encrypted_with_derived(plaintext, &template("master", &list(uri)));
+            let first = template("master", &list("#other"));
+            let listed = template("master", &list("#data"));
+            let (second, _) = listed
+                .split_once("<ds:KeyInfo>")
+                .and_then(|(_, rest)| rest.split_once("</ds:KeyInfo>"))
+                .expect("a KeyInfo");
+            let both = first.replace("</ds:KeyInfo>", &format!("{second}</ds:KeyInfo>"));
+            for (uri, xml, required) in [
+                ("#data", &listed, Some(&plaintext[..])),
+                ("#other", &first, None),
+                ("#other, then #data", &both, Some(&plaintext[..])),
+            ] {
+                let doc = encrypted_with_derived(plaintext, xml);
                 assert_eq!(
                     decrypted(doc, mngr, 0).as_deref(),
                     Some(&plaintext[..]),

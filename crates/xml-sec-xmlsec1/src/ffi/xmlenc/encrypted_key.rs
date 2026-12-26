@@ -18,7 +18,9 @@ use super::super::keyinfo::{
     xmlSecKeyInfoCtxFinalize, xmlSecKeyInfoCtxInitialize,
 };
 use super::super::keyinfo::{next_reference_depth, read_policy};
-use super::super::keys::{XmlSecKey, key_valid, xmlSecKeyAdoptData, xmlSecKeyGetData};
+use super::super::keys::{
+    XmlSecKey, key_valid, xmlSecKeyAdoptData, xmlSecKeyEmpty, xmlSecKeyGetData,
+};
 use super::super::keysdata::{
     XmlSecKeyDataKlass, xmlSecKeyDataBinRead, xmlSecKeyDataBinWrite, xmlSecKeyDataDestroy,
     xmlSecKeyDataDuplicate, xmlSecKeyDataEncryptedKeyGetKlass,
@@ -667,6 +669,10 @@ pub(crate) unsafe extern "C" fn xml_read(
             // for what the element's ReferenceList admits.
             if recovers && !(*key).value.is_null() {
                 let source = key_source::of(ctx, node, key, Descriptor::encrypted_key);
+                if !key_source::admits(ctx, source.as_ref()) {
+                    xmlSecKeyEmpty(key);
+                    return 0;
+                }
                 key_source::record(ctx, source);
             }
             read

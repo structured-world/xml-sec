@@ -290,7 +290,10 @@ use `with_kind(key, SymmetricKeyKind::Des)`; the family is trusted request input
 from an untrusted algorithm URI. Borrowed KEKs use `KekDecryptor::borrowed_with_kind` to retain
 the same family boundary without copying key material. Both families may supply CLI KEKs through `--aes-key:name`,
 `--des-key:name`, or symmetric `--keys-file` entries when the template contains a corresponding
-key-wrap method. Key names identify the wrapping recipient, not the generated content key.
+key-wrap method. Key names identify the wrapping recipient, not the generated content key, wherever
+its `EncryptedKey` stands: in the data, behind a `KeyInfoReference` or `RetrievalMethod`, beside the
+data with a `ReferenceList` naming it, or inside another `EncryptedKey`. `RequestedSymmetricKeys`
+gives an application the same names before it loads any key.
 That typed-input check validates the top-level content `EncryptionMethod` and every embedded key
 method before resolver dispatch, and bounds both encoded and projected decoded `CipherValue`
 sizes. Callers therefore cannot bypass parser structural or allocation limits by constructing the
@@ -323,12 +326,12 @@ recipient of another party yields a wrong key rather than an error, and only the
 For AES-CBC content, which cannot, no such key is tried once the lists allow one: the choice
 between the two would be ambiguous. When no key decrypts, the error is that of the source the lists
 allow, unless that was only that no key is held for it. The order covers the key sources offered to
-the operation: the C library offers one key, from the first `KeyInfo` child that yields one, and reads
-no later child, listed or not. libxmlsec1 does the same, and reading a later listed child first
-would refuse content encrypted under the first key, which libxmlsec1 decrypts. Under `Required` the
-C library refuses that one key when the `ReferenceList` of the `EncryptedKey` or `DerivedKey` it came
-from does not name the `EncryptedData` or wrapped key being decrypted, or when the policy did not let
-that element be read, so its list is unknown. A caller that recovers keys itself applies the same rule
+the operation: under `Preferred` the C library offers one key, from the first `KeyInfo` child that
+yields one, and reads no later child, listed or not. libxmlsec1 does the same, and reading a later
+listed child first would refuse content encrypted under the first key, which libxmlsec1 decrypts.
+Under `Required` the C library passes over the key of an `EncryptedKey` or `DerivedKey` whose
+`ReferenceList` does not name the `EncryptedData` or wrapped key being decrypted, or that the policy
+did not let be read, so its list is unknown, and goes on to the next child. A caller that recovers keys itself applies the same rule
 with `ReferenceList::binding_key_source` and `ReferenceList::admits`, given the ID attributes its
 decryption registers.
 `CarriedKeyName` binds under both values.

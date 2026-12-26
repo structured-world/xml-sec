@@ -9,6 +9,7 @@ use std::ffi::{c_char, c_uint, c_void};
 use std::sync::Arc;
 
 use super::errors::{self, Here};
+use super::tree::XmlNode;
 
 use xml_sec::policy::{
     DecryptionPolicy, EncryptionPolicy, LibxmlsecContextLimits, ResourcePolicy, SigningPolicy,
@@ -319,6 +320,9 @@ struct Operation {
     pinned: Pinned,
     spent: Cell<Spent>,
     key_candidates: Cell<KeyCandidates>,
+    /// The element a `KeyInfo` read finds the decryption key of; null for
+    /// any other read.
+    opens: Cell<*mut XmlNode>,
 }
 
 /// A pin in a context's reserved slot for one call: the outermost call of an
@@ -371,10 +375,24 @@ impl SlotPin {
                 pinned,
                 spent: Cell::new(spent),
                 key_candidates: Cell::new(candidates),
+                opens: Cell::new(std::ptr::null_mut()),
             };
             *slot = Box::into_raw(Box::new(operation)).cast();
         }
         Self { slot, owned: true }
+    }
+
+    /// Makes the read under this pin one for the key that decrypts `target`,
+    /// so it passes over a key the policy keeps from `target`.
+    ///
+    /// # Safety
+    /// `target` is a live node that outlives the pin.
+    pub(crate) unsafe fn opening(self, target: *mut XmlNode) -> Self {
+        // SAFETY: the slot holds a pin while the guard lives.
+        if let Some(operation) = unsafe { (*self.slot).cast::<Operation>().as_ref() } {
+            operation.opens.set(target);
+        }
+        self
     }
 }
 
@@ -409,6 +427,18 @@ pub(crate) unsafe fn release(slot: *mut *mut c_void) {
 pub(crate) unsafe fn pinned<'a>(slot: *mut c_void) -> Option<&'a Pinned> {
     // SAFETY: by the caller's contract.
     unsafe { slot.cast::<Operation>().as_ref() }.map(|operation| &operation.pinned)
+}
+
+/// The element the read pinned in `slot` finds the decryption key of, if it
+/// reads for one.
+///
+/// # Safety
+/// `slot` is null or a pin.
+pub(crate) unsafe fn opens(slot: *mut c_void) -> Option<*mut XmlNode> {
+    // SAFETY: by the caller's contract.
+    unsafe { slot.cast::<Operation>().as_ref() }
+        .map(|operation| operation.opens.get())
+        .filter(|target| !target.is_null())
 }
 
 /// What the operation pinned in `slot` has spent so far, if one is pinned.
