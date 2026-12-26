@@ -49,7 +49,13 @@ encryption; it must not preserve an unexecuted mechanism while wrapping with an
 ordinary AES key. CLI KEM encryption uses a content-key mechanism instead.
 `inspect_encrypted_data_node_with_context` retains an immutable descriptor graph
 and exposes the sole applicable KEM recipient using decryption's `DataReference`,
-`CarriedKeyName` and nested `KeyReference` predicates. When
+`CarriedKeyName` and nested `KeyReference` predicates. The inspection holds no key, so
+the recipient it reports is not the list of what decryption can try. Under
+`ReferenceListAssociation::Preferred` a recipient the lists exclude is selected only when the
+lists allow no KEM recipient at its level; a caller that may hold the key of the excluded one
+decrypts through a resolver that can offer both. A key source of another kind beside it, or a
+missing `CarriedKeyName`, does not hide it, because the holder of a KEM key reaches it. A
+caller that holds a key of another kind uses that key instead of the selected recipient. When
 `requires_document_context()` is false, its `data()` can be reused by `decrypt_data`
 without decoding recipient ciphertexts again. Otherwise decrypt the original XML
 with the same ID registrations to preserve association and `CipherReference`
@@ -271,15 +277,12 @@ integrations; prefer authenticated AES-GCM and RSA-OAEP for new output.
 
 Use `EncryptionRecipient::rsa_pkcs1v15` (or `provider_pkcs1v15`) for RSA-1.5, not
 `rsa_oaep` with altered parameters. `XMLEnc` 1.1 §5.5.1 defines no OAEP children for this method;
-the parser rejects them. Fixed-width recovery retains its padding-validity mask alongside a
-zeroized content-key candidate; invalid padding selects a fallback key derived from the private
-key and the ciphertext, the same on every replay of one ciphertext. Content decryption
-runs before the operation checks that mask, and an invalid recovery can never release plaintext,
-even when CBC padding happens to succeed. This does not authenticate CBC or eliminate its
-chosen-ciphertext risks (`XMLEnc` 1.1 §6.1.2); use CBC only with a separately authenticated boundary.
-`DecryptionKeyResolver` wrappers must forward `resolve_content_keys_with_policy` to preserve
-this state. The low-level byte-returning resolver APIs reject invalid recovery rather than
-exposing fallback key bytes. See [the RSA recovery adaptation](rsa-recovery-patch.md).
+the parser rejects them. Invalid padding yields a substitute key derived from the private key and
+the ciphertext, the same on every replay of one ciphertext. No operation, the byte-returning
+resolver APIs included, can tell it from a recovered key: the work done with the key decides every
+outcome. Content decrypted under a substitute may therefore pass CBC padding and return
+unauthenticated bytes, as under any wrong key (`XMLEnc` 1.1 §6.1.2); use CBC only with a separately
+authenticated boundary. See [the RSA recovery adaptation](rsa-recovery-patch.md).
 `TripleDES` wrapping follows RFC 3217 §§2–3, including its SHA-1 checksum and fixed outer IV;
 it does not reinterpret arbitrary AES key bytes as DES parity-normalized bytes.
 `SymmetricKeyDecryptor::new` and `KekDecryptor::new` bind keys to AES, irrespective of length. For `TripleDES`, explicitly
@@ -287,7 +290,13 @@ use `with_kind(key, SymmetricKeyKind::Des)`; the family is trusted request input
 from an untrusted algorithm URI. Borrowed KEKs use `KekDecryptor::borrowed_with_kind` to retain
 the same family boundary without copying key material. Both families may supply CLI KEKs through `--aes-key:name`,
 `--des-key:name`, or symmetric `--keys-file` entries when the template contains a corresponding
-key-wrap method. Key names identify the wrapping recipient, not the generated content key.
+key-wrap method. Key names identify the wrapping recipient, not the generated content key, wherever
+its `EncryptedKey` stands: in the data, behind a `KeyInfoReference` or `RetrievalMethod`, beside the
+data with a `ReferenceList` naming it, or inside another `EncryptedKey`. `RequestedSymmetricKeys`
+gives an application the same names before it loads any key, and reads no ciphertext for them. Its
+`has_wrapped_key` says that the content key comes wrapped: the CLI then uses a supplied symmetric key
+directly on the data only when the data names its content key, also when the wrapped key's own source
+supplies the wrapping key.
 That typed-input check validates the top-level content `EncryptionMethod` and every embedded key
 method before resolver dispatch, and bounds both encoded and projected decoded `CipherValue`
 sizes. Callers therefore cannot bypass parser structural or allocation limits by constructing the
@@ -308,6 +317,28 @@ requirement. Explicit
 `ReferenceList/DataReference` and `CarriedKeyName`
 metadata restricts an embedded key to the referenced `EncryptedData` or matching `ds:KeyName`.
 Association metadata may be omitted, but an explicit contradiction is skipped rather than tried.
+A `ReferenceList` that names only keys excludes data, and one that names only data excludes keys.
+`DecryptionPolicy::reference_list_association` relaxes that for the `ReferenceList` of an
+`EncryptedKey` or `DerivedKey` alone. `Required`, the default, holds a key to its list, as XML
+Encryption 1.1 sections 3.5.1, 3.5.2 and 3.6 define it: the objects encrypted under the key.
+`Preferred`, which the `XmlSecCompatible` profile and the `xmlsec1` command select because
+libxmlsec1 skips the list, uses a key whose list names only other objects when no key source the
+lists allow yields a key, or when none of the keys they yield decrypts authenticated content,
+whether it fails to authenticate it or its provider cannot run it; at a
+nested key-wrap level, when none of them unwraps the key. A listed RSA PKCS#1 v1.5 or ML-KEM
+recipient of another party yields a wrong key rather than an error, and only the content shows it.
+For AES-CBC content, which cannot, no such key is tried once the lists allow one: the choice
+between the two would be ambiguous. When no key decrypts, the error is that of the source the lists
+allow, unless that was only that no key is held for it. The order covers the key sources offered to
+the operation: under `Preferred` the C library offers one key, from the first `KeyInfo` child that
+yields one, and reads no later child, listed or not. libxmlsec1 does the same, and reading a later
+listed child first would refuse content encrypted under the first key, which libxmlsec1 decrypts.
+Under `Required` the C library passes over the key of an `EncryptedKey` or `DerivedKey` whose
+`ReferenceList` does not name the `EncryptedData` or wrapped key being decrypted, or that the policy
+did not let be read, so its list is unknown, and goes on to the next child. A caller that recovers keys itself applies the same rule
+with `ReferenceList::binding_key_source` and `ReferenceList::admits`, given the ID attributes its
+decryption registers.
+`CarriedKeyName` binds under both values.
 Wrong-width symmetric candidates are discarded before AES-CBC ambiguity checks because they cannot
 reach the selected primitive.
 Unknown key transport and wrap URIs fail closed before an application resolver is invoked.

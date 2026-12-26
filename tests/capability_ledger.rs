@@ -225,15 +225,15 @@ fn complete_surface_categories_are_stable() {
             ("class-id", 1_128),
             ("cli-command", 24),
             ("cli-exit-status", 3),
-            ("cli-option", 82),
+            ("cli-option", 85),
             ("deprecated-api", 40),
             ("enum", 15),
-            ("export-function", 636),
+            ("export-function", 640),
             ("export-variable", 422),
             ("header", 59),
             ("internal-export", 69),
             ("key-format", 11),
-            ("macro", 1_690),
+            ("macro", 1_696),
             ("registry", 15),
             ("struct-layout", 25),
             ("test-family", 29),
@@ -760,8 +760,9 @@ fn c_library_classifications_follow_its_exports() {
     }
     assert!(implemented > 0);
     // Among them the release's per-family context strings, which master
-    // replaced, and the simple keys store's file functions in both forms.
-    assert_eq!(missing, 96);
+    // replaced, the release layouts master changed, and the simple keys
+    // store's file functions in both forms.
+    assert_eq!(missing, 97);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]
@@ -1175,7 +1176,7 @@ fn default_policies_admit(uri: &str) -> Option<bool> {
 
 /// Every item the ledger classifies profile-only.
 #[cfg(feature = "xmldsig")]
-const PROFILE_ONLY_ITEMS: [&str; 47] = [
+const PROFILE_ONLY_ITEMS: [&str; 50] = [
     "xmlSecHrefRelationship",
     "xmlSecHrefDsaSha1",
     "xmlSecHrefEcdsaSha1",
@@ -1225,6 +1226,9 @@ const PROFILE_ONLY_ITEMS: [&str; 47] = [
     "--des-key",
     // libxmlsec1 limits the command maps onto the profile's resources.
     "--max-key-info-children",
+    "--max-references",
+    "--max-transforms",
+    "--max-x509-data-children",
     "--xpath-ops-limit",
     "--uri-read-bytes-limit",
 ];
@@ -1941,6 +1945,9 @@ fn assert_cli_option_outcomes(
 ) {
     let resource_limits = BTreeSet::from([
         "max-key-info-children",
+        "max-references",
+        "max-transforms",
+        "max-x509-data-children",
         "xpath-ops-limit",
         "uri-read-bytes-limit",
     ]);

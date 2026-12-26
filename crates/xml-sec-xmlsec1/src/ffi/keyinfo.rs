@@ -304,11 +304,6 @@ const USAGE_KEY_VALUE_NODE_READ: c_uint = 0x00004;
 /// `xmlSecKeyDataUsageKeyValueNodeWrite`.
 const USAGE_KEY_VALUE_NODE_WRITE: c_uint = 0x00008;
 use errors::R_INVALID_KEY_DATA;
-/// The documented initial `maxKeyInfoChildren` of the libxmlsec1 ABI
-/// (`keyinfo.h`), a caller-owned context field like the reference levels
-/// above it. It is not a policy default: a read takes the smaller of it and
-/// the pinned policy's `max_key_info_children`, so it never widens the policy.
-const MAX_KEY_INFO_CHILDREN_DEFAULT: usize = 10;
 
 /// `xmlSecKeyInfoCtx`, with the `XMLEnc` and X.509 members of a build that
 /// has both.
@@ -330,6 +325,7 @@ pub(crate) struct XmlSecKeyInfoCtx {
     pub(crate) max_encrypted_key_level: c_int,
     pub(crate) certs_verification_time: libc::time_t,
     pub(crate) certs_verification_depth: c_int,
+    pub(crate) max_x509_data_children: usize,
     pub(crate) cur_retrieval_method_level: c_int,
     pub(crate) cur_key_info_reference_level: c_int,
     pub(crate) cur_encrypted_key_level: c_int,
@@ -431,13 +427,11 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoNodeRead(
             // the context's `maxKeyInfoChildren`, unless zero (no limit of
             // its own), can only narrow it.
             let pinned = policy::pinned((*ctx).reserved0).expect("the read holds its pin");
-            let mut maximum = pinned
-                .of(references::read_side(ctx))
-                .resources()
-                .max_key_info_children;
-            if (*ctx).max_key_info_children != 0 {
-                maximum = maximum.min((*ctx).max_key_info_children);
-            }
+            let mut resources = pinned.of(references::read_side(ctx)).resources().clone();
+            policy::narrow(
+                &mut resources.max_key_info_children,
+                (*ctx).max_key_info_children,
+            );
             let mut cur = xmlSecGetNextElementNode(nodes::first_child(key_info_node));
             let mut children = 0_usize;
             while !cur.is_null() {
@@ -456,13 +450,12 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoNodeRead(
                 // Every child the read reaches counts, known or not.
                 // Bounded by the document's element count, which fits usize.
                 children += 1;
-                if children > maximum {
-                    errors::report(
+                if let Err(violation) = resources.validate_key_info_children(children) {
+                    errors::count_refused(
                         here,
-                        c"KeyInfo".as_ptr(),
-                        std::ptr::null(),
+                        c"KeyInfo",
                         errors::R_MAX_KEYINFO_CHILDREN,
-                        &format!("cur={children};max={maximum}"),
+                        &violation,
                     );
                     return -1;
                 }
@@ -639,7 +632,9 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxInitialize(
             context.keys_mngr = keys_mngr;
             context.flags = FLAGS_DEFAULT;
             context.base64_line_size = xmlSecBase64GetDefaultLineSize();
-            context.max_key_info_children = MAX_KEY_INFO_CHILDREN_DEFAULT;
+            let limits = policy::CONTEXT_LIMITS;
+            let reference_levels = c_int::from(limits.key_reference_levels);
+            context.max_key_info_children = limits.key_info_children;
             if xmlSecPtrListInitialize(
                 &raw mut context.enabled_key_data,
                 xmlSecKeyDataIdListGetKlass(),
@@ -648,7 +643,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxInitialize(
                 errors::internal(here, std::ptr::null(), c"xmlSecPtrListInitialize");
                 return -1;
             }
-            context.max_retrieval_method_level = 1;
+            context.max_retrieval_method_level = reference_levels;
             if xmlSecTransformCtxInitialize(&raw mut context.retrieval_method_ctx) < 0 {
                 errors::internal(
                     here,
@@ -657,7 +652,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxInitialize(
                 );
                 return -1;
             }
-            context.max_key_info_reference_level = 1;
+            context.max_key_info_reference_level = reference_levels;
             if xmlSecTransformCtxInitialize(&raw mut context.key_info_reference_ctx) < 0 {
                 errors::internal(
                     here,
@@ -666,8 +661,9 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxInitialize(
                 );
                 return -1;
             }
-            context.max_encrypted_key_level = 1;
-            context.certs_verification_depth = 9;
+            context.max_encrypted_key_level = reference_levels;
+            context.certs_verification_depth = c_int::from(limits.certificate_chain_depth);
+            context.max_x509_data_children = limits.x509_data_children;
             if xmlSecKeyReqInitialize(&raw mut context.key_req) < 0 {
                 errors::internal(here, std::ptr::null(), c"xmlSecKeyReqInitialize");
                 return -1;
@@ -818,6 +814,7 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxCopyUserPref(
             to.max_encrypted_key_level = from.max_encrypted_key_level;
             to.certs_verification_time = from.certs_verification_time;
             to.certs_verification_depth = from.certs_verification_depth;
+            to.max_x509_data_children = from.max_x509_data_children;
         }
         0
     })
@@ -865,6 +862,15 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxDebugDump(
             } else {
                 write_stream(output, "== enabled key data: all\n");
             }
+            write_stream(
+                output,
+                &format!(
+                    "== maxKeyInfoChildren: {}\n== maxX509DataChildren: {}\n== certsVerificationDepth: {}\n",
+                    context.max_key_info_children,
+                    context.max_x509_data_children,
+                    context.certs_verification_depth
+                ),
+            );
             write_stream(
                 output,
                 &format!(
@@ -938,6 +944,15 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxDebugXmlDump(
             } else {
                 write_stream(output, "<EnabledKeyData>all</EnabledKeyData>\n");
             }
+            write_stream(
+                output,
+                &format!(
+                    "<MaxKeyInfoChildren>{}</MaxKeyInfoChildren>\n<MaxX509DataChildren>{}</MaxX509DataChildren>\n<CertsVerificationDepth>{}</CertsVerificationDepth>\n",
+                    context.max_key_info_children,
+                    context.max_x509_data_children,
+                    context.certs_verification_depth
+                ),
+            );
             let levels = |cur: c_int, max: c_int| format!("cur=\"{cur}\" max=\"{max}\"");
             write_stream(
                 output,

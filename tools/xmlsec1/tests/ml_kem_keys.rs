@@ -2471,6 +2471,107 @@ fn cli_skips_unrelated_nested_recipients(
     }
 }
 
+/// Nothing unwraps a key of an unknown method, so the KEM recipient nested in
+/// it is no second recipient beside the usable one.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn cli_skips_a_recipient_below_an_unsupported_method(
+    xml: &str,
+    input: &std::path::Path,
+    key: &std::path::Path,
+) {
+    let key_start = xml.find("<x:EncryptedKey>").unwrap();
+    let unusable = xml[key_start..xml.rfind("</x:EncryptedKey>").unwrap()].replacen(
+        "http://www.w3.org/2001/04/xmlenc#kw-aes256",
+        "urn:unsupported:wrap",
+        1,
+    );
+    std::fs::write(
+        input,
+        format!(
+            "{}{unusable}</x:EncryptedKey>{}",
+            &xml[..key_start],
+            &xml[key_start..]
+        ),
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_xmlsec1"))
+        .args(["decrypt", "--pkcs8-der"])
+        .arg(key)
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"nested KEM plaintext");
+}
+
+/// A lone KEM recipient whose list names other data is selected, as
+/// libxmlsec1 skips the list. Where the data names its content key, an
+/// explicit key of that name decrypts without that recipient; without a name
+/// a symmetric key is refused for what the recipient needs.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn cli_uses_an_unlisted_nested_recipient(
+    xml: &str,
+    directory: &std::path::Path,
+    key: &std::path::Path,
+    content_key: &[u8],
+) {
+    let close = xml.rfind("</x:EncryptedKey>").unwrap();
+    let list = "<x:ReferenceList><x:DataReference URI=\"#other\"/></x:ReferenceList>";
+    let unnamed = format!("{}{list}{}", &xml[..close], &xml[close..]);
+    let named = format!(
+        "{}{list}<x:CarriedKeyName>session</x:CarriedKeyName>{}",
+        &xml[..close],
+        &xml[close..]
+    )
+    .replacen(
+        "<d:KeyInfo>",
+        "<d:KeyInfo><d:KeyName>session</d:KeyName>",
+        1,
+    );
+    let content = directory.join("content.bin");
+    std::fs::write(&content, content_key).unwrap();
+    let wrong = directory.join("wrong.bin");
+    std::fs::write(&wrong, vec![0; content_key.len()]).unwrap();
+    let input = directory.join("unlisted.xml");
+    for (document, option, key, refusal) in [
+        (&unnamed, "--pkcs8-der", key, None),
+        (&named, "--pkcs8-der", key, None),
+        (&named, "--aes-key:session", content.as_path(), None),
+        (
+            &named,
+            "--aes-key:session",
+            wrong.as_path(),
+            Some("XML encryption operation failed"),
+        ),
+        (
+            &unnamed,
+            "--aes-key",
+            content.as_path(),
+            Some("requires a recipient private key, not --aes-key"),
+        ),
+    ] {
+        std::fs::write(&input, document).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_xmlsec1"))
+            .args(["decrypt", option])
+            .arg(key)
+            .arg(&input)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(refusal) = refusal {
+            assert!(!output.status.success(), "{option}");
+            assert!(stderr.contains(refusal), "{option}: {stderr}");
+        } else {
+            assert!(output.status.success(), "{option}: {stderr}");
+            assert_eq!(output.stdout, b"nested KEM plaintext");
+        }
+    }
+}
+
 /// The executable must select the recipient inside `EncryptedKey` as well,
 /// rather than assuming every private recipient is RSA.
 #[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
@@ -2505,6 +2606,8 @@ fn cli_selects_nested_kem_recipient(
     );
     assert_eq!(output.stdout, b"nested KEM plaintext");
     cli_skips_unrelated_nested_recipients(xml, &input, &key);
+    cli_skips_a_recipient_below_an_unsupported_method(xml, &input, &key);
+    cli_uses_an_unlisted_nested_recipient(xml, directory.path(), &key, content_key);
 }
 
 #[cfg(feature = "xmlenc")]
@@ -2610,6 +2713,1210 @@ fn nested_kem_wrap_recovery_shares_the_operation_budget() {
         private.algorithm()
     );
     assert!(inspection.requires_document_context());
+}
+
+/// `EncryptedKey` recipients of one content key, for documents that mix the
+/// kinds of key a recipient may hold.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+struct MixedRecipients {
+    content_key: [u8; 32],
+    wrapping_key: [u8; 32],
+    ciphertext: String,
+    /// Transported to the RSA fixture key.
+    rsa: String,
+    /// Wrapped with `wrapping_key`.
+    wrapped: String,
+    /// Wrapped with a key encapsulated for the ML-KEM key.
+    encapsulated: String,
+    /// The encapsulation alone; its secret is the key of `direct_ciphertext`.
+    direct: String,
+    direct_ciphertext: String,
+}
+
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+impl MixedRecipients {
+    fn new(recipient: &RustCryptoMlKemPrivateKey) -> Self {
+        use xml_sec::xmlenc::{DataEncryptionAlgorithm, KeyWrapAlgorithm, RsaOaepParameters};
+        let (content_key, wrapping_key) = ([9; 32], [5; 32]);
+        let encode = |bytes: &[u8]| {
+            structured_base64::STANDARD
+                .encode(bytes)
+                .expect("test encoding")
+        };
+        let wrap = |kek: &[u8]| {
+            RustCryptoProvider
+                .wrap_key(KeyWrapAlgorithm::AesKw256, kek, &content_key)
+                .expect("AES key wrap")
+        };
+        let key = |method: &str, info: &str, value: &[u8]| {
+            format!(
+                "<x:EncryptedKey><x:EncryptionMethod Algorithm=\"{method}\"/>{info}<x:CipherData><x:CipherValue>{}</x:CipherValue></x:CipherData>",
+                encode(value)
+            )
+        };
+        let public = pem::parse(
+            std::fs::read(fixture_path("keys/rsa/rsa-2048-pubkey.pem")).expect("RSA public key"),
+        )
+        .expect("PEM public key");
+        let transport = xml_sec::provider::RustCryptoRsaPublicKey::from_spki_der(public.contents())
+            .expect("RSA SPKI");
+        let transported = RustCryptoProvider
+            .transport_key(&transport, &RsaOaepParameters::legacy(), &content_key)
+            .expect("RSA-OAEP transport");
+        let secret = RustCryptoProvider
+            .encapsulate_key(&recipient.public_key())
+            .expect("ML-KEM encapsulation");
+        let direct = key(recipient.algorithm().uri(), "", &secret.ciphertext);
+        let mechanism = format!("<d:KeyInfo>{direct}</x:EncryptedKey></d:KeyInfo>");
+        let kw = KeyWrapAlgorithm::AesKw256.uri();
+        let encrypt = |key: &[u8]| {
+            encode(
+                &RustCryptoProvider
+                    .encrypt_data(DataEncryptionAlgorithm::Aes256Gcm, key, b"mixed recipients")
+                    .expect("content encryption"),
+            )
+        };
+        Self {
+            content_key,
+            wrapping_key,
+            ciphertext: encrypt(&content_key),
+            direct_ciphertext: encrypt(secret.shared_secret.as_slice()),
+            direct,
+            rsa: key(
+                "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p",
+                "",
+                &transported,
+            ),
+            wrapped: key(kw, "", &wrap(&wrapping_key)),
+            encapsulated: key(kw, &mechanism, &wrap(secret.shared_secret.as_slice())),
+        }
+    }
+
+    /// The recipient with the `KeyName` of the key that serves `method`, its
+    /// own or that of the encapsulation inside it.
+    fn named(recipient: &str, method: &str, name: &str) -> String {
+        let method = format!("{method}\"/>");
+        assert!(recipient.contains(&method), "the recipient has the method");
+        let info = format!("{method}<d:KeyInfo><d:KeyName>{name}</d:KeyName></d:KeyInfo>");
+        recipient.replacen(&method, &info, 1)
+    }
+
+    /// One recipient, closed after the `ReferenceList` naming `target`.
+    fn listed(recipient: &str, target: Option<&str>) -> String {
+        let list = target.map_or_else(String::new, |target| {
+            format!("<x:ReferenceList><x:DataReference URI=\"#{target}\"/></x:ReferenceList>")
+        });
+        format!("{recipient}{list}</x:EncryptedKey>")
+    }
+
+    /// The document whose data has this `KeyInfo` content.
+    fn document(&self, key_info: &str) -> String {
+        format!(
+            "<x:EncryptedData xmlns:x=\"http://www.w3.org/2001/04/xmlenc#\" xmlns:d=\"http://www.w3.org/2000/09/xmldsig#\" Id=\"data\"><x:EncryptionMethod Algorithm=\"http://www.w3.org/2009/xmlenc11#aes256-gcm\"/><d:KeyInfo>{key_info}</d:KeyInfo><x:CipherData><x:CipherValue>{}</x:CipherValue></x:CipherData></x:EncryptedData>",
+            self.ciphertext
+        )
+    }
+}
+
+/// Run the command on a [`MixedRecipients`] document; what it reported unless
+/// it wrote the plaintext.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn decrypt_mixed_recipients(
+    keys: &[(&str, &std::ffi::OsStr)],
+    input: &std::ffi::OsStr,
+) -> Result<(), String> {
+    let plaintext = run_decrypt(keys, input)?;
+    if plaintext == b"mixed recipients" {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&plaintext).into_owned())
+}
+
+/// The ML-KEM key as a PKCS#8 file for `--pkcs8-der`.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn write_recipient_key(
+    directory: &tempfile::TempDir,
+    private: &RustCryptoMlKemPrivateKey,
+) -> std::path::PathBuf {
+    let path = directory.path().join("recipient.der");
+    let der = private
+        .to_pkcs8_der(MlKemPrivateKeyEncoding::Seed)
+        .expect("ML-KEM PKCS#8");
+    std::fs::write(&path, der.as_bytes()).expect("test file");
+    path
+}
+
+/// What `decrypt` wrote, or what it reported when it failed.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn run_decrypt(
+    keys: &[(&str, &std::ffi::OsStr)],
+    input: &std::ffi::OsStr,
+) -> Result<Vec<u8>, String> {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_xmlsec1"));
+    command.arg("decrypt");
+    for (option, key) in keys {
+        command.arg(option).arg(key);
+    }
+    let output = command
+        .arg(input)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    Err(String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+/// The key the caller supplies decides which recipient the command uses. A
+/// listed recipient of another kind yields it no key, so the recipient the
+/// lists exclude is tried, as the library does; and an ML-KEM recipient beside
+/// the caller's own never keeps an RSA or symmetric key from being used.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_uses_the_recipient_of_the_supplied_key() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let write = |name: &str, bytes: &[u8]| {
+        let path = directory.path().join(name);
+        std::fs::write(&path, bytes).expect("test file");
+        path.into_os_string()
+    };
+    let kem_key = write(
+        "recipient.der",
+        private
+            .to_pkcs8_der(MlKemPrivateKeyEncoding::Seed)
+            .expect("ML-KEM PKCS#8")
+            .as_bytes(),
+    );
+    let content_key = write("content.bin", &keys.content_key);
+    let wrapping_key = write("wrapping.bin", &keys.wrapping_key);
+    let store = write(
+        "keys.xml",
+        format!(
+            "<Keys xmlns=\"http://www.aleksey.com/xmlsec/2002\"><d:KeyInfo xmlns:d=\"http://www.w3.org/2000/09/xmldsig#\"><d:KeyName>session</d:KeyName><d:KeyValue><AESKeyValue>{}</AESKeyValue></d:KeyValue></d:KeyInfo></Keys>",
+            structured_base64::STANDARD
+                .encode(&keys.content_key)
+                .expect("test encoding")
+        )
+        .as_bytes(),
+    );
+    let rsa_key = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let mut rsa_with_certificate = rsa_key.clone();
+    rsa_with_certificate.push(",");
+    rsa_with_certificate.push(fixture_path("keys/rsa/rsa-2048-cert.pem"));
+
+    let listed = |key: &str| MixedRecipients::listed(key, Some("data"));
+    let excluded = |key: &str| MixedRecipients::listed(key, Some("other"));
+    let unlisted = |key: &str| MixedRecipients::listed(key, None);
+    let name = "<d:KeyName>session</d:KeyName>";
+    let rsa_first = format!("{}{}", listed(&keys.rsa), excluded(&keys.encapsulated));
+    let rsa_and_two = format!("{rsa_first}{}", excluded(&keys.encapsulated));
+    let both = format!("{}{}", unlisted(&keys.encapsulated), unlisted(&keys.rsa));
+    let wrap_first = format!("{}{}", listed(&keys.wrapped), excluded(&keys.encapsulated));
+    let named = format!("{name}{}", excluded(&keys.encapsulated));
+    let mut failures = Vec::new();
+    for (case, key_info, option, key) in [
+        (
+            "listed RSA, ML-KEM key",
+            &rsa_first,
+            "--pkcs8-der",
+            &kem_key,
+        ),
+        ("listed RSA, RSA key", &rsa_first, "--privkey-pem", &rsa_key),
+        (
+            "listed RSA, RSA key and certificate",
+            &rsa_first,
+            "--privkey-pem",
+            &rsa_with_certificate,
+        ),
+        (
+            "listed RSA, two excluded ML-KEM, RSA key",
+            &rsa_and_two,
+            "--privkey-pem",
+            &rsa_key,
+        ),
+        ("no lists, ML-KEM key", &both, "--pkcs8-der", &kem_key),
+        (
+            "no lists, named ML-KEM key",
+            &both,
+            "--pkcs8-der:mine",
+            &kem_key,
+        ),
+        ("no lists, RSA key", &both, "--privkey-pem", &rsa_key),
+        (
+            "listed wrap, ML-KEM key",
+            &wrap_first,
+            "--pkcs8-der",
+            &kem_key,
+        ),
+        (
+            "listed wrap, AES key",
+            &wrap_first,
+            "--aes-key",
+            &wrapping_key,
+        ),
+        ("named data, ML-KEM key", &named, "--pkcs8-der", &kem_key),
+        (
+            "named data, AES key",
+            &named,
+            "--aes-key:session",
+            &content_key,
+        ),
+        ("named data, key store", &named, "--keys-file", &store),
+    ] {
+        let input = write("mixed.xml", keys.document(key_info).as_bytes());
+        if let Err(error) = decrypt_mixed_recipients(&[(option, key)], &input) {
+            failures.push(format!("{case}: {error}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// RSA and ML-KEM private keys supplied together are each kept for the
+/// recipients of their kind: an RSA recipient's name does not drop the key an
+/// ML-KEM recipient asks for, and keys of two kinds may share a name.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_keeps_supplied_keys_of_both_kinds() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = write_recipient_key(&directory, &private);
+    let input = directory.path().join("mixed.xml");
+    let (kem, input) = (kem.as_os_str(), input.as_os_str());
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let other_rsa = fixture_path("keys/rsa/rsa-4096-key.pem").into_os_string();
+    let (rsa, other_rsa) = (rsa.as_os_str(), other_rsa.as_os_str());
+
+    // The name goes behind the method the key of that kind serves.
+    let recipients = |rsa_name: Option<&str>, kem_name: Option<&str>| {
+        let named = |key: &str, method: &str, name: Option<&str>| {
+            let key = name.map_or_else(
+                || key.to_owned(),
+                |name| MixedRecipients::named(key, method, name),
+            );
+            MixedRecipients::listed(&key, None)
+        };
+        keys.document(&format!(
+            "{}{}",
+            named(&keys.rsa, "rsa-oaep-mgf1p", rsa_name),
+            named(&keys.encapsulated, "ml-kem-768", kem_name)
+        ))
+    };
+    let mut failures = Vec::new();
+    for (case, document, supplied) in [
+        (
+            "names, unusable RSA key",
+            recipients(Some("rsa"), Some("kem")),
+            [("--privkey-pem:rsa", other_rsa), ("--pkcs8-der:kem", kem)],
+        ),
+        (
+            "names, both usable",
+            recipients(Some("rsa"), Some("kem")),
+            [("--privkey-pem:rsa", rsa), ("--pkcs8-der:kem", kem)],
+        ),
+        (
+            "unnamed ML-KEM recipient, unusable RSA key",
+            recipients(Some("rsa"), None),
+            [("--privkey-pem:rsa", other_rsa), ("--pkcs8-der:kem", kem)],
+        ),
+        (
+            "one name for both kinds",
+            recipients(Some("shared"), Some("shared")),
+            [
+                ("--privkey-pem:shared", other_rsa),
+                ("--pkcs8-der:shared", kem),
+            ],
+        ),
+        (
+            "no names",
+            recipients(None, None),
+            [("--privkey-pem", other_rsa), ("--pkcs8-der", kem)],
+        ),
+    ] {
+        std::fs::write(input, document).expect("test file");
+        if let Err(error) = decrypt_mixed_recipients(&supplied, input) {
+            failures.push(format!("{case}: {error}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    // A key neither recipient names is still refused.
+    std::fs::write(input, recipients(Some("rsa"), Some("kem"))).expect("test file");
+    let refused = decrypt_mixed_recipients(&[("--pkcs8-der:other", kem)], input);
+    assert!(refused.is_err(), "no recipient names the key");
+}
+
+/// Only the recipients of the selected data decide which supplied keys are
+/// loaded: another object's ML-KEM recipient does not make the command read a
+/// key the selected data has no use for, while a recipient the data refers to
+/// elsewhere in the document still gets its key.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_loads_keys_for_the_recipients_of_the_selected_data() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = write_recipient_key(&directory, &private);
+    let missing = directory.path().join("missing.der");
+    let input = directory.path().join("objects.xml");
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let other_rsa = fixture_path("keys/rsa/rsa-4096-key.pem").into_os_string();
+
+    let named = |key: &str, method: &str, name: &str| {
+        MixedRecipients::listed(&MixedRecipients::named(key, method, name), None)
+    };
+    let rsa_recipient = named(&keys.rsa, "rsa-oaep-mgf1p", "rsa");
+    let kem_recipient = named(&keys.encapsulated, "ml-kem-768", "kem").replacen(
+        "<x:EncryptedKey>",
+        "<x:EncryptedKey Id=\"shared\">",
+        1,
+    );
+    let other = keys
+        .document(&kem_recipient)
+        .replacen("Id=\"data\"", "Id=\"other\"", 1);
+    let reference = "<d:RetrievalMethod URI=\"#shared\" Type=\"http://www.w3.org/2001/04/xmlenc#EncryptedKey\"/>";
+    let mut failures = Vec::new();
+    for (case, key_info, rsa, kem) in [
+        (
+            "another object's ML-KEM recipient",
+            rsa_recipient.clone(),
+            &rsa,
+            missing.as_os_str(),
+        ),
+        (
+            "referenced ML-KEM recipient",
+            format!("{rsa_recipient}{reference}"),
+            &other_rsa,
+            kem.as_os_str(),
+        ),
+    ] {
+        let selected = keys.document(&key_info).replacen(
+            "Id=\"data\"",
+            "Id=\"data\" Type=\"http://www.w3.org/2001/04/xmlenc#Content\"",
+            1,
+        );
+        std::fs::write(&input, format!("<objects>{selected}{other}</objects>")).expect("test file");
+        let supplied = [
+            ("--node-id", std::ffi::OsStr::new("data")),
+            ("--privkey-pem:rsa", rsa.as_os_str()),
+            ("--pkcs8-der:kem", kem),
+        ];
+        match run_decrypt(&supplied, input.as_os_str()) {
+            Ok(output) => {
+                let output = String::from_utf8(output).expect("UTF-8 document");
+                assert!(
+                    output.contains("<objects>mixed recipients<x:EncryptedData"),
+                    "{case}: {output}"
+                );
+            }
+            Err(error) => failures.push(format!("{case}: {error}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Every private-key recipient of the selected data is tried with the keys of
+/// its kind, in the library's order: a recipient the caller holds no key for
+/// does not hide another one, wherever the document keeps them.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_tries_every_recipient_of_the_selected_data() {
+    let [private, absent] = [7, 8].map(|seed| {
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[seed; 64])
+            .expect("ML-KEM key")
+    });
+    let keys = MixedRecipients::new(&private);
+    // Both helpers transport the same content key.
+    let absent = MixedRecipients::new(&absent).encapsulated;
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = write_recipient_key(&directory, &private);
+    let input = directory.path().join("objects.xml");
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let other_rsa = fixture_path("keys/rsa/rsa-4096-key.pem").into_os_string();
+    let (kem, rsa, other_rsa) = (kem.as_os_str(), rsa.as_os_str(), other_rsa.as_os_str());
+
+    let named = |key: &str, method: &str, name: &str| {
+        MixedRecipients::listed(&MixedRecipients::named(key, method, name), None)
+    };
+    let alice = named(&keys.encapsulated, "ml-kem-768", "alice");
+    let shared_rsa = named(&keys.rsa, "rsa-oaep-mgf1p", "rsa").replacen(
+        "<x:EncryptedKey>",
+        "<x:EncryptedKey Id=\"shared\">",
+        1,
+    );
+    let other = keys
+        .document(&shared_rsa)
+        .replacen("Id=\"data\"", "Id=\"other\"", 1);
+    let reference = "<d:RetrievalMethod URI=\"#shared\" Type=\"http://www.w3.org/2001/04/xmlenc#EncryptedKey\"/>";
+    let listed = |key: &str, name: &str, target: &str| {
+        let key = MixedRecipients::named(key, "ml-kem-768", name);
+        MixedRecipients::listed(&key, Some(target))
+    };
+    let listed_first = format!(
+        "{}{}",
+        listed(&absent, "absent", "data"),
+        listed(&keys.encapsulated, "alice", "other")
+    );
+    let unnamed_kem = format!(
+        "{}{}",
+        named(&keys.rsa, "rsa-oaep-mgf1p", "rsa"),
+        MixedRecipients::listed(&keys.encapsulated, None)
+    );
+    let direct = named(&keys.direct, "ml-kem-768", "alice");
+    let decrypted = "<objects>mixed recipients<";
+    let mut failures = Vec::new();
+    for (case, key_info, other, supplied, expected) in [
+        (
+            "another object's RSA recipient, RSA key first",
+            direct.clone(),
+            other.as_str(),
+            vec![("--privkey-pem", other_rsa), ("--pkcs8-der:alice", kem)],
+            decrypted,
+        ),
+        (
+            "another object's RSA recipient, ML-KEM key first",
+            direct.clone(),
+            other.as_str(),
+            vec![("--pkcs8-der:alice", kem), ("--privkey-pem", other_rsa)],
+            decrypted,
+        ),
+        (
+            "referenced RSA recipient",
+            format!("{alice}{reference}"),
+            other.as_str(),
+            vec![("--privkey-pem:rsa", rsa)],
+            decrypted,
+        ),
+        (
+            "listed ML-KEM recipient without its key",
+            listed_first,
+            "",
+            vec![("--pkcs8-der:alice", kem)],
+            decrypted,
+        ),
+        (
+            "two RSA keys of one name",
+            unnamed_kem,
+            other.as_str(),
+            vec![("--privkey-pem:rsa", rsa), ("--privkey-pem:rsa", other_rsa)],
+            "multiple RSA private key inputs match the same template recipient identity",
+        ),
+    ] {
+        let mut selected = keys.document(&key_info);
+        if key_info == direct {
+            selected = selected.replacen(&keys.ciphertext, &keys.direct_ciphertext, 1);
+        }
+        let output = decrypt_beside(&input, &selected, other, supplied);
+        if !output.contains(expected) {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A symmetric key opens a recipient the data only refers to, although ML-KEM
+/// recipients stand in the data itself; a wrapped key whose own wrapping key
+/// comes from a referenced encapsulation still asks for the private key.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_uses_a_symmetric_key_for_a_referenced_recipient() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let input = directory.path().join("objects.xml");
+    let wrapping_key = directory.path().join("wrapping.bin");
+    std::fs::write(&wrapping_key, keys.wrapping_key).expect("test file");
+
+    let namespaces = "xmlns:x=\"http://www.w3.org/2001/04/xmlenc#\" xmlns:d=\"http://www.w3.org/2000/09/xmldsig#\"";
+    let key_info =
+        |content: &str| format!("<d:KeyInfo {namespaces} Id=\"shared\">{content}</d:KeyInfo>");
+    let reference =
+        "<i:KeyInfoReference xmlns:i=\"http://www.w3.org/2009/xmldsig11#\" URI=\"#shared\"/>";
+    let retrieval = "<d:RetrievalMethod URI=\"#shared\" Type=\"http://www.w3.org/2001/04/xmlenc#EncryptedKey\"/>";
+    let wrapped = MixedRecipients::listed(&keys.wrapped, Some("data"));
+    let kem = MixedRecipients::listed(&keys.encapsulated, Some("other"));
+    let mechanism = format!("{}</x:EncryptedKey>", keys.direct);
+    assert!(keys.encapsulated.contains(&mechanism), "the wrap holds it");
+    let wrapped_by_reference = MixedRecipients::listed(
+        &keys.encapsulated.replacen(&mechanism, reference, 1),
+        Some("data"),
+    );
+    let decrypted = "<objects>mixed recipients<";
+    let private_key_needed = "requires a recipient private key, not --aes-key";
+    let mut failures = Vec::new();
+    for (case, selected, other, expected) in [
+        (
+            "KeyInfoReference",
+            format!("{reference}{kem}"),
+            key_info(&wrapped),
+            decrypted,
+        ),
+        (
+            "RetrievalMethod",
+            format!("{retrieval}{kem}"),
+            wrapped.replacen(
+                "<x:EncryptedKey>",
+                &format!("<x:EncryptedKey {namespaces} Id=\"shared\">"),
+                1,
+            ),
+            decrypted,
+        ),
+        (
+            "two ML-KEM recipients",
+            format!("{reference}{kem}{kem}"),
+            key_info(&wrapped),
+            decrypted,
+        ),
+        (
+            "only a referenced ML-KEM recipient",
+            reference.to_owned(),
+            key_info(&kem),
+            private_key_needed,
+        ),
+        (
+            "a wrapped key under a referenced encapsulation",
+            wrapped_by_reference,
+            key_info(&mechanism),
+            private_key_needed,
+        ),
+    ] {
+        let output = decrypt_beside(
+            &input,
+            &keys.document(&selected),
+            &other,
+            [("--aes-key", wrapping_key.as_os_str())],
+        );
+        if !output.contains(expected) {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Refers to the key of [`shared_key`].
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+const SHARED_KEY_REFERENCE: &str =
+    "<i:KeyInfoReference xmlns:i=\"http://www.w3.org/2009/xmldsig11#\" URI=\"#shared\"/>";
+
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+const KEY_NAMESPACES: &str =
+    "xmlns:x=\"http://www.w3.org/2001/04/xmlenc#\" xmlns:d=\"http://www.w3.org/2000/09/xmldsig#\"";
+
+/// A `KeyInfo` beside the data, with the wrapped `key` for it.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn shared_key(key: &str) -> String {
+    let key = MixedRecipients::listed(key, Some("data"));
+    format!("<d:KeyInfo {KEY_NAMESPACES} Id=\"shared\">{key}</d:KeyInfo>")
+}
+
+/// The wrapped `key` beside the data, bound to it only by its `ReferenceList`.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn detached_key(key: &str) -> String {
+    MixedRecipients::listed(key, Some("data")).replacen(
+        "<x:EncryptedKey>",
+        &format!("<x:EncryptedKey {KEY_NAMESPACES}>"),
+        1,
+    )
+}
+
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn encode_base64(bytes: &[u8]) -> String {
+    structured_base64::STANDARD
+        .encode(bytes)
+        .expect("test encoding")
+}
+
+/// A symmetric key is never offered as the content key of data that asks for a
+/// wrapping key, wherever the wrapped key stands and whether or not an ML-KEM
+/// recipient stands beside it. CBC content shows it: without authentication
+/// two candidate keys are ambiguous.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_offers_a_wrapping_key_only_for_wrapped_keys() {
+    use xml_sec::xmlenc::DataEncryptionAlgorithm;
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let input = directory.path().join("objects.xml");
+    let wrapping_key = directory.path().join("wrapping.bin");
+    std::fs::write(&wrapping_key, keys.wrapping_key).expect("test file");
+    let content = RustCryptoProvider
+        .encrypt_data(
+            DataEncryptionAlgorithm::Aes256Cbc,
+            &keys.content_key,
+            b"mixed recipients",
+        )
+        .expect("content encryption");
+    let content = encode_base64(&content);
+    let (gcm, cbc) = (
+        DataEncryptionAlgorithm::Aes256Gcm.uri(),
+        DataEncryptionAlgorithm::Aes256Cbc.uri(),
+    );
+
+    let kem = MixedRecipients::listed(&keys.direct, None);
+    let (shared, detached) = (shared_key(&keys.wrapped), detached_key(&keys.wrapped));
+    let mut failures = Vec::new();
+    for (case, key_info, other) in [
+        (
+            "referenced beside ML-KEM",
+            format!("{SHARED_KEY_REFERENCE}{kem}"),
+            &shared,
+        ),
+        ("referenced", SHARED_KEY_REFERENCE.to_owned(), &shared),
+        ("detached beside ML-KEM", kem, &detached),
+        ("detached", String::new(), &detached),
+    ] {
+        let selected = keys
+            .document(&key_info)
+            .replacen(&keys.ciphertext, &content, 1)
+            .replacen(gcm, cbc, 1);
+        let supplied = [("--aes-key", wrapping_key.as_os_str())];
+        let output = decrypt_beside(&input, &selected, other, supplied);
+        if !output.contains("<objects>mixed recipients<") {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Of several symmetric keys the command takes the one named by a wrapped key
+/// that decryption reaches: one the data refers to, one bound to the data by
+/// its `ReferenceList`, or one that wraps another wrapping key.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_selects_a_symmetric_key_by_the_name_of_any_wrapped_key() {
+    use xml_sec::xmlenc::KeyWrapAlgorithm;
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let input = directory.path().join("objects.xml");
+    let write = |name: &str, bytes: &[u8]| {
+        let path = directory.path().join(name);
+        std::fs::write(&path, bytes).expect("test file");
+        path.into_os_string()
+    };
+    let (root, unrelated) = ([6; 32], [1; 32]);
+    let wrapping_key = write("wrapping.bin", &keys.wrapping_key);
+    let root_key = write("root.bin", &root);
+    let other_key = write("other.bin", &unrelated);
+    let entry = |name: &str, key: &[u8]| {
+        format!(
+            "<d:KeyInfo xmlns:d=\"http://www.w3.org/2000/09/xmldsig#\"><d:KeyName>{name}</d:KeyName><d:KeyValue><AESKeyValue>{}</AESKeyValue></d:KeyValue></d:KeyInfo>",
+            encode_base64(key)
+        )
+    };
+    let store = write(
+        "keys.xml",
+        format!(
+            "<Keys xmlns=\"http://www.aleksey.com/xmlsec/2002\">{}{}</Keys>",
+            entry("other", &unrelated),
+            entry("mine", &keys.wrapping_key)
+        )
+        .as_bytes(),
+    );
+
+    let kem = MixedRecipients::listed(&keys.direct, None);
+    let named = MixedRecipients::named(&keys.wrapped, "kw-aes256", "mine");
+    let (shared, detached) = (shared_key(&named), detached_key(&named));
+    // The wrapping key is itself wrapped, with the key named "root".
+    let method = format!("{}\"/>", KeyWrapAlgorithm::AesKw256.uri());
+    let inner = RustCryptoProvider
+        .wrap_key(KeyWrapAlgorithm::AesKw256, &root, &keys.wrapping_key)
+        .expect("AES key wrap");
+    let nested = keys.wrapped.replacen(
+        &method,
+        &format!(
+            "{method}<d:KeyInfo><x:EncryptedKey><x:EncryptionMethod Algorithm=\"{method}<d:KeyInfo><d:KeyName>root</d:KeyName></d:KeyInfo><x:CipherData><x:CipherValue>{}</x:CipherValue></x:CipherData></x:EncryptedKey></d:KeyInfo>",
+            encode_base64(&inner)
+        ),
+        1,
+    );
+    let nested = MixedRecipients::listed(&nested, None);
+    let beside_kem = format!("{SHARED_KEY_REFERENCE}{kem}");
+    let mine = vec![
+        ("--aes-key:other", &other_key),
+        ("--aes-key:mine", &wrapping_key),
+    ];
+    let rooted = vec![
+        ("--aes-key:other", &other_key),
+        ("--aes-key:root", &root_key),
+    ];
+    let stored = vec![("--keys-file", &store)];
+    let alone = SHARED_KEY_REFERENCE;
+    let mut failures = Vec::new();
+    for (case, key_info, other, supplied) in [
+        ("options beside ML-KEM", &*beside_kem, &*shared, &mine),
+        ("store beside ML-KEM", &beside_kem, &shared, &stored),
+        ("options", alone, &shared, &mine),
+        ("store", alone, &shared, &stored),
+        ("detached beside ML-KEM", &kem, &detached, &mine),
+        ("detached", "", &detached, &mine),
+        ("nested", &nested, "", &rooted),
+    ] {
+        let selected = keys.document(key_info);
+        let supplied = supplied
+            .iter()
+            .map(|(option, key)| (*option, key.as_os_str()));
+        let output = decrypt_beside(&input, &selected, other, supplied);
+        if !output.contains("<objects>mixed recipients<") {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The document with the content of `selected`, which stands beside `other`,
+/// decrypted in place, or what the command reported.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+fn decrypt_beside<'a>(
+    input: &std::path::Path,
+    selected: &str,
+    other: &str,
+    supplied: impl IntoIterator<Item = (&'a str, &'a std::ffi::OsStr)>,
+) -> String {
+    let selected = selected.replacen(
+        "Id=\"data\"",
+        "Id=\"data\" Type=\"http://www.w3.org/2001/04/xmlenc#Content\"",
+        1,
+    );
+    std::fs::write(input, format!("<objects>{selected}{other}</objects>")).expect("test file");
+    let mut options = vec![("--node-id", std::ffi::OsStr::new("data"))];
+    options.extend(supplied);
+    run_decrypt(&options, input.as_os_str()).map_or_else(
+        |error| error,
+        |output| String::from_utf8(output).expect("UTF-8 document"),
+    )
+}
+
+/// Keys of two kinds may share a name whatever recipients stand in the
+/// document, two of one kind may not, and a recipient whose `CarriedKeyName`
+/// is not the key the data names does not make the command read its key.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_tells_keys_apart_by_kind_once_loaded() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = write_recipient_key(&directory, &private);
+    let (input, missing) = (
+        directory.path().join("mixed.xml"),
+        directory.path().join("missing.der"),
+    );
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let (kem, rsa, missing) = (kem.as_os_str(), rsa.as_os_str(), missing.as_os_str());
+
+    let rsa_named = |name| MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", name);
+    let kem_named = |name| MixedRecipients::named(&keys.encapsulated, "ml-kem-768", name);
+    let listed = |key: &str| MixedRecipients::listed(key, None);
+    let other_kem =
+        keys.document(&listed(&kem_named("kem")))
+            .replacen("Id=\"data\"", "Id=\"other\"", 1);
+    let carried = |key: String| {
+        format!(
+            "<d:KeyName>content</d:KeyName>{key}<x:CarriedKeyName>other</x:CarriedKeyName></x:EncryptedKey>{}",
+            listed(&kem_named("kem"))
+        )
+    };
+    let both = |name: &'static str| {
+        [("--privkey-pem", rsa), ("--pkcs8-der", kem)]
+            .map(|(option, key)| (format!("{option}{name}"), key))
+    };
+    let unused = [
+        ("--pkcs8-der:unused".into(), missing),
+        ("--pkcs8-der:kem".into(), kem),
+    ];
+    let decrypted = "<objects>mixed recipients";
+    let mut failures = Vec::new();
+    for (case, key_info, other, supplied, expected) in [
+        (
+            "nested ML-KEM recipient",
+            listed(&kem_named("shared")),
+            "",
+            both(":shared"),
+            decrypted,
+        ),
+        (
+            "unnamed ML-KEM recipient",
+            listed(&keys.encapsulated),
+            "",
+            both(""),
+            decrypted,
+        ),
+        (
+            "RSA recipient beside another object's ML-KEM one",
+            listed(&rsa_named("shared")),
+            other_kem.as_str(),
+            both(":shared"),
+            decrypted,
+        ),
+        (
+            "RSA recipient alone",
+            listed(&rsa_named("shared")),
+            "",
+            both(":shared"),
+            decrypted,
+        ),
+        (
+            "RSA key of another content key",
+            carried(rsa_named("unused")),
+            "",
+            unused.clone(),
+            decrypted,
+        ),
+        (
+            "ML-KEM key of another content key",
+            carried(kem_named("unused")),
+            "",
+            unused,
+            decrypted,
+        ),
+        (
+            "two ML-KEM keys of one name",
+            listed(&kem_named("shared")),
+            "",
+            [
+                ("--pkcs8-der:shared".into(), kem),
+                ("--pkcs8-der:shared".into(), kem),
+            ],
+            "multiple ML-KEM private key inputs match the same template recipient identity",
+        ),
+    ] {
+        let supplied = supplied.iter().map(|(option, key)| (option.as_str(), *key));
+        let output = decrypt_beside(&input, &keys.document(&key_info), other, supplied);
+        if !output.contains(expected) {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// With several supplied keys only their kinds tell whose each one is: neither
+/// a name nor the lack of one makes the command take an RSA key for an ML-KEM
+/// recipient or the other way round.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_leaves_the_choice_between_several_keys_to_their_kind() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = write_recipient_key(&directory, &private);
+    let input = directory.path().join("mixed.xml");
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let missing = directory.path().join("missing.der");
+    let (kem, rsa, missing) = (kem.as_os_str(), rsa.as_os_str(), missing.as_os_str());
+
+    let unnamed = MixedRecipients::listed(&keys.encapsulated, None);
+    let rsa_named = |name| {
+        MixedRecipients::listed(
+            &MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", name),
+            None,
+        )
+    };
+    let two_rsa = format!("{}{}", rsa_named("b"), rsa_named("a"));
+    let mut failures = Vec::new();
+    for (case, key_info, supplied) in [
+        (
+            "unnamed ML-KEM recipient, one name for both keys",
+            &unnamed,
+            [("--privkey-pem:shared", rsa), ("--pkcs8-der:shared", kem)],
+        ),
+        (
+            "unnamed ML-KEM recipient, a name for each key",
+            &unnamed,
+            [("--privkey-pem:a", rsa), ("--pkcs8-der:b", kem)],
+        ),
+        (
+            "unnamed ML-KEM recipient, unnamed RSA key",
+            &unnamed,
+            [("--privkey-pem", rsa), ("--pkcs8-der:b", kem)],
+        ),
+        (
+            "unnamed ML-KEM recipient, unnamed ML-KEM key",
+            &unnamed,
+            [("--privkey-pem:a", rsa), ("--pkcs8-der", kem)],
+        ),
+        (
+            "unnamed ML-KEM key, a named key that is not needed",
+            &unnamed,
+            [("--pkcs8-der:unused", missing), ("--pkcs8-der", kem)],
+        ),
+        (
+            "two RSA recipients, an ML-KEM key under the name of one",
+            &two_rsa,
+            [("--pkcs8-der:b", kem), ("--privkey-pem:a", rsa)],
+        ),
+    ] {
+        let output = decrypt_beside(&input, &keys.document(key_info), "", supplied);
+        if !output.contains("<objects>mixed recipients") {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Recipients of two kinds are alternatives: a key file of one that cannot be
+/// read does not stop the key of the other, and is reported when nothing else
+/// decrypts. Keys the command does not read do not count as candidates.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_uses_the_key_it_has_when_another_is_unreadable() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = write_recipient_key(&directory, &private);
+    let input = directory.path().join("mixed.xml");
+    let missing = directory.path().join("missing.der");
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let (kem, rsa, missing) = (kem.as_os_str(), rsa.as_os_str(), missing.as_os_str());
+
+    let both = format!(
+        "{}{}",
+        MixedRecipients::listed(
+            &MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", "rsa"),
+            None
+        ),
+        MixedRecipients::listed(
+            &MixedRecipients::named(&keys.encapsulated, "ml-kem-768", "kem"),
+            None
+        ),
+    );
+    let unnamed = MixedRecipients::listed(&keys.encapsulated, None);
+    let extra = (0..64)
+        .map(|index| format!("--pkcs8-der:extra{index}"))
+        .collect::<Vec<_>>();
+    let mut many = vec![("--pkcs8-der", kem)];
+    many.extend(extra.iter().map(|option| (option.as_str(), missing)));
+
+    let decrypted = "<objects>mixed recipients";
+    let mut failures = Vec::new();
+    for (case, key_info, supplied, expected) in [
+        (
+            "unreadable RSA key",
+            &both,
+            vec![("--privkey-pem:rsa", missing), ("--pkcs8-der:kem", kem)],
+            decrypted,
+        ),
+        (
+            "unreadable ML-KEM key",
+            &both,
+            vec![("--privkey-pem:rsa", rsa), ("--pkcs8-der:kem", missing)],
+            decrypted,
+        ),
+        (
+            "unreadable key and one that does not decrypt",
+            &both,
+            vec![("--privkey-pem:rsa", missing), ("--privkey-pem:kem", rsa)],
+            "missing.der",
+        ),
+        (
+            "more unused keys than the candidate limit",
+            &unnamed,
+            many,
+            decrypted,
+        ),
+    ] {
+        let output = decrypt_beside(&input, &keys.document(key_info), "", supplied);
+        if !output.contains(expected) {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Only the recipients decryption tries make the command read keys: one the
+/// lists leave for later costs nothing when a listed one opens the data. A
+/// failure past the key is reported beside the key that could not be read.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn cli_reads_a_key_when_its_recipient_is_tried() {
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let directory = tempfile::tempdir().expect("test directory");
+    let kem = write_recipient_key(&directory, &private);
+    let input = directory.path().join("mixed.xml");
+    let missing = directory.path().join("missing.der");
+    let (kem, missing) = (kem.as_os_str(), missing.as_os_str());
+
+    let named = MixedRecipients::named(&keys.encapsulated, "ml-kem-768", "kem");
+    // With the key of the listed recipient, 64 more pass the candidate limit.
+    let mut failures = Vec::new();
+    for (case, unlisted, option) in [
+        (
+            "keys under names no recipient has",
+            keys.encapsulated.clone(),
+            "--pkcs8-der:extra",
+        ),
+        (
+            "keys without a name",
+            keys.encapsulated.clone(),
+            "--pkcs8-der",
+        ),
+        (
+            "keys of a named ML-KEM recipient",
+            MixedRecipients::named(&keys.encapsulated, "ml-kem-768", "other"),
+            "--pkcs8-der:other",
+        ),
+        (
+            "keys of a named RSA recipient",
+            MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", "other"),
+            "--privkey-pem:other",
+        ),
+    ] {
+        let key_info = format!(
+            "{}{}",
+            MixedRecipients::listed(&unlisted, Some("other")),
+            MixedRecipients::listed(&named, Some("data")),
+        );
+        let supplied = std::iter::once(("--pkcs8-der:kem", kem))
+            .chain(std::iter::repeat_n((option, missing), 64));
+        let output = decrypt_beside(&input, &keys.document(&key_info), "", supplied);
+        if !output.contains("<objects>mixed recipients") {
+            failures.push(format!("{case}: {output:.200}"));
+        }
+    }
+    // The same holds where every recipient takes an RSA key.
+    let rsa = fixture_path("keys/rsa/rsa-2048-key.pem").into_os_string();
+    let rsa_listed = |name, target| {
+        let recipient = MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", name);
+        MixedRecipients::listed(&recipient, Some(target))
+    };
+    let key_info = format!(
+        "{}{}",
+        rsa_listed("other", "other"),
+        rsa_listed("rsa", "data")
+    );
+    let supplied = std::iter::once(("--privkey-pem:rsa", rsa.as_os_str()))
+        .chain(std::iter::repeat_n(("--privkey-pem:other", missing), 64));
+    let output = decrypt_beside(&input, &keys.document(&key_info), "", supplied);
+    if !output.contains("<objects>mixed recipients") {
+        failures.push(format!("RSA recipients only: {output:.200}"));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    // The plaintext is no element, so its replacement fails with the key found.
+    let both = format!(
+        "{}{}",
+        MixedRecipients::listed(
+            &MixedRecipients::named(&keys.rsa, "rsa-oaep-mgf1p", "rsa"),
+            None
+        ),
+        MixedRecipients::listed(&named, None),
+    );
+    let element = keys.document(&both).replacen(
+        "Id=\"data\"",
+        "Id=\"data\" Type=\"http://www.w3.org/2001/04/xmlenc#Element\"",
+        1,
+    );
+    std::fs::write(&input, format!("<objects>{element}</objects>")).expect("test file");
+    let node = ("--node-id", std::ffi::OsStr::new("data"));
+    let readable = [node, ("--pkcs8-der:kem", kem)];
+    let failure = run_decrypt(&readable, input.as_os_str()).expect_err("not an element");
+    let unreadable = [node, ("--privkey-pem:rsa", missing), readable[1]];
+    let reported = run_decrypt(&unreadable, input.as_os_str()).expect_err("not an element");
+    assert!(
+        reported.contains(failure.trim()),
+        "{failure}\n---\n{reported}"
+    );
+    assert!(reported.contains("missing.der"), "{reported}");
+}
+
+/// The inspection names the recipient decryption falls back to: neither a
+/// listed key of another kind nor an absent `CarriedKeyName` hides it, and a
+/// listed ML-KEM recipient still comes first.
+#[cfg(all(feature = "xmldsig", feature = "xmlenc", feature = "c14n"))]
+#[test]
+fn inspection_finds_the_recipient_decryption_falls_back_to() {
+    use xml_sec::policy::ReferenceListAssociation;
+    let private =
+        RustCryptoMlKemPrivateKey::from_seed(KeyEncapsulationAlgorithm::MlKem768, &[7; 64])
+            .expect("ML-KEM key");
+    let keys = MixedRecipients::new(&private);
+    let excluded = MixedRecipients::listed(&keys.encapsulated, Some("other"));
+    let listed = |key: &str| MixedRecipients::listed(key, Some("data"));
+    for (key_info, association, found) in [
+        (
+            format!("{}{excluded}", listed(&keys.rsa)),
+            ReferenceListAssociation::Preferred,
+            true,
+        ),
+        (
+            format!("<d:KeyName>session</d:KeyName>{excluded}"),
+            ReferenceListAssociation::Preferred,
+            true,
+        ),
+        (
+            // One listed and one excluded recipient are not ambiguous.
+            format!("{excluded}{}", listed(&keys.encapsulated)),
+            ReferenceListAssociation::Preferred,
+            true,
+        ),
+        (
+            excluded
+                .replacen(
+                    "</x:ReferenceList>",
+                    "</x:ReferenceList><x:CarriedKeyName>other</x:CarriedKeyName>",
+                    1,
+                )
+                .replacen(
+                    "<x:EncryptedKey>",
+                    "<d:KeyName>session</d:KeyName><x:EncryptedKey>",
+                    1,
+                ),
+            ReferenceListAssociation::Preferred,
+            false,
+        ),
+        (
+            format!("{}{excluded}", listed(&keys.rsa)),
+            ReferenceListAssociation::Required,
+            false,
+        ),
+    ] {
+        let mut policy = xml_sec::policy::DecryptionPolicy {
+            reference_list_association: association,
+            ..xml_sec::policy::DecryptionPolicy::default()
+        };
+        policy
+            .key_establishment
+            .encapsulation_algorithms
+            .insert(private.algorithm());
+        let xml = keys.document(&key_info);
+        let document = xml_sec::XmlDomDocument::parse(&xml).expect("test document");
+        let inspection = xml_sec::xmlenc::inspect_encrypted_data_node_with_context(
+            document.root_element(),
+            &policy,
+            xml_sec::XmlBackend::default(),
+            &RustCryptoProvider,
+            &[],
+        )
+        .expect("inspection");
+        assert_eq!(
+            inspection.recipient_encapsulation().is_some(),
+            found,
+            "{association:?}: {key_info}"
+        );
+    }
 }
 
 #[test]

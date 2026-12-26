@@ -426,6 +426,289 @@ fn decrypt_nested_wrapping_keys_through_the_cli() {
     assert_eq!(fs::read(&output).unwrap(), b"preserved");
 }
 
+/// A key store entry holding an AES key under `name`.
+fn stored_aes_key(name: &str, key: &[u8]) -> String {
+    format!(
+        "<KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><KeyName>{name}</KeyName><KeyValue><AESKeyValue xmlns=\"http://www.aleksey.com/xmlsec/2002\">{}</AESKeyValue></KeyValue></KeyInfo>",
+        base64(key)
+    )
+}
+
+/// An AES-128 `EncryptedKey` with the key information `key_info`.
+fn wrapped_aes_key(key_info: &str, wrapped: &[u8]) -> String {
+    format!(
+        "<EncryptedKey xmlns='http://www.w3.org/2001/04/xmlenc#'><EncryptionMethod Algorithm='http://www.w3.org/2001/04/xmlenc#kw-aes128'/><KeyInfo xmlns='http://www.w3.org/2000/09/xmldsig#'>{key_info}</KeyInfo><CipherData><CipherValue>{}</CipherValue></CipherData></EncryptedKey>",
+        base64(wrapped)
+    )
+}
+
+/// Encrypts `plaintext` under `content`, with the key information `key_info`.
+fn encrypted_with_key_info(content: [u8; 16], plaintext: &[u8], key_info: &str) -> String {
+    EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+        .direct_key(content)
+        .encrypt_binary(plaintext)
+        .unwrap()
+        .encrypted_data_xml
+        .replacen(
+            "<xenc:CipherData>",
+            &format!("<KeyInfo xmlns='http://www.w3.org/2000/09/xmldsig#'>{key_info}</KeyInfo><xenc:CipherData>"),
+            1,
+        )
+}
+
+#[test]
+fn a_supplied_key_does_not_replace_a_wrapped_content_key() {
+    // The wrapped key's own source supplies the wrapping key, so no key of the
+    // caller is asked for. The content key is still the one that is wrapped: a
+    // supplied key that happens to open the data was never unwrapped from it.
+    let directory = tempfile::tempdir().unwrap();
+    let content = [3; 16];
+    let source = "<EncryptedKey xmlns='http://www.w3.org/2001/04/xmlenc#'><EncryptionMethod Algorithm='http://www.w3.org/2009/xmlenc11#rsa-oaep'/><CipherData><CipherValue>AA==</CipherValue></CipherData></EncryptedKey>";
+    let input = directory.path().join("input.xml");
+    let key = directory.path().join("content.bin");
+    let store = directory.path().join("keys.xml");
+    fs::write(&key, content).unwrap();
+    fs::write(
+        &store,
+        format!(
+            "<Keys xmlns=\"http://www.aleksey.com/xmlsec/2002\">{}</Keys>",
+            stored_aes_key("any", &content)
+        ),
+    )
+    .unwrap();
+    for (key_info, opened) in [
+        (source.to_owned(), true),
+        (wrapped_aes_key(source, &[0; 24]), false),
+    ] {
+        fs::write(
+            &input,
+            encrypted_with_key_info(content, b"wrapped only", &key_info),
+        )
+        .unwrap();
+        for (option, value) in [("--aes-key", &key), ("--keys-file", &store)] {
+            let result = Command::new(binary())
+                .args(["decrypt", option])
+                .arg(value)
+                .arg(&input)
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.success(),
+                opened,
+                "{option} {key_info}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn stored_keys_are_selected_for_each_requested_name() {
+    // The data names its content key and carries a wrapped copy under another
+    // name. Each name has one key in the store, so neither is ambiguous. Data
+    // that names no key leaves the choice between two stored ones open.
+    let directory = tempfile::tempdir().unwrap();
+    let (content, kek) = ([3; 16], [7; 16]);
+    let wrapped = default_provider()
+        .wrap_key(xml_sec::xmlenc::KeyWrapAlgorithm::AesKw128, &kek, &content)
+        .unwrap();
+    let key_info = format!(
+        "<KeyName>session</KeyName>{}",
+        wrapped_aes_key("<KeyName>kek</KeyName>", &wrapped)
+    );
+    let input = directory.path().join("input.xml");
+    let store = directory.path().join("keys.xml");
+    fs::write(
+        &input,
+        encrypted_with_key_info(content, b"named keys", &key_info),
+    )
+    .unwrap();
+    let session = stored_aes_key("session", &content);
+    let run = |entries: &str| {
+        fs::write(
+            &store,
+            format!("<Keys xmlns=\"http://www.aleksey.com/xmlsec/2002\">{entries}</Keys>"),
+        )
+        .unwrap();
+        Command::new(binary())
+            .args(["decrypt", "--keys-file"])
+            .arg(&store)
+            .arg(&input)
+            .output()
+            .unwrap()
+    };
+    let kek = stored_aes_key("kek", &kek);
+    for entries in [format!("{session}{kek}"), format!("{kek}{session}")] {
+        let result = run(&entries);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.stdout, b"named keys");
+    }
+    fs::write(&input, encrypted_with_key_info(content, b"named keys", "")).unwrap();
+    let ambiguous = run(&format!("{session}{kek}"));
+    assert!(!ambiguous.status.success());
+    let error = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(error.contains("multiple matching keys"), "{error}");
+}
+
+/// The name of an RSA key may stand in a recipient inside a wrapped key, or
+/// in one a reference leads to. A name no recipient has is still refused.
+#[test]
+fn decrypt_selects_an_rsa_key_named_by_a_nested_recipient() {
+    let directory = tempfile::tempdir().unwrap();
+    let (intermediate, content) = ([7; 16], [3; 16]);
+    let wrap = xml_sec::xmlenc::KeyWrapAlgorithm::AesKw128;
+    let public = pem::parse(include_str!(
+        "../../../tests/fixtures/keys/rsa/rsa-2048-pubkey.pem"
+    ))
+    .unwrap();
+    let transported = default_provider()
+        .transport_key(
+            &xml_sec::provider::RustCryptoRsaPublicKey::from_spki_der(public.contents()).unwrap(),
+            &xml_sec::xmlenc::RsaOaepParameters::legacy(),
+            &intermediate,
+        )
+        .unwrap();
+    let wrapped = default_provider()
+        .wrap_key(wrap, &intermediate, &content)
+        .unwrap();
+    let recipient = format!(
+        "<ds:KeyInfo xmlns:ds='http://www.w3.org/2000/09/xmldsig#' xmlns:xenc='http://www.w3.org/2001/04/xmlenc#' Id='recipient'><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm='http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p'/><ds:KeyInfo><ds:KeyName>mine</ds:KeyName></ds:KeyInfo><xenc:CipherData><xenc:CipherValue>{}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo>",
+        base64(&transported)
+    );
+    let generated = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+        .direct_key(content)
+        .encrypt_xml("<secret>nested RSA recipient</secret>")
+        .unwrap();
+    let document = |inner: &str, sibling: &str| {
+        let keys = format!(
+            "<ds:KeyInfo xmlns:ds='http://www.w3.org/2000/09/xmldsig#'><xenc:EncryptedKey><xenc:EncryptionMethod Algorithm='{}'/>{inner}<xenc:CipherData><xenc:CipherValue>{}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey></ds:KeyInfo>",
+            wrap.uri(),
+            base64(&wrapped)
+        );
+        let data = generated.encrypted_data_xml.replacen(
+            "<xenc:CipherData>",
+            &format!("{keys}<xenc:CipherData>"),
+            1,
+        );
+        format!("<root>{sibling}{data}</root>")
+    };
+    let reference = "<ds:KeyInfo><i:KeyInfoReference xmlns:i='http://www.w3.org/2009/xmldsig11#' URI='#recipient'/></ds:KeyInfo>";
+    let rsa = project_root().join("tests/fixtures/keys/rsa/rsa-2048-key.pem");
+    let other = project_root().join("tests/fixtures/keys/rsa/rsa-4096-key.pem");
+    let input = directory.path().join("input.xml");
+    let run = |xml: &str, keys: &[(&str, &Path)]| {
+        fs::write(&input, xml).unwrap();
+        let mut command = Command::new(binary());
+        command.arg("decrypt");
+        for (option, key) in keys {
+            command.arg(option).arg(key);
+        }
+        command.arg(&input).output().unwrap()
+    };
+    let nested = document(&recipient, "");
+    let mine = ("--privkey-pem:mine", rsa.as_path());
+    for (case, xml, keys) in [
+        ("nested", &nested, vec![mine]),
+        (
+            "nested beside another key",
+            &nested,
+            vec![("--privkey-pem:other", other.as_path()), mine],
+        ),
+        ("referenced", &document(reference, &recipient), vec![mine]),
+    ] {
+        let result = run(xml, &keys);
+        assert!(
+            result.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stdout)
+                .contains("<secret>nested RSA recipient</secret>"),
+            "{case}"
+        );
+    }
+    for xml in [&nested, &document(reference, &recipient)] {
+        let refused = run(xml, &[("--privkey-pem:other", rsa.as_path())]);
+        assert!(!refused.status.success());
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(error.contains("unknown KeyName"), "{error}");
+    }
+}
+
+#[test]
+fn decrypt_reads_no_key_named_below_an_unsupported_key_method() {
+    // Nothing unwraps the outer key of the first recipient, so the key its
+    // nested recipient names cannot serve. Reading it would let a file that is
+    // absent stop the recipient that decrypts.
+    let directory = tempfile::tempdir().unwrap();
+    let content = [3; 16];
+    let public = pem::parse(include_str!(
+        "../../../tests/fixtures/keys/rsa/rsa-2048-pubkey.pem"
+    ))
+    .unwrap();
+    let transported = default_provider()
+        .transport_key(
+            &xml_sec::provider::RustCryptoRsaPublicKey::from_spki_der(public.contents()).unwrap(),
+            &xml_sec::xmlenc::RsaOaepParameters::legacy(),
+            &content,
+        )
+        .unwrap();
+    let recipient = |method: &str, key_info: &str| {
+        format!(
+            "<xenc:EncryptedKey><xenc:EncryptionMethod Algorithm='{method}'/><ds:KeyInfo>{key_info}</ds:KeyInfo><xenc:CipherData><xenc:CipherValue>{}</xenc:CipherValue></xenc:CipherData></xenc:EncryptedKey>",
+            base64(&transported)
+        )
+    };
+    let oaep = "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p";
+    let keys = format!(
+        "<ds:KeyInfo xmlns:ds='http://www.w3.org/2000/09/xmldsig#'>{}{}</ds:KeyInfo>",
+        recipient(
+            "urn:unsupported:wrap",
+            &recipient(oaep, "<ds:KeyName>absent</ds:KeyName>")
+        ),
+        recipient(oaep, "<ds:KeyName>mine</ds:KeyName>"),
+    );
+    let generated = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+        .direct_key(content)
+        .encrypt_xml("<secret>direct RSA recipient</secret>")
+        .unwrap();
+    let input = directory.path().join("input.xml");
+    fs::write(
+        &input,
+        format!(
+            "<root>{}</root>",
+            generated.encrypted_data_xml.replacen(
+                "<xenc:CipherData>",
+                &format!("{keys}<xenc:CipherData>"),
+                1
+            )
+        ),
+    )
+    .unwrap();
+    let output = Command::new(binary())
+        .arg("decrypt")
+        .arg("--privkey-pem:absent")
+        .arg(directory.path().join("absent.pem"))
+        .arg("--privkey-pem:mine")
+        .arg(project_root().join("tests/fixtures/keys/rsa/rsa-2048-key.pem"))
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("<secret>direct RSA recipient</secret>")
+    );
+}
+
 fn project_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -1695,6 +1978,63 @@ fn compatibility_cli_signs_hmac_templates_with_named_raw_keys() {
         .unwrap();
     assert!(!rejected_verify.status.success());
     assert!(String::from_utf8_lossy(&rejected_verify.stderr).contains("configured minimum"));
+}
+
+#[test]
+fn an_eleventh_reference_needs_the_option_as_with_libxmlsec1() {
+    // libxmlsec1 processes 10 references unless --max-references says
+    // otherwise, so a longer signature is refused in both directions until
+    // the option raises the limit or lifts it with 0.
+    let temp = tempfile::tempdir().unwrap();
+    let template = temp.path().join("template.xml");
+    let signed = temp.path().join("signed.xml");
+    let refused = temp.path().join("refused.xml");
+    let key = project_root().join("tests/fixtures/keys/hmackey.bin");
+    let reference = r##"<Reference URI="#object"><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue/></Reference>"##;
+    fs::write(
+        &template,
+        signature_template_without_key_info()
+            .replace("#rsa-sha256", "#hmac-sha256")
+            .replace(reference, &reference.repeat(11)),
+    )
+    .unwrap();
+    let run = |command: &str, options: &[&str], input: &Path, output: Option<&Path>| {
+        let mut process = Command::new(binary());
+        process.arg(command).arg("--hmac-key").arg(&key);
+        process.args(options);
+        if let Some(output) = output {
+            process.arg("--output").arg(output);
+        }
+        process.arg(input).output().unwrap()
+    };
+    let assert_refused = |output: std::process::Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("maximum 10: got 11"), "{stderr}");
+    };
+
+    assert_refused(run("sign", &[], &template, Some(&refused)));
+    assert!(!refused.exists());
+    let sign = run(
+        "sign",
+        &["--max-references", "11"],
+        &template,
+        Some(&signed),
+    );
+    assert!(
+        sign.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sign.stderr)
+    );
+    assert_refused(run("verify", &[], &signed, None));
+    for count in ["11", "0"] {
+        let verify = run("verify", &["--max-references", count], &signed, None);
+        assert!(
+            verify.status.success(),
+            "{count}: {}",
+            String::from_utf8_lossy(&verify.stderr)
+        );
+    }
 }
 
 #[test]
@@ -8478,6 +8818,120 @@ fn encrypts_and_decrypts_with_an_rsa_oaep_recipient() {
         String::from_utf8_lossy(&decrypt.stderr)
     );
     assert_eq!(decrypt.stdout, fs::read(&plaintext).unwrap());
+}
+
+#[test]
+fn a_key_shared_by_eleven_objects_encrypts_and_decrypts_as_with_libxmlsec1() {
+    // The ReferenceList of an EncryptedKey names the objects its key serves.
+    // libxmlsec1 skips the list, so its limit of 10 signature references must
+    // not refuse a longer one in either direction.
+    let temp = tempfile::tempdir().unwrap();
+    let template = temp.path().join("template.xml");
+    let plaintext = temp.path().join("plaintext.bin");
+    let encrypted = temp.path().join("encrypted.xml");
+    let keys = project_root().join("tests/fixtures/keys/rsa");
+    let list = (0..11).fold(String::new(), |list, index| {
+        format!("{list}<DataReference URI=\"#object{index}\"/>")
+    });
+    fs::write(
+        &template,
+        rsa_oaep_recipients_template([""])
+            .replace("<EncryptedData ", "<EncryptedData Id=\"object0\" ")
+            .replace(
+                "</EncryptedKey>",
+                &format!("<ReferenceList>{list}</ReferenceList></EncryptedKey>"),
+            ),
+    )
+    .unwrap();
+    fs::write(&plaintext, b"shared key payload").unwrap();
+
+    let encrypt = Command::new(binary())
+        .args(["encrypt", "--pubkey-pem"])
+        .arg(keys.join("rsa-4096-pubkey.pem"))
+        .arg("--binary-data")
+        .arg(&plaintext)
+        .arg("--output")
+        .arg(&encrypted)
+        .arg(&template)
+        .output()
+        .unwrap();
+    assert!(
+        encrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&encrypt.stderr)
+    );
+    let written = fs::read_to_string(&encrypted).unwrap();
+    assert_eq!(written.matches("DataReference URI").count(), 11);
+
+    let decrypt = Command::new(binary())
+        .args(["decrypt", "--privkey-pem"])
+        .arg(keys.join("rsa-4096-key.pem"))
+        .arg(&encrypted)
+        .output()
+        .unwrap();
+    assert!(
+        decrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decrypt.stderr)
+    );
+    assert_eq!(decrypt.stdout, b"shared key payload");
+}
+
+#[test]
+fn a_key_listed_for_another_object_decrypts_as_with_libxmlsec1() {
+    // libxmlsec1 skips the ReferenceList of an EncryptedKey, so a document
+    // whose list omits the EncryptedData the key sits in decrypts there, and
+    // the command follows it. The encrypted document keeps the list.
+    let temp = tempfile::tempdir().unwrap();
+    let template = temp.path().join("template.xml");
+    let plaintext = temp.path().join("plaintext.bin");
+    let encrypted = temp.path().join("encrypted.xml");
+    let keys = project_root().join("tests/fixtures/keys/rsa");
+    fs::write(
+        &template,
+        rsa_oaep_recipients_template([""])
+            .replace("<EncryptedData ", "<EncryptedData Id=\"object\" ")
+            .replace(
+                "</EncryptedKey>",
+                "<ReferenceList><DataReference URI=\"#other\"/></ReferenceList></EncryptedKey>",
+            ),
+    )
+    .unwrap();
+    fs::write(&plaintext, b"unlisted payload").unwrap();
+
+    let encrypt = Command::new(binary())
+        .args(["encrypt", "--pubkey-pem"])
+        .arg(keys.join("rsa-4096-pubkey.pem"))
+        .arg("--binary-data")
+        .arg(&plaintext)
+        .arg("--output")
+        .arg(&encrypted)
+        .arg(&template)
+        .output()
+        .unwrap();
+    assert!(
+        encrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&encrypt.stderr)
+    );
+    assert!(
+        fs::read_to_string(&encrypted)
+            .unwrap()
+            .contains("DataReference URI=\"#other\"")
+    );
+
+    let decrypt = Command::new(binary())
+        .args(["decrypt", "--privkey-pem"])
+        .arg(keys.join("rsa-4096-key.pem"))
+        .arg(&encrypted)
+        .output()
+        .unwrap();
+    assert!(
+        decrypt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decrypt.stderr)
+    );
+    assert_eq!(decrypt.stdout, b"unlisted payload");
 }
 
 #[test]

@@ -237,6 +237,11 @@ pub(crate) unsafe extern "C" fn xmlSecAddChildNode(
             c"child != parent",
             std::ptr::null_mut()
         );
+        // Detaching an ancestor would detach the subtree holding `parent`.
+        if is_descendant(parent, child) {
+            errors::invalid_data(here, std::ptr::null(), "child is an ancestor of parent");
+            return std::ptr::null_mut();
+        }
         // A child attached elsewhere moves: the tree detaches it from its
         // old parent as it links it here.
         let empty = nodes::first_child(parent).is_null();

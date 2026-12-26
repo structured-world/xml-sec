@@ -263,7 +263,15 @@ static void keys(void) {
     ret = xmlSecKeySetNameEx(key, BAD_CAST "second-and-more", 6);
     printf("  set name ex: %d %s\n", ret, shown(xmlSecKeyGetName(key)));
     ret = xmlSecKeySetNameEx(key, BAD_CAST "x", 0);
-    printf("  set name ex empty: %d %p\n", ret, (void *)xmlSecKeyGetName(key));
+    printf("  set name ex empty: %d\n", ret);
+    /* An empty name is master's; the release drops the name instead. */
+#if XS_MASTER_BEHAVIOR
+    XS_MASTER_BEGIN();
+    printf("  empty name kept: %d\n", xmlSecKeyGetName(key) != NULL && xmlSecKeyGetName(key)[0] == '\0');
+    XS_MASTER_END();
+#endif
+    ret = xmlSecKeySetNameEx(key, NULL, 0);
+    printf("  set name ex null: %d %d\n", ret, xmlSecKeyGetName(key) == NULL);
     xmlSecKeySetName(key, BAD_CAST "named");
     data = xmlSecKeyDataCreate(&secretKlass);
     xmlSecKeyDataGenerate(data, 192, xmlSecKeyDataTypeSession);

@@ -14,7 +14,7 @@ use super::{
 #[cfg(feature = "xmlenc")]
 use super::{
     DataEncryptionAlgorithm, DecryptionPolicy, EncryptionPolicy, KeyTransportAlgorithm,
-    KeyWrapAlgorithm, OaepDigestAlgorithm,
+    KeyWrapAlgorithm, OaepDigestAlgorithm, ReferenceListAssociation,
 };
 use crate::provider::{CryptoProvider, KeyEncapsulationAlgorithm, ProviderCapability};
 use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, sync::Arc};
@@ -51,6 +51,68 @@ pub enum PolicyProfile {
     XadesConformant,
     /// Compatibility verification only, requiring expiring authorization.
     LegacyVerify,
+}
+
+/// The limits libxmlsec1 starts its operation contexts with, for a binding
+/// that gives its callers contexts of the same shape.
+///
+/// An application changes these per context, and a context's limit only
+/// narrows the compiled policy it runs under. They are therefore not limits
+/// of [`PolicyProfile::XmlSecCompatible`], which bounds the counts at its own
+/// larger ceilings; the profile takes only `transform_depth`, which its
+/// relationship transform walks to.
+///
+/// # Examples
+///
+/// ```
+/// use xml_sec::policy::{LibxmlsecContextLimits, ResourcePolicy};
+///
+/// // A context left at its initial limit narrows the policy.
+/// let policy = ResourcePolicy::default().max_references;
+/// let references = policy.min(LibxmlsecContextLimits::INITIAL.references);
+/// assert_eq!(references, 10);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LibxmlsecContextLimits {
+    /// `Reference` elements of a signature or a manifest (`maxReferences`).
+    pub references: usize,
+    /// `Transform` elements of one list (`maxTransforms`).
+    pub transforms: usize,
+    /// Child elements of a `KeyInfo` (`maxKeyInfoChildren`).
+    pub key_info_children: usize,
+    /// Child elements of an `X509Data` (`maxX509DataChildren`).
+    pub x509_data_children: usize,
+    /// Nesting of each of `RetrievalMethod`, `KeyInfoReference` and
+    /// `EncryptedKey` (`maxRetrievalMethodLevel` and its siblings).
+    pub key_reference_levels: u8,
+    /// Certificates in a verified chain (`certsVerificationDepth`).
+    pub certificate_chain_depth: u8,
+    /// Document depth a transform walks (`maxDepth`).
+    pub transform_depth: u32,
+    /// `XPath` operations of one expression (`xpathOpsLimit`).
+    pub xpath_operations: usize,
+    /// Bytes read from a URI (`uriReadBytesLimit`); 0 sets no limit.
+    pub uri_read_bytes: usize,
+    /// URI classes dereferenced until the application enables more
+    /// (`enabledUris`, `enabledReferenceUris`).
+    pub uris: UriTypeSet,
+}
+
+impl LibxmlsecContextLimits {
+    /// The initial values its contexts document.
+    pub const INITIAL: Self = Self {
+        references: 10,
+        transforms: 10,
+        key_info_children: 10,
+        x509_data_children: 10,
+        key_reference_levels: 1,
+        certificate_chain_depth: 9,
+        transform_depth: 16,
+        xpath_operations: 1_000_000,
+        uri_read_bytes: 0,
+        uris: UriTypeSet::SAME_DOCUMENT,
+    };
 }
 
 /// Auditable, caller-authorized exception with an exclusive expiration boundary.
@@ -513,7 +575,11 @@ fn profile_policies(
     // rather than libxmlsec1's ten: libxmlsec1 stops counting at the child
     // that yields the key, while the core reads every child before selecting
     // one, so ten would refuse a document with many recipients that
-    // libxmlsec1 decrypts with the first.
+    // libxmlsec1 decrypts with the first. `max_references`,
+    // `max_transforms_per_reference` and `max_x509_data_children` stay
+    // canonical too: libxmlsec1 bounds them at ten only from 1.3.14 on, where
+    // its applications raise the limit per call, and its earlier releases
+    // verify the longer signatures of its own test suite.
     PolicySet {
         verification: Some(verification),
         signing: (!legacy).then_some(signing),
@@ -534,7 +600,7 @@ fn profile_policies(
 /// transform context's default `maxDepth`.
 fn libxmlsec1_resource_limits(resources: &mut super::ResourcePolicy) {
     resources.max_relationship_source_ids = LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS;
-    resources.max_relationship_depth = LIBXMLSEC1_RELATIONSHIP_DEPTH;
+    resources.max_relationship_depth = LibxmlsecContextLimits::INITIAL.transform_depth as usize;
     resources.max_big_integer_bytes = LIBXMLSEC1_BIG_INTEGER_BYTES;
     resources.max_big_integer_text_bytes = LIBXMLSEC1_BIG_INTEGER_TEXT_BYTES;
 }
@@ -542,10 +608,6 @@ fn libxmlsec1_resource_limits(resources: &mut super::ResourcePolicy) {
 /// The `SourceId` selectors libxmlsec1 accepts in one relationship transform
 /// (`XMLSEC_RELATIONSHIP_MAX_SOURCE_IDS`, `include/xmlsec/private.h`).
 const LIBXMLSEC1_RELATIONSHIP_SOURCE_IDS: usize = 100;
-
-/// The depth libxmlsec1's relationship transform walks by default
-/// (`XMLSEC_TRANSFORM_CTX_DEFAULT_MAX_DEPTH`, `include/xmlsec/private.h`).
-const LIBXMLSEC1_RELATIONSHIP_DEPTH: usize = 16;
 
 /// The largest integer libxmlsec1 writes as digits, in octets
 /// (`XMLSEC_BN_TO_STRING_MAX_SIZE`, `include/xmlsec/private.h`).
@@ -1069,6 +1131,11 @@ fn decryption_profile(
             profile_transforms(true, Breadth::Strict)
         } else {
             DecryptionPolicy::default().transforms
+        },
+        reference_list_association: if compatibility {
+            ReferenceListAssociation::Preferred
+        } else {
+            ReferenceListAssociation::Required
         },
         // libxmlsec1's transform context flags select these for one operation.
         request_selections: if compatibility {

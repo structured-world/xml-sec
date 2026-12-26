@@ -169,7 +169,7 @@
     },
     "native-cli-resource-options": {
       "outcome": "compatibility-profile-only",
-      "rationale": "The native CLI maps this libxmlsec1 limit onto the compatibility profile's typed resource policy: the KeyInfo child count, which the core takes over every child before selecting a key (libxmlsec1 stops at the child that yields it) and caps at its own ceiling, so the profile keeps that ceiling rather than libxmlsec1's default of 10; the XPath evaluation work, which the core measures itself rather than in libxml2 operations; and the octets one URI the command reads (a --url-map file) may give, one less than the URI read limit because libxmlsec1 fails a URI once the octets read reach it, leaving the material limit of embedded keys and certificates alone.",
+      "rationale": "The native CLI maps this libxmlsec1 limit onto the compatibility profile's typed resource policy: the KeyInfo child count, which the core takes over every child before selecting a key (libxmlsec1 stops at the child that yields it); the X509Data child count, over every child of one X509Data; the transform count of one reference; the reference count over SignedInfo and its Manifests together; each 10 when the option is absent, as in libxmlsec1, except the KeyInfo child count, which then keeps the core's own ceiling because 10 over every child would refuse documents libxmlsec1 reads; each capped at that ceiling, to which 0 lifts it where libxmlsec1 sets no limit; the XPath evaluation work, which the core measures itself rather than in libxml2 operations; and the octets one URI the command reads (a --url-map file) may give, one less than the URI read limit because libxmlsec1 fails a URI once the octets read reach it, leaving the material limit of embedded keys and certificates alone.",
       "evidence": "native-cli-tests"
     },
     "native-cli-verbose": {
@@ -337,7 +337,7 @@
     "release-struct-layouts": {
       "only_in": "release",
       "followed": false,
-      "rationale": "Master changed the layout (new fields in xmlSecTransformCtx, xmlSecTransform, xmlSecNodeSet and xmlSecKeyInfoCtx, version fields at the head of xmlSecCryptoDLFunctions, renamed deprecated members); the library has master's layout. Release sources naming a member that keeps its name compile; a member master renames or removes, such as xmlSecKeyInfoCtx.deprecated0, does not compile against this header; binaries built against the release are outside every claimed tier."
+      "rationale": "Master changed the layout (new fields in xmlSecTransformCtx, xmlSecTransform, xmlSecNodeSet and xmlSecKeyInfoCtx, the reference limit and count in place of the reserved members of xmlSecDSigCtx, version fields at the head of xmlSecCryptoDLFunctions, renamed deprecated members); the library has master's layout. Release sources naming a member that keeps its name compile; a member master renames or removes, such as xmlSecKeyInfoCtx.deprecated0, does not compile against this header; binaries built against the release are outside every claimed tier."
     },
     "release-test-families": {
       "only_in": "release",
@@ -25545,6 +25545,33 @@
     },
     {
       "kind": "cli-option",
+      "name": "--max-references",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam maxReferencesParam = { xmlSecAppCmdLineTopicDSigCommon, \"--max-references\", NULL, \"--max-references <count>\" \"\\n\\tlimits the total number of <dsig:Reference/> elements processed per signature\" \"\\n\\t(both in <dsig:SignedInfo> and <dsig:Manifest> elements) to <count>;\" \"\\n\\tdefault is 10; set to 0 to disable the limit\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "only_in": "master",
+      "classification": "native-cli-resource-options",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "cli-option",
+      "name": "--max-transforms",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam maxTransformsChildrenParam = { xmlSecAppCmdLineTopicCryptoConfig, \"--max-transforms\", NULL, \"--max-transforms <count>\" \"\\n\\tlimits the number of <dsig:Transforms /> child elements (ie <dsig:Transform /> elements)\" \"\\n\\tprocessed when reading (up to <count>); default is 10; set to 0 to disable the limit\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "only_in": "master",
+      "classification": "native-cli-resource-options",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "cli-option",
+      "name": "--max-x509-data-children",
+      "source": "apps/xmlsec.c",
+      "detail": "static xmlSecAppCmdLineParam maxX509DataChildrenParam = { xmlSecAppCmdLineTopicX509Certs, \"--max-x509-data-children\", NULL, \"--max-x509-data-children <count>\" \"\\n\\tlimits the number of <dsig:X509Data /> child elements processed when\" \"\\n\\treading (up to <count>); set to 0 to disable the limit; default is 10\", xmlSecAppCmdLineParamTypeNumber, xmlSecAppCmdLineParamFlagNone, NULL };",
+      "only_in": "master",
+      "classification": "native-cli-resource-options",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "cli-option",
       "name": "--node-id",
       "source": "apps/xmlsec.c",
       "detail": "static xmlSecAppCmdLineParam nodeIdParam = { xmlSecAppCmdLineTopicDSigCommon | xmlSecAppCmdLineTopicEncCommon, \"--node-id\", NULL, \"--node-id <id>\" \"\\n\\tset the operation start point to the node with given <id>\", xmlSecAppCmdLineParamTypeString, xmlSecAppCmdLineParamFlagNone, NULL };",
@@ -29852,6 +29879,18 @@
     },
     {
       "kind": "export-function",
+      "name": "xmlSecNodeAddContent",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT int xmlSecNodeAddContent (xmlNodePtr node, const xmlChar* content);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "export-function",
       "name": "xmlSecNodeEncodeAndSetContent",
       "source": "include/xmlsec/xmltree.h",
       "detail": "XMLSEC_EXPORT int xmlSecNodeEncodeAndSetContent (xmlNodePtr node, const xmlChar *buffer);",
@@ -29895,6 +29934,18 @@
       "name": "xmlSecNodeSetContent",
       "source": "include/xmlsec/xmltree.h",
       "detail": "XMLSEC_EXPORT int xmlSecNodeSetContent (xmlNodePtr node, const xmlChar* content);",
+      "conditions": [
+        "#ifndef XMLSEC_XMLTREE_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecNodeSetContentLen",
+      "source": "include/xmlsec/xmltree.h",
+      "detail": "XMLSEC_EXPORT int xmlSecNodeSetContentLen (xmlNodePtr node, const xmlChar* content, int len);",
       "conditions": [
         "#ifndef XMLSEC_XMLTREE_H"
       ],
@@ -31718,6 +31769,18 @@
     },
     {
       "kind": "export-function",
+      "name": "xmlSecTransformCtxGetDefaultMaxTransforms",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "XMLSEC_EXPORT xmlSecSize xmlSecTransformCtxGetDefaultMaxTransforms(void);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "export-function",
       "name": "xmlSecTransformCtxGetDefaultUriReadBytesLimit",
       "source": "include/xmlsec/transforms.h",
       "detail": "XMLSEC_EXPORT xmlSecSize xmlSecTransformCtxGetDefaultUriReadBytesLimit(void);",
@@ -31819,6 +31882,18 @@
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],
       "classification": "binary-c-surface"
+    },
+    {
+      "kind": "export-function",
+      "name": "xmlSecTransformCtxSetDefaultMaxTransforms",
+      "source": "include/xmlsec/transforms.h",
+      "detail": "XMLSEC_EXPORT void xmlSecTransformCtxSetDefaultMaxTransforms(xmlSecSize maxTransforms);",
+      "conditions": [
+        "#ifndef XMLSEC_TRANSFORMS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
     },
     {
       "kind": "export-function",
@@ -39873,6 +39948,19 @@
     },
     {
       "kind": "macro",
+      "name": "XMLSEC_DSIG_CTX_DEFAULT_MAX_REFERENCES",
+      "source": "include/xmlsec/private.h",
+      "detail": "#define XMLSEC_DSIG_CTX_DEFAULT_MAX_REFERENCES 10",
+      "conditions": [
+        "#ifndef XMLSEC_PRIVATE_H",
+        "#if !defined(XMLSEC_DSIG_CTX_DEFAULT_MAX_REFERENCES)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "macro",
       "name": "XMLSEC_DSIG_FLAGS_ALLOW_EMPTY_INPUT",
       "source": "include/xmlsec/xmldsig.h",
       "detail": "#define XMLSEC_DSIG_FLAGS_ALLOW_EMPTY_INPUT 0x00000080",
@@ -40505,6 +40593,18 @@
     },
     {
       "kind": "macro",
+      "name": "XMLSEC_ERRORS_R_MAX_REFERENCES",
+      "source": "include/xmlsec/errors.h",
+      "detail": "#define XMLSEC_ERRORS_R_MAX_REFERENCES 57",
+      "conditions": [
+        "#ifndef XMLSEC_ERRORS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "macro",
       "name": "XMLSEC_ERRORS_R_MAX_RETRIEVALS_LEVEL",
       "source": "include/xmlsec/errors.h",
       "detail": "#define XMLSEC_ERRORS_R_MAX_RETRIEVALS_LEVEL 51",
@@ -40522,6 +40622,30 @@
         "#ifndef XMLSEC_ERRORS_H"
       ],
       "classification": "binary-c-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_ERRORS_R_MAX_TRANSFORMS_CHILDREN",
+      "source": "include/xmlsec/errors.h",
+      "detail": "#define XMLSEC_ERRORS_R_MAX_TRANSFORMS_CHILDREN 56",
+      "conditions": [
+        "#ifndef XMLSEC_ERRORS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_ERRORS_R_MAX_X509DATA_CHILDREN",
+      "source": "include/xmlsec/errors.h",
+      "detail": "#define XMLSEC_ERRORS_R_MAX_X509DATA_CHILDREN 55",
+      "conditions": [
+        "#ifndef XMLSEC_ERRORS_H"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
     },
     {
       "kind": "macro",
@@ -41352,6 +41476,19 @@
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_H",
         "#if !defined(XMLSEC_KEYINFO_DEFAULT_MAX_RETRIEVAL_METHOD_LEVEL)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_KEYINFO_DEFAULT_MAX_X509DATA_CHILDREN",
+      "source": "include/xmlsec/private.h",
+      "detail": "#define XMLSEC_KEYINFO_DEFAULT_MAX_X509DATA_CHILDREN 10",
+      "conditions": [
+        "#ifndef XMLSEC_PRIVATE_H",
+        "#if !defined(XMLSEC_KEYINFO_DEFAULT_MAX_X509DATA_CHILDREN)"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -43436,6 +43573,19 @@
       "conditions": [
         "#ifndef XMLSEC_PRIVATE_H",
         "#if !defined(XMLSEC_TRANSFORM_CTX_DEFAULT_MAX_DEPTH)"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
+    },
+    {
+      "kind": "macro",
+      "name": "XMLSEC_TRANSFORM_CTX_DEFAULT_MAX_TRANSFORMS_CHILDREN",
+      "source": "include/xmlsec/private.h",
+      "detail": "#define XMLSEC_TRANSFORM_CTX_DEFAULT_MAX_TRANSFORMS_CHILDREN ((xmlSecSize)10)",
+      "conditions": [
+        "#ifndef XMLSEC_PRIVATE_H",
+        "#if !defined(XMLSEC_TRANSFORM_CTX_DEFAULT_MAX_TRANSFORMS_CHILDREN)"
       ],
       "only_in": "master",
       "classification": "binary-c-surface",
@@ -59807,7 +59957,22 @@
         "#ifndef XMLSEC_XMLDSIG_H",
         "#ifndef XMLSEC_NO_XMLDSIG"
       ],
-      "classification": "binary-c-surface"
+      "only_in": "release",
+      "classification": "unfollowed-release-surface",
+      "divergence": "release-struct-layouts"
+    },
+    {
+      "kind": "struct-layout",
+      "name": "_xmlSecDSigCtx",
+      "source": "include/xmlsec/xmldsig.h",
+      "detail": "struct _xmlSecDSigCtx { void* userData; unsigned int flags; unsigned int flags2; xmlSecKeyInfoCtx keyInfoReadCtx; xmlSecKeyInfoCtx keyInfoWriteCtx; xmlSecTransformCtx transformCtx; xmlSecTransformUriType enabledReferenceUris; xmlSecPtrListPtr enabledReferenceTransforms; xmlSecTransformCtxPreExecuteCallback referencePreExecuteCallback; xmlSecTransformId defSignMethodId; xmlSecTransformId defC14NMethodId; xmlSecTransformId defDigestMethodId; xmlSecKeyPtr signKey; xmlSecTransformOperation operation; xmlSecBufferPtr result; xmlSecDSigStatus status; xmlSecDSigFailureReason failureReason; xmlSecTransformPtr signMethod; xmlSecTransformPtr c14nMethod; xmlSecTransformPtr preSignMemBufMethod; xmlNodePtr signValueNode; xmlChar* id; xmlSecPtrList signedInfoReferences; xmlSecPtrList manifestReferences; xmlSecSize maxReferences; xmlSecSize curReferences; };",
+      "conditions": [
+        "#ifndef XMLSEC_XMLDSIG_H",
+        "#ifndef XMLSEC_NO_XMLDSIG"
+      ],
+      "only_in": "master",
+      "classification": "binary-c-surface",
+      "divergence": "master-surface"
     },
     {
       "kind": "struct-layout",
@@ -59899,7 +60064,7 @@
       "kind": "struct-layout",
       "name": "_xmlSecKeyInfoCtx",
       "source": "include/xmlsec/keyinfo.h",
-      "detail": "struct _xmlSecKeyInfoCtx { void* userData; unsigned int flags; unsigned int flags2; xmlSecKeysMngrPtr keysMngr; xmlSecKeyInfoMode mode; xmlSecPtrList enabledKeyData; int base64LineSize; xmlSecSize maxKeyInfoChildren; xmlSecTransformCtx retrievalMethodCtx; int maxRetrievalMethodLevel; xmlSecTransformCtx keyInfoReferenceCtx; int maxKeyInfoReferenceLevel; #ifndef XMLSEC_NO_XMLENC xmlSecEncCtxPtr encCtx; int maxEncryptedKeyLevel; #endif #ifndef XMLSEC_NO_X509 time_t certsVerificationTime; int certsVerificationDepth; #endif int curRetrievalMethodLevel; int curKeyInfoReferenceLevel; #ifndef XMLSEC_NO_XMLENC int curEncryptedKeyLevel; #endif xmlSecTransformOperation operation; xmlSecKeyReq keyReq; void* reserved0; void* reserved1; };",
+      "detail": "struct _xmlSecKeyInfoCtx { void* userData; unsigned int flags; unsigned int flags2; xmlSecKeysMngrPtr keysMngr; xmlSecKeyInfoMode mode; xmlSecPtrList enabledKeyData; int base64LineSize; xmlSecSize maxKeyInfoChildren; xmlSecTransformCtx retrievalMethodCtx; int maxRetrievalMethodLevel; xmlSecTransformCtx keyInfoReferenceCtx; int maxKeyInfoReferenceLevel; #ifndef XMLSEC_NO_XMLENC xmlSecEncCtxPtr encCtx; int maxEncryptedKeyLevel; #endif #ifndef XMLSEC_NO_X509 time_t certsVerificationTime; int certsVerificationDepth; xmlSecSize maxX509DataChildren; #endif int curRetrievalMethodLevel; int curKeyInfoReferenceLevel; #ifndef XMLSEC_NO_XMLENC int curEncryptedKeyLevel; #endif xmlSecTransformOperation operation; xmlSecKeyReq keyReq; void* reserved0; void* reserved1; };",
       "conditions": [
         "#ifndef XMLSEC_KEYINFO_H"
       ],
@@ -60085,7 +60250,7 @@
       "kind": "struct-layout",
       "name": "_xmlSecTransformCtx",
       "source": "include/xmlsec/transforms.h",
-      "detail": "struct _xmlSecTransformCtx { void* userData; unsigned int flags; unsigned int maxDepth; xmlSecSize binaryChunkSize; xmlSecSize uriReadBytesLimit; xmlSecSize xpathOpsLimit; xmlSecTransformUriType enabledUris; xmlSecPtrList enabledTransforms; xmlSecTransformCtxPreExecuteCallback preExecCallback; xmlSecKeyInfoCtxPtr parentKeyInfoCtx; xmlSecBufferPtr result; xmlSecTransformStatus status; xmlChar* uri; xmlChar* xptrExpr; xmlSecTransformPtr first; xmlSecTransformPtr last; xmlSecPtrListPtr extraKeyData; void* reserved0; };",
+      "detail": "struct _xmlSecTransformCtx { void* userData; unsigned int flags; unsigned int maxDepth; xmlSecSize binaryChunkSize; xmlSecSize uriReadBytesLimit; xmlSecSize xpathOpsLimit; xmlSecSize maxTransforms; xmlSecTransformUriType enabledUris; xmlSecPtrList enabledTransforms; xmlSecTransformCtxPreExecuteCallback preExecCallback; xmlSecKeyInfoCtxPtr parentKeyInfoCtx; xmlSecBufferPtr result; xmlSecTransformStatus status; xmlChar* uri; xmlChar* xptrExpr; xmlSecTransformPtr first; xmlSecTransformPtr last; xmlSecPtrListPtr extraKeyData; void* reserved0; };",
       "conditions": [
         "#ifndef XMLSEC_TRANSFORMS_H"
       ],

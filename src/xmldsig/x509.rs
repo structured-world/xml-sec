@@ -3995,6 +3995,51 @@ mod tests {
     }
 
     #[test]
+    fn certificate_issuer_is_rejected_outside_an_indirect_crl() {
+        // RFC 5280 5.3.3: the extension belongs to indirect CRLs. Naming the
+        // CRL's own issuer does not make it valid in this one.
+        use der::{Decode as _, Encode as _, asn1::OctetString};
+        use x509_cert::{
+            crl::CertificateList,
+            ext::{Extension, pkix::name::GeneralName},
+        };
+
+        let original = merlin_crl_der();
+        for critical in [false, true] {
+            let mut encoded: CertificateList =
+                CertificateList::from_der(&original).expect("tracked Merlin CRL must decode");
+            encoded.tbs_cert_list.crl_extensions = None;
+            let names = vec![GeneralName::DirectoryName(
+                encoded.tbs_cert_list.issuer.clone(),
+            )]
+            .to_der()
+            .expect("certificate issuer names must encode");
+            encoded
+                .tbs_cert_list
+                .revoked_certificates
+                .as_mut()
+                .and_then(|entries| entries.first_mut())
+                .expect("tracked Merlin CRL must contain a revoked entry")
+                .crl_entry_extensions
+                .get_or_insert_default()
+                .push(Extension {
+                    extn_id: der::asn1::ObjectIdentifier::new_unwrap("2.5.29.29"),
+                    critical,
+                    extn_value: OctetString::new(names)
+                        .expect("DER GeneralNames extension payload must be valid"),
+                });
+            let encoded = encoded
+                .to_der()
+                .expect("certificate issuer CRL test vector must encode");
+            assert_eq!(
+                validate_crl_extensions(&encoded, 0),
+                Err(X509ChainError::InvalidCrl(0)),
+                "critical: {critical}"
+            );
+        }
+    }
+
+    #[test]
     fn unevaluable_uri_names_fail_closed_for_both_constraint_forms() {
         use der::asn1::Ia5String;
         use x509_cert::ext::pkix::{

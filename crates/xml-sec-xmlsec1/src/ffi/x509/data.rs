@@ -889,15 +889,23 @@ unsafe extern "C" fn xml_read(
         let Some(state) = (unsafe { state_of(data) }) else {
             return -1;
         };
-        // Empty values are read under the policy of the operation reading the
-        // key, as its key names are; certificate trust stays verification's.
+        // Empty values and the child count are read under the policy of the
+        // operation reading the key, as its key names are; certificate trust
+        // stays verification's.
         // SAFETY: a context.
-        let empty = pinned
-            .of(unsafe { super::super::keyinfo::read_side(ctx) })
-            .empty_x509_values();
+        let (side, own) = unsafe {
+            (
+                pinned.of(super::super::keyinfo::read_side(ctx)),
+                (*ctx).max_x509_data_children,
+            )
+        };
+        // The context's `maxX509DataChildren`, unless zero (no limit of its
+        // own), can only narrow the policy's.
+        let mut resources = side.resources().clone();
+        super::super::policy::narrow(&mut resources.max_x509_data_children, own);
+        let reading = (&*pinned.verification, side.empty_x509_values(), &resources);
         // SAFETY: a key, a live element and a context.
-        let read =
-            unsafe { read_children(here, key, node, ctx, state, (&pinned.verification, empty)) };
+        let read = unsafe { read_children(here, key, node, ctx, state, reading) };
         // SAFETY: a key; the data is ours until the key adopts it.
         unsafe {
             if !read {
@@ -925,7 +933,8 @@ unsafe extern "C" fn xml_read(
 
 /// Reads each child of the `X509Data` element `node`: the keys manager's
 /// key for the first child naming one, else the certificates and CRLs the
-/// children carry or name.
+/// children carry or name. A child past the `max_x509_data_children` of
+/// `resources` fails the read.
 ///
 /// # Safety
 /// `key` is a key, `node` a live element, `ctx` a context.
@@ -935,7 +944,11 @@ unsafe fn read_children(
     node: *mut XmlNode,
     ctx: *mut XmlSecKeyInfoCtx,
     state: &mut X509State,
-    (policy, empty): (&VerificationPolicy, EmptyX509Values),
+    (policy, empty, resources): (
+        &VerificationPolicy,
+        EmptyX509Values,
+        &xml_sec::policy::ResourcePolicy,
+    ),
 ) -> bool {
     // The manager's key joins `key` only once the whole element read: a later
     // child that fails leaves `key` as it was, as libxmlsec1 leaves it.
@@ -945,7 +958,20 @@ unsafe fn read_children(
     unsafe {
         let mut read = || {
             let mut cur = xmlSecGetNextElementNode(nodes_children(node));
+            let mut children = 0_usize;
             while !cur.is_null() {
+                // Every child counts, known or not. Bounded by the document's
+                // element count, which fits usize.
+                children += 1;
+                if let Err(violation) = resources.validate_x509_data_children(children) {
+                    errors::count_refused(
+                        here,
+                        c"X509Data",
+                        errors::R_MAX_X509DATA_CHILDREN,
+                        &violation,
+                    );
+                    return false;
+                }
                 let Some(mut child) = ChildValue::new(here) else {
                     return false;
                 };

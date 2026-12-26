@@ -59,6 +59,7 @@ a disabled operation. Encryption tables require an encryption-enabled build.
 | `key_transport_algorithms` | encrypt, decrypt | Key-transport URI array or `"default"` |
 | `key_wrap_algorithms` | encrypt, decrypt | Key-wrap URI array or `"default"` |
 | `oaep_digests` | encrypt, decrypt | OAEP digest URI array or `"default"` |
+| `reference_list_association` | decrypt | `Required` (XML Encryption 1.1 section 3.6, the default): a key whose `ReferenceList` names only other objects is not used; `Preferred`: it is used when no key source the lists allow yields a key, or when none of the keys they yield decrypts authenticated content, as libxmlsec1 skips the list; at a nested key-wrap level it is used only when no nested key the lists allow unwraps the key, and a later content failure does not return to it. The C library offers only the key of the first `KeyInfo` child that yields one, as libxmlsec1 does, so under `Preferred` a later listed child does not come before it; under `Required` it passes over a key whose list does not name what is decrypted and goes on to the next child. `XmlSecCompatible` selects `Preferred`; composition keeps `Required` when either layer selects it |
 | `key_establishment`, `xml`, `resources`, `validity` | all | Nested settings below |
 
 Names and enum spellings are case-sensitive. URI arrays contain exact public
@@ -288,8 +289,8 @@ raise a hard safety ceiling. Their complete names are grouped here for lookup:
 | References | `max_references`, `max_signatures`, `max_transforms_per_reference`, `max_xml_base_components`, `max_xml_base_resolution_bytes`, `max_canonicalized_bytes` |
 | External bytes | `max_external_resource_bytes`, `max_external_resource_total_bytes` |
 | Streamed detached payloads | `max_detached_payload_bytes`, `max_detached_payload_total_bytes` |
-| Encryption | `max_encryption_plaintext_bytes`, `max_encryption_recipients`, `max_encryption_metadata_bytes` |
-| Keys and certificates | `max_key_candidates`, `max_x509_work`, `max_x509_workspace_bytes`, `max_key_import_kdf_work`, `max_key_import_kdf_memory_bytes`, `max_key_info_reference_depth`, `max_key_info_children` |
+| Encryption | `max_encryption_plaintext_bytes`, `max_encryption_recipients`, `max_encryption_references`, `max_encryption_metadata_bytes` |
+| Keys and certificates | `max_key_candidates`, `max_x509_work`, `max_x509_workspace_bytes`, `max_key_import_kdf_work`, `max_key_import_kdf_memory_bytes`, `max_key_info_reference_depth`, `max_key_info_children`, `max_x509_data_children` |
 | Base64 | `max_base64_transform_input_bytes`, `max_base64_transform_output_bytes` |
 | Integers as digits | `max_big_integer_bytes`, `max_big_integer_text_bytes` |
 | XPath | `max_xpath_expressions`, `max_xpath_expression_bytes`, `max_xpath_expression_complexity`, `max_xpath_context_evaluations`, `max_xpath_evaluation_work`, `max_xpath_mirror_string_bytes`, `max_xpath_string_work_bytes`, `max_xpath_namespace_bindings`, `max_xpath_namespace_bytes`, `max_xpath_filters` |
@@ -330,3 +331,25 @@ watcher, key loading or implicit provider selection occurs.
 `diff` classifies effective changes; a successful command does not mean every
 change is restrictive. Inspect the classifications and authenticate any approved
 relaxation before applying a replacement. See the [deployment runbook](deployment.md).
+
+## Documents Across Builds
+
+Version 1 gains fields and values as the typed policy gains settings, without a
+new schema version. A build reads a document only if it knows every field in it
+and every value those fields hold, such as a mode name or an algorithm URI: an
+older build refuses a field or a value added later, because it cannot enforce
+the setting, and publishes nothing. A document whose fields and values the older
+build all knows is read by both.
+
+`max_references` bounds the references of a signature. A build that knows
+`max_encryption_references` bounds an XML Encryption `ReferenceList` by that
+field alone, where an older build used `max_references`. A profile that lowered
+`max_references` to bound those lists too must also set
+`max_encryption_references`; otherwise the inherited limit applies to them.
+
+The effective output names every setting of the build that wrote it, so an older
+build refuses it when the newer one added a setting, even if the source document
+does not mention it. It is a report and a round trip for that build, not an
+interchange format between builds. Deploy and keep the source document, and
+compile it with each build; before rolling a build back, check with `policy
+check` of the older build that it reads the source document.

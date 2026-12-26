@@ -609,7 +609,7 @@ fn typed_wrapped_key_references_use_current_operation_limit() {
     );
     let provider = RecordingProvider::new();
     let mut policy = policy;
-    policy.resources.max_references = 1;
+    policy.resources.max_encryption_references = 1;
     assert!(matches!(
         DecryptContext::new(&resolver)
             .provider(&provider)

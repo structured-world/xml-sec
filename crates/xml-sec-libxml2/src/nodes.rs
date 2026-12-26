@@ -703,7 +703,8 @@ fn edit_attribute(
 }
 
 /// `xmlNodeAddContent`: append `content` to a text node's data or an
-/// attribute's value, or as a new last text child of an element.
+/// attribute's value, or to the end of an element: joined with the text node
+/// that ends it, as libxml2 joins them, or as a new last text child.
 ///
 /// # Errors
 /// The handle's or the tree's refusal.
@@ -712,13 +713,18 @@ pub fn add_content(node: *mut Node, content: &str) -> Result<(), HandleError> {
         return done;
     }
     handles::edit(handle_of(node), |tree, node| {
+        let mut leaf = node;
         if tree.kind(node)? == TreeNodeKind::Element {
-            let added = tree.create_text(content)?;
-            tree.append_child(node, added)
-        } else {
-            let joined = format!("{}{content}", tree.text(node)?.unwrap_or_default());
-            tree.set_text(node, &joined)
+            match tree.last_child(node)? {
+                Some(last) if tree.kind(last)? == TreeNodeKind::Text => leaf = last,
+                _ => {
+                    let added = tree.create_text(content)?;
+                    return tree.append_child(node, added);
+                }
+            }
         }
+        let joined = format!("{}{content}", tree.text(leaf)?.unwrap_or_default());
+        tree.set_text(leaf, &joined)
     })
 }
 

@@ -1074,15 +1074,9 @@ fn validate_reference_transforms(
     // A chain already longer than the limit is refused as the caller gave
     // it, before its parameters are scanned or it is cloned; the generated
     // count below still catches one the appended canonicalization tips over.
-    let maximum = policy.resources.max_transforms_per_reference;
-    if reference.transforms.len() > maximum {
-        return Err(PolicyViolation::ResourceLimit {
-            resource: crate::policy::resource_name::REFERENCE_TRANSFORMS,
-            maximum,
-            actual: reference.transforms.len(),
-        }
-        .into());
-    }
+    policy
+        .resources
+        .validate_transform_count(reference.transforms.len())?;
     // Bound newly introduced owned parameters before cloning the chain
     // or serializing a generated template.
     for transform in &reference.transforms {
@@ -1125,14 +1119,9 @@ fn validate_reference_transforms(
         policy.transforms.opc_relationship_edition,
     )
     .map_err(|error| SignatureBuilderError::InvalidTransform(error.to_string()))?;
-    if generated_transforms.len() > policy.resources.max_transforms_per_reference {
-        return Err(PolicyViolation::ResourceLimit {
-            resource: crate::policy::resource_name::REFERENCE_TRANSFORMS,
-            maximum: policy.resources.max_transforms_per_reference,
-            actual: generated_transforms.len(),
-        }
-        .into());
-    }
+    policy
+        .resources
+        .validate_transform_count(generated_transforms.len())?;
     validate_signing_transform_policy(
         dereferences_to_octets(&reference.uri),
         &generated_transforms,

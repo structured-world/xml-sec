@@ -163,8 +163,8 @@ XMLSEC_EXPORT xmlChar *                         xmlSecPrintfOneString   (const x
     xmlSecCheckVersionExt(XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR, XMLSEC_VERSION_SUBMINOR, xmlSecCheckVersionExactMatch)
 
 /**
- * @brief Checks if the loaded library version is ABI compatible.
- * @details Macro. Returns 1 if the loaded xmlsec library version is ABI compatible with
+ * @brief Checks if the loaded library version has the caller's major version and is not older.
+ * @details Macro. Compares version numbers only, not struct layouts: rebuild the caller with the library it runs against. Returns 1 if the loaded xmlsec library version has the major version of, and is not older than,
  * the one used to compile the caller, 0 if it does not.
  */
 #define xmlSecCheckVersion()    \
@@ -175,7 +175,7 @@ XMLSEC_EXPORT xmlChar *                         xmlSecPrintfOneString   (const x
  */
 typedef enum {
     xmlSecCheckVersionExactMatch = 0,  /**< the version should match exactly. */
-    xmlSecCheckVersionABICompatible  /**< the version should be ABI compatible. */
+    xmlSecCheckVersionABICompatible  /**< the major version should match and the version should not be older; struct layouts are not compared. */
 } xmlSecCheckVersionMode;
 
 XMLSEC_EXPORT int       xmlSecCheckVersionExt   (int major,

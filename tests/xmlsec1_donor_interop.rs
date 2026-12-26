@@ -1,4 +1,4 @@
-//! Interoperability checks that read the donor checkout, which is not packaged.
+//! Upstream vectors verified by the independent oracle and by this library.
 
 use std::fs;
 use std::path::Path;
@@ -18,9 +18,9 @@ fn asn1_ecdsa_compatibility_matches_pinned_xmlsec1() {
         return;
     }
     let fixture = Path::new(
-        "donors/xmlsec/tests/aleksey-xmldsig-01/enveloped-sha256-ecdsa-sha256-with-asn1.xml",
+        "tests/fixtures/xmldsig/aleksey-xmldsig-01/enveloped-sha256-ecdsa-sha256-with-asn1.xml",
     );
-    let public_key = Path::new("donors/xmlsec/tests/keys/ec/ec-prime256v1-pubkey.pem");
+    let public_key = Path::new("tests/fixtures/keys/ec/ec-prime256v1-pubkey.pem");
     let donor_key_option = "--pubkey-pem:TestKeyName-ec-prime256v1";
 
     let donor_default = xmlsec1::command()

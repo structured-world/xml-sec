@@ -378,6 +378,11 @@ impl EncryptedDataInspection {
     }
 
     /// The sole applicable KEM recipient, after encrypted-key association checks.
+    ///
+    /// The inspection holds no key. When the policy also admits a recipient
+    /// whose `ReferenceList` names only other objects, one the lists allow is
+    /// reported in its place, though the caller may hold only the other's key.
+    /// Decryption tries both through its [`DecryptionKeyResolver`](super::DecryptionKeyResolver).
     #[must_use]
     pub fn recipient_encapsulation(
         &self,
@@ -386,6 +391,168 @@ impl EncryptedDataInspection {
             .as_ref()
             .map(|recipient| recipient.mechanism(&self.data))
     }
+
+    /// Whether `document` holds an ML-KEM `EncryptedKey` anywhere. A `KeyInfo`
+    /// reference may name one beside the encrypted data, so the whole document
+    /// counts; without one, no inspection is needed to choose a recipient.
+    #[must_use]
+    pub fn document_holds_encapsulation(document: &Document<'_>) -> bool {
+        document.descendants().any(is_encapsulation)
+    }
+
+    /// Whether one ML-KEM `EncryptedKey` is the only recipient in `document` a
+    /// private key can open. Beside another encapsulation or a key transport,
+    /// a private key may be for either, so its own kind decides.
+    #[must_use]
+    pub fn sole_private_key_recipient_is_encapsulation(document: &Document<'_>) -> bool {
+        let encapsulations = document
+            .descendants()
+            .filter(|node| is_encapsulation(*node));
+        encapsulations.take(2).count() == 1
+            && !document.descendants().any(|node| {
+                encrypted_key_method(node)
+                    .is_some_and(|uri| super::KeyTransportAlgorithm::from_uri(uri).is_ok())
+            })
+    }
+}
+
+/// The symmetric keys an `EncryptedData` asks its recipient for, by the name
+/// each is known under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RequestedSymmetricKeys {
+    /// The `KeyName` of the content key.
+    pub content_key_name: Option<String>,
+    /// The `KeyName`, if any, of the wrapping key of each `EncryptedKey` that
+    /// only the caller's own symmetric key unwraps, in document order. A key
+    /// wrapped with one its own sources supply is not listed; those are. Nor is
+    /// a key the policy's
+    /// [`ReferenceListAssociation`](crate::policy::ReferenceListAssociation)
+    /// keeps from what it would open.
+    pub wrapping_key_names: Vec<Option<String>>,
+    /// Whether the data has a wrapped or transported content key at all.
+    pub has_encrypted_key: bool,
+    /// Whether the data has a content key wrapped with a symmetric key, be it
+    /// the caller's or one the wrapped key's own sources supply. A key of the
+    /// caller without the name of the content key is then a wrapping key at
+    /// most, also when `wrapping_key_names` asks for none.
+    pub has_wrapped_key: bool,
+}
+
+impl RequestedSymmetricKeys {
+    /// The symmetric keys that decrypting the `EncryptedData` element
+    /// `encrypted_data` may ask for. The keys are those decryption reaches: in
+    /// the data, behind a `KeyInfoReference` or `RetrievalMethod`, bound to the
+    /// data by their own `ReferenceList` or `CarriedKeyName`, or nested in
+    /// another key. The arguments are those of the decryption, so that both
+    /// find the same keys.
+    ///
+    /// Only the key information is read. The document is not parsed again, and
+    /// neither the content nor the ciphertext a `CipherReference` of an
+    /// `EncryptedKey` names is; decryption checks them under the policy.
+    ///
+    /// # Errors
+    /// For an invalid policy, malformed or unresolvable key information, or
+    /// key information over the policy's limits.
+    ///
+    /// ```
+    /// use xml_sec::{XmlBackend, XmlDomDocument, xmlenc::RequestedSymmetricKeys};
+    /// use xml_sec::{policy::DecryptionPolicy, provider::default_provider};
+    ///
+    /// let document = XmlDomDocument::parse(
+    ///     r#"<EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#">
+    ///     <KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#"><KeyName>content</KeyName></KeyInfo>
+    ///     </EncryptedData>"#,
+    /// )?;
+    /// let requested = RequestedSymmetricKeys::inspect(
+    ///     document.root_element(),
+    ///     &DecryptionPolicy::default(),
+    ///     XmlBackend::default(),
+    ///     default_provider(),
+    ///     &[],
+    /// )?;
+    /// assert_eq!(requested.content_key_name.as_deref(), Some("content"));
+    /// assert!(requested.wrapping_key_names.is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn inspect(
+        encrypted_data: Node<'_, '_>,
+        policy: &crate::policy::DecryptionPolicy,
+        backend: crate::XmlBackend,
+        provider: &dyn crate::provider::CryptoProvider,
+        id_attributes: &[crate::IdAttributeRegistration],
+    ) -> Result<Self, XmlEncError> {
+        require_element(encrypted_data, XMLENC_NS, "EncryptedData")?;
+        policy.validate()?;
+        let parse_budget = XmlParseWorkBudget::from_resources(&policy.resources);
+        // A name does not depend on the ciphertext of the key that carries it.
+        let references = super::CipherReferenceContext::new(policy, None, backend, id_attributes)?
+            .declining_recipients(true);
+        let parsing = ParsingPolicy::from(policy);
+        let mut shared = SharedKeySourceParseBudget::new(parsing, Some(&references))?;
+        let mut budget = KeySourceParseBudget::new(parsing, id_attributes, provider, &mut shared);
+        budget.references = Some(&references);
+        budget.xml_parse = Some(&parse_budget);
+        let mut key_infos = encrypted_data
+            .children()
+            .filter(|child| child.has_tag_name((XMLDSIG_NS, "KeyInfo")));
+        let key_info = key_infos.next();
+        if key_infos.next().is_some() {
+            return Err(duplicate_data_key_info());
+        }
+        let info = parse_data_key_sources(encrypted_data, key_info, parsing, false, &mut budget)?;
+        let has_encrypted_key = !info.encrypted_keys.is_empty();
+        let has_wrapped_key = info
+            .encrypted_keys
+            .iter()
+            .any(EncryptedKey::is_unwrapped_by_its_sources);
+        let wrapping_key_names = super::decrypt::requested_wrapping_key_names(
+            info.encrypted_keys,
+            info.key_name.as_deref(),
+            &references.bind_document(encrypted_data.document()),
+            encrypted_data.id(),
+            &budget.origins,
+            policy,
+        )?;
+        Ok(Self {
+            content_key_name: info.key_name,
+            wrapping_key_names,
+            has_encrypted_key,
+            has_wrapped_key,
+        })
+    }
+
+    /// Whether a symmetric key of the caller may open the data: it names its
+    /// content key, or a key of it is wrapped with one.
+    #[must_use]
+    pub fn may_open(&self) -> bool {
+        self.content_key_name.is_some() || !self.wrapping_key_names.is_empty()
+    }
+}
+
+fn duplicate_data_key_info() -> XmlEncError {
+    XmlEncError::InvalidStructure("EncryptedData contains more than one direct KeyInfo".into())
+}
+
+/// An `EncryptedKey` transporting its key through ML-KEM.
+fn is_encapsulation(node: Node<'_, '_>) -> bool {
+    crate::key_establishment::encapsulation_algorithm(node).is_some()
+}
+
+/// An element standing for key information kept elsewhere.
+fn is_key_info_reference(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((XMLDSIG_NS, "RetrievalMethod"))
+        || node.has_tag_name((crate::xmldsig::parse::XMLDSIG11_NS, "KeyInfoReference"))
+}
+
+/// The `EncryptionMethod` algorithm of an `EncryptedKey`.
+fn encrypted_key_method<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    if !node.has_tag_name((XMLENC_NS, "EncryptedKey")) {
+        return None;
+    }
+    node.children()
+        .find(|child| child.has_tag_name((XMLENC_NS, "EncryptionMethod")))?
+        .attribute("Algorithm")
 }
 
 /// Inspect recipient selection using the same source identities and association
@@ -623,9 +790,7 @@ fn parse_encrypted_data_node_traced<'doc>(
         .peek()
         .is_some_and(|child| child.has_tag_name((XMLDSIG_NS, "KeyInfo")))
     {
-        return Err(XmlEncError::InvalidStructure(
-            "EncryptedData contains more than one direct KeyInfo".into(),
-        ));
+        return Err(duplicate_data_key_info());
     }
 
     let cipher_data = parse_cipher_data(
@@ -649,26 +814,12 @@ fn parse_encrypted_data_node_traced<'doc>(
         references.validate_method(&encryption_method, true, provider)?;
         references.preflight_cipher_data(&cipher_data)?;
     }
-    let mut key_info = match key_info_node {
-        Some(key_info) => {
-            parse_key_info(key_info, policy, allow_empty_cipher_values, &mut budget, 0)?
-        }
-        None => ParsedKeyInfo {
-            encapsulation_methods: Vec::new(),
-            source_nodes: Vec::new(),
-            key_name: None,
-            encrypted_keys: Vec::new(),
-            derived_keys: Vec::new(),
-            agreement_methods: Vec::new(),
-        },
-    };
-    append_detached_keys(
+    let key_info = parse_data_key_sources(
         node,
-        &mut key_info,
+        key_info_node,
         policy,
         allow_empty_cipher_values,
         &mut budget,
-        0,
     )?;
 
     let encrypted = EncryptedData {
@@ -684,6 +835,30 @@ fn parse_encrypted_data_node_traced<'doc>(
     };
     validate_encrypted_data_metadata_inner(&encrypted, policy, allow_empty_cipher_values)?;
     Ok((encrypted, budget.origins, budget.encapsulation_values))
+}
+
+/// Every key source of the `EncryptedData` element `node`: those its `KeyInfo`
+/// holds or refers to, then the detached keys bound to it.
+fn parse_data_key_sources<'doc>(
+    node: Node<'doc, 'doc>,
+    key_info: Option<Node<'doc, 'doc>>,
+    policy: ParsingPolicy<'_>,
+    allow_empty_cipher_values: bool,
+    budget: &mut KeySourceParseBudget<'_, 'doc, '_>,
+) -> Result<ParsedKeyInfo, XmlEncError> {
+    let mut parsed = match key_info {
+        Some(key_info) => parse_key_info(key_info, policy, allow_empty_cipher_values, budget, 0)?,
+        None => ParsedKeyInfo::default(),
+    };
+    append_detached_keys(
+        node,
+        &mut parsed,
+        policy,
+        allow_empty_cipher_values,
+        budget,
+        0,
+    )?;
+    Ok(parsed)
 }
 
 fn parse_key_info_encapsulation<'doc>(
@@ -1669,12 +1844,7 @@ fn preflight_encrypted_key_sources(
         }
         // Unused recipients remain skippable; only indirect work requires
         // validating the key method at this stage.
-        if key_info_node.is_some_and(|info| {
-            info.descendants().any(|child| {
-                child.has_tag_name((XMLDSIG_NS, "RetrievalMethod"))
-                    || child.has_tag_name((crate::xmldsig::parse::XMLDSIG11_NS, "KeyInfoReference"))
-            })
-        }) {
+        if key_info_node.is_some_and(|info| info.descendants().any(is_key_info_reference)) {
             references.validate_method(encryption_method, false, budget.provider)?;
         }
         references.preflight_cipher_data(cipher_data)?;
@@ -1879,10 +2049,10 @@ fn visit_reference_list(
             }
         };
         count += 1;
-        if count > resources.max_references {
+        if count > resources.max_encryption_references {
             return Err(crate::policy::PolicyViolation::ResourceLimit {
                 resource: crate::policy::resource_name::ENCRYPTION_REFERENCES,
-                maximum: resources.max_references,
+                maximum: resources.max_encryption_references,
                 actual: count,
             }
             .into());
@@ -2356,10 +2526,10 @@ fn validate_reference_list(
         .data_references
         .len()
         .saturating_add(references.key_references.len());
-    if count > resources.max_references {
+    if count > resources.max_encryption_references {
         return Err(crate::policy::PolicyViolation::ResourceLimit {
             resource: crate::policy::resource_name::ENCRYPTION_REFERENCES,
-            maximum: resources.max_references,
+            maximum: resources.max_encryption_references,
             actual: count,
         }
         .into());
@@ -3269,6 +3439,194 @@ mod tests {
     }
 
     #[test]
+    fn recipients_are_classified_by_the_kind_of_key_that_opens_them() {
+        // A caller holding one key decides from this which recipient it is
+        // for. A source inside a wrapped key supplies the wrapping key, so
+        // only what that source needs is asked of the caller.
+        let key = |method: &str, inner: &str, value: &str| {
+            format!(
+                r#"<EncryptedKey><EncryptionMethod Algorithm="{method}"/><ds:KeyInfo>{inner}</ds:KeyInfo><CipherData><CipherValue>{value}</CipherValue></CipherData></EncryptedKey>"#
+            )
+        };
+        let algorithm = crate::provider::KeyEncapsulationAlgorithm::MlKem768;
+        let ciphertext = structured_base64::STANDARD
+            .encode(&vec![0; algorithm.ciphertext_len()])
+            .expect("test encoding");
+        let kem = key(algorithm.uri(), "", &ciphertext);
+        let wrapped = "A".repeat(32);
+        let wrap = |inner: &str| {
+            key(
+                "http://www.w3.org/2001/04/xmlenc#kw-aes128",
+                inner,
+                &wrapped,
+            )
+        };
+        let rsa = key("http://www.w3.org/2009/xmlenc11#rsa-oaep", "", "AAAA");
+        let name = "<ds:KeyName>mine</ds:KeyName>";
+        // Named here rather than taken from a profile, which permits ML-KEM
+        // only in a build whose provider implements it.
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.key_establishment.encapsulation_algorithms = [algorithm].into();
+        // Key info; then: holds an encapsulation, it is the sole private-key
+        // recipient; the content key's name, the wrapping keys' names.
+        let mine = Some("mine");
+        for (key_info, encapsulation, content, wrapping) in [
+            (String::new(), [false, false], None, vec![]),
+            (name.to_owned(), [false, false], mine, vec![]),
+            (kem.clone(), [true, true], None, vec![]),
+            (format!("{kem}{kem}"), [true, false], None, vec![]),
+            (format!("{kem}{rsa}"), [true, false], None, vec![]),
+            (rsa.clone(), [false, false], None, vec![]),
+            (format!("{kem}{name}"), [true, true], mine, vec![]),
+            (wrap(""), [false, false], None, vec![None]),
+            (wrap(name), [false, false], None, vec![mine]),
+            (wrap(&kem), [true, true], None, vec![]),
+            (wrap(&rsa), [false, false], None, vec![]),
+            (wrap(&wrap(name)), [false, false], None, vec![mine]),
+            (
+                format!("{}{kem}", wrap(name)),
+                [true, true],
+                None,
+                vec![mine],
+            ),
+        ] {
+            let xml = format!(
+                r#"<EncryptedData xmlns="{XMLENC_NS}" xmlns:ds="{XMLDSIG_NS}"><ds:KeyInfo>{key_info}</ds:KeyInfo></EncryptedData>"#
+            );
+            let document = Document::parse(&xml).expect("well-formed");
+            let data = document.root_element();
+            assert_eq!(
+                [
+                    EncryptedDataInspection::document_holds_encapsulation(&document),
+                    EncryptedDataInspection::sole_private_key_recipient_is_encapsulation(&document),
+                ],
+                encapsulation,
+                "{key_info}"
+            );
+            let requested = RequestedSymmetricKeys::inspect(
+                data,
+                &policy,
+                crate::XmlBackend::default(),
+                crate::provider::default_provider(),
+                &[],
+            )
+            .expect("well-formed key information");
+            let names = requested.wrapping_key_names.iter();
+            assert_eq!(
+                (
+                    requested.content_key_name.as_deref(),
+                    names.map(Option::as_deref).collect::<Vec<_>>()
+                ),
+                (content, wrapping),
+                "{key_info}"
+            );
+            let has_wrapped = key_info.contains("kw-aes128");
+            assert_eq!(
+                (requested.has_wrapped_key, requested.has_encrypted_key),
+                (has_wrapped, has_wrapped || key_info.contains("rsa-oaep")),
+                "{key_info}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrapping_key_is_requested_only_where_decryption_may_use_it() {
+        // Decryption under `Required` never unwraps a key whose list names
+        // other objects, for the data or for the key it wraps, so no key of
+        // the caller is asked for it; under `Preferred` it still may.
+        use crate::policy::ReferenceListAssociation::{Preferred, Required};
+        let key = |id: &str, inner: &str, list: &str| {
+            format!(
+                r#"<EncryptedKey Id="{id}"><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#kw-aes128"/><ds:KeyInfo>{inner}</ds:KeyInfo><CipherData><CipherValue>{}</CipherValue></CipherData>{list}</EncryptedKey>"#,
+                "A".repeat(32)
+            )
+        };
+        let list = |kind: &str, uri: &str| {
+            format!(r#"<ReferenceList><{kind} URI="{uri}"/></ReferenceList>"#)
+        };
+        let (mine, other) = (
+            "<ds:KeyName>mine</ds:KeyName>",
+            "<ds:KeyName>other</ds:KeyName>",
+        );
+        let nested = |list: &str| key("outer", &key("inner", mine, list), "");
+        for (key_info, required, preferred) in [
+            (
+                key("k", mine, &list("DataReference", "#data")),
+                vec!["mine"],
+                vec!["mine"],
+            ),
+            (
+                key("k", mine, &list("DataReference", "#x")),
+                vec![],
+                vec!["mine"],
+            ),
+            (
+                key("a", other, &list("DataReference", "#x"))
+                    + &key("k", mine, &list("DataReference", "#data")),
+                vec!["mine"],
+                vec!["other", "mine"],
+            ),
+            (
+                nested(&list("KeyReference", "#outer")),
+                vec!["mine"],
+                vec!["mine"],
+            ),
+            (nested(&list("KeyReference", "#x")), vec![], vec!["mine"]),
+        ] {
+            let xml = format!(
+                r#"<EncryptedData xmlns="{XMLENC_NS}" xmlns:ds="{XMLDSIG_NS}" Id="data"><ds:KeyInfo>{key_info}</ds:KeyInfo></EncryptedData>"#
+            );
+            let document = Document::parse(&xml).expect("well-formed");
+            for (association, expected) in [(Required, required), (Preferred, preferred)] {
+                let policy = crate::policy::DecryptionPolicy {
+                    reference_list_association: association,
+                    ..Default::default()
+                };
+                let requested = RequestedSymmetricKeys::inspect(
+                    document.root_element(),
+                    &policy,
+                    crate::XmlBackend::default(),
+                    crate::provider::default_provider(),
+                    &[],
+                )
+                .expect("well-formed key information");
+                let names = requested.wrapping_key_names.iter().flatten();
+                assert_eq!(
+                    names.map(String::as_str).collect::<Vec<_>>(),
+                    expected,
+                    "{association:?}: {key_info}"
+                );
+                assert_eq!(requested.may_open(), !expected.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrapping_key_name_is_read_without_the_wrapped_key() {
+        // The ciphertext of a retrieved key is an external resource the caller
+        // may not have supplied yet. Its key's name does not depend on it.
+        let xml = format!(
+            r##"<r xmlns:ds="{XMLDSIG_NS}"><EncryptedData xmlns="{XMLENC_NS}"><ds:KeyInfo><ds:RetrievalMethod URI="#k" Type="{XMLENC_NS}EncryptedKey"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms></ds:RetrievalMethod></ds:KeyInfo></EncryptedData>
+            <EncryptedKey xmlns="{XMLENC_NS}" Id="k"><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#kw-aes128"/><ds:KeyInfo><ds:KeyName>mine</ds:KeyName></ds:KeyInfo><CipherData><CipherReference URI="https://example.test/wrapped.bin"/></CipherData></EncryptedKey></r>"##
+        );
+        let document = Document::parse(&xml).expect("well-formed");
+        let mut policy = crate::policy::DecryptionPolicy::default();
+        policy.uris.references = crate::xmldsig::UriTypeSet::ALL;
+        let requested = RequestedSymmetricKeys::inspect(
+            document
+                .descendants()
+                .find(|node| node.has_tag_name((XMLENC_NS, "EncryptedData")))
+                .expect("the document holds the data"),
+            &policy,
+            crate::XmlBackend::default(),
+            crate::provider::default_provider(),
+            &[],
+        )
+        .expect("the names are in the document");
+        assert_eq!(requested.wrapping_key_names, [Some("mine".to_owned())]);
+    }
+
+    #[test]
     fn rejects_malformed_encrypted_key_reference_lists() {
         // ReferenceList entries are security-sensitive associations: empty lists,
         // absent URIs, and foreign children must fail rather than be ignored.
@@ -3281,10 +3639,21 @@ mod tests {
             "<xenc:ReferenceList><xenc:Unexpected URI=\"#data\"/></xenc:ReferenceList>",
         ] {
             let xml = template.replace("{reference_list}", malformed);
-            assert!(
-                parse_encrypted_data(&xml).is_err(),
-                "malformed list must fail: {malformed}"
-            );
+            // `Preferred` admits a key whose list names other objects, not one
+            // whose list is malformed.
+            for reference_list_association in [
+                crate::policy::ReferenceListAssociation::Required,
+                crate::policy::ReferenceListAssociation::Preferred,
+            ] {
+                let policy = crate::policy::DecryptionPolicy {
+                    reference_list_association,
+                    ..Default::default()
+                };
+                assert!(
+                    parse_encrypted_data_with_policy(&xml, &policy).is_err(),
+                    "malformed list must fail under {reference_list_association:?}: {malformed}"
+                );
+            }
         }
     }
 
