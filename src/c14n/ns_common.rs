@@ -11,7 +11,9 @@ use crate::xml::dom::storage::Storage as DomStorage;
 use super::C14nError;
 use super::NodeVisibility;
 use super::prefix::has_in_scope_default_namespace;
-use super::scratch::{Declarations, List, NamespaceMap, NamespaceRendering, Scratch, changed};
+use super::scratch::{
+    Declarations, List, NamespaceMap, NamespaceRendering, NamespaceState, Scratch, changed,
+};
 
 /// Collect, filter, and sort namespace declarations for a single element.
 ///
@@ -88,24 +90,11 @@ pub(super) fn collect_ns_declarations<'a, S: Scratch, D: DomStorage>(
             continue;
         }
 
-        // Suppress redundant: skip if the nearest output ancestor already
-        // rendered the same prefix→URI binding.
-        if parent_rendered.get(prefix, false)?.uri() == Some(uri) {
-            continue;
+        if needs_declaration(prefix, uri, parent_rendered.get(prefix, false)?, || {
+            has_in_scope_default_namespace(node)
+        }) {
+            decls.push((prefix, uri))?;
         }
-
-        // Suppress spurious xmlns="" when no non-empty default namespace is
-        // in scope. Check the source tree (not just parent_rendered) to handle
-        // document subsets where output ancestors may be absent.
-        if prefix.is_empty() && uri.is_empty() {
-            let has_rendered_default = parent_rendered.get("", false)?.is_present();
-            let has_in_scope_default = has_in_scope_default_namespace(node);
-            if !has_rendered_default && !has_in_scope_default {
-                continue;
-            }
-        }
-
-        decls.push((prefix, uri))?;
     }
 
     // Sort namespace declarations by prefix (lexicographic, "" sorts first).
@@ -120,6 +109,25 @@ pub(super) fn collect_ns_declarations<'a, S: Scratch, D: DomStorage>(
     }
 
     Ok(rendered)
+}
+
+/// Whether a candidate binding is declared, given what the nearest output
+/// ancestor rendered for `prefix`.
+///
+/// A binding the ancestor already rendered is redundant, and `xmlns=""` is
+/// spurious unless it undeclares a default namespace. The source ancestors
+/// (`has_in_scope_default`) decide that too, since in a document subset the
+/// output ancestors may be absent.
+fn needs_declaration(
+    prefix: &str,
+    uri: &str,
+    rendered: NamespaceState<'_>,
+    has_in_scope_default: impl FnOnce() -> bool,
+) -> bool {
+    if rendered.uri() == Some(uri) {
+        return false;
+    }
+    !prefix.is_empty() || !uri.is_empty() || rendered.is_present() || has_in_scope_default()
 }
 
 #[cfg(test)]
