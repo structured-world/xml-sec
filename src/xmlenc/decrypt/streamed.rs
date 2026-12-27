@@ -54,9 +54,10 @@ pub struct StreamedDecryption {
     pub policy: PolicyAudit,
     /// The `EncryptedData` that was decrypted.
     pub element: StreamedElement,
-    /// The change that was made to the document, or is to be made: the
-    /// plaintext in the place of the `EncryptedData`.
-    pub edit: StreamedEdit,
+    /// The change that decrypts the document, for [`StreamedOutput::Edit`]:
+    /// the plaintext in the place of the `EncryptedData`. `None` if it was
+    /// made.
+    pub edit: Option<StreamedEdit>,
 }
 
 impl DecryptContext<'_> {

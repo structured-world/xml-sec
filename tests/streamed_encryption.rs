@@ -3,12 +3,18 @@
 
 #![cfg(all(feature = "xmlenc", feature = "xml-backend-xmloxide"))]
 
+#[path = "support/miscounting_encryption.rs"]
+mod miscounting_encryption;
+
 use std::sync::Arc;
 
+use miscounting_encryption::{Miscount, MiscountingEncryption};
 use structured_asn1::memory::{Memory, MemoryAccount};
 use xml_sec::XmlBackend;
 use xml_sec::policy::{DecryptionPolicy, EncryptionPolicy, PolicyViolation, StreamingSourceReplay};
-use xml_sec::provider::{MAX_ENCRYPTION_OVERHEAD, ProviderError, default_provider};
+use xml_sec::provider::{
+    MAX_ENCRYPTION_OVERHEAD, ProviderError, ProviderInputError, default_provider,
+};
 use xml_sec::xmldsig::{
     DocumentSink, DocumentSource, NotStreamable, RereadableSource, SinkError, SourceError,
     StreamedInput, StreamedOutput,
@@ -307,6 +313,63 @@ fn a_provider_encrypts_in_any_pieces() {
             provider.begin_encryption(algorithm, &key[1..], parameters, &memory),
             Err(ProviderError::InvalidKeySize { .. })
         ));
+    }
+}
+
+/// A state writes nothing beyond the buffer it is given.
+#[test]
+fn a_buffer_too_small_for_the_ciphertext_is_refused() {
+    let provider = default_provider();
+    let memory = Memory::new(Arc::new(MemoryAccount::new(1 << 16, 1 << 20)));
+    for (algorithm, parameters) in algorithms() {
+        let key = vec![0x31; algorithm.key_len()];
+        let parameters = parameters.as_ref().map(ChaChaParameters::borrowed);
+        let mut state = provider
+            .begin_encryption(algorithm, &key, parameters, &memory)
+            .expect("the state begins");
+        let error = state.update(&[0; 64], &mut [0; 63]).expect_err("no room");
+        assert!(
+            matches!(
+                error,
+                ProviderError::InvalidInput(ProviderInputError::PrimitiveInitialization(
+                    "ciphertext buffer"
+                ))
+            ),
+            "{algorithm:?}: {error:?}"
+        );
+    }
+}
+
+/// A provider that returns too much or leaves out the tag makes no document.
+#[test]
+fn a_provider_that_miscounts_is_refused() {
+    // ChaCha20-Poly1305: the nonce is a parameter, the tag has 16 octets.
+    let whole = "<a/>".len() + 16;
+    let piece = "<a/>".len() + MAX_ENCRYPTION_OVERHEAD;
+    for (miscount, lengths) in [
+        (Miscount::Piece, (piece, piece + 1)),
+        (
+            Miscount::End,
+            (MAX_ENCRYPTION_OVERHEAD, MAX_ENCRYPTION_OVERHEAD + 1),
+        ),
+        (Miscount::NoEnd, (whole, whole - 16)),
+    ] {
+        let error = builder()
+            .provider(Arc::new(MiscountingEncryption(miscount)))
+            .encrypt_streamed(
+                StreamedInput::Once(&mut "<a/>".as_bytes()),
+                options(None),
+                StreamedOutput::Edit,
+            )
+            .expect_err("the ciphertext has a wrong length");
+        assert!(
+            matches!(
+                error,
+                XmlEncError::Provider(ProviderError::InvalidOutputSize { expected, actual, .. })
+                    if (expected, actual) == lengths
+            ),
+            "{error:?}"
+        );
     }
 }
 

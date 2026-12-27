@@ -319,6 +319,51 @@ fn a_second_pass_holds_the_prefix_only() {
     bounded(held, 2 * PREFIX + WORKSPACE);
 }
 
+/// No policy can hold more than 256 MiB before a signature, so more content
+/// than that is verified in two passes or not at all.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn content_beyond_the_highest_limit_needs_two_passes() {
+    let _measured = MEASURED.lock().expect("no test failed before");
+    let highest = 256 * MIB;
+    let raised = |resources: &mut ResourcePolicy| resources.max_streamed_prefix_bytes = highest;
+    let mut document = signed_late(&"x".repeat(MIB), highest + MIB);
+
+    let refused = verify(
+        &mut document,
+        StreamingSourceReplay::AllowOnce,
+        |resources| {
+            resources.max_streamed_prefix_bytes = highest + 1;
+        },
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(DsigError::Policy(PolicyViolation::ResourceLimit { maximum, actual, .. }))
+                if (maximum, actual) == (highest, highest + 1)
+        ),
+        "{refused:?}"
+    );
+
+    let refused = verify(&mut document, StreamingSourceReplay::Forbid, raised);
+    assert!(
+        matches!(
+            refused,
+            Err(DsigError::Policy(PolicyViolation::SourceReplayForbidden { maximum }))
+                if maximum == highest
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(document.restarts, 0);
+
+    document.restart().expect("the document is made again");
+    document.restarts = 0;
+    let verification = verify(&mut document, StreamingSourceReplay::AllowOnce, raised)
+        .expect("two passes suffice");
+    assert_eq!(verification.result.status, DsigStatus::Valid);
+    assert_eq!((document.restarts, verification.reread), (1, true));
+}
+
 /// One long comment before the signature is held as the construct it is, and
 /// not a second time as a beginning that is too long to be of use.
 #[test]

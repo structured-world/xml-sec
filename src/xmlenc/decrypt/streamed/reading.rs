@@ -64,14 +64,19 @@ pub(super) fn decrypt<'s>(
 
     operation.work().charge(plaintext.len())?;
     let read = scanned.read;
-    let edit = StreamedEdit {
-        range: scanned.element.bytes.clone(),
-        replacement: read.decoder.encode(&plaintext).into_owned(),
-        source_length: read.length,
-        source_digest: read.digest,
+    let replacement = read.decoder.encode(&plaintext);
+    let edit = if let Some(copying) = read.copying {
+        let unwritten = copying.finish(&replacement)?;
+        debug_assert!(unwritten.is_none(), "the rest of the document was held");
+        None
+    } else {
+        Some(StreamedEdit {
+            range: scanned.element.bytes.clone(),
+            replacement: replacement.into_owned(),
+            source_length: read.length,
+            source_digest: read.digest,
+        })
     };
-    let reread = operation.write(read.copying, read.input, &edit)?;
-    debug_assert!(!reread, "what follows the encrypted data was held");
     Ok(StreamedDecryption {
         policy: accepted.operation.audit(ctx.identity.as_ref()),
         element: scanned.element,

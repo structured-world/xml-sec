@@ -204,8 +204,9 @@ impl<'s> Copying<'s> {
     }
 
     /// Writes what is held with `replacement` in the place of the replaced
-    /// range, after what was put there. Returns the sink if the bytes that follow it are not held.
-    pub(super) fn finish(
+    /// range, after what was put there. Returns the sink if the bytes that
+    /// follow it are not held.
+    pub(crate) fn finish(
         self,
         replacement: &[u8],
     ) -> Result<Option<&'s mut dyn DocumentSink>, StreamingError> {

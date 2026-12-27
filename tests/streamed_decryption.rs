@@ -227,6 +227,15 @@ fn same_document(context: &DecryptContext<'_>, xml: &str, selection: Select<'_>)
         let (written, decryption) = observed(context, xml.as_bytes(), piece, selection)
             .unwrap_or_else(|error| panic!("pieces of {piece}: {error}\n{xml}"));
         assert_eq!(String::from_utf8(written).expect("UTF-8"), expected);
+        assert!(decryption.edit.is_none(), "the change was made");
+
+        let decryption = context
+            .decrypt_streamed(
+                StreamedInput::Once(&mut Bytes::new(xml.as_bytes(), piece)),
+                selection,
+                StreamedOutput::Edit,
+            )
+            .expect("the change is returned");
         assert_eq!(applied(xml.as_bytes(), &decryption), expected.as_bytes());
     }
     expected
@@ -234,7 +243,7 @@ fn same_document(context: &DecryptContext<'_>, xml: &str, selection: Select<'_>)
 
 fn applied(document: &[u8], decryption: &StreamedDecryption) -> Vec<u8> {
     let place = |place: u64| usize::try_from(place).expect("a small document");
-    let edit = &decryption.edit;
+    let edit = decryption.edit.as_ref().expect("the change to make");
     assert_eq!(edit.source_length, document.len() as u64);
     [
         &document[..place(edit.range.start)],
