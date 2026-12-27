@@ -18,7 +18,8 @@ use crate::xmldsig::{
     SigningKey,
 };
 use crate::xmldsig::{
-    KeyResolver, VerificationRequest, VerifyContext, VerifyEvidence, VerifyResult, VerifyingKey,
+    KeyResolver, StreamedInput, StreamedVerification, VerificationRequest, VerifyContext,
+    VerifyEvidence, VerifyResult, VerifyingKey,
 };
 use crate::{IdAttributeRegistration, XmlBackend, XmlDocument, XmlSecError};
 #[cfg(feature = "xmldsig-sign")]
@@ -360,6 +361,21 @@ impl<'a> Verifier<'a> {
     /// processing failures; a completed signature mismatch is a result status.
     pub fn verify_signature_xml(&self, xml: &str) -> Result<VerifyResult, XmlSecError> {
         Ok(self.context.verify(xml)?)
+    }
+    /// Verify one signature while its document is read, without its tree, so
+    /// that the document may be much larger than memory.
+    /// This is never chosen for the caller: what needs the tree is refused.
+    /// See [`VerifyContext::verify_streamed`] for what can be verified this way.
+    ///
+    /// # Errors
+    /// Returns what [`verify_signature_xml`](Self::verify_signature_xml)
+    /// returns, the source's failures and
+    /// [`NotStreamable`](crate::xmldsig::NotStreamable) constructs.
+    pub fn verify_signature_streamed(
+        &self,
+        input: StreamedInput<'_>,
+    ) -> Result<StreamedVerification, XmlSecError> {
+        Ok(self.context.verify_streamed(input)?)
     }
 }
 

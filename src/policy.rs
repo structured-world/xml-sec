@@ -208,6 +208,16 @@ pub enum PolicyViolation {
     #[cfg(feature = "xmldsig")]
     #[error("verification policy forbids caller-attested detached digests")]
     AttestedDigestForbidden,
+    /// A streaming operation needs bytes it no longer holds, and the policy
+    /// forbids reading the source again ([`StreamingSourceReplay::Forbid`]).
+    #[cfg(feature = "xmldsig")]
+    #[error(
+        "signed content starts before its signature in a document that has more than the {maximum} bytes held, and policy forbids reading the source again"
+    )]
+    SourceReplayForbidden {
+        /// Effective [`max_streamed_prefix_bytes`](ResourcePolicy::max_streamed_prefix_bytes).
+        maximum: usize,
+    },
     /// Untrusted XML does not satisfy the selected signature profile.
     #[cfg(feature = "xmldsig")]
     #[error("{profile:?} signature profile rejects document: {reason}")]

@@ -80,7 +80,7 @@ impl Tree<Native> for Record {
 }
 
 const LIMITS: ParseLimits = ParseLimits {
-    nodes: 40,
+    nodes: Some(40),
     depth: 6,
     namespace_bindings: 4,
 };
@@ -245,14 +245,17 @@ fn an_unterminated_section_is_refused_at_the_end_of_the_document() {
 fn limits_hold_across_windows() {
     let xml = "<r xmlns:a='u'>x<![CDATA[y]]>&amp;z<!--c--><a:e xmlns:b='v'><f/></a:e></r>";
     let exact = ParseLimits {
-        nodes: 6,
+        nodes: Some(6),
         depth: 3,
         namespace_bindings: 2,
     };
     assert!(whole(xml, exact).is_ok());
     assert_same(xml, exact);
     for passed in [
-        ParseLimits { nodes: 5, ..exact },
+        ParseLimits {
+            nodes: Some(5),
+            ..exact
+        },
         ParseLimits { depth: 2, ..exact },
         ParseLimits {
             namespace_bindings: 1,
@@ -262,6 +265,24 @@ fn limits_hold_across_windows() {
         assert!(whole(xml, passed).is_err());
         assert_same(xml, passed);
     }
+}
+
+/// Without a limit on nodes, which nothing allocates here, depth and bindings
+/// still hold.
+#[test]
+fn a_document_of_any_number_of_nodes_reads_without_a_node_limit() {
+    let limits = ParseLimits {
+        nodes: None,
+        ..LIMITS
+    };
+    let many = format!("<r>{}</r>", "<e/>".repeat(100));
+    assert!(whole(&many, LIMITS).is_err());
+    assert_eq!(
+        windowed([&many[..200], &many[200..]], limits, usize::MAX).map(|log| log.len()),
+        Ok(202)
+    );
+    assert_same("<a><a><a><a><a><a><a/></a></a></a></a></a></a>", limits);
+    assert!(whole("<a><a><a><a><a><a><a/></a></a></a></a></a></a>", limits).is_err());
 }
 
 /// A document type declaration changes content the windows already reported,

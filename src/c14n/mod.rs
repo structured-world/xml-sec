@@ -168,6 +168,15 @@ impl C14nAlgorithm {
         self
     }
 
+    /// The same algorithm for a node set without comment nodes.
+    #[cfg(all(feature = "xmldsig", feature = "xml-backend-xmloxide"))]
+    pub(crate) fn without_comments(self) -> Self {
+        Self {
+            with_comments: false,
+            ..self
+        }
+    }
+
     /// Get the algorithm URI for this configuration.
     #[must_use]
     pub fn uri(&self) -> &'static str {

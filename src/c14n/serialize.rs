@@ -22,8 +22,21 @@ use super::xml_base::{
 };
 use super::{C14nError, C14nMode, NodeVisibility};
 
+#[cfg(all(feature = "xmldsig", feature = "xml-backend-xmloxide"))]
+pub(crate) mod streamed;
+
 fn output_limit_error(max_bytes: usize) -> C14nError {
     C14nError::OutputLimitExceeded { max_bytes }
+}
+
+/// Refuses a declared namespace name that is a relative reference; an empty
+/// one undeclares the default namespace.
+pub(crate) fn refuse_relative_namespace(uri: &str) -> Result<(), C14nError> {
+    if uri.is_empty() || super::xml_base::has_scheme(uri) {
+        Ok(())
+    } else {
+        Err(C14nError::RelativeNamespace)
+    }
 }
 
 /// The XML namespace URI.
@@ -480,9 +493,7 @@ pub(super) fn serialize_with_scratch<
     // https://www.w3.org/TR/2001/REC-xml-c14n-20010315#DataModel
     for uri in doc.namespace_uris() {
         scratch.charge(uri.len().saturating_mul(2).saturating_add(1))?;
-        if !uri.is_empty() && !super::xml_base::has_scheme(uri) {
-            return Err(C14nError::RelativeNamespace);
-        }
+        refuse_relative_namespace(uri)?;
     }
     let root = doc.root();
     let max_len = match options.max_output_bytes {
@@ -757,23 +768,23 @@ fn serialize_element<
     write_end_tag(node, output)
 }
 
-/// Where a comment or processing instruction stands, which decides the line
-/// feed that separates it from the document element.
+/// Where a comment or processing instruction stands relative to the document
+/// element, which decides the line feed that separates the two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    InsideDocumentElement,
-    BeforeDocumentElement,
-    AfterDocumentElement,
+    Inside,
+    Before,
+    After,
 }
 
 impl Place {
     fn of<D: DomStorage>(node: &Node<'_, '_, D>, is_doc_level: bool) -> Self {
         if !is_doc_level {
-            Self::InsideDocumentElement
+            Self::Inside
         } else if has_preceding_element_sibling(node) {
-            Self::AfterDocumentElement
+            Self::After
         } else {
-            Self::BeforeDocumentElement
+            Self::Before
         }
     }
 }
@@ -1071,7 +1082,7 @@ fn write_doc_level_prefix<W: ByteSink + ?Sized, S: Scratch, O>(
     place: Place,
     output: &mut CanonicalOutput<'_, '_, W, S, O>,
 ) -> Result<(), C14nError> {
-    if place == Place::AfterDocumentElement {
+    if place == Place::After {
         output.write_all(b"\n")?;
     }
     Ok(())
@@ -1082,7 +1093,7 @@ fn write_doc_level_suffix<W: ByteSink + ?Sized, S: Scratch, O>(
     place: Place,
     output: &mut CanonicalOutput<'_, '_, W, S, O>,
 ) -> Result<(), C14nError> {
-    if place == Place::BeforeDocumentElement {
+    if place == Place::Before {
         output.write_all(b"\n")?;
     }
     Ok(())

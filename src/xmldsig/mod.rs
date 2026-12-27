@@ -91,6 +91,7 @@ pub(crate) mod pkix;
 pub mod sign;
 pub mod signature;
 mod signing_key;
+mod streamed;
 pub mod transforms;
 pub mod trust;
 pub mod types;
@@ -149,6 +150,10 @@ pub use signature::{
     verify_ecdsa_signature_spki_with_encoding, verify_rsa_signature_pem, verify_rsa_signature_spki,
 };
 pub use signing_key::{SigningKey, SigningKeyError, SigningPublicKeyInfo};
+pub use streamed::{
+    DocumentSource, NotStreamable, RereadableSource, SourceError, StreamedElement, StreamedInput,
+    StreamedPathStep, StreamedReference, StreamedVerification,
+};
 #[cfg(feature = "xslt")]
 pub use transforms::XsltStylesheet;
 pub use transforms::{

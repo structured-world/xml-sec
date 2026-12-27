@@ -270,6 +270,10 @@ pub enum ProviderCapability<'a> {
     /// Message digest computation for an `XMLDSig` digest method.
     #[cfg(feature = "xmldsig")]
     Digest(DigestAlgorithm),
+    /// Any number of [`DigestState`]s live at once, beside every other
+    /// operation of the provider. One-pass document processing needs it.
+    #[cfg(feature = "xmldsig")]
+    ConcurrentDigests,
     /// Provider dispatch for an `XMLDSig` signing method.
     ///
     /// The opaque signing key remains responsible for accepting the method and
@@ -327,7 +331,7 @@ impl ProviderCapability<'_> {
             #[cfg(feature = "xmldsig")]
             Self::Decapsulate(_) => ProviderOperation::Decapsulate,
             #[cfg(feature = "xmldsig")]
-            Self::Digest(_) => ProviderOperation::Digest,
+            Self::Digest(_) | Self::ConcurrentDigests => ProviderOperation::Digest,
             #[cfg(feature = "xmldsig")]
             Self::Sign(_) => ProviderOperation::Sign,
             #[cfg(feature = "xmldsig")]
@@ -382,6 +386,8 @@ impl ProviderCapability<'_> {
                 Some(crate::xmlenc::KeyTransportAlgorithm::RsaPkcs1v15.uri())
             }
             Self::Kdf(parameters) => Some(parameters.algorithm),
+            #[cfg(feature = "xmldsig")]
+            Self::ConcurrentDigests => None,
             Self::Random => None,
         }
     }
@@ -885,7 +891,8 @@ pub trait KeyAgreementKey: Send + Sync {
 /// Input is absorbed in order across any number of [`update`](Self::update)
 /// calls; [`finalize`](Self::finalize) consumes the state. A provider may
 /// serialize its other operations while a state is live, so callers finish a
-/// digest before starting another operation on the same provider.
+/// digest before starting another operation on the same provider, unless it
+/// supports [`ProviderCapability::ConcurrentDigests`].
 ///
 /// This is the backend interface of the selected provider (runtime backend,
 /// FIPS selection, token sessions), not a cross-product contract: the shared
@@ -2077,7 +2084,9 @@ impl CryptoProvider for RustCryptoProvider {
             // Without `rustcrypto` no digest, signature or certificate
             // primitive is compiled, and a supplied provider performs them.
             #[cfg(feature = "xmldsig")]
-            ProviderCapability::Digest(_) => cfg!(feature = "rustcrypto"),
+            ProviderCapability::Digest(_) | ProviderCapability::ConcurrentDigests => {
+                cfg!(feature = "rustcrypto")
+            }
             #[cfg(feature = "xmldsig")]
             // Opaque keys own these primitives and reject unsupported methods
             // during dispatch; the provider advertises its dispatch surface.

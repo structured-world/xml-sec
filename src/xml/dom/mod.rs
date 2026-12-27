@@ -24,6 +24,8 @@ use core::fmt;
 pub(crate) use self::limits::{LimitCounter, LimitRefusal, ParseLimits};
 use self::preflight::LexicalPreflight;
 pub(crate) use self::preflight::ScanObserver;
+#[cfg(all(feature = "xmldsig", feature = "xml-backend-xmloxide"))]
+pub(crate) use self::xmloxide::{namespace_declaration, native_failure};
 
 pub use tree::{
     Ancestors, Attribute, Attributes, Children, Descendants, Document, ExpandedName, Namespace,

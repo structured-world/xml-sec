@@ -171,7 +171,7 @@ fn a_text_heavy_document_reserves_the_arena_for_its_nodes() {
     const TEXT: usize = 1 << 20;
     let xml = alloc::format!("<r>{}</r>", "x".repeat(TEXT));
     let limits = ParseLimits {
-        nodes: u32::MAX,
+        nodes: None,
         depth: 64,
         namespace_bindings: 64,
     };

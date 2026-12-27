@@ -1,0 +1,118 @@
+//! Digests parts of a document while it is read, without its tree.
+
+#[cfg(feature = "xml-backend-xmloxide")]
+pub(crate) mod characters;
+#[cfg(feature = "xml-backend-xmloxide")]
+pub(crate) mod prologue;
+mod source;
+#[cfg(feature = "xml-backend-xmloxide")]
+pub(crate) mod walk;
+
+pub use source::{DocumentSource, RereadableSource, SourceError, StreamedInput};
+
+use alloc::{string::String, vec::Vec};
+use core::ops::Range;
+
+use super::{DigestOutput, VerifyResult};
+
+/// One element on the way from the document to an element, by its place there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StreamedPathStep {
+    /// Namespace URI of the element, if it is in one.
+    pub namespace: Option<String>,
+    /// Local name of the element.
+    pub local_name: String,
+    /// Which child element of its parent it is, counted from 1 over children
+    /// of every name.
+    pub position: u64,
+}
+
+/// An element of a document that was read without its tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StreamedElement {
+    /// The elements around it from the document element inwards, then the
+    /// element itself.
+    pub path: Vec<StreamedPathStep>,
+    /// Where it lies in the bytes of the document, its tags included. Not all
+    /// of these bytes need be signed: a transform or the canonical form may
+    /// leave some out.
+    pub bytes: Range<u64>,
+}
+
+/// What one Reference of a streamed signature covers.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct StreamedReference {
+    /// The element the Reference selects by ID; `None` for the whole document,
+    /// for an external resource and when nothing was selected.
+    pub element: Option<StreamedElement>,
+    /// The digest computed over it, whether or not it is the signed one;
+    /// `None` when none was computed.
+    pub digest: Option<DigestOutput>,
+}
+
+/// The verification of a signature in a document that was read without its
+/// tree.
+#[derive(Debug)]
+#[non_exhaustive]
+#[must_use = "inspect the status before accepting the document"]
+pub struct StreamedVerification {
+    /// The same result an operation on the whole document gives, except that
+    /// no node of the document can be named: every `reference_identity` and
+    /// `target_identity` is `None`, and [`references`](Self::references) says
+    /// what was covered.
+    pub result: VerifyResult,
+    /// The signature that was verified.
+    pub signature: StreamedElement,
+    /// One entry for each of
+    /// [`signed_info_references`](VerifyResult::signed_info_references).
+    pub references: Vec<StreamedReference>,
+    /// SHA-256 digest of all bytes of the document that was read. The result
+    /// holds for these bytes only.
+    pub document_digest: DigestOutput,
+    /// Whether the source was read a second time.
+    pub reread: bool,
+}
+
+/// Why a document or a request cannot be processed while the document is
+/// read. An operation on the whole document can process it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum NotStreamable {
+    /// Only [`XmlBackend::Xmloxide`](crate::XmlBackend::Xmloxide) reads a
+    /// document in pieces.
+    #[error("the {0:?} XML backend reads whole documents only")]
+    Backend(crate::XmlBackend),
+    /// The provider does not support
+    /// [`ProviderCapability::ConcurrentDigests`](crate::provider::ProviderCapability::ConcurrentDigests).
+    #[error("the cryptographic provider {0} computes one digest at a time")]
+    Provider(&'static str),
+    /// Only UTF-8 and UTF-16 are decoded in pieces.
+    #[error("the encoding {0} is decoded for whole documents only")]
+    Encoding(&'static str),
+    /// The document has a document type declaration.
+    #[error("the document has a document type declaration")]
+    DocumentType,
+    /// The signature was selected by the identity of its node.
+    #[error("a document that is being read has no node identities")]
+    NodeSelection,
+    /// The transforms of a Reference need the tree of what they transform.
+    #[error("the transforms of Reference {reference} need the document's tree: {algorithm}")]
+    Transforms {
+        /// Which Reference of `SignedInfo` it is, counted from 0.
+        reference: usize,
+        /// The first transform that cannot be applied where it stands.
+        algorithm: String,
+    },
+    /// The policy validates Manifests, and the document holds one.
+    #[error("the document holds a Manifest whose References may have to be validated")]
+    Manifest,
+    /// `KeyInfo` refers to key material outside the signature.
+    #[error("KeyInfo refers to an element outside the signature: {uri}")]
+    KeyReference {
+        /// The reference as written.
+        uri: String,
+    },
+}

@@ -14,7 +14,7 @@
 use crate::collections::{Map, Set};
 use crate::xml::dom::{Node, NodeId};
 use alloc::{
-    borrow::ToOwned,
+    borrow::{Cow, ToOwned},
     boxed::Box,
     collections::BTreeMap,
     format,
@@ -77,6 +77,7 @@ mod capture;
 mod external;
 pub use capture::SelectedSignatureMethod;
 mod signature_value;
+mod streamed;
 use capture::{CapturedOperation, ScopedCapture, VerificationCapture};
 pub use signature_value::verify_signature_value;
 
@@ -1211,6 +1212,33 @@ impl<'a> VerifyContext<'a> {
         verify_signature_with_context(xml, self)
     }
 
+    /// Verify one signature while its document is read, without its tree.
+    ///
+    /// The result is the one [`Self::verify`] gives. What stays in memory is
+    /// bounded by the policy whatever the length of the document: the
+    /// signature element, and the document up to the end of the signature
+    /// when that is needed again; see [`StreamedInput`](super::StreamedInput).
+    /// `max_xml_document_bytes`, `max_xml_nodes` and `max_xml_parse_work_bytes`
+    /// bound the parts that become trees, not the document as a whole;
+    /// `max_streamed_document_bytes` and `max_streaming_work_bytes` do.
+    ///
+    /// The signature value is verified before any content is digested. A
+    /// `Reference` may select the document, an element by ID, or an external
+    /// resource. Its transforms may remove the enveloped signature, then
+    /// canonicalize or decode Base64, then decode Base64 again. Everything
+    /// that needs the tree is refused with [`DsigError::NotStreamable`] and is
+    /// never processed another way.
+    ///
+    /// # Errors
+    /// Returns what [`Self::verify`] returns, the failures of the source, and
+    /// what cannot be processed in one pass.
+    pub fn verify_streamed(
+        &self,
+        input: super::StreamedInput<'_>,
+    ) -> Result<super::StreamedVerification, DsigError> {
+        streamed::verify(self, input)
+    }
+
     /// Verify a signature against a retained owned document generation.
     ///
     /// The active XML input policy is revalidated against the document's parse
@@ -1875,20 +1903,25 @@ fn bind_reference_evidence(
         // chains cannot retain an original subtree claim. This classification
         // describes proven element content, never discarded comments or the
         // namespace-declaration spelling normalized by canonicalization.
-        let mut enveloped = false;
-        let mut canonicalized = false;
-        for transform in &reference.transforms {
-            match transform {
-                Transform::C14n(_) if !canonicalized => canonicalized = true,
-                Transform::Enveloped if !canonicalized => enveloped = true,
-                _ => return,
-            }
+        result.coverage = element_coverage(&reference.transforms);
+    }
+}
+
+/// What the digest over `transforms` of an element says about its content.
+fn element_coverage(transforms: &[Transform]) -> ReferenceCoverage {
+    let mut enveloped = false;
+    let mut canonicalized = false;
+    for transform in transforms {
+        match transform {
+            Transform::C14n(_) if !canonicalized => canonicalized = true,
+            Transform::Enveloped if !canonicalized => enveloped = true,
+            _ => return ReferenceCoverage::TransformedData,
         }
-        result.coverage = if enveloped {
-            ReferenceCoverage::EnvelopedElementContent
-        } else {
-            ReferenceCoverage::ElementContent
-        };
+    }
+    if enveloped {
+        ReferenceCoverage::EnvelopedElementContent
+    } else {
+        ReferenceCoverage::ElementContent
     }
 }
 
@@ -2167,6 +2200,71 @@ fn process_reference_with_options<C: VerificationCapture>(
         .uri
         .as_deref()
         .ok_or(ReferenceProcessingError::MissingUri)?;
+    let (
+        super::transforms::ReferenceDigest {
+            digest: computed_digest,
+            pre_digest,
+        },
+        external_payload,
+    ) = match execution
+        .capture
+        .streamed_digest(reference_set, reference_index)
+    {
+        Some(digest) => (digest?, None),
+        None => digest_reference(
+            reference,
+            uri,
+            resolver,
+            signature_node,
+            reference_node,
+            execution,
+        )?,
+    };
+    execution
+        .capture
+        .computed_digest(reference_node.map(Node::id))?;
+    execution
+        .capture
+        .digest_value(reference_set, reference_index, &computed_digest);
+
+    // 4. Compare with stored DigestValue (constant-time)
+    let status = if constant_time_eq(&computed_digest, &reference.digest_value) {
+        DsigStatus::Valid
+    } else {
+        DsigStatus::Invalid(FailureReason::ReferenceDigestMismatch {
+            ref_index: reference_index,
+        })
+    };
+
+    // Already charged chunk by chunk as it was retained.
+    let pre_digest_data = pre_digest;
+
+    Ok(ReferenceResult {
+        reference_identity: None,
+        target_identity: None,
+        external_resource_fingerprint: None,
+        external_payload,
+        coverage: ReferenceCoverage::TransformedData,
+        reference_set,
+        reference_index,
+        uri: uri.to_owned(),
+        digest_algorithm: reference.digest_method,
+        status,
+        pre_digest_data,
+    })
+}
+
+/// Dereferences `uri`, applies the transforms of `reference` and digests the
+/// result.
+fn digest_reference<C: VerificationCapture>(
+    reference: &Reference,
+    uri: &str,
+    resolver: &UriReferenceResolver<'_>,
+    signature_node: Node<'_, '_>,
+    reference_node: Option<Node<'_, '_>>,
+    execution: &ReferenceExecutionContext<'_, C>,
+) -> Result<(super::transforms::ReferenceDigest, Option<ExternalPayload>), ReferenceProcessingError>
+{
     let initial_data = reference_node
         .map_or_else(
             || {
@@ -2210,10 +2308,7 @@ fn process_reference_with_options<C: VerificationCapture>(
     let options = execution.transform_options;
     // 3. Compute the digest while the final transform output is produced;
     // its bytes are retained only when the caller asked for them.
-    let super::transforms::ReferenceDigest {
-        digest: computed_digest,
-        pre_digest,
-    } = super::transforms::digest_reference_transforms_with_budget(
+    let digest = super::transforms::digest_reference_transforms_with_budget(
         source,
         containing_signature,
         initial_data,
@@ -2232,50 +2327,25 @@ fn process_reference_with_options<C: VerificationCapture>(
             }),
             empty_input: execution.transform_options.empty_digest_decision(),
         },
-    )
-    .map_err(|error| match error {
-        // The retention allowance is the operation's, as it was when charged
-        // after the copy.
-        super::transforms::ReferenceDigestError::Transform(TransformError::Policy(
-            violation @ crate::policy::PolicyViolation::ResourceLimit {
-                resource: crate::policy::resource_name::CANONICALIZED_BYTES,
-                ..
-            },
-        )) => ReferenceProcessingError::from(violation),
-        super::transforms::ReferenceDigestError::Transform(error) => {
-            ReferenceProcessingError::Transform(error)
+    )?;
+    Ok((digest, external_payload))
+}
+
+impl From<super::transforms::ReferenceDigestError> for ReferenceProcessingError {
+    fn from(error: super::transforms::ReferenceDigestError) -> Self {
+        match error {
+            // The retention allowance is the operation's, as it was when charged
+            // after the copy.
+            super::transforms::ReferenceDigestError::Transform(TransformError::Policy(
+                violation @ crate::policy::PolicyViolation::ResourceLimit {
+                    resource: crate::policy::resource_name::CANONICALIZED_BYTES,
+                    ..
+                },
+            )) => Self::from(violation),
+            super::transforms::ReferenceDigestError::Transform(error) => Self::Transform(error),
+            super::transforms::ReferenceDigestError::Provider(error) => error.into(),
         }
-        super::transforms::ReferenceDigestError::Provider(error) => error.into(),
-    })?;
-    execution
-        .capture
-        .computed_digest(reference_node.map(Node::id))?;
-
-    // 4. Compare with stored DigestValue (constant-time)
-    let status = if constant_time_eq(&computed_digest, &reference.digest_value) {
-        DsigStatus::Valid
-    } else {
-        DsigStatus::Invalid(FailureReason::ReferenceDigestMismatch {
-            ref_index: reference_index,
-        })
-    };
-
-    // Already charged chunk by chunk as it was retained.
-    let pre_digest_data = pre_digest;
-
-    Ok(ReferenceResult {
-        reference_identity: None,
-        target_identity: None,
-        external_resource_fingerprint: None,
-        external_payload,
-        coverage: ReferenceCoverage::TransformedData,
-        reference_set,
-        reference_index,
-        uri: uri.to_owned(),
-        digest_algorithm: reference.digest_method,
-        status,
-        pre_digest_data,
-    })
+    }
 }
 
 /// Process every `<Reference>` element in a `<SignedInfo>`, each with its own
@@ -2440,29 +2510,32 @@ impl ReferenceProcessingError {
     /// `Ok` is this Reference's own outcome (`XMLDSig` 1.1 §3.2.1 validates each
     /// Reference independently); `Err` stays terminal for the whole operation.
     fn into_reference_failure(self, ref_index: usize) -> Result<FailureReason, Self> {
+        self.reference_failure(ref_index).ok_or(self)
+    }
+
+    /// This Reference's own outcome, `None` if the error is terminal.
+    fn reference_failure(&self, ref_index: usize) -> Option<FailureReason> {
         if self.exhausts_operation() {
-            return Err(self);
+            return None;
         }
         match self {
-            Self::SharedExecution(_) | Self::Provider(_) => Err(self),
+            Self::SharedExecution(_) | Self::Provider(_) => None,
             Self::Policy(_)
             | Self::UriDereference(TransformError::Policy(_))
             | Self::Transform(TransformError::Policy(_)) => {
-                Ok(FailureReason::ReferencePolicyViolation { ref_index })
+                Some(FailureReason::ReferencePolicyViolation { ref_index })
             }
             // A resource the caller's source lacks, the Reference's own or a
             // stylesheet module of its transforms, is unavailable to it alone.
             Self::UriDereference(TransformError::ExternalResourceUnavailable(_))
             | Self::Transform(TransformError::ExternalResourceUnavailable(_)) => {
-                Ok(FailureReason::ReferenceUnavailable { ref_index })
+                Some(FailureReason::ReferenceUnavailable { ref_index })
             }
-            Self::MissingUri => Ok(FailureReason::ReferenceProcessingFailure { ref_index }),
-            Self::UriDereference(error) | Self::Transform(error)
-                if is_reference_local_transform_error(&error) =>
-            {
-                Ok(FailureReason::ReferenceProcessingFailure { ref_index })
+            Self::MissingUri => Some(FailureReason::ReferenceProcessingFailure { ref_index }),
+            Self::UriDereference(error) | Self::Transform(error) => {
+                is_reference_local_transform_error(error)
+                    .then_some(FailureReason::ReferenceProcessingFailure { ref_index })
             }
-            error => Err(error),
         }
     }
 }
@@ -2663,6 +2736,29 @@ pub enum DsigError {
     /// Cryptographic verification failed before validity decision.
     #[error("signature verification failed: {0}")]
     Crypto(#[from] SignatureVerificationError),
+
+    /// The document or the request needs the document's tree; an operation on
+    /// the whole document can process it.
+    #[error("not processed while reading the document: {0}")]
+    NotStreamable(#[from] super::NotStreamable),
+
+    /// The source of a streamed document failed.
+    #[error("reading the document failed: {0}")]
+    Source(#[source] super::SourceError),
+
+    /// Two reads of a streamed document returned different bytes.
+    #[error("the document changed between two reads of its source")]
+    SourceChanged,
+
+    /// Signed content starts before its signature, the document has more bytes
+    /// than were held, and the source cannot be read again.
+    #[error(
+        "signed content starts before its signature in a document that has more than the {maximum} bytes held, and its source is read once"
+    )]
+    SourceReadOnce {
+        /// Effective `max_streamed_prefix_bytes` of the policy.
+        maximum: usize,
+    },
 }
 
 impl From<super::parse::ParseError> for DsigError {
@@ -3263,31 +3359,31 @@ fn with_verified_document<'inputs, R, S: RequestStorage>(
     })
 }
 
+/// `ctx` with the time certificate paths are validated at.
+///
+/// RFC 5280 §6.1.1 makes that time an input to path validation. It is captured
+/// once, not separately for each source or alternate path:
+/// <https://www.rfc-editor.org/rfc/rfc5280#section-6.1.1>
+fn with_validation_time<'c, 'a>(ctx: &'c VerifyContext<'a>) -> Cow<'c, VerifyContext<'a>> {
+    let trust = &ctx.policy.key_trust;
+    if !trust.verify_x509_chains || trust.verification_time.is_some() {
+        return Cow::Borrowed(ctx);
+    }
+    let mut context = ctx.clone();
+    // Filling in the operation's clock reading enforces the snapshot as
+    // published, so its identity stays.
+    Arc::make_mut(&mut context.policy)
+        .key_trust
+        .verification_time = crate::policy::clock::host_now();
+    Cow::Owned(context)
+}
+
 fn verify_signature_document_with_context_and_transforms(
     document: &XmlDocument,
     ctx: &VerifyContext<'_>,
     transforms: TransformExecutionBudget,
 ) -> Result<VerifyResult, SignatureVerificationPipelineError> {
-    // RFC 5280 §6.1.1 makes the validation time an input to path validation.
-    // Capture it once, not separately for each source or alternate path:
-    // https://www.rfc-editor.org/rfc/rfc5280#section-6.1.1
-    let captured_context;
-    let ctx = if ctx.policy.key_trust.verify_x509_chains
-        && ctx.policy.key_trust.verification_time.is_none()
-    {
-        captured_context = {
-            let mut context = ctx.clone();
-            // Filling in the operation's clock reading enforces the snapshot
-            // as published, so its identity stays.
-            Arc::make_mut(&mut context.policy)
-                .key_trust
-                .verification_time = crate::policy::clock::host_now();
-            context
-        };
-        &captured_context
-    } else {
-        ctx
-    };
+    let ctx = &*with_validation_time(ctx);
     let budgets = ctx.operation_budgets(transforms);
     let mut operation = OperationExecutionContext::new(
         &*ctx.policy,
@@ -3515,6 +3611,7 @@ fn process_signed_info_references<C: VerificationCapture>(
 ) -> Result<(ReferencesResult, Vec<OperationNodeId>), DsigError> {
     let ctx = verification.context;
     let capture = verification.capture;
+    capture.authenticated(signed_info_references, resolver, operation.budgets())?;
     let digests = plan_signed_info_digests(
         operation,
         view,
@@ -5194,10 +5291,11 @@ fn parse_same_document_key_info<P: KeyInfoReferencePolicy>(
             SignatureVerificationPipelineError::from(ReferenceProcessingError::UriDereference(
                 error,
             ))
-        })?
-        .ok_or(SignatureVerificationPipelineError::InvalidStructure {
-            reason: "KeyInfoReference target is missing or ambiguous",
         })?;
+    resolver.admit_key_reference(uri, node)?;
+    let node = node.ok_or(SignatureVerificationPipelineError::InvalidStructure {
+        reason: "KeyInfoReference target is missing or ambiguous",
+    })?;
     if !node.has_tag_name((XMLDSIG_NS, "KeyInfo")) {
         return Err(SignatureVerificationPipelineError::InvalidStructure {
             reason: "KeyInfoReference target must be KeyInfo",
@@ -5716,19 +5814,14 @@ fn record_missing_mechanism_document<P: KeyInfoReferencePolicy>(
     });
 }
 
-fn visit_encapsulation<P: KeyInfoReferencePolicy>(
+/// Puts `node` on the active path at `depth`. `false` when it is on the path
+/// already and the probe reads nothing from it.
+fn enter_key_info(
     node: Node<'_, '_>,
-    resolver: &UriReferenceResolver<'_>,
-    context: &ProbeContext<'_, P>,
+    resources: &crate::policy::ResourcePolicy,
     state: &mut DiscoveryState<'_>,
     depth: usize,
-    execution: &TransformExecutionBudget,
 ) -> Result<bool, DsigError> {
-    let ProbeContext {
-        resources,
-        external,
-        ..
-    } = *context;
     resources.validate_key_info_reference_depth(depth)?;
     if depth > crate::hard_limits::KEY_INFO_REFERENCE_DEPTH_CEILING {
         return Err(DsigError::InvalidStructure {
@@ -5747,6 +5840,25 @@ fn visit_encapsulation<P: KeyInfoReferencePolicy>(
         return Ok(false);
     }
     state.path[depth] = Some(identity);
+    Ok(true)
+}
+
+fn visit_encapsulation<P: KeyInfoReferencePolicy>(
+    node: Node<'_, '_>,
+    resolver: &UriReferenceResolver<'_>,
+    context: &ProbeContext<'_, P>,
+    state: &mut DiscoveryState<'_>,
+    depth: usize,
+    execution: &TransformExecutionBudget,
+) -> Result<bool, DsigError> {
+    let ProbeContext {
+        resources,
+        external,
+        ..
+    } = *context;
+    if !enter_key_info(node, resources, state, depth)? {
+        return Ok(false);
+    }
     let mut found = false;
     for child in node.children().filter(Node::is_element) {
         let work = match state.materialization.as_deref_mut() {
@@ -5820,11 +5932,13 @@ fn visit_encapsulation<P: KeyInfoReferencePolicy>(
             uri,
             Some(execution.node_set_materialization()),
         ) {
-            Ok(Some(target)) => target,
+            Ok(target) => target,
             Err(TransformError::Policy(violation)) => return Err(DsigError::Policy(violation)),
-            _ => continue,
+            Err(_) => continue,
         };
-        if target.has_tag_name((XMLDSIG_NS, "KeyInfo"))
+        resolver.admit_key_reference(uri, target)?;
+        if let Some(target) = target
+            && target.has_tag_name((XMLDSIG_NS, "KeyInfo"))
             && visit_encapsulation(target, resolver, context, state, depth + 1, execution)?
         {
             if state.materialization.is_none() {
@@ -6347,6 +6461,7 @@ fn materialize_x509_data<P: KeyInfoReferencePolicy>(
     let target = resolver
         .node_for_same_document_reference(&resolved_uri)
         .map_err(ReferenceProcessingError::Transform)?;
+    resolver.admit_key_reference(&resolved_uri, target)?;
     let Some(target) = target else {
         outcome.deferred_error.get_or_insert(
             SignatureVerificationPipelineError::InvalidStructure {

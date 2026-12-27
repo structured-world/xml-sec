@@ -5,6 +5,8 @@
 //! generation atomically, so identities from an older generation cannot be
 //! confused with nodes in the new tree.
 
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+use alloc::rc::Rc;
 use alloc::{
     borrow::{Cow, ToOwned},
     format,
@@ -234,6 +236,45 @@ impl DocumentParseSettings {
     }
 }
 
+/// The work one streaming operation may do in total, shared by everything that
+/// does part of it. An operation over a whole document has no such total.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+#[derive(Clone, Default)]
+pub(crate) struct StreamingWork {
+    remaining: Option<Rc<Cell<usize>>>,
+    maximum: usize,
+}
+
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+impl StreamingWork {
+    #[cfg(all(feature = "xmldsig", feature = "xml-backend-xmloxide"))]
+    pub(crate) fn new(maximum: usize) -> Self {
+        Self {
+            remaining: Some(Rc::new(Cell::new(maximum))),
+            maximum,
+        }
+    }
+
+    /// Takes work on `bytes` before it is done. Nothing is given back, and
+    /// nothing is left after a refusal.
+    pub(crate) fn charge(&self, bytes: usize) -> Result<(), crate::policy::PolicyViolation> {
+        let Some(remaining) = &self.remaining else {
+            return Ok(());
+        };
+        let available = remaining.replace(0);
+        let Some(left) = available.checked_sub(bytes) else {
+            return Err(crate::policy::PolicyViolation::ResourceLimit {
+                resource: crate::policy::resource_name::STREAMING_WORK_BYTES,
+                maximum: self.maximum,
+                // Clamped for the diagnostic only.
+                actual: (self.maximum - available).saturating_add(bytes),
+            });
+        };
+        remaining.set(left);
+        Ok(())
+    }
+}
+
 /// Monotonic parser-work allowance shared by one XML Security operation.
 ///
 /// Encoded input decoding and every byte handed to the XML parser are charged before work, including
@@ -245,6 +286,8 @@ pub(crate) struct XmlParseWorkBudget {
     remaining: Cell<usize>,
     #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
     maximum: usize,
+    #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+    streaming: StreamingWork,
     /// Work the parser shares with other passes over the same text, which
     /// every charge also takes, so together they stop at its limit before
     /// any of them runs past it, with the operation's work before that
@@ -262,8 +305,18 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(resources.max_xml_parse_work_bytes),
             maximum: resources.max_xml_parse_work_bytes,
+            streaming: StreamingWork::default(),
             #[cfg(feature = "xslt")]
             shared: None,
+        }
+    }
+
+    /// Charges `total` for every charge of this allowance as well.
+    #[cfg(all(feature = "xmldsig", feature = "xml-backend-xmloxide"))]
+    pub(crate) fn within_streaming(self, total: StreamingWork) -> Self {
+        Self {
+            streaming: total,
+            ..self
         }
     }
 
@@ -274,6 +327,7 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(remaining.min(maximum)),
             maximum,
+            streaming: StreamingWork::default(),
             #[cfg(feature = "xslt")]
             shared: None,
         }
@@ -329,7 +383,7 @@ impl XmlParseWorkBudget {
             }
         }
         self.remaining.set(remaining);
-        Ok(())
+        self.streaming.charge(bytes)
     }
 
     /// Refuse work the remaining allowance cannot hold, charging nothing: the
@@ -373,6 +427,7 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(maximum),
             maximum,
+            streaming: StreamingWork::default(),
             #[cfg(feature = "xslt")]
             shared: None,
         }
@@ -384,6 +439,7 @@ impl XmlParseWorkBudget {
         Self {
             remaining: Cell::new(usize::MAX),
             maximum: usize::MAX,
+            streaming: StreamingWork::default(),
             #[cfg(feature = "xslt")]
             shared: None,
         }
@@ -3871,7 +3927,7 @@ fn check_document_size(xml: &str, settings: DocumentParseSettings) -> Result<(),
 /// The limits a parser enforces as it reads a document under `settings`.
 fn parse_limits(settings: DocumentParseSettings) -> crate::xml::dom::ParseLimits {
     crate::xml::dom::ParseLimits {
-        nodes: settings.nodes_limit,
+        nodes: Some(settings.nodes_limit),
         depth: settings.depth_limit,
         namespace_bindings: settings.namespace_bindings_limit,
     }
