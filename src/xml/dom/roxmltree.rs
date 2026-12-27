@@ -23,11 +23,25 @@ impl RoxmltreeBackend {
     ) -> Result<Document<'input, super::storage::Accounted<'w, W>>, super::AccountedParseError>
     {
         parse_arena(input, options, preflight, storage).map_err(|refusal| match refusal {
-            Refusal::Parser(error) => super::AccountedParseError::Roxmltree(
-                error.map_text(structured_asn1::memory::OwnedText::into_owned),
-            ),
+            Refusal::Parser(error) => accounted_failure(error),
             Refusal::Semantic(error) => error.into(),
         })
+    }
+}
+
+/// A refusal that is not about the grammar is the same from every backend.
+#[cfg(feature = "xmldsig")]
+fn accounted_failure(
+    error: backend::Error<structured_asn1::memory::OwnedText<impl structured_asn1::memory::Work>>,
+) -> super::AccountedParseError {
+    match error {
+        backend::Error::SharedExecution(error) => ParseError::SharedExecution(error).into(),
+        backend::Error::AllocationFailed => ParseError::AllocationFailed.into(),
+        backend::Error::DtdDetected => ParseError::DtdDetected.into(),
+        backend::Error::NodesLimitReached => ParseError::NodesLimitReached.into(),
+        error => super::AccountedParseError::Roxmltree(alloc::boxed::Box::new(
+            error.map_text(structured_asn1::memory::OwnedText::into_owned),
+        )),
     }
 }
 

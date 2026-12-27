@@ -768,28 +768,8 @@ impl From<crate::xml::dom::AccountedParseError> for XmlDocumentError {
         use crate::xml::dom::AccountedParseError;
         match error {
             AccountedParseError::Semantic(error) => Self::Parse(error),
-            #[cfg(feature = "xml-backend-xmloxide")]
-            AccountedParseError::Xmloxide(crate::parser_xmloxide::error::ParseError::Resource(
-                error,
-            )) => Self::Parse(error),
             AccountedParseError::Lexical(crate::xml_input::lexical::Error::Resource(error)) => {
                 Self::Parse(ParseError::SharedExecution(error))
-            }
-            #[cfg(feature = "xml-backend-roxmltree")]
-            AccountedParseError::Roxmltree(crate::parser_roxmltree::Error::SharedExecution(
-                error,
-            )) => Self::Parse(ParseError::SharedExecution(error)),
-            #[cfg(feature = "xml-backend-roxmltree")]
-            AccountedParseError::Roxmltree(crate::parser_roxmltree::Error::AllocationFailed) => {
-                Self::Parse(ParseError::AllocationFailed)
-            }
-            #[cfg(feature = "xml-backend-roxmltree")]
-            AccountedParseError::Roxmltree(crate::parser_roxmltree::Error::DtdDetected) => {
-                Self::Parse(ParseError::DtdDetected)
-            }
-            #[cfg(feature = "xml-backend-roxmltree")]
-            AccountedParseError::Roxmltree(crate::parser_roxmltree::Error::NodesLimitReached) => {
-                Self::Parse(ParseError::NodesLimitReached)
             }
             error => Self::AccountedParse(error),
         }

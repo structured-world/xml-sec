@@ -278,18 +278,27 @@ pub enum AccountedParseError {
         >,
     ),
     /// Original roxmltree failure with its completed, paid diagnostic labels.
+    /// It is boxed because every error of an operation would grow with it.
     #[cfg(feature = "xml-backend-roxmltree")]
     #[error("{0}")]
-    Roxmltree(#[source] crate::parser_roxmltree::Error<structured_asn1::memory::OwnedText>),
+    Roxmltree(
+        #[source]
+        alloc::boxed::Box<crate::parser_roxmltree::Error<structured_asn1::memory::OwnedText>>,
+    ),
     /// Original xmloxide diagnostics retain their actual allocation charges.
+    /// Boxed for the same reason.
     #[cfg(feature = "xml-backend-xmloxide")]
     #[error("{0}")]
     Xmloxide(
         #[source]
-        crate::parser_xmloxide::error::ParseError<
-            structured_asn1::memory::OwnedText,
-            structured_asn1::memory::OwnedVec<
-                crate::parser_xmloxide::error::ParseDiagnostic<structured_asn1::memory::OwnedText>,
+        alloc::boxed::Box<
+            crate::parser_xmloxide::error::ParseError<
+                structured_asn1::memory::OwnedText,
+                structured_asn1::memory::OwnedVec<
+                    crate::parser_xmloxide::error::ParseDiagnostic<
+                        structured_asn1::memory::OwnedText,
+                    >,
+                >,
             >,
         >,
     ),

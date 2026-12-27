@@ -34,11 +34,13 @@ fn accounted_failure<W: structured_asn1::memory::Work>(
             message,
             location,
             diagnostics,
-        } => super::AccountedParseError::Xmloxide(xmloxide::error::ParseError::Syntax {
-            message,
-            location,
-            diagnostics: diagnostics.into_owned(),
-        }),
+        } => super::AccountedParseError::Xmloxide(alloc::boxed::Box::new(
+            xmloxide::error::ParseError::Syntax {
+                message,
+                location,
+                diagnostics: diagnostics.into_owned(),
+            },
+        )),
     }
 }
 
