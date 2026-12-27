@@ -668,7 +668,11 @@ fn the_heaviest_jobs_free_hosted_runner_disk_before_restoring_any_cache() {
 
 /// Jobs outside the required aggregate: they report upstream drift and may
 /// fail without blocking a merge.
-const ADVISORY_JOBS: [&str; 2] = ["upstream-master", "asic-upstream-master"];
+const ADVISORY_JOBS: [&str; 3] = [
+    "upstream-master",
+    "asic-upstream-master",
+    "asic-upstream-master-verification",
+];
 
 /// The id of the step in `body` that resolves the oracle revisions the
 /// `oracle-revisions` arguments `selection` name (`release`, `main`, or
@@ -807,6 +811,101 @@ fn a_job_that_runs_libdigidocpp_saves_no_shared_cache() {
         .collect();
     assert!(save.contains(&"default: 'false'"), "{save:?}");
     assert!(cache.contains("save-if: ${{ inputs.save }}\n"));
+}
+
+/// A step that uploads `path` as the artifact `name` whenever the step `after`
+/// ran, a failure included: that is when its files are needed.
+fn upload(after: &str, name: &str, path: &str) -> String {
+    format!(
+        "      - uses: actions/upload-artifact@v7
+        if: ${{{{ !cancelled() && steps.{after}.outcome != 'skipped' }}}}
+        with:
+          name: {name}
+          path: {path}
+          if-no-files-found: error
+          retention-days: 7
+"
+    )
+}
+
+/// The job, without its name, that verifies the container `signing` hands on
+/// and uploads its results as `reports`.
+fn verifier(signing: &str, reports: &str) -> String {
+    let results = upload("verify", reports, "${{ runner.temp }}/xades-asic-verify");
+    format!(
+        "    runs-on: ubuntu-latest
+    needs: {signing}
+    if: ${{{{ !cancelled() }}}}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-build-cache
+        with:
+          domain: ordinary
+      - uses: actions/download-artifact@v8
+        with:
+          name: {signing}-container
+          path: ${{{{ runner.temp }}}}/signed
+      - name: Verify the ASiC container libdigidocpp signed
+        id: verify
+        run: cargo run --quiet -p xml-sec-tools -- xades asic-verify \"$RUNNER_TEMP/signed/digidoc.asice\" --results \"$RUNNER_TEMP/xades-asic-verify\"
+{results}"
+    )
+}
+
+#[test]
+fn a_container_libdigidocpp_signed_is_verified_where_its_code_never_ran() {
+    // On the machine that built and ran libdigidocpp, its code could have
+    // changed the verifier or its inputs. The container leaves that machine as
+    // an artifact, and a job without libdigidocpp's source builds the verifier.
+    // It runs also when the comparison reported a difference, so one direction
+    // never hides the other. The verifying job is compared as a whole: any
+    // other step, command or condition could run that code, hide a failure or
+    // verify another file.
+    let workflow = read(".github/workflows/ci.yml");
+    for (signing, signed, verifying, verified) in [
+        (
+            "asic-oracle",
+            "xades-asic",
+            "asic-verification",
+            "xades-asic-verify",
+        ),
+        (
+            "asic-upstream-master",
+            "xades-asic-master",
+            "asic-upstream-master-verification",
+            "xades-asic-verify-master",
+        ),
+    ] {
+        let signer = section(&workflow, signing);
+        assert!(!signer.contains("xades asic-verify"), "{signing}");
+        // The logs a failure names are on the runner: both jobs keep them.
+        let handover = [
+            "        run: cargo run --quiet -p xml-sec-tools -- xades asic --results \"$RUNNER_TEMP/xades-asic\"\n".to_owned(),
+            upload(
+                "digidoc",
+                signed,
+                "|
+            ${{ runner.temp }}/xades-asic
+            !${{ runner.temp }}/xades-asic/libdigidocpp",
+            ),
+            upload(
+                "digidoc",
+                &format!("{signing}-container"),
+                "${{ runner.temp }}/xades-asic/containers/digidoc.asice",
+            ),
+        ]
+        .concat();
+        assert!(signer.contains(&handover), "{signing}:\n{signer}");
+
+        let (name, job) = section(&workflow, verifying)
+            .split_once('\n')
+            .expect("a job of several lines");
+        assert!(name.starts_with("    name: "), "{verifying}: {name}");
+        assert_eq!(job, verifier(signing, verified), "{verifying}");
+    }
 }
 
 #[test]

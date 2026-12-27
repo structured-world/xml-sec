@@ -12,10 +12,9 @@ All validation runs are local; fixtures are never uploaded to online validators.
 - Probe: `cargo build -p xml-sec-xades --example interop_probe`, default XAdES features.
   Core features: `std,xmldsig,c14n,xml-backend-xmloxide,embedded`.
   This probe does not enable XMLEnc, XSLT, FIPS, PKCS#11 or legacy crypto.
-- Independent oracle: native **libxmlsec1 1.3.14 (openssl)** built from the pinned
-  upstream commit (`compatibility/libxmlsec1-donor-commit.txt`) by `install-xmlsec1`,
-  which also builds the OpenSSL it links. This is not this
-  repository's Rust `tools/xmlsec1`. The corpus refuses any other oracle version.
+- Independent oracle: the **newest native libxmlsec1 release (openssl)**, built from its
+  source by `install-xmlsec1`, which also builds the OpenSSL it links. This is not this
+  repository's Rust `tools/xmlsec1`. The corpus refuses an oracle older than 1.3.13.
 - Independent profile diagnostics: the **current EU DSS release**, built with the current
   Maven 3 release and OpenJDK 21. Each run resolves both from Maven Central's version lists
   (pre-releases excluded, Maven limited to its major version 3) and records them, with the
@@ -36,7 +35,7 @@ All validation runs are local; fixtures are never uploaded to online validators.
   Expectations are in `dss-evidence/expectations.json` and
   `dss-investigation/*expectations.json`; CI compares fresh observations with them.
   Dependency trees, actual outputs and full reports are run artifacts, excluded from Git and the bundle.
-  CI uses native libxmlsec1 built from the pinned commit by the repository's installer, stable Rust and JDK 21.
+  CI uses the newest libxmlsec1 release built by the repository's installer, stable Rust and JDK 21.
 
 The Rust probe uses `with_verified_request`, original `SignatureEvidence`,
 `select_signature`, `visit_authenticated_references`, and
@@ -155,11 +154,19 @@ cargo run -p xml-sec-tools -- xades creation --results target/xades-creation-rec
 cargo run -p xml-sec-tools -- xades lifecycle --results target/xades-lifecycle-recheck
 cargo run -p xml-sec-tools -- xades dss-catalogue --results target/xades-dss-catalogue-recheck
 LIBDIGIDOCPP_SOURCE_DIR=/path/to/libdigidocpp cargo run -p xml-sec-tools -- xades asic --results target/xades-asic-recheck
+cargo run -p xml-sec-tools -- xades asic-verify target/xades-asic-recheck/containers/digidoc.asice --results target/xades-asic-verify-recheck
 ```
 
 `xades asic` builds `digidoc-tool` with CMake and the libxmlsec1 that pkg-config finds.
-CI runs it with the newest libdigidocpp release in a required job of its own, and with
-its master in an advisory one.
+CMake must find the libxml2 that libxmlsec1 was linked with: with Homebrew's libxmlsec1 set
+`CMAKE_PREFIX_PATH` to Homebrew's libxml2, or `digidoc-tool` loads two of them and crashes.
+`digidoc-tool` opens copies of the exact bytes xml-sec judged before that build started;
+`summary.json` records the SHA-256 of each container with both reports. A container without a
+usable `digidoc-tool` report fails the run after the others and the signing were done.
+`xades asic-verify` is xml-sec's verdict on the container `digidoc-tool` signed, which must
+cover the given files byte for byte. CI runs it on a machine where no libdigidocpp code ran
+and which receives only that container. Both run in required jobs with the newest
+libdigidocpp release, and in advisory ones with its master.
 
 `xades lifecycle --record` writes the observed outcomes to `lifecycle/expectations.json`
 for review instead of comparing them; the reviewed `notes` stay.
@@ -171,9 +178,8 @@ has accepted each result. The [benchmark runbook](https://github.com/structured-
 documents its boundaries and metrics; the link is absolute because the corpus
 archive carries this README without the repository's `docs/`.
 
-Set XMLSEC1_BIN to native **1.3.14 openssl** built from the pinned commit; the byte-dump
-parser reads that version's debug output, and a new upstream version is refused until
-the corpus has been checked against it. Upstream refuses to digest empty data unless asked,
+Set XMLSEC1_BIN to a native libxmlsec1 with OpenSSL, version 1.3.13 or later; the
+byte-dump parser reads the debug output of those versions. Upstream refuses to digest empty data unless asked,
 so the run passes `--allow-empty-input`: an empty node set has a defined digest in
 XMLDSig. The XML verification run uses only empty/same-document
 Reference, RetrievalMethod and KeyInfoReference URI classes, plus explicit Id registrations
@@ -224,7 +230,7 @@ ceilings are test execution accounts.
 Generated `.tar.gz` bundles remain local artifacts; Git contains
 the reviewable sources, selected fixtures, independent expected bytes, expected conclusions and provenance.
 The full workspace CLI suite requires native libxmlsec1 built from a `donors/xmlsec`
-checkout of the pinned commit. With that checkout, the macOS readiness commands are:
+checkout of its newest release. With that checkout, the macOS readiness commands are:
 
 ```sh
 XMLSEC1_SOURCE_DIR="$PWD/donors/xmlsec" XMLSEC1_PREFIX="$PWD/.tools/xmlsec1-pr" XMLSEC1_MODERN_ORACLE=1 cargo run -p xml-sec-tools -- install-xmlsec1

@@ -1,6 +1,9 @@
 #[cfg(unix)]
 use super::Digidoc;
-use super::{Case, Finding, Report, case, parameters, problems, report};
+use super::{
+    Case, FILES, Finding, Judged, Report, SIGNED, Snapshot, case, compare, parameters, problems,
+    report, reverse, verification, verification_problems,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -115,6 +118,9 @@ fn a_check_that_did_not_finish_is_no_report() {
     let silent = finished.replace(&format!("    Exception:\n{UNSIGNED_PROPERTIES}\n"), "");
     assert!(!silent.contains("Exception"));
     assert!(report(&silent, Some(1)).is_err());
+    // A crash is named as one, not as an output of the wrong form.
+    let crashed = report(started, None).expect_err("no report");
+    assert!(crashed.starts_with("ended by a signal"), "{crashed}");
     // The same holds for a container it refuses to open.
     let refused = refusal("CRC mismatch for 'contract.txt'");
     assert!(report(&refused, None).is_err());
@@ -229,7 +235,21 @@ fn digidoc_tool_does_not_inherit_the_library_search_path() -> Result<(), Box<dyn
 
 const VALID: Case = case("a.asice", "valid", &[]);
 
+/// An xml-sec report of a container whose `members` all have the same bytes.
 fn ours(status: &str, basic: bool, members: &[&str]) -> Value {
+    let files: Vec<(&str, &str)> = members.iter().map(|name| (*name, "bytes")).collect();
+    holding(status, basic, &files)
+}
+
+/// An xml-sec report of a container that holds `files`.
+fn holding(status: &str, basic: bool, files: &[(&str, &str)]) -> Value {
+    let members: serde_json::Map<String, Value> = files
+        .iter()
+        .map(|(name, content)| {
+            let digest = crate::xades::digest(content.as_bytes());
+            ((*name).to_owned(), digest.into())
+        })
+        .collect();
     json!({ "status": status, "basic": basic, "members": members })
 }
 
@@ -265,6 +285,212 @@ fn an_outcome_other_than_the_recorded_one_is_a_problem_on_either_side() {
     let unsigned = case("b.asice", "valid", &[Finding::Uncovered]);
     let covered = problems(&unsigned, &ours("valid", true, &read), &theirs(&read, &[]));
     assert_eq!(covered, ["libdigidocpp: {}, {Uncovered} expected"]);
+}
+
+#[test]
+fn a_file_other_than_the_one_xml_sec_judged_is_no_snapshot() -> Result<(), String> {
+    // The two reports would otherwise be about different containers of one name.
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join("a.asice");
+    std::fs::write(&path, b"judged").map_err(|error| error.to_string())?;
+    let ours = json!({ "sha256": crate::xades::digest(b"judged") });
+    assert_eq!(Snapshot::judged(&path, &ours)?.bytes, b"judged");
+    std::fs::write(&path, b"another").map_err(|error| error.to_string())?;
+    let Err(error) = Snapshot::judged(&path, &ours) else {
+        return Err("another file was accepted".into());
+    };
+    assert!(error.contains("xml-sec judged"), "{error}");
+    // A verdict that names no bytes is about none.
+    assert!(Snapshot::judged(&path, &json!({})).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_container_without_a_usable_report_does_not_end_the_comparison() {
+    // The first copy changes during its run and the second run fails: each is
+    // a problem of its own container, and the third is still compared.
+    let cases = ["a.asice", "b.asice", "c.asice"].map(|name| case(name, "valid", &[]));
+    let ours = ours("valid", true, &["contract.txt"]);
+    let judged: Vec<Judged<'_>> = cases
+        .iter()
+        .map(|case| Judged {
+            case,
+            ours: &ours,
+            snapshot: Snapshot {
+                bytes: b"judged".to_vec(),
+                sha256: crate::xades::digest(b"judged"),
+            },
+        })
+        .collect();
+    let compared = compare(&judged, |container, path| {
+        match container {
+            "a.asice" => crate::xades::write(path, b"changed")?,
+            "b.asice" => return Err("ended by a signal".to_owned()),
+            _ => {}
+        }
+        Ok(theirs(&["contract.txt"], &[]))
+    });
+    let problems: Vec<&[String]> = compared.iter().map(|one| &one.problems[..]).collect();
+    assert_eq!(
+        problems,
+        [
+            &["no libdigidocpp report: a.asice changed while libdigidocpp read it".to_owned()][..],
+            &["no libdigidocpp report: ended by a signal".to_owned()],
+            &[],
+        ]
+    );
+    // No finding is recorded for a report that does not count.
+    assert_eq!(compared[0].entry["libdigidocpp"]["findings"], Value::Null);
+    assert_eq!(compared[2].entry["libdigidocpp"]["findings"], "{}");
+}
+
+#[test]
+fn the_report_of_a_signed_container_is_about_the_bytes_recorded() -> Result<(), String> {
+    // A tool that rewrites the container while it reports on it would leave a
+    // report of one container beside the digest of another.
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join(SIGNED);
+    let create = |container: &std::path::Path| crate::xades::write(container, b"signed");
+    let accepted = || theirs(&FILES.map(|(name, _)| name), &[]);
+    let digest = crate::xades::digest(b"signed");
+
+    let unchanged = reverse(&path, create, |_| Ok(accepted()));
+    assert_eq!(unchanged.problems, Vec::<String>::new());
+    assert_eq!(unchanged.entry["sha256"], digest);
+
+    let rewritten = reverse(&path, create, |container| {
+        crate::xades::write(container, b"another")?;
+        Ok(accepted())
+    });
+    assert_eq!(
+        rewritten.problems,
+        ["digidoc.asice changed while libdigidocpp read it"]
+    );
+    assert_eq!(rewritten.entry["sha256"], digest);
+    // The file handed on for xml-sec's verdict is the one recorded, also when
+    // the tool rewrote it after it was read.
+    let replaced = reverse(&path, create, |_| {
+        crate::xades::write(&path, b"another")?;
+        Ok(accepted())
+    });
+    assert_eq!(replaced.problems, Vec::<String>::new());
+    assert_eq!(replaced.entry["sha256"], digest);
+    assert_eq!(crate::xades::read(&path)?, b"signed");
+
+    let refused = reverse(&path, create, |_| Ok(theirs(&[], &[Finding::Corrupt])));
+    assert_eq!(refused.problems.len(), 1, "{:?}", refused.problems);
+    assert!(refused.problems[0].contains("Corrupt"));
+    // Nothing signed: the failure is recorded, and no digest is.
+    let unsigned = reverse(
+        &path,
+        |_| Err("no container".to_owned()),
+        |_| Ok(accepted()),
+    );
+    assert_eq!(unsigned.problems, ["no container"]);
+    assert_eq!(unsigned.entry["sha256"], Value::Null);
+    Ok(())
+}
+
+#[test]
+fn libdigidocpp_opens_the_judged_bytes_whatever_became_of_the_file() -> Result<(), String> {
+    // Its build runs between xml-sec's verdict and its own, and can rewrite
+    // the container on disk.
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join("a.asice");
+    std::fs::write(&path, b"judged").map_err(|error| error.to_string())?;
+    let ours = json!({ "sha256": crate::xades::digest(b"judged") });
+    let snapshot = Snapshot::judged(&path, &ours)?;
+    std::fs::write(&path, b"rewritten").map_err(|error| error.to_string())?;
+    let opened = snapshot.opened("a.asice", |copy| {
+        assert!(copy.ends_with("a.asice"));
+        crate::xades::read(copy)
+    })?;
+    assert_eq!(opened, b"judged");
+    // A copy that changed during the run may have been read before or after.
+    let error = snapshot.opened("a.asice", |copy| crate::xades::write(copy, b"swapped"));
+    assert_eq!(
+        error,
+        Err("a.asice changed while libdigidocpp read it".to_owned())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_container_libdigidocpp_signed_must_cover_exactly_the_files_given_to_it() {
+    assert_eq!(
+        verification_problems(&holding("valid", true, &FILES)),
+        Vec::<String>::new()
+    );
+    let missed = verification_problems(&holding("valid", true, &FILES[..2]));
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    assert!(missed[0].contains("were signed"), "{missed:?}");
+    // A valid signature over other bytes under a given name is not over the
+    // file that was given.
+    let mut files = FILES;
+    files[1].1 = "other bytes";
+    let changed = verification_problems(&holding("valid", true, &files));
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(changed[0].contains("were signed"), "{changed:?}");
+    let forged = verification_problems(&ours("SignatureMismatch", false, &[]));
+    assert_eq!(forged.len(), 3, "{forged:?}");
+}
+
+#[test]
+fn a_verification_without_a_verdict_is_summarized_with_its_reason() -> Result<(), String> {
+    // The summary is what a failed job uploads: it must say which container
+    // was given and why there is no verdict on it.
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join(SIGNED);
+    let missing = verification(&path, || Ok(holding("valid", true, &FILES)));
+    assert_eq!(missing.problems.len(), 1, "{:?}", missing.problems);
+    assert_eq!(missing.entry["sha256"], Value::Null);
+
+    crate::xades::write(&path, b"signed")?;
+    let digest = crate::xades::digest(b"signed");
+    let failed = verification(&path, || Err("the probe crashed".to_owned()));
+    let expected = "no xml-sec verdict: the probe crashed";
+    assert_eq!(failed.problems, [expected]);
+    assert_eq!(
+        failed.entry,
+        json!({
+            "container": path.display().to_string(),
+            "sha256": digest,
+            "xml-sec": null,
+            "problems": [expected],
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn a_verdict_on_other_bytes_than_the_summary_names_is_a_problem() -> Result<(), String> {
+    // The probe is built after the container was read and reads it again: a
+    // file replaced in between would leave its verdict beside another digest.
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join(SIGNED);
+    crate::xades::write(&path, b"signed")?;
+    let valid = || {
+        let mut ours = holding("valid", true, &FILES);
+        ours["sha256"] = crate::xades::digest(&crate::xades::read(&path)?).into();
+        Ok(ours)
+    };
+    let accepted = verification(&path, valid);
+    assert_eq!(accepted.problems, Vec::<String>::new());
+    assert_eq!(
+        accepted.entry["sha256"],
+        accepted.entry["xml-sec"]["sha256"]
+    );
+    let replaced = verification(&path, || {
+        crate::xades::write(&path, b"another")?;
+        valid()
+    });
+    assert_eq!(replaced.problems.len(), 1, "{:?}", replaced.problems);
+    assert!(
+        replaced.problems[0].contains("xml-sec judged"),
+        "{:?}",
+        replaced.problems
+    );
+    Ok(())
 }
 
 #[test]

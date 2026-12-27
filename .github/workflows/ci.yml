@@ -666,9 +666,56 @@ jobs:
         with:
           packages: build-essential cmake libssl-dev libxml2-dev libxmlsec1-dev pkg-config zlib1g-dev
       - name: Compare ASiC containers with libdigidocpp master
+        id: digidoc
         env:
           LIBDIGIDOCPP_SOURCE_DIR: ${{ github.workspace }}/donors/libdigidocpp
         run: cargo run --quiet -p xml-sec-tools -- xades asic --results "$RUNNER_TEMP/xades-asic"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.digidoc.outcome != 'skipped' }}
+        with:
+          name: xades-asic-master
+          path: |
+            ${{ runner.temp }}/xades-asic
+            !${{ runner.temp }}/xades-asic/libdigidocpp
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.digidoc.outcome != 'skipped' }}
+        with:
+          name: asic-upstream-master-container
+          path: ${{ runner.temp }}/xades-asic/containers/digidoc.asice
+          if-no-files-found: error
+          retention-days: 7
+
+  # xml-sec's verdict on the container libdigidocpp master signed, as
+  # asic-verification is for its release.
+  asic-upstream-master-verification:
+    name: ASiC upstream main verification (advisory)
+    runs-on: ubuntu-latest
+    needs: asic-upstream-master
+    if: ${{ !cancelled() }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-build-cache
+        with:
+          domain: ordinary
+      - uses: actions/download-artifact@v8
+        with:
+          name: asic-upstream-master-container
+          path: ${{ runner.temp }}/signed
+      - name: Verify the ASiC container libdigidocpp signed
+        id: verify
+        run: cargo run --quiet -p xml-sec-tools -- xades asic-verify "$RUNNER_TEMP/signed/digidoc.asice" --results "$RUNNER_TEMP/xades-asic-verify"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.verify.outcome != 'skipped' }}
+        with:
+          name: xades-asic-verify-master
+          path: ${{ runner.temp }}/xades-asic-verify
+          if-no-files-found: error
+          retention-days: 7
 
   build:
     runs-on: ubuntu-latest
@@ -829,7 +876,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    needs: [test-matrix, feature-contract, capi-sanitizers, capi-abi, c-packages, xslt-oracle, asic-oracle, pkcs11, benchmark-comparison, capability-ledger, build, alloc-only, clippy, fmt, fuzz-smoke, hardening, coverage]
+    needs: [test-matrix, feature-contract, capi-sanitizers, capi-abi, c-packages, xslt-oracle, asic-oracle, asic-verification, pkcs11, benchmark-comparison, capability-ledger, build, alloc-only, clippy, fmt, fuzz-smoke, hardening, coverage]
     if: ${{ always() }}
     steps:
       - run: test "${{ needs.test-matrix.result }}" = "success"
@@ -839,6 +886,7 @@ jobs:
       - run: test "${{ needs.c-packages.result }}" = "success"
       - run: test "${{ needs.xslt-oracle.result }}" = "success"
       - run: test "${{ needs.asic-oracle.result }}" = "success"
+      - run: test "${{ needs.asic-verification.result }}" = "success"
       - run: test "${{ needs.pkcs11.result }}" = "success"
       - run: test "${{ needs.benchmark-comparison.result }}" = "success"
       - run: test "${{ needs.capability-ledger.result }}" = "success"
@@ -1009,12 +1057,50 @@ jobs:
           LIBDIGIDOCPP_SOURCE_DIR: ${{ github.workspace }}/donors/libdigidocpp
         run: cargo run --quiet -p xml-sec-tools -- xades asic --results "$RUNNER_TEMP/xades-asic"
       - uses: actions/upload-artifact@v7
-        if: always() && steps.digidoc.outcome != 'skipped'
+        if: ${{ !cancelled() && steps.digidoc.outcome != 'skipped' }}
         with:
           name: xades-asic
           path: |
             ${{ runner.temp }}/xades-asic
             !${{ runner.temp }}/xades-asic/libdigidocpp
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.digidoc.outcome != 'skipped' }}
+        with:
+          name: asic-oracle-container
+          path: ${{ runner.temp }}/xades-asic/containers/digidoc.asice
+          if-no-files-found: error
+          retention-days: 7
+
+  # xml-sec's verdict on the container libdigidocpp signed. libdigidocpp's
+  # build and tool never run on this machine, and the container is all it
+  # receives from the one where they did, so they cannot change the verifier.
+  asic-verification:
+    name: ASiC container verification
+    runs-on: ubuntu-latest
+    needs: asic-oracle
+    if: ${{ !cancelled() }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-build-cache
+        with:
+          domain: ordinary
+      - uses: actions/download-artifact@v8
+        with:
+          name: asic-oracle-container
+          path: ${{ runner.temp }}/signed
+      - name: Verify the ASiC container libdigidocpp signed
+        id: verify
+        run: cargo run --quiet -p xml-sec-tools -- xades asic-verify "$RUNNER_TEMP/signed/digidoc.asice" --results "$RUNNER_TEMP/xades-asic-verify"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.verify.outcome != 'skipped' }}
+        with:
+          name: xades-asic-verify
+          path: ${{ runner.temp }}/xades-asic-verify
           if-no-files-found: error
           retention-days: 7
 
