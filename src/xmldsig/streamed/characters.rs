@@ -187,6 +187,8 @@ impl<'s> StreamedText<'s> {
         // More is asked for only when the characters at hand end no further
         // construct, so a signature that is still open ends after them. Past
         // the limit it cannot use them, however long the construct becomes.
+        // Text that passes the limit only now is kept for this one read: the
+        // signature may end in it within the limit.
         self.held.take_if(|held| held.len() > self.max_held);
         let filled = self.take()?;
         self.work.charge(filled)?;

@@ -238,6 +238,43 @@ fn observed(
     }
 }
 
+/// The ways to hand over a signed document.
+#[derive(Clone, Copy, Debug)]
+enum Output {
+    Observed,
+    Staged,
+    Edit,
+}
+
+/// Signs `xml` for `output` and returns the signed document.
+fn handed_over(
+    xml: &str,
+    policy: SigningPolicy,
+    parent: Option<&str>,
+    output: Output,
+) -> Result<Vec<u8>, Box<Refused>> {
+    let key = Counting::new();
+    let mut source = xml.as_bytes();
+    let mut written = Vec::new();
+    let outcome = with_context(&key, policy, parent, |context| {
+        let output = match output {
+            Output::Observed => StreamedOutput::Observed(&mut written),
+            Output::Staged => StreamedOutput::Staged(&mut written),
+            Output::Edit => StreamedOutput::Edit,
+        };
+        context.sign_streamed(StreamedInput::Once(&mut source), &enveloped(), output)
+    });
+    match (outcome, output) {
+        (Ok(signing), Output::Edit) => Ok(applied(xml.as_bytes(), &signing.edit)),
+        (Ok(_), Output::Observed | Output::Staged) => Ok(written),
+        (Err(error), _) => Err(Box::new(Refused {
+            error,
+            key_uses: key.uses(),
+            written,
+        })),
+    }
+}
+
 /// The refusal of an operation that used no key and wrote nothing.
 fn refusal(
     document: &str,
@@ -928,9 +965,9 @@ fn least(mut fits: usize, accepted: impl Fn(usize) -> bool) -> usize {
 }
 
 /// Every limit on the form of a document applies to the signature too: the
-/// least one that signs a document is the least one that verifies the result.
-/// A limit asked of the source only would let a signature be handed over that
-/// a verifier with the same policy refuses.
+/// least one that signs a document is the least one that verifies the result,
+/// wherever that goes. A limit asked of the source only would let a signature
+/// be handed over that a verifier with the same policy refuses.
 #[test]
 fn a_signature_is_held_to_the_limits_on_its_form() {
     type Limit = fn(&mut ResourcePolicy) -> &mut usize;
@@ -958,8 +995,8 @@ fn a_signature_is_held_to_the_limits_on_its_form() {
             Some("t"),
         ),
     ] {
-        let sign = |policy| observed(xml.as_bytes(), &enveloped(), policy, parent);
-        let (signed, _) = sign(policy()).expect("no limit is reached");
+        let sign = |policy, output| handed_over(xml, policy, parent, output);
+        let signed = sign(policy(), Output::Observed).expect("no limit is reached");
         for (name, limit) in limits {
             let most = *limit(&mut policy().resources);
             let verifies = least(most, |value| {
@@ -971,17 +1008,36 @@ fn a_signature_is_held_to_the_limits_on_its_form() {
                 *limit(&mut policy.resources) = value;
                 policy
             };
-            let signs = least(most, |value| sign(limited(value)).is_ok());
-            if signs != verifies {
-                unequal.push((xml, name, signs, verifies));
-            }
+            for output in [Output::Observed, Output::Staged, Output::Edit] {
+                let signs = least(most, |value| match sign(limited(value), output) {
+                    Ok(handed_over) => {
+                        assert_eq!(handed_over, signed, "{output:?}, {name} of {xml}");
+                        true
+                    }
+                    Err(_) => false,
+                });
+                if signs != verifies {
+                    unequal.push((xml, name, output, signs, verifies));
+                }
 
-            let refused = sign(limited(signs - 1)).expect_err("one less is refused");
-            assert!(
-                matches!(refused.error, SigningError::Policy(_)),
-                "{name} of {xml}: {refused:?}"
-            );
-            assert!(refused.written.is_empty(), "{name} of {xml}");
+                let refused =
+                    sign(limited(signs - 1), output).expect_err("one less than the least signs");
+                assert!(
+                    matches!(refused.error, SigningError::Policy(_)),
+                    "{output:?}, {name} of {xml}: {refused:?}"
+                );
+                match output {
+                    // A draft may have the beginning of the document already.
+                    Output::Staged => assert!(
+                        xml.as_bytes().starts_with(&refused.written),
+                        "a refused draft has a signature: {name} of {xml}"
+                    ),
+                    Output::Observed | Output::Edit => assert!(
+                        refused.written.is_empty(),
+                        "{output:?} wrote a refused document: {name} of {xml}"
+                    ),
+                }
+            }
         }
     }
     assert!(unequal.is_empty(), "signs, verifies: {unequal:?}");

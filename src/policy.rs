@@ -676,6 +676,12 @@ pub struct ResourcePolicy {
     /// Maximum bytes held from the start of a streamed document until its
     /// signature is authenticated. Defaults to 16 MiB; a policy may raise it
     /// to the absolute ceiling of 256 MiB.
+    ///
+    /// No signature that ends beyond it has its content taken from memory. The
+    /// text of the read that passes it is held as well until the next one:
+    /// what 32 KiB of the document decode to, or an XML declaration longer than
+    /// that. The IDs met up to the end of the signature are held apart from
+    /// the text, within as many bytes again.
     pub max_streamed_prefix_bytes: usize,
     /// Maximum bytes of one `Signature` or `EncryptedData` element that a
     /// streaming operation holds whole, ciphertext excluded and the tags of
