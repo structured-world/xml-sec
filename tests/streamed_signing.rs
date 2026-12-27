@@ -783,6 +783,49 @@ fn a_source_that_changes_is_refused() {
     assert_eq!(key.uses(), 1);
 }
 
+/// A source that is longer at its second reading is reported as changed, not
+/// as a limit that the document reaches: those are decided before the key is
+/// used, for the document that was read then.
+#[test]
+fn a_source_that_grows_is_reported_as_changed() {
+    let xml = long(10, 100_000);
+    let grown = xml.replace("xxxxxxxxxx", &"x".repeat(200_000));
+    let sign = |document, work, second: &str| {
+        let mut limited = policy();
+        limited.resources.max_streamed_prefix_bytes = 0;
+        limited.resources.max_streamed_document_bytes = document;
+        limited.resources.max_streaming_work_bytes = work;
+        limited.xml.streaming_source_replay = StreamingSourceReplay::AllowOnce;
+        let key = Counting::new();
+        let mut source = Bytes::new(xml.as_bytes(), usize::MAX);
+        source.readings.push(second.as_bytes().to_vec());
+        let mut draft = Vec::new();
+        let outcome = with_context(&key, limited, Some("p"), |context| {
+            context.sign_streamed(
+                StreamedInput::Rereadable(&mut source),
+                &enveloped(),
+                StreamedOutput::Staged(&mut draft),
+            )
+        });
+        (outcome, key.uses())
+    };
+    let ample = policy().resources;
+    let (documents, works) = (
+        ample.max_streamed_document_bytes,
+        ample.max_streaming_work_bytes,
+    );
+    let document = least(documents, |value| sign(value, works, &xml).0.is_ok());
+    let work = least(works, |value| sign(documents, value, &xml).0.is_ok());
+    for (document, work) in [(documents, works), (document, works), (documents, work)] {
+        let (outcome, uses) = sign(document, work, &grown);
+        assert!(
+            matches!(outcome, Err(SigningError::SourceChanged)),
+            "{document} and {work} bytes: {outcome:?}"
+        );
+        assert_eq!(uses, 1);
+    }
+}
+
 /// An application that makes the change itself needs no room for the document.
 #[test]
 fn an_edit_holds_nothing() {

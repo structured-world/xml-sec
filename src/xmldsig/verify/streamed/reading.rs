@@ -354,7 +354,7 @@ impl<'s> Reading<'_, 's, '_> {
             walk.rest(&open)
         }
         .map_err(|stop| operation.stopped(stop))?;
-        let (digest, _) = walk.reader.into_characters().finish()?;
+        let (digest, _, _) = walk.reader.into_characters().finish()?;
         if first.is_some_and(|first| *first != *digest) {
             return Err(StreamingError::SourceChanged);
         }

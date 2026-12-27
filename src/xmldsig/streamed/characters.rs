@@ -27,6 +27,8 @@ pub(crate) struct StreamedText<'s> {
     /// The most bytes the document may have.
     maximum: usize,
     max_markup: usize,
+    /// How many bytes the document had when it was read before.
+    known_length: Option<u64>,
     read: usize,
     buffer: Vec<u8>,
     /// The source has no more bytes.
@@ -104,6 +106,7 @@ impl<'s> StreamedText<'s> {
             work,
             maximum: resources.max_streamed_document_bytes,
             max_markup: resources.max_streamed_markup_bytes,
+            known_length: None,
             read: 0,
             buffer: vec![0; WINDOW],
             ended: false,
@@ -113,6 +116,13 @@ impl<'s> StreamedText<'s> {
             #[cfg(feature = "xmldsig-sign")]
             copying: None,
         })
+    }
+
+    /// Expects the `length` bytes that the document had when it was read
+    /// before.
+    pub(crate) fn known(mut self, length: u64) -> Self {
+        self.known_length = Some(length);
+        self
     }
 
     /// Drops the text held, which grew longer than allowed.
@@ -136,13 +146,15 @@ impl<'s> StreamedText<'s> {
         self
     }
 
-    /// The digest of the document and its source. Bytes not read yet are read
-    /// for the digest only.
-    pub(crate) fn finish(mut self) -> Result<(DigestOutput, StreamedInput<'s>), StreamingError> {
+    /// The digest of the document, its length and its source. Bytes not read
+    /// yet are read for the digest only.
+    pub(crate) fn finish(
+        mut self,
+    ) -> Result<(DigestOutput, u64, StreamedInput<'s>), StreamingError> {
         while !self.ended {
             self.take()?;
         }
-        Ok((self.digest.finish()?, self.input))
+        Ok((self.digest.finish()?, self.read as u64, self.input))
     }
 
     /// Takes the next bytes of the source into the digest and returns how
@@ -162,6 +174,14 @@ impl<'s> StreamedText<'s> {
                 ));
             }
             filled += count;
+        }
+        // Asked before the limits, which the document kept when it was read
+        // before: one that reaches them now is another one.
+        if self
+            .known_length
+            .is_some_and(|length| (self.read + filled) as u64 > length)
+        {
+            return Err(StreamingError::SourceChanged);
         }
         if filled > self.maximum - self.read {
             return Err(PolicyViolation::ResourceLimit {

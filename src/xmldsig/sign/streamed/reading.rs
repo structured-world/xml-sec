@@ -356,7 +356,9 @@ fn write<'s>(
     let Some(sink) = copying.finish(&edit.range, &edit.replacement)? else {
         return Ok(false);
     };
-    let second: DigestOutput = operation.reread(input)?.copy_from(edit.range.end, sink)?;
+    let second: DigestOutput = operation
+        .reread(input, edit.source_length)?
+        .copy_from(edit.range.end, sink)?;
     if *second != *edit.source_digest {
         return Err(StreamingError::SourceChanged);
     }

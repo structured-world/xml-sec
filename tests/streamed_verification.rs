@@ -558,6 +558,26 @@ fn a_source_that_changes_is_refused() {
     assert!(matches!(outcome, Err(DsigError::SourceChanged)));
 }
 
+/// A document that is longer at its second reading is another one, whatever
+/// limit the longer one would reach.
+#[test]
+fn a_source_that_grows_is_reported_as_changed() {
+    let xml = signed_late();
+    let mut source = Bytes::new(xml.as_bytes(), usize::MAX);
+    source
+        .readings
+        .push(xml.replace("</r>", "</r><!--c-->").into_bytes());
+    let mut limited = replaying(1000);
+    limited.resources.max_streamed_document_bytes = xml.len();
+    let outcome = with_context(limited, |context| {
+        context.verify_streamed(StreamedInput::Rereadable(&mut source))
+    });
+    assert!(
+        matches!(outcome, Err(DsigError::SourceChanged)),
+        "{outcome:?}"
+    );
+}
+
 /// What follows the signature needs nothing from before it, so that a bound on
 /// the prefix does not matter; neither does it for a wrong signature, which
 /// is reported as wrong.

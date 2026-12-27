@@ -175,20 +175,23 @@ impl<'s> Operation<'s> {
             return Ok((text.start_over(), None));
         }
         self.permits_rereading(&text)?;
-        let (first, input) = text.finish()?;
-        Ok((self.reread(input)?, Some(first)))
+        let (first, length, input) = text.finish()?;
+        Ok((self.reread(input, length)?, Some(first)))
     }
 
-    /// Reads a source that permits it from its start.
+    /// Reads a source that permits it from its start, where `length` bytes
+    /// were read before.
     pub(crate) fn reread(
         &self,
         input: StreamedInput<'s>,
+        length: u64,
     ) -> Result<StreamedText<'s>, StreamingError> {
         let StreamedInput::Rereadable(source) = input else {
             unreachable!("the source can be read again");
         };
         source.restart().map_err(StreamingError::Source)?;
-        self.begin(StreamedInput::Rereadable(source), false)
+        let text = self.begin(StreamedInput::Rereadable(source), false)?;
+        Ok(text.known(length))
     }
 }
 
