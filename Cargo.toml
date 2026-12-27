@@ -413,6 +413,8 @@ sha3 = { version = "0.12", default-features = false, features = ["oid", "zeroize
 divan = "0.1.21"
 ml-dsa = { version = "0.1.1", default-features = false, features = ["alloc", "pkcs8", "rand_core", "zeroize"] }
 hex-literal = "1"
+# The key derivation of the encrypted traditional PEM that the tests write.
+md-5 = "0.11"
 roxmltree = { version = "0.21", features = ["positions"] }
 rcgen = "0.14.6"
 # Test-only certificate/CRL construction and independent reading; production
@@ -509,7 +511,6 @@ rustcrypto = [
     "dep:curve25519-dalek",
     "dep:ed448-goldilocks",
     "dep:hmac",
-    "dep:md-5",
     # The HMAC signature methods run on the shared incremental HMAC.
     "structured-asn1/hmac",
     # The RSASSA-PKCS1-v1_5 check of a DigestInfo without parameters.
