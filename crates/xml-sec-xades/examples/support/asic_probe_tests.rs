@@ -51,5 +51,9 @@ fn the_files_read_never_include_a_signature_file() {
     package.damage(b"unreadable", b"UNREADABLE");
     let verdict = outcome(&fixtures, &package).expect("signatures0.xml is read");
     assert_eq!(verdict["status"], "valid");
-    assert_eq!(verdict["members"], serde_json::json!(["contract.txt"]));
+    // The file is named with the digest of the bytes the signature was given.
+    assert_eq!(
+        verdict["members"],
+        serde_json::json!({ "contract.txt": sha256(b"One file\n") })
+    );
 }

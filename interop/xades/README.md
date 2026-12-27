@@ -161,10 +161,12 @@ cargo run -p xml-sec-tools -- xades asic-verify target/xades-asic-recheck/contai
 CMake must find the libxml2 that libxmlsec1 was linked with: with Homebrew's libxmlsec1 set
 `CMAKE_PREFIX_PATH` to Homebrew's libxml2, or `digidoc-tool` loads two of them and crashes.
 `digidoc-tool` opens copies of the exact bytes xml-sec judged before that build started;
-`summary.json` records the SHA-256 of each container with both reports. `xades asic-verify`
-is xml-sec's verdict on the container `digidoc-tool` signed. CI runs it on a machine where
-no libdigidocpp code ran and which receives only that container. Both run in required jobs
-with the newest libdigidocpp release, and in advisory ones with its master.
+`summary.json` records the SHA-256 of each container with both reports. A container without a
+usable `digidoc-tool` report fails the run after the others and the signing were done.
+`xades asic-verify` is xml-sec's verdict on the container `digidoc-tool` signed, which must
+cover the given files byte for byte. CI runs it on a machine where no libdigidocpp code ran
+and which receives only that container. Both run in required jobs with the newest
+libdigidocpp release, and in advisory ones with its master.
 
 `xades lifecycle --record` writes the observed outcomes to `lifecycle/expectations.json`
 for review instead of comparing them; the reviewed `notes` stay.

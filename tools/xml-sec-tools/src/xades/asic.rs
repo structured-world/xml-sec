@@ -18,7 +18,7 @@ use super::creation::{STORE_PASSWORD, signer_store};
 use super::process::{self, DEADLINE, Logged};
 use super::{Build, Corpus, absolute, line};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -209,19 +209,22 @@ fn report(output: &str, code: Option<i32>) -> Result<Report, String> {
     })
 }
 
-/// The names in `ours`'s list of container files read.
-fn members(ours: &Value) -> BTreeSet<String> {
+/// The container files `ours` says were read, each with its bytes' SHA-256.
+fn members(ours: &Value) -> BTreeMap<String, String> {
     ours["members"]
-        .as_array()
+        .as_object()
         .into_iter()
         .flatten()
-        .filter_map(|name| Some(name.as_str()?.to_owned()))
+        .filter_map(|(name, digest)| Some((name.clone(), digest.as_str()?.to_owned())))
         .collect()
 }
 
-/// The names of [`FILES`].
-fn signed_files() -> BTreeSet<String> {
-    FILES.iter().map(|(name, _)| (*name).to_owned()).collect()
+/// [`FILES`], each with its bytes' SHA-256.
+fn signed_files() -> BTreeMap<String, String> {
+    FILES
+        .iter()
+        .map(|(name, content)| ((*name).to_owned(), super::digest(content.as_bytes())))
+        .collect()
 }
 
 /// How xml-sec's outcome of `case` differs from the recorded one.
@@ -271,10 +274,10 @@ fn problems(case: &Case, ours: &Value, theirs: &Report) -> Vec<String> {
         ));
     }
     // Where both accept the container, both digested the same files.
-    if case.status == "valid" && case.findings.is_empty() && members(ours) != theirs.documents {
+    let read: BTreeSet<String> = members(ours).into_keys().collect();
+    if case.status == "valid" && case.findings.is_empty() && read != theirs.documents {
         problems.push(format!(
-            "xml-sec read {:?}, the container holds {:?}",
-            members(ours),
+            "xml-sec read {read:?}, the container holds {:?}",
             theirs.documents
         ));
     }
@@ -297,18 +300,25 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    /// The file at `path`, which xml-sec's verdict `ours` must be about.
-    fn read(path: &Path, ours: &Value) -> Result<Self, String> {
+    /// The file at `path` as it is now.
+    fn of(path: &Path) -> Result<Self, String> {
         let bytes = super::read(path)?;
         let sha256 = super::digest(&bytes);
-        if ours["sha256"] != sha256.as_str() {
+        Ok(Self { bytes, sha256 })
+    }
+
+    /// The file at `path`, which xml-sec's verdict `ours` must be about.
+    fn judged(path: &Path, ours: &Value) -> Result<Self, String> {
+        let snapshot = Self::of(path)?;
+        if ours["sha256"] != snapshot.sha256.as_str() {
             return Err(format!(
-                "{} is {sha256}, xml-sec judged {}",
+                "{} is {}, xml-sec judged {}",
                 path.display(),
+                snapshot.sha256,
                 ours["sha256"]
             ));
         }
-        Ok(Self { bytes, sha256 })
+        Ok(snapshot)
     }
 
     /// Runs `open` on a copy named `name` in a new directory. Its report
@@ -326,6 +336,95 @@ impl Snapshot {
             return Err(format!("{name} changed while libdigidocpp read it"));
         }
         Ok(report)
+    }
+}
+
+/// A container with xml-sec's verdict on it and the bytes that is about.
+struct Judged<'a> {
+    case: &'a Case,
+    ours: &'a Value,
+    snapshot: Snapshot,
+}
+
+/// What one container's comparison found, for the summary and the exit code.
+struct Compared {
+    container: &'static str,
+    entry: Value,
+    problems: Vec<String>,
+}
+
+/// Compares libdigidocpp's report of each container, which `open` takes from
+/// the copy it is given, with xml-sec's. A container without a usable report
+/// is a problem of that container alone: it hides neither the others nor the
+/// other direction.
+fn compare(
+    judged: &[Judged<'_>],
+    open: impl Fn(&str, &Path) -> Result<Report, String>,
+) -> Vec<Compared> {
+    let compare = |Judged {
+                       case,
+                       ours,
+                       snapshot,
+                   }: &Judged<'_>| {
+        let container = case.container;
+        let (findings, problems) = match snapshot.opened(container, |path| open(container, path)) {
+            Ok(theirs) => (
+                Value::from(format!("{:?}", theirs.findings)),
+                problems(case, ours, &theirs),
+            ),
+            Err(error) => {
+                let mut problems = own_problems(case, ours);
+                problems.push(format!("no libdigidocpp report: {error}"));
+                (Value::Null, problems)
+            }
+        };
+        println!(
+            "{container}: xml-sec {}, libdigidocpp {findings}",
+            ours["status"]
+        );
+        Compared {
+            container,
+            entry: json!({
+                "container": container,
+                "xml-sec": ours,
+                "libdigidocpp": { "sha256": snapshot.sha256, "findings": findings },
+                "problems": problems,
+            }),
+            problems,
+        }
+    };
+    judged.iter().map(compare).collect()
+}
+
+/// The other direction: libdigidocpp signs [`FILES`] into `signed` with
+/// `create` and must accept, with `open`, a copy of the container it made.
+/// xml-sec's verdict on it is [`verify`]'s, on a machine of its own.
+fn reverse(
+    signed: &Path,
+    create: impl FnOnce(&Path) -> Result<(), String>,
+    open: impl FnOnce(&Path) -> Result<Report, String>,
+) -> Compared {
+    let accepted = Report {
+        documents: signed_files().into_keys().collect(),
+        findings: BTreeSet::new(),
+    };
+    let mut sha256 = Value::Null;
+    let theirs = create(signed)
+        .and_then(|()| Snapshot::of(signed))
+        .and_then(|snapshot| {
+            sha256 = snapshot.sha256.as_str().into();
+            snapshot.opened(SIGNED, open)
+        });
+    let problems = match theirs {
+        Ok(theirs) if theirs == accepted => Vec::new(),
+        Ok(theirs) => vec![format!("{theirs:?}, {accepted:?} expected")],
+        Err(error) => vec![error],
+    };
+    println!("{SIGNED}: libdigidocpp signed {sha256}, problems {problems:?}");
+    Compared {
+        container: SIGNED,
+        entry: json!({ "container": SIGNED, "sha256": sha256, "problems": problems }),
+        problems,
     }
 }
 
@@ -503,8 +602,12 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
             .iter()
             .find(|ours| ours["container"] == case.container)
             .ok_or_else(|| format!("no xml-sec report of {}", case.container))?;
-        let snapshot = Snapshot::read(&containers.join(case.container), ours)?;
-        judged.push((case, ours, snapshot));
+        let snapshot = Snapshot::judged(&containers.join(case.container), ours)?;
+        judged.push(Judged {
+            case,
+            ours,
+            snapshot,
+        });
     }
     let trusted_list = super::read(&containers.join(TRUST_LIST))?;
 
@@ -519,52 +622,30 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
     let version = String::from_utf8_lossy(&version.stdout).into_owned();
     print!("{version}");
 
-    let mut rows = Vec::new();
-    let mut failed = Vec::new();
-    for (case, ours, snapshot) in &judged {
-        let log = results.join(format!("{}-open", case.container));
-        let theirs = snapshot.opened(case.container, |path| digidoc.open(path, &log))?;
-        let problems = problems(case, ours, &theirs);
-        println!(
-            "{}: xml-sec {}, libdigidocpp {:?}",
-            case.container, ours["status"], theirs.findings
-        );
-        if !problems.is_empty() {
-            failed.push(format!("{}: {}", case.container, problems.join("; ")));
-        }
-        rows.push(json!({
-            "container": case.container,
-            "xml-sec": ours,
-            "libdigidocpp": {
-                "sha256": snapshot.sha256,
-                "findings": format!("{:?}", theirs.findings),
-            },
-            "problems": problems,
-        }));
-    }
-
-    // The other direction: libdigidocpp signs, and accepts its own container.
-    // xml-sec's verdict on it is `verify`'s, on a machine of its own.
-    let signed = containers.join(SIGNED);
-    digidoc.create(&store, results, &signed)?;
-    let theirs = digidoc.open(&signed, &results.join(format!("{SIGNED}-open")))?;
-    println!("{SIGNED}: libdigidocpp {:?}", theirs.findings);
-    let accepted = Report {
-        documents: signed_files(),
-        findings: BTreeSet::new(),
+    let open = |container: &str, path: &Path| {
+        digidoc.open(path, &results.join(format!("{container}-open")))
     };
-    if theirs != accepted {
-        failed.push(format!("{SIGNED}: {theirs:?}, {accepted:?} expected"));
-    }
-
+    let compared = compare(&judged, open);
+    let signed = reverse(
+        &containers.join(SIGNED),
+        |container| digidoc.create(&store, results, container),
+        |path| open(SIGNED, path),
+    );
+    let entries: Vec<&Value> = compared.iter().map(|one| &one.entry).collect();
     super::write_json(
         &results.join("summary.json"),
         &json!({
             "libdigidocpp": version.lines().collect::<Vec<_>>(),
-            "containers": rows,
-            "signed": { "container": SIGNED, "sha256": super::digest(&super::read(&signed)?) },
+            "containers": entries,
+            "signed": signed.entry,
         }),
     )?;
+    let failed: Vec<String> = compared
+        .iter()
+        .chain([&signed])
+        .filter(|one| !one.problems.is_empty())
+        .map(|one| format!("{}: {}", one.container, one.problems.join("; ")))
+        .collect();
     if !failed.is_empty() {
         return Err(format!(
             "outcomes differ from the recorded ones:\n{}",
@@ -573,7 +654,7 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
     }
     println!(
         "libdigidocpp: {} containers agree with the record, reports saved to {}",
-        rows.len(),
+        compared.len(),
         results.display()
     );
     Ok(())

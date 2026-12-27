@@ -673,6 +673,15 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && steps.digidoc.outcome != 'skipped' }}
         with:
+          name: xades-asic-master
+          path: |
+            ${{ runner.temp }}/xades-asic
+            !${{ runner.temp }}/xades-asic/libdigidocpp
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.digidoc.outcome != 'skipped' }}
+        with:
           name: asic-upstream-master-container
           path: ${{ runner.temp }}/xades-asic/containers/digidoc.asice
           if-no-files-found: error
@@ -698,7 +707,15 @@ jobs:
           name: asic-upstream-master-container
           path: ${{ runner.temp }}/signed
       - name: Verify the ASiC container libdigidocpp master signed
+        id: verify
         run: cargo run --quiet -p xml-sec-tools -- xades asic-verify "$RUNNER_TEMP/signed/digidoc.asice" --results "$RUNNER_TEMP/xades-asic-verify"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.verify.outcome != 'skipped' }}
+        with:
+          name: xades-asic-verify-master
+          path: ${{ runner.temp }}/xades-asic-verify
+          if-no-files-found: error
+          retention-days: 7
 
   build:
     runs-on: ubuntu-latest

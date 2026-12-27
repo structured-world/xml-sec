@@ -1,7 +1,8 @@
 #[cfg(unix)]
 use super::Digidoc;
 use super::{
-    Case, Finding, Report, Snapshot, case, parameters, problems, report, verification_problems,
+    Case, FILES, Finding, Judged, Report, SIGNED, Snapshot, case, compare, parameters, problems,
+    report, reverse, verification_problems,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -234,7 +235,21 @@ fn digidoc_tool_does_not_inherit_the_library_search_path() -> Result<(), Box<dyn
 
 const VALID: Case = case("a.asice", "valid", &[]);
 
+/// An xml-sec report of a container whose `members` all have the same bytes.
 fn ours(status: &str, basic: bool, members: &[&str]) -> Value {
+    let files: Vec<(&str, &str)> = members.iter().map(|name| (*name, "bytes")).collect();
+    holding(status, basic, &files)
+}
+
+/// An xml-sec report of a container that holds `files`.
+fn holding(status: &str, basic: bool, files: &[(&str, &str)]) -> Value {
+    let members: serde_json::Map<String, Value> = files
+        .iter()
+        .map(|(name, content)| {
+            let digest = crate::xades::digest(content.as_bytes());
+            ((*name).to_owned(), digest.into())
+        })
+        .collect();
     json!({ "status": status, "basic": basic, "members": members })
 }
 
@@ -279,14 +294,93 @@ fn a_file_other_than_the_one_xml_sec_judged_is_no_snapshot() -> Result<(), Strin
     let path = directory.path().join("a.asice");
     std::fs::write(&path, b"judged").map_err(|error| error.to_string())?;
     let ours = json!({ "sha256": crate::xades::digest(b"judged") });
-    assert_eq!(Snapshot::read(&path, &ours)?.bytes, b"judged");
+    assert_eq!(Snapshot::judged(&path, &ours)?.bytes, b"judged");
     std::fs::write(&path, b"another").map_err(|error| error.to_string())?;
-    let Err(error) = Snapshot::read(&path, &ours) else {
+    let Err(error) = Snapshot::judged(&path, &ours) else {
         return Err("another file was accepted".into());
     };
     assert!(error.contains("xml-sec judged"), "{error}");
     // A verdict that names no bytes is about none.
-    assert!(Snapshot::read(&path, &json!({})).is_err());
+    assert!(Snapshot::judged(&path, &json!({})).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_container_without_a_usable_report_does_not_end_the_comparison() {
+    // The first copy changes during its run and the second run fails: each is
+    // a problem of its own container, and the third is still compared.
+    let cases = ["a.asice", "b.asice", "c.asice"].map(|name| case(name, "valid", &[]));
+    let ours = ours("valid", true, &["contract.txt"]);
+    let judged: Vec<Judged<'_>> = cases
+        .iter()
+        .map(|case| Judged {
+            case,
+            ours: &ours,
+            snapshot: Snapshot {
+                bytes: b"judged".to_vec(),
+                sha256: crate::xades::digest(b"judged"),
+            },
+        })
+        .collect();
+    let compared = compare(&judged, |container, path| {
+        match container {
+            "a.asice" => crate::xades::write(path, b"changed")?,
+            "b.asice" => return Err("ended by a signal".to_owned()),
+            _ => {}
+        }
+        Ok(theirs(&["contract.txt"], &[]))
+    });
+    let problems: Vec<&[String]> = compared.iter().map(|one| &one.problems[..]).collect();
+    assert_eq!(
+        problems,
+        [
+            &["no libdigidocpp report: a.asice changed while libdigidocpp read it".to_owned()][..],
+            &["no libdigidocpp report: ended by a signal".to_owned()],
+            &[],
+        ]
+    );
+    // No finding is recorded for a report that does not count.
+    assert_eq!(compared[0].entry["libdigidocpp"]["findings"], Value::Null);
+    assert_eq!(compared[2].entry["libdigidocpp"]["findings"], "{}");
+}
+
+#[test]
+fn the_report_of_a_signed_container_is_about_the_bytes_recorded() -> Result<(), String> {
+    // A tool that rewrites the container while it reports on it would leave a
+    // report of one container beside the digest of another.
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join(SIGNED);
+    let create = |container: &std::path::Path| crate::xades::write(container, b"signed");
+    let accepted = || theirs(&FILES.map(|(name, _)| name), &[]);
+    let digest = crate::xades::digest(b"signed");
+
+    let unchanged = reverse(&path, create, |_| Ok(accepted()));
+    assert_eq!(unchanged.problems, Vec::<String>::new());
+    assert_eq!(unchanged.entry["sha256"], digest);
+
+    let rewritten = reverse(&path, create, |container| {
+        crate::xades::write(container, b"another")?;
+        Ok(accepted())
+    });
+    assert_eq!(
+        rewritten.problems,
+        ["digidoc.asice changed while libdigidocpp read it"]
+    );
+    assert_eq!(rewritten.entry["sha256"], digest);
+    // The file handed on for xml-sec's verdict is the one recorded.
+    assert_eq!(crate::xades::read(&path)?, b"signed");
+
+    let refused = reverse(&path, create, |_| Ok(theirs(&[], &[Finding::Corrupt])));
+    assert_eq!(refused.problems.len(), 1, "{:?}", refused.problems);
+    assert!(refused.problems[0].contains("Corrupt"));
+    // Nothing signed: the failure is recorded, and no digest is.
+    let unsigned = reverse(
+        &path,
+        |_| Err("no container".to_owned()),
+        |_| Ok(accepted()),
+    );
+    assert_eq!(unsigned.problems, ["no container"]);
+    assert_eq!(unsigned.entry["sha256"], Value::Null);
     Ok(())
 }
 
@@ -298,7 +392,7 @@ fn libdigidocpp_opens_the_judged_bytes_whatever_became_of_the_file() -> Result<(
     let path = directory.path().join("a.asice");
     std::fs::write(&path, b"judged").map_err(|error| error.to_string())?;
     let ours = json!({ "sha256": crate::xades::digest(b"judged") });
-    let snapshot = Snapshot::read(&path, &ours)?;
+    let snapshot = Snapshot::judged(&path, &ours)?;
     std::fs::write(&path, b"rewritten").map_err(|error| error.to_string())?;
     let opened = snapshot.opened("a.asice", |copy| {
         assert!(copy.ends_with("a.asice"));
@@ -316,14 +410,20 @@ fn libdigidocpp_opens_the_judged_bytes_whatever_became_of_the_file() -> Result<(
 
 #[test]
 fn a_container_libdigidocpp_signed_must_cover_exactly_the_files_given_to_it() {
-    let files = ["contract.txt", "test file.txt", "test%20file.txt"];
     assert_eq!(
-        verification_problems(&ours("valid", true, &files)),
+        verification_problems(&holding("valid", true, &FILES)),
         Vec::<String>::new()
     );
-    let missed = verification_problems(&ours("valid", true, &files[..2]));
+    let missed = verification_problems(&holding("valid", true, &FILES[..2]));
     assert_eq!(missed.len(), 1, "{missed:?}");
     assert!(missed[0].contains("were signed"), "{missed:?}");
+    // A valid signature over other bytes under a given name is not over the
+    // file that was given.
+    let mut files = FILES;
+    files[1].1 = "other bytes";
+    let changed = verification_problems(&holding("valid", true, &files));
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(changed[0].contains("were signed"), "{changed:?}");
     let forged = verification_problems(&ours("SignatureMismatch", false, &[]));
     assert_eq!(forged.len(), 3, "{forged:?}");
 }

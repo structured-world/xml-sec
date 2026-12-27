@@ -13,6 +13,7 @@ mod package;
 #[path = "support/asic_probe_tests.rs"]
 mod tests;
 
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -313,12 +314,19 @@ impl Fixtures {
         let xml = members
             .fetch(file, usize::MAX)
             .map_err(|_| format!("no readable {file}"))?;
-        // What is read from here on, the signature asks for.
-        let before = members.read().len();
         let document = XmlDocument::parse(String::from_utf8(xml).map_err(text)?).map_err(text)?;
         let listing = VerifyContext::new().policy(Self::policy());
         let keys = listing.reference_resource_keys(&document).map_err(text)?;
-        let fetch = |key: &str, most: usize| members.fetch(key, most);
+        // The digest of each file the signature was given, by its ZIP name: a
+        // name alone does not show which bytes were signed.
+        let files = RefCell::new(serde_json::Map::new());
+        let fetch = |key: &str, most: usize| {
+            let bytes = members.fetch(key, most)?;
+            if let Some(name) = members.read().pop() {
+                files.borrow_mut().insert(name, sha256(&bytes).into());
+            }
+            Ok(bytes)
+        };
         let resources = LazyExternalResources::new(keys, &fetch);
         let context = VerifyContext::new()
             .policy(Self::policy())
@@ -359,7 +367,7 @@ impl Fixtures {
             },
         )
         .map_err(text)?;
-        verdict["members"] = members.read()[before..].into();
+        verdict["members"] = files.take().into();
         Ok(verdict)
     }
 }
