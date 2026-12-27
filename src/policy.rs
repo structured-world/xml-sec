@@ -662,7 +662,8 @@ pub struct ResourcePolicy {
     /// Maximum bytes of one document processed in one pass. The pass does not
     /// hold the document, so this bounds work, not memory;
     /// [`max_xml_document_bytes`](Self::max_xml_document_bytes) bounds
-    /// documents that are held whole.
+    /// documents that are held whole. A signed document is measured with its
+    /// signature too, before any of it is handed over.
     pub max_streamed_document_bytes: usize,
     /// Maximum bytes one streaming operation reads, canonicalizes and digests
     /// in total, repeated reads and overlapping References included.
@@ -678,7 +679,8 @@ pub struct ResourcePolicy {
     /// Maximum bytes of one `Signature` or `EncryptedData` element that a
     /// streaming operation holds whole, ciphertext excluded and the tags of
     /// the elements around it included. A signature is measured with its
-    /// values, before the key is used.
+    /// values, before the key is used. The start tags open at any place before
+    /// the signature are held as well and may not take more either.
     pub max_streamed_element_bytes: usize,
     /// Maximum independently wrapped recipients.
     pub max_encryption_recipients: usize,

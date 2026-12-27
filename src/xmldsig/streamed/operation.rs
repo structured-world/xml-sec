@@ -2,12 +2,16 @@
 
 use alloc::string::String;
 
+#[cfg(feature = "xmldsig-sign")]
+use super::StreamedEdit;
 use super::characters::{StreamedText, too_long_markup};
 use super::error::StreamingError;
 use super::walk::Stop;
 use super::{NotStreamable, StreamedInput};
 use crate::XmlBackend;
 use crate::document::{DocumentParseSettings, StreamingWork, XmlDocument, XmlDocumentError};
+#[cfg(feature = "xmldsig-sign")]
+use crate::policy::resource_name;
 use crate::policy::{PolicyViolation, ResourcePolicy, StreamingSourceReplay, XmlInputPolicy};
 use crate::provider::{CryptoProvider, ProviderCapability};
 use crate::xml::dom::{Node, ParseError, ParseLimits};
@@ -97,7 +101,26 @@ impl<'s> Operation<'s> {
             Stop::Namespace(error) => StreamingError::Canonicalization(error),
             Stop::AnotherSignature => StreamingError::AnotherSignature,
             Stop::Manifest => NotStreamable::Manifest.into(),
+            Stop::Limit(error) => (*error).into(),
         }
+    }
+
+    /// Whether the document that `edit` makes is one that may be streamed.
+    /// Its length is known once its replacement is encoded.
+    #[cfg(feature = "xmldsig-sign")]
+    pub(crate) fn admit_edited(&self, edit: &StreamedEdit) -> Result<(), PolicyViolation> {
+        let replaced = edit.range.end - edit.range.start;
+        let length = edit.source_length - replaced + edit.replacement.len() as u64;
+        let maximum = self.resources.max_streamed_document_bytes;
+        if length > maximum as u64 {
+            return Err(PolicyViolation::ResourceLimit {
+                resource: resource_name::STREAMED_DOCUMENT_BYTES,
+                maximum,
+                // Clamped for the diagnostic only.
+                actual: usize::try_from(length).unwrap_or(usize::MAX),
+            });
+        }
+        Ok(())
     }
 
     fn refused(&self, error: ParseError) -> StreamingError {

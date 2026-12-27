@@ -14,14 +14,16 @@ use sha2::{Digest, Sha256};
 use xml_sec::XmlBackend;
 use xml_sec::c14n::{C14nAlgorithm, C14nMode};
 use xml_sec::policy::{
-    ManifestProcessing, PolicyViolation, SigningPolicy, StreamingSourceReplay, VerificationPolicy,
+    ManifestProcessing, PolicyViolation, ResourcePolicy, SigningPolicy, StreamingSourceReplay,
+    VerificationPolicy,
 };
 use xml_sec::xmldsig::{
-    DigestAlgorithm, DocumentSink, DocumentSource, DsigStatus, HmacSigningKey, HmacVerificationKey,
-    ManifestBuilder, NotStreamable, ObjectBuilder, ObjectContent, ReferenceBuilder,
-    RereadableSource, SignContext, SignatureAlgorithm, SignatureBuilder, SigningError, SigningKey,
-    SigningKeyError, SigningPublicKeyInfo, SinkError, SourceError, StreamedEdit, StreamedInput,
-    StreamedOutput, StreamedSigning, Transform, UriTypeSet, VerifyContext,
+    DigestAlgorithm, DocumentSink, DocumentSource, DsigError, DsigStatus, HmacSigningKey,
+    HmacVerificationKey, ManifestBuilder, NotStreamable, ObjectBuilder, ObjectContent,
+    ReferenceBuilder, RereadableSource, SignContext, SignatureAlgorithm, SignatureBuilder,
+    SigningError, SigningKey, SigningKeyError, SigningPublicKeyInfo, SinkError, SourceError,
+    StreamedEdit, StreamedInput, StreamedOutput, StreamedSigning, Transform, UriTypeSet,
+    VerifyContext,
 };
 
 const SECRET: [u8; 32] = [0x5a; 32];
@@ -807,9 +809,7 @@ fn limits_bound_what_they_name() {
     assert!(matches!(error, SigningError::Policy(_)), "{error:?}");
 
     let mut limited = policy();
-    limited.resources.max_streamed_document_bytes = xml.len();
-    observed(xml.as_bytes(), &enveloped(), limited.clone(), None).expect("the document fits");
-    limited.resources.max_streamed_document_bytes -= 1;
+    limited.resources.max_streamed_document_bytes = xml.len() - 1;
     let error = refusal(&xml, &enveloped(), limited, None);
     assert!(matches!(
         error,
@@ -818,47 +818,160 @@ fn limits_bound_what_they_name() {
     ));
 }
 
-/// The limit on one security element admits the completed signature, not only
-/// its template: what is signed under a limit is verified under the same one,
-/// and a signature one byte longer is refused before the key is used.
+/// The deepest document a policy can admit is signed within the stack of a
+/// thread.
 #[test]
-fn a_completed_signature_fits_the_limit_of_its_verifier() {
-    let builder = builder([reference("http://h/plain", [])]);
-    let (signed, _) = observed(b"<r/>", &builder, policy(), None).expect("no limit is reached");
-    // The element around the signature is all there is of the document.
-    let exact = signed.len();
+fn the_deepest_document_is_signed() {
+    let mut deepest = policy();
+    deepest.resources.max_xml_depth = 256;
+    let start: Vec<_> = (0..256)
+        .map(|level| format!("<a xmlns:n='u:{level}'>"))
+        .collect();
+    let xml = start.concat() + &"</a>".repeat(256);
+    let (signed, _) =
+        observed(xml.as_bytes(), &enveloped(), deepest, None).expect("the document is signed");
+    assert!(signed.ends_with(b"</Signature></a>"));
+}
 
-    let mut limited = policy();
-    limited.resources.max_streamed_element_bytes = exact;
-    let (fitting, _) = observed(b"<r/>", &builder, limited.clone(), None).expect("it fits");
-    assert_eq!(fitting, signed);
-
+/// Whether a verifier with the limits that `limit` sets finds `signed` valid.
+fn verified_within(
+    signed: &[u8],
+    limit: impl FnOnce(&mut ResourcePolicy),
+) -> Result<DsigStatus, DsigError> {
     let mut verification = VerificationPolicy::default();
     verification.uris.references = UriTypeSet::ALL;
-    verification.resources.max_streamed_element_bytes = exact;
+    limit(&mut verification.resources);
     let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
     let resources = resources();
-    let mut source = signed.as_slice();
-    let verified = VerifyContext::new()
+    let mut source = signed;
+    VerifyContext::new()
         .policy(verification)
         .xml_backend(XmlBackend::Xmloxide)
         .key(&key)
         .external_resources(&resources)
         .verify_streamed(StreamedInput::Once(&mut source))
-        .expect("the same limit admits it");
-    assert_eq!(verified.result.status, DsigStatus::Valid);
+        .map(|verification| verification.result.status)
+}
 
-    limited.resources.max_streamed_element_bytes = exact - 1;
-    let error = refusal("<r/>", &builder, limited, None);
-    assert!(
-        matches!(
-            error,
-            SigningError::Policy(PolicyViolation::ResourceLimit {
-                resource: "retained streamed security element bytes",
-                maximum,
-                actual,
-            }) if (maximum, actual) == (exact - 1, exact)
+/// The limit on one security element admits what a verifier holds with the
+/// completed signature: the tags around it as they are written, and before it
+/// the start tags open at any place. What is signed under a limit is verified
+/// under the same one, and one byte more is refused before the key is used.
+#[test]
+fn a_completed_signature_fits_the_limit_of_its_verifier() {
+    let builder = builder([reference("http://h/plain", [])]);
+    let long = format!("<b a='{}'/>", "x".repeat(4000));
+    for (xml, exact) in [
+        ("<r/>".to_owned(), None),
+        ("<r ID='r'></r>".to_owned(), None),
+        ("<r\r\n  b = '&lt;'\r\n/>".to_owned(), None),
+        (
+            "<p:r xmlns:p='u:p' xmlns:q='u:q' xml:lang='en'></p:r >".to_owned(),
+            Some(-1),
         ),
-        "{error:?}"
-    );
+        // Longer than the signature, so this tag is the most that is held.
+        (format!("<r>{long}</r>"), Some(0)),
+    ] {
+        let (signed, _) =
+            observed(xml.as_bytes(), &builder, policy(), None).expect("no limit is reached");
+        let exact = match exact {
+            // The elements around the signature are all there is.
+            None => signed.len(),
+            // The end tags held are written without white space.
+            Some(-1) => signed.len() - 1,
+            Some(_) => "<r>".len() + long.len(),
+        };
+
+        let mut limited = policy();
+        limited.resources.max_streamed_element_bytes = exact;
+        let (fitting, _) =
+            observed(xml.as_bytes(), &builder, limited.clone(), None).expect("it fits");
+        assert_eq!(fitting, signed, "{xml}");
+        let status = verified_within(&signed, |resources| {
+            resources.max_streamed_element_bytes = exact;
+        });
+        assert_eq!(status.expect("the same limit admits it"), DsigStatus::Valid);
+
+        verified_within(&signed, |resources| {
+            resources.max_streamed_element_bytes = exact - 1;
+        })
+        .expect_err("a verifier holds one byte more");
+        limited.resources.max_streamed_element_bytes = exact - 1;
+        let error = refusal(&xml, &builder, limited, None);
+        assert!(
+            matches!(
+                error,
+                SigningError::Policy(PolicyViolation::ResourceLimit {
+                    resource: "retained streamed security element bytes",
+                    maximum,
+                    actual,
+                }) if (maximum, actual) == (exact - 1, exact)
+            ),
+            "{xml}: {error:?}"
+        );
+    }
+}
+
+/// The limit on a streamed document admits the signed one, in the bytes of its
+/// encoding: nothing is written or returned that a verifier with the same
+/// limit refuses.
+#[test]
+fn a_signed_document_fits_the_limit_of_its_verifier() {
+    let utf16 = |xml: &str| -> Vec<u8> {
+        [0xFEFF]
+            .into_iter()
+            .chain(xml.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    for document in [
+        b"<r>content</r>".to_vec(),
+        b"<r/>".to_vec(),
+        utf16("<r>content</r>"),
+        utf16("<r/>"),
+    ] {
+        let (signed, _) =
+            observed(&document, &enveloped(), policy(), None).expect("no limit is reached");
+        let exact = signed.len();
+        let status = verified_within(&signed, |resources| {
+            resources.max_streamed_document_bytes = exact;
+        });
+        assert_eq!(status.expect("the limit admits it"), DsigStatus::Valid);
+
+        for (maximum, fits) in [(exact, true), (exact - 1, false)] {
+            let mut limited = policy();
+            limited.resources.max_streamed_document_bytes = maximum;
+            let key = Counting::new();
+            let (mut whole, mut draft) = (Vec::new(), Vec::new());
+            for output in [
+                StreamedOutput::Observed(&mut whole),
+                StreamedOutput::Staged(&mut draft),
+                StreamedOutput::Edit,
+            ] {
+                let mut source = document.as_slice();
+                let outcome = with_context(&key, limited.clone(), None, |context| {
+                    context.sign_streamed(StreamedInput::Once(&mut source), &enveloped(), output)
+                });
+                match outcome {
+                    Ok(signing) => {
+                        assert!(fits);
+                        assert_eq!(applied(&document, &signing.edit), signed);
+                    }
+                    Err(SigningError::Policy(PolicyViolation::ResourceLimit {
+                        resource: "streamed document bytes",
+                        maximum: reported,
+                        actual,
+                    })) => {
+                        assert!(!fits);
+                        assert_eq!((reported, actual), (maximum, exact));
+                    }
+                    Err(error) => panic!("{error:?}"),
+                }
+            }
+            assert_eq!(whole == signed, fits);
+            if !fits {
+                assert!(whole.is_empty(), "an observed sink got nothing");
+            }
+        }
+    }
 }

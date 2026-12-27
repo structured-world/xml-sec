@@ -5,6 +5,8 @@ pub(crate) mod characters;
 #[cfg(all(feature = "xmldsig-sign", feature = "xml-backend-xmloxide"))]
 pub(crate) mod copying;
 #[cfg(feature = "xml-backend-xmloxide")]
+pub(crate) mod enclosed;
+#[cfg(feature = "xml-backend-xmloxide")]
 pub(crate) mod error;
 #[cfg(all(feature = "xmldsig-sign", feature = "xml-backend-xmloxide"))]
 pub(crate) mod insertion;

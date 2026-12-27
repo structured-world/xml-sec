@@ -2,12 +2,13 @@
 
 use crate::document::{SplicedElement, XmlDocument, XmlDocumentError};
 use crate::operation::OperationNodeId;
-use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
+use crate::policy::{PolicyViolation, ResourcePolicy};
 use crate::xmldsig::DigestOutput;
 use crate::xmldsig::builder::SignatureBuilder;
 use crate::xmldsig::mutation::XmlMutationError;
 use crate::xmldsig::streamed::characters::ReadDocument;
 use crate::xmldsig::streamed::copying::Copying;
+use crate::xmldsig::streamed::enclosed::admit_enclosed;
 use crate::xmldsig::streamed::error::StreamingError;
 use crate::xmldsig::streamed::insertion::{Insertion, InsertionPlace};
 use crate::xmldsig::streamed::operation::{Operation, held_signature};
@@ -61,7 +62,7 @@ pub(super) fn sign<'s>(
     )?;
     let signature = &signed[place.before.len()..signed.len() - place.after.len()];
     let replacement = match &place.unclosed {
-        Some(name) => read.decoder.encode(&format!(">{signature}</{name}>")),
+        Some(end_tag) => read.decoder.encode(&format!(">{signature}{end_tag}")),
         None => read.decoder.encode(signature),
     };
 
@@ -71,6 +72,7 @@ pub(super) fn sign<'s>(
         source_length: read.length,
         source_digest: read.digest,
     };
+    operation.admit_edited(&edit)?;
     let reread = write(&operation, read.copying, read.input, &edit)?;
     Ok(StreamedSigning {
         policy,
@@ -178,7 +180,7 @@ fn read<'s, 't>(
         StreamedOutput::Edit => None,
     };
     let text = operation.begin(input, false)?.copied(copying);
-    let mut insertion = Insertion::new(ctx.start_node_id);
+    let mut insertion = Insertion::new(ctx.start_node_id, &ctx.policy.resources);
     let mut walk = Walk {
         reader: operation.events(text)?,
         targets,
@@ -276,15 +278,7 @@ impl SignedOutput for SmallDocument {
 
     fn admit_length(resources: &ResourcePolicy, length: usize) -> Result<(), PolicyViolation> {
         SerializeText::admit_length(resources, length)?;
-        let maximum = resources.max_streamed_element_bytes;
-        if length > maximum {
-            return Err(PolicyViolation::ResourceLimit {
-                resource: resource_name::STREAMED_ELEMENT_BYTES,
-                maximum,
-                actual: length,
-            });
-        }
-        Ok(())
+        admit_enclosed(resources.max_streamed_element_bytes, length)
     }
 
     fn finish(

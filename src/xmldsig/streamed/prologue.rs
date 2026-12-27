@@ -4,12 +4,13 @@ use alloc::{string::String, vec::Vec};
 
 use super::StreamedElement;
 use super::characters::StreamedText;
+use super::enclosed::{Enclosed, end_tags};
 use super::error::StreamingError;
 use super::walk::{
     Occurrence, Positions, Selected, Stop, check_declarations, ids, is_manifest, is_signature,
 };
 use crate::collections::Map;
-use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
+use crate::policy::ResourcePolicy;
 use crate::xml::IdAttributeRegistration;
 use crate::xml::stream::{Characters as _, Element, Event, EventReader, Failure, Item, Units};
 
@@ -114,13 +115,10 @@ struct Scan<'a> {
     wanted: Wanted<'a>,
     registrations: &'a [IdAttributeRegistration],
     max_prefix: usize,
-    max_element: usize,
     open: Vec<Element>,
-    /// Where the start tag of each open element around the signature starts
-    /// in `document`.
-    tags: Vec<usize>,
     positions: Positions,
-    document: String,
+    /// The start tags open, then the signature.
+    document: Enclosed,
     /// How many elements are around the one with the wanted ID, while it is
     /// open.
     under: Option<usize>,
@@ -142,11 +140,9 @@ impl<'s> Prologue<'s> {
             wanted,
             registrations,
             max_prefix: resources.max_streamed_prefix_bytes,
-            max_element: resources.max_streamed_element_bytes,
             open: Vec::new(),
-            tags: Vec::new(),
             positions: Positions::new(),
-            document: String::new(),
+            document: Enclosed::new(resources),
             under: None,
             signature: None,
             ids: MetIds::new(
@@ -172,24 +168,12 @@ impl<'s> Prologue<'s> {
                 .characters_mut()
                 .layout()
                 .map_or(Units::Utf8, |(_, units)| units);
-            let mut closing = String::new();
-            for element in scan.open.iter().rev() {
-                closing.push_str("</");
-                if let Some(prefix) = &element.prefix {
-                    closing.push_str(prefix);
-                    closing.push(':');
-                }
-                closing.push_str(&element.name);
-                closing.push('>');
-            }
-            // Signing counts these too, so one limit admits the same documents
-            // in both directions.
-            scan.hold(&closing)?;
+            scan.document.hold(&end_tags(scan.open.iter().rev()))?;
             return Ok(Self {
                 reader,
                 open: scan.open,
                 positions: scan.positions,
-                document: scan.document,
+                document: scan.document.take_text(),
                 offset: signature.offset,
                 element: signature.element,
                 selected: Selected {
@@ -201,12 +185,8 @@ impl<'s> Prologue<'s> {
                 manifest: scan.manifest,
             });
         }
-        Err(from_scan(scan.missing()))
+        Err(Stop::Reading(Failure::Characters(scan.missing())))
     }
-}
-
-fn from_scan(error: StreamingError) -> Stop<StreamingError> {
-    Stop::Reading(Failure::Characters(error))
 }
 
 impl Scan<'_> {
@@ -221,7 +201,12 @@ impl Scan<'_> {
                 check_declarations(element).map_err(Stop::Namespace)?;
                 self.manifest |= is_manifest(element);
                 self.start(element, &item)?;
-                self.hold(reader.text_of(&item))?;
+                let tag = reader.text_of(&item);
+                if self.signature.is_some() {
+                    self.document.hold(tag)?;
+                } else {
+                    self.document.enter(tag)?;
+                }
                 self.positions.enter();
                 let Event::Start(element) = item.event else {
                     unreachable!("the item is a start tag");
@@ -235,7 +220,9 @@ impl Scan<'_> {
             }
             Event::End => {
                 if self.signature.is_some() {
-                    self.hold(reader.text_of(&item))?;
+                    self.document.hold(reader.text_of(&item))?;
+                } else {
+                    self.document.leave();
                 }
                 self.positions.leave();
                 self.open.pop();
@@ -247,14 +234,9 @@ impl Scan<'_> {
                     signature.element.bytes.end = item.bytes.end;
                     return Ok(Some(signature));
                 }
-                if self.signature.is_none()
-                    && let Some(start) = self.tags.pop()
-                {
-                    self.document.truncate(start);
-                }
                 self.under.take_if(|under| *under == depth);
             }
-            _ if self.signature.is_some() => self.hold(reader.text_of(&item))?,
+            _ if self.signature.is_some() => self.document.hold(reader.text_of(&item))?,
             _ => {}
         }
         Ok(None)
@@ -277,20 +259,16 @@ impl Scan<'_> {
             Wanted::Only | Wanted::First => true,
             Wanted::FirstUnder(_) => self.under.is_some(),
         };
-        if self.signature.is_none() {
-            if is_signature && wanted {
-                self.signature = Some(Signature {
-                    offset: self.document.len(),
-                    depth,
-                    element: StreamedElement {
-                        path: Vec::new(),
-                        bytes: item.bytes.clone(),
-                    },
-                    start: item.text.start,
-                });
-            } else {
-                self.tags.push(self.document.len());
-            }
+        if self.signature.is_none() && is_signature && wanted {
+            self.signature = Some(Signature {
+                offset: self.document.len(),
+                depth,
+                element: StreamedElement {
+                    path: Vec::new(),
+                    bytes: item.bytes.clone(),
+                },
+                start: item.text.start,
+            });
         }
         let inside = self.signature.is_some();
         let mut earlier: Vec<&str> = Vec::new();
@@ -301,22 +279,6 @@ impl Scan<'_> {
                 earlier.push(id);
             }
         }
-        Ok(())
-    }
-
-    /// Adds `text` to the small document.
-    fn hold(&mut self, text: &str) -> Result<(), Stop<StreamingError>> {
-        if text.len() > self.max_element - self.document.len() {
-            return Err(from_scan(
-                PolicyViolation::ResourceLimit {
-                    resource: resource_name::STREAMED_ELEMENT_BYTES,
-                    maximum: self.max_element,
-                    actual: self.document.len() + text.len(),
-                }
-                .into(),
-            ));
-        }
-        self.document.push_str(text);
         Ok(())
     }
 

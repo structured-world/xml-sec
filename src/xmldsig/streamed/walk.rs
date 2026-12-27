@@ -1,6 +1,6 @@
 //! Passes the content of several parts of one document on while it is read.
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::ops::Range;
 
 #[cfg(feature = "xmldsig-sign")]
@@ -12,6 +12,7 @@ use crate::c14n::serialize::streamed::{CanonicalSink, OpenElement, StreamedCanon
 use crate::c14n::serialize::{Place, refuse_relative_namespace};
 use crate::c14n::sink::ByteSink;
 use crate::c14n::xml_base::XmlBaseResolutionBudget;
+use crate::policy::PolicyViolation;
 use crate::xml::stream::{Characters, Element, Event, EventReader, Failure, Item};
 use crate::xml::{IdAttributeRegistration, Name, names_id};
 use crate::xmldsig::parse::XMLDSIG_NS;
@@ -127,6 +128,15 @@ pub(crate) enum Stop<E> {
     AnotherSignature,
     /// A `Manifest`, whose References may have to be validated.
     Manifest,
+    /// More would have to be held than a limit allows. Boxed, since every
+    /// element open during the reading has room for a stop on the stack.
+    Limit(Box<PolicyViolation>),
+}
+
+impl<E> From<PolicyViolation> for Stop<E> {
+    fn from(error: PolicyViolation) -> Self {
+        Self::Limit(error.into())
+    }
 }
 
 impl<E> From<Failure<E>> for Stop<E> {
@@ -230,6 +240,18 @@ struct Active<'n> {
     apex: usize,
     /// The namespace bindings its canonical form has rendered here.
     rendered: &'n NativeNamespaces<'n>,
+}
+
+/// What the start tag of an element changed.
+struct Start<'n> {
+    /// The element is the selected signature.
+    selected: bool,
+    /// The targets whose rendered bindings change here, then from `inherited`
+    /// on those that start here.
+    changed: Vec<(usize, NativeNamespaces<'n>)>,
+    inherited: usize,
+    /// The targets that name the element.
+    met: Vec<usize>,
 }
 
 /// Reads a document, or what is left of it, to its end.
@@ -363,69 +385,21 @@ impl<C: Characters, S: Content<Error = C::Error>> Walk<'_, '_, C, S> {
         if self.refuses_manifests && is_manifest(element) {
             return Err(Stop::Manifest);
         }
+        #[cfg(feature = "xmldsig-sign")]
+        self.enter(item)?;
         let open = OpenElement::new(element, parent);
         self.positions.enter();
 
-        // The targets whose rendered bindings change here, then those that
-        // start here.
-        let mut changed: Vec<(usize, NativeNamespaces<'_>)> = Vec::new();
-        let mut leaves = false;
-        for active in active {
-            if selected && self.targets[active.target].leaves_out_signature() {
-                leaves = true;
-            } else if let Some(rendered) =
-                self.start_tag(active.target, &open, active.apex, active.rendered)?
-            {
-                changed.push((active.target, rendered));
-            }
-        }
-        let inherited = changed.len();
-        let met = self.met(&open, item);
-        for &target in &met {
-            if !self.targets[target].is_open() {
-                continue;
-            }
-            let rendered = self
-                .start_tag(target, &open, open.depth(), &NativeNamespaces::default())?
-                .unwrap_or_default();
-            changed.push((target, rendered));
-        }
-        let (inherited, started) = changed.split_at(inherited);
-        let differing: Vec<_>;
-        let active = if changed.is_empty() && !leaves {
-            active
-        } else {
-            let remaining = active
-                .iter()
-                .filter(|active| !(selected && self.targets[active.target].leaves_out_signature()))
-                .map(|active| Active {
-                    rendered: inherited
-                        .iter()
-                        .find(|(target, _)| *target == active.target)
-                        .map_or(active.rendered, |(_, rendered)| rendered),
-                    ..*active
-                });
-            let started = started.iter().map(|(target, rendered)| Active {
-                target: *target,
-                apex: open.depth(),
-                rendered,
-            });
-            differing = remaining.chain(started).collect();
-            &differing
-        };
-
+        // This function is on the stack once for every open element, so what
+        // needs room only before or after the children has its own functions.
+        let start = self.start(&open, item, selected, active)?;
+        let differing = self.active_inside(&start, active, open.depth());
+        let active = differing.as_deref().unwrap_or(active);
         let end = self.children(&open, active)?;
         #[cfg(feature = "xmldsig-sign")]
         self.insert(&open, item, &end, active)?;
-        for active in active {
-            self.targets[active.target]
-                .pass(|form, sink| match form {
-                    Form::Canonical(_) => StreamedCanonicalizer::end_tag(&open, unbounded(sink)),
-                    Form::Text => Ok(()),
-                })
-                .map_err(from_sink)?;
-        }
-        for target in met {
+        self.end_tag(&open, active)?;
+        for target in start.met {
             if let Some(element) = &mut self.targets[target].element {
                 element.bytes.end = end.end;
             }
@@ -434,8 +408,106 @@ impl<C: Characters, S: Content<Error = C::Error>> Walk<'_, '_, C, S> {
         Ok(())
     }
 
+    /// Passes the start tag `item` of `open` on, which is the selected
+    /// signature if `selected`.
+    fn start<'e>(
+        &mut self,
+        open: &'e OpenElement<'e>,
+        item: &Item,
+        selected: bool,
+        active: &[Active<'e>],
+    ) -> Result<Start<'e>, Stop<C::Error>> {
+        let mut changed = Vec::new();
+        for active in active {
+            if selected && self.targets[active.target].leaves_out_signature() {
+                continue;
+            }
+            if let Some(rendered) =
+                self.start_tag(active.target, open, active.apex, active.rendered)?
+            {
+                changed.push((active.target, rendered));
+            }
+        }
+        let inherited = changed.len();
+        let met = self.met(open, item);
+        for &target in &met {
+            if !self.targets[target].is_open() {
+                continue;
+            }
+            let rendered = self
+                .start_tag(target, open, open.depth(), &NativeNamespaces::default())?
+                .unwrap_or_default();
+            changed.push((target, rendered));
+        }
+        Ok(Start {
+            selected,
+            changed,
+            inherited,
+            met,
+        })
+    }
+
+    /// The targets that take the content of the element `start` starts, inside
+    /// `depth` others, or `None` if they are `active` unchanged.
+    fn active_inside<'n>(
+        &self,
+        start: &'n Start<'n>,
+        active: &[Active<'n>],
+        depth: usize,
+    ) -> Option<Vec<Active<'n>>> {
+        let leaves = |active: &Active<'_>| {
+            start.selected && self.targets[active.target].leaves_out_signature()
+        };
+        if start.changed.is_empty() && !active.iter().any(leaves) {
+            return None;
+        }
+        let (inherited, started) = start.changed.split_at(start.inherited);
+        let remaining = active
+            .iter()
+            .filter(|active| !leaves(active))
+            .map(|active| Active {
+                rendered: inherited
+                    .iter()
+                    .find(|(target, _)| *target == active.target)
+                    .map_or(active.rendered, |(_, rendered)| rendered),
+                ..*active
+            });
+        let started = started.iter().map(|(target, rendered)| Active {
+            target: *target,
+            apex: depth,
+            rendered,
+        });
+        Some(remaining.chain(started).collect())
+    }
+
+    /// Passes the end tag of `open` on.
+    fn end_tag(
+        &mut self,
+        open: &OpenElement<'_>,
+        active: &[Active<'_>],
+    ) -> Result<(), Stop<C::Error>> {
+        for active in active {
+            self.targets[active.target]
+                .pass(|form, sink| match form {
+                    Form::Canonical(_) => StreamedCanonicalizer::end_tag(open, unbounded(sink)),
+                    Form::Text => Ok(()),
+                })
+                .map_err(from_sink)?;
+        }
+        Ok(())
+    }
+
+    /// Holds the start tag `item` for a signature that may follow inside.
+    #[cfg(feature = "xmldsig-sign")]
+    fn enter(&mut self, item: &Item) -> Result<(), Stop<C::Error>> {
+        let Some(insertion) = &mut self.insertion else {
+            return Ok(());
+        };
+        Ok(insertion.enter(self.reader.text_of(item))?)
+    }
+
     /// Takes note of the place for the signature, if that is at the end of
-    /// `open`, which `item` starts and the bytes `end` end.
+    /// `open`, which `item` starts and the bytes `end` end. Leaves `open`.
     #[cfg(feature = "xmldsig-sign")]
     fn insert(
         &mut self,
@@ -448,6 +520,7 @@ impl<C: Characters, S: Content<Error = C::Error>> Walk<'_, '_, C, S> {
             return Ok(());
         };
         if !insertion.is_parent(open, self.registrations) {
+            insertion.leave();
             return Ok(());
         }
         let covered = active
