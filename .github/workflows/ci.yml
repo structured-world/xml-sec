@@ -685,7 +685,7 @@ jobs:
           name: asic-upstream-master-container
           path: ${{ runner.temp }}/xades-asic/containers/digidoc.asice
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # xml-sec's verdict on the container libdigidocpp master signed, as
   # asic-verification is for its release.
@@ -706,7 +706,7 @@ jobs:
         with:
           name: asic-upstream-master-container
           path: ${{ runner.temp }}/signed
-      - name: Verify the ASiC container libdigidocpp master signed
+      - name: Verify the ASiC container libdigidocpp signed
         id: verify
         run: cargo run --quiet -p xml-sec-tools -- xades asic-verify "$RUNNER_TEMP/signed/digidoc.asice" --results "$RUNNER_TEMP/xades-asic-verify"
       - uses: actions/upload-artifact@v7
@@ -1057,7 +1057,7 @@ jobs:
           LIBDIGIDOCPP_SOURCE_DIR: ${{ github.workspace }}/donors/libdigidocpp
         run: cargo run --quiet -p xml-sec-tools -- xades asic --results "$RUNNER_TEMP/xades-asic"
       - uses: actions/upload-artifact@v7
-        if: always() && steps.digidoc.outcome != 'skipped'
+        if: ${{ !cancelled() && steps.digidoc.outcome != 'skipped' }}
         with:
           name: xades-asic
           path: |
@@ -1071,7 +1071,7 @@ jobs:
           name: asic-oracle-container
           path: ${{ runner.temp }}/xades-asic/containers/digidoc.asice
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # xml-sec's verdict on the container libdigidocpp signed. libdigidocpp's
   # build and tool never run on this machine, and the container is all it

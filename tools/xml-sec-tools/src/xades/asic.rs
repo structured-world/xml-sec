@@ -398,7 +398,7 @@ fn compare(
 
 /// The other direction: libdigidocpp signs [`FILES`] into `signed` with
 /// `create` and must accept, with `open`, a copy of the container it made.
-/// xml-sec's verdict on it is [`verify`]'s, on a machine of its own.
+/// `signed` then holds the bytes it accepted. xml-sec's verdict on it is [`verify`]'s, on a machine of its own.
 fn reverse(
     signed: &Path,
     create: impl FnOnce(&Path) -> Result<(), String>,
@@ -413,7 +413,11 @@ fn reverse(
         .and_then(|()| Snapshot::of(signed))
         .and_then(|snapshot| {
             sha256 = snapshot.sha256.as_str().into();
-            snapshot.opened(SIGNED, open)
+            let report = snapshot.opened(SIGNED, open);
+            // The last run of the tool is over: what is handed on from here
+            // are the bytes this report and digest are about.
+            super::write(signed, &snapshot.bytes)?;
+            report
         });
     let problems = match theirs {
         Ok(theirs) if theirs == accepted => Vec::new(),
@@ -660,12 +664,35 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
     Ok(())
 }
 
-/// xml-sec's verdict on `container`, which libdigidocpp signed over [`FILES`].
-fn verify(corpus: &Corpus, results: &Path, container: &Path) -> Result<(), String> {
-    if results.exists() {
-        return Err(format!("results directory exists: {}", results.display()));
+/// What `judge`, which takes xml-sec's verdict on `container`, found. Without
+/// a verdict the reason is the problem, so the summary names it as well.
+fn verification(container: &Path, judge: impl FnOnce() -> Result<Value, String>) -> Compared {
+    let mut sha256 = Value::Null;
+    let verdict = Snapshot::of(container).and_then(|snapshot| {
+        sha256 = snapshot.sha256.into();
+        judge()
+    });
+    let (ours, problems) = match verdict {
+        Ok(ours) => {
+            let problems = verification_problems(&ours);
+            (ours, problems)
+        }
+        Err(error) => (Value::Null, vec![format!("no xml-sec verdict: {error}")]),
+    };
+    Compared {
+        container: SIGNED,
+        entry: json!({
+            "container": container.display().to_string(),
+            "sha256": sha256,
+            "xml-sec": ours,
+            "problems": problems,
+        }),
+        problems,
     }
-    std::fs::create_dir_all(results).map_err(|error| error.to_string())?;
+}
+
+/// The report of xml-sec's probe, built here, on `container`.
+fn probe_verdict(corpus: &Corpus, results: &Path, container: &Path) -> Result<Value, String> {
     let probe = corpus.build_example(
         "asic_probe",
         &["produce"],
@@ -675,28 +702,36 @@ fn verify(corpus: &Corpus, results: &Path, container: &Path) -> Result<(), Strin
     let fixtures = corpus
         .root
         .join("crates/xml-sec-xades/tests/fixtures/creation");
-    let verdicts = reports(&corpus.require(
+    let mut verdicts = reports(&corpus.require(
         &line(&[&probe, &"verify", &fixtures, &container]),
         &results.join("xml-sec-verify"),
     )?)?;
-    let [ours] = verdicts.as_slice() else {
-        return Err(format!(
+    match (verdicts.pop(), verdicts.len()) {
+        (Some(ours), 0) => Ok(ours),
+        (last, others) => Err(format!(
             "{} xml-sec reports of one container",
-            verdicts.len()
-        ));
-    };
-    let problems = verification_problems(ours);
-    super::write_json(
-        &results.join("summary.json"),
-        &json!({ "xml-sec": ours, "problems": problems }),
-    )?;
+            others + usize::from(last.is_some())
+        )),
+    }
+}
+
+/// xml-sec's verdict on `container`, which libdigidocpp signed over [`FILES`].
+fn verify(corpus: &Corpus, results: &Path, container: &Path) -> Result<(), String> {
+    if results.exists() {
+        return Err(format!("results directory exists: {}", results.display()));
+    }
+    std::fs::create_dir_all(results).map_err(|error| error.to_string())?;
+    let Compared {
+        entry, problems, ..
+    } = verification(container, || probe_verdict(corpus, results, container));
+    super::write_json(&results.join("summary.json"), &entry)?;
     if !problems.is_empty() {
         return Err(format!("{}: {}", container.display(), problems.join("; ")));
     }
     println!(
         "{} {}: xml-sec accepts it",
         container.display(),
-        ours["sha256"]
+        entry["sha256"]
     );
     Ok(())
 }

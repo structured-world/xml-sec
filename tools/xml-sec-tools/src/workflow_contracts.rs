@@ -813,93 +813,46 @@ fn a_job_that_runs_libdigidocpp_saves_no_shared_cache() {
     assert!(cache.contains("save-if: ${{ inputs.save }}\n"));
 }
 
-/// Why the job `verifier` is no verification of `signing`'s container on a
-/// machine without libdigidocpp's code.
-fn verifier_problems(verifier: &str, signing: &str) -> Vec<&'static str> {
-    let artifact = format!(
-        "uses: actions/download-artifact@v8\n        with:\n          name: {signing}-container\n"
-    );
-    let values = |key: &str| -> Vec<&str> {
-        verifier
-            .lines()
-            .filter_map(|line| line.trim_start().trim_start_matches("- ").strip_prefix(key))
-            .collect()
-    };
-    let job_has = |line: &str| verifier.lines().any(|found| found == line);
-    let checks = [
-        // Only this repository is checked out, whatever another is called.
-        (
-            values("repository:").is_empty() && !verifier.contains("LIBDIGIDOCPP"),
-            "source",
-        ),
-        (
-            values("uses: ")
-                == [
-                    "actions/checkout@v7",
-                    "dtolnay/rust-toolchain@stable",
-                    "./.github/actions/rust-build-cache",
-                    "actions/download-artifact@v8",
-                    "actions/upload-artifact@v7",
-                ],
-            "uses",
-        ),
-        (job_has(&format!("    needs: {signing}")), "needs"),
-        // At the job's indentation: a step's condition does not start the job.
-        (job_has("    if: ${{ !cancelled() }}"), "if"),
-        (verifier.contains(&artifact), "artifact"),
-        (
-            matches!(values("run:")[..], [only] if only
-                .starts_with(" cargo run --quiet -p xml-sec-tools -- xades asic-verify ")),
-            "run",
-        ),
-    ];
-    checks
-        .iter()
-        .filter(|(holds, _)| !holds)
-        .map(|(_, problem)| *problem)
-        .collect()
+/// A step that uploads `path` as the artifact `name` whenever the step `after`
+/// ran, a failure included: that is when its files are needed.
+fn upload(after: &str, name: &str, path: &str) -> String {
+    format!(
+        "      - uses: actions/upload-artifact@v7
+        if: ${{{{ !cancelled() && steps.{after}.outcome != 'skipped' }}}}
+        with:
+          name: {name}
+          path: {path}
+          if-no-files-found: error
+          retention-days: 7
+"
+    )
 }
 
-#[test]
-fn a_verifier_that_could_run_libdigidocpps_code_is_refused() {
-    let workflow = read(".github/workflows/ci.yml");
-    let verifier = section(&workflow, "asic-verification");
-    let gate = "    if: ${{ !cancelled() }}\n";
-    let checkout = "          persist-credentials: false\n";
-    let step = "      - name: Verify the ASiC container";
-    for (from, to, problem) in [
-        // Another spelling of the repository is the same source.
-        (
-            checkout,
-            format!("{checkout}          repository: open-eid/libdigidocpp.git\n"),
-            "source",
-        ),
-        // A helper action could build it out of sight.
-        (
-            "./.github/actions/rust-build-cache",
-            "./.github/actions/another".to_owned(),
-            "uses",
-        ),
-        // So could a command of its own.
-        (
-            step,
-            format!("      - run: ./build-libdigidocpp.sh\n{step}"),
-            "run",
-        ),
-        // A step's condition does not start the job.
-        (
-            gate,
-            format!(
-                "    timeout-minutes: 60\n    env:\n        {}",
-                gate.trim_start()
-            ),
-            "if",
-        ),
-    ] {
-        let changed = verifier.replacen(from, &to, 1);
-        assert_ne!(changed, verifier, "{from}");
-        assert_eq!(verifier_problems(&changed, "asic-oracle"), [problem]);
-    }
+/// The job, without its name, that verifies the container `signing` hands on
+/// and uploads its results as `reports`.
+fn verifier(signing: &str, reports: &str) -> String {
+    let results = upload("verify", reports, "${{ runner.temp }}/xades-asic-verify");
+    format!(
+        "    runs-on: ubuntu-latest
+    needs: {signing}
+    if: ${{{{ !cancelled() }}}}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-build-cache
+        with:
+          domain: ordinary
+      - uses: actions/download-artifact@v8
+        with:
+          name: {signing}-container
+          path: ${{{{ runner.temp }}}}/signed
+      - name: Verify the ASiC container libdigidocpp signed
+        id: verify
+        run: cargo run --quiet -p xml-sec-tools -- xades asic-verify \"$RUNNER_TEMP/signed/digidoc.asice\" --results \"$RUNNER_TEMP/xades-asic-verify\"
+{results}"
+    )
 }
 
 #[test]
@@ -908,29 +861,50 @@ fn a_container_libdigidocpp_signed_is_verified_where_its_code_never_ran() {
     // changed the verifier or its inputs. The container leaves that machine as
     // an artifact, and a job without libdigidocpp's source builds the verifier.
     // It runs also when the comparison reported a difference, so one direction
-    // never hides the other.
+    // never hides the other. The verifying job is compared as a whole: any
+    // other step, command or condition could run that code, hide a failure or
+    // verify another file.
     let workflow = read(".github/workflows/ci.yml");
-    for (signing, verifying) in [
-        ("asic-oracle", "asic-verification"),
-        ("asic-upstream-master", "asic-upstream-master-verification"),
+    for (signing, signed, verifying, verified) in [
+        (
+            "asic-oracle",
+            "xades-asic",
+            "asic-verification",
+            "xades-asic-verify",
+        ),
+        (
+            "asic-upstream-master",
+            "xades-asic-master",
+            "asic-upstream-master-verification",
+            "xades-asic-verify-master",
+        ),
     ] {
         let signer = section(&workflow, signing);
-        assert!(signer.contains("-- xades asic --results"), "{signing}");
         assert!(!signer.contains("xades asic-verify"), "{signing}");
-        let artifact = format!("name: {signing}-container\n");
-        assert_eq!(count(signer, &artifact), 1, "{signing}");
-
-        let verifier = section(&workflow, verifying);
-        assert_eq!(
-            verifier_problems(verifier, signing),
-            Vec::<&str>::new(),
-            "{verifying}"
-        );
         // The logs a failure names are on the runner: both jobs keep them.
-        for (body, reports) in [(signer, "xades-asic"), (verifier, "xades-asic-verify")] {
-            let path = format!("${{{{ runner.temp }}}}/{reports}\n");
-            assert_eq!(count(body, &path), 1, "{signing} {reports}");
-        }
+        let handover = [
+            "        run: cargo run --quiet -p xml-sec-tools -- xades asic --results \"$RUNNER_TEMP/xades-asic\"\n".to_owned(),
+            upload(
+                "digidoc",
+                signed,
+                "|
+            ${{ runner.temp }}/xades-asic
+            !${{ runner.temp }}/xades-asic/libdigidocpp",
+            ),
+            upload(
+                "digidoc",
+                &format!("{signing}-container"),
+                "${{ runner.temp }}/xades-asic/containers/digidoc.asice",
+            ),
+        ]
+        .concat();
+        assert!(signer.contains(&handover), "{signing}:\n{signer}");
+
+        let (name, job) = section(&workflow, verifying)
+            .split_once('\n')
+            .expect("a job of several lines");
+        assert!(name.starts_with("    name: "), "{verifying}: {name}");
+        assert_eq!(job, verifier(signing, verified), "{verifying}");
     }
 }
 

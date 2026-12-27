@@ -2,7 +2,7 @@
 use super::Digidoc;
 use super::{
     Case, FILES, Finding, Judged, Report, SIGNED, Snapshot, case, compare, parameters, problems,
-    report, reverse, verification_problems,
+    report, reverse, verification, verification_problems,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -367,7 +367,14 @@ fn the_report_of_a_signed_container_is_about_the_bytes_recorded() -> Result<(), 
         ["digidoc.asice changed while libdigidocpp read it"]
     );
     assert_eq!(rewritten.entry["sha256"], digest);
-    // The file handed on for xml-sec's verdict is the one recorded.
+    // The file handed on for xml-sec's verdict is the one recorded, also when
+    // the tool rewrote it after it was read.
+    let replaced = reverse(&path, create, |_| {
+        crate::xades::write(&path, b"another")?;
+        Ok(accepted())
+    });
+    assert_eq!(replaced.problems, Vec::<String>::new());
+    assert_eq!(replaced.entry["sha256"], digest);
     assert_eq!(crate::xades::read(&path)?, b"signed");
 
     let refused = reverse(&path, create, |_| Ok(theirs(&[], &[Finding::Corrupt])));
@@ -426,6 +433,36 @@ fn a_container_libdigidocpp_signed_must_cover_exactly_the_files_given_to_it() {
     assert!(changed[0].contains("were signed"), "{changed:?}");
     let forged = verification_problems(&ours("SignatureMismatch", false, &[]));
     assert_eq!(forged.len(), 3, "{forged:?}");
+}
+
+#[test]
+fn a_verification_without_a_verdict_is_summarized_with_its_reason() -> Result<(), String> {
+    // The summary is what a failed job uploads: it must say which container
+    // was given and why there is no verdict on it.
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join(SIGNED);
+    let missing = verification(&path, || Ok(holding("valid", true, &FILES)));
+    assert_eq!(missing.problems.len(), 1, "{:?}", missing.problems);
+    assert_eq!(missing.entry["sha256"], Value::Null);
+
+    crate::xades::write(&path, b"signed")?;
+    let digest = crate::xades::digest(b"signed");
+    let failed = verification(&path, || Err("the probe crashed".to_owned()));
+    let expected = "no xml-sec verdict: the probe crashed";
+    assert_eq!(failed.problems, [expected]);
+    assert_eq!(
+        failed.entry,
+        json!({
+            "container": path.display().to_string(),
+            "sha256": digest,
+            "xml-sec": null,
+            "problems": [expected],
+        })
+    );
+    let accepted = verification(&path, || Ok(holding("valid", true, &FILES)));
+    assert_eq!(accepted.problems, Vec::<String>::new());
+    assert_eq!(accepted.entry["sha256"], digest);
+    Ok(())
 }
 
 #[test]
