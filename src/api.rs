@@ -443,6 +443,24 @@ impl<'a> Signer<'a> {
     ) -> Result<Audited<String>, XmlSecError> {
         Ok(self.context.sign_with_builder(xml, builder)?)
     }
+    /// Sign a document while it is read, without its tree, so that it may be
+    /// much larger than memory.
+    /// This is never chosen for the caller: what needs the tree is refused.
+    /// See [`SignContext::sign_streamed`] for what can be signed this way and
+    /// [`StreamedOutput`](crate::xmldsig::StreamedOutput) for where it goes.
+    ///
+    /// # Errors
+    /// Returns what [`sign_xml`](Self::sign_xml) returns, the failures of the
+    /// source and the sink, and
+    /// [`NotStreamable`](crate::xmldsig::NotStreamable) constructs.
+    pub fn sign_streamed(
+        &self,
+        input: StreamedInput<'_>,
+        builder: &SignatureBuilder,
+        output: crate::xmldsig::StreamedOutput<'_>,
+    ) -> Result<crate::xmldsig::StreamedSigning, XmlSecError> {
+        Ok(self.context.sign_streamed(input, builder, output)?)
+    }
     /// Fill an existing template in a retained document atomically, and
     /// return what the signing policy decided.
     ///

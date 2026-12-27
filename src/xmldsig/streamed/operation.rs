@@ -10,7 +10,7 @@ use crate::XmlBackend;
 use crate::document::{DocumentParseSettings, StreamingWork, XmlDocument, XmlDocumentError};
 use crate::policy::{PolicyViolation, ResourcePolicy, StreamingSourceReplay, XmlInputPolicy};
 use crate::provider::{CryptoProvider, ProviderCapability};
-use crate::xml::dom::{ParseError, ParseLimits};
+use crate::xml::dom::{Node, ParseError, ParseLimits};
 use crate::xml::stream::{EventReader, Failure};
 use crate::xmldsig::DigestOutput;
 use crate::xmldsig::transforms::TransformExecutionBudget;
@@ -117,14 +117,11 @@ impl<'s> Operation<'s> {
     /// Whether the source of `text` may be read from its start a second time,
     /// now that more than `maximum` bytes would have to be held instead.
     pub(crate) fn permits_rereading(&self, text: &StreamedText<'_>) -> Result<(), StreamingError> {
-        let maximum = self.resources.max_streamed_prefix_bytes;
-        match self.replay {
-            StreamingSourceReplay::Forbid => {
-                Err(PolicyViolation::SourceReplayForbidden { maximum }.into())
-            }
-            StreamingSourceReplay::AllowOnce if text.is_rereadable() => Ok(()),
-            StreamingSourceReplay::AllowOnce => Err(StreamingError::SourceReadOnce { maximum }),
-        }
+        permit_rereading(
+            self.replay,
+            self.resources.max_streamed_prefix_bytes,
+            text.is_rereadable(),
+        )
     }
 
     /// Reads the document again from its start: the text held, or the source
@@ -152,4 +149,29 @@ impl<'s> Operation<'s> {
         source.restart().map_err(StreamingError::Source)?;
         self.begin(StreamedInput::Rereadable(source), false)
     }
+}
+
+/// Whether a source may be read a second time, now that more than `maximum`
+/// bytes of it would have to be held instead.
+pub(super) fn permit_rereading(
+    replay: StreamingSourceReplay,
+    maximum: usize,
+    rereadable: bool,
+) -> Result<(), StreamingError> {
+    match replay {
+        StreamingSourceReplay::Forbid => {
+            Err(PolicyViolation::SourceReplayForbidden { maximum }.into())
+        }
+        StreamingSourceReplay::AllowOnce if rereadable => Ok(()),
+        StreamingSourceReplay::AllowOnce => Err(StreamingError::SourceReadOnce { maximum }),
+    }
+}
+
+/// The signature inside the `around` elements of the small document.
+pub(crate) fn held_signature<'v>(root: Node<'v, 'v>, around: usize) -> Node<'v, 'v> {
+    (0..around).fold(root, |element, _| {
+        element
+            .first_element_child()
+            .expect("the signature is the only content of the elements around it")
+    })
 }

@@ -22,6 +22,8 @@ pub(crate) enum StreamingError {
     /// The content of a Reference was refused for all of them.
     Digest(ReferenceDigestError),
     Source(SourceError),
+    #[cfg(feature = "xmldsig-sign")]
+    Destination(super::SinkError),
     SourceChanged,
     /// More than `maximum` bytes are needed again from a source read once.
     SourceReadOnce {

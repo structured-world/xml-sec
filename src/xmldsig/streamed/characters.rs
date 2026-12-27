@@ -3,6 +3,10 @@
 
 use alloc::{string::String, vec, vec::Vec};
 
+#[cfg(feature = "xmldsig-sign")]
+use super::DocumentSink;
+#[cfg(feature = "xmldsig-sign")]
+use super::copying::{Copying, write};
 use super::error::StreamingError;
 use super::{NotStreamable, StreamedInput};
 use crate::document::{StreamingWork, XmlDocumentError};
@@ -31,6 +35,55 @@ pub(crate) struct StreamedText<'s> {
     held: Option<String>,
     /// How much of the held text was handed out again, while it is.
     again: Option<usize>,
+    #[cfg(feature = "xmldsig-sign")]
+    copying: Option<Copying<'s>>,
+}
+
+/// A document that was read whole, for a signature to be added.
+#[cfg(feature = "xmldsig-sign")]
+pub(crate) struct ReadDocument<'s> {
+    pub(crate) digest: DigestOutput,
+    pub(crate) length: u64,
+    pub(crate) input: StreamedInput<'s>,
+    pub(crate) copying: Option<Copying<'s>>,
+    pub(crate) decoder: Decoder,
+}
+
+#[cfg(feature = "xmldsig-sign")]
+impl<'s> StreamedText<'s> {
+    /// Copies the bytes of the document as they are read.
+    pub(crate) fn copied(mut self, copying: Option<Copying<'s>>) -> Self {
+        self.copying = copying;
+        self
+    }
+
+    pub(crate) fn read_whole(self) -> Result<ReadDocument<'s>, StreamingError> {
+        debug_assert!(self.ended, "the document was read to its end");
+        Ok(ReadDocument {
+            digest: self.digest.finish()?,
+            length: self.read as u64,
+            input: self.input,
+            copying: self.copying,
+            decoder: self.decoder,
+        })
+    }
+
+    /// Reads the document to write its bytes from `from` on to `sink`, and
+    /// returns the digest of all of them.
+    pub(crate) fn copy_from(
+        mut self,
+        from: u64,
+        sink: &mut dyn DocumentSink,
+    ) -> Result<DigestOutput, StreamingError> {
+        while !self.ended {
+            let start = self.read as u64;
+            let filled = self.take()?;
+            let skipped = usize::try_from(from.max(start) - start)
+                .map_or(filled, |skipped| skipped.min(filled));
+            write(sink, &self.buffer[skipped..filled])?;
+        }
+        Ok(self.digest.finish()?)
+    }
 }
 
 impl<'s> StreamedText<'s> {
@@ -54,6 +107,8 @@ impl<'s> StreamedText<'s> {
             ended: false,
             held: hold.then(String::new),
             again: None,
+            #[cfg(feature = "xmldsig-sign")]
+            copying: None,
         })
     }
 
@@ -117,6 +172,11 @@ impl<'s> StreamedText<'s> {
         self.read += filled;
         self.work.charge(filled)?;
         self.digest.update(&self.buffer[..filled])?;
+        #[cfg(feature = "xmldsig-sign")]
+        if let Some(copying) = &mut self.copying {
+            let rereadable = matches!(self.input, StreamedInput::Rereadable(_));
+            copying.take(&self.buffer[..filled], rereadable)?;
+        }
         Ok(filled)
     }
 
@@ -175,5 +235,20 @@ impl Characters for StreamedText<'_> {
 
     fn layout(&self) -> Option<(usize, Units)> {
         self.decoder.layout()
+    }
+
+    #[cfg(feature = "xmldsig-sign")]
+    fn passed(&mut self, end: u64) -> Result<(), StreamingError> {
+        self.copying
+            .as_mut()
+            .map_or(Ok(()), |copying| copying.passed(end))
+    }
+
+    #[cfg(feature = "xmldsig-sign")]
+    fn keep_from(&mut self, place: u64) -> Result<(), StreamingError> {
+        let rereadable = self.is_rereadable();
+        self.copying
+            .as_mut()
+            .map_or(Ok(()), |copying| copying.keep_from(place, rereadable))
     }
 }

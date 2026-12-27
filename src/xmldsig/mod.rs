@@ -150,6 +150,8 @@ pub use signature::{
     verify_ecdsa_signature_spki_with_encoding, verify_rsa_signature_pem, verify_rsa_signature_spki,
 };
 pub use signing_key::{SigningKey, SigningKeyError, SigningPublicKeyInfo};
+#[cfg(feature = "xmldsig-sign")]
+pub use streamed::{DocumentSink, SinkError, StreamedEdit, StreamedOutput, StreamedSigning};
 pub use streamed::{
     DocumentSource, NotStreamable, RereadableSource, SourceError, StreamedElement, StreamedInput,
     StreamedPathStep, StreamedReference, StreamedVerification,

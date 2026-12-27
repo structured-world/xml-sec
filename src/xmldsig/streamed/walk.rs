@@ -1,7 +1,10 @@
 //! Passes the content of several parts of one document on while it is read.
 
 use alloc::{vec, vec::Vec};
+use core::ops::Range;
 
+#[cfg(feature = "xmldsig-sign")]
+use super::insertion::Insertion;
 use super::{StreamedElement, StreamedPathStep};
 use crate::c14n::C14nError;
 use crate::c14n::scratch::NativeNamespaces;
@@ -236,6 +239,9 @@ pub(crate) struct Walk<'w, 'a, C: Characters, S> {
     pub(crate) refuses_manifests: bool,
     pub(crate) xml_base: &'w XmlBaseResolutionBudget,
     pub(crate) positions: Positions,
+    /// Where a signature is to be added.
+    #[cfg(feature = "xmldsig-sign")]
+    pub(crate) insertion: Option<&'w mut Insertion<'a>>,
 }
 
 impl<C: Characters, S: Content<Error = C::Error>> Walk<'_, '_, C, S> {
@@ -289,13 +295,13 @@ impl<C: Characters, S: Content<Error = C::Error>> Walk<'_, '_, C, S> {
         Ok(())
     }
 
-    /// Reads up to the end of `parent` and returns where in the bytes of the
-    /// document that is.
+    /// Reads up to the end of `parent` and returns the bytes of its end tag,
+    /// which are none for an empty-element tag.
     fn children(
         &mut self,
         parent: &OpenElement<'_>,
         active: &[Active<'_>],
-    ) -> Result<u64, Stop<C::Error>> {
+    ) -> Result<Range<u64>, Stop<C::Error>> {
         loop {
             let item = self
                 .reader
@@ -303,7 +309,7 @@ impl<C: Characters, S: Content<Error = C::Error>> Walk<'_, '_, C, S> {
                 .expect("a document ends after its elements do");
             match &item.event {
                 Event::Start(element) => self.element(element, &item, Some(parent), active)?,
-                Event::End => return Ok(item.bytes.end),
+                Event::End => return Ok(item.bytes),
                 event => self.leaf(event, Place::Inside, active)?,
             }
         }
@@ -406,6 +412,8 @@ impl<C: Characters, S: Content<Error = C::Error>> Walk<'_, '_, C, S> {
         };
 
         let end = self.children(&open, active)?;
+        #[cfg(feature = "xmldsig-sign")]
+        self.insert(&open, item, &end, active)?;
         for active in active {
             self.targets[active.target]
                 .pass(|form, sink| match form {
@@ -416,11 +424,38 @@ impl<C: Characters, S: Content<Error = C::Error>> Walk<'_, '_, C, S> {
         }
         for target in met {
             if let Some(element) = &mut self.targets[target].element {
-                element.bytes.end = end;
+                element.bytes.end = end.end;
             }
         }
         self.positions.leave();
         Ok(())
+    }
+
+    /// Takes note of the place for the signature, if that is at the end of
+    /// `open`, which `item` starts and the bytes `end` end.
+    #[cfg(feature = "xmldsig-sign")]
+    fn insert(
+        &mut self,
+        open: &OpenElement<'_>,
+        item: &Item,
+        end: &Range<u64>,
+        active: &[Active<'_>],
+    ) -> Result<(), Stop<C::Error>> {
+        let Some(insertion) = &mut self.insertion else {
+            return Ok(());
+        };
+        if !insertion.is_parent(open, self.registrations) {
+            return Ok(());
+        }
+        let covered = active
+            .iter()
+            .any(|active| !self.targets[active.target].leaves_out_signature());
+        let characters = self.reader.characters_mut();
+        let (_, units) = characters
+            .layout()
+            .expect("the encoding is known once an element was read");
+        let place = insertion.at_end(open, item, end, units, covered);
+        characters.keep_from(place).map_err(from_sink)
     }
 
     /// Whether `item` starts the selected signature.

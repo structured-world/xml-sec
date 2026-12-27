@@ -1,11 +1,17 @@
 //! Digests parts of a document while it is read, without its tree.
 
 #[cfg(feature = "xml-backend-xmloxide")]
-mod characters;
+pub(crate) mod characters;
+#[cfg(all(feature = "xmldsig-sign", feature = "xml-backend-xmloxide"))]
+pub(crate) mod copying;
 #[cfg(feature = "xml-backend-xmloxide")]
 pub(crate) mod error;
+#[cfg(all(feature = "xmldsig-sign", feature = "xml-backend-xmloxide"))]
+pub(crate) mod insertion;
 #[cfg(feature = "xml-backend-xmloxide")]
 pub(crate) mod operation;
+#[cfg(feature = "xmldsig-sign")]
+mod output;
 #[cfg(feature = "xml-backend-xmloxide")]
 pub(crate) mod part;
 #[cfg(feature = "xml-backend-xmloxide")]
@@ -14,6 +20,8 @@ mod source;
 #[cfg(feature = "xml-backend-xmloxide")]
 pub(crate) mod walk;
 
+#[cfg(feature = "xmldsig-sign")]
+pub use output::{DocumentSink, SinkError, StreamedEdit, StreamedOutput, StreamedSigning};
 pub use source::{DocumentSource, RereadableSource, SourceError, StreamedInput};
 
 use alloc::{string::String, vec::Vec};
@@ -112,8 +120,9 @@ pub enum NotStreamable {
         /// The first transform that cannot be applied where it stands.
         algorithm: String,
     },
-    /// The policy validates Manifests, and the document holds one.
-    #[error("the document holds a Manifest whose References may have to be validated")]
+    /// The policy processes Manifests, and the document or the signature to
+    /// create holds one.
+    #[error("a Manifest is present whose References may have to be processed")]
     Manifest,
     /// `KeyInfo` refers to key material outside the signature.
     #[error("KeyInfo refers to an element outside the signature: {uri}")]

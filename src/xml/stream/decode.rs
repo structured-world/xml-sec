@@ -90,6 +90,22 @@ impl Decoder {
         }
     }
 
+    /// `text` in the encoding of the document, of which text was returned.
+    #[cfg(feature = "xmldsig-sign")]
+    pub(crate) fn encode(&self, text: &str) -> Vec<u8> {
+        let Stage::Body(selected) = &self.stage else {
+            unreachable!("the encoding is known once text was returned");
+        };
+        let encoding = selected.decoder.encoding();
+        if encoding == encoding_rs::UTF_16LE {
+            text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+        } else if encoding == encoding_rs::UTF_16BE {
+            text.encode_utf16().flat_map(u16::to_be_bytes).collect()
+        } else {
+            text.as_bytes().to_vec()
+        }
+    }
+
     /// Appends the characters of `bytes` to `text`; `last` ends the document.
     pub(crate) fn decode(
         &mut self,

@@ -11,7 +11,7 @@ use crate::xml::stream::Units;
 use crate::xmldsig::DigestOutput;
 use crate::xmldsig::parse::Reference;
 use crate::xmldsig::streamed::error::StreamingError;
-use crate::xmldsig::streamed::operation::Operation;
+use crate::xmldsig::streamed::operation::{Operation, held_signature};
 use crate::xmldsig::streamed::part::{Digesting, ParsedReference, Part};
 use crate::xmldsig::streamed::prologue::{Prologue, Wanted};
 use crate::xmldsig::streamed::walk::{Occurrence, Positions, Target, Walk};
@@ -105,6 +105,8 @@ impl From<StreamingError> for DsigError {
             StreamingError::Canonicalization(error) => Self::Canonicalization(error),
             StreamingError::Digest(error) => ReferenceProcessingError::from(error).into(),
             StreamingError::Source(error) => Self::Source(error),
+            #[cfg(feature = "xmldsig-sign")]
+            StreamingError::Destination(_) => unreachable!("verification writes no document"),
             StreamingError::SourceChanged => Self::SourceChanged,
             StreamingError::SourceReadOnce { maximum } => Self::SourceReadOnce { maximum },
             StreamingError::AnotherSignature => Self::InvalidStructure {
@@ -131,15 +133,6 @@ fn read_prologue<'s>(
     let reader = operation.events(operation.begin(input, true)?)?;
     Prologue::read(reader, wanted, ctx.id_attributes, &ctx.policy.resources)
         .map_err(|stop| operation.stopped(stop))
-}
-
-/// The signature inside the `around` elements of the small document.
-fn held_signature<'v>(root: Node<'v, 'v>, around: usize) -> Node<'v, 'v> {
-    (0..around).fold(root, |element, _| {
-        element
-            .first_element_child()
-            .expect("the signature is the only content of the elements around it")
-    })
 }
 
 /// Digests what the References of an authenticated signature cover.
@@ -350,6 +343,8 @@ impl<'s> Reading<'_, 's, '_> {
             refuses_manifests,
             xml_base: budgets.transforms.xml_base_resolution(),
             positions,
+            #[cfg(feature = "xmldsig-sign")]
+            insertion: None,
         };
         if again {
             walk.whole()

@@ -85,6 +85,20 @@ pub(crate) trait Characters {
     /// The bytes before the first character and the width of the characters,
     /// once text has been appended.
     fn layout(&self) -> Option<(usize, Units)>;
+
+    /// Takes note that every item before the byte `end` of the document was
+    /// handed out, and the ones handed out were dealt with.
+    #[cfg(feature = "xmldsig-sign")]
+    fn passed(&mut self, _end: u64) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Takes note that the document is changed at its byte `place`, which was
+    /// not passed yet.
+    #[cfg(feature = "xmldsig-sign")]
+    fn keep_from(&mut self, _place: u64) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// Why a document could not be read to its end.
@@ -204,6 +218,10 @@ impl<C: Characters> EventReader<C> {
         self.scanner.dropped(self.parsed);
         self.parsed = 0;
 
+        #[cfg(feature = "xmldsig-sign")]
+        self.characters
+            .passed(self.end.bytes)
+            .map_err(Failure::Characters)?;
         let last = self
             .characters
             .more(&mut self.text)

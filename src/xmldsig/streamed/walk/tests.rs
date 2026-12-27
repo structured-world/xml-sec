@@ -135,6 +135,8 @@ fn walk(
         refuses_manifests: false,
         xml_base: &XmlBaseResolutionBudget::default(),
         positions: Positions::new(),
+        #[cfg(feature = "xmldsig-sign")]
+        insertion: None,
     }
     .whole()
 }
@@ -468,6 +470,8 @@ fn reading_goes_on_inside_open_elements() {
                 refuses_manifests: false,
                 xml_base: &XmlBaseResolutionBudget::default(),
                 positions,
+                #[cfg(feature = "xmldsig-sign")]
+                insertion: None,
             }
             .rest(&open)
             .expect("the document is read");
