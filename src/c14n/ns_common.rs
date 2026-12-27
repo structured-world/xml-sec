@@ -5,11 +5,8 @@
 //! sort by prefix → update rendered map. The only difference is the predicate
 //! that decides which namespace bindings are candidates for emission.
 
-use crate::xml::dom::Node;
-use crate::xml::dom::storage::Storage as DomStorage;
-
 use super::C14nError;
-use super::NodeVisibility;
+use super::element::{ElementView, NamespaceView, Subset};
 use super::prefix::has_in_scope_default_namespace;
 use super::scratch::{
     Declarations, List, NamespaceMap, NamespaceRendering, NamespaceState, Scratch, changed,
@@ -17,7 +14,7 @@ use super::scratch::{
 
 /// Collect, filter, and sort namespace declarations for a single element.
 ///
-/// Walks every in-scope namespace binding reported by roxmltree, applies
+/// Walks every in-scope namespace binding of the element, applies
 /// `include_prefix` to decide whether the binding is a candidate, then runs
 /// the shared suppression / sort / map-update pipeline.
 ///
@@ -37,10 +34,10 @@ use super::scratch::{
 /// # Returns
 ///
 /// The binding map for child elements, `None` when it is `parent_rendered`.
-pub(super) fn collect_ns_declarations<'a, S: Scratch, D: DomStorage>(
-    node: Node<'a, '_, D>,
+pub(super) fn collect_ns_declarations<'a, S: Scratch, E: ElementView<'a>>(
+    node: E,
     parent_rendered: &S::Namespaces<'a>,
-    visibility: Option<&dyn NodeVisibility<D>>,
+    visibility: impl Subset<'a, E>,
     reset_invisible_binding: impl Fn(&str) -> bool,
     include_prefix: impl Fn(&str, &str) -> Result<bool, C14nError>,
     decls: &mut Declarations<'a, S>,
@@ -50,7 +47,7 @@ pub(super) fn collect_ns_declarations<'a, S: Scratch, D: DomStorage>(
     let mut rendered = None;
 
     for (ordinal, ns) in node.namespaces().enumerate() {
-        let prefix = ns.name().unwrap_or(""); // None = default namespace
+        let prefix = ns.prefix();
         let uri = ns.uri();
         scratch.charge(prefix.len().checked_add(uri.len()).ok_or(
             C14nError::OutputLimitExceeded {
@@ -58,9 +55,7 @@ pub(super) fn collect_ns_declarations<'a, S: Scratch, D: DomStorage>(
             },
         )?)?;
 
-        if let Some(set) = visibility
-            && !set.contains_namespace_at(node, ordinal, ns)?
-        {
+        if !visibility.contains_namespace_at(node, ordinal, ns)? {
             // Canonical XML subset state tracks namespace nodes present on the
             // nearest output ancestor, not merely declarations still in XML
             // scope. A binding excluded on this element must be eligible for
@@ -133,9 +128,10 @@ fn needs_declaration(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::super::NodeVisibility;
     use super::super::scratch::{Native, Scratch};
     use super::*;
-    use crate::xml::dom::Document;
+    use crate::xml::dom::{Document, Node};
     use std::collections::HashMap;
 
     // Preserve the original golden fixture interface while the production

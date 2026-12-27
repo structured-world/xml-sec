@@ -7,13 +7,14 @@ use alloc::vec::Vec;
 #[cfg(test)]
 use std::collections::HashSet;
 
-use crate::xml::dom::storage::{Native as NativeDom, Storage as DomStorage};
+use crate::xml::dom::storage::Storage as DomStorage;
 use crate::xml::dom::{Document, Node, NodeId, NodeType};
 
 #[cfg(test)]
 use super::ClosureVisibility;
+use super::element::{AttributeView, ElementView, Subset};
 use super::escape::{escape_attr, escape_cr, escape_text};
-use super::prefix::{attribute_prefix, element_prefix};
+use super::prefix::attribute_prefix;
 use super::scratch::{Declarations, List, NamespaceMap, NamespaceRendering, Native, Scratch, Text};
 use super::sink::ByteSink;
 use super::xml_base::{
@@ -297,18 +298,18 @@ impl<'a> CanonicalOutputOptions<'a> {
 }
 
 /// Trait for namespace rendering strategies (inclusive vs exclusive).
-pub(crate) trait NsRenderer<S: Scratch = Native, D: DomStorage = NativeDom> {
+pub(crate) trait NsRenderer<S: Scratch = Native> {
     /// Compute namespace declarations to emit for this element into the empty
     /// `declarations`, sorted. Returns the updated rendered map, `None` when
     /// children read `parent_rendered` unchanged.
     ///
     /// `parent_rendered` maps prefix → URI for what the nearest output ancestor
     /// already declared in the canonical form.
-    fn render_namespaces<'a>(
+    fn render_namespaces<'a, E: ElementView<'a>>(
         &self,
-        node: Node<'a, '_, D>,
+        node: E,
         parent_rendered: &S::Namespaces<'a>,
-        visibility: Option<&dyn NodeVisibility<D>>,
+        visibility: impl Subset<'a, E>,
         declarations: &mut Declarations<'a, S>,
         scratch: &S,
     ) -> Result<NamespaceRendering<'a, S>, C14nError>;
@@ -336,7 +337,7 @@ pub(crate) fn serialize_canonical(
     doc: &Document,
     node_set: Option<&dyn Fn(Node) -> bool>,
     with_comments: bool,
-    ns_renderer: &dyn NsRenderer,
+    ns_renderer: &impl NsRenderer,
     config: C14nConfig,
     output: &mut Vec<u8>,
 ) -> Result<(), C14nError> {
@@ -360,42 +361,19 @@ pub(crate) fn serialize_canonical_visible_with_position(
     doc: &Document,
     visibility: Option<&dyn NodeVisibility>,
     with_comments: bool,
-    ns_renderer: &dyn NsRenderer,
+    ns_renderer: &impl NsRenderer,
     config: C14nConfig,
     tracked_element: Option<NodeId>,
     output: &mut Vec<u8>,
 ) -> Result<Option<usize>, C14nError> {
     let xml_base_resolution = XmlBaseResolutionBudget::default();
-    serialize_canonical_visible_with_position_with_xml_base_budget(
-        doc,
-        visibility,
-        with_comments,
-        ns_renderer,
-        config,
-        tracked_element,
-        &xml_base_resolution,
-        output,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn serialize_canonical_visible_with_position_with_xml_base_budget<D: DomStorage>(
-    doc: &Document<'_, D>,
-    visibility: Option<&dyn NodeVisibility<D>>,
-    with_comments: bool,
-    ns_renderer: &dyn NsRenderer<Native, D>,
-    config: C14nConfig,
-    tracked_element: Option<NodeId>,
-    xml_base_resolution: &XmlBaseResolutionBudget,
-    output: &mut Vec<u8>,
-) -> Result<Option<usize>, C14nError> {
     serialize_canonical_visible_with_position_bounded(
         doc,
         visibility,
         with_comments,
         ns_renderer,
         config,
-        CanonicalOutputOptions::unbounded(tracked_element, xml_base_resolution),
+        CanonicalOutputOptions::unbounded(tracked_element, &xml_base_resolution),
         output,
     )
 }
@@ -404,7 +382,7 @@ pub(crate) fn serialize_canonical_visible_with_position_bounded<D: DomStorage>(
     doc: &Document<'_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,
     with_comments: bool,
-    ns_renderer: &dyn NsRenderer<Native, D>,
+    ns_renderer: &impl NsRenderer,
     config: C14nConfig,
     options: CanonicalOutputOptions<'_>,
     output: &mut Vec<u8>,
@@ -428,7 +406,7 @@ pub(crate) fn serialize_canonical_visible_with_positions_bounded<D: DomStorage>(
     doc: &Document<'_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,
     with_comments: bool,
-    ns_renderer: &dyn NsRenderer<Native, D>,
+    ns_renderer: &impl NsRenderer,
     config: C14nConfig,
     options: CanonicalOutputOptions<'_>,
     output: &mut Vec<u8>,
@@ -457,7 +435,7 @@ pub(crate) fn serialize_canonical_visible_with_positions_bounded_impl<
     doc: &Document<'_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,
     with_comments: bool,
-    ns_renderer: &dyn NsRenderer<Native, D>,
+    ns_renderer: &impl NsRenderer,
     config: C14nConfig,
     options: CanonicalOutputOptions<'_>,
     output: &mut W,
@@ -488,7 +466,7 @@ pub(super) fn serialize_with_scratch<
     doc: &'n Document<'_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,
     with_comments: bool,
-    ns_renderer: &dyn NsRenderer<S, D>,
+    ns_renderer: &impl NsRenderer<S>,
     config: C14nConfig,
     options: CanonicalOutputOptions<'_>,
     output: &mut W,
@@ -568,7 +546,7 @@ fn serialize_children<
     parent: Node<'n, '_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,
     with_comments: bool,
-    ns_renderer: &dyn NsRenderer<S, D>,
+    ns_renderer: &impl NsRenderer<S>,
     config: C14nConfig,
     parent_rendered: &S::Namespaces<'n>,
     output: &mut CanonicalOutput<'_, 'n, W, S, O>,
@@ -685,7 +663,7 @@ fn serialize_selected_axes_of_omitted_element<
 >(
     owner: Node<'n, '_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,
-    ns_renderer: &dyn NsRenderer<S, D>,
+    ns_renderer: &impl NsRenderer<S>,
     parent_rendered: &S::Namespaces<'n>,
     output: &mut CanonicalOutput<'_, 'n, W, S, O>,
 ) -> Result<(), C14nError> {
@@ -778,11 +756,13 @@ fn serialize_element<
     node: Node<'n, '_, D>,
     visibility: Option<&dyn NodeVisibility<D>>,
     with_comments: bool,
-    ns_renderer: &dyn NsRenderer<S, D>,
+    ns_renderer: &impl NsRenderer<S>,
     config: C14nConfig,
     parent_rendered: &S::Namespaces<'n>,
     output: &mut CanonicalOutput<'_, 'n, W, S, O>,
 ) -> Result<(), C14nError> {
+    // Rendering the tag writes nothing before its `<`.
+    output.track(node);
     let rendered = serialize_start_tag(
         node,
         visibility,
@@ -806,16 +786,18 @@ fn serialize_element<
     output.observer.end_tag()
 }
 
+/// Write the start tag of `node`, whatever holds the element. Returns the
+/// bindings its children see rendered, `None` when `parent_rendered` stands.
 fn serialize_start_tag<
     'n,
     W: ByteSink + ?Sized,
     S: Scratch,
-    D: DomStorage,
+    E: ElementView<'n>,
     O: CanonicalObserver<'n>,
 >(
-    node: Node<'n, '_, D>,
-    visibility: Option<&dyn NodeVisibility<D>>,
-    ns_renderer: &dyn NsRenderer<S, D>,
+    node: E,
+    visibility: impl Subset<'n, E>,
+    ns_renderer: &impl NsRenderer<S>,
     config: C14nConfig,
     parent_rendered: &S::Namespaces<'n>,
     output: &mut CanonicalOutput<'_, 'n, W, S, O>,
@@ -830,7 +812,6 @@ fn serialize_start_tag<
     )?;
 
     // Start tag: <prefix:localname
-    output.track(node);
     output.write_all(b"<")?;
     write_qualified_name(node, output)?;
 
@@ -859,8 +840,8 @@ fn serialize_start_tag<
     // Always use <tag></tag> form, never self-closing.
     output.write_all(b">")?;
     output.observer.start_tag(
-        element_prefix(node),
-        node.tag_name().name(),
+        node.prefix(),
+        node.local_name(),
         &ns_decls,
         all_attrs
             .iter()
@@ -880,11 +861,11 @@ fn collect_start_tag_attributes<
     'n,
     W: ByteSink + ?Sized,
     S: Scratch,
-    D: DomStorage,
+    E: ElementView<'n>,
     O: CanonicalObserver<'n>,
 >(
-    node: Node<'n, '_, D>,
-    visibility: Option<&dyn NodeVisibility<D>>,
+    node: E,
+    visibility: impl Subset<'n, E>,
     config: C14nConfig,
     output: &mut CanonicalOutput<'_, 'n, W, S, O>,
     all_attrs: &mut S::Values<StartTagAttribute<'n, S>>,
@@ -917,9 +898,7 @@ fn collect_start_tag_attributes<
     // Using Cow to avoid allocations when no fixup is needed.
     for (ordinal, attr) in node.attributes().enumerate() {
         output.scratch.charge(attr.name().len().saturating_add(1))?;
-        if let Some(set) = visibility
-            && !set.contains_attribute_at(node, ordinal, attr)?
-        {
+        if !visibility.contains_attribute_at(node, ordinal, attr)? {
             continue;
         }
         let value = if let Some(base) = effective_parent_base.as_ref() {
@@ -949,7 +928,7 @@ fn collect_start_tag_attributes<
         all_attrs.push((
             attr.namespace().unwrap_or(""),
             attr.name(),
-            attribute_prefix(node, attr),
+            attr.lexical_prefix(),
             value,
         ))?;
     }
@@ -996,19 +975,19 @@ fn write_namespace_declaration<W: ByteSink + ?Sized, S: Scratch, O>(
     output.write_all(b"\"")
 }
 
-fn effective_parent_base<W: ByteSink + ?Sized, S: Scratch, D: DomStorage, O>(
-    node: Node<'_, '_, D>,
-    visibility: Option<&dyn NodeVisibility<D>>,
+fn effective_parent_base<'n, W: ByteSink + ?Sized, S: Scratch, E: ElementView<'n>, O>(
+    node: E,
+    visibility: impl Subset<'n, E>,
     config: C14nConfig,
     output: &mut CanonicalOutput<'_, '_, W, S, O>,
 ) -> Result<Option<S::Text>, C14nError> {
-    let parent_not_in_set = if let Some(set) = visibility {
-        match node.parent().filter(Node::is_element) {
-            Some(parent) => !set.contains_node(parent)?,
+    let parent_not_in_set = if visibility.is_whole_document() {
+        false
+    } else {
+        match node.parent().filter(|parent| parent.is_element()) {
+            Some(parent) => !visibility.contains_element(parent)?,
             None => true,
         }
-    } else {
-        false
     };
     if config.fixup_xml_base && parent_not_in_set {
         match node.parent() {
@@ -1088,21 +1067,21 @@ fn has_preceding_element_sibling<D: DomStorage>(node: &Node<'_, '_, D>) -> bool 
 ///
 /// Returns `(local_name, value)` pairs. Closer ancestors take precedence.
 /// Attributes already present on the element itself are excluded.
-fn collect_inherited_xml_attrs<'a, S: Scratch, D: DomStorage>(
-    node: Node<'a, '_, D>,
-    visibility: Option<&dyn NodeVisibility<D>>,
+fn collect_inherited_xml_attrs<'a, S: Scratch, E: ElementView<'a>>(
+    node: E,
+    visibility: impl Subset<'a, E>,
     fixup_xml_base: bool,
     scratch: &S,
 ) -> Result<S::Values<(&'a str, &'a str)>, C14nError> {
-    let Some(set) = visibility else {
+    if visibility.is_whole_document() {
         return Ok(scratch.values()); // Full document needs no inheritance.
-    };
+    }
 
     // If parent element is in the node set, no inheritance needed — the parent
     // will render its own xml:* attributes, and the element inherits normally.
     if let Some(parent) = node.parent()
         && parent.is_element()
-        && set.contains_node(parent)?
+        && visibility.contains_element(parent)?
     {
         return Ok(scratch.values());
     }
@@ -1138,7 +1117,8 @@ fn collect_inherited_xml_attrs<'a, S: Scratch, D: DomStorage>(
             // C14N 1.1 resolves xml:base only across the contiguous omitted
             // chain. An included ancestor already renders its own base, but
             // remains the resolution seed for bases on omitted descendants.
-            xml_base_boundary_reached |= fixup_xml_base && preserves_xml_base_context(anc, set)?;
+            xml_base_boundary_reached |=
+                fixup_xml_base && preserves_xml_base_context(anc, visibility)?;
             for attr in anc.attributes() {
                 scratch.charge(attr.name().len().saturating_add(1))?;
                 if attr.namespace() == Some(XML_NS) {
@@ -1159,7 +1139,7 @@ fn collect_inherited_xml_attrs<'a, S: Scratch, D: DomStorage>(
                         && !seen.get(local, false)?.is_present()
                     {
                         seen.insert(local, false, None)?;
-                        inherited.push((attr.name(), attr.value()))?;
+                        inherited.push((local, attr.value()))?;
                     }
                 }
             }
@@ -1172,19 +1152,18 @@ fn collect_inherited_xml_attrs<'a, S: Scratch, D: DomStorage>(
 
 /// Write the qualified name (prefix:localname or just localname) of an element.
 ///
-/// Extracts the lexical prefix from the source XML via byte-range positions,
-/// avoiding ambiguity when multiple prefixes bind the same namespace URI.
-fn write_qualified_name<W: ByteSink + ?Sized, S: Scratch, D: DomStorage, O>(
-    node: Node<'_, '_, D>,
+/// The prefix is the lexical one, avoiding ambiguity when multiple prefixes
+/// bind the same namespace URI.
+fn write_qualified_name<'n, W: ByteSink + ?Sized, S: Scratch, O>(
+    node: impl ElementView<'n>,
     output: &mut CanonicalOutput<'_, '_, W, S, O>,
 ) -> Result<(), C14nError> {
-    let prefix = element_prefix(node);
+    let prefix = node.prefix();
     if !prefix.is_empty() {
         output.write_all(prefix.as_bytes())?;
         output.write_all(b":")?;
     }
-    output.write_all(node.tag_name().name().as_bytes())?;
-    Ok(())
+    output.write_all(node.local_name().as_bytes())
 }
 
 #[cfg(test)]

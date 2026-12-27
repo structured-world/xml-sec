@@ -5,13 +5,9 @@
 
 use alloc::{collections::BTreeSet, string::String};
 
-use crate::xml::dom::Node;
-use crate::xml::dom::storage::Storage as DomStorage;
-
 use super::C14nError;
-use super::NodeVisibility;
+use super::element::{AttributeView, ElementView, NamespaceView, Subset};
 use super::ns_common::collect_ns_declarations;
-use super::prefix::{attribute_prefix, element_prefix};
 use super::scratch::{
     Declarations, List, NamespaceMap, NamespaceRendering, NamespaceState, Scratch, changed,
 };
@@ -75,21 +71,20 @@ impl<'a> ExclusiveNsRenderer<'a> {
     }
 }
 
-impl<S: Scratch, D: DomStorage> NsRenderer<S, D> for ExclusiveNsRenderer<'_> {
-    fn render_namespaces<'n>(
+impl<S: Scratch> NsRenderer<S> for ExclusiveNsRenderer<'_> {
+    fn render_namespaces<'n, E: ElementView<'n>>(
         &self,
-        node: Node<'n, '_, D>,
+        node: E,
         parent_rendered: &S::Namespaces<'n>,
-        visibility: Option<&dyn NodeVisibility<D>>,
+        visibility: impl Subset<'n, E>,
         declarations: &mut Declarations<'n, S>,
         scratch: &S,
     ) -> Result<NamespaceRendering<'n, S>, C14nError> {
         let utilized = visibly_utilized_prefixes(node, visibility, scratch)?;
         // Admit probing of the borrowed, immutable PrefixList before either
         // predicate uses it. No owned prefix strings are copied into scratch.
-        for ns in node.namespaces() {
-            let prefix = ns.name().unwrap_or("");
-            scratch.charge(self.inclusive_prefixes.work(prefix))?;
+        for namespace in node.namespaces() {
+            scratch.charge(self.inclusive_prefixes.work(namespace.prefix()))?;
         }
         // Exclusive mode: only visibly-utilized prefixes and forced prefixes
         // from InclusiveNamespaces PrefixList are candidates.
@@ -108,11 +103,12 @@ impl<S: Scratch, D: DomStorage> NsRenderer<S, D> for ExclusiveNsRenderer<'_> {
             scratch,
         )?;
 
-        if let (Some(visibility), Some(parent)) = (visibility, node.parent())
+        if !visibility.is_whole_document()
+            && let Some(parent) = node.parent()
             && parent.is_element()
         {
             for (ordinal, namespace) in node.namespaces().enumerate() {
-                let prefix = namespace.name().unwrap_or("");
+                let prefix = namespace.prefix();
                 let uri = namespace.uri();
                 scratch.charge(prefix.len().saturating_add(uri.len()).saturating_add(1))?;
                 let selected_here = visibility.contains_namespace_at(node, ordinal, namespace)?;
@@ -172,30 +168,26 @@ impl<S: Scratch, D: DomStorage> NsRenderer<S, D> for ExclusiveNsRenderer<'_> {
 ///
 /// Uses lexical prefixes extracted from source XML byte positions,
 /// avoiding ambiguity when multiple prefixes bind the same namespace URI.
-fn visibly_utilized_prefixes<'a, S: Scratch, D: DomStorage>(
-    node: Node<'a, '_, D>,
-    visibility: Option<&dyn NodeVisibility<D>>,
+fn visibly_utilized_prefixes<'a, S: Scratch, E: ElementView<'a>>(
+    node: E,
+    visibility: impl Subset<'a, E>,
     scratch: &S,
 ) -> Result<S::Namespaces<'a>, C14nError> {
     let mut utilized = scratch.namespaces();
 
-    // Element's own lexical prefix from source XML.
-    let el_prefix = element_prefix(node);
     // The empty lexical prefix visibly utilizes the default binding too,
     // including an xmlns="" undeclaration.
-    utilized.insert(el_prefix, false, None)?;
+    utilized.insert(node.prefix(), false, None)?;
 
     // Attribute lexical prefixes from source XML.
     for (ordinal, attr) in node.attributes().enumerate() {
         scratch.charge(attr.name().len().saturating_add(1))?;
-        if let Some(set) = visibility
-            && !set.contains_attribute_at(node, ordinal, attr)?
-        {
+        if !visibility.contains_attribute_at(node, ordinal, attr)? {
             continue;
         }
-        let attr_prefix = attribute_prefix(node, attr);
-        if !attr_prefix.is_empty() {
-            utilized.insert(attr_prefix, false, None)?;
+        let prefix = attr.lexical_prefix();
+        if !prefix.is_empty() {
+            utilized.insert(prefix, false, None)?;
         }
     }
 
@@ -221,11 +213,12 @@ mod tests {
         }
     }
 
+    use super::super::NodeVisibility;
     use super::super::serialize::{
         C14nConfig, serialize_canonical, serialize_canonical_visible_with_position,
     };
     use super::*;
-    use crate::xml::dom::Document;
+    use crate::xml::dom::{Document, Node};
 
     struct NamespaceGapVisibility;
 
