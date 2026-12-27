@@ -409,10 +409,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
     fn parse_document(&mut self) -> Result<(), ParseError<S>> {
         // Parse optional XML declaration — must be at the very start of the
         // document with no leading whitespace (XML 1.0 §2.8).
-        if self.input.looking_at(b"<?xml ")
-            || self.input.looking_at(b"<?xml\t")
-            || self.input.looking_at(b"<?xml\r")
-        {
+        if self.at_xml_declaration() {
             self.parse_xml_declaration()?;
             // Skip whitespace immediately after the XML declaration — the
             // serializer always emits its own newline after the declaration.
@@ -423,11 +420,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
             // (it will be handled as misc content).
             let had_leading_ws = self.input.skip_whitespace()?;
             // But if the whitespace was hiding an XML declaration, that's an error
-            if had_leading_ws
-                && (self.input.looking_at(b"<?xml ")
-                    || self.input.looking_at(b"<?xml\t")
-                    || self.input.looking_at(b"<?xml\r"))
-            {
+            if had_leading_ws && self.at_xml_declaration() {
                 return Err(self
                     .input
                     .fatal("XML declaration must be at the start of the document"));
@@ -472,6 +465,13 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
 
     // --- XML Declaration ---
     // See XML 1.0 §2.8: [23] XMLDecl
+
+    /// Whether `<?xml` and white space are next: any of the four characters of
+    /// production 3, so a longer name such as `<?xml-stylesheet` is a PI.
+    fn at_xml_declaration(&self) -> bool {
+        self.input.looking_at(b"<?xml")
+            && matches!(self.input.peek_at(5), Some(b' ' | b'\t' | b'\r' | b'\n'))
+    }
 
     fn parse_xml_declaration(&mut self) -> Result<(), ParseError<S>> {
         let decl = parse_xml_decl(&mut self.input)?;

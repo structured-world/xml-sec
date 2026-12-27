@@ -245,6 +245,33 @@ fn a_nested_reference_takes_the_range_of_the_outermost() {
     );
 }
 
+/// XML 1.0 production 24 puts `S` after `<?xml`, and production 3 makes a line
+/// feed one of its four characters. <https://www.w3.org/TR/xml/#NT-S>
+#[test]
+fn an_xml_declaration_takes_any_white_space_after_its_name() {
+    // No scan precedes the parser, so its own reading is what is checked.
+    let unscanned = |xml: &str| {
+        XmloxideBackend::parse(
+            xml,
+            ParsingOptions::default(),
+            &LexicalPreflight::unscanned(Native),
+        )
+        .map(|document| document.root_element().tag_name().name() == "r")
+    };
+    for space in [" ", "\t", "\r", "\n", "\r\n"] {
+        let xml = alloc::format!("<?xml{space}version='1.0'?><r/>");
+        assert_eq!(unscanned(&xml), Ok(true), "{xml:?}");
+
+        // Preceded by white space it is no declaration, whichever it is.
+        let error = unscanned(&alloc::format!(" {xml}")).expect_err("a misplaced declaration");
+        assert!(
+            matches!(&error, ParseError::Backend { message, .. }
+                if message.contains("XML declaration must be at the start of the document")),
+            "{xml:?}: {error:?}"
+        );
+    }
+}
+
 /// The element names in the subtree of `node`, itself first.
 fn element_names<'a>(node: Node<'a, '_>) -> alloc::vec::Vec<&'a str> {
     node.descendants()
