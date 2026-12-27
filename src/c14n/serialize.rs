@@ -603,47 +603,21 @@ fn serialize_children<
                     // Document-level text nodes are ignored by C14N.
                     // Only text inside elements is serialized.
                     if !is_doc_root && let Some(text) = child.text() {
-                        output.scratch.charge(text.len())?;
                         output.track(child);
-                        output.observer.text(text)?;
-                        escape_text(text, output)?;
+                        write_text(text, output)?;
                     }
                 }
             }
             NodeType::Comment => {
                 if with_comments && in_set {
-                    let follows_document_element =
-                        is_doc_root && has_preceding_element_sibling(&child);
-                    write_doc_level_prefix(is_doc_root, follows_document_element, output)?;
-                    output.observer.comment(child.text().unwrap_or_default())?;
-                    output.write_all(b"<!--")?;
-                    if let Some(text) = child.text() {
-                        output.scratch.charge(text.len())?;
-                        // C14N spec: \r in comments must be escaped to &#xD;
-                        escape_cr(text, output)?;
-                    }
-                    output.write_all(b"-->")?;
-                    write_doc_level_suffix(is_doc_root, follows_document_element, output)?;
+                    let place = Place::of(&child, is_doc_root);
+                    write_comment(child.text().unwrap_or_default(), place, output)?;
                 }
             }
             NodeType::PI => {
                 if in_set && let Some(pi) = child.pi() {
-                    let follows_document_element =
-                        is_doc_root && has_preceding_element_sibling(&child);
-                    write_doc_level_prefix(is_doc_root, follows_document_element, output)?;
-                    output
-                        .observer
-                        .processing_instruction(pi.target, pi.value)?;
-                    output.write_all(b"<?")?;
-                    output.write_all(pi.target.as_bytes())?;
-                    if let Some(value) = pi.value {
-                        output.scratch.charge(value.len())?;
-                        output.write_all(b" ")?;
-                        // C14N spec: \r in PI content must be escaped to &#xD;
-                        escape_cr(value, output)?;
-                    }
-                    output.write_all(b"?>")?;
-                    write_doc_level_suffix(is_doc_root, follows_document_element, output)?;
+                    let place = Place::of(&child, is_doc_root);
+                    write_processing_instruction(pi.target, pi.value, place, output)?;
                 }
             }
             NodeType::Root => {
@@ -780,6 +754,79 @@ fn serialize_element<
         rendered.as_ref().unwrap_or(parent_rendered),
         output,
     )?;
+    write_end_tag(node, output)
+}
+
+/// Where a comment or processing instruction stands, which decides the line
+/// feed that separates it from the document element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    InsideDocumentElement,
+    BeforeDocumentElement,
+    AfterDocumentElement,
+}
+
+impl Place {
+    fn of<D: DomStorage>(node: &Node<'_, '_, D>, is_doc_level: bool) -> Self {
+        if !is_doc_level {
+            Self::InsideDocumentElement
+        } else if has_preceding_element_sibling(node) {
+            Self::AfterDocumentElement
+        } else {
+            Self::BeforeDocumentElement
+        }
+    }
+}
+
+/// Write character data of an element.
+fn write_text<'n, W: ByteSink + ?Sized, S: Scratch, O: CanonicalObserver<'n>>(
+    text: &'n str,
+    output: &mut CanonicalOutput<'_, 'n, W, S, O>,
+) -> Result<(), C14nError> {
+    output.scratch.charge(text.len())?;
+    output.observer.text(text)?;
+    escape_text(text, output)
+}
+
+fn write_comment<'n, W: ByteSink + ?Sized, S: Scratch, O: CanonicalObserver<'n>>(
+    text: &'n str,
+    place: Place,
+    output: &mut CanonicalOutput<'_, 'n, W, S, O>,
+) -> Result<(), C14nError> {
+    write_doc_level_prefix(place, output)?;
+    output.observer.comment(text)?;
+    output.write_all(b"<!--")?;
+    output.scratch.charge(text.len())?;
+    // C14N spec: \r in comments must be escaped to &#xD;
+    escape_cr(text, output)?;
+    output.write_all(b"-->")?;
+    write_doc_level_suffix(place, output)
+}
+
+fn write_processing_instruction<'n, W: ByteSink + ?Sized, S: Scratch, O: CanonicalObserver<'n>>(
+    target: &'n str,
+    value: Option<&'n str>,
+    place: Place,
+    output: &mut CanonicalOutput<'_, 'n, W, S, O>,
+) -> Result<(), C14nError> {
+    write_doc_level_prefix(place, output)?;
+    output.observer.processing_instruction(target, value)?;
+    output.write_all(b"<?")?;
+    output.write_all(target.as_bytes())?;
+    if let Some(value) = value {
+        output.scratch.charge(value.len())?;
+        output.write_all(b" ")?;
+        // C14N spec: \r in PI content must be escaped to &#xD;
+        escape_cr(value, output)?;
+    }
+    output.write_all(b"?>")?;
+    write_doc_level_suffix(place, output)
+}
+
+fn write_end_tag<'n, W: ByteSink + ?Sized, S: Scratch, O: CanonicalObserver<'n>>(
+    node: impl ElementView<'n>,
+    output: &mut CanonicalOutput<'_, 'n, W, S, O>,
+) -> Result<(), C14nError> {
     output.write_all(b"</")?;
     write_qualified_name(node, output)?;
     output.write_all(b">")?;
@@ -1021,11 +1068,10 @@ pub(super) fn map_xml_base_error(error: XmlBaseResolutionError) -> C14nError {
 
 /// Emit the separator preceding a document-level comment or PI.
 fn write_doc_level_prefix<W: ByteSink + ?Sized, S: Scratch, O>(
-    is_doc_root: bool,
-    follows_document_element: bool,
+    place: Place,
     output: &mut CanonicalOutput<'_, '_, W, S, O>,
 ) -> Result<(), C14nError> {
-    if is_doc_root && follows_document_element {
+    if place == Place::AfterDocumentElement {
         output.write_all(b"\n")?;
     }
     Ok(())
@@ -1033,11 +1079,10 @@ fn write_doc_level_prefix<W: ByteSink + ?Sized, S: Scratch, O>(
 
 /// Emit the separator following a document-level comment or PI.
 fn write_doc_level_suffix<W: ByteSink + ?Sized, S: Scratch, O>(
-    is_doc_root: bool,
-    follows_document_element: bool,
+    place: Place,
     output: &mut CanonicalOutput<'_, '_, W, S, O>,
 ) -> Result<(), C14nError> {
-    if is_doc_root && !follows_document_element {
+    if place == Place::BeforeDocumentElement {
         output.write_all(b"\n")?;
     }
     Ok(())
