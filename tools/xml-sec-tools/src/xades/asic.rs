@@ -310,15 +310,22 @@ impl Snapshot {
     /// The file at `path`, which xml-sec's verdict `ours` must be about.
     fn judged(path: &Path, ours: &Value) -> Result<Self, String> {
         let snapshot = Self::of(path)?;
-        if ours["sha256"] != snapshot.sha256.as_str() {
-            return Err(format!(
-                "{} is {}, xml-sec judged {}",
-                path.display(),
-                snapshot.sha256,
-                ours["sha256"]
-            ));
-        }
+        snapshot
+            .is_judged_by(ours)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(snapshot)
+    }
+
+    /// Refuses a verdict `ours` of xml-sec on other bytes than these.
+    fn is_judged_by(&self, ours: &Value) -> Result<(), String> {
+        if ours["sha256"] == self.sha256.as_str() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} was read, xml-sec judged {}",
+                self.sha256, ours["sha256"]
+            ))
+        }
     }
 
     /// Runs `open` on a copy named `name` in a new directory. Its report
@@ -669,12 +676,15 @@ fn execute(corpus: &Corpus, results: &Path, source: &Path) -> Result<(), String>
 fn verification(container: &Path, judge: impl FnOnce() -> Result<Value, String>) -> Compared {
     let mut sha256 = Value::Null;
     let verdict = Snapshot::of(container).and_then(|snapshot| {
-        sha256 = snapshot.sha256.into();
-        judge()
+        sha256 = snapshot.sha256.as_str().into();
+        // The probe reads the file by itself, later: its verdict must be on
+        // the bytes the summary names.
+        judge().map(|ours| (snapshot.is_judged_by(&ours).err(), ours))
     });
     let (ours, problems) = match verdict {
-        Ok(ours) => {
-            let problems = verification_problems(&ours);
+        Ok((other_bytes, ours)) => {
+            let mut problems = verification_problems(&ours);
+            problems.extend(other_bytes);
             (ours, problems)
         }
         Err(error) => (Value::Null, vec![format!("no xml-sec verdict: {error}")]),

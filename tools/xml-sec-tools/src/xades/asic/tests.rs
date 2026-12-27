@@ -459,9 +459,37 @@ fn a_verification_without_a_verdict_is_summarized_with_its_reason() -> Result<()
             "problems": [expected],
         })
     );
-    let accepted = verification(&path, || Ok(holding("valid", true, &FILES)));
+    Ok(())
+}
+
+#[test]
+fn a_verdict_on_other_bytes_than_the_summary_names_is_a_problem() -> Result<(), String> {
+    // The probe is built after the container was read and reads it again: a
+    // file replaced in between would leave its verdict beside another digest.
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = directory.path().join(SIGNED);
+    crate::xades::write(&path, b"signed")?;
+    let valid = || {
+        let mut ours = holding("valid", true, &FILES);
+        ours["sha256"] = crate::xades::digest(&crate::xades::read(&path)?).into();
+        Ok(ours)
+    };
+    let accepted = verification(&path, valid);
     assert_eq!(accepted.problems, Vec::<String>::new());
-    assert_eq!(accepted.entry["sha256"], digest);
+    assert_eq!(
+        accepted.entry["sha256"],
+        accepted.entry["xml-sec"]["sha256"]
+    );
+    let replaced = verification(&path, || {
+        crate::xades::write(&path, b"another")?;
+        valid()
+    });
+    assert_eq!(replaced.problems.len(), 1, "{:?}", replaced.problems);
+    assert!(
+        replaced.problems[0].contains("xml-sec judged"),
+        "{:?}",
+        replaced.problems
+    );
     Ok(())
 }
 
