@@ -4,9 +4,9 @@ use crate::policy::{
     EmptyDigestInput, EmptyX509Values, ExternalResourceFragments, HmacPolicy,
     KemContentAuthentication, KemSignatureTrust, KeyDerivationAlgorithm, KeyEstablishmentPolicy,
     KeySourcePolicy, KeyTrustPolicy, ManifestProcessing, PolicyViolation, ResourcePolicy,
-    RsaKeyPolicy, RsaPssPermission, SigningPolicy, TimestampTokenEncoding, TransformPolicy,
-    TrustAnchorSigner, UriPolicy, VerificationPolicy, VerificationTrustMode, XadesSyntax,
-    XmlInputPolicy,
+    RsaKeyPolicy, RsaPssPermission, SigningPolicy, StreamingSourceReplay, TimestampTokenEncoding,
+    TransformPolicy, TrustAnchorSigner, UriPolicy, VerificationPolicy, VerificationTrustMode,
+    XadesSyntax, XmlInputPolicy,
 };
 #[cfg(feature = "xmlenc")]
 use crate::policy::{
@@ -352,6 +352,14 @@ fn xml(a: XmlInputPolicy, b: XmlInputPolicy) -> Result<XmlInputPolicy, PolicyVio
         } else {
             AbsentPrefixList::NoPrefix
         },
+        // A permission: a layer that reads the source once keeps doing so.
+        streaming_source_replay: if a.streaming_source_replay == StreamingSourceReplay::Forbid
+            || b.streaming_source_replay == StreamingSourceReplay::Forbid
+        {
+            StreamingSourceReplay::Forbid
+        } else {
+            StreamingSourceReplay::AllowOnce
+        },
     })
 }
 
@@ -435,6 +443,11 @@ fn resources(a: &ResourcePolicy, b: &ResourcePolicy) -> ResourcePolicy {
         max_encryption_plaintext_bytes,
         max_xml_document_bytes,
         max_xml_parse_work_bytes,
+        max_streamed_document_bytes,
+        max_streaming_work_bytes,
+        max_streamed_markup_bytes,
+        max_streamed_prefix_bytes,
+        max_streamed_element_bytes,
         max_encryption_recipients,
         max_encryption_references,
         max_encryption_metadata_bytes,
@@ -935,6 +948,26 @@ mod tests {
             composed.transforms.external_resource_fragments,
             ExternalResourceFragments::Dereference
         );
+    }
+
+    #[test]
+    fn a_second_read_of_the_source_needs_every_layer() {
+        // Reading a source twice is a permission no default grants: one layer
+        // that forbids it, in either order, keeps it forbidden.
+        let once = XmlInputPolicy::default();
+        assert_eq!(once.streaming_source_replay, StreamingSourceReplay::Forbid);
+        let replaying = XmlInputPolicy {
+            streaming_source_replay: StreamingSourceReplay::AllowOnce,
+            ..once
+        };
+        for (a, b, expected) in [
+            (once, replaying, StreamingSourceReplay::Forbid),
+            (replaying, once, StreamingSourceReplay::Forbid),
+            (replaying, replaying, StreamingSourceReplay::AllowOnce),
+        ] {
+            let composed = xml(a, b).expect("compatible policies");
+            assert_eq!(composed.streaming_source_replay, expected);
+        }
     }
 
     #[test]

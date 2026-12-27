@@ -20,9 +20,10 @@ use xml_sec::{
         ManifestProcessing, OpcRelationshipEdition, PolicySet, PolicyValidity,
         RelationshipTargetModeSemantics, RequestSelections, ResourcePolicy, RsaKeyPolicy,
         RsaPkcs1DigestInfo, RsaPssPermission, SameDocumentIdSemantics, SignatureConstraints,
-        SigningPolicy, TimestampTokenEncoding, TransformPolicy, TrustAnchorSigner,
-        UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy, VerificationTrustMode,
-        X509NameSyntax, XadesSyntax, XmlInputPolicy, XsltStylesheetSemantics,
+        SigningPolicy, StreamingSourceReplay, TimestampTokenEncoding, TransformPolicy,
+        TrustAnchorSigner, UnknownX509CertificateSemantics, UriPolicy, VerificationPolicy,
+        VerificationTrustMode, X509NameSyntax, XadesSyntax, XmlInputPolicy,
+        XsltStylesheetSemantics,
     },
     provider::{KeyEncapsulationAlgorithm, X509SignatureAlgorithm},
     xmldsig::{
@@ -198,6 +199,8 @@ macro_rules! resource_fields {
         max_canonicalized_bytes, max_external_resource_bytes, max_external_resource_total_bytes,
         max_detached_payload_bytes, max_detached_payload_total_bytes,
         max_encryption_plaintext_bytes, max_xml_document_bytes, max_xml_parse_work_bytes,
+        max_streamed_document_bytes, max_streaming_work_bytes, max_streamed_markup_bytes,
+        max_streamed_prefix_bytes, max_streamed_element_bytes,
         max_encryption_recipients, max_encryption_references, max_encryption_metadata_bytes, max_key_candidates,
         max_x509_work, max_x509_workspace_bytes, max_key_import_kdf_work, max_key_import_kdf_memory_bytes,
         max_key_info_reference_depth, max_key_info_children, max_x509_data_children,
@@ -461,6 +464,14 @@ fn xml(p: &mut XmlInputPolicy, v: &Value) -> Result<(), Error> {
                     key,
                     AbsentPrefixList::Refuse,
                     AbsentPrefixList::NoPrefix
+                );
+            }
+            "streaming_source_replay" => {
+                p.streaming_source_replay = choice!(
+                    value,
+                    key,
+                    StreamingSourceReplay::Forbid,
+                    StreamingSourceReplay::AllowOnce
                 );
             }
             _ => return Err(invalid(key)),
@@ -1199,6 +1210,15 @@ fn validity_snapshot(p: Option<&PolicyValidity>) -> Result<Value, Error> {
     })
 }
 fn xml_snapshot(p: XmlInputPolicy) -> Value {
+    let XmlInputPolicy {
+        allow_internal_dtd: _,
+        key_names: _,
+        x509_name_syntax: _,
+        dh_key_value_group: _,
+        empty_x509_values: _,
+        absent_prefix_list: _,
+        streaming_source_replay: _,
+    } = p;
     Value::Table(Table::from_iter([
         (
             "allow_internal_dtd".into(),
@@ -1209,6 +1229,10 @@ fn xml_snapshot(p: XmlInputPolicy) -> Value {
         ("dh_key_value_group".into(), named(p.dh_key_value_group)),
         ("empty_x509_values".into(), named(p.empty_x509_values)),
         ("absent_prefix_list".into(), named(p.absent_prefix_list)),
+        (
+            "streaming_source_replay".into(),
+            named(p.streaming_source_replay),
+        ),
     ]))
 }
 fn rsa_snapshot(p: RsaKeyPolicy) -> Value {
@@ -1813,6 +1837,7 @@ fn direction(field: &str, old: Option<&Value>, new: Option<&Value>) -> Direction
                 | "RequireCryptographicOnly"
                 | "ExactOnly"
                 | "Forbidden"
+                | "Forbid"
                 | "Declared"
                 | "Validated"
                 | "En319132"
@@ -2153,6 +2178,11 @@ mod tests {
                 "verification.key_trust.trust_anchor_signer",
                 text("Validated"),
                 text("Accepted"),
+            ),
+            (
+                "verification.xml.streaming_source_replay",
+                text("Forbid"),
+                text("AllowOnce"),
             ),
             (
                 "verification.parameterized_rsa_pss",

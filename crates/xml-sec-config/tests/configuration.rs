@@ -355,6 +355,50 @@ fn detached_payload_settings_compose_restrictively() {
 }
 
 #[test]
+fn streaming_settings_compose_restrictively() {
+    // No base profile lets a streaming operation read its source twice, and an
+    // overlay only narrows: asking for it leaves it forbidden. The streaming
+    // byte limits narrow like every other limit, and all of them survive
+    // effective output.
+    use xml_sec::policy::StreamingSourceReplay;
+    let old = effective(&config(""), "team");
+    let next = effective(
+        &config(
+            "[profiles.team.verification.xml]\nstreaming_source_replay='AllowOnce'\n[profiles.team.verification.resources]\nmax_streamed_document_bytes=5\nmax_streaming_work_bytes=4\nmax_streamed_markup_bytes=3\nmax_streamed_prefix_bytes=2\nmax_streamed_element_bytes=1",
+        ),
+        "team",
+    );
+    let verification = next.compiled().verification().unwrap();
+    assert_eq!(
+        verification.xml.streaming_source_replay,
+        StreamingSourceReplay::Forbid
+    );
+    let limits = &verification.resources;
+    assert_eq!(
+        [
+            limits.max_streamed_document_bytes,
+            limits.max_streaming_work_bytes,
+            limits.max_streamed_markup_bytes,
+            limits.max_streamed_prefix_bytes,
+            limits.max_streamed_element_bytes,
+        ],
+        [5, 4, 3, 2, 1]
+    );
+    let changes = old.diff(&next);
+    assert_eq!(changes.len(), 5, "{changes:?}");
+    assert!(
+        changes
+            .iter()
+            .all(|c| c.direction == Direction::Restrictive && c.field.contains(".max_stream")),
+        "{changes:?}"
+    );
+    let output = next.to_toml().unwrap();
+    assert!(output.contains("streaming_source_replay = \"Forbid\""));
+    let restored = Configuration::from_str(&output, LoadLimits::default()).unwrap();
+    assert_eq!(effective(&restored, "effective").to_toml().unwrap(), output);
+}
+
+#[test]
 fn a_profile_overlay_cannot_relax_the_timestamp_token_encoding() {
     // RFC 5652 BER drops the EN 319 132-1 §5.1.3 assertion, so an overlay may
     // not choose it over a base that holds tokens to their declared encoding.
