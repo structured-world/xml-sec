@@ -1409,7 +1409,7 @@ impl<'a> DecryptContext<'a> {
         validate_typed_cipher_values(
             encrypted,
             algorithm,
-            policy.resources.max_encryption_plaintext_bytes,
+            policy.resources.max_resident_plaintext_bytes(),
             policy.resources.max_xml_document_bytes,
         )?;
         if matches!(
@@ -1531,7 +1531,7 @@ impl<'a> DecryptContext<'a> {
                 validate_provider_plaintext_len(algorithm, ciphertext.len(), plaintext.len())?;
                 validate_plaintext_len(
                     plaintext.len(),
-                    operation.policy().resources.max_encryption_plaintext_bytes,
+                    operation.policy().resources.max_resident_plaintext_bytes(),
                 )?;
                 let content = match encrypted.encrypted_type.as_ref() {
                     Some(EncryptedDataType::Element | EncryptedDataType::Content) => {
@@ -3084,7 +3084,7 @@ fn validate_before_key_resolution(
     validate_typed_cipher_values(
         encrypted,
         algorithm,
-        policy.resources.max_encryption_plaintext_bytes,
+        policy.resources.max_resident_plaintext_bytes(),
         policy.resources.max_xml_document_bytes,
     )?;
     validate_content_framing_before_resolution(
@@ -3096,7 +3096,7 @@ fn validate_before_key_resolution(
     validate_possible_plaintext_len(
         algorithm,
         ciphertext_len,
-        policy.resources.max_encryption_plaintext_bytes,
+        policy.resources.max_resident_plaintext_bytes(),
     )
 }
 

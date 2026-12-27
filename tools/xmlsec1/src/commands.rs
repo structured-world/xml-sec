@@ -3474,7 +3474,7 @@ fn encrypt(invocation: &Invocation, stdout: &mut dyn Write) -> Result<(), Comman
     let mut policy = xmlsec_compatibility_encryption_policy();
     policy.resources = xmlsec_compatibility_resources(invocation);
     let maximum_document_bytes = policy.resources.max_xml_document_bytes;
-    let maximum_plaintext_bytes = policy.resources.max_encryption_plaintext_bytes;
+    let maximum_plaintext_bytes = policy.resources.max_resident_plaintext_bytes();
     let template = read_input(invocation, policy.resources.max_xml_document_bytes)?;
     let id_attributes = id_attribute_registrations(invocation)?;
     // libxmlsec1 fills the first EncryptedData of the template and resolves --node-id or
@@ -3672,7 +3672,7 @@ fn xml_data_plaintext<'a>(
     // xmlSecEncCtxXmlEncrypt serializes the selected node for Element and only its
     // children for Content. The document declaration and boundary nodes therefore never
     // become encrypted replacement plaintext.
-    let maximum = policy.resources.max_encryption_plaintext_bytes;
+    let maximum = policy.resources.max_resident_plaintext_bytes();
     match encrypted_type {
         EncryptedDataType::Element if target.parent_element().is_none() => {
             // The root has no ancestors, so its source text is already standalone.

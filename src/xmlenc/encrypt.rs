@@ -1074,7 +1074,7 @@ impl BoundEncryption<'_> {
         // node per recipient. The compiled graph then gates all accepted work.
         validate_plaintext_len(
             plaintext.len(),
-            operation.policy().resources.max_encryption_plaintext_bytes,
+            operation.policy().resources.max_resident_plaintext_bytes(),
         )?;
         self.validate_configuration_with_policy(operation.policy())?;
         self.record_configuration(operation);
@@ -1195,7 +1195,7 @@ impl BoundEncryption<'_> {
     }
 
     fn validate_plaintext_len(&self, actual: usize) -> Result<(), XmlEncError> {
-        validate_plaintext_len(actual, self.policy.resources.max_encryption_plaintext_bytes)
+        validate_plaintext_len(actual, self.policy.resources.max_resident_plaintext_bytes())
     }
 
     fn validate_document_len(&self, actual: usize) -> Result<(), XmlEncError> {
@@ -3310,7 +3310,7 @@ mod tests {
         // any caller-selected limit derived from it.
         let mut policy = crate::policy::EncryptionPolicy::default();
         policy.resources.max_encryption_plaintext_bytes =
-            crate::hard_limits::ENCRYPTION_PLAINTEXT_BYTE_CEILING + 1;
+            crate::hard_limits::STREAMED_DOCUMENT_BYTE_CEILING + 1;
         let builder = || {
             EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
                 .direct_key([0_u8; 16])
@@ -3329,6 +3329,32 @@ mod tests {
             builder().encrypt_document("<broken>", DocumentEncryptionOptions::default()),
             Err(XmlEncError::Policy(_))
         ));
+    }
+
+    #[test]
+    fn a_raised_limit_does_not_lift_the_ceiling_of_whole_plaintexts() {
+        // The policy may allow more for one-pass processing; what holds the
+        // plaintext whole stays at its own ceiling.
+        let mut policy = crate::policy::EncryptionPolicy::default();
+        policy.resources.max_encryption_plaintext_bytes =
+            crate::hard_limits::STREAMED_DOCUMENT_BYTE_CEILING;
+        let encrypt = |length| {
+            EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+                .direct_key([0_u8; 16])
+                .policy(policy.clone())
+                .encrypt_binary(&vec![0; length])
+        };
+        assert!(matches!(
+            encrypt(MAX_ENCRYPTION_PLAINTEXT_LEN + 1),
+            Err(XmlEncError::Policy(
+                crate::policy::PolicyViolation::ResourceLimit {
+                    resource: crate::policy::resource_name::ENCRYPTION_PLAINTEXT_BYTES,
+                    maximum: MAX_ENCRYPTION_PLAINTEXT_LEN,
+                    ..
+                }
+            ))
+        ));
+        encrypt(1).expect("the raised limit is valid");
     }
 
     #[test]

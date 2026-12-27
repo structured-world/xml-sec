@@ -73,6 +73,8 @@ pub(crate) const STREAMED_ELEMENT_BYTE_CEILING: usize = XML_DOCUMENT_BYTE_CEILIN
 pub(crate) const STREAMED_PREFIX_BYTE_CEILING: usize = 256 * 1024 * 1024;
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const ENCRYPTION_CIPHER_VALUE_BASE64_BYTE_CEILING: usize = XML_DOCUMENT_BYTE_CEILING;
+/// Plaintext bytes of an operation that holds them whole. One that does not is
+/// bounded as the document it reads.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const ENCRYPTION_PLAINTEXT_BYTE_CEILING: usize =
     (ENCRYPTION_CIPHER_VALUE_BASE64_BYTE_CEILING / 4 * 3) - 32;

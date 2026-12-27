@@ -286,7 +286,8 @@ ways to output the document and the second reading of a source are those of
   `KeyInfo` that refers to parts of the document other than encrypted keys are refused with the
   reason.
 
-Both keep `max_encryption_plaintext_bytes`.
+Both keep `max_encryption_plaintext_bytes`. Encryption takes more than the default 12 MiB minus
+32 bytes when the policy raises the field; what is held whole, in any operation, stays below that.
 
 ## Optional Compatibility Mechanisms
 

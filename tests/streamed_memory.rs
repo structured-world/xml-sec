@@ -22,7 +22,7 @@ use xml_sec::xmldsig::{
 };
 use xml_sec::xmlenc::{
     DataEncryptionAlgorithm, DecryptContext, DocumentEncryptionOptions, EncryptedDataBuilder,
-    EncryptedDataSelection, SymmetricKeyDecryptor,
+    EncryptedDataSelection, EncryptedDataType, SymmetricKeyDecryptor, XmlEncError,
 };
 
 /// Live and peak heap bytes of this test binary.
@@ -491,6 +491,52 @@ fn long_content_is_encrypted_in_pieces() {
     encryption.expect("the document is encrypted");
     assert!(draft.length > document.len() * 4 / 3);
     bounded(held, WORKSPACE);
+}
+
+/// Content longer than an operation may hold whole is refused by default and
+/// encrypted in the same memory once the policy allows its length.
+#[test]
+fn content_beyond_the_default_length_needs_a_raised_limit() {
+    let _measured = MEASURED.lock().expect("no test failed before");
+    let resident = ResourcePolicy::default().max_encryption_plaintext_bytes;
+    let mut document = Repeated::new("<r><d Id='x'>", UNIT, 13 * MIB, "</d></r>");
+    let content = document.unit.len() * document.count;
+    for (maximum, accepted) in [(resident, false), (content - 1, false), (content, true)] {
+        let mut policy = EncryptionPolicy::default();
+        limited(&mut policy.resources);
+        policy.resources.max_encryption_plaintext_bytes = maximum;
+        document.restart().expect("the document is made again");
+        let mut draft = Counted::default();
+        let (encryption, held) = peak(|| {
+            EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes256Gcm)
+                .encryption_type(EncryptedDataType::Content)
+                .direct_key([7; 32])
+                .policy(policy)
+                .xml_backend(XmlBackend::Xmloxide)
+                .encrypt_streamed(
+                    StreamedInput::Once(&mut document),
+                    DocumentEncryptionOptions {
+                        element_id: Some("x"),
+                    },
+                    StreamedOutput::Staged(&mut draft),
+                )
+        });
+        bounded(held, WORKSPACE);
+        if accepted {
+            encryption.expect("the policy allows the length");
+            assert!(draft.length > content * 4 / 3);
+        } else {
+            assert!(
+                matches!(
+                    &encryption,
+                    Err(XmlEncError::Policy(PolicyViolation::ResourceLimitExceeded {
+                        maximum: limit, ..
+                    })) if *limit == maximum
+                ),
+                "{encryption:?}"
+            );
+        }
+    }
 }
 
 /// A document of a gibibyte is signed and verified; the limit on the total

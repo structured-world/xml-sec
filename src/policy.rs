@@ -661,7 +661,12 @@ pub struct ResourcePolicy {
     pub max_detached_payload_bytes: usize,
     /// Maximum caller-streamed detached payload bytes in one verified session.
     pub max_detached_payload_total_bytes: usize,
-    /// Maximum `XMLEnc` plaintext bytes.
+    /// Maximum `XMLEnc` plaintext bytes. Defaults to 12 MiB minus 32 bytes; a
+    /// policy may raise it for one-pass processing up to the ceiling of
+    /// [`max_streamed_document_bytes`](Self::max_streamed_document_bytes). It
+    /// bounds the length of the content and reserves nothing. Operations that
+    /// hold the plaintext keep
+    /// [`max_resident_plaintext_bytes`](Self::max_resident_plaintext_bytes).
     pub max_encryption_plaintext_bytes: usize,
     /// Maximum caller-owned XML bytes accepted by any document operation.
     pub max_xml_document_bytes: usize,
@@ -895,6 +900,28 @@ impl ResourcePolicy {
         self.validate_transform_limits()
     }
 
+    /// The most `XMLEnc` plaintext bytes an operation takes that holds them
+    /// whole: [`max_encryption_plaintext_bytes`](Self::max_encryption_plaintext_bytes),
+    /// but never more than 12 MiB minus 32 bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xml_sec::policy::ResourcePolicy;
+    ///
+    /// let mut resources = ResourcePolicy::default();
+    /// let resident = resources.max_resident_plaintext_bytes();
+    /// resources.max_encryption_plaintext_bytes = 1 << 30;
+    /// assert_eq!(resources.max_resident_plaintext_bytes(), resident);
+    /// resources.max_encryption_plaintext_bytes = 1024;
+    /// assert_eq!(resources.max_resident_plaintext_bytes(), 1024);
+    /// ```
+    #[must_use]
+    pub fn max_resident_plaintext_bytes(&self) -> usize {
+        self.max_encryption_plaintext_bytes
+            .min(crate::hard_limits::ENCRYPTION_PLAINTEXT_BYTE_CEILING)
+    }
+
     fn validate_xml_limits(&self) -> Result<(), PolicyViolation> {
         Self::within(
             resource_name::XML_NODES,
@@ -974,7 +1001,7 @@ impl ResourcePolicy {
         Self::within(
             resource_name::ENCRYPTION_PLAINTEXT_BYTES,
             self.max_encryption_plaintext_bytes,
-            crate::hard_limits::ENCRYPTION_PLAINTEXT_BYTE_CEILING,
+            crate::hard_limits::STREAMED_DOCUMENT_BYTE_CEILING,
         )?;
         Self::within(
             resource_name::ENCRYPTION_RECIPIENTS,
@@ -3227,7 +3254,7 @@ mod tests {
                 => max_detached_payload_bytes;
             AGGREGATE_DETACHED_PAYLOAD_BYTES: limit::DETACHED_PAYLOAD_TOTAL_BYTE_CEILING
                 => max_detached_payload_total_bytes;
-            ENCRYPTION_PLAINTEXT_BYTES: limit::ENCRYPTION_PLAINTEXT_BYTE_CEILING
+            ENCRYPTION_PLAINTEXT_BYTES: limit::STREAMED_DOCUMENT_BYTE_CEILING
                 => max_encryption_plaintext_bytes;
             XML_DOCUMENT: limit::XML_DOCUMENT_BYTE_CEILING => max_xml_document_bytes;
             XML_PARSE_WORK_BYTES: limit::XML_PARSE_WORK_BYTE_CEILING => max_xml_parse_work_bytes;
