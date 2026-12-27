@@ -5,7 +5,9 @@ use std::{borrow::Cow, fmt, sync::Arc};
 #[cfg(test)]
 use crate::xml::dom::Document;
 
-use crate::document::{DocumentParseSettings, XmlDocument, XmlParseWorkBudget};
+use crate::document::{
+    DocumentParseSettings, PreparedDocumentMutation, StreamingWork, XmlDocument, XmlParseWorkBudget,
+};
 use crate::operation::{
     OperationExecutionContext, OperationNodeId, OperationNodeKind, OperationPlanError,
     OperationStage,
@@ -13,6 +15,7 @@ use crate::operation::{
 use crate::policy::{Audited, PolicyAudit, PolicyDecision};
 use rsa::PrivateKey as RsaPrivateKey;
 
+use super::cipher_reference::HeldDocument;
 use super::parse::validate_encrypted_data_metadata;
 use super::types::{MAX_CIPHER_VALUE_BASE64_LEN, XMLENC_NS, validate_ciphertext_framing};
 use super::{
@@ -25,6 +28,7 @@ use super::{
 use super::parse_encrypted_data;
 
 mod external;
+pub(super) mod streamed;
 
 /// Aggregate key-candidate work allowance for one cryptographic operation.
 ///
@@ -749,6 +753,9 @@ struct DecryptionOperationBudgets {
     /// which the references' stylesheets count on from.
     #[cfg(feature = "xslt")]
     xslt_before: crate::xmldsig::XsltUsage,
+    /// The total work of a decryption that reads the document without its
+    /// tree; no other has one.
+    work: StreamingWork,
 }
 
 /// What one decryption spent of the budgets an operation continuing after it
@@ -796,6 +803,17 @@ impl DecryptionOperationBudgets {
             continues: None,
             #[cfg(feature = "xslt")]
             xslt_before: crate::xmldsig::XsltUsage::default(),
+            work: StreamingWork::default(),
+        }
+    }
+
+    /// Takes everything these budgets admit from `total` as well.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    fn streaming(self, total: &StreamingWork) -> Self {
+        Self {
+            xml_parse: self.xml_parse.within_streaming(total.clone()),
+            work: total.clone(),
+            ..self
         }
     }
 }
@@ -923,7 +941,20 @@ enum DecryptionInput<'a> {
         document: &'a crate::XmlDomDocument<'a>,
         node: crate::NodeId,
     },
+    /// The small document that stands for one that was read without its tree.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    Held(&'a HeldDocument<'a>),
     Parsed(&'a EncryptedData),
+}
+
+impl<'a> DecryptionInput<'a> {
+    fn held(self) -> Option<&'a HeldDocument<'a>> {
+        match self {
+            #[cfg(feature = "xml-backend-xmloxide")]
+            Self::Held(held) => Some(held),
+            Self::Xml { .. } | Self::Document { .. } | Self::Parsed(_) => None,
+        }
+    }
 }
 
 fn cipher_reference_node<'doc, 'input>(
@@ -1338,24 +1369,22 @@ impl<'a> DecryptContext<'a> {
         reference_context: &super::CipherReferenceContext<'_>,
         operation: &DecryptionExecution,
     ) -> Result<(Cow<'input, EncryptedData>, Vec<Option<crate::NodeId>>), XmlEncError> {
-        match input {
-            DecryptionInput::Xml { .. } | DecryptionInput::Document { .. } => {
-                let (document, node) = source_document.expect("XML input parsed once");
-                let selected = selected_encrypted_node(document, node)?;
-                let (encrypted, origins) = super::parse::parse_encrypted_data_node_with_origins(
-                    selected,
-                    super::parse::ParsingPolicy::from(&**operation.policy())
-                        .with_default_method(self.default_encryption_method),
-                    false,
-                    self.id_attributes,
-                    self.provider,
-                    Some(reference_context),
-                    Some(&operation.budgets().xml_parse),
-                )?;
-                Ok((Cow::Owned(encrypted), origins))
-            }
-            DecryptionInput::Parsed(encrypted) => Ok((Cow::Borrowed(encrypted), Vec::new())),
+        if let DecryptionInput::Parsed(encrypted) = input {
+            return Ok((Cow::Borrowed(encrypted), Vec::new()));
         }
+        let (document, node) = source_document.expect("XML input parsed once");
+        let selected = selected_encrypted_node(document, node)?;
+        let (encrypted, origins) = super::parse::parse_encrypted_data_node_with_origins(
+            selected,
+            super::parse::ParsingPolicy::from(&**operation.policy())
+                .with_default_method(self.default_encryption_method),
+            false,
+            self.id_attributes,
+            self.provider,
+            Some(reference_context),
+            Some(&operation.budgets().xml_parse),
+        )?;
+        Ok((Cow::Owned(encrypted), origins))
     }
 
     fn validate_decryption_metadata(
@@ -1462,6 +1491,12 @@ impl<'a> DecryptContext<'a> {
     ) -> Result<T, CandidateFailure> {
         let mut last_failure = CandidateFailure::NotDecrypted(XmlEncError::KeyNotFound);
         for key in keys {
+            // No other key is tried once the operation may do no more work.
+            operation
+                .budgets()
+                .work
+                .charge(ciphertext.len())
+                .map_err(|error| CandidateFailure::AfterDecryption(error.into()))?;
             let decrypted = validate_content_key_len(algorithm, key.key_len()).and_then(|()| {
                 let result = key.decrypt(
                     self.provider,
@@ -1537,6 +1572,7 @@ impl<'a> DecryptContext<'a> {
         operation: &'r DecryptionExecution,
         gate: &'r dyn super::cipher_reference::ReferenceOperationGate,
         recipients: Recipients,
+        held: Option<&'r HeldDocument<'r>>,
     ) -> Result<super::CipherReferenceContext<'r>, XmlEncError> {
         #[cfg(feature = "std")]
         let continues = operation.budgets().continues.as_ref();
@@ -1552,6 +1588,7 @@ impl<'a> DecryptContext<'a> {
             self.xml_backend,
             self.id_attributes,
         )?
+        .holding(held, &operation.budgets().work)
         .plain_path_reading(self.plain_path_reading)
         .with_operation(gate)
         .declining_recipients(recipients == Recipients::Skipped)
@@ -1611,7 +1648,8 @@ impl<'a> DecryptContext<'a> {
             ciphertext: plan_nodes.ciphertext,
         };
         let recipients = Recipients::of_resolver(self.resolver);
-        let reference_context = self.cipher_references(&operation, &reference_gate, recipients)?;
+        let reference_context =
+            self.cipher_references(&operation, &reference_gate, recipients, input.held())?;
         // Recorded even when a caller's source panics through the decryption.
         let recording = RecordSpentOnDrop(&operation, &reference_context);
         let output = (|| {
@@ -1643,7 +1681,10 @@ impl<'a> DecryptContext<'a> {
                                 &operation.budgets().xml_parse,
                             )?
                     }
-                    _ => encrypted.cipher_data.octets()?.into_owned(),
+                    _ => match input.held() {
+                        Some(held) => held.take_ciphertext(),
+                        None => encrypted.cipher_data.octets()?.into_owned(),
+                    },
                 };
                 if let (Some((document, _)), Recipients::Consulted) = (source_document, recipients)
                 {
@@ -2439,6 +2480,36 @@ fn replacement_type(type_attribute: Option<&str>) -> Option<EncryptedDataType> {
     }
 }
 
+/// Validates `plaintext` in the place of the element `target` of `document`,
+/// whose markup has the length given with it, without changing the document.
+fn prepare_document_replacement(
+    context: &DecryptContext<'_>,
+    document: &XmlDocument,
+    (target, length): (crate::NodeIdentity, usize),
+    replacement_type: Option<&EncryptedDataType>,
+    plaintext: &str,
+    parse_work: &XmlParseWorkBudget,
+) -> Result<PreparedDocumentMutation, XmlEncError> {
+    validate_encryption_document_len(
+        document
+            .content_len()
+            .saturating_sub(length)
+            .saturating_add(plaintext.len()),
+        &context.policy,
+    )?;
+    let settings = context.document_parse_settings();
+    match replacement_type {
+        Some(EncryptedDataType::Element) => document
+            .prepare_element_replacement_with_budget(target, plaintext, settings, parse_work),
+        Some(EncryptedDataType::Content) => document
+            .prepare_node_fragment_replacement_with_budget(target, plaintext, settings, parse_work),
+        Some(EncryptedDataType::Other(_)) | None => {
+            return Err(XmlEncError::ReplacementRequiresXml);
+        }
+    }
+    .map_err(|error| map_document_error(error, settings))
+}
+
 fn decrypt_owned_document_with_context(
     document: &mut XmlDocument,
     selector: DocumentEncryptedDataSelector<'_>,
@@ -2500,35 +2571,14 @@ fn decrypt_owned_document_with_context(
                 let DecryptedContent::Xml(plaintext) = candidate else {
                     return Err(XmlEncError::ReplacementRequiresXml);
                 };
-                validate_encryption_document_len(
-                    current
-                        .content_len()
-                        .saturating_sub(target_len)
-                        .saturating_add(plaintext.len()),
-                    &context.policy,
-                )?;
-                let settings = context.document_parse_settings();
-                match replacement_type.as_ref() {
-                    Some(EncryptedDataType::Element) => current
-                        .prepare_element_replacement_with_budget(
-                            target,
-                            &plaintext,
-                            settings,
-                            operation_parse_budget,
-                        )
-                        .map_err(|error| map_document_error(error, settings)),
-                    Some(EncryptedDataType::Content) => current
-                        .prepare_node_fragment_replacement_with_budget(
-                            target,
-                            &plaintext,
-                            settings,
-                            operation_parse_budget,
-                        )
-                        .map_err(|error| map_document_error(error, settings)),
-                    Some(EncryptedDataType::Other(_)) | None => {
-                        Err(XmlEncError::ReplacementRequiresXml)
-                    }
-                }
+                prepare_document_replacement(
+                    context,
+                    current,
+                    (target, target_len),
+                    replacement_type.as_ref(),
+                    &plaintext,
+                    operation_parse_budget,
+                )
             },
         )
     })?;
@@ -2968,6 +3018,8 @@ fn source_document_view<'a>(
 ) -> Option<(&'a crate::XmlDomDocument<'a>, Option<crate::NodeId>)> {
     match input {
         DecryptionInput::Document { document, node } => Some((document, Some(node))),
+        #[cfg(feature = "xml-backend-xmloxide")]
+        DecryptionInput::Held(held) => Some((held.document, Some(held.encrypted))),
         DecryptionInput::Xml { .. } | DecryptionInput::Parsed(_) => {
             parsed.map(|(document, node)| (document, *node))
         }

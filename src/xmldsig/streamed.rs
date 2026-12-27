@@ -126,9 +126,18 @@ pub enum NotStreamable {
     /// create holds one.
     #[error("a Manifest is present whose References may have to be processed")]
     Manifest,
-    /// `KeyInfo` refers to key material outside the signature.
-    #[error("KeyInfo refers to an element outside the signature: {uri}")]
+    /// `KeyInfo` refers to key material in a part of the document that is not
+    /// held: outside the signature, or outside the encrypted data and the
+    /// encrypted keys, or through transforms.
+    #[error("KeyInfo refers to a part of the document that is not held: {uri}")]
     KeyReference {
+        /// The reference as written.
+        uri: String,
+    },
+    /// A `CipherReference` selects a part of the document, or a transform of
+    /// it needs the document's tree.
+    #[error("the CipherReference {uri} needs the document's tree")]
+    CipherReference {
         /// The reference as written.
         uri: String,
     },

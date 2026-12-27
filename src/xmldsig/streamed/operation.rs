@@ -4,12 +4,18 @@ use alloc::string::String;
 #[cfg(feature = "xmldsig-sign")]
 use core::ops::Range;
 
+#[cfg(feature = "xmldsig-sign")]
+use super::StreamedEdit;
 use super::characters::{StreamedText, too_long_markup};
+#[cfg(feature = "xmldsig-sign")]
+use super::copying::Copying;
 use super::error::StreamingError;
 use super::walk::Stop;
 use super::{NotStreamable, StreamedInput};
 use crate::XmlBackend;
-use crate::document::{DocumentParseSettings, StreamingWork, XmlDocument, XmlDocumentError};
+use crate::document::{
+    DocumentParseSettings, StreamingWork, XmlDocument, XmlDocumentError, XmlParseWorkBudget,
+};
 #[cfg(feature = "xmldsig-sign")]
 use crate::policy::resource_name;
 use crate::policy::{PolicyViolation, ResourcePolicy, StreamingSourceReplay, XmlInputPolicy};
@@ -19,7 +25,6 @@ use crate::xml::dom::{Node, ParseError, ParseLimits};
 use crate::xml::stream::holds_markup;
 use crate::xml::stream::{EventReader, Failure};
 use crate::xmldsig::DigestOutput;
-use crate::xmldsig::transforms::TransformExecutionBudget;
 
 /// One operation on a document that is read without its tree.
 pub(crate) struct Operation<'s> {
@@ -86,11 +91,35 @@ impl<'s> Operation<'s> {
     pub(crate) fn held_document(
         &self,
         xml: String,
-        transforms: &TransformExecutionBudget,
+        parse_work: &XmlParseWorkBudget,
     ) -> Result<XmlDocument, StreamingError> {
         self.resources.validate_xml_document_len(xml.len())?;
-        XmlDocument::parse_with_settings_and_budget(xml, self.settings, transforms.xml_parse_work())
+        XmlDocument::parse_with_settings_and_budget(xml, self.settings, parse_work)
             .map_err(|error| self.document_error(error))
+    }
+
+    /// Writes the rest of the document with its edit. Returns whether the
+    /// source was read twice for that.
+    #[cfg(feature = "xmldsig-sign")]
+    pub(crate) fn write(
+        &self,
+        copying: Option<Copying<'s>>,
+        input: StreamedInput<'s>,
+        edit: &StreamedEdit,
+    ) -> Result<bool, StreamingError> {
+        let Some(copying) = copying else {
+            return Ok(false);
+        };
+        let Some(sink) = copying.finish(&edit.replacement)? else {
+            return Ok(false);
+        };
+        let second = self
+            .reread(input, edit.source_length)?
+            .copy_from(edit.range.end, sink)?;
+        if *second != *edit.source_digest {
+            return Err(StreamingError::SourceChanged);
+        }
+        Ok(true)
     }
 
     pub(crate) fn stopped(&self, stop: Stop<StreamingError>) -> StreamingError {

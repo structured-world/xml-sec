@@ -1377,6 +1377,26 @@ pub enum XmlEncError {
     /// XML-declared plaintext could not be decoded as UTF-8.
     #[error("decrypted XML is not valid UTF-8: {0}")]
     Utf8(#[from] std::string::FromUtf8Error),
+    /// The document or the request cannot be processed while the document is
+    /// read. No plaintext was made.
+    #[error("cannot be processed while the document is read: {0}")]
+    NotStreamable(#[from] crate::xmldsig::NotStreamable),
+    /// The source of the document failed.
+    #[error("the source of the document failed: {0}")]
+    Source(#[source] crate::xmldsig::SourceError),
+    /// The sink of the document failed.
+    #[error("the sink of the document failed: {0}")]
+    Destination(#[source] crate::xmldsig::SinkError),
+    /// A source that was read twice returned other bytes the second time.
+    #[error("the source returned another document when it was read again")]
+    SourceChanged,
+    /// More of the document has to be kept than the policy permits, and its
+    /// source cannot be read a second time instead.
+    #[error("more than {maximum} bytes are needed again from a source that is read once")]
+    SourceReadOnce {
+        /// `max_streamed_prefix_bytes` of the policy.
+        maximum: usize,
+    },
 }
 
 impl From<crate::operation::OperationPlanError> for XmlEncError {

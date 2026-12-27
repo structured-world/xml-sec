@@ -628,11 +628,13 @@ fn long(before: usize, after: usize) -> String {
     )
 }
 
-/// An observed sink gets the document only if all of it is held first.
+/// An observed sink gets the document only if all of it is held first, except
+/// the `/>` that the signature replaces.
 #[test]
 fn an_observed_document_fits_in_the_prefix() {
     let xml = long(100_000, 100_000);
-    for (prefix, fits) in [(xml.len(), true), (xml.len() - 1, false)] {
+    let kept = xml.len() - "/>".len();
+    for (prefix, fits) in [(kept, true), (kept - 1, false)] {
         let mut limited = policy();
         limited.resources.max_streamed_prefix_bytes = prefix;
         // It does not help an observed sink to read the source again.
@@ -674,7 +676,7 @@ fn staged(
 fn a_draft_holds_what_follows_the_signature() {
     let xml = long(200_000, 100_000);
     let expected = whole(&xml, &enveloped(), policy(), Some("p")).expect("the document is signed");
-    let tail = xml.len() - xml.find("/><b>").expect("the place is there");
+    let tail = xml.len() - xml.find("<b>").expect("the place is there");
 
     let key = Counting::new();
     let mut source = xml.as_bytes();

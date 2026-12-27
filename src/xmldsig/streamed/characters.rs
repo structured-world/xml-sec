@@ -43,7 +43,7 @@ pub(crate) struct StreamedText<'s> {
     copying: Option<Copying<'s>>,
 }
 
-/// A document that was read whole, for a signature to be added.
+/// A document that was read whole, for a part of it to be replaced.
 #[cfg(feature = "xmldsig-sign")]
 pub(crate) struct ReadDocument<'s> {
     pub(crate) digest: DigestOutput,
@@ -282,10 +282,24 @@ impl Characters for StreamedText<'_> {
     }
 
     #[cfg(feature = "xmldsig-sign")]
-    fn keep_from(&mut self, place: u64) -> Result<(), StreamingError> {
+    fn replaced_from(&mut self, place: u64) -> Result<(), StreamingError> {
+        self.copying
+            .as_mut()
+            .map_or(Ok(()), |copying| copying.replaced_from(place))
+    }
+
+    #[cfg(feature = "xmlenc")]
+    fn holds_replaced(&mut self, bytes: usize) -> Result<(), StreamingError> {
+        self.copying
+            .as_mut()
+            .map_or(Ok(()), |copying| copying.holds_replaced(bytes))
+    }
+
+    #[cfg(feature = "xmldsig-sign")]
+    fn replaced_to(&mut self, end: u64) -> Result<(), StreamingError> {
         let rereadable = self.is_rereadable();
         self.copying
             .as_mut()
-            .map_or(Ok(()), |copying| copying.keep_from(place, rereadable))
+            .map_or(Ok(()), |copying| copying.replaced_to(end, rereadable))
     }
 }

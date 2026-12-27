@@ -52,7 +52,7 @@ impl MetIds {
     }
 
     /// An account in which it is always known how often `wanted` was met.
-    fn new(maximum: usize, wanted: Option<&str>) -> Self {
+    pub(crate) fn new(maximum: usize, wanted: Option<&str>) -> Self {
         let met = Met {
             times: Occurrence::None,
             inside: false,
@@ -64,7 +64,7 @@ impl MetIds {
         }
     }
 
-    fn add(&mut self, id: &str, inside: bool) {
+    pub(crate) fn add(&mut self, id: &str, inside: bool) {
         if let Some(met) = self.ids.get_mut(id) {
             met.times = met.times.next();
             met.inside = inside;

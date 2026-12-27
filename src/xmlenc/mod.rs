@@ -8,8 +8,8 @@
 //! RSA-OAEP or AES-KW recipients. The reciprocal decrypt APIs accept the same
 //! inline `CipherValue` profile.
 //!
-//! External `CipherReference` resources are outside this profile. Optional
-//! `legacy-algorithms` adds independently policy-gated RSA-1.5 and `TripleDES`
+//! An external `CipherReference` is resolved among the resources the caller
+//! supplies; nothing is fetched. Optional `legacy-algorithms` adds independently policy-gated RSA-1.5 and `TripleDES`
 //! mechanisms; it does not grant permission or authenticate CBC content.
 #![doc = include_str!("../../docs/xmlenc.md")]
 
@@ -35,6 +35,7 @@ pub use key_establishment_budget::KeyEstablishmentBudget;
 mod parse;
 mod types;
 
+pub use decrypt::streamed::{EncryptedDataSelection, StreamedDecryption};
 pub use decrypt::{
     DecryptContext, DecryptionKeyResolver, DerivedKeyDecryptor, DerivedKeyInput,
     DocumentDecryptionOptions, KekDecryptor, KeyCandidateBudget, KeyEncryptionKeySource,

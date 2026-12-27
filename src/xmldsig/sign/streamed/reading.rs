@@ -3,7 +3,6 @@
 use crate::document::{SplicedElement, XmlDocument, XmlDocumentError};
 use crate::operation::OperationNodeId;
 use crate::policy::{PolicyViolation, ResourcePolicy};
-use crate::xmldsig::DigestOutput;
 use crate::xmldsig::builder::SignatureBuilder;
 use crate::xmldsig::mutation::XmlMutationError;
 use crate::xmldsig::streamed::characters::ReadDocument;
@@ -42,7 +41,7 @@ pub(super) fn sign<'s>(
     let mut budgets = ctx.operation_budgets();
     budgets.transforms = budgets.transforms.within_streaming(operation.work());
     let template = ctx.signature_template(builder, &mut budgets)?;
-    let template = operation.held_document(template, &budgets.transforms)?;
+    let template = operation.held_document(template, budgets.transforms.xml_parse_work())?;
     let parts = parts(ctx, &template, &mut budgets)?;
 
     let mut targets = targets(ctx, &parts, &budgets)?;
@@ -78,7 +77,7 @@ pub(super) fn sign<'s>(
         source_length: read.length,
         source_digest: read.digest,
     };
-    let reread = write(&operation, read.copying, read.input, &edit)?;
+    let reread = operation.write(read.copying, read.input, &edit)?;
     Ok(StreamedSigning {
         policy,
         edit,
@@ -175,15 +174,7 @@ fn read<'s, 't>(
     budgets: &SigningOperationBudgets,
 ) -> Result<(ReadDocument<'s>, InsertionPlace), SigningError> {
     let maximum = ctx.policy.resources.max_streamed_prefix_bytes;
-    let copying = match output {
-        StreamedOutput::Observed(sink) => Some(Copying::observed(sink, maximum)),
-        StreamedOutput::Staged(sink) => Some(Copying::staged(
-            sink,
-            maximum,
-            ctx.policy.xml.streaming_source_replay,
-        )),
-        StreamedOutput::Edit => None,
-    };
+    let copying = Copying::of(output, maximum, ctx.policy.xml.streaming_source_replay);
     let text = operation.begin(input, false)?.copied(copying);
     let mut insertion = Insertion::new(ctx.start_node_id, &ctx.policy.resources);
     let mut walk = Walk {
@@ -271,7 +262,7 @@ fn small_document(
     let length = place.before.len() + template.len() + place.after.len();
     SmallDocument::admit_length(&ctx.policy.resources, length)?;
     let xml = [&place.before, template, &place.after].concat();
-    Ok(operation.held_document(xml, &budgets.transforms)?)
+    Ok(operation.held_document(xml, budgets.transforms.xml_parse_work())?)
 }
 
 /// The signature in the text of the small document.
@@ -340,29 +331,6 @@ impl SignedOutput for SmallDocument<'_, '_> {
             key_info,
         )
     }
-}
-
-/// Writes the rest of the signed document. Returns whether its source was read
-/// twice for that.
-fn write<'s>(
-    operation: &Operation<'s>,
-    copying: Option<Copying<'s>>,
-    input: StreamedInput<'s>,
-    edit: &StreamedEdit,
-) -> Result<bool, StreamingError> {
-    let Some(copying) = copying else {
-        return Ok(false);
-    };
-    let Some(sink) = copying.finish(&edit.range, &edit.replacement)? else {
-        return Ok(false);
-    };
-    let second: DigestOutput = operation
-        .reread(input, edit.source_length)?
-        .copy_from(edit.range.end, sink)?;
-    if *second != *edit.source_digest {
-        return Err(StreamingError::SourceChanged);
-    }
-    Ok(true)
 }
 
 impl From<StreamingError> for SigningError {

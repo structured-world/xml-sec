@@ -1,12 +1,12 @@
-//! Copies the bytes of a document while it is read, for an output that has a
-//! signature added to it.
+//! Copies the bytes of a document while it is read, for an output in which
+//! one range of them is replaced.
 
 use alloc::vec::Vec;
-use core::ops::Range;
+use core::mem;
 
-use super::DocumentSink;
 use super::error::StreamingError;
 use super::operation::permit_rereading;
+use super::{DocumentSink, StreamedOutput};
 use crate::policy::{PolicyViolation, StreamingSourceReplay, resource_name};
 
 /// What is copied of one reading, and where it goes.
@@ -14,44 +14,70 @@ pub(crate) struct Copying<'s> {
     sink: &'s mut dyn DocumentSink,
     /// Nothing may be written before the whole output is known.
     observed: bool,
-    /// The bytes read but not written.
+    /// The bytes before the replaced range, if they are not written yet.
+    before: Vec<u8>,
+    /// The bytes read and neither written nor replaced.
     held: Vec<u8>,
     /// Where `held` starts in the document.
     start: u64,
-    /// The bytes from here on are held to the end, up to `maximum`.
-    place: Option<u64>,
+    replaced: Replaced,
+    /// How many bytes the operation itself holds of what is replaced.
+    beside: usize,
+    /// The most bytes kept, those just read aside.
     maximum: usize,
     replay: StreamingSourceReplay,
-    /// The bytes after the place did not fit; the source is read again.
-    dropped: bool,
+}
+
+/// How far the reading is with the replaced range.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replaced {
+    NotMet,
+    Started,
+    /// Everything that follows is kept.
+    Ended,
+    /// What follows did not fit; the source is read again.
+    Dropped,
 }
 
 impl<'s> Copying<'s> {
-    /// Writes nothing until [`finish`](Self::finish), so the whole document
-    /// has to fit in `maximum` bytes.
-    pub(crate) fn observed(sink: &'s mut dyn DocumentSink, maximum: usize) -> Self {
-        Self {
-            sink,
-            observed: true,
-            held: Vec::new(),
-            start: 0,
-            place: Some(0),
-            maximum,
-            replay: StreamingSourceReplay::Forbid,
-            dropped: false,
+    pub(crate) fn of(
+        output: StreamedOutput<'s>,
+        maximum: usize,
+        replay: StreamingSourceReplay,
+    ) -> Option<Self> {
+        match output {
+            StreamedOutput::Observed(sink) => Some(Self::observed(sink, maximum)),
+            StreamedOutput::Staged(sink) => Some(Self::staged(sink, maximum, replay)),
+            StreamedOutput::Edit => None,
         }
     }
 
-    /// Writes the document up to the place while it is read. What follows
-    /// has to fit in `maximum` bytes, unless `replay` permits another reading.
-    pub(crate) fn staged(
+    /// Writes nothing until [`finish`](Self::finish), so the whole document
+    /// without the replaced range has to fit in `maximum` bytes.
+    fn observed(sink: &'s mut dyn DocumentSink, maximum: usize) -> Self {
+        Self {
+            sink,
+            observed: true,
+            before: Vec::new(),
+            held: Vec::new(),
+            start: 0,
+            replaced: Replaced::NotMet,
+            beside: 0,
+            maximum,
+            replay: StreamingSourceReplay::Forbid,
+        }
+    }
+
+    /// Writes the document up to the replaced range while it is read. What
+    /// follows the range has to fit in `maximum` bytes, unless `replay`
+    /// permits another reading.
+    fn staged(
         sink: &'s mut dyn DocumentSink,
         maximum: usize,
         replay: StreamingSourceReplay,
     ) -> Self {
         Self {
             observed: false,
-            place: None,
             replay,
             ..Self::observed(sink, maximum)
         }
@@ -59,7 +85,7 @@ impl<'s> Copying<'s> {
 
     pub(super) fn take(&mut self, bytes: &[u8], rereadable: bool) -> Result<(), StreamingError> {
         self.reserve(bytes.len(), rereadable)?;
-        if !self.dropped {
+        if self.replaced != Replaced::Dropped {
             self.held.extend_from_slice(bytes);
         }
         Ok(())
@@ -67,42 +93,70 @@ impl<'s> Copying<'s> {
 
     /// Everything before `end` was parsed.
     pub(super) fn passed(&mut self, end: u64) -> Result<(), StreamingError> {
-        if self.observed || self.dropped {
-            return Ok(());
+        match self.replaced {
+            Replaced::NotMet if self.observed => self.check(self.offset(end)),
+            Replaced::NotMet => self.write_to(end),
+            Replaced::Started => {
+                self.drop_to(end);
+                Ok(())
+            }
+            Replaced::Ended | Replaced::Dropped => Ok(()),
         }
-        self.write_to(self.place.map_or(end, |place| place.min(end)))
     }
 
-    /// The signature is added at `place`, which was not passed yet.
-    pub(super) fn keep_from(&mut self, place: u64, rereadable: bool) -> Result<(), StreamingError> {
-        if self.observed {
-            return Ok(());
+    /// The replaced range starts at `place`, which was not passed yet.
+    pub(super) fn replaced_from(&mut self, place: u64) -> Result<(), StreamingError> {
+        debug_assert!(self.replaced == Replaced::NotMet, "one range is replaced");
+        self.replaced = Replaced::Started;
+        if !self.observed {
+            return self.write_to(place);
         }
-        self.place = Some(place);
+        let rest = self.held.split_off(self.offset(place));
+        self.before = mem::replace(&mut self.held, rest);
+        self.start = place;
+        self.check(self.before.len())
+    }
+
+    /// The operation holds `bytes` more of what is replaced.
+    #[cfg(feature = "xmlenc")]
+    pub(super) fn holds_replaced(&mut self, bytes: usize) -> Result<(), StreamingError> {
+        self.beside += bytes;
+        self.check(self.before.len())
+    }
+
+    /// The replaced range ends at `end`, which was not passed yet.
+    pub(super) fn replaced_to(&mut self, end: u64, rereadable: bool) -> Result<(), StreamingError> {
+        debug_assert!(self.replaced == Replaced::Started, "the range was started");
+        self.drop_to(end);
+        self.replaced = Replaced::Ended;
         self.reserve(0, rereadable)
     }
 
-    /// Makes sure that `more` bytes fit, or that they need not.
+    /// Makes sure that `more` bytes after the replaced range fit, or that they
+    /// need not.
     fn reserve(&mut self, more: usize, rereadable: bool) -> Result<(), StreamingError> {
-        let Some(place) = self.place.filter(|_| !self.dropped) else {
-            return Ok(());
-        };
-        let kept = self.held.len() - self.offset(place);
-        if kept <= self.maximum && more <= self.maximum - kept {
+        if self.replaced != Replaced::Ended {
             return Ok(());
         }
-        if self.observed {
-            return Err(PolicyViolation::ResourceLimitExceeded {
-                resource: resource_name::STREAMED_PREFIX_BYTES,
-                maximum: self.maximum,
-            }
-            .into());
+        let refused = self.check(self.before.len() + self.held.len() + more);
+        if self.observed || refused.is_ok() {
+            return refused;
         }
         permit_rereading(self.replay, self.maximum, rereadable)?;
-        self.write_to(place)?;
-        self.dropped = true;
+        self.replaced = Replaced::Dropped;
         self.held = Vec::new();
         Ok(())
+    }
+
+    fn check(&self, kept: usize) -> Result<(), StreamingError> {
+        if kept + self.beside <= self.maximum {
+            return Ok(());
+        }
+        Err(PolicyViolation::ResourceLimitExceeded {
+            resource: resource_name::STREAMED_PREFIX_BYTES,
+            maximum: self.maximum,
+        }
+        .into())
     }
 
     /// Where the byte `place` of the document is in `held`.
@@ -112,37 +166,31 @@ impl<'s> Copying<'s> {
 
     fn write_to(&mut self, end: u64) -> Result<(), StreamingError> {
         let length = self.offset(end);
-        if length > 0 {
-            write(self.sink, &self.held[..length])?;
-            self.held.drain(..length);
-            self.start = end;
-        }
+        write(self.sink, &self.held[..length])?;
+        self.drop_to(end);
         Ok(())
     }
 
     /// Whether the source has to be read again to [`finish`](Self::finish).
     pub(crate) fn rereads(&self) -> bool {
-        self.dropped
+        self.replaced == Replaced::Dropped
     }
 
-    /// Writes what is held with `replacement` in the place of `range`, which
-    /// starts at the place kept from. Returns the sink if the bytes from the
-    /// end of `range` on are not held.
-    pub(crate) fn finish(
+    fn drop_to(&mut self, end: u64) {
+        self.held.drain(..self.offset(end));
+        self.start = end;
+    }
+
+    /// Writes what is held with `replacement` in the place of the replaced
+    /// range. Returns the sink if the bytes that follow it are not held.
+    pub(super) fn finish(
         self,
-        range: &Range<u64>,
         replacement: &[u8],
     ) -> Result<Option<&'s mut dyn DocumentSink>, StreamingError> {
-        if self.dropped {
-            write(self.sink, replacement)?;
-            return Ok(Some(self.sink));
-        }
-        let before = &self.held[..self.offset(range.start)];
-        let after = &self.held[self.offset(range.end)..];
-        for bytes in [before, replacement, after] {
+        for bytes in [&self.before, replacement, &self.held] {
             write(self.sink, bytes)?;
         }
-        Ok(None)
+        Ok((self.replaced == Replaced::Dropped).then_some(self.sink))
     }
 }
 

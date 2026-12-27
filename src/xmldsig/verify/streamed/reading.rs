@@ -45,7 +45,10 @@ pub(super) fn verify<'s>(
     #[cfg(feature = "xslt")]
     ctx.resume_stylesheets(&transforms)?;
     let mut prologue = read_prologue(ctx, &operation, input)?;
-    let document = operation.held_document(core::mem::take(&mut prologue.document), &transforms)?;
+    let document = operation.held_document(
+        core::mem::take(&mut prologue.document),
+        transforms.xml_parse_work(),
+    )?;
     let budgets = ctx.operation_budgets(transforms);
     let mut plan = OperationExecutionContext::new(
         &*ctx.policy,
