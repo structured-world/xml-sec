@@ -323,7 +323,7 @@ impl<'s> Reading<'_, 's, '_> {
     ) -> Result<(DigestOutput, bool), StreamingError> {
         let operation = self.operation;
         let Prologue {
-            reader,
+            mut reader,
             open,
             positions,
             selected,
@@ -333,6 +333,8 @@ impl<'s> Reading<'_, 's, '_> {
             let (text, first) = operation.again(reader.into_characters())?;
             (operation.events(text)?, Positions::new(), first)
         } else {
+            // Nothing needs the start any more, and the rest has no limit.
+            reader.characters_mut().drop_held();
             (reader, positions, None)
         };
         let mut walk = Walk {

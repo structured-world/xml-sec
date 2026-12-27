@@ -28,6 +28,9 @@ Just `cargo add xml-sec`.**
   the libxml2/OpenSSL-style native dependency stack.
 - **Optional AWS-LC FIPS provider**: select a native cryptographic engine explicitly through
   the same provider contracts, without silent fallback to RustCrypto.
+- **Large documents in one pass**: sign and verify a document while it is read, in memory that
+  does not grow with it and with the results of the operations on whole documents.
+  See [documents read in one pass](docs/xmldsig.md#documents-read-in-one-pass).
 - **Fail-closed security policy**: typed immutable policy controls algorithms, trust, XML parsing,
   transforms, external resources, and cumulative operation budgets.
 - **Identity-bound verification evidence**: bounded multi-signature reports, explicit trusted-key
