@@ -1,11 +1,7 @@
-use std::sync::Arc;
 use std::vec::Vec;
 
 use super::*;
-use crate::provider::{
-    ContentDecryptionKey, CryptoProvider, ProviderBinding, ProviderCapability, RecoveredContentKey,
-    default_provider,
-};
+use crate::provider::{ProviderCapability, default_provider};
 use crate::xmlenc::{ChaChaParametersRef, DataEncryptionAlgorithm};
 
 /// Hands out a ciphertext in pieces, another one from the second reading on if
@@ -255,8 +251,15 @@ fn failures_of_the_storage_are_passed_on() {
 }
 
 /// A key that never leaves its device is refused, not asked for its octets.
+#[cfg(feature = "xml-backend-xmloxide")]
 #[test]
 fn an_opaque_key_is_refused() {
+    use std::sync::Arc;
+
+    use crate::provider::{
+        ContentDecryptionKey, CryptoProvider, ProviderBinding, RecoveredContentKey,
+    };
+
     struct Device(ProviderBinding);
     impl ContentDecryptionKey for Device {
         fn provider_binding(&self) -> &ProviderBinding {

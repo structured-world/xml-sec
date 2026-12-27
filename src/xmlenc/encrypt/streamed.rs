@@ -47,7 +47,8 @@ impl EncryptedDataBuilder {
     /// and the sink.
     ///
     /// # Examples
-    /// ```
+    #[cfg_attr(feature = "xml-backend-xmloxide", doc = "```")]
+    #[cfg_attr(not(feature = "xml-backend-xmloxide"), doc = "```no_run")]
     /// use xml_sec::XmlBackend;
     /// use xml_sec::xmldsig::{StreamedInput, StreamedOutput};
     /// use xml_sec::xmlenc::{

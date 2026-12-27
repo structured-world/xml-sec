@@ -99,7 +99,8 @@ impl DecryptContext<'_> {
     ///
     /// # Examples
     ///
-    /// ```
+    #[cfg_attr(feature = "xml-backend-xmloxide", doc = "```")]
+    #[cfg_attr(not(feature = "xml-backend-xmloxide"), doc = "```no_run")]
     /// use xml_sec::XmlBackend;
     /// use xml_sec::xmldsig::{StreamedInput, StreamedOutput};
     /// use xml_sec::xmlenc::{
@@ -165,7 +166,8 @@ impl DecryptContext<'_> {
     ///
     /// # Examples
     ///
-    /// ```
+    #[cfg_attr(feature = "xml-backend-xmloxide", doc = "```")]
+    #[cfg_attr(not(feature = "xml-backend-xmloxide"), doc = "```no_run")]
     /// use std::io::Cursor;
     ///
     /// use xml_sec::XmlBackend;

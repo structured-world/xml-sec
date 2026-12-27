@@ -73,6 +73,15 @@ pub(super) fn encrypt<'s>(
         let nonce = bound.generated_nonce()?;
         let encrypted_type = Some(&bound.encrypted_type);
         let markup = bound.render(&keys, nonce.as_ref(), encrypted_type, b"")?;
+        let maximum = resources.max_streamed_element_bytes;
+        if markup.len() > maximum {
+            return Err(PolicyViolation::ResourceLimit {
+                resource: resource_name::STREAMED_ELEMENT_BYTES,
+                maximum,
+                actual: markup.len(),
+            }
+            .into());
+        }
         let held = operation.held_document(markup.clone(), &execution.budgets().xml_parse)?;
         let around = document.depth - usize::from(!content);
         held.with_view(|view| {

@@ -702,10 +702,11 @@ pub struct ResourcePolicy {
     /// the text, within as many bytes again.
     pub max_streamed_prefix_bytes: usize,
     /// Maximum bytes of one `Signature` or `EncryptedData` element that a
-    /// streaming operation holds whole, ciphertext excluded and the tags of
-    /// the elements around it included. A signature is measured with its
-    /// values, before the key is used. The start tags open at any place before
-    /// the signature are held as well and may not take more either.
+    /// streaming operation holds whole, ciphertext excluded and what is held
+    /// with it, such as the tags of the elements around it, included. A
+    /// signature is measured with its values, before the key is used. The start
+    /// tags open at any place before the signature are held as well and may not
+    /// take more either.
     pub max_streamed_element_bytes: usize,
     /// Maximum independently wrapped recipients.
     pub max_encryption_recipients: usize,

@@ -498,6 +498,43 @@ fn what_is_held_is_limited() {
     }
 }
 
+/// The `EncryptedData` is held without its ciphertext, within the limit that
+/// decryption has for it.
+#[test]
+fn the_markup_of_the_encrypted_data_is_limited() {
+    let limited = |maximum| {
+        builder().policy(policy(|policy| {
+            policy.resources.max_streamed_element_bytes = maximum;
+        }))
+    };
+    let expected = whole(&builder(), "<a/>", None).expect("the document encrypts");
+    let value = "<xenc:CipherValue>";
+    let start = expected.rfind(value).expect("a ciphertext") + value.len();
+    let end = expected.rfind("</xenc:CipherValue>").expect("its end");
+    let fits = expected.len() - (end - start);
+    let runs: [Run; 3] = [
+        |builder, document, id| staged(builder, document, 7, id),
+        observed,
+        edited,
+    ];
+    for run in runs {
+        let made = run(&limited(fits), b"<a/>", None).expect("it fits");
+        assert_eq!(made, expected.as_bytes());
+        let error = run(&limited(fits - 1), b"<a/>", None).expect_err("too long");
+        assert!(
+            matches!(
+                error,
+                XmlEncError::Policy(PolicyViolation::ResourceLimit {
+                    resource: "retained streamed security element bytes",
+                    maximum,
+                    actual,
+                }) if (maximum, actual) == (fits - 1, fits)
+            ),
+            "{error:?}"
+        );
+    }
+}
+
 /// Reading, encrypting and encoding count as work.
 #[test]
 fn the_total_work_is_limited() {
