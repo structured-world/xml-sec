@@ -22,6 +22,14 @@ impl SignContext<'_> {
     /// `max_xml_parse_work_bytes` bound the signature, not the document as a
     /// whole; `max_streamed_document_bytes` and `max_streaming_work_bytes` do.
     ///
+    /// The limits on the form of a document (its length, its depth, its
+    /// namespaces, one markup construct and one security element) are asked of
+    /// the signed document before any of it is handed over, so a streaming
+    /// verifier with the same limits reads it. `max_streaming_work_bytes` and
+    /// `max_streamed_prefix_bytes` bound what one operation does and holds. A
+    /// verifier does and holds other amounts, which also depend on whether its
+    /// source can be read again, so signing does not predict them.
+    ///
     /// The document is read to its end before the key is used, and the key is
     /// used once. A `Reference` may select the document, an element by ID, or
     /// an external resource. Its transforms may remove the enveloped

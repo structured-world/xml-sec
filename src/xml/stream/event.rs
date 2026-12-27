@@ -127,6 +127,15 @@ impl Position {
     }
 }
 
+/// Whether a reader that holds at most `max_markup` bytes of one construct
+/// reads all constructs of `markup`, which starts and ends between two.
+#[cfg(feature = "xmldsig-sign")]
+pub(crate) fn holds_markup(markup: &str, max_markup: usize) -> bool {
+    let mut scanner = ConstructScanner::new(max_markup);
+    scanner.complete(markup.as_bytes());
+    !scanner.passed_maximum()
+}
+
 /// Reads one document.
 pub(crate) struct EventReader<C: Characters> {
     characters: C,

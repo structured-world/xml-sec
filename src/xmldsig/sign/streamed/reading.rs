@@ -61,6 +61,8 @@ pub(super) fn sign<'s>(
         &covered.digests,
     )?;
     let signature = &signed[place.before.len()..signed.len() - place.after.len()];
+    // An end tag that is added is no longer than the empty tag it replaces.
+    operation.admit_markup(signature)?;
     let replacement = match &place.unclosed {
         Some(end_tag) => read.decoder.encode(&format!(">{signature}{end_tag}")),
         None => read.decoder.encode(signature),

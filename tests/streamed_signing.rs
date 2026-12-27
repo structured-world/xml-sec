@@ -912,6 +912,81 @@ fn a_completed_signature_fits_the_limit_of_its_verifier() {
     }
 }
 
+/// The least limit up to `fits` that `accepted` holds for.
+fn least(mut fits: usize, accepted: impl Fn(usize) -> bool) -> usize {
+    let mut refused = 0;
+    assert!(accepted(fits), "{fits} is not reached");
+    while fits - refused > 1 {
+        let middle = refused.midpoint(fits);
+        if accepted(middle) {
+            fits = middle;
+        } else {
+            refused = middle;
+        }
+    }
+    fits
+}
+
+/// Every limit on the form of a document applies to the signature too: the
+/// least one that signs a document is the least one that verifies the result.
+/// A limit asked of the source only would let a signature be handed over that
+/// a verifier with the same policy refuses.
+#[test]
+fn a_signature_is_held_to_the_limits_on_its_form() {
+    type Limit = fn(&mut ResourcePolicy) -> &mut usize;
+    let limits: [(&str, Limit); 5] = [
+        ("markup", |resources| {
+            &mut resources.max_streamed_markup_bytes
+        }),
+        ("element", |resources| {
+            &mut resources.max_streamed_element_bytes
+        }),
+        ("document", |resources| {
+            &mut resources.max_streamed_document_bytes
+        }),
+        ("depth", |resources| &mut resources.max_xml_depth),
+        ("namespaces", |resources| {
+            &mut resources.max_xml_namespace_bindings
+        }),
+    ];
+    let mut unequal = Vec::new();
+    for (xml, parent) in [
+        ("<r/>", None),
+        ("<r>content</r>", None),
+        (
+            "<r xmlns:p='u:p'><p:s><t ID='t' xmlns='u:t'/></p:s></r>",
+            Some("t"),
+        ),
+    ] {
+        let sign = |policy| observed(xml.as_bytes(), &enveloped(), policy, parent);
+        let (signed, _) = sign(policy()).expect("no limit is reached");
+        for (name, limit) in limits {
+            let most = *limit(&mut policy().resources);
+            let verifies = least(most, |value| {
+                let status = verified_within(&signed, |resources| *limit(resources) = value);
+                matches!(status, Ok(DsigStatus::Valid))
+            });
+            let limited = |value| {
+                let mut policy = policy();
+                *limit(&mut policy.resources) = value;
+                policy
+            };
+            let signs = least(most, |value| sign(limited(value)).is_ok());
+            if signs != verifies {
+                unequal.push((xml, name, signs, verifies));
+            }
+
+            let refused = sign(limited(signs - 1)).expect_err("one less is refused");
+            assert!(
+                matches!(refused.error, SigningError::Policy(_)),
+                "{name} of {xml}: {refused:?}"
+            );
+            assert!(refused.written.is_empty(), "{name} of {xml}");
+        }
+    }
+    assert!(unequal.is_empty(), "signs, verifies: {unequal:?}");
+}
+
 /// The limit on a streamed document admits the signed one, in the bytes of its
 /// encoding: nothing is written or returned that a verifier with the same
 /// limit refuses.

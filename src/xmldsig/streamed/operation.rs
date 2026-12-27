@@ -15,6 +15,8 @@ use crate::policy::resource_name;
 use crate::policy::{PolicyViolation, ResourcePolicy, StreamingSourceReplay, XmlInputPolicy};
 use crate::provider::{CryptoProvider, ProviderCapability};
 use crate::xml::dom::{Node, ParseError, ParseLimits};
+#[cfg(feature = "xmldsig-sign")]
+use crate::xml::stream::holds_markup;
 use crate::xml::stream::{EventReader, Failure};
 use crate::xmldsig::DigestOutput;
 use crate::xmldsig::transforms::TransformExecutionBudget;
@@ -102,6 +104,18 @@ impl<'s> Operation<'s> {
             Stop::AnotherSignature => StreamingError::AnotherSignature,
             Stop::Manifest => NotStreamable::Manifest.into(),
             Stop::Limit(error) => (*error).into(),
+        }
+    }
+
+    /// Whether what is put into the document may be streamed with it: its tags
+    /// were not read, and may be longer than those that were.
+    #[cfg(feature = "xmldsig-sign")]
+    pub(crate) fn admit_markup(&self, markup: &str) -> Result<(), StreamingError> {
+        let maximum = self.resources.max_streamed_markup_bytes;
+        if holds_markup(markup, maximum) {
+            Ok(())
+        } else {
+            Err(too_long_markup(maximum))
         }
     }
 

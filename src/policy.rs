@@ -670,7 +670,8 @@ pub struct ResourcePolicy {
     pub max_streaming_work_bytes: usize,
     /// Maximum bytes of one tag, comment, processing instruction or reference
     /// in a streamed document; each is held whole while it is read. Character
-    /// data and CDATA sections are read in pieces and have no such bound.
+    /// data and CDATA sections are read in pieces and have no such bound. The
+    /// signature added to a document is held to it as well.
     pub max_streamed_markup_bytes: usize,
     /// Maximum bytes held from the start of a streamed document until its
     /// signature is authenticated. Defaults to 16 MiB; a policy may raise it
