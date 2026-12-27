@@ -5,6 +5,7 @@ use std::{string::String, vec::Vec};
 
 use crate::document::{ReplacementShape, StreamingWork, XmlDocumentError, text_tokens_complete};
 use crate::xml::stream::{Characters, Event, Failure, Item, Units};
+use crate::xml_input::lexical::decode_references;
 use crate::xmldsig::streamed::operation::Operation;
 use crate::xmldsig::streamed::record::PartReading;
 use crate::xmldsig::streamed::walk::Stop;
@@ -81,6 +82,10 @@ struct Spliced<'r> {
     before: Option<&'r str>,
     plaintext: PlaintextText<'r>,
     after: &'r str,
+    /// How the document encodes the plaintext, and how many bytes that takes
+    /// as far as it was read.
+    units: Units,
+    encoded: u64,
 }
 
 impl Characters for Spliced<'_> {
@@ -91,7 +96,9 @@ impl Characters for Spliced<'_> {
             text.push_str(before);
             return Ok(false);
         }
+        let start = text.len();
         if self.plaintext.next(text)? {
+            self.encoded += self.units.width(&text[start..]);
             return Ok(false);
         }
         text.push_str(self.after);
@@ -104,13 +111,14 @@ impl Characters for Spliced<'_> {
 }
 
 /// Refuses `plaintext` between `before` and `after` where the replacement in a
-/// tree refuses it.
+/// tree refuses it. Returns how many bytes it takes in a document of `units`.
 pub(super) fn check<'r>(
     operation: &'r Operation<'_>,
     plaintext: PartReading<'r>,
     (before, after): (&'r str, &'r str),
     shape: ReplacementShape,
-) -> Result<(), XmlEncError> {
+    units: Units,
+) -> Result<u64, XmlEncError> {
     let start = before.len() as u64;
     let mut slot = Slot {
         start,
@@ -126,6 +134,8 @@ pub(super) fn check<'r>(
         before: Some(before),
         plaintext: PlaintextText::new(plaintext, operation.work()),
         after,
+        units,
+        encoded: 0,
     })?;
     loop {
         let next = reader.next().map_err(|failure| match failure {
@@ -136,7 +146,8 @@ pub(super) fn check<'r>(
                 .into(),
         })?;
         let Some(item) = next else {
-            return slot.finish();
+            slot.finish()?;
+            return Ok(reader.into_characters().encoded);
         };
         slot.item(&item, reader.text_of(&item))?;
     }
@@ -198,10 +209,18 @@ impl Slot {
             Event::Text(text) => {
                 self.delimiters(own);
                 // Text folded with what stands beside the plaintext.
-                if !whole && !text_tokens_complete(own) {
+                if whole {
+                    return self.text(text);
+                }
+                if !text_tokens_complete(own) {
                     return Err(escaped());
                 }
-                self.text(if whole { text } else { own })
+                if !self.stands_beside_the_element() {
+                    return Ok(());
+                }
+                // White space may be written as references (XML 1.0, 4.1). A
+                // document with other entities is not read in one pass.
+                self.text(&decode_references(own).map_err(|_| escaped())?)
             }
             _ if !whole => Err(escaped()),
             Event::Start(_) => {
@@ -238,11 +257,13 @@ impl Slot {
         starts || ends
     }
 
+    /// Whether text here may be white space only.
+    fn stands_beside_the_element(&self) -> bool {
+        self.shape == ReplacementShape::SingleElement && self.depth == self.around
+    }
+
     fn text(&self, text: &str) -> Result<(), XmlEncError> {
-        if self.shape == ReplacementShape::SingleElement
-            && self.depth == self.around
-            && !text.trim().is_empty()
-        {
+        if self.stands_beside_the_element() && !text.trim().is_empty() {
             return Err(XmlDocumentError::not_single_element().into());
         }
         Ok(())

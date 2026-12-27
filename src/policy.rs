@@ -126,6 +126,7 @@ pub(crate) mod resource_name {
     pub const STREAMED_MARKUP_BYTES: &str = "streamed markup construct bytes";
     pub const STREAMED_PREFIX_BYTES: &str = "retained streamed document prefix bytes";
     pub const STREAMED_ELEMENT_BYTES: &str = "retained streamed security element bytes";
+    pub const DECRYPTION_STORAGE_BYTES: &str = "decryption storage bytes";
     pub const ENCRYPTION_RECIPIENTS: &str = "encryption recipients";
     pub const ENCRYPTION_METADATA_BYTES: &str = "encryption metadata bytes";
     pub const KEY_CANDIDATES: &str = "key candidates";
@@ -708,6 +709,10 @@ pub struct ResourcePolicy {
     /// tags open at any place before the signature are held as well and may not
     /// take more either.
     pub max_streamed_element_bytes: usize,
+    /// Maximum bytes that the stores of one decryption hold together at any
+    /// time, the 16 bytes more that each 32 KiB take there included. An
+    /// operation that is given no storage has no use for it.
+    pub max_decryption_storage_bytes: usize,
     /// Maximum independently wrapped recipients.
     pub max_encryption_recipients: usize,
     /// Maximum `DataReference` and `KeyReference` entries of one `XMLEnc`
@@ -838,6 +843,7 @@ impl Default for ResourcePolicy {
             max_streamed_markup_bytes: crate::hard_limits::STREAMED_MARKUP_BYTE_CEILING,
             max_streamed_prefix_bytes: 16 * 1024 * 1024,
             max_streamed_element_bytes: crate::hard_limits::STREAMED_ELEMENT_BYTE_CEILING,
+            max_decryption_storage_bytes: crate::hard_limits::DECRYPTION_STORAGE_BYTE_CEILING,
             max_encryption_recipients: crate::hard_limits::ENCRYPTION_RECIPIENT_CEILING,
             max_encryption_references: crate::hard_limits::ENCRYPTION_REFERENCE_CEILING,
             max_encryption_metadata_bytes: crate::hard_limits::ENCRYPTION_METADATA_BYTE_CEILING,
@@ -1048,6 +1054,11 @@ impl ResourcePolicy {
                 resource_name::STREAMED_ELEMENT_BYTES,
                 self.max_streamed_element_bytes,
                 crate::hard_limits::STREAMED_ELEMENT_BYTE_CEILING,
+            ),
+            (
+                resource_name::DECRYPTION_STORAGE_BYTES,
+                self.max_decryption_storage_bytes,
+                crate::hard_limits::DECRYPTION_STORAGE_BYTE_CEILING,
             ),
         ] {
             Self::within(resource, selected, ceiling)?;
@@ -3325,6 +3336,8 @@ mod tests {
             STREAMED_PREFIX_BYTES: limit::STREAMED_PREFIX_BYTE_CEILING => max_streamed_prefix_bytes;
             STREAMED_ELEMENT_BYTES: limit::STREAMED_ELEMENT_BYTE_CEILING
                 => max_streamed_element_bytes;
+            DECRYPTION_STORAGE_BYTES: limit::DECRYPTION_STORAGE_BYTE_CEILING
+                => max_decryption_storage_bytes;
         });
     }
 
@@ -3354,6 +3367,7 @@ mod tests {
             max_streamed_markup_bytes: 0,
             max_streamed_prefix_bytes: 0,
             max_streamed_element_bytes: 0,
+            max_decryption_storage_bytes: 0,
             max_encryption_recipients: 0,
             max_encryption_references: 0,
             max_encryption_metadata_bytes: 0,

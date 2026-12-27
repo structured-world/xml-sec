@@ -71,6 +71,14 @@ pub(crate) const STREAMED_ELEMENT_BYTE_CEILING: usize = XML_DOCUMENT_BYTE_CEILIN
 /// Bytes of the document start held until its signature is authenticated.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const STREAMED_PREFIX_BYTE_CEILING: usize = 256 * 1024 * 1024;
+/// Bytes one decryption keeps in the storage of its caller: 2 TiB, or the
+/// address width below 64 bits. The ciphertext octets, the plaintext and what
+/// follows them take less than twice the longest document.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const DECRYPTION_STORAGE_BYTE_CEILING: usize = match 1_usize.checked_shl(41) {
+    Some(bytes) => bytes,
+    None => usize::MAX - 1,
+};
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const ENCRYPTION_CIPHER_VALUE_BASE64_BYTE_CEILING: usize = XML_DOCUMENT_BYTE_CEILING;
 /// Plaintext bytes of an operation that holds them whole. One that does not is

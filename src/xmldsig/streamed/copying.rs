@@ -270,6 +270,11 @@ pub(crate) struct ReadyCopy<'s> {
 
 #[cfg(feature = "xmlenc")]
 impl ReadyCopy<'_> {
+    /// The work that [`finish`](Self::finish) takes.
+    pub(crate) fn finishing_work(&self) -> u64 {
+        self.rest.as_ref().map_or(0, StoredPart::reading_work)
+    }
+
     /// Writes what precedes the replacement, then `bytes` as its next part.
     pub(crate) fn put(&mut self, bytes: &[u8]) -> Result<(), StreamingError> {
         write(self.sink, &mem::take(&mut self.before))?;

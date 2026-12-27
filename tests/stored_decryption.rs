@@ -89,7 +89,6 @@ struct Disks {
     ciphertext: Disk,
     plaintext: Disk,
     rest: Disk,
-    max_bytes: u64,
 }
 
 impl Disks {
@@ -98,7 +97,6 @@ impl Disks {
             ciphertext: Disk::new(Accident::None),
             plaintext: Disk::new(Accident::None),
             rest: Disk::new(Accident::None),
-            max_bytes: 1 << 30,
         }
     }
 
@@ -107,7 +105,6 @@ impl Disks {
             ciphertext: &mut self.ciphertext,
             plaintext: &mut self.plaintext,
             rest: &mut self.rest,
-            max_bytes: self.max_bytes,
         }
     }
 }
@@ -297,23 +294,29 @@ fn keys_are_tried_over_the_same_ciphertext() {
     assert_eq!(draft, b"<a><b/>");
 }
 
-/// Together the stores hold what the caller permits, and exactly that fits.
+/// Together the stores hold what the policy permits, and exactly that fits.
 #[test]
 fn the_stores_are_limited() {
     let key = SymmetricKeyDecryptor::new(KEY);
     let xml = document("<x/>");
     let needed = (4 + 12 + 16 + 16) + (4 + 16) + (16 + 16);
     for (maximum, fits) in [(needed, true), (needed - 1, false), (0, false)] {
-        let mut disks = Disks::new();
-        disks.max_bytes = maximum;
-        let (draft, outcome) = staged(&key, DecryptionPolicy::default(), &xml, &mut disks);
+        let mut policy = DecryptionPolicy::default();
+        policy.resources.max_decryption_storage_bytes = maximum;
+        let (draft, outcome) = staged(&key, policy, &xml, &mut Disks::new());
         if fits {
             outcome.expect("the stores have room");
             continue;
         }
         let error = outcome.expect_err("one byte is missing");
         assert!(
-            matches!(error, XmlEncError::StorageLimitExceeded { maximum: limit } if limit == maximum),
+            matches!(
+                error,
+                XmlEncError::Policy(PolicyViolation::ResourceLimitExceeded {
+                    resource: "decryption storage bytes",
+                    maximum: limit,
+                }) if limit == maximum
+            ),
             "{error:?}"
         );
         assert_eq!(draft, b"<a><b/>");
@@ -399,6 +402,67 @@ fn the_policy_limits_stored_content() {
     assert!(fits, "the work ends");
 }
 
+/// Too little work for the release is noticed before the release starts, also
+/// when what is short is only the reading of the rest of the document.
+#[test]
+fn a_release_that_starts_has_the_work_it_needs() {
+    let key = SymmetricKeyDecryptor::new(KEY);
+    let content = content();
+    let xml = document(&content).replace("after", &"after".repeat(LONG / 5));
+    let utf16 = std::iter::once(0xfeff)
+        .chain(xml.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for source in [xml.into_bytes(), utf16] {
+        let run = |work, observed: bool| {
+            let mut policy = DecryptionPolicy::default();
+            policy.resources.max_streaming_work_bytes = work;
+            let mut written = Vec::new();
+            let output = if observed {
+                StreamedOutput::Observed(&mut written)
+            } else {
+                StreamedOutput::Staged(&mut written)
+            };
+            let outcome = DecryptContext::new(&key)
+                .policy(policy)
+                .xml_backend(XmlBackend::Xmloxide)
+                .decrypt_streamed_with_storage(
+                    StreamedInput::Once(&mut source.as_slice()),
+                    Select::Only,
+                    output,
+                    Disks::new().lend(),
+                );
+            (written, outcome.map(drop))
+        };
+        let (mut refused, mut fits) = (0, source.len() * 40);
+        run(fits, true).1.expect("this is enough work");
+        while fits - refused > 1 {
+            let middle = usize::midpoint(refused, fits);
+            if run(middle, true).1.is_ok() {
+                fits = middle;
+            } else {
+                refused = middle;
+            }
+        }
+        run(fits, false).1.expect("a draft needs the same work");
+        // The release takes less than half of the work.
+        for work in (fits / 2..fits).rev().step_by(fits / 100) {
+            for observed in [true, false] {
+                let (written, outcome) = run(work, observed);
+                let error = outcome.expect_err("there is too little work").to_string();
+                assert!(error.contains("cumulative streaming work bytes"), "{error}");
+                let start = "<a><b/>";
+                let longest = if observed { 0 } else { 2 * start.len() + 2 };
+                assert!(
+                    written.len() <= longest,
+                    "{} bytes were written with work for {work} of {fits}",
+                    written.len()
+                );
+            }
+        }
+    }
+}
+
 /// The application makes a change itself, so it is in memory and has to fit
 /// there. What follows the element is not kept for it.
 #[test]
@@ -469,7 +533,6 @@ fn files_are_stores() {
                 ciphertext,
                 plaintext,
                 rest,
-                max_bytes: 1 << 30,
             },
         )
         .expect("the document decrypts");

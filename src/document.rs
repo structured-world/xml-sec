@@ -269,8 +269,24 @@ impl StreamingWork {
         })
     }
 
+    /// Whether `work` is left, which is not taken. For what may not start
+    /// unless it can end.
+    #[cfg(all(
+        any(feature = "xmldsig-sign", feature = "xmlenc"),
+        feature = "xml-backend-xmloxide"
+    ))]
+    pub(crate) fn admit(&self, work: u64) -> Result<(), crate::policy::PolicyViolation> {
+        if work <= self.account().work_remaining() as u64 {
+            return Ok(());
+        }
+        Err(self.refused())
+    }
+
     /// The account itself, for work that charges it on its own.
-    #[cfg(all(feature = "xmlenc", feature = "xml-backend-xmloxide"))]
+    #[cfg(all(
+        any(feature = "xmldsig-sign", feature = "xmlenc"),
+        feature = "xml-backend-xmloxide"
+    ))]
     pub(crate) fn account(&self) -> &structured_asn1::memory::Memory {
         self.0
             .as_ref()
@@ -278,7 +294,10 @@ impl StreamingWork {
     }
 
     /// The refusal of work that was not charged here. Nothing is left then.
-    #[cfg(all(feature = "xmlenc", feature = "xml-backend-xmloxide"))]
+    #[cfg(all(
+        any(feature = "xmldsig-sign", feature = "xmlenc"),
+        feature = "xml-backend-xmloxide"
+    ))]
     pub(crate) fn refused(&self) -> crate::policy::PolicyViolation {
         crate::policy::PolicyViolation::ResourceLimitExceeded {
             resource: crate::policy::resource_name::STREAMING_WORK_BYTES,
@@ -293,21 +312,6 @@ impl StreamingWork {
             .charge_work(rest as u64)
             .expect("one operation charges the work, one charge at a time");
         account.work_used()
-    }
-
-    /// Whether `work` is left, which is not taken. For what may not start
-    /// unless it can end.
-    #[cfg(all(feature = "xmldsig-sign", feature = "xml-backend-xmloxide"))]
-    pub(crate) fn admit(&self, work: u64) -> Result<(), crate::policy::PolicyViolation> {
-        match &self.remaining {
-            Some(remaining) if work > remaining.get() as u64 => {
-                Err(crate::policy::PolicyViolation::ResourceLimitExceeded {
-                    resource: crate::policy::resource_name::STREAMING_WORK_BYTES,
-                    maximum: self.maximum,
-                })
-            }
-            _ => Ok(()),
-        }
     }
 }
 

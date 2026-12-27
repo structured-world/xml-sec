@@ -32,11 +32,6 @@ pub(crate) enum StreamingError {
     /// The storage of a decryption failed.
     #[cfg(feature = "xmlenc")]
     Storage(super::SinkError),
-    /// The stores would hold more than `maximum` bytes.
-    #[cfg(feature = "xmlenc")]
-    StorageLimit {
-        maximum: u64,
-    },
     /// The storage did not return what was written to it.
     #[cfg(feature = "xmlenc")]
     StorageChanged,

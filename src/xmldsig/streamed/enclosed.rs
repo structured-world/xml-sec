@@ -8,8 +8,9 @@ use crate::xml::stream::Element;
 /// The start tags open at the place reached, as written, and what is held
 /// after them, within the limit on a security element.
 ///
-/// Signing and verification both hold a signature this way, so one limit
-/// admits the same documents in both directions.
+/// Signing and verification both hold a signature this way, and encryption the
+/// encrypted data that decryption will hold, so one limit admits the same
+/// documents in both directions.
 pub(crate) struct Enclosed {
     text: String,
     /// Where each open start tag begins in `text`.

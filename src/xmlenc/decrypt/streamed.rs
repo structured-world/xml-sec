@@ -144,8 +144,7 @@ impl DecryptContext<'_> {
     /// `max_xml_document_bytes`, `max_xml_nodes` and
     /// `max_xml_parse_work_bytes` do not count the plaintext:
     /// `max_encryption_plaintext_bytes`, `max_streaming_work_bytes` and
-    /// [`DecryptionStorage::max_bytes`] do. A
-    /// plaintext for [`StreamedOutput::Edit`] and the octets of a
+    /// `max_decryption_storage_bytes` do. A plaintext for [`StreamedOutput::Edit`] and the octets of a
     /// `CipherReference` stay in memory, where
     /// [`ResourcePolicy::max_resident_plaintext_bytes`](crate::policy::ResourcePolicy::max_resident_plaintext_bytes)
     /// bounds the plaintext.
@@ -161,8 +160,7 @@ impl DecryptContext<'_> {
     ///
     /// # Errors
     /// Returns what [`Self::decrypt_streamed`] returns, and
-    /// [`XmlEncError::Storage`], [`XmlEncError::StorageLimitExceeded`] and
-    /// [`XmlEncError::StorageChanged`].
+    /// [`XmlEncError::Storage`] and [`XmlEncError::StorageChanged`].
     ///
     /// # Examples
     ///
@@ -198,7 +196,6 @@ impl DecryptContext<'_> {
     ///             ciphertext,
     ///             plaintext,
     ///             rest,
-    ///             max_bytes: 1 << 20,
     ///         },
     ///     )?;
     /// assert_eq!(decrypted, b"<report><total>42</total></report>");

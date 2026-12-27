@@ -7,12 +7,12 @@ use super::super::{
 use super::StreamedEncryption;
 use super::sealing::Sealing;
 use crate::operation::OperationExecutionContext;
-use crate::policy::{PolicyViolation, resource_name};
+use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
 use crate::provider::ProviderCapability;
-use crate::xml::dom::Node;
 use crate::xml::stream::{Characters as _, Element, Event, EventReader, Item, Units};
 use crate::xmldsig::streamed::characters::StreamedText;
 use crate::xmldsig::streamed::copying::Copying;
+use crate::xmldsig::streamed::enclosed::{Enclosed, admit_enclosed, end_tags};
 use crate::xmldsig::streamed::operation::Operation;
 use crate::xmldsig::streamed::walk::{Occurrence, Stop};
 use crate::xmldsig::streamed::{NotStreamable, StreamedEdit, StreamedInput, StreamedOutput};
@@ -61,11 +61,16 @@ pub(super) fn encrypt<'s>(
     let mut document = Reading {
         reader: operation.events(text)?,
         operation: &operation,
+        resources,
         id,
+        content,
         met: Occurrence::None,
         depth: 0,
+        around: Enclosed::new(resources),
+        open: Vec::new(),
+        beside: 0,
         edit,
-        max_edit: resources.max_streamed_prefix_bytes,
+        written: 0,
     };
     let start = document.target()?;
     let keys = bound.prepare_keys(&execution, &plan, None)?;
@@ -73,27 +78,8 @@ pub(super) fn encrypt<'s>(
         let nonce = bound.generated_nonce()?;
         let encrypted_type = Some(&bound.encrypted_type);
         let markup = bound.render(&keys, nonce.as_ref(), encrypted_type, b"")?;
-        let maximum = resources.max_streamed_element_bytes;
-        if markup.len() > maximum {
-            return Err(PolicyViolation::ResourceLimit {
-                resource: resource_name::STREAMED_ELEMENT_BYTES,
-                maximum,
-                actual: markup.len(),
-            }
-            .into());
-        }
-        let held = operation.held_document(markup.clone(), &execution.budgets().xml_parse)?;
-        let around = document.depth - usize::from(!content);
-        held.with_view(|view| {
-            let depth = view
-                .document()
-                .descendants()
-                .filter(Node::is_element)
-                .map(|node| node.ancestors().filter(Node::is_element).count())
-                .max()
-                .unwrap_or_default();
-            check_depth(around + depth, resources.max_xml_depth)
-        })?;
+        let held = document.enclosed(&start, &markup)?;
+        operation.held_document(held, &execution.budgets().xml_parse)?;
         // The keys come first, so the last `CipherValue` is that of the data.
         let place = markup
             .rfind("</xenc:CipherValue>")
@@ -105,11 +91,12 @@ pub(super) fn encrypt<'s>(
             parameters,
             operation.work(),
         )?;
-        document.encrypt(&start, content, markup.split_at(place), sealing)
+        document.encrypt(&start, markup.split_at(place), sealing)
     })?;
     execution.run(plan.evidence, || document.rest())?;
 
     let read = document.reader.into_characters().read_whole()?;
+    operation.admit_edited(read.length, &range, document.written)?;
     let is_edit = document.edit.is_some();
     let edit = StreamedEdit {
         range,
@@ -125,29 +112,28 @@ pub(super) fn encrypt<'s>(
     })
 }
 
-fn check_depth(actual: usize, maximum: usize) -> Result<(), XmlEncError> {
-    if actual <= maximum {
-        return Ok(());
-    }
-    Err(PolicyViolation::ResourceLimit {
-        resource: resource_name::XML_DEPTH,
-        maximum,
-        actual,
-    }
-    .into())
-}
-
 struct Reading<'r, 's> {
     reader: EventReader<StreamedText<'s>>,
     operation: &'r Operation<'s>,
+    resources: &'r ResourcePolicy,
     /// The ID of the element to encrypt, `None` for the document element.
     id: Option<&'r str>,
+    /// Its content is encrypted, not the element itself.
+    content: bool,
     met: Occurrence,
     /// How many elements are open.
     depth: usize,
+    /// The start tags that are open before the element to encrypt, and their
+    /// elements from the outside in.
+    around: Enclosed,
+    open: Vec<Element>,
+    /// How many bytes decryption will hold at the place reached after the
+    /// encrypted data.
+    beside: usize,
     /// What replaces the element, unless a copy takes it.
     edit: Option<Vec<u8>>,
-    max_edit: usize,
+    /// How many bytes replace it so far.
+    written: u64,
 }
 
 impl Reading<'_, '_> {
@@ -186,8 +172,44 @@ impl Reading<'_, '_> {
             if self.met == Occurrence::One {
                 return Ok(item);
             }
+            match item.event {
+                Event::Start(_) => self.around.enter(self.reader.text_of(&item))?,
+                Event::End => {
+                    self.around.leave();
+                    self.open.pop();
+                }
+                _ => {}
+            }
+            if let Event::Start(element) = item.event {
+                self.open.push(element);
+            }
         }
         Err(XmlEncError::EncryptionTargetNotFound)
+    }
+
+    /// The small document that decryption will hold and parse: `markup`, an
+    /// `EncryptedData` without its ciphertext, in the place of the element
+    /// that `start` starts or of its content, inside the tags of the elements
+    /// around it. Its tags were not read, so they are admitted here.
+    fn enclosed(&mut self, start: &Item, markup: &str) -> Result<String, XmlEncError> {
+        self.operation.admit_markup(markup)?;
+        if self.content {
+            let tag = self.reader.text_of(start);
+            match tag.strip_suffix("/>") {
+                Some(unclosed) => {
+                    self.around.enter(unclosed)?;
+                    self.around.hold(">")?;
+                }
+                None => self.around.enter(tag)?,
+            }
+        }
+        self.around.hold(markup)?;
+        if self.content {
+            self.around.hold(&end_tag(start))?;
+        }
+        self.beside = self.around.len();
+        self.around.hold(&end_tags(self.open.iter().rev()))?;
+        Ok(self.around.take_text())
     }
 
     /// Reads the element that `start` starts, or its content, and puts its
@@ -196,10 +218,10 @@ impl Reading<'_, '_> {
     fn encrypt(
         &mut self,
         start: &Item,
-        content: bool,
         markup: (&str, &str),
         mut sealing: Sealing<'_>,
     ) -> Result<core::ops::Range<u64>, XmlEncError> {
+        let content = self.content;
         let inside = self.depth;
         let tag = self.reader.text_of(start);
         // An empty-element tag gets an end tag.
@@ -248,7 +270,24 @@ impl Reading<'_, '_> {
 
     /// Reads to the end of the document.
     fn rest(&mut self) -> Result<(), XmlEncError> {
-        while self.next()?.is_some() {}
+        // Decryption holds the start tags that are open at each place beside
+        // the encrypted data, and the end tags of the elements around that.
+        let mut open = Vec::new();
+        let maximum = self.resources.max_streamed_element_bytes;
+        while let Some(item) = self.next()? {
+            if matches!(item.event, Event::End)
+                && let Some(tag) = open.pop()
+            {
+                self.beside -= tag;
+            } else if matches!(item.event, Event::Start(_) | Event::End) {
+                let tag = self.reader.text_of(&item).len();
+                if matches!(item.event, Event::Start(_)) {
+                    open.push(tag);
+                }
+                self.beside += tag;
+                admit_enclosed(maximum, self.beside)?;
+            }
+        }
         if self.met == Occurrence::Several {
             return Err(XmlEncError::AmbiguousEncryptionTarget);
         }
@@ -267,13 +306,15 @@ impl Reading<'_, '_> {
     fn replace_with(&mut self, text: &str) -> Result<(), XmlEncError> {
         let characters = self.reader.characters_mut();
         let bytes = characters.encoded(text);
+        self.written += bytes.len() as u64;
         let Some(edit) = &mut self.edit else {
             return Ok(characters.replace_with(&bytes)?);
         };
-        if bytes.len() > self.max_edit - edit.len() {
+        let maximum = self.resources.max_streamed_prefix_bytes;
+        if bytes.len() > maximum - edit.len() {
             return Err(PolicyViolation::ResourceLimitExceeded {
                 resource: resource_name::STREAMED_PREFIX_BYTES,
-                maximum: self.max_edit,
+                maximum,
             }
             .into());
         }
@@ -287,8 +328,5 @@ fn end_tag(start: &Item) -> String {
     let Event::Start(element) = &start.event else {
         unreachable!("the item is a start tag");
     };
-    match &element.prefix {
-        Some(prefix) => format!("</{prefix}:{}>", element.name),
-        None => format!("</{}>", element.name),
-    }
+    end_tags([element])
 }

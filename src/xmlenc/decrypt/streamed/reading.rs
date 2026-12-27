@@ -1,5 +1,6 @@
 //! The reading of the document, and the plaintext that comes of it.
 
+use core::ops::Range;
 use std::{string::String, vec::Vec};
 
 use super::super::{
@@ -15,7 +16,7 @@ use super::{EncryptedDataSelection, StreamedDecryption};
 use crate::document::{ReplacementShape, XmlDocument, XmlDocumentError, XmlParseWorkBudget};
 use crate::provider::RecoveredContentKey;
 use crate::xml::stream::{Decoder, Units};
-use crate::xmldsig::streamed::copying::Copying;
+use crate::xmldsig::streamed::copying::{Copying, ReadyCopy};
 use crate::xmldsig::streamed::error::StreamingError;
 use crate::xmldsig::streamed::operation::Operation;
 use crate::xmldsig::streamed::record::{Lent, RecordWriter, Sealed, Store, StoredPart, Stores};
@@ -38,7 +39,7 @@ pub(super) fn decrypt<'s>(
     let mut ciphertext = CipherValue::held(resources.max_streamed_prefix_bytes);
     let mut workspace = None;
     if let Some(storage) = storage {
-        let stores = Stores::of(storage);
+        let stores = Stores::of(storage, resources);
         let writer = |store| RecordWriter::begin(store, ctx.provider, operation.work());
         ciphertext = CipherValue::stored(
             writer(stores.ciphertext)?,
@@ -55,6 +56,10 @@ pub(super) fn decrypt<'s>(
     // What follows the plaintext is ready before a key is asked for.
     let read = scanned.read;
     let copy = read.copying.map(Copying::ready).transpose()?;
+    let (_, units) = read
+        .decoder
+        .layout()
+        .expect("the encoding is known once a document was read");
 
     let budgets = DecryptionOperationBudgets::from_policy(&ctx.policy).streaming(operation.work());
     let document = operation.held_document(scanned.document, &budgets.xml_parse)?;
@@ -91,6 +96,7 @@ pub(super) fn decrypt<'s>(
                 target: (view.node_identity(node), length),
                 around: (&xml[..scanned.offset], &xml[scanned.offset + length..]),
                 wanted: replacement_type(node.attribute("Type")),
+                units,
                 stored: stored.as_mut(),
             },
         )
@@ -99,9 +105,11 @@ pub(super) fn decrypt<'s>(
     let mut release = Release {
         operation: &operation,
         decoder: &read.decoder,
+        units,
         plaintext: accepted.output,
         workspace: stored.map(|stored| stored.workspace),
     };
+    release.admit(read.length, &scanned.element.bytes, copy.as_ref())?;
     let edit = if let Some(mut copy) = copy {
         release.each_piece(|piece| Ok(copy.put(piece)?))?;
         copy.finish()?;
@@ -136,8 +144,8 @@ struct StoredContent<'s> {
 /// A plaintext that fits where the encrypted data stood.
 enum Accepted {
     Whole(String),
-    /// It is in the workspace.
-    Stored(Sealed),
+    /// It is in the workspace, and takes so many bytes in the document.
+    Stored(Sealed, u64),
 }
 
 /// The place of the encrypted data in the small document.
@@ -150,6 +158,8 @@ struct Replacement<'r, 's> {
     /// The document before and after the encrypted data.
     around: (&'r str, &'r str),
     wanted: Option<EncryptedDataType>,
+    /// How the document that is read is encoded.
+    units: Units,
     stored: Option<&'r mut StoredContent<'s>>,
 }
 
@@ -223,13 +233,14 @@ impl ContentAcceptance for Replacement<'_, '_> {
         };
         let stored = self.stored.as_deref_mut().ok_or_else(nothing_stored)?;
         let sealed = stored.plaintext.take().ok_or_else(nothing_stored)?;
-        plaintext::check(
+        let length = plaintext::check(
             self.operation,
             sealed.reading(stored.workspace.within()),
             self.around,
             shape,
+            self.units,
         )?;
-        Ok(Accepted::Stored(sealed))
+        Ok(Accepted::Stored(sealed, length))
     }
 }
 
@@ -237,11 +248,35 @@ impl ContentAcceptance for Replacement<'_, '_> {
 struct Release<'r, 's> {
     operation: &'r Operation<'s>,
     decoder: &'r Decoder,
+    units: Units,
     plaintext: Accepted,
     workspace: Option<Store<'s>>,
 }
 
 impl Release<'_, '_> {
+    /// Refuses, before any of it is given out, a plaintext that makes a
+    /// document that may not be streamed, or that takes more work to write
+    /// with the rest of `copy` than is left.
+    fn admit(
+        &self,
+        source_length: u64,
+        replaced: &Range<u64>,
+        copy: Option<&ReadyCopy<'_>>,
+    ) -> Result<(), XmlEncError> {
+        let (length, reading) = match &self.plaintext {
+            Accepted::Whole(plaintext) => {
+                self.operation.admit_markup(plaintext)?;
+                (self.units.width(plaintext), plaintext.len() as u64)
+            }
+            Accepted::Stored(sealed, length) => (*length, sealed.reading_work() + sealed.len()),
+        };
+        self.operation
+            .admit_edited(source_length, replaced, length)?;
+        let finishing = copy.map_or(0, ReadyCopy::finishing_work);
+        Ok(self.operation.work().admit(reading + finishing)?)
+    }
+
+    /// Takes the work that [`admit`](Self::admit) counted.
     fn each_piece(
         &mut self,
         mut put: impl FnMut(&[u8]) -> Result<(), XmlEncError>,
@@ -252,11 +287,11 @@ impl Release<'_, '_> {
                 work.charge(plaintext.len())?;
                 put(&self.decoder.encode(plaintext))
             }
-            (Accepted::Stored(sealed), Some(workspace)) => {
+            (Accepted::Stored(sealed, _), Some(workspace)) => {
                 let mut octets = sealed.reading(workspace.within());
                 // The octets are those that were accepted, or their reading
                 // fails, so nothing is decoded that keeps its encoding.
-                if let Some((_, Units::Utf8)) = self.decoder.layout() {
+                if self.units == Units::Utf8 {
                     while let Some(piece) = octets.next_piece()? {
                         work.charge(piece.len())?;
                         put(piece)?;
@@ -271,7 +306,7 @@ impl Release<'_, '_> {
                 }
                 Ok(())
             }
-            (Accepted::Stored(_), None) => unreachable!("the plaintext is in the workspace"),
+            (Accepted::Stored(..), None) => unreachable!("the plaintext is in the workspace"),
         }
     }
 
@@ -279,7 +314,7 @@ impl Release<'_, '_> {
     fn in_memory(&mut self, maximum: usize) -> Result<Vec<u8>, XmlEncError> {
         let length = match &self.plaintext {
             Accepted::Whole(plaintext) => plaintext.len(),
-            Accepted::Stored(sealed) => part_length(sealed.len()),
+            Accepted::Stored(sealed, _) => part_length(sealed.len()),
         };
         validate_plaintext_len(length, maximum)?;
         let mut encoded = Vec::with_capacity(length);
@@ -305,7 +340,6 @@ impl From<StreamingError> for XmlEncError {
             StreamingError::SourceChanged => Self::SourceChanged,
             StreamingError::SourceReadOnce { maximum } => Self::SourceReadOnce { maximum },
             StreamingError::Storage(error) => Self::Storage(error),
-            StreamingError::StorageLimit { maximum } => Self::StorageLimitExceeded { maximum },
             StreamingError::StorageChanged => Self::StorageChanged,
             StreamingError::Canonicalization(_)
             | StreamingError::Digest(_)

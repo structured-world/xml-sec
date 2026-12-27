@@ -1400,12 +1400,6 @@ pub enum XmlEncError {
     /// A store of [`DecryptionStorage`](super::DecryptionStorage) failed.
     #[error("the storage of the decryption failed: {0}")]
     Storage(#[source] crate::xmldsig::SinkError),
-    /// The stores would hold more than the caller permits.
-    #[error("the decryption needs more than {maximum} bytes of storage")]
-    StorageLimitExceeded {
-        /// [`DecryptionStorage::max_bytes`](super::DecryptionStorage::max_bytes).
-        maximum: u64,
-    },
     /// A store returned other bytes than were written to it.
     #[error("the storage of the decryption returned other bytes than were written to it")]
     StorageChanged,

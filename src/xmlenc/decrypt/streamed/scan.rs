@@ -325,8 +325,9 @@ impl<'a, 's> Scan<'a, 's> {
         let Some(selected) = &self.selected else {
             return;
         };
-        let inside = self.open.get(selected.depth + 1..).unwrap_or_default();
-        if let [data, value] = inside
+        // Another element at this depth may follow the selected one.
+        if let Some([own, data, value]) = self.open.get(selected.depth..)
+            && own.tag == selected.offset
             && is(&data.element, XMLENC_NS, "CipherData")
             && is(&value.element, XMLENC_NS, "CipherValue")
         {

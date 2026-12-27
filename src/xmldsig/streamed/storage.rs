@@ -42,6 +42,8 @@ impl DecryptionStore for std::io::Cursor<alloc::vec::Vec<u8>> {
 ///
 /// Each store belongs to the operation while it runs, and three different ones
 /// are needed. What is left in them afterwards cannot be read by anyone.
+/// [`ResourcePolicy::max_decryption_storage_bytes`](crate::policy::ResourcePolicy::max_decryption_storage_bytes)
+/// bounds what they hold together.
 pub struct DecryptionStorage<'s> {
     /// Takes the ciphertext.
     pub ciphertext: &'s mut dyn DecryptionStore,
@@ -50,9 +52,6 @@ pub struct DecryptionStorage<'s> {
     /// Takes what follows the encrypted data in the document. It stays empty
     /// for [`StreamedOutput::Edit`](super::StreamedOutput::Edit).
     pub rest: &'s mut dyn DecryptionStore,
-    /// The most bytes the stores may hold together at any time. Each 32 KiB
-    /// take 16 bytes more there.
-    pub max_bytes: u64,
 }
 
 #[cfg(feature = "xml-backend-xmloxide")]
@@ -66,7 +65,6 @@ impl DecryptionStorage<'_> {
             ciphertext: self.ciphertext,
             plaintext: self.plaintext,
             rest: self.rest,
-            max_bytes: self.max_bytes,
         }
     }
 }
@@ -75,7 +73,6 @@ impl core::fmt::Debug for DecryptionStorage<'_> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("DecryptionStorage")
-            .field("max_bytes", &self.max_bytes)
             .finish_non_exhaustive()
     }
 }

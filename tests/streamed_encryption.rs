@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use miscounting_encryption::{Miscount, MiscountingEncryption};
 use structured_asn1::memory::{Memory, MemoryAccount};
-use xml_sec::XmlBackend;
-use xml_sec::policy::{DecryptionPolicy, EncryptionPolicy, PolicyViolation, StreamingSourceReplay};
+use xml_sec::policy::{
+    DecryptionPolicy, EncryptionPolicy, PolicyViolation, ResourcePolicy, StreamingSourceReplay,
+};
 use xml_sec::provider::{
     MAX_ENCRYPTION_OVERHEAD, ProviderError, ProviderInputError, default_provider,
 };
@@ -24,6 +25,7 @@ use xml_sec::xmlenc::{
     DocumentEncryptionOptions, EncryptedDataBuilder, EncryptedDataType, KekDecryptor,
     KeyWrapAlgorithm, StreamedEncryption, SymmetricKeyDecryptor, XmlEncError,
 };
+use xml_sec::{ParseError, XmlBackend};
 
 const KEY: [u8; 32] = [0x17; 32];
 const PREFIX: &str = "retained streamed document prefix bytes";
@@ -445,21 +447,159 @@ fn the_depth_of_the_result_is_limited() {
                 same_as_whole(&builder, xml, Some("x"));
                 outcomes.push(true);
             } else {
-                let error = observed(&builder, xml.as_bytes(), Some("x"))
-                    .expect_err("the stream is refused as well");
-                assert!(
-                    matches!(
-                        error,
-                        XmlEncError::Policy(PolicyViolation::ResourceLimit { maximum, .. })
-                            if maximum == depth
-                    ),
-                    "{error:?}"
-                );
+                same_refusal(&builder, xml, Some("x"));
                 outcomes.push(false);
             }
         }
         assert!(outcomes.contains(&true) && outcomes.contains(&false));
     }
+}
+
+/// The key of [`builder`].
+fn decryptor() -> SymmetricKeyDecryptor {
+    SymmetricKeyDecryptor::with_kind(KEY, Algorithm::ChaCha20Poly1305.key_kind())
+}
+
+/// Whether a limit refuses the document. The parser has its own error for the
+/// depth.
+fn is_limit(error: &XmlEncError) -> bool {
+    matches!(
+        error,
+        XmlEncError::Policy(_) | XmlEncError::XmlParse(ParseError::DepthLimitReached { .. })
+    )
+}
+
+/// Whether the stream decrypts `encrypted` to `expected` within a limit.
+fn decrypts_within(
+    encrypted: &[u8],
+    expected: &str,
+    limit: impl FnOnce(&mut ResourcePolicy),
+) -> bool {
+    let mut policy = DecryptionPolicy {
+        data_algorithms: Some([Algorithm::ChaCha20Poly1305].into()),
+        ..Default::default()
+    };
+    limit(&mut policy.resources);
+    let mut decrypted = Vec::new();
+    let outcome = DecryptContext::new(&decryptor())
+        .policy(policy)
+        .xml_backend(XmlBackend::Xmloxide)
+        .decrypt_streamed(
+            StreamedInput::Once(&mut &*encrypted),
+            xml_sec::xmlenc::EncryptedDataSelection::Only,
+            StreamedOutput::Observed(&mut decrypted),
+        );
+    match outcome {
+        Ok(_) => {
+            assert_eq!(decrypted, expected.as_bytes());
+            true
+        }
+        Err(error) if is_limit(&error) => false,
+        Err(error) => panic!("no limit refuses this: {error:?}"),
+    }
+}
+
+/// The least limit up to `fits` that is accepted.
+fn least(mut fits: usize, accepted: impl Fn(usize) -> bool) -> usize {
+    let mut refused = 0;
+    assert!(accepted(fits), "{fits} is not reached");
+    while fits - refused > 1 {
+        let middle = refused.midpoint(fits);
+        if accepted(middle) {
+            fits = middle;
+        } else {
+            refused = middle;
+        }
+    }
+    fits
+}
+
+/// Every limit on the form of a document lets a stream encrypt exactly where
+/// it lets a stream decrypt the result.
+#[test]
+fn the_result_is_held_to_the_limits_on_its_form() {
+    type Limit = fn(&mut ResourcePolicy) -> &mut usize;
+    let limits: [(&str, Limit); 5] = [
+        ("markup", |resources| {
+            &mut resources.max_streamed_markup_bytes
+        }),
+        ("element", |resources| {
+            &mut resources.max_streamed_element_bytes
+        }),
+        ("document", |resources| {
+            &mut resources.max_streamed_document_bytes
+        }),
+        ("depth", |resources| &mut resources.max_xml_depth),
+        ("namespaces", |resources| {
+            &mut resources.max_xml_namespace_bindings
+        }),
+    ];
+    let runs: [(&str, Run); 3] = [
+        ("staged", |builder, document, id| {
+            staged(builder, document, 7, id)
+        }),
+        ("observed", observed),
+        ("edited", edited),
+    ];
+    let most = |limit: Limit| *limit(&mut ResourcePolicy::default());
+    let mut unequal = Vec::new();
+    for encrypted_type in [EncryptedDataType::Element, EncryptedDataType::Content] {
+        for (xml, id) in [
+            ("<a/>", None),
+            ("<a>content</a>", None),
+            (
+                "<a xmlns:p='u:p' xmlns:q='u:q'><p:s xmlns='u:s'><t Id='t'>1</t><t/></p:s></a>",
+                Some("t"),
+            ),
+            (
+                "<p:a xmlns:p='u:p'><p:t Id='t' xmlns:q='u:q'/></p:a>",
+                Some("t"),
+            ),
+            // Longer than the end tags that follow the encrypted data.
+            (
+                "<a><t Id='t'/><next to='the encrypted data'><is k='another'/></next ></a >",
+                Some("t"),
+            ),
+        ] {
+            let unlimited = builder().encryption_type(encrypted_type.clone());
+            let encrypted = whole(&unlimited, xml, id).expect("no limit is reached");
+            // Only an empty element that got content has an end tag now.
+            let decrypted = DecryptContext::new(&decryptor())
+                .policy(DecryptionPolicy {
+                    data_algorithms: Some([Algorithm::ChaCha20Poly1305].into()),
+                    ..Default::default()
+                })
+                .decrypt_document(&encrypted, None)
+                .expect("the document decrypts")
+                .output;
+            for (name, limit) in limits {
+                let decrypts = least(most(limit), |value| {
+                    decrypts_within(encrypted.as_bytes(), &decrypted, |resources| {
+                        *limit(resources) = value;
+                    })
+                });
+                for (output, run) in runs {
+                    let encrypts = least(most(limit), |value| {
+                        let limited = unlimited
+                            .clone()
+                            .policy(policy(|policy| *limit(&mut policy.resources) = value));
+                        match run(&limited, xml.as_bytes(), id) {
+                            Ok(made) => {
+                                assert_eq!(made, encrypted.as_bytes(), "{output}, {name}: {xml}");
+                                true
+                            }
+                            Err(error) if is_limit(&error) => false,
+                            Err(error) => panic!("{output}, {name}: {error:?}"),
+                        }
+                    });
+                    if encrypts != decrypts {
+                        unequal.push((xml, name, output, encrypts, decrypts));
+                    }
+                }
+            }
+        }
+    }
+    assert!(unequal.is_empty(), "encrypts, decrypts: {unequal:#?}");
 }
 
 /// What an observable sink or the caller gets at the end has to fit in

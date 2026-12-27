@@ -2,7 +2,7 @@
 //! documents of many times the limit are signed, verified, encrypted and
 //! decrypted, and the heap is measured.
 
-#![cfg(all(feature = "xmlenc", feature = "xml-backend-xmloxide"))]
+#![cfg(all(feature = "xmldsig-sign", feature = "xml-backend-xmloxide"))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
@@ -11,19 +11,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use xml_sec::XmlBackend;
 use xml_sec::c14n::{C14nAlgorithm, C14nMode};
 use xml_sec::policy::{
-    DecryptionPolicy, EncryptionPolicy, PolicyViolation, ResourcePolicy, SigningPolicy,
-    StreamingSourceReplay, VerificationPolicy,
+    PolicyViolation, ResourcePolicy, SigningPolicy, StreamingSourceReplay, VerificationPolicy,
 };
 use xml_sec::xmldsig::{
     DigestAlgorithm, DocumentSink, DocumentSource, DsigError, DsigStatus, HmacSigningKey,
     HmacVerificationKey, ReferenceBuilder, RereadableSource, SignContext, SignatureAlgorithm,
     SignatureBuilder, SinkError, SourceError, StreamedInput, StreamedOutput, StreamedVerification,
     Transform, UriTypeSet, VerifyContext,
-};
-use xml_sec::xmlenc::{
-    DataEncryptionAlgorithm, DecryptContext, DecryptionStorage, DocumentEncryptionOptions,
-    EncryptedDataBuilder, EncryptedDataSelection, EncryptedDataType, SymmetricKeyDecryptor,
-    XmlEncError,
 };
 
 /// Live and peak heap bytes of this test binary.
@@ -387,13 +381,10 @@ fn a_long_comment_is_not_held_as_a_prefix() {
     bounded(held, 28 * MIB + 2 * PREFIX + WORKSPACE);
 }
 
-/// A draft takes the document while it is read, whether that is signed, or a
-/// part of it is encrypted or decrypted.
+/// A draft takes the document while it is read and signed.
 #[test]
 fn a_draft_holds_no_document() {
     let _measured = MEASURED.lock().expect("no test failed before");
-    let long = || Repeated::new("<r><d>", UNIT, LONG, "</d><e Id='x'>secret</e></r>");
-
     let key = HmacSigningKey::new(vec![7; 32]).expect("test key");
     let canonical = C14nAlgorithm::new(C14nMode::Exclusive1_0, false);
     let builder = SignatureBuilder::new(canonical.clone(), SignatureAlgorithm::HmacSha256)
@@ -405,7 +396,7 @@ fn a_draft_holds_no_document() {
         );
     let mut policy = SigningPolicy::default();
     limited(&mut policy.resources);
-    let mut document = long();
+    let mut document = Repeated::new("<r><d>", UNIT, LONG, "</d></r>");
     let mut draft = Counted::default();
     let (signing, held) = peak(|| {
         SignContext::new(&key)
@@ -423,94 +414,32 @@ fn a_draft_holds_no_document() {
         document.len() + signing.edit.replacement.len()
     );
     bounded(held, WORKSPACE);
-
-    let mut policy = EncryptionPolicy::default();
-    limited(&mut policy.resources);
-    let mut document = long();
-    let mut draft = Counted::default();
-    let (encryption, held) = peak(|| {
-        EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes256Gcm)
-            .direct_key([7; 32])
-            .policy(policy)
-            .xml_backend(XmlBackend::Xmloxide)
-            .encrypt_streamed(
-                StreamedInput::Once(&mut document),
-                DocumentEncryptionOptions {
-                    element_id: Some("x"),
-                },
-                StreamedOutput::Staged(&mut draft),
-            )
-    });
-    encryption.expect("the document is encrypted");
-    bounded(held, WORKSPACE);
-
-    let last = String::from_utf8(draft.last).expect("UTF-8");
-    let start = last.rfind("</d>").expect("the end of the long element");
-    let mut document = Repeated::new("<r><d>", UNIT, LONG, &last[start..]);
-    let mut policy = DecryptionPolicy::default();
-    limited(&mut policy.resources);
-    let key = SymmetricKeyDecryptor::new([7; 32]);
-    let mut draft = Counted::default();
-    let (decryption, held) = peak(|| {
-        DecryptContext::new(&key)
-            .policy(policy)
-            .xml_backend(XmlBackend::Xmloxide)
-            .decrypt_streamed(
-                StreamedInput::Once(&mut document),
-                EncryptedDataSelection::Only,
-                StreamedOutput::Staged(&mut draft),
-            )
-    });
-    decryption.expect("the document is decrypted");
-    assert_eq!(draft.length, long().len());
-    assert!(draft.last.ends_with(b"</d><e Id='x'>secret</e></r>"));
-    bounded(held, WORKSPACE);
 }
 
-/// The ciphertext of long content leaves the operation while the content is
-/// read.
-#[test]
-fn long_content_is_encrypted_in_pieces() {
-    let _measured = MEASURED.lock().expect("no test failed before");
-    let mut document = Repeated::new("<r><d Id='x'>", UNIT, 11 * MIB, "</d></r>");
-    let mut draft = Counted::default();
-    let mut policy = EncryptionPolicy::default();
-    limited(&mut policy.resources);
-    let (encryption, held) = peak(|| {
-        EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes256Gcm)
-            .direct_key([7; 32])
-            .policy(policy)
-            .xml_backend(XmlBackend::Xmloxide)
-            .encrypt_streamed(
-                StreamedInput::Once(&mut document),
-                DocumentEncryptionOptions {
-                    element_id: Some("x"),
-                },
-                StreamedOutput::Staged(&mut draft),
-            )
-    });
-    encryption.expect("the document is encrypted");
-    assert!(draft.length > document.len() * 4 / 3);
-    bounded(held, WORKSPACE);
-}
+/// The same operations on encrypted content.
+#[cfg(feature = "xmlenc")]
+mod encryption {
+    use xml_sec::policy::{DecryptionPolicy, EncryptionPolicy};
+    use xml_sec::xmlenc::{
+        DataEncryptionAlgorithm, DecryptContext, DecryptionStorage, DocumentEncryptionOptions,
+        EncryptedDataBuilder, EncryptedDataSelection, EncryptedDataType, SymmetricKeyDecryptor,
+        XmlEncError,
+    };
 
-/// Content longer than an operation may hold whole is refused by default and
-/// encrypted in the same memory once the policy allows its length.
-#[test]
-fn content_beyond_the_default_length_needs_a_raised_limit() {
-    let _measured = MEASURED.lock().expect("no test failed before");
-    let resident = ResourcePolicy::default().max_encryption_plaintext_bytes;
-    let mut document = Repeated::new("<r><d Id='x'>", UNIT, 13 * MIB, "</d></r>");
-    let content = document.unit.len() * document.count;
-    for (maximum, accepted) in [(resident, false), (content - 1, false), (content, true)] {
+    use super::*;
+
+    /// A draft takes the document while a part of it is encrypted or decrypted.
+    #[test]
+    fn a_draft_holds_no_document() {
+        let _measured = MEASURED.lock().expect("no test failed before");
+        let long = || Repeated::new("<r><d>", UNIT, LONG, "</d><e Id='x'>secret</e></r>");
+
         let mut policy = EncryptionPolicy::default();
         limited(&mut policy.resources);
-        policy.resources.max_encryption_plaintext_bytes = maximum;
-        document.restart().expect("the document is made again");
+        let mut document = long();
         let mut draft = Counted::default();
         let (encryption, held) = peak(|| {
             EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes256Gcm)
-                .encryption_type(EncryptedDataType::Content)
                 .direct_key([7; 32])
                 .policy(policy)
                 .xml_backend(XmlBackend::Xmloxide)
@@ -522,75 +451,156 @@ fn content_beyond_the_default_length_needs_a_raised_limit() {
                     StreamedOutput::Staged(&mut draft),
                 )
         });
+        encryption.expect("the document is encrypted");
         bounded(held, WORKSPACE);
-        if accepted {
-            encryption.expect("the policy allows the length");
-            assert!(draft.length > content * 4 / 3);
-        } else {
-            assert!(
-                matches!(
-                    &encryption,
-                    Err(XmlEncError::Policy(PolicyViolation::ResourceLimitExceeded {
-                        maximum: limit, ..
-                    })) if *limit == maximum
-                ),
-                "{encryption:?}"
-            );
+
+        let last = String::from_utf8(draft.last).expect("UTF-8");
+        let start = last.rfind("</d>").expect("the end of the long element");
+        let mut document = Repeated::new("<r><d>", UNIT, LONG, &last[start..]);
+        let mut policy = DecryptionPolicy::default();
+        limited(&mut policy.resources);
+        let key = SymmetricKeyDecryptor::new([7; 32]);
+        let mut draft = Counted::default();
+        let (decryption, held) = peak(|| {
+            DecryptContext::new(&key)
+                .policy(policy)
+                .xml_backend(XmlBackend::Xmloxide)
+                .decrypt_streamed(
+                    StreamedInput::Once(&mut document),
+                    EncryptedDataSelection::Only,
+                    StreamedOutput::Staged(&mut draft),
+                )
+        });
+        decryption.expect("the document is decrypted");
+        assert_eq!(draft.length, long().len());
+        assert!(draft.last.ends_with(b"</d><e Id='x'>secret</e></r>"));
+        bounded(held, WORKSPACE);
+    }
+
+    /// The ciphertext of long content leaves the operation while the content is
+    /// read.
+    #[test]
+    fn long_content_is_encrypted_in_pieces() {
+        let _measured = MEASURED.lock().expect("no test failed before");
+        let mut document = Repeated::new("<r><d Id='x'>", UNIT, 11 * MIB, "</d></r>");
+        let mut draft = Counted::default();
+        let mut policy = EncryptionPolicy::default();
+        limited(&mut policy.resources);
+        let (encryption, held) = peak(|| {
+            EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes256Gcm)
+                .direct_key([7; 32])
+                .policy(policy)
+                .xml_backend(XmlBackend::Xmloxide)
+                .encrypt_streamed(
+                    StreamedInput::Once(&mut document),
+                    DocumentEncryptionOptions {
+                        element_id: Some("x"),
+                    },
+                    StreamedOutput::Staged(&mut draft),
+                )
+        });
+        encryption.expect("the document is encrypted");
+        assert!(draft.length > document.len() * 4 / 3);
+        bounded(held, WORKSPACE);
+    }
+
+    /// Content longer than an operation may hold whole is refused by default and
+    /// encrypted in the same memory once the policy allows its length.
+    #[test]
+    fn content_beyond_the_default_length_needs_a_raised_limit() {
+        let _measured = MEASURED.lock().expect("no test failed before");
+        let resident = ResourcePolicy::default().max_encryption_plaintext_bytes;
+        let mut document = Repeated::new("<r><d Id='x'>", UNIT, 13 * MIB, "</d></r>");
+        let content = document.unit.len() * document.count;
+        for (maximum, accepted) in [(resident, false), (content - 1, false), (content, true)] {
+            let mut policy = EncryptionPolicy::default();
+            limited(&mut policy.resources);
+            policy.resources.max_encryption_plaintext_bytes = maximum;
+            document.restart().expect("the document is made again");
+            let mut draft = Counted::default();
+            let (encryption, held) = peak(|| {
+                EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes256Gcm)
+                    .encryption_type(EncryptedDataType::Content)
+                    .direct_key([7; 32])
+                    .policy(policy)
+                    .xml_backend(XmlBackend::Xmloxide)
+                    .encrypt_streamed(
+                        StreamedInput::Once(&mut document),
+                        DocumentEncryptionOptions {
+                            element_id: Some("x"),
+                        },
+                        StreamedOutput::Staged(&mut draft),
+                    )
+            });
+            bounded(held, WORKSPACE);
+            if accepted {
+                encryption.expect("the policy allows the length");
+                assert!(draft.length > content * 4 / 3);
+            } else {
+                assert!(
+                    matches!(
+                        &encryption,
+                        Err(XmlEncError::Policy(PolicyViolation::ResourceLimitExceeded {
+                            maximum: limit, ..
+                        })) if *limit == maximum
+                    ),
+                    "{encryption:?}"
+                );
+            }
         }
     }
-}
 
-/// Content longer than an operation may hold whole is decrypted in the same
-/// memory when its ciphertext and plaintext are in files.
-#[test]
-fn stored_content_is_not_held() {
-    let _measured = MEASURED.lock().expect("no test failed before");
-    let mut document = Repeated::new("<r><d Id='x'>", UNIT, 13 * MIB, "</d></r>");
-    let content = document.unit.len() * document.count;
-    let mut policy = EncryptionPolicy::default();
-    policy.resources.max_encryption_plaintext_bytes = content;
-    let mut encrypted = Vec::new();
-    EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes256Gcm)
-        .encryption_type(EncryptedDataType::Content)
-        .direct_key([7; 32])
-        .policy(policy)
-        .xml_backend(XmlBackend::Xmloxide)
-        .encrypt_streamed(
-            StreamedInput::Once(&mut document),
-            DocumentEncryptionOptions {
-                element_id: Some("x"),
-            },
-            StreamedOutput::Staged(&mut encrypted),
-        )
-        .expect("the document is encrypted");
-
-    let [mut ciphertext, mut plaintext, mut rest] =
-        [(); 3].map(|()| tempfile::tempfile().expect("a temporary file"));
-    let key = SymmetricKeyDecryptor::new([7; 32]);
-    let mut policy = DecryptionPolicy::default();
-    limited(&mut policy.resources);
-    policy.resources.max_encryption_plaintext_bytes = content;
-    let mut draft = Counted::default();
-    let (decryption, held) = peak(|| {
-        DecryptContext::new(&key)
+    /// Content longer than an operation may hold whole is decrypted in the same
+    /// memory when its ciphertext and plaintext are in files.
+    #[test]
+    fn stored_content_is_not_held() {
+        let _measured = MEASURED.lock().expect("no test failed before");
+        let mut document = Repeated::new("<r><d Id='x'>", UNIT, 13 * MIB, "</d></r>");
+        let content = document.unit.len() * document.count;
+        let mut policy = EncryptionPolicy::default();
+        policy.resources.max_encryption_plaintext_bytes = content;
+        let mut encrypted = Vec::new();
+        EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes256Gcm)
+            .encryption_type(EncryptedDataType::Content)
+            .direct_key([7; 32])
             .policy(policy)
             .xml_backend(XmlBackend::Xmloxide)
-            .decrypt_streamed_with_storage(
-                StreamedInput::Once(&mut encrypted.as_slice()),
-                EncryptedDataSelection::Only,
-                StreamedOutput::Observed(&mut draft),
-                DecryptionStorage {
-                    ciphertext: &mut ciphertext,
-                    plaintext: &mut plaintext,
-                    rest: &mut rest,
-                    max_bytes: 64 * MIB as u64,
+            .encrypt_streamed(
+                StreamedInput::Once(&mut document),
+                DocumentEncryptionOptions {
+                    element_id: Some("x"),
                 },
+                StreamedOutput::Staged(&mut encrypted),
             )
-    });
-    decryption.expect("the policy allows the length");
-    assert_eq!(draft.length, document.len());
-    assert!(draft.last.ends_with(b"id est laborum.</row>\n</d></r>"));
-    bounded(held, WORKSPACE);
+            .expect("the document is encrypted");
+
+        let [mut ciphertext, mut plaintext, mut rest] =
+            [(); 3].map(|()| tempfile::tempfile().expect("a temporary file"));
+        let key = SymmetricKeyDecryptor::new([7; 32]);
+        let mut policy = DecryptionPolicy::default();
+        limited(&mut policy.resources);
+        policy.resources.max_encryption_plaintext_bytes = content;
+        let mut draft = Counted::default();
+        let (decryption, held) = peak(|| {
+            DecryptContext::new(&key)
+                .policy(policy)
+                .xml_backend(XmlBackend::Xmloxide)
+                .decrypt_streamed_with_storage(
+                    StreamedInput::Once(&mut encrypted.as_slice()),
+                    EncryptedDataSelection::Only,
+                    StreamedOutput::Observed(&mut draft),
+                    DecryptionStorage {
+                        ciphertext: &mut ciphertext,
+                        plaintext: &mut plaintext,
+                        rest: &mut rest,
+                    },
+                )
+        });
+        decryption.expect("the policy allows the length");
+        assert_eq!(draft.length, document.len());
+        assert!(draft.last.ends_with(b"id est laborum.</row>\n</d></r>"));
+        bounded(held, WORKSPACE);
+    }
 }
 
 /// A document of a gibibyte is signed and verified; the limit on the total

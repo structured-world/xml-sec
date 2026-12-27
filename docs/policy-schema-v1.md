@@ -296,7 +296,7 @@ raise a hard safety ceiling. Their complete names are grouped here for lookup:
 | Area | Fields |
 | --- | --- |
 | XML | `max_xml_nodes`, `max_xml_depth`, `max_xml_namespace_bindings`, `max_xml_document_bytes`, `max_xml_parse_work_bytes` |
-| Streamed XML | `max_streamed_document_bytes`, `max_streaming_work_bytes`, `max_streamed_markup_bytes`, `max_streamed_prefix_bytes`, `max_streamed_element_bytes` |
+| Streamed XML | `max_streamed_document_bytes`, `max_streaming_work_bytes`, `max_streamed_markup_bytes`, `max_streamed_prefix_bytes`, `max_streamed_element_bytes`, `max_decryption_storage_bytes` |
 | References | `max_references`, `max_signatures`, `max_transforms_per_reference`, `max_xml_base_components`, `max_xml_base_resolution_bytes`, `max_canonicalized_bytes` |
 | External bytes | `max_external_resource_bytes`, `max_external_resource_total_bytes` |
 | Streamed detached payloads | `max_detached_payload_bytes`, `max_detached_payload_total_bytes` |
@@ -328,6 +328,11 @@ be raised for documents read in one pass, up to the ceiling of
 `max_streamed_document_bytes` (1 TiB, less on 32-bit targets). It bounds the
 length of the content and reserves no memory. An operation that holds the
 plaintext whole refuses more than 12 MiB minus 32 bytes whatever the value.
+
+`max_decryption_storage_bytes` bounds what a decryption with storage keeps in
+the three stores of its caller together. It is 2 TiB in every base, less on
+32-bit targets, which holds any document that may be read: lower it to the room
+that the storage of a deployment has.
 
 ## Validity And Time
 

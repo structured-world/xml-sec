@@ -64,7 +64,7 @@ impl DecryptionStore for Shelf {
 }
 
 /// A store alone in its quota.
-fn store(shelf: &mut Shelf, maximum: u64) -> Store<'_> {
+fn store(shelf: &mut Shelf, maximum: usize) -> Store<'_> {
     Store {
         storage: shelf,
         quota: Rc::new(Quota {
@@ -81,7 +81,7 @@ fn written(
     piece: usize,
     work: &StreamingWork,
 ) -> Result<Sealed, StreamingError> {
-    let mut writer = RecordWriter::begin(store(shelf, u64::MAX), default_provider(), work)?;
+    let mut writer = RecordWriter::begin(store(shelf, usize::MAX), default_provider(), work)?;
     for piece in content.chunks(piece) {
         writer.push(piece)?;
     }
@@ -121,7 +121,10 @@ fn a_part_comes_back_as_it_was_written() {
                 );
             }
             let mut reading = sealed.reading(store(&mut shelf, 0));
+            let before = work.account().work_used();
             assert_eq!(read(&mut reading).expect("nothing changed"), content);
+            let taken = work.account().work_used() - before;
+            assert_eq!(taken as u64, sealed.reading_work(), "{length}");
             reading.restart();
             reading.next_piece().expect("nothing changed");
             reading.restart();
@@ -187,13 +190,17 @@ fn an_earlier_part_is_not_taken_for_this_one() {
 fn the_stores_share_a_limit() {
     let work = StreamingWork::new(PLENTY);
     let [mut one, mut two, mut three] = [(); 3].map(|()| Shelf::new(usize::MAX));
-    let full = (3 * TAG + 30) as u64;
-    let mut stores = Stores::of(DecryptionStorage {
+    let full = 3 * TAG + 30;
+    let storage = DecryptionStorage {
         ciphertext: &mut one,
         plaintext: &mut two,
         rest: &mut three,
-        max_bytes: full,
-    });
+    };
+    let resources = ResourcePolicy {
+        max_decryption_storage_bytes: full,
+        ..Default::default()
+    };
+    let mut stores = Stores::of(storage, &resources);
     let write = |store: Store<'_>, length: usize| {
         let mut writer = RecordWriter::begin(store, default_provider(), &work)?;
         writer.push(&content(length))?;
@@ -204,11 +211,17 @@ fn the_stores_share_a_limit() {
     for _ in 0..2 {
         write(stores.plaintext.within(), 10).expect("each time there is room");
         let error = write(stores.plaintext.within(), 11).expect_err("one byte too many");
-        assert!(
-            matches!(error, StreamingError::StorageLimit { maximum } if maximum == full),
-            "{error:?}"
-        );
+        assert!(full_at(&error, full), "{error:?}");
     }
+}
+
+/// Whether the stores hold the `limit` they may hold.
+fn full_at(error: &StreamingError, limit: usize) -> bool {
+    matches!(
+        error,
+        StreamingError::Policy(PolicyViolation::ResourceLimitExceeded { resource, maximum })
+            if *resource == "decryption storage bytes" && *maximum == limit
+    )
 }
 
 /// A part takes the work of the operation, which is refused as such whether
@@ -275,10 +288,8 @@ fn a_lent_part_keeps_why_it_failed() {
         let error = lent.write(&content(BLOCK_LENGTH));
         assert!(matches!(error, Err(ProviderError::LentStorage)));
     }
-    assert!(matches!(
-        lent.returned(),
-        Err(StreamingError::StorageLimit { maximum: 100 })
-    ));
+    let error = lent.returned().err().expect("it failed");
+    assert!(full_at(&error, 100), "{error:?}");
 }
 
 /// A store that fails is no store that was changed.

@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 use super::error::StreamingError;
 use super::storage::{DecryptionStorage, DecryptionStore};
 use crate::document::StreamingWork;
+use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
 use crate::provider::{CryptoProvider, PlaintextWorkspace, ProviderError, StoredCiphertext};
 
 /// How many bytes are encrypted at once, unless fewer are left.
@@ -21,8 +22,8 @@ const BLOCK_LENGTH: usize = BLOCK.get() as usize;
 
 /// What the stores of one operation hold.
 struct Quota {
-    maximum: u64,
-    held: Cell<[u64; 3]>,
+    maximum: usize,
+    held: Cell<[usize; 3]>,
 }
 
 /// One store and its share of the quota.
@@ -40,15 +41,14 @@ pub(crate) struct Stores<'s> {
 }
 
 impl<'s> Stores<'s> {
-    pub(crate) fn of(storage: DecryptionStorage<'s>) -> Self {
+    pub(crate) fn of(storage: DecryptionStorage<'s>, resources: &ResourcePolicy) -> Self {
         let DecryptionStorage {
             ciphertext,
             plaintext,
             rest,
-            max_bytes,
         } = storage;
         let quota = Rc::new(Quota {
-            maximum: max_bytes,
+            maximum: resources.max_decryption_storage_bytes,
             held: Cell::new([0; 3]),
         });
         let store = |storage, share| Store {
@@ -85,10 +85,14 @@ impl Store<'_> {
     fn take(&mut self, block: &[u8], tag: &Tag) -> Result<(), StreamingError> {
         let maximum = self.quota.maximum;
         let mut held = self.quota.held.get();
-        let more = (block.len() + tag.len()) as u64;
+        let more = block.len() + tag.len();
         // Together the shares never pass the maximum.
-        if more > maximum - held.iter().sum::<u64>() {
-            return Err(StreamingError::StorageLimit { maximum });
+        if more > maximum - held.iter().sum::<usize>() {
+            return Err(PolicyViolation::ResourceLimitExceeded {
+                resource: resource_name::DECRYPTION_STORAGE_BYTES,
+                maximum,
+            }
+            .into());
         }
         held[self.share] += more;
         self.quota.held.set(held);
@@ -181,6 +185,14 @@ impl Sealed {
         self.record.len()
     }
 
+    /// The work that one reading takes: for each block, of which an empty part
+    /// has one, what the reader of a record charges.
+    pub(crate) fn reading_work(&self) -> u64 {
+        let blocks = self.len().div_ceil(BLOCK.get().into()).max(1);
+        // No overflow: a part is no longer than what may be stored.
+        65 * blocks + 3 * self.len()
+    }
+
     /// Reads the part from `store`, to which it was written.
     pub(crate) fn reading<'r>(&'r self, store: Store<'r>) -> PartReading<'r> {
         let longest = usize::try_from(self.len()).map_or(BLOCK_LENGTH, |all| all.min(BLOCK_LENGTH));
@@ -203,6 +215,10 @@ pub(crate) struct StoredPart<'s> {
 impl StoredPart<'_> {
     pub(crate) fn len(&self) -> u64 {
         self.sealed.len()
+    }
+
+    pub(crate) fn reading_work(&self) -> u64 {
+        self.sealed.reading_work()
     }
 
     pub(crate) fn reading(&mut self) -> PartReading<'_> {

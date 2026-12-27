@@ -214,30 +214,20 @@ fn observed(
     }
 }
 
-/// Three stores, and how much they may hold.
+/// Three stores.
+#[derive(Default)]
 struct Storage {
     ciphertext: Cursor<Vec<u8>>,
     plaintext: Cursor<Vec<u8>>,
     rest: Cursor<Vec<u8>>,
-    max_bytes: u64,
 }
 
 impl Storage {
-    fn new(max_bytes: u64) -> Self {
-        Self {
-            ciphertext: Cursor::default(),
-            plaintext: Cursor::default(),
-            rest: Cursor::default(),
-            max_bytes,
-        }
-    }
-
     fn lend(&mut self) -> DecryptionStorage<'_> {
         DecryptionStorage {
             ciphertext: &mut self.ciphertext,
             plaintext: &mut self.plaintext,
             rest: &mut self.rest,
-            max_bytes: self.max_bytes,
         }
     }
 }
@@ -254,7 +244,7 @@ fn stored(
         StreamedInput::Once(&mut Bytes::new(document, piece)),
         selection,
         StreamedOutput::Observed(&mut written),
-        Storage::new(1 << 30).lend(),
+        Storage::default().lend(),
     );
     if outcome.is_err() {
         assert_eq!(written, b"", "a refused operation wrote something");
@@ -296,7 +286,7 @@ fn same_document(context: &DecryptContext<'_>, xml: &str, selection: Select<'_>)
                 StreamedInput::Once(&mut Bytes::new(xml.as_bytes(), piece)),
                 selection,
                 StreamedOutput::Edit,
-                Storage::new(1 << 30).lend(),
+                Storage::default().lend(),
             )
             .expect("the change is returned from storage");
         assert_eq!(applied(xml.as_bytes(), &decryption), expected.as_bytes());
@@ -558,6 +548,36 @@ fn an_element_stands_alone() {
     }
 }
 
+/// White space beside an element may be written as references, also when the
+/// text around the encrypted data joins it.
+#[test]
+fn referenced_white_space_stands_beside_an_element() {
+    let key = SymmetricKeyDecryptor::new(KEY);
+    for (before, after) in [
+        ("]", ""),
+        ("x]]", "]>"),
+        ("&#93;", "]"),
+        ("", ">"),
+        ("", ""),
+    ] {
+        for (plaintext, fits) in [
+            ("&#32;<c/>", true),
+            ("<c/>&#x20;&#10;", true),
+            ("&#9; <c/> &#13;", true),
+            ("&#65;<c/>", false),
+            ("<c/>&#32;&amp;", false),
+        ] {
+            let data = unchecked("Element", plaintext.as_bytes());
+            let xml = format!("<a>{before}{data}{after}</a>");
+            if fits {
+                same_as_whole(&key, &xml, Select::Only);
+            } else {
+                same_refusal(&key, &xml, Select::Only);
+            }
+        }
+    }
+}
+
 /// Octets that are no characters are no XML, also when a character is cut off
 /// at the end.
 #[test]
@@ -710,32 +730,129 @@ fn a_reference_to_other_elements_needs_the_tree() {
     ));
 }
 
+/// `data` with a reference in the place of its only `CipherValue`, and what
+/// that held.
+fn referring(data: &str, uri: &str, transforms: &str) -> (String, Vec<u8>) {
+    let start_tag = "<xenc:CipherValue>";
+    let end_tag = "</xenc:CipherValue>";
+    let start = data.find(start_tag).expect("a value");
+    let end = data.find(end_tag).expect("a value");
+    let referring = format!(
+        "{}<xenc:CipherReference URI=\"{uri}\">{transforms}</xenc:CipherReference>{}",
+        &data[..start],
+        &data[end + end_tag.len()..]
+    );
+    (referring, data[start + start_tag.len()..end].into())
+}
+
+fn base64_transform() -> String {
+    format!(
+        "<xenc:Transforms><ds:Transform xmlns:ds=\"{DS}\" Algorithm=\"{DS}base64\"/></xenc:Transforms>"
+    )
+}
+
+/// A policy that lets a ciphertext be a resource.
+fn external() -> DecryptionPolicy {
+    let mut policy = DecryptionPolicy::default();
+    policy.uris.references = UriTypeSet::ALL;
+    policy
+}
+
+/// The `CipherValue` of a key that follows the data is not taken for the
+/// ciphertext, which is a resource.
+#[test]
+fn a_key_after_a_referenced_ciphertext_keeps_its_value() {
+    let kek = KekDecryptor::new(KEK);
+    for (listed, info) in [(true, String::new()), (false, retrieval("#key"))] {
+        let (data, key) = detached(listed);
+        let (data, value) = referring(&data, "http://h/c", &base64_transform());
+        let data = with_key_info(&data, &info);
+        let resources: BTreeMap<String, Vec<u8>> = [("http://h/c".into(), value)].into();
+        let context = context(&kek, external()).external_resources(&resources);
+        for xml in [
+            format!("<a>{data}{key}</a>"),
+            format!("<a>{key}{data}</a>"),
+            format!("<a><b>{data}</b><b>{key}</b></a>"),
+        ] {
+            let expected = whole(&context, &xml, Select::Only).expect("the document decrypts");
+            let (written, _) = observed(&context, xml.as_bytes(), 7, Select::Only)
+                .unwrap_or_else(|error| panic!("{error}: {xml}"));
+            assert_eq!(String::from_utf8(written).expect("UTF-8"), expected);
+        }
+    }
+}
+
+/// The document that is made can be streamed under the same policy: its tags
+/// and its length are within the limits, also when the ciphertext, which is
+/// longer than the plaintext, did not count toward the length of the source.
+#[test]
+fn the_decrypted_document_is_held_to_the_limits_on_its_form() {
+    type Limit = fn(&mut DecryptionPolicy) -> &mut usize;
+    let key = SymmetricKeyDecryptor::new(KEY);
+    let utf16 = |text: &str| -> Vec<u8> {
+        std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    let content = format!("<c k='{}'/>é𝄞", "x".repeat(5000));
+    let data = encrypt(
+        &builder().encryption_type(EncryptedDataType::Content),
+        &content,
+    );
+    let (data, value) = referring(&data, "http://h/c", &base64_transform());
+    let resources: BTreeMap<String, Vec<u8>> = [("http://h/c".into(), value)].into();
+    let source = format!("<a>{data}</a>");
+    let expected = format!("<a>{content}</a>");
+    let markup: Limit = |policy| &mut policy.resources.max_streamed_markup_bytes;
+    let length: Limit = |policy| &mut policy.resources.max_streamed_document_bytes;
+    for (source, expected) in [
+        (source.clone().into_bytes(), expected.clone().into_bytes()),
+        (utf16(&source), utf16(&expected)),
+    ] {
+        let limits = [
+            (markup, content.len() - "é𝄞".len()),
+            (length, expected.len()),
+        ];
+        for (limit, least) in limits {
+            for (value, fits) in [(least, true), (least - 1, false)] {
+                let mut policy = external();
+                *limit(&mut policy) = value;
+                let limited = context(&key, policy).external_resources(&resources);
+                let made = observed(&limited, &source, 512, Select::Only);
+                let edited = limited.decrypt_streamed(
+                    StreamedInput::Once(&mut source.as_slice()),
+                    Select::Only,
+                    StreamedOutput::Edit,
+                );
+                if fits {
+                    assert_eq!(made.expect("the limit fits").0, expected);
+                    edited.expect("the limit fits");
+                    continue;
+                }
+                for error in [
+                    made.map(drop).expect_err("one byte too many"),
+                    edited.map(drop).expect_err("one byte too many"),
+                ] {
+                    assert!(matches!(error, XmlEncError::Policy(_)), "{error:?}");
+                }
+            }
+        }
+    }
+}
+
 /// The ciphertext may be a resource, as it is or in Base64; a part of the
 /// document may not.
 #[test]
 fn a_cipher_reference_to_a_resource_is_taken() {
     let data = encrypted("<x/>");
-    let start = data.find("<xenc:CipherValue>").expect("a value");
-    let end_tag = "</xenc:CipherValue>";
-    let end = data.find(end_tag).expect("a value");
-    let value = data[start + "<xenc:CipherValue>".len()..end].to_owned();
-    let referring = |uri: &str, transforms: &str| {
-        format!(
-            "<a>{}<xenc:CipherReference URI=\"{uri}\">{transforms}</xenc:CipherReference>{}</a>",
-            &data[..start],
-            &data[end + end_tag.len()..]
-        )
-    };
-    let base64 = format!(
-        "<xenc:Transforms><ds:Transform xmlns:ds=\"{DS}\" Algorithm=\"{DS}base64\"/></xenc:Transforms>"
-    );
-    let resources: BTreeMap<String, Vec<u8>> = [("http://h/c".into(), value.into_bytes())].into();
+    let base64 = base64_transform();
+    let (referred, value) = referring(&data, "http://h/c", &base64);
+    let resources: BTreeMap<String, Vec<u8>> = [("http://h/c".into(), value)].into();
     let key = SymmetricKeyDecryptor::new(KEY);
-    let mut policy = DecryptionPolicy::default();
-    policy.uris.references = UriTypeSet::ALL;
-    let context = context(&key, policy).external_resources(&resources);
+    let context = context(&key, external()).external_resources(&resources);
 
-    let xml = referring("http://h/c", &base64);
+    let xml = format!("<a>{referred}</a>");
     let expected = whole(&context, &xml, Select::Only).expect("the whole document decrypts");
     assert_eq!(expected, "<a><x/></a>");
     let (written, _) =
@@ -754,13 +871,10 @@ fn a_cipher_reference_to_a_resource_is_taken() {
             ),
         ),
     ] {
-        let error = observed(
-            &context,
-            referring(&uri, &transforms).as_bytes(),
-            7,
-            Select::Only,
-        )
-        .expect_err("the tree is needed");
+        let (referred, _) = referring(&data, &uri, &transforms);
+        let xml = format!("<a>{referred}</a>");
+        let error =
+            observed(&context, xml.as_bytes(), 7, Select::Only).expect_err("the tree is needed");
         assert!(
             matches!(
                 &error,

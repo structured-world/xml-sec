@@ -356,9 +356,9 @@ impl From<StreamingError> for SigningError {
             StreamingError::SourceChanged => Self::SourceChanged,
             StreamingError::SourceReadOnce { maximum } => Self::SourceReadOnce { maximum },
             #[cfg(feature = "xmlenc")]
-            StreamingError::Storage(_)
-            | StreamingError::StorageLimit { .. }
-            | StreamingError::StorageChanged => unreachable!("signing stores nothing"),
+            StreamingError::Storage(_) | StreamingError::StorageChanged => {
+                unreachable!("signing stores nothing")
+            }
             StreamingError::AnotherSignature
             | StreamingError::MissingSignature
             | StreamingError::SelectedNodeUnavailable { .. } => {

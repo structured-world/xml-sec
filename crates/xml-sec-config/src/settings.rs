@@ -200,7 +200,7 @@ macro_rules! resource_fields {
         max_detached_payload_bytes, max_detached_payload_total_bytes,
         max_encryption_plaintext_bytes, max_xml_document_bytes, max_xml_parse_work_bytes,
         max_streamed_document_bytes, max_streaming_work_bytes, max_streamed_markup_bytes,
-        max_streamed_prefix_bytes, max_streamed_element_bytes,
+        max_streamed_prefix_bytes, max_streamed_element_bytes, max_decryption_storage_bytes,
         max_encryption_recipients, max_encryption_references, max_encryption_metadata_bytes, max_key_candidates,
         max_x509_work, max_x509_workspace_bytes, max_key_import_kdf_work, max_key_import_kdf_memory_bytes,
         max_key_info_reference_depth, max_key_info_children, max_x509_data_children,
