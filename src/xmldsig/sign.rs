@@ -2171,7 +2171,7 @@ impl<'a> SignContext<'a> {
         Ok((audit, budgets.stored))
     }
 
-    fn sign_document_in_place<O: SignedOutput>(
+    fn sign_document_in_place<O: SignedOutput + Default>(
         &self,
         document: &mut XmlDocument,
         budgets: &mut SigningOperationBudgets,
@@ -2185,7 +2185,8 @@ impl<'a> SignContext<'a> {
             )
         })?;
         self.policy.resources.validate_key_candidates(1)?;
-        self.sign_template_at_index_with_budgets::<O>(document, target_signature, budgets, &[])
+        let output = O::default();
+        self.sign_template_at_index_with_budgets(document, target_signature, budgets, &[], &output)
     }
 
     /// The budgets of one operation, its chains admitting the caller
@@ -2989,7 +2990,11 @@ impl<'a> SignContext<'a> {
         signing_key: &dyn SigningKey,
         algorithm: SignatureAlgorithm,
         hmac_output_length_bits: Option<usize>,
-        (pending_digests, key_info): (&[(crate::NodeIdentity, String)], Option<&SplicedElement>),
+        (output, pending_digests, key_info): (
+            &O,
+            &mut Vec<(crate::NodeIdentity, String)>,
+            Option<&SplicedElement>,
+        ),
     ) -> Result<(usize, crate::NodeIdentity), SigningError> {
         let expected_signature_len = expected_signature_output_len(
             signing_key,
@@ -3027,7 +3032,7 @@ impl<'a> SignContext<'a> {
         // (references to an empty entity), so a replacement can also shrink
         // the document. The replaced ranges are disjoint, so the running total
         // never drops below what one replacement removes.
-        for (digest_value_node, digest) in pending_digests {
+        for (digest_value_node, digest) in &*pending_digests {
             let replaced =
                 document.projected_content_replacement_len(*digest_value_node, digest.len())?;
             projected_document_len = projected_document_len.checked_add(replaced).ok_or(
@@ -3058,6 +3063,18 @@ impl<'a> SignContext<'a> {
                 self.document_parse_settings(),
             )
             .map_err(map_owned_document_mutation_error)?;
+        output.admit_text(|| {
+            // Any Base64 text of the longest length the value can have.
+            let value = "A".repeat(encoded_signature_len);
+            pending_digests.push((signature_value_node, value));
+            let text = document.project_base64_commit(
+                pending_digests,
+                self.document_parse_settings(),
+                key_info,
+            );
+            pending_digests.pop();
+            text.map_err(map_owned_document_mutation_error)
+        })?;
         Ok((expected_signature_len, signature_value_node))
     }
 
@@ -3068,7 +3085,7 @@ impl<'a> SignContext<'a> {
         operation: &mut SigningExecution<'_>,
         (plan_nodes, pending_digests): (SigningPlanNodes, Vec<(crate::NodeIdentity, String)>),
         signing_key: &dyn SigningKey,
-        splice: Option<&DeferredSplice>,
+        (output, splice): (&O, Option<&DeferredSplice>),
     ) -> Result<O::Output, SigningError> {
         let key_info = splice.map(|splice| &splice.spliced);
         let insertions = splice.map_or(&[][..], |splice| splice.insertions.as_slice());
@@ -3077,7 +3094,7 @@ impl<'a> SignContext<'a> {
             .validate_xml_document_len(document.content_len())?;
         // The digest values are part of SignedInfo, so their lines are laid
         // out before it is canonicalized.
-        let pending_digests = match self.base64_line_size {
+        let mut pending_digests = match self.base64_line_size {
             Some(size) => pending_digests
                 .into_iter()
                 .map(|(node, value)| (node, wrap_base64(&value, size)))
@@ -3107,13 +3124,13 @@ impl<'a> SignContext<'a> {
                 Ok::<_, SigningError>(result)
             })?;
         self.policy.check_signature_algorithm(algorithm)?;
-        let (expected_signature_len, signature_value_node) = self.admit_signature_output::<O>(
+        let (expected_signature_len, signature_value_node) = self.admit_signature_output(
             document,
             target_signature,
             signing_key,
             algorithm,
             hmac_output_length_bits,
-            (&pending_digests, key_info),
+            (output, &mut pending_digests, key_info),
         )?;
         let signature_value = operation.run(plan_nodes.crypto, || {
             self.provider
@@ -3189,6 +3206,7 @@ impl<'a> SignContext<'a> {
         target_signature: usize,
         budgets: &mut SigningOperationBudgets,
         streamed: &[Option<StreamedDigest<'_>>],
+        output: &O,
     ) -> Result<(O::Output, crate::policy::PolicyAudit), SigningError> {
         let (signing_algorithm, canonicalization) =
             self.signing_template_algorithm(document, target_signature, &budgets.transforms)?;
@@ -3275,13 +3293,13 @@ impl<'a> SignContext<'a> {
         if let Some(output) = O::before_signature() {
             return Ok((output, operation.audit(self.identity.as_ref())));
         }
-        let output = self.finish_signing_template::<O>(
+        let output = self.finish_signing_template(
             document,
             target_signature,
             &mut operation,
             (plan_nodes, pending_digests),
             signing_key,
-            splice.as_ref(),
+            (output, splice.as_ref()),
         )?;
         Ok((output, operation.audit(self.identity.as_ref())))
     }
@@ -3428,7 +3446,7 @@ impl<'a> SignContext<'a> {
         )?)
     }
 
-    fn sign_document_with_builder_in_place<O: SignedOutput>(
+    fn sign_document_with_builder_in_place<O: SignedOutput + Default>(
         &self,
         document: &mut XmlDocument,
         builder: &SignatureBuilder,
@@ -3482,7 +3500,8 @@ impl<'a> SignContext<'a> {
                 })?;
             signature_index(view.document(), appended).map_err(SigningError::from)
         })?;
-        self.sign_template_at_index_with_budgets::<O>(document, target_signature, budgets, &[])
+        let output = O::default();
+        self.sign_template_at_index_with_budgets(document, target_signature, budgets, &[], &output)
     }
 }
 
@@ -3505,6 +3524,16 @@ trait SignedOutput {
         resources.validate_xml_document_len(length)
     }
 
+    /// Whether the signed document is within the limits that depend on its
+    /// text, asked before the key is used. `project` renders that text with
+    /// another signature value, at least as long as the real one.
+    fn admit_text(
+        &self,
+        _project: impl FnOnce() -> Result<String, SigningError>,
+    ) -> Result<(), SigningError> {
+        Ok(())
+    }
+
     /// Apply the final base64 values to `document` under the mutation node.
     fn finish(
         context: &SignContext<'_>,
@@ -3518,6 +3547,7 @@ trait SignedOutput {
 
 /// Stop once every reference digest is computed: nothing is signed, and the
 /// caller rolls the staged generation back.
+#[derive(Default)]
 struct ReferencesOnly;
 
 impl SignedOutput for ReferencesOnly {
@@ -3541,6 +3571,7 @@ impl SignedOutput for ReferencesOnly {
 }
 
 /// Commit a validated generation to the caller's retained document.
+#[derive(Default)]
 struct CommitDocument;
 
 impl SignedOutput for CommitDocument {
@@ -3583,6 +3614,7 @@ impl SignedOutput for CommitDocument {
 }
 
 /// Return the serialization of the final generation; the working document is discarded.
+#[derive(Default)]
 struct SerializeText;
 
 impl SignedOutput for SerializeText {

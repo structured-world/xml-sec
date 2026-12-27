@@ -1,9 +1,9 @@
 //! What stays the same for all readings of one operation.
 
 use alloc::string::String;
-
 #[cfg(feature = "xmldsig-sign")]
-use super::StreamedEdit;
+use core::ops::Range;
+
 use super::characters::{StreamedText, too_long_markup};
 use super::error::StreamingError;
 use super::walk::Stop;
@@ -119,12 +119,16 @@ impl<'s> Operation<'s> {
         }
     }
 
-    /// Whether the document that `edit` makes is one that may be streamed.
-    /// Its length is known once its replacement is encoded.
+    /// Whether a document of `source_length` bytes may be streamed once
+    /// `replacement` bytes in its encoding are in the place of `replaced`.
     #[cfg(feature = "xmldsig-sign")]
-    pub(crate) fn admit_edited(&self, edit: &StreamedEdit) -> Result<(), PolicyViolation> {
-        let replaced = edit.range.end - edit.range.start;
-        let length = edit.source_length - replaced + edit.replacement.len() as u64;
+    pub(crate) fn admit_edited(
+        &self,
+        source_length: u64,
+        replaced: &Range<u64>,
+        replacement: u64,
+    ) -> Result<(), PolicyViolation> {
+        let length = source_length - (replaced.end - replaced.start) + replacement;
         let maximum = self.resources.max_streamed_document_bytes;
         if length > maximum as u64 {
             return Err(PolicyViolation::ResourceLimit {

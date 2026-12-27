@@ -19,11 +19,11 @@ use xml_sec::policy::{
 };
 use xml_sec::xmldsig::{
     DigestAlgorithm, DocumentSink, DocumentSource, DsigError, DsigStatus, HmacSigningKey,
-    HmacVerificationKey, ManifestBuilder, NotStreamable, ObjectBuilder, ObjectContent,
-    ReferenceBuilder, RereadableSource, SignContext, SignatureAlgorithm, SignatureBuilder,
-    SigningError, SigningKey, SigningKeyError, SigningPublicKeyInfo, SinkError, SourceError,
-    StreamedEdit, StreamedInput, StreamedOutput, StreamedSigning, Transform, UriTypeSet,
-    VerifyContext,
+    HmacVerificationKey, KeyInfoWriteError, KeyInfoWriter, ManifestBuilder, NotStreamable,
+    ObjectBuilder, ObjectContent, ReferenceBuilder, RereadableSource, SignContext,
+    SignatureAlgorithm, SignatureBuilder, SigningError, SigningKey, SigningKeyError,
+    SigningPublicKeyInfo, SinkError, SourceError, StreamedEdit, StreamedInput, StreamedOutput,
+    StreamedSigning, Transform, UriTypeSet, VerifyContext,
 };
 
 const SECRET: [u8; 32] = [0x5a; 32];
@@ -723,6 +723,46 @@ fn a_draft_holds_what_follows_the_signature() {
     }
 }
 
+/// The work limit covers the second reading before the key is used: the draft
+/// is not left with a signature and without what follows it.
+#[test]
+fn the_work_of_a_second_reading_is_admitted_before_the_key_is_used() {
+    let xml = long(10, 100_000);
+    let sign = |work| {
+        let mut limited = policy();
+        limited.resources.max_streamed_prefix_bytes = 0;
+        limited.resources.max_streaming_work_bytes = work;
+        limited.xml.streaming_source_replay = StreamingSourceReplay::AllowOnce;
+        let key = Counting::new();
+        let mut source = Bytes::new(xml.as_bytes(), usize::MAX);
+        let mut draft = Vec::new();
+        let outcome = with_context(&key, limited, Some("p"), |context| {
+            context.sign_streamed(
+                StreamedInput::Rereadable(&mut source),
+                &enveloped(),
+                StreamedOutput::Staged(&mut draft),
+            )
+        });
+        (outcome, key.uses(), source.restarts, draft)
+    };
+    let exact = least(policy().resources.max_streaming_work_bytes, |work| {
+        sign(work).0.is_ok()
+    });
+    let (outcome, uses, restarts, draft) = sign(exact);
+    assert!(outcome.expect("the work suffices").reread);
+    assert_eq!((uses, restarts), (1, 1));
+    verify(&String::from_utf8(draft).expect("UTF-8"));
+
+    // Less by up to the whole second reading: the first one succeeds.
+    for missing in [1, xml.len()] {
+        let (outcome, uses, restarts, draft) = sign(exact - missing);
+        let error = outcome.expect_err("the work does not suffice");
+        assert!(matches!(error, SigningError::Policy(_)), "{error:?}");
+        assert_eq!((uses, restarts), (0, 0), "{missing} missing");
+        assert!(xml.as_bytes().starts_with(&draft), "{missing} missing");
+    }
+}
+
 /// A source with other bytes at its second reading gives no signed document,
 /// even if only a comment before the signature differs.
 #[test]
@@ -1026,6 +1066,7 @@ fn a_signature_is_held_to_the_limits_on_its_form() {
                     matches!(refused.error, SigningError::Policy(_)),
                     "{output:?}, {name} of {xml}: {refused:?}"
                 );
+                assert_eq!(refused.key_uses, 0, "{output:?}, {name} of {xml}");
                 match output {
                     // A draft may have the beginning of the document already.
                     Output::Staged => assert!(
@@ -1043,6 +1084,65 @@ fn a_signature_is_held_to_the_limits_on_its_form() {
     assert!(unequal.is_empty(), "signs, verifies: {unequal:?}");
 }
 
+/// The tags that a writer puts into `KeyInfo` are held to the limits too,
+/// before the key is used.
+#[test]
+fn key_information_is_held_to_the_limits_on_its_form() {
+    struct Writer(String);
+
+    impl KeyInfoWriter for Writer {
+        fn write_key_info(&self, _: &dyn SigningKey) -> Result<String, KeyInfoWriteError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let tag = format!("<k:n xmlns:k='u:k' a='{}'>", "x".repeat(1000));
+    let writer = Writer(format!("{tag}\u{444}</k:n>"));
+    let builder = enveloped().key_info(true);
+    let sign = |policy| {
+        let key = Counting::new();
+        let mut source: &[u8] = b"<r/>";
+        let mut written = Vec::new();
+        let outcome = with_context(&key, policy, None, |context| {
+            context.key_info_writer(&writer).sign_streamed(
+                StreamedInput::Once(&mut source),
+                &builder,
+                StreamedOutput::Observed(&mut written),
+            )
+        });
+        (outcome, key.uses(), written)
+    };
+    let (outcome, uses, signed) = sign(policy());
+    outcome.expect("no limit is reached");
+    assert_eq!(uses, 1);
+
+    let verified = least(policy().resources.max_streamed_markup_bytes, |value| {
+        let status = verified_within(&signed, |resources| {
+            resources.max_streamed_markup_bytes = value;
+        });
+        matches!(status, Ok(DsigStatus::Valid))
+    });
+    assert!(verified >= tag.len(), "the longest tag is that of KeyInfo");
+    for (markup, document, fits) in [
+        (verified, signed.len(), true),
+        (verified - 1, signed.len(), false),
+        (verified, signed.len() - 1, false),
+    ] {
+        let mut limited = policy();
+        limited.resources.max_streamed_markup_bytes = markup;
+        limited.resources.max_streamed_document_bytes = document;
+        let (outcome, uses, written) = sign(limited);
+        if fits {
+            outcome.expect("both limits are exact");
+            assert_eq!((uses, written), (1, signed.clone()));
+        } else {
+            let error = outcome.expect_err("a limit is reached");
+            assert!(matches!(error, SigningError::Policy(_)), "{error:?}");
+            assert_eq!((uses, written.len()), (0, 0));
+        }
+    }
+}
+
 /// The limit on a streamed document admits the signed one, in the bytes of its
 /// encoding: nothing is written or returned that a verifier with the same
 /// limit refuses.
@@ -1055,14 +1155,17 @@ fn a_signed_document_fits_the_limit_of_its_verifier() {
             .flat_map(u16::to_le_bytes)
             .collect()
     };
-    for document in [
-        b"<r>content</r>".to_vec(),
-        b"<r/>".to_vec(),
-        utf16("<r>content</r>"),
-        utf16("<r/>"),
+    for (document, builder) in [
+        (b"<r>content</r>".to_vec(), enveloped()),
+        (b"<r/>".to_vec(), enveloped()),
+        (utf16("<r>content</r>"), enveloped()),
+        (utf16("<r/>"), enveloped()),
+        // The end tags that the values get take fewer bytes than twice their
+        // UTF-8 length.
+        (utf16("<r/>"), enveloped().ns_prefix("\u{444}")),
     ] {
         let (signed, _) =
-            observed(&document, &enveloped(), policy(), None).expect("no limit is reached");
+            observed(&document, &builder, policy(), None).expect("no limit is reached");
         let exact = signed.len();
         let status = verified_within(&signed, |resources| {
             resources.max_streamed_document_bytes = exact;
@@ -1081,7 +1184,7 @@ fn a_signed_document_fits_the_limit_of_its_verifier() {
             ] {
                 let mut source = document.as_slice();
                 let outcome = with_context(&key, limited.clone(), None, |context| {
-                    context.sign_streamed(StreamedInput::Once(&mut source), &enveloped(), output)
+                    context.sign_streamed(StreamedInput::Once(&mut source), &builder, output)
                 });
                 match outcome {
                     Ok(signing) => {
@@ -1100,6 +1203,7 @@ fn a_signed_document_fits_the_limit_of_its_verifier() {
                 }
             }
             assert_eq!(whole == signed, fits);
+            assert_eq!(key.uses(), if fits { 3 } else { 0 });
             if !fits {
                 assert!(whole.is_empty(), "an observed sink got nothing");
             }

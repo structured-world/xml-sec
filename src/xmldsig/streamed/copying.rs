@@ -120,6 +120,11 @@ impl<'s> Copying<'s> {
         Ok(())
     }
 
+    /// Whether the source has to be read again to [`finish`](Self::finish).
+    pub(crate) fn rereads(&self) -> bool {
+        self.dropped
+    }
+
     /// Writes what is held with `replacement` in the place of `range`, which
     /// starts at the place kept from. Returns the sink if the bytes from the
     /// end of `range` on are not held.

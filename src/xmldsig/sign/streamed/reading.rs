@@ -54,15 +54,19 @@ pub(super) fn sign<'s>(
         let root = view.document().root_element();
         signature_index(view.document(), held_signature(root, place.around))
     })?;
-    let (signed, policy) = ctx.sign_template_at_index_with_budgets::<SmallDocument>(
+    let output = SmallDocument {
+        operation: &operation,
+        read: &read,
+        place: &place,
+    };
+    let (signed, policy) = ctx.sign_template_at_index_with_budgets(
         &mut document,
         signature,
         &mut budgets,
         &covered.digests,
+        &output,
     )?;
-    let signature = &signed[place.before.len()..signed.len() - place.after.len()];
-    // An end tag that is added is no longer than the empty tag it replaces.
-    operation.admit_markup(signature)?;
+    let signature = signature_in(&signed, &place);
     let replacement = match &place.unclosed {
         Some(end_tag) => read.decoder.encode(&format!(">{signature}{end_tag}")),
         None => read.decoder.encode(signature),
@@ -74,7 +78,6 @@ pub(super) fn sign<'s>(
         source_length: read.length,
         source_digest: read.digest,
     };
-    operation.admit_edited(&edit)?;
     let reread = write(&operation, read.copying, read.input, &edit)?;
     Ok(StreamedSigning {
         policy,
@@ -271,16 +274,53 @@ fn small_document(
     Ok(operation.held_document(xml, &budgets.transforms)?)
 }
 
+/// The signature in the text of the small document.
+fn signature_in<'d>(document: &'d str, place: &InsertionPlace) -> &'d str {
+    &document[place.before.len()..document.len() - place.after.len()]
+}
+
 /// Return the serialization of the signed small document, which is a security
 /// element that a streaming operation holds whole.
-struct SmallDocument;
+struct SmallDocument<'o, 's> {
+    operation: &'o Operation<'s>,
+    read: &'o ReadDocument<'s>,
+    place: &'o InsertionPlace,
+}
 
-impl SignedOutput for SmallDocument {
+impl SignedOutput for SmallDocument<'_, '_> {
     type Output = String;
 
     fn admit_length(resources: &ResourcePolicy, length: usize) -> Result<(), PolicyViolation> {
         SerializeText::admit_length(resources, length)?;
         admit_enclosed(resources.max_streamed_element_bytes, length)
+    }
+
+    /// Decides every limit on the document that the signature goes into, and
+    /// on the work left to write it: only its source and its sink can fail
+    /// once the key was used.
+    fn admit_text(
+        &self,
+        project: impl FnOnce() -> Result<String, SigningError>,
+    ) -> Result<(), SigningError> {
+        let Self {
+            operation,
+            read,
+            place,
+        } = self;
+        let signed = project()?;
+        let signature = signature_in(&signed, place);
+        // An end tag that is added is no longer than the empty tag it replaces.
+        operation.admit_markup(signature)?;
+        let (_, units) = read.decoder.layout().expect("the document was read");
+        let added = match &place.unclosed {
+            Some(end_tag) => units.width(">") + units.width(signature) + units.width(end_tag),
+            None => units.width(signature),
+        };
+        operation.admit_edited(read.length, &place.bytes, added)?;
+        if read.copying.as_ref().is_some_and(Copying::rereads) {
+            operation.work().admit(read.length)?;
+        }
+        Ok(())
     }
 
     fn finish(

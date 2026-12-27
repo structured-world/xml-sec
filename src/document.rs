@@ -273,6 +273,21 @@ impl StreamingWork {
         remaining.set(left);
         Ok(())
     }
+
+    /// Whether `work` is left, which is not taken. For what may not start
+    /// unless it can end.
+    #[cfg(all(feature = "xmldsig-sign", feature = "xml-backend-xmloxide"))]
+    pub(crate) fn admit(&self, work: u64) -> Result<(), crate::policy::PolicyViolation> {
+        match &self.remaining {
+            Some(remaining) if work > remaining.get() as u64 => {
+                Err(crate::policy::PolicyViolation::ResourceLimitExceeded {
+                    resource: crate::policy::resource_name::STREAMING_WORK_BYTES,
+                    maximum: self.maximum,
+                })
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Monotonic parser-work allowance shared by one XML Security operation.

@@ -24,11 +24,15 @@ impl SignContext<'_> {
     ///
     /// The limits on the form of a document (its length, its depth, its
     /// namespaces, one markup construct and one security element) are asked of
-    /// the signed document before any of it is handed over, so a streaming
-    /// verifier with the same limits reads it. `max_streaming_work_bytes` and
-    /// `max_streamed_prefix_bytes` bound what one operation does and holds. A
-    /// verifier does and holds other amounts, which also depend on whether its
-    /// source can be read again, so signing does not predict them.
+    /// the signed document before the key is used, so a streaming verifier with
+    /// the same limits reads what is handed over. An ECDSA value written as
+    /// DER counts with the longest encoding it may have. The work left also
+    /// has to suffice for a second reading of the source by then.
+    ///
+    /// `max_streaming_work_bytes` and `max_streamed_prefix_bytes` bound what
+    /// one operation does and holds. A verifier does and holds other amounts,
+    /// which also depend on whether its source can be read again, so signing
+    /// does not predict them.
     ///
     /// The document is read to its end before the key is used, and the key is
     /// used once. A `Reference` may select the document, an element by ID, or
