@@ -1,7 +1,13 @@
 //! Digests parts of a document while it is read, without its tree.
 
 #[cfg(feature = "xml-backend-xmloxide")]
-pub(crate) mod characters;
+mod characters;
+#[cfg(feature = "xml-backend-xmloxide")]
+pub(crate) mod error;
+#[cfg(feature = "xml-backend-xmloxide")]
+pub(crate) mod operation;
+#[cfg(feature = "xml-backend-xmloxide")]
+pub(crate) mod part;
 #[cfg(feature = "xml-backend-xmloxide")]
 pub(crate) mod prologue;
 mod source;

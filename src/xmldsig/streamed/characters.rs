@@ -3,12 +3,13 @@
 
 use alloc::{string::String, vec, vec::Vec};
 
+use super::error::StreamingError;
 use super::{NotStreamable, StreamedInput};
 use crate::document::{StreamingWork, XmlDocumentError};
 use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
 use crate::provider::CryptoProvider;
 use crate::xml::stream::{Characters, Decoder, Refusal, Units};
-use crate::xmldsig::{DigestAlgorithm, DigestOutput, DsigError, IncrementalDigest};
+use crate::xmldsig::{DigestAlgorithm, DigestOutput, IncrementalDigest};
 
 /// How many bytes of the document are taken at once.
 const WINDOW: usize = 32 * 1024;
@@ -40,7 +41,7 @@ impl<'s> StreamedText<'s> {
         resources: &ResourcePolicy,
         work: StreamingWork,
         hold: bool,
-    ) -> Result<Self, DsigError> {
+    ) -> Result<Self, StreamingError> {
         Ok(Self {
             input,
             decoder: Decoder::new(resources.max_streamed_markup_bytes),
@@ -79,7 +80,7 @@ impl<'s> StreamedText<'s> {
 
     /// The digest of the document and its source. Bytes not read yet are read
     /// for the digest only.
-    pub(crate) fn finish(mut self) -> Result<(DigestOutput, StreamedInput<'s>), DsigError> {
+    pub(crate) fn finish(mut self) -> Result<(DigestOutput, StreamedInput<'s>), StreamingError> {
         while !self.ended {
             self.take()?;
         }
@@ -88,17 +89,17 @@ impl<'s> StreamedText<'s> {
 
     /// Takes the next bytes of the source into the digest and returns how
     /// many of the buffer they are.
-    fn take(&mut self) -> Result<usize, DsigError> {
+    fn take(&mut self) -> Result<usize, StreamingError> {
         let mut filled = 0;
         while filled < self.buffer.len() {
             let rest = &mut self.buffer[filled..];
-            let count = self.input.read(rest).map_err(DsigError::Source)?;
+            let count = self.input.read(rest).map_err(StreamingError::Source)?;
             if count == 0 {
                 self.ended = true;
                 break;
             }
             if count > rest.len() {
-                return Err(DsigError::Source(
+                return Err(StreamingError::Source(
                     "the source reported more bytes than it was asked for".into(),
                 ));
             }
@@ -119,7 +120,7 @@ impl<'s> StreamedText<'s> {
         Ok(filled)
     }
 
-    fn read_on(&mut self, text: &mut String) -> Result<bool, DsigError> {
+    fn read_on(&mut self, text: &mut String) -> Result<bool, StreamingError> {
         let filled = self.take()?;
         self.work.charge(filled)?;
         let start = text.len();
@@ -134,9 +135,9 @@ impl<'s> StreamedText<'s> {
         Ok(self.ended)
     }
 
-    fn refused(&self, refusal: Refusal) -> DsigError {
+    fn refused(&self, refusal: Refusal) -> StreamingError {
         match refusal {
-            Refusal::Input(error) => XmlDocumentError::Encoding(error).into(),
+            Refusal::Input(error) => StreamingError::Document(XmlDocumentError::Encoding(error)),
             Refusal::Encoding(name) => NotStreamable::Encoding(name).into(),
             Refusal::Declaration => too_long_markup(self.max_markup),
         }
@@ -144,7 +145,7 @@ impl<'s> StreamedText<'s> {
 }
 
 /// A construct longer than the policy lets a streaming operation hold.
-pub(crate) fn too_long_markup(maximum: usize) -> DsigError {
+pub(crate) fn too_long_markup(maximum: usize) -> StreamingError {
     PolicyViolation::ResourceLimitExceeded {
         resource: resource_name::STREAMED_MARKUP_BYTES,
         maximum,
@@ -153,9 +154,9 @@ pub(crate) fn too_long_markup(maximum: usize) -> DsigError {
 }
 
 impl Characters for StreamedText<'_> {
-    type Error = DsigError;
+    type Error = StreamingError;
 
-    fn more(&mut self, text: &mut String) -> Result<bool, DsigError> {
+    fn more(&mut self, text: &mut String) -> Result<bool, StreamingError> {
         let (Some(passed), Some(held)) = (self.again, &self.held) else {
             return self.read_on(text);
         };

@@ -2515,28 +2515,37 @@ impl ReferenceProcessingError {
 
     /// This Reference's own outcome, `None` if the error is terminal.
     fn reference_failure(&self, ref_index: usize) -> Option<FailureReason> {
-        if self.exhausts_operation() {
-            return None;
-        }
         match self {
             Self::SharedExecution(_) | Self::Provider(_) => None,
-            Self::Policy(_)
-            | Self::UriDereference(TransformError::Policy(_))
-            | Self::Transform(TransformError::Policy(_)) => {
-                Some(FailureReason::ReferencePolicyViolation { ref_index })
-            }
-            // A resource the caller's source lacks, the Reference's own or a
-            // stylesheet module of its transforms, is unavailable to it alone.
-            Self::UriDereference(TransformError::ExternalResourceUnavailable(_))
-            | Self::Transform(TransformError::ExternalResourceUnavailable(_)) => {
-                Some(FailureReason::ReferenceUnavailable { ref_index })
-            }
+            Self::Policy(violation) => policy_failure(violation, ref_index),
             Self::MissingUri => Some(FailureReason::ReferenceProcessingFailure { ref_index }),
             Self::UriDereference(error) | Self::Transform(error) => {
-                is_reference_local_transform_error(error)
-                    .then_some(FailureReason::ReferenceProcessingFailure { ref_index })
+                transform_failure(error, ref_index)
             }
         }
+    }
+}
+
+/// The outcome `violation` gives one Reference, `None` if it is terminal.
+fn policy_failure(
+    violation: &crate::policy::PolicyViolation,
+    ref_index: usize,
+) -> Option<FailureReason> {
+    (!exhausts_operation(violation))
+        .then_some(FailureReason::ReferencePolicyViolation { ref_index })
+}
+
+/// The outcome `error` gives one Reference, `None` if it is terminal.
+fn transform_failure(error: &TransformError, ref_index: usize) -> Option<FailureReason> {
+    match error {
+        TransformError::Policy(violation) => policy_failure(violation, ref_index),
+        // A resource the caller's source lacks, the Reference's own or a
+        // stylesheet module of its transforms, is unavailable to it alone.
+        TransformError::ExternalResourceUnavailable(_) => {
+            Some(FailureReason::ReferenceUnavailable { ref_index })
+        }
+        error => is_reference_local_transform_error(error)
+            .then_some(FailureReason::ReferenceProcessingFailure { ref_index }),
     }
 }
 

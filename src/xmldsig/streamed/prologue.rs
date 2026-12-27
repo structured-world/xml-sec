@@ -4,6 +4,7 @@ use alloc::{string::String, vec::Vec};
 
 use super::StreamedElement;
 use super::characters::StreamedText;
+use super::error::StreamingError;
 use super::walk::{
     Occurrence, Positions, Selected, Stop, check_declarations, ids, is_manifest, is_signature,
 };
@@ -11,7 +12,6 @@ use crate::collections::Map;
 use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
 use crate::xml::IdAttributeRegistration;
 use crate::xml::stream::{Characters as _, Element, Event, EventReader, Failure, Item, Units};
-use crate::xmldsig::DsigError;
 
 /// Which signature of the document is wanted.
 #[derive(Clone, Copy)]
@@ -137,7 +137,7 @@ impl<'s> Prologue<'s> {
         wanted: Wanted<'_>,
         registrations: &[IdAttributeRegistration],
         resources: &ResourcePolicy,
-    ) -> Result<Self, Stop<DsigError>> {
+    ) -> Result<Self, Stop<StreamingError>> {
         let mut scan = Scan {
             wanted,
             registrations,
@@ -201,7 +201,7 @@ impl<'s> Prologue<'s> {
     }
 }
 
-fn from_scan(error: DsigError) -> Stop<DsigError> {
+fn from_scan(error: StreamingError) -> Stop<StreamingError> {
     Stop::Reading(Failure::Characters(error))
 }
 
@@ -211,7 +211,7 @@ impl Scan<'_> {
         &mut self,
         reader: &EventReader<StreamedText<'_>>,
         item: Item,
-    ) -> Result<Option<Signature>, Stop<DsigError>> {
+    ) -> Result<Option<Signature>, Stop<StreamingError>> {
         match item.event {
             Event::Start(ref element) => {
                 check_declarations(element).map_err(Stop::Namespace)?;
@@ -257,7 +257,7 @@ impl Scan<'_> {
     }
 
     /// Takes note of an element whose start tag `item` is.
-    fn start(&mut self, element: &Element, item: &Item) -> Result<(), Stop<DsigError>> {
+    fn start(&mut self, element: &Element, item: &Item) -> Result<(), Stop<StreamingError>> {
         let depth = self.open.len();
         let is_signature = is_signature(element);
         if is_signature && self.signature.is_some() && matches!(self.wanted, Wanted::Only) {
@@ -301,7 +301,7 @@ impl Scan<'_> {
     }
 
     /// Adds `text` to the small document.
-    fn hold(&mut self, text: &str) -> Result<(), Stop<DsigError>> {
+    fn hold(&mut self, text: &str) -> Result<(), Stop<StreamingError>> {
         if text.len() > self.max_element - self.document.len() {
             return Err(from_scan(
                 PolicyViolation::ResourceLimit {
@@ -317,14 +317,12 @@ impl Scan<'_> {
     }
 
     /// Why a whole document held no signature to verify.
-    fn missing(&self) -> DsigError {
+    fn missing(&self) -> StreamingError {
         match self.wanted {
             Wanted::FirstUnder(id) if self.met != Occurrence::One => {
-                DsigError::SelectedNodeUnavailable { id: id.into() }
+                StreamingError::SelectedNodeUnavailable { id: id.into() }
             }
-            _ => DsigError::MissingElement {
-                element: "Signature",
-            },
+            _ => StreamingError::MissingSignature,
         }
     }
 }
