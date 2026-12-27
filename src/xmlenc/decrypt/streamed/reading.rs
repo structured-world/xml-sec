@@ -69,7 +69,7 @@ pub(super) fn decrypt<'s>(
     let read = scanned.read;
     let edit = StreamedEdit {
         range: scanned.element.bytes.clone(),
-        replacement: read.decoder.encode(&plaintext),
+        replacement: read.decoder.encode(&plaintext).into_owned(),
         source_length: read.length,
         source_digest: read.digest,
     };

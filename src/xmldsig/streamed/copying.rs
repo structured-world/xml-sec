@@ -16,6 +16,9 @@ pub(crate) struct Copying<'s> {
     observed: bool,
     /// The bytes before the replaced range, if they are not written yet.
     before: Vec<u8>,
+    /// What replaces the range, as far as it is known and not written yet.
+    #[cfg(feature = "xmlenc")]
+    replacement: Vec<u8>,
     /// The bytes read and neither written nor replaced.
     held: Vec<u8>,
     /// Where `held` starts in the document.
@@ -59,6 +62,8 @@ impl<'s> Copying<'s> {
             sink,
             observed: true,
             before: Vec::new(),
+            #[cfg(feature = "xmlenc")]
+            replacement: Vec::new(),
             held: Vec::new(),
             start: 0,
             replaced: Replaced::NotMet,
@@ -124,6 +129,18 @@ impl<'s> Copying<'s> {
         self.check(self.before.len())
     }
 
+    /// Puts `bytes` next in the place of the range, which was started.
+    #[cfg(feature = "xmlenc")]
+    pub(super) fn replace_with(&mut self, bytes: &[u8]) -> Result<(), StreamingError> {
+        debug_assert!(self.replaced == Replaced::Started, "the range was started");
+        if !self.observed {
+            return write(self.sink, bytes);
+        }
+        self.holds_replaced(bytes.len())?;
+        self.replacement.extend_from_slice(bytes);
+        Ok(())
+    }
+
     /// The replaced range ends at `end`, which was not passed yet.
     pub(super) fn replaced_to(&mut self, end: u64, rereadable: bool) -> Result<(), StreamingError> {
         debug_assert!(self.replaced == Replaced::Started, "the range was started");
@@ -182,14 +199,16 @@ impl<'s> Copying<'s> {
     }
 
     /// Writes what is held with `replacement` in the place of the replaced
-    /// range. Returns the sink if the bytes that follow it are not held.
+    /// range, after what was put there. Returns the sink if the bytes that follow it are not held.
     pub(super) fn finish(
         self,
         replacement: &[u8],
     ) -> Result<Option<&'s mut dyn DocumentSink>, StreamingError> {
-        for bytes in [&self.before, replacement, &self.held] {
-            write(self.sink, bytes)?;
-        }
+        write(self.sink, &self.before)?;
+        #[cfg(feature = "xmlenc")]
+        write(self.sink, &self.replacement)?;
+        write(self.sink, replacement)?;
+        write(self.sink, &self.held)?;
         Ok((self.replaced == Replaced::Dropped).then_some(self.sink))
     }
 }

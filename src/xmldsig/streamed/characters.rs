@@ -1,6 +1,8 @@
 //! The characters of a document as its bytes arrive, digested on the way and
 //! held from the start for as long as a signature may still need them.
 
+#[cfg(feature = "xmlenc")]
+use alloc::borrow::Cow;
 use alloc::{string::String, vec, vec::Vec};
 
 #[cfg(feature = "xmldsig-sign")]
@@ -59,6 +61,20 @@ impl<'s> StreamedText<'s> {
     pub(crate) fn copied(mut self, copying: Option<Copying<'s>>) -> Self {
         self.copying = copying;
         self
+    }
+
+    /// Puts `bytes` next in the place of the replaced range of the copy.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) fn replace_with(&mut self, bytes: &[u8]) -> Result<(), StreamingError> {
+        self.copying
+            .as_mut()
+            .map_or(Ok(()), |copying| copying.replace_with(bytes))
+    }
+
+    /// `text` in the encoding of the document, of which text was read.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) fn encoded<'t>(&self, text: &'t str) -> Cow<'t, [u8]> {
+        self.decoder.encode(text)
     }
 
     pub(crate) fn read_whole(self) -> Result<ReadDocument<'s>, StreamingError> {

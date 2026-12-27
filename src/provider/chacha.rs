@@ -1,10 +1,14 @@
 //! Primitive dispatch for the draft XML-security `ChaCha` profiles.
-use super::{ProviderError, ProviderInputError};
+use super::content_encryption::{Aead, Begun, InPieces, Whole};
+use super::{EncryptionState, MAX_ENCRYPTION_OVERHEAD, ProviderError, ProviderInputError};
 use crate::xmlenc::{ChaChaParametersRef, DataEncryptionAlgorithm};
+use alloc::{boxed::Box, vec::Vec};
+use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
 use chacha20poly1305::{
     ChaCha20Poly1305,
     aead::{AeadInOut, KeyInit},
 };
+use structured_asn1::{aead::Algorithm, memory::Memory};
 
 fn invalid(message: &'static str) -> ProviderError {
     ProviderError::InvalidInput(ProviderInputError::PrimitiveInitialization(message))
@@ -29,13 +33,11 @@ fn validate<'a>(
         .ok_or_else(|| invalid("missing ChaCha nonce"))
 }
 
-fn stream(
+fn keystream(
     key: &[u8],
     nonce: &[u8; 12],
     counter: [u8; 4],
-    bytes: &[u8],
-) -> Result<Vec<u8>, ProviderError> {
-    use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
+) -> Result<chacha20::ChaCha20, ProviderError> {
     let mut cipher =
         chacha20::ChaCha20::new_from_slices(key, nonce).map_err(|_| invalid("ChaCha key/nonce"))?;
     // RFC 8439 §2.3 uses a 32-bit little-endian counter; libxmlsec1's
@@ -45,6 +47,16 @@ fn stream(
     cipher
         .try_seek(position)
         .map_err(|_| invalid("ChaCha counter"))?;
+    Ok(cipher)
+}
+
+fn stream(
+    key: &[u8],
+    nonce: &[u8; 12],
+    counter: [u8; 4],
+    bytes: &[u8],
+) -> Result<Vec<u8>, ProviderError> {
+    let mut cipher = keystream(key, nonce, counter)?;
     // Check the primitive's counter boundary before copying attacker-sized
     // input. StreamCipher::try_apply_keystream repeats this check on use.
     cipher
@@ -72,23 +84,53 @@ pub(super) fn encrypt(
             plaintext,
         );
     }
-    let cipher =
-        ChaCha20Poly1305::new_from_slice(key).map_err(|_| invalid("ChaCha20-Poly1305 key"))?;
-    let length = plaintext
-        .len()
-        .checked_add(16)
-        .ok_or_else(|| invalid("ChaCha20-Poly1305 length"))?;
-    let mut output = zeroize::Zeroizing::new(Vec::with_capacity(length));
-    output.extend_from_slice(plaintext);
-    let tag = cipher
-        .encrypt_inout_detached(
-            nonce.into(),
-            parameters.aad.unwrap_or("").as_bytes(),
-            output.as_mut_slice().into(),
-        )
-        .map_err(|_| ProviderError::AuthenticationFailed)?;
-    output.extend_from_slice(&tag);
-    Ok(core::mem::take(&mut *output))
+    Whole(plaintext).begun(sealing(key, nonce, parameters)?)
+}
+
+/// Starts to encrypt a plaintext that is given in pieces.
+pub(super) fn begin<'p>(
+    algorithm: DataEncryptionAlgorithm,
+    key: &[u8],
+    parameters: ChaChaParametersRef<'_>,
+    memory: &Memory,
+) -> Result<Box<dyn EncryptionState + 'p>, ProviderError> {
+    let nonce = validate(algorithm, key, parameters)?;
+    if algorithm == DataEncryptionAlgorithm::ChaCha20 {
+        let counter = parameters.counter.expect("validated counter");
+        return InPieces(memory).begun(Stream(keystream(key, nonce, counter)?));
+    }
+    InPieces(memory).begun(sealing(key, nonce, parameters)?)
+}
+
+fn sealing(
+    key: &[u8],
+    nonce: &[u8; 12],
+    parameters: ChaChaParametersRef<'_>,
+) -> Result<Aead, ProviderError> {
+    let aad = parameters.aad.unwrap_or("").as_bytes();
+    Aead::chacha(Algorithm::ChaCha20Poly1305, key, nonce, aad)
+}
+
+/// `ChaCha20`, which adds nothing to the plaintext.
+struct Stream(chacha20::ChaCha20);
+
+impl EncryptionState for Stream {
+    fn update(&mut self, plaintext: &[u8], ciphertext: &mut [u8]) -> Result<usize, ProviderError> {
+        let ciphertext = ciphertext
+            .get_mut(..plaintext.len())
+            .ok_or_else(|| invalid("ciphertext buffer"))?;
+        self.0
+            .try_apply_keystream_b2b(plaintext, ciphertext)
+            .map_err(|_| invalid("ChaCha counter exhausted"))?;
+        Ok(ciphertext.len())
+    }
+
+    fn finalize(
+        &mut self,
+        _ciphertext: &mut [u8; MAX_ENCRYPTION_OVERHEAD],
+    ) -> Result<usize, ProviderError> {
+        Ok(0)
+    }
 }
 
 pub(super) fn decrypt(

@@ -13,6 +13,8 @@ mod aws_lc;
 #[cfg(feature = "xmlenc")]
 mod chacha;
 #[cfg(feature = "xmlenc")]
+mod content_encryption;
+#[cfg(feature = "xmlenc")]
 mod key_establishment;
 #[cfg(feature = "pkcs11")]
 pub mod pkcs11;
@@ -292,6 +294,10 @@ pub enum ProviderCapability<'a> {
     /// `XMLEnc` content encryption.
     #[cfg(feature = "xmlenc")]
     Encrypt(DataEncryptionAlgorithm),
+    /// `XMLEnc` content encryption in pieces, with one [`EncryptionState`]
+    /// live beside every other operation of the provider.
+    #[cfg(feature = "xmlenc")]
+    IncrementalEncryption(DataEncryptionAlgorithm),
     /// `XMLEnc` content decryption.
     #[cfg(feature = "xmlenc")]
     Decrypt(DataEncryptionAlgorithm),
@@ -339,7 +345,7 @@ impl ProviderCapability<'_> {
             #[cfg(feature = "xmldsig")]
             Self::VerifyCertificate(_) => ProviderOperation::VerifyCertificate,
             #[cfg(feature = "xmlenc")]
-            Self::Encrypt(_) => ProviderOperation::Encrypt,
+            Self::Encrypt(_) | Self::IncrementalEncryption(_) => ProviderOperation::Encrypt,
             #[cfg(feature = "xmlenc")]
             Self::Decrypt(_) => ProviderOperation::Decrypt,
             #[cfg(feature = "xmlenc")]
@@ -373,7 +379,9 @@ impl ProviderCapability<'_> {
             #[cfg(feature = "xmldsig")]
             Self::VerifyCertificate(algorithm) => algorithm.oid(),
             #[cfg(feature = "xmlenc")]
-            Self::Encrypt(algorithm) | Self::Decrypt(algorithm) => Some(algorithm.uri()),
+            Self::Encrypt(algorithm)
+            | Self::IncrementalEncryption(algorithm)
+            | Self::Decrypt(algorithm) => Some(algorithm.uri()),
             #[cfg(feature = "xmlenc")]
             Self::KeyWrap(algorithm) | Self::KeyUnwrap(algorithm) => Some(algorithm.uri()),
             #[cfg(feature = "xmlenc")]
@@ -917,7 +925,67 @@ pub trait DigestState {
     ) -> Result<usize, ProviderError>;
 }
 
-/// A digest state with the charge for the block that holds it.
+/// The most octets an [`EncryptionState`] returns beyond those of the
+/// plaintext it was given: an initialization vector and one block.
+#[cfg(feature = "xmlenc")]
+pub const MAX_ENCRYPTION_OVERHEAD: usize = 32;
+
+/// One `XMLEnc` content encryption, given the plaintext in pieces.
+///
+/// The octets returned one after another are those
+/// [`CryptoProvider::encrypt_data_with_parameters`] returns for the whole
+/// plaintext: with the initialization vector or nonce, the padding and the
+/// authentication tag, as the algorithm has them. Other operations of the
+/// provider may run while a state is live.
+#[cfg(feature = "xmlenc")]
+pub trait EncryptionState {
+    /// Encrypt the next piece of the plaintext, write what is complete to the
+    /// start of `ciphertext` and return its length. `ciphertext` has at least
+    /// [`MAX_ENCRYPTION_OVERHEAD`] octets more than `plaintext`.
+    ///
+    /// # Errors
+    /// Returns the provider's failure, or a plaintext too long for the
+    /// algorithm. The encryption cannot be continued then.
+    fn update(&mut self, plaintext: &[u8], ciphertext: &mut [u8]) -> Result<usize, ProviderError>;
+
+    /// Write the rest of the ciphertext to the start of `ciphertext` and
+    /// return its length. The owner finalizes once, then drops the state.
+    ///
+    /// # Errors
+    /// Returns the provider's encryption or randomness failure.
+    fn finalize(
+        &mut self,
+        ciphertext: &mut [u8; MAX_ENCRYPTION_OVERHEAD],
+    ) -> Result<usize, ProviderError>;
+}
+
+#[cfg(feature = "xmlenc")]
+impl<T: EncryptionState> EncryptionState for [Charged<T>; 1] {
+    fn update(&mut self, plaintext: &[u8], ciphertext: &mut [u8]) -> Result<usize, ProviderError> {
+        self[0].state.update(plaintext, ciphertext)
+    }
+
+    fn finalize(
+        &mut self,
+        ciphertext: &mut [u8; MAX_ENCRYPTION_OVERHEAD],
+    ) -> Result<usize, ProviderError> {
+        self[0].state.finalize(ciphertext)
+    }
+}
+
+/// Move `state` to the heap under `memory`, as [`charged_digest_state`] does.
+///
+/// # Errors
+/// Returns [`ProviderError::Resource`] when the account or the allocator refuses.
+#[cfg(feature = "xmlenc")]
+pub fn charged_encryption_state<'s, T: EncryptionState + 's>(
+    state: T,
+    memory: &structured_asn1::memory::Memory,
+) -> Result<Box<dyn EncryptionState + 's>, ProviderError> {
+    Ok(charged(state, memory)?)
+}
+
+/// A digest or cipher state with the charge for the block that holds it.
 #[cfg(feature = "xmldsig")]
 struct Charged<T> {
     state: T,
@@ -952,6 +1020,14 @@ pub fn charged_digest_state<'s, T: DigestState + 's>(
     state: T,
     memory: &structured_asn1::memory::Memory,
 ) -> Result<Box<dyn DigestState + 's>, ProviderError> {
+    Ok(charged(state, memory)?)
+}
+
+#[cfg(feature = "xmldsig")]
+fn charged<T>(
+    state: T,
+    memory: &structured_asn1::memory::Memory,
+) -> Result<Box<[Charged<T>; 1]>, ProviderError> {
     use structured_asn1::memory::MemoryError;
     let charge = memory
         .reserve(core::mem::size_of::<Charged<T>>())
@@ -964,11 +1040,10 @@ pub fn charged_digest_state<'s, T: DigestState + 's>(
         state,
         _charge: charge,
     });
-    let block: Box<[Charged<T>; 1]> = match block.into_boxed_slice().try_into() {
-        Ok(block) => block,
+    match block.into_boxed_slice().try_into() {
+        Ok(block) => Ok(block),
         Err(_) => unreachable!("the slice holds the one pushed element"),
-    };
-    Ok(block)
+    }
 }
 
 /// Provider operations used by the XML Security pipelines.
@@ -1378,6 +1453,30 @@ pub trait CryptoProvider: Send + Sync {
             });
         }
         self.encrypt_data(algorithm, key, plaintext)
+    }
+
+    /// Start to encrypt a plaintext that is given in pieces, under the
+    /// parameter contract of [`Self::encrypt_data_with_parameters`]. Storage
+    /// for the state is admitted in `memory` before it exists, as
+    /// [`charged_encryption_state`] does.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` by default. Implementations report an unsupported
+    /// cipher or parameters, an invalid key size, a resource refusal or a
+    /// randomness failure.
+    #[cfg(feature = "xmlenc")]
+    fn begin_encryption(
+        &self,
+        algorithm: DataEncryptionAlgorithm,
+        key: &[u8],
+        parameters: Option<crate::xmlenc::ChaChaParametersRef<'_>>,
+        memory: &structured_asn1::memory::Memory,
+    ) -> Result<Box<dyn EncryptionState + '_>, ProviderError> {
+        let _ = (key, parameters, memory);
+        Err(ProviderError::Unsupported {
+            operation: ProviderOperation::Encrypt,
+            algorithm: Some(algorithm.uri().into()),
+        })
     }
 
     /// Decrypt with the same explicit parameter contract as encryption.
@@ -2111,7 +2210,9 @@ impl CryptoProvider for RustCryptoProvider {
             #[cfg(all(feature = "xmldsig", not(feature = "rustcrypto")))]
             ProviderCapability::VerifyCertificate(_) => false,
             #[cfg(feature = "xmlenc")]
-            ProviderCapability::Encrypt(_) | ProviderCapability::Decrypt(_) => true,
+            ProviderCapability::Encrypt(_)
+            | ProviderCapability::IncrementalEncryption(_)
+            | ProviderCapability::Decrypt(_) => true,
             #[cfg(feature = "xmlenc")]
             ProviderCapability::KeyWrap(algorithm) | ProviderCapability::KeyUnwrap(algorithm) => {
                 algorithm.wrapped_len(16).is_some()
@@ -2352,6 +2453,20 @@ impl CryptoProvider for RustCryptoProvider {
         match parameters {
             Some(parameters) => chacha::encrypt(algorithm, key, plaintext, parameters),
             None => self.encrypt_data(algorithm, key, plaintext),
+        }
+    }
+
+    #[cfg(feature = "xmlenc")]
+    fn begin_encryption(
+        &self,
+        algorithm: DataEncryptionAlgorithm,
+        key: &[u8],
+        parameters: Option<crate::xmlenc::ChaChaParametersRef<'_>>,
+        memory: &structured_asn1::memory::Memory,
+    ) -> Result<Box<dyn EncryptionState + '_>, ProviderError> {
+        match parameters {
+            Some(parameters) => chacha::begin(algorithm, key, parameters, memory),
+            None => rustcrypto::begin_encryption(self, algorithm, key, memory),
         }
     }
 
@@ -2689,26 +2804,32 @@ pub(crate) mod rustcrypto_x509 {
 #[cfg(feature = "xmlenc")]
 mod rustcrypto {
     use crate::rustcrypto_sha3 as sha3;
-    #[cfg(feature = "legacy-algorithms")]
-    use aes::Aes192;
     use aes::{
         Aes128, Aes256,
-        cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::NoPadding},
+        cipher::{BlockModeDecrypt, KeyIvInit, block_padding::NoPadding},
     };
+    #[cfg(feature = "legacy-algorithms")]
+    use aes::{Aes192, cipher::BlockModeEncrypt};
     use aes_gcm::{
         Aes128Gcm, Aes256Gcm, Nonce,
         aead::{AeadInOut, KeyInit},
     };
     use aes_kw::{KwAes128, KwAes256};
     use camellia::{Camellia128, Camellia192, Camellia256};
-    use cbc::{Decryptor, Encryptor};
+    use cbc::Decryptor;
+    #[cfg(feature = "legacy-algorithms")]
+    use cbc::Encryptor;
     #[cfg(feature = "legacy-algorithms")]
     use des::TdesEde3;
     use rsa::{Oaep, traits::PaddingScheme};
     use sha1::Sha1;
     use sha2::{Sha224, Sha256, Sha384, Sha512};
 
-    use super::{CryptoProvider, ProviderError, ProviderInputError};
+    use alloc::{boxed::Box, vec::Vec};
+    use structured_asn1::{aead::Algorithm, memory::Memory};
+
+    use super::content_encryption::{Aead, Begun, Cbc, InPieces, Whole};
+    use super::{CryptoProvider, EncryptionState, ProviderError, ProviderInputError};
     use crate::xmlenc::{
         DataEncryptionAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm, RsaOaepParameters,
     };
@@ -2719,37 +2840,56 @@ mod rustcrypto {
         key: &[u8],
         plaintext: &[u8],
     ) -> Result<Vec<u8>, ProviderError> {
+        encrypting(provider, algorithm, key, Whole(plaintext))
+    }
+
+    pub(super) fn begin_encryption<'p>(
+        provider: &'p dyn CryptoProvider,
+        algorithm: DataEncryptionAlgorithm,
+        key: &[u8],
+        memory: &Memory,
+    ) -> Result<Box<dyn EncryptionState + 'p>, ProviderError> {
+        encrypting(provider, algorithm, key, InPieces(memory))
+    }
+
+    /// Hands the state of `algorithm` to `begun`.
+    fn encrypting<'p, B: Begun<'p>>(
+        provider: &'p dyn CryptoProvider,
+        algorithm: DataEncryptionAlgorithm,
+        key: &[u8],
+        begun: B,
+    ) -> Result<B::Output, ProviderError> {
         check_key(algorithm.key_len(), key)?;
         match algorithm {
             #[cfg(feature = "legacy-algorithms")]
             DataEncryptionAlgorithm::TripleDesCbc => {
-                encrypt_cbc::<TdesEde3>(provider, key, plaintext)
+                begun.begun(Cbc::<TdesEde3>::begin(provider, key)?)
             }
             #[cfg(feature = "legacy-algorithms")]
-            DataEncryptionAlgorithm::Aes192Cbc => encrypt_cbc::<Aes192>(provider, key, plaintext),
+            DataEncryptionAlgorithm::Aes192Cbc => begun.begun(Cbc::<Aes192>::begin(provider, key)?),
             #[cfg(feature = "legacy-algorithms")]
-            DataEncryptionAlgorithm::Aes192Gcm => encrypt_gcm::<
-                aes_gcm::AesGcm<Aes192, aes_gcm::aead::consts::U12>,
-            >(provider, key, plaintext),
-            DataEncryptionAlgorithm::Aes128Cbc => encrypt_cbc::<Aes128>(provider, key, plaintext),
-            DataEncryptionAlgorithm::Aes256Cbc => encrypt_cbc::<Aes256>(provider, key, plaintext),
+            DataEncryptionAlgorithm::Aes192Gcm => {
+                begun.begun(Aead::gcm(provider, Algorithm::Aes192Gcm, key)?)
+            }
+            DataEncryptionAlgorithm::Aes128Cbc => begun.begun(Cbc::<Aes128>::begin(provider, key)?),
+            DataEncryptionAlgorithm::Aes256Cbc => begun.begun(Cbc::<Aes256>::begin(provider, key)?),
             // RFC 9231 §2.6.2 uses the AES CBC framing and padding with
             // Camellia substituted as the block cipher.
             // https://www.rfc-editor.org/rfc/rfc9231.html#section-2.6.2
             DataEncryptionAlgorithm::Camellia128Cbc => {
-                encrypt_cbc::<Camellia128>(provider, key, plaintext)
+                begun.begun(Cbc::<Camellia128>::begin(provider, key)?)
             }
             DataEncryptionAlgorithm::Camellia192Cbc => {
-                encrypt_cbc::<Camellia192>(provider, key, plaintext)
+                begun.begun(Cbc::<Camellia192>::begin(provider, key)?)
             }
             DataEncryptionAlgorithm::Camellia256Cbc => {
-                encrypt_cbc::<Camellia256>(provider, key, plaintext)
+                begun.begun(Cbc::<Camellia256>::begin(provider, key)?)
             }
             DataEncryptionAlgorithm::Aes128Gcm => {
-                encrypt_gcm::<Aes128Gcm>(provider, key, plaintext)
+                begun.begun(Aead::gcm(provider, Algorithm::Aes128Gcm, key)?)
             }
             DataEncryptionAlgorithm::Aes256Gcm => {
-                encrypt_gcm::<Aes256Gcm>(provider, key, plaintext)
+                begun.begun(Aead::gcm(provider, Algorithm::Aes256Gcm, key)?)
             }
             DataEncryptionAlgorithm::ChaCha20 | DataEncryptionAlgorithm::ChaCha20Poly1305 => {
                 Err(ProviderError::InvalidInput(
@@ -2800,46 +2940,6 @@ mod rustcrypto {
         }
     }
 
-    fn encrypt_cbc<C>(
-        provider: &dyn CryptoProvider,
-        key: &[u8],
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, ProviderError>
-    where
-        C: aes::cipher::BlockCipherEncrypt + aes::cipher::KeyInit,
-    {
-        let block = C::block_size();
-        let pad_len = block - (plaintext.len() % block);
-        let length = plaintext
-            .len()
-            .checked_add(pad_len)
-            .and_then(|len| len.checked_add(block))
-            .ok_or(ProviderError::InvalidInput(
-                ProviderInputError::AesCbcFraming,
-            ))?;
-        let mut output = zeroize::Zeroizing::new(vec![0_u8; length]);
-        let (iv, padded) = output.split_at_mut(block);
-        provider.fill_random(iv)?;
-        padded[..plaintext.len()].copy_from_slice(plaintext);
-        if pad_len > 1 {
-            let last = padded.len() - 1;
-            provider.fill_random(&mut padded[plaintext.len()..last])?;
-        }
-        *padded.last_mut().expect("padding is non-empty") =
-            u8::try_from(pad_len).expect("CBC block padding fits in one octet");
-        Encryptor::<C>::new_from_slices(key, iv)
-            .map_err(|_| {
-                ProviderError::InvalidInput(ProviderInputError::PrimitiveInitialization("AES-CBC"))
-            })?
-            .encrypt_padded::<NoPadding>(padded, plaintext.len() + pad_len)
-            .map_err(|_| {
-                ProviderError::InvalidInput(ProviderInputError::PrimitiveInitialization(
-                    "AES-CBC padding",
-                ))
-            })?;
-        Ok(core::mem::take(&mut *output))
-    }
-
     fn decrypt_cbc<C>(key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, ProviderError>
     where
         C: aes::cipher::BlockCipherDecrypt + aes::cipher::KeyInit,
@@ -2870,42 +2970,6 @@ mod rustcrypto {
         let length = plaintext.len() - padding_bytes;
         plaintext.truncate(length);
         Ok(core::mem::take(&mut *plaintext))
-    }
-
-    fn encrypt_gcm<C>(
-        provider: &dyn CryptoProvider,
-        key: &[u8],
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, ProviderError>
-    where
-        C: AeadInOut + KeyInit,
-    {
-        let mut nonce = [0_u8; 12];
-        provider.fill_random(&mut nonce)?;
-        let cipher = C::new_from_slice(key).map_err(|_| {
-            ProviderError::InvalidInput(ProviderInputError::PrimitiveInitialization("AES-GCM"))
-        })?;
-        let length = plaintext
-            .len()
-            .checked_add(28)
-            .ok_or(ProviderError::InvalidInput(
-                ProviderInputError::PrimitiveInitialization("AES-GCM length"),
-            ))?;
-        // Encrypt directly in the final nonce-prefixed allocation rather than
-        // copying an intermediate ciphertext into another document-sized Vec.
-        let mut output = zeroize::Zeroizing::new(Vec::with_capacity(length));
-        output.extend_from_slice(&nonce);
-        output.extend_from_slice(plaintext);
-        let nonce = Nonce::try_from(nonce.as_slice()).map_err(|_| {
-            ProviderError::InvalidInput(ProviderInputError::PrimitiveInitialization(
-                "AES-GCM nonce",
-            ))
-        })?;
-        let tag = cipher
-            .encrypt_inout_detached(&nonce, &[], output[12..].as_mut().into())
-            .map_err(|_| ProviderError::AuthenticationFailed)?;
-        output.extend_from_slice(&tag);
-        Ok(core::mem::take(&mut *output))
     }
 
     fn decrypt_gcm<C>(key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, ProviderError>

@@ -43,6 +43,7 @@ pub use decrypt::{
     admit_key_transport_method, decrypt, decrypt_data, decrypt_document,
     decrypt_document_with_options, validate_key_recovery_key,
 };
+pub use encrypt::streamed::StreamedEncryption;
 pub use encrypt::{
     EncryptedDataBuilder, admit_oaep_parameters, validate_encryption_recipient,
     validate_key_transport_recipient, validate_rsa_recipient_key,

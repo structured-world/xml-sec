@@ -1,6 +1,8 @@
 //! Decodes a document that arrives in pieces, with the encoding selection and
 //! the checks of the whole-document decoder.
 
+#[cfg(feature = "xmldsig-sign")]
+use alloc::borrow::Cow;
 use alloc::{string::String, vec::Vec};
 
 use crate::xml_input_shared::{
@@ -92,7 +94,7 @@ impl Decoder {
 
     /// `text` in the encoding of the document, of which text was returned.
     #[cfg(feature = "xmldsig-sign")]
-    pub(crate) fn encode(&self, text: &str) -> Vec<u8> {
+    pub(crate) fn encode<'t>(&self, text: &'t str) -> Cow<'t, [u8]> {
         let Stage::Body(selected) = &self.stage else {
             unreachable!("the encoding is known once text was returned");
         };
@@ -102,7 +104,7 @@ impl Decoder {
         } else if encoding == encoding_rs::UTF_16BE {
             text.encode_utf16().flat_map(u16::to_be_bytes).collect()
         } else {
-            text.as_bytes().to_vec()
+            Cow::Borrowed(text.as_bytes())
         }
     }
 

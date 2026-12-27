@@ -105,6 +105,16 @@ pub enum NotStreamable {
     /// [`ProviderCapability::ConcurrentDigests`](crate::provider::ProviderCapability::ConcurrentDigests).
     #[error("the cryptographic provider {0} computes one digest at a time")]
     Provider(&'static str),
+    /// The provider does not support
+    /// [`ProviderCapability::IncrementalEncryption`](crate::provider::ProviderCapability::IncrementalEncryption)
+    /// with the content encryption method.
+    #[error("the cryptographic provider {provider} encrypts with {algorithm} at once only")]
+    Encryption {
+        /// The name of the provider.
+        provider: &'static str,
+        /// The URI of the method.
+        algorithm: &'static str,
+    },
     /// Only UTF-8 and UTF-16 are decoded in pieces.
     #[error("the encoding {0} is decoded for whole documents only")]
     Encoding(&'static str),

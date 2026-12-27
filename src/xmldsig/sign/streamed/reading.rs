@@ -67,8 +67,11 @@ pub(super) fn sign<'s>(
     )?;
     let signature = signature_in(&signed, &place);
     let replacement = match &place.unclosed {
-        Some(end_tag) => read.decoder.encode(&format!(">{signature}{end_tag}")),
-        None => read.decoder.encode(signature),
+        Some(end_tag) => read
+            .decoder
+            .encode(&format!(">{signature}{end_tag}"))
+            .into_owned(),
+        None => read.decoder.encode(signature).into_owned(),
     };
 
     let edit = StreamedEdit {
