@@ -2,10 +2,13 @@
 
 use super::{
     Cell, DigestAlgorithm, DocumentView, DsigError, KeyInfo, KeyInfoOrigin, KeyInfoReading, Node,
-    NodeId, NodeIdentity, OperationExecutionContext, RefCell, SignatureAlgorithm, SourceOrigin,
-    VerifyingKey, XMLDSIG_NS,
+    NodeId, NodeIdentity, OperationExecutionContext, RefCell, Reference, ReferenceProcessingError,
+    ReferenceSet, SignatureAlgorithm, SourceOrigin, UriReferenceResolver,
+    VerificationOperationBudgets, VerifyingKey, XMLDSIG_NS,
 };
+use crate::xmldsig::DigestOutput;
 use crate::xmldsig::parse::{KeyInfoSource, KeyValueInfo};
+use crate::xmldsig::transforms::ReferenceDigest;
 use alloc::{string::String, vec::Vec};
 use structured_asn1::memory::{MemoryError, MemoryReservation, OwnedMap, OwnedVec, Work};
 
@@ -50,6 +53,27 @@ pub(super) trait VerificationCapture {
     }
     fn computed_digest(&self, _reference: Option<NodeId>) -> Result<(), MemoryError> {
         Ok(())
+    }
+    /// What the digest of a Reference is, whether or not it is the signed one.
+    fn digest_value(&self, _set: ReferenceSet, _index: usize, _digest: &DigestOutput) {}
+    /// The signature verified, and with it these References of its
+    /// `SignedInfo`, none of which was dereferenced yet.
+    fn authenticated(
+        &self,
+        _references: &[Reference],
+        _resolver: &UriReferenceResolver<'_>,
+        _budgets: &VerificationOperationBudgets<'_>,
+    ) -> Result<(), DsigError> {
+        Ok(())
+    }
+    /// The digest of a Reference whose content the resolver's document does
+    /// not hold.
+    fn streamed_digest(
+        &self,
+        _set: ReferenceSet,
+        _index: usize,
+    ) -> Option<Result<ReferenceDigest, ReferenceProcessingError>> {
+        None
     }
     /// The authenticated Signature's `KeyInfo` as key selection consumed it,
     /// then the hints external `KeyInfo` documents left unread. `origins` and

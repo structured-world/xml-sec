@@ -121,6 +121,11 @@ pub(crate) mod resource_name {
         "aggregate encryption CipherValue bytes";
     pub const XML_DOCUMENT: &str = "XML document";
     pub const XML_PARSE_WORK_BYTES: &str = "cumulative XML parse-work bytes";
+    pub const STREAMED_DOCUMENT_BYTES: &str = "streamed document bytes";
+    pub const STREAMING_WORK_BYTES: &str = "cumulative streaming work bytes";
+    pub const STREAMED_MARKUP_BYTES: &str = "streamed markup construct bytes";
+    pub const STREAMED_PREFIX_BYTES: &str = "retained streamed document prefix bytes";
+    pub const STREAMED_ELEMENT_BYTES: &str = "retained streamed security element bytes";
     pub const ENCRYPTION_RECIPIENTS: &str = "encryption recipients";
     pub const ENCRYPTION_METADATA_BYTES: &str = "encryption metadata bytes";
     pub const KEY_CANDIDATES: &str = "key candidates";
@@ -203,6 +208,16 @@ pub enum PolicyViolation {
     #[cfg(feature = "xmldsig")]
     #[error("verification policy forbids caller-attested detached digests")]
     AttestedDigestForbidden,
+    /// A streaming operation needs bytes it no longer holds, and the policy
+    /// forbids reading the source again ([`StreamingSourceReplay::Forbid`]).
+    #[cfg(feature = "xmldsig")]
+    #[error(
+        "signed content starts before its signature in a document that has more than the {maximum} bytes held, and policy forbids reading the source again"
+    )]
+    SourceReplayForbidden {
+        /// Effective [`max_streamed_prefix_bytes`](ResourcePolicy::max_streamed_prefix_bytes).
+        maximum: usize,
+    },
     /// Untrusted XML does not satisfy the selected signature profile.
     #[cfg(feature = "xmldsig")]
     #[error("{profile:?} signature profile rejects document: {reason}")]
@@ -644,6 +659,36 @@ pub struct ResourcePolicy {
     pub max_xml_document_bytes: usize,
     /// Maximum cumulative XML bytes parsed by one operation.
     pub max_xml_parse_work_bytes: usize,
+    /// Maximum bytes of one document processed in one pass. The pass does not
+    /// hold the document, so this bounds work, not memory;
+    /// [`max_xml_document_bytes`](Self::max_xml_document_bytes) bounds
+    /// documents that are held whole. A signed document is measured with its
+    /// signature too, before any of it is handed over.
+    pub max_streamed_document_bytes: usize,
+    /// Maximum bytes one streaming operation reads, canonicalizes and digests
+    /// in total, repeated reads and overlapping References included.
+    pub max_streaming_work_bytes: usize,
+    /// Maximum bytes of one tag, comment, processing instruction or reference
+    /// in a streamed document; each is held whole while it is read. Character
+    /// data and CDATA sections are read in pieces and have no such bound. The
+    /// signature added to a document is held to it as well.
+    pub max_streamed_markup_bytes: usize,
+    /// Maximum bytes held from the start of a streamed document until its
+    /// signature is authenticated. Defaults to 16 MiB; a policy may raise it
+    /// to the absolute ceiling of 256 MiB.
+    ///
+    /// No signature that ends beyond it has its content taken from memory. The
+    /// text of the read that passes it is held as well until the next one:
+    /// what 32 KiB of the document decode to, or an XML declaration longer than
+    /// that. The IDs met up to the end of the signature are held apart from
+    /// the text, within as many bytes again.
+    pub max_streamed_prefix_bytes: usize,
+    /// Maximum bytes of one `Signature` or `EncryptedData` element that a
+    /// streaming operation holds whole, ciphertext excluded and the tags of
+    /// the elements around it included. A signature is measured with its
+    /// values, before the key is used. The start tags open at any place before
+    /// the signature are held as well and may not take more either.
+    pub max_streamed_element_bytes: usize,
     /// Maximum independently wrapped recipients.
     pub max_encryption_recipients: usize,
     /// Maximum `DataReference` and `KeyReference` entries of one `XMLEnc`
@@ -769,6 +814,11 @@ impl Default for ResourcePolicy {
             max_encryption_plaintext_bytes: crate::hard_limits::ENCRYPTION_PLAINTEXT_BYTE_CEILING,
             max_xml_document_bytes: crate::hard_limits::XML_DOCUMENT_BYTE_CEILING,
             max_xml_parse_work_bytes: crate::hard_limits::XML_PARSE_WORK_BYTE_CEILING,
+            max_streamed_document_bytes: crate::hard_limits::STREAMED_DOCUMENT_BYTE_CEILING,
+            max_streaming_work_bytes: crate::hard_limits::STREAMING_WORK_BYTE_CEILING,
+            max_streamed_markup_bytes: crate::hard_limits::STREAMED_MARKUP_BYTE_CEILING,
+            max_streamed_prefix_bytes: 16 * 1024 * 1024,
+            max_streamed_element_bytes: crate::hard_limits::STREAMED_ELEMENT_BYTE_CEILING,
             max_encryption_recipients: crate::hard_limits::ENCRYPTION_RECIPIENT_CEILING,
             max_encryption_references: crate::hard_limits::ENCRYPTION_REFERENCE_CEILING,
             max_encryption_metadata_bytes: crate::hard_limits::ENCRYPTION_METADATA_BYTE_CEILING,
@@ -822,9 +872,11 @@ impl ResourcePolicy {
     ///
     /// # Errors
     /// Returns `ResourceLimit` for the first configured value exceeding its
-    /// implementation ceiling, in XML, material, `XPath`, then transform order.
+    /// implementation ceiling, in XML, streaming, material, `XPath`, then
+    /// transform order.
     pub fn validate(&self) -> Result<(), PolicyViolation> {
         self.validate_xml_limits()?;
+        self.validate_streaming_limits()?;
         self.validate_material_limits()?;
         self.validate_xpath_limits()?;
         self.validate_transform_limits()
@@ -926,6 +978,39 @@ impl ResourcePolicy {
             self.max_encryption_metadata_bytes,
             crate::hard_limits::ENCRYPTION_METADATA_BYTE_CEILING,
         )?;
+        Ok(())
+    }
+
+    fn validate_streaming_limits(&self) -> Result<(), PolicyViolation> {
+        for (resource, selected, ceiling) in [
+            (
+                resource_name::STREAMED_DOCUMENT_BYTES,
+                self.max_streamed_document_bytes,
+                crate::hard_limits::STREAMED_DOCUMENT_BYTE_CEILING,
+            ),
+            (
+                resource_name::STREAMING_WORK_BYTES,
+                self.max_streaming_work_bytes,
+                crate::hard_limits::STREAMING_WORK_BYTE_CEILING,
+            ),
+            (
+                resource_name::STREAMED_MARKUP_BYTES,
+                self.max_streamed_markup_bytes,
+                crate::hard_limits::STREAMED_MARKUP_BYTE_CEILING,
+            ),
+            (
+                resource_name::STREAMED_PREFIX_BYTES,
+                self.max_streamed_prefix_bytes,
+                crate::hard_limits::STREAMED_PREFIX_BYTE_CEILING,
+            ),
+            (
+                resource_name::STREAMED_ELEMENT_BYTES,
+                self.max_streamed_element_bytes,
+                crate::hard_limits::STREAMED_ELEMENT_BYTE_CEILING,
+            ),
+        ] {
+            Self::within(resource, selected, ceiling)?;
+        }
         Ok(())
     }
 
@@ -1330,6 +1415,23 @@ pub struct XmlInputPolicy {
     /// What an Exclusive C14N `InclusiveNamespaces` without an unqualified
     /// `PrefixList` is.
     pub absent_prefix_list: AbsentPrefixList,
+    /// Whether a streaming operation may read its document a second time.
+    pub streaming_source_replay: StreamingSourceReplay,
+}
+
+/// Whether a streaming operation may read its document from the source again
+/// when the bytes it held are not enough: a signature after the content it
+/// covers, with that content over
+/// [`max_streamed_prefix_bytes`](ResourcePolicy::max_streamed_prefix_bytes).
+/// Reading bytes the operation still holds is not a repeated read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StreamingSourceReplay {
+    /// The source is read once; a document that needs more is refused.
+    #[default]
+    Forbid,
+    /// One repeated read of a source the caller declares rereadable. The
+    /// operation compares both reads and refuses a source that changed.
+    AllowOnce,
 }
 
 /// What an Exclusive C14N `InclusiveNamespaces` parameter without an
@@ -3051,6 +3153,32 @@ mod tests {
     /// One policy field: its resource name, hard ceiling and accessor.
     type ResourceCase = (&'static str, usize, fn(&mut ResourcePolicy) -> &mut usize);
 
+    macro_rules! resource_cases {
+        ($($resource:ident: $ceiling:expr => $field:ident;)*) => {
+            &[$((resource_name::$resource, $ceiling, |p| &mut p.$field)),*]
+        };
+    }
+
+    /// Each case accepts its ceiling and refuses one above it by name.
+    fn assert_hard_ceilings(cases: &[ResourceCase]) {
+        for &(resource, ceiling, field) in cases {
+            let mut policy = ResourcePolicy::default();
+            *field(&mut policy) = ceiling;
+            assert_eq!(policy.validate(), Ok(()), "{resource} at its ceiling");
+            let actual = ceiling + 1;
+            *field(&mut policy) = actual;
+            assert_eq!(
+                policy.validate(),
+                Err(PolicyViolation::ResourceLimit {
+                    resource,
+                    maximum: ceiling,
+                    actual,
+                }),
+                "wrong hard-ceiling validation for {resource}",
+            );
+        }
+    }
+
     #[test]
     #[expect(
         clippy::expect_used,
@@ -3060,15 +3188,10 @@ mod tests {
         // Each public tuning knob is only a stricter operational limit; none
         // may raise the implementation's allocation ceiling. Exact diagnostics
         // also catch a field accidentally paired with another field's ceiling.
-        macro_rules! cases {
-            ($($resource:ident: $ceiling:expr => $field:ident;)*) => {
-                &[$((resource_name::$resource, $ceiling, |p| &mut p.$field)),*]
-            };
-        }
         use crate::hard_limits as limit;
         let key_import_work = usize::try_from(limit::KEY_IMPORT_KDF_WORK_CEILING)
             .expect("key import work ceiling fits supported 32-bit and 64-bit targets");
-        let cases: &[ResourceCase] = cases! {
+        assert_hard_ceilings(resource_cases! {
             X509_WORK: limit::X509_WORK_CEILING => max_x509_work;
             X509_WORKSPACE_BYTES: limit::X509_WORKSPACE_BYTE_CEILING => max_x509_workspace_bytes;
             XML_NODES: limit::XML_DOCUMENT_NODE_CEILING as usize => max_xml_nodes;
@@ -3145,22 +3268,23 @@ mod tests {
             XSLT_WORKSPACE_BYTES: limit::XSLT_WORKSPACE_BYTE_CEILING => max_xslt_workspace_bytes;
             XSLT_OUTPUT_BYTES: limit::XSLT_OUTPUT_BYTE_CEILING => max_xslt_output_bytes;
             XSLT_RECURSION_DEPTH: limit::XSLT_RECURSION_DEPTH_CEILING => max_xslt_recursion_depth;
-        };
+        });
+    }
 
-        for &(resource, ceiling, field) in cases {
-            let mut policy = ResourcePolicy::default();
-            let actual = ceiling.saturating_add(1);
-            *field(&mut policy) = actual;
-            assert_eq!(
-                policy.validate(),
-                Err(PolicyViolation::ResourceLimit {
-                    resource,
-                    maximum: ceiling,
-                    actual,
-                }),
-                "wrong hard-ceiling validation for {resource}",
-            );
-        }
+    #[test]
+    fn every_streaming_limit_obeys_its_hard_ceiling() {
+        // The limits of one-pass processing have ceilings of their own, apart
+        // from those of a document held whole.
+        use crate::hard_limits as limit;
+        assert_hard_ceilings(resource_cases! {
+            STREAMED_DOCUMENT_BYTES: limit::STREAMED_DOCUMENT_BYTE_CEILING
+                => max_streamed_document_bytes;
+            STREAMING_WORK_BYTES: limit::STREAMING_WORK_BYTE_CEILING => max_streaming_work_bytes;
+            STREAMED_MARKUP_BYTES: limit::STREAMED_MARKUP_BYTE_CEILING => max_streamed_markup_bytes;
+            STREAMED_PREFIX_BYTES: limit::STREAMED_PREFIX_BYTE_CEILING => max_streamed_prefix_bytes;
+            STREAMED_ELEMENT_BYTES: limit::STREAMED_ELEMENT_BYTE_CEILING
+                => max_streamed_element_bytes;
+        });
     }
 
     #[test]
@@ -3184,6 +3308,11 @@ mod tests {
             max_encryption_plaintext_bytes: 0,
             max_xml_document_bytes: 0,
             max_xml_parse_work_bytes: 0,
+            max_streamed_document_bytes: 0,
+            max_streaming_work_bytes: 0,
+            max_streamed_markup_bytes: 0,
+            max_streamed_prefix_bytes: 0,
+            max_streamed_element_bytes: 0,
             max_encryption_recipients: 0,
             max_encryption_references: 0,
             max_encryption_metadata_bytes: 0,

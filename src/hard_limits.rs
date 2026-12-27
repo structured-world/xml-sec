@@ -50,6 +50,22 @@ pub(crate) const DETACHED_PAYLOAD_TOTAL_BYTE_CEILING: usize = match 1_usize.chec
     Some(bytes) => bytes,
     None => usize::MAX - 1,
 };
+/// Bytes of one document processed in one pass. The pass does not hold the
+/// document, so this bounds work, as for a streamed detached payload.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const STREAMED_DOCUMENT_BYTE_CEILING: usize = DETACHED_PAYLOAD_BYTE_CEILING;
+/// Bytes one streaming operation reads, canonicalizes and digests in total.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const STREAMING_WORK_BYTE_CEILING: usize = DETACHED_PAYLOAD_TOTAL_BYTE_CEILING;
+/// Bytes of one tag, comment or processing instruction held by the window.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const STREAMED_MARKUP_BYTE_CEILING: usize = XML_DOCUMENT_BYTE_CEILING;
+/// Bytes of one security element a streaming operation holds whole.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const STREAMED_ELEMENT_BYTE_CEILING: usize = XML_DOCUMENT_BYTE_CEILING;
+/// Bytes of the document start held until its signature is authenticated.
+#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
+pub(crate) const STREAMED_PREFIX_BYTE_CEILING: usize = 256 * 1024 * 1024;
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const ENCRYPTION_CIPHER_VALUE_BASE64_BYTE_CEILING: usize = XML_DOCUMENT_BYTE_CEILING;
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]

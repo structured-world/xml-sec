@@ -34,15 +34,17 @@ fn accounted_failure<W: structured_asn1::memory::Work>(
             message,
             location,
             diagnostics,
-        } => super::AccountedParseError::Xmloxide(xmloxide::error::ParseError::Syntax {
-            message,
-            location,
-            diagnostics: diagnostics.into_owned(),
-        }),
+        } => super::AccountedParseError::Xmloxide(alloc::boxed::Box::new(
+            xmloxide::error::ParseError::Syntax {
+                message,
+                location,
+                diagnostics: diagnostics.into_owned(),
+            },
+        )),
     }
 }
 
-fn native_failure(error: xmloxide::error::ParseError) -> ParseError {
+pub(crate) fn native_failure(error: xmloxide::error::ParseError) -> ParseError {
     match error {
         xmloxide::error::ParseError::Resource(error) => error,
         error @ xmloxide::error::ParseError::Syntax { .. } => ParseError::Backend {
@@ -391,13 +393,13 @@ impl<S: NameStorage> Tree<S> for Semantic<'_, S> {
 
 /// What a namespace declaration attribute binds.
 #[derive(Clone, Copy)]
-enum Declared<'a> {
+pub(crate) enum Declared<'a> {
     Default,
     Prefix(&'a str),
 }
 
 impl<'a> Declared<'a> {
-    fn prefix(self) -> Option<&'a str> {
+    pub(crate) fn prefix(self) -> Option<&'a str> {
         match self {
             Self::Default => None,
             Self::Prefix(prefix) => Some(prefix),
@@ -405,7 +407,7 @@ impl<'a> Declared<'a> {
     }
 }
 
-fn namespace_declaration<S: NameStorage>(
+pub(crate) fn namespace_declaration<S: NameStorage>(
     attribute: &xmloxide::tree::Attribute<S>,
 ) -> Option<Declared<'_>> {
     if attribute.prefix.as_deref() == Some("xmlns") {

@@ -1,5 +1,6 @@
 //! Lexical prefix access through the backend-neutral semantic tree.
 
+use super::element::{ElementView, NamespaceView};
 use crate::xml::dom::storage::Storage;
 use crate::xml::dom::{Attribute, Node};
 
@@ -43,20 +44,20 @@ pub(crate) fn attribute_prefix<'a, D: Storage>(
 /// Returns `true` if the nearest ancestor element with a default-namespace
 /// declaration has `xmlns="<non-empty-uri>"`, meaning `xmlns=""` on `node`
 /// would actively undeclare the in-scope default namespace.
-pub(crate) fn has_in_scope_default_namespace<D: Storage>(node: Node<'_, '_, D>) -> bool {
+pub(super) fn has_in_scope_default_namespace<'n>(element: impl ElementView<'n>) -> bool {
     // Walk ancestors to find the nearest default namespace declaration.
-    let mut current = node.parent();
-    while let Some(n) = current {
-        if n.is_element() {
-            for ns in n.namespaces() {
-                if ns.name().is_none() {
+    let mut current = element.parent();
+    while let Some(ancestor) = current {
+        if ancestor.is_element() {
+            for binding in ancestor.namespaces() {
+                if binding.prefix().is_empty() {
                     // Found a default namespace on an ancestor.
                     // Non-empty URI means xmlns="" would undeclare it.
-                    return !ns.uri().is_empty();
+                    return !binding.uri().is_empty();
                 }
             }
         }
-        current = n.parent();
+        current = ancestor.parent();
     }
     false
 }

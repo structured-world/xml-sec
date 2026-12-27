@@ -95,6 +95,7 @@ impl SignContext<'_> {
             id_attributes: self.id_attributes,
             external_resources: &external,
             generated: &generated,
+            streamed: &[],
             speculative: false,
             provider: self.provider,
         };

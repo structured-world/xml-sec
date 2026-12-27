@@ -18,7 +18,8 @@ use crate::xmldsig::{
     SigningKey,
 };
 use crate::xmldsig::{
-    KeyResolver, VerificationRequest, VerifyContext, VerifyEvidence, VerifyResult, VerifyingKey,
+    KeyResolver, StreamedInput, StreamedVerification, VerificationRequest, VerifyContext,
+    VerifyEvidence, VerifyResult, VerifyingKey,
 };
 use crate::{IdAttributeRegistration, XmlBackend, XmlDocument, XmlSecError};
 #[cfg(feature = "xmldsig-sign")]
@@ -361,6 +362,21 @@ impl<'a> Verifier<'a> {
     pub fn verify_signature_xml(&self, xml: &str) -> Result<VerifyResult, XmlSecError> {
         Ok(self.context.verify(xml)?)
     }
+    /// Verify one signature while its document is read, without its tree, so
+    /// that the document may be much larger than memory.
+    /// This is never chosen for the caller: what needs the tree is refused.
+    /// See [`VerifyContext::verify_streamed`] for what can be verified this way.
+    ///
+    /// # Errors
+    /// Returns what [`verify_signature_xml`](Self::verify_signature_xml)
+    /// returns, the source's failures and
+    /// [`NotStreamable`](crate::xmldsig::NotStreamable) constructs.
+    pub fn verify_signature_streamed(
+        &self,
+        input: StreamedInput<'_>,
+    ) -> Result<StreamedVerification, XmlSecError> {
+        Ok(self.context.verify_streamed(input)?)
+    }
 }
 
 /// Signing request binding over the existing operation-plan/mutation pipeline.
@@ -426,6 +442,24 @@ impl<'a> Signer<'a> {
         builder: &SignatureBuilder,
     ) -> Result<Audited<String>, XmlSecError> {
         Ok(self.context.sign_with_builder(xml, builder)?)
+    }
+    /// Sign a document while it is read, without its tree, so that it may be
+    /// much larger than memory.
+    /// This is never chosen for the caller: what needs the tree is refused.
+    /// See [`SignContext::sign_streamed`] for what can be signed this way and
+    /// [`StreamedOutput`](crate::xmldsig::StreamedOutput) for where it goes.
+    ///
+    /// # Errors
+    /// Returns what [`sign_xml`](Self::sign_xml) returns, the failures of the
+    /// source and the sink, and
+    /// [`NotStreamable`](crate::xmldsig::NotStreamable) constructs.
+    pub fn sign_streamed(
+        &self,
+        input: StreamedInput<'_>,
+        builder: &SignatureBuilder,
+        output: crate::xmldsig::StreamedOutput<'_>,
+    ) -> Result<crate::xmldsig::StreamedSigning, XmlSecError> {
+        Ok(self.context.sign_streamed(input, builder, output)?)
     }
     /// Fill an existing template in a retained document atomically, and
     /// return what the signing policy decided.

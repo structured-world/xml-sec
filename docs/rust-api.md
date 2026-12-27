@@ -69,6 +69,10 @@ the original document. They never create a new parser, crypto dispatcher or
 certificate stack. C14N and advanced scoped extension/current-query APIs remain
 available in their existing low-level modules.
 
+Documents too large for a tree are processed while they are read with
+`VerifyContext::verify_streamed` and `SignContext::sign_streamed`; see
+[signatures](xmldsig.md#documents-read-in-one-pass) for what they accept.
+
 ### Policy Audit
 
 Every operation reports what its policy decided as a `PolicyAudit`:

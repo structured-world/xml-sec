@@ -298,8 +298,8 @@ pub(crate) fn is_pubid_char(c: char) -> bool {
 #[allow(dead_code)]
 pub(crate) struct SavedPosition {
     pos: usize,
-    line: u32,
-    column: u32,
+    line: u64,
+    column: u64,
 }
 
 // -------------------------------------------------------------------------
@@ -328,11 +328,14 @@ pub(crate) struct ParserInput<'a, S: NameStorage = Native> {
     /// Current byte offset in `input`.
     pos: usize,
 
+    /// Bytes of the document before `input`, when it is one window of it.
+    base: u64,
+
     /// Current line number (1-based).
-    line: u32,
+    line: u64,
 
     /// Current column number (1-based).
-    column: u32,
+    column: u64,
 
     /// Current element nesting depth.
     depth: u32,
@@ -403,6 +406,7 @@ impl<'a, S: NameStorage> ParserInput<'a, S> {
             input: input.as_bytes(),
             text: input,
             pos: 0,
+            base: 0,
             line: 1,
             column: 1,
             depth: 0,
@@ -417,6 +421,39 @@ impl<'a, S: NameStorage> ParserInput<'a, S> {
             has_external_dtd: false,
             entity_resolver: None,
         })
+    }
+
+    /// This input moved on to `window`, the text of the document that follows
+    /// what it has read; everything but the text carries over.
+    pub(crate) fn over(self, window: &str) -> ParserInput<'_, S> {
+        debug_assert!(self.at_end(), "the window before was read whole");
+        let base = self.offset();
+        ParserInput {
+            storage: self.storage,
+            input: window.as_bytes(),
+            text: window,
+            pos: 0,
+            base,
+            line: self.line,
+            column: self.column,
+            depth: self.depth,
+            max_depth: self.max_depth,
+            max_name_length: self.max_name_length,
+            entity_expansions: self.entity_expansions,
+            max_entity_expansions: self.max_entity_expansions,
+            recover: self.recover,
+            diagnostics: self.diagnostics,
+            entity_map: self.entity_map,
+            has_pe_references: self.has_pe_references,
+            has_external_dtd: self.has_external_dtd,
+            entity_resolver: self.entity_resolver,
+        }
+    }
+
+    /// The current byte offset in the document, windows before this one
+    /// included.
+    pub(crate) fn offset(&self) -> u64 {
+        self.base + self.pos as u64
     }
 
     /// Sets the maximum nesting depth.
@@ -503,7 +540,7 @@ impl<'a, S: NameStorage> ParserInput<'a, S> {
         SourceLocation {
             line: self.line,
             column: self.column,
-            byte_offset: self.pos,
+            byte_offset: self.offset(),
         }
     }
 
@@ -859,8 +896,7 @@ impl<'a, S: NameStorage> ParserInput<'a, S> {
                 }
             }
         } else {
-            self.column +=
-                u32::try_from(count).expect("XML source windows fit the admitted byte ceiling");
+            self.column += count as u64;
         }
         self.pos = end;
         Ok(())
@@ -1008,8 +1044,7 @@ impl<'a, S: NameStorage> ParserInput<'a, S> {
             // Name characters exclude newlines, so no second scan looks for one.
             self.storage.charge(count * 2)?;
             self.pos += count;
-            self.column +=
-                u32::try_from(count).expect("XML source windows fit the admitted byte ceiling");
+            self.column += count as u64;
             // Check if we stopped at a non-ASCII byte (need slow path)
             if self.pos >= self.input.len() || self.input[self.pos] < 0x80 {
                 let len = self.pos - start;
@@ -1912,35 +1947,48 @@ pub(crate) fn parse_comment_content<'a, S: NameStorage>(
 pub(crate) fn parse_cdata_content<'a, S: NameStorage>(
     input: &mut ParserInput<'a, S>,
 ) -> Result<&'a str, ParseError<S>> {
-    input.expect_str(b"<![CDATA[")?;
-
-    // Bulk scan for `]]>` terminator
-    match input.scan_for_3byte_terminator(b']', b']', b'>')? {
-        Some(safe_len) => {
-            let start = input.pos();
-            input.storage.charge(safe_len)?;
-            input.storage.charge(safe_len)?;
-            input.storage.charge(safe_len)?;
-            let has_bad = may_contain_invalid_xml_chars(input.slice(start, start + safe_len));
-            let content = core::str::from_utf8(input.slice(start, start + safe_len))
-                .map_err(|_| input.fatal("invalid UTF-8 in CDATA section"))?;
-            if has_bad && let Some(bad) = find_invalid_xml_char(content) {
-                if input.recover() {
-                    input.push_diagnostic(
-                        ErrorSeverity::Error,
-                        format_args!("invalid XML character: U+{:04X}", bad as u32),
-                    )?;
-                } else {
-                    return Err(
-                        input.fatal(format_args!("invalid XML character: U+{:04X}", bad as u32))
-                    );
-                }
-            }
-            input.advance_counting_lines(safe_len + 3)?; // skip content + ]]>
-            Ok(content)
-        }
-        None => Err(input.fatal("unexpected end of input in CDATA section")),
+    input.expect_str(CDATA_START)?;
+    match parse_cdata_piece(input, false)? {
+        (content, true) => Ok(content),
+        (_, false) => unreachable!("an unterminated section was refused"),
     }
+}
+
+/// The delimiter that opens a CDATA section.
+pub(crate) const CDATA_START: &[u8] = b"<![CDATA[";
+
+/// Parses the content of an open CDATA section up to its end, and whether it
+/// ended. A section `continues` past the end of the input when more of the
+/// document is to come; otherwise it must end in it.
+pub(crate) fn parse_cdata_piece<'a, S: NameStorage>(
+    input: &mut ParserInput<'a, S>,
+    continues: bool,
+) -> Result<(&'a str, bool), ParseError<S>> {
+    // Bulk scan for `]]>` terminator
+    let (safe_len, terminator) = match input.scan_for_3byte_terminator(b']', b']', b'>')? {
+        Some(safe_len) => (safe_len, 3),
+        None if continues => (input.remaining().len(), 0),
+        None => return Err(input.fatal("unexpected end of input in CDATA section")),
+    };
+    let start = input.pos();
+    input.storage.charge(safe_len)?;
+    input.storage.charge(safe_len)?;
+    input.storage.charge(safe_len)?;
+    let has_bad = may_contain_invalid_xml_chars(input.slice(start, start + safe_len));
+    let content = core::str::from_utf8(input.slice(start, start + safe_len))
+        .map_err(|_| input.fatal("invalid UTF-8 in CDATA section"))?;
+    if has_bad && let Some(bad) = find_invalid_xml_char(content) {
+        if input.recover() {
+            input.push_diagnostic(
+                ErrorSeverity::Error,
+                format_args!("invalid XML character: U+{:04X}", bad as u32),
+            )?;
+        } else {
+            return Err(input.fatal(format_args!("invalid XML character: U+{:04X}", bad as u32)));
+        }
+    }
+    input.advance_counting_lines(safe_len + terminator)?; // skip content + ]]>
+    Ok((content, terminator != 0))
 }
 
 /// Parses a processing instruction (`<?target data?>`), returning

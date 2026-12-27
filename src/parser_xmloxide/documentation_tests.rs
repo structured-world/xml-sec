@@ -12,7 +12,7 @@ fn lib_rs_example_1() -> impl std::process::Termination {
     assert_eq!(doc.node_name(root), Some("root"));
 }
 
-// parser/mod.rs:62; original runnable example.
+// parser/mod.rs:64; original runnable example.
 #[test]
 fn parser_mod_rs_example_1() -> impl std::process::Termination {
     use crate::parser_xmloxide as xmloxide;

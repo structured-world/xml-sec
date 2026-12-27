@@ -19,6 +19,7 @@ case "$backend" in
     # XML parsing only: HTML, schema validation, XPath and acquisition are not
     # this backend's responsibility. Its existing XML/DTD kernel is retained.
     files=(lib.rs parser/mod.rs parser/input.rs parser/xml.rs parser/push.rs
+      parser/xml/window.rs parser/xml/window/tests.rs
       tree/mod.rs tree/node.rs error/mod.rs encoding/mod.rs
       validation/mod.rs validation/dtd.rs serial/mod.rs serial/xml.rs)
     notices=(README.md LICENSE)

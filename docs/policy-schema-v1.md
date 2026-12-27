@@ -279,6 +279,14 @@ section 4 describes the parameter as the element carrying that attribute;
 `LegacyVerify` bases select `NoPrefix` for every operation; composition keeps
 `Refuse` when either layer selects it.
 
+`xml.streaming_source_replay` decides whether a streaming operation may read
+its document from the source a second time, when the signature follows the
+content it covers and that content is over `max_streamed_prefix_bytes`:
+`Forbid` (the default of every base) refuses the document; `AllowOnce` permits
+one repeated read of a source the caller declares rereadable. Composition keeps
+`Forbid` when either layer selects it, so a configuration cannot grant the
+second read; the application grants it in the typed policy it builds.
+
 Every `resources` value is a nonnegative integer. Field names and units follow
 the public `ResourcePolicy`; they are maxima, not evidence that a deployment can
 raise a hard safety ceiling. Their complete names are grouped here for lookup:
@@ -286,6 +294,7 @@ raise a hard safety ceiling. Their complete names are grouped here for lookup:
 | Area | Fields |
 | --- | --- |
 | XML | `max_xml_nodes`, `max_xml_depth`, `max_xml_namespace_bindings`, `max_xml_document_bytes`, `max_xml_parse_work_bytes` |
+| Streamed XML | `max_streamed_document_bytes`, `max_streaming_work_bytes`, `max_streamed_markup_bytes`, `max_streamed_prefix_bytes`, `max_streamed_element_bytes` |
 | References | `max_references`, `max_signatures`, `max_transforms_per_reference`, `max_xml_base_components`, `max_xml_base_resolution_bytes`, `max_canonicalized_bytes` |
 | External bytes | `max_external_resource_bytes`, `max_external_resource_total_bytes` |
 | Streamed detached payloads | `max_detached_payload_bytes`, `max_detached_payload_total_bytes` |

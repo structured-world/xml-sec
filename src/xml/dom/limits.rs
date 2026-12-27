@@ -15,8 +15,9 @@ use super::storage::names::{NameStorage, Names};
 /// The structural limits of one parse.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ParseLimits {
-    /// Semantic nodes, the document root included.
-    pub(crate) nodes: u32,
+    /// Semantic nodes, the document root included; `None` when the parse
+    /// allocates none, so that their number bounds nothing.
+    pub(crate) nodes: Option<u32>,
     /// Element nesting.
     pub(crate) depth: usize,
     /// Namespace bindings a document declares that are in scope at once.
@@ -94,9 +95,12 @@ impl<S: NameStorage> LimitCounter<S> {
     }
 
     fn count(&mut self) -> Result<(), ParseError> {
+        let Some(maximum) = self.limits.nodes else {
+            return Ok(());
+        };
         // A count past `u32::MAX` is past any limit.
         match self.nodes.checked_add(1) {
-            Some(nodes) if nodes <= self.limits.nodes => {
+            Some(nodes) if nodes <= maximum => {
                 self.nodes = nodes;
                 Ok(())
             }

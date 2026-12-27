@@ -68,7 +68,7 @@ use crate::c14n::scratch::{Bytes as _, List as _, Native, Scratch};
 use crate::c14n::xml_base::XmlBaseResolutionBudget;
 use crate::c14n::{self, C14nAlgorithm};
 use crate::document::{
-    DocumentParseSettings, XmlDocumentError, XmlParseWorkBudget,
+    DocumentParseSettings, StreamingWork, XmlDocumentError, XmlParseWorkBudget,
     parse_borrowed_with_settings_and_budget,
 };
 #[cfg(test)]
@@ -307,6 +307,9 @@ pub(crate) struct TransformExecutionBudget {
     opc_workspace: relationship::WorkspaceBudget,
     /// Holds the one live digest state of each Reference this budget runs.
     digest_memory: structured_asn1::memory::Memory,
+    /// Charged for digest input here; canonical output, Base64 input and
+    /// parsing charge it through their own allowances.
+    streaming: StreamingWork,
     #[cfg(feature = "xslt")]
     xslt: Rc<xslt::Allowance>,
 }
@@ -354,11 +357,13 @@ struct ByteBudget {
 struct Base64WorkBudget {
     input: ByteBudget,
     output: ByteBudget,
+    streaming: StreamingWork,
 }
 
 struct C14nOutputBudget {
     remaining: Cell<usize>,
     max_bytes: usize,
+    streaming: StreamingWork,
 }
 
 fn charge_byte_budget(remaining: &Cell<usize>, bytes: usize) -> bool {
@@ -372,10 +377,7 @@ fn charge_byte_budget(remaining: &Cell<usize>, bytes: usize) -> bool {
 
 impl Default for C14nOutputBudget {
     fn default() -> Self {
-        Self {
-            remaining: Cell::new(MAX_C14N_OUTPUT_BYTES),
-            max_bytes: MAX_C14N_OUTPUT_BYTES,
-        }
+        Self::with_limit(MAX_C14N_OUTPUT_BYTES)
     }
 }
 
@@ -384,6 +386,7 @@ impl C14nOutputBudget {
         Self {
             remaining: Cell::new(max_bytes),
             max_bytes,
+            streaming: StreamingWork::default(),
         }
     }
 
@@ -400,7 +403,7 @@ impl C14nOutputBudget {
                 actual: consumed.saturating_add(bytes),
             });
         }
-        Ok(())
+        self.streaming.charge(bytes)
     }
 
     fn exhaust(&self) {
@@ -475,6 +478,7 @@ impl Default for Base64WorkBudget {
         Self {
             input: ByteBudget::new(MAX_BASE64_TRANSFORM_INPUT_BYTES),
             output: ByteBudget::new(MAX_BASE64_TRANSFORM_OUTPUT_BYTES),
+            streaming: StreamingWork::default(),
         }
     }
 }
@@ -489,7 +493,7 @@ impl Base64WorkBudget {
                 consumed.saturating_add(bytes),
             ));
         }
-        Ok(())
+        self.streaming.charge(bytes).map_err(TransformError::from)
     }
 
     fn ensure_output_capacity(&self, bytes: usize) -> Result<(), TransformError> {
@@ -528,6 +532,7 @@ impl TransformExecutionBudget {
             state: TransformChainState::default(),
             opc_workspace: relationship::WorkspaceBudget::default(),
             digest_memory: super::digest::digest_memory(),
+            streaming: StreamingWork::default(),
             #[cfg(feature = "xslt")]
             xslt: Rc::default(),
         }
@@ -551,6 +556,7 @@ impl TransformExecutionBudget {
             state: TransformChainState::default(),
             opc_workspace: relationship::WorkspaceBudget::default(),
             digest_memory: super::digest::digest_memory(),
+            streaming: StreamingWork::default(),
             #[cfg(feature = "xslt")]
             xslt: Rc::default(),
         }
@@ -571,6 +577,7 @@ impl TransformExecutionBudget {
             xml_parse_settings: DocumentParseSettings::default(),
             state: TransformChainState::default(),
             digest_memory: super::digest::digest_memory(),
+            streaming: StreamingWork::default(),
             #[cfg(feature = "xslt")]
             xslt: Rc::default(),
         }
@@ -591,6 +598,7 @@ impl TransformExecutionBudget {
             base64: Base64WorkBudget {
                 input: ByteBudget::new(resources.max_base64_transform_input_bytes),
                 output: ByteBudget::new(resources.max_base64_transform_output_bytes),
+                streaming: StreamingWork::default(),
             },
             c14n: C14nOutputBudget::with_limit(resources.effective_canonicalized_bytes()),
             node_filter: NodeFilterWorkBudget {
@@ -612,8 +620,40 @@ impl TransformExecutionBudget {
             opc_workspace: relationship::WorkspaceBudget::new(resources.max_opc_workspace_bytes)
                 .with_depth(resources.max_relationship_depth),
             digest_memory: super::digest::digest_memory(),
+            streaming: StreamingWork::default(),
             #[cfg(feature = "xslt")]
             xslt: Rc::new(xslt::Allowance::new(resources)),
+        }
+    }
+
+    /// Charges the canonical octets a streaming operation passes on. They are
+    /// kept nowhere, so the bound on canonical data does not apply.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    pub(crate) fn charge_streamed_c14n(&self, bytes: usize) -> Result<(), TransformError> {
+        self.streaming.charge(bytes).map_err(TransformError::from)
+    }
+
+    /// Why canonicalization that charges this budget stopped with `error`.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    pub(crate) fn c14n_refusal(&self, error: c14n::C14nError) -> TransformError {
+        map_c14n_limit_error(error, &self.c14n)
+    }
+
+    /// Charges `total` for the work this budget admits as well.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    pub(crate) fn within_streaming(self, total: &StreamingWork) -> Self {
+        Self {
+            c14n: C14nOutputBudget {
+                streaming: total.clone(),
+                ..self.c14n
+            },
+            base64: Base64WorkBudget {
+                streaming: total.clone(),
+                ..self.base64
+            },
+            xml_parse_work: self.xml_parse_work.within_streaming(total.clone()),
+            streaming: total.clone(),
+            ..self
         }
     }
 
@@ -3114,7 +3154,7 @@ const DIGEST_BLOCK: usize = 4096;
 /// retention refusal is kept as the sticky cause; the serializer only sees an
 /// I/O stop.
 struct DigestWriter<'p> {
-    state: Box<dyn crate::provider::DigestState + 'p>,
+    state: ChargedState<'p>,
     block: [u8; DIGEST_BLOCK],
     pending: usize,
     retained: Option<Vec<u8>>,
@@ -3124,12 +3164,44 @@ struct DigestWriter<'p> {
     failure: Option<ReferenceDigestError>,
 }
 
+/// The provider's digest state, charging each block before it is hashed.
+struct ChargedState<'p> {
+    digest: Box<dyn crate::provider::DigestState + 'p>,
+    streaming: StreamingWork,
+}
+
+impl ChargedState<'_> {
+    fn update(&mut self, block: &[u8]) -> Result<(), ReferenceDigestError> {
+        self.streaming
+            .charge(block.len())
+            .map_err(TransformError::from)?;
+        self.digest
+            .update(block)
+            .map_err(ReferenceDigestError::Provider)
+    }
+}
+
 impl<'p> DigestWriter<'p> {
-    fn new(
-        state: Box<dyn crate::provider::DigestState + 'p>,
-        retain: bool,
-        retention: RetainedCharge<'p>,
-    ) -> Self {
+    /// Starts the digest `request` asks for.
+    fn begin(
+        request: &DigestRequest<'p>,
+        budget: &TransformExecutionBudget,
+    ) -> Result<Self, ReferenceDigestError> {
+        let digest =
+            super::digest::begin_digest(request.provider, request.algorithm, &budget.digest_memory)
+                .map_err(ReferenceDigestError::Provider)?;
+        let state = ChargedState {
+            digest,
+            streaming: budget.streaming.clone(),
+        };
+        Ok(Self::new(
+            state,
+            request.retain_pre_digest,
+            request.retention,
+        ))
+    }
+
+    fn new(state: ChargedState<'p>, retain: bool, retention: RetainedCharge<'p>) -> Self {
         Self {
             state,
             block: [0; DIGEST_BLOCK],
@@ -3152,10 +3224,10 @@ impl<'p> DigestWriter<'p> {
             }
             retained.extend_from_slice(bytes);
         }
-        self.digest(bytes).map_err(ReferenceDigestError::Provider)
+        self.digest(bytes)
     }
 
-    fn digest(&mut self, mut bytes: &[u8]) -> Result<(), crate::provider::ProviderError> {
+    fn digest(&mut self, mut bytes: &[u8]) -> Result<(), ReferenceDigestError> {
         // Serializer output is bounded by the remaining canonical budget.
         self.written += bytes.len();
         if self.pending > 0 {
@@ -3178,15 +3250,22 @@ impl<'p> DigestWriter<'p> {
         Ok(())
     }
 
+    /// The digest `request` asked for, unless there was no data and the
+    /// policy refuses to digest none.
     fn finish(
         mut self,
-        algorithm: super::DigestAlgorithm,
-    ) -> Result<(super::DigestOutput, Option<Vec<u8>>), crate::provider::ProviderError> {
+        request: &DigestRequest<'_>,
+    ) -> Result<ReferenceDigest, ReferenceDigestError> {
+        admit_digest_input(request.empty_input, self.written)?;
         if self.pending > 0 {
             self.state.update(&self.block[..self.pending])?;
         }
-        let digest = super::digest::finish_digest(algorithm, &mut *self.state)?;
-        Ok((digest, self.retained))
+        let digest = super::digest::finish_digest(request.algorithm, &mut *self.state.digest)
+            .map_err(ReferenceDigestError::Provider)?;
+        Ok(ReferenceDigest {
+            digest,
+            pre_digest: self.retained,
+        })
     }
 }
 
@@ -3231,24 +3310,12 @@ impl TransformTerminal<Native> for DigestTerminal<'_> {
         explicit: Option<(&C14nAlgorithm, Option<&str>)>,
         budget: &TransformExecutionBudget,
     ) -> Result<ReferenceDigest, ReferenceDigestError> {
-        let DigestRequest {
-            provider,
-            algorithm,
-            retain_pre_digest,
-            retention,
-            empty_input,
-        } = self.0;
-        let mut sink = DigestWriter::new(
-            super::digest::begin_digest(provider, algorithm, &budget.digest_memory)
-                .map_err(ReferenceDigestError::Provider)?,
-            retain_pre_digest,
-            retention,
-        );
+        let mut sink = DigestWriter::begin(&self.0, budget)?;
         if let Some(bytes) = data.binary() {
             // Octets a step already charged to the canonicalized output are
             // charged there once, kept or not.
             let charged = matches!(data, ExecutionData::Canonical(_));
-            if retain_pre_digest && retention.uncanonicalized() && !charged {
+            if self.0.retain_pre_digest && self.0.retention.uncanonicalized() && !charged {
                 budget
                     .c14n
                     .charge(bytes.len())
@@ -3283,11 +3350,7 @@ impl TransformTerminal<Native> for DigestTerminal<'_> {
                 .charge(sink.written)
                 .map_err(TransformError::from)?;
         }
-        admit_digest_input(empty_input, sink.written)?;
-        let (digest, pre_digest) = sink
-            .finish(algorithm)
-            .map_err(ReferenceDigestError::Provider)?;
-        Ok(ReferenceDigest { digest, pre_digest })
+        sink.finish(&self.0)
     }
 
     // The input allowance is charged for all input before a decoding failure
@@ -3298,20 +3361,8 @@ impl TransformTerminal<Native> for DigestTerminal<'_> {
         budget: &TransformExecutionBudget,
         scratch: &Native,
     ) -> Result<ReferenceDigest, ReferenceDigestError> {
-        let DigestRequest {
-            provider,
-            algorithm,
-            retain_pre_digest,
-            retention,
-            empty_input,
-        } = self.0;
-        let mut sink = DigestWriter::new(
-            super::digest::begin_digest(provider, algorithm, &budget.digest_memory)
-                .map_err(ReferenceDigestError::Provider)?,
-            retain_pre_digest,
-            retention,
-        );
-        let charge_retained = retain_pre_digest && retention.uncanonicalized();
+        let mut sink = DigestWriter::begin(&self.0, budget)?;
+        let charge_retained = self.0.retain_pre_digest && self.0.retention.uncanonicalized();
         let mut absorb = |decoded: &[u8]| -> Result<(), ReferenceDigestError> {
             budget.base64.charge_output(decoded.len())?;
             if charge_retained {
@@ -3330,12 +3381,83 @@ impl TransformTerminal<Native> for DigestTerminal<'_> {
         if let Some(failure) = stream.finish(&mut absorb)? {
             return Err(TransformError::Base64(failure).into());
         }
-        admit_digest_input(empty_input, sink.written)?;
-        let (digest, pre_digest) = sink
-            .finish(algorithm)
-            .map_err(ReferenceDigestError::Provider)?;
-        Ok(ReferenceDigest { digest, pre_digest })
+        sink.finish(&self.0)
     }
+}
+
+/// Digests octets that arrive in pieces, after any number of Base64 steps.
+#[cfg(feature = "xml-backend-xmloxide")]
+pub(crate) struct OctetDigest<'p> {
+    request: DigestRequest<'p>,
+    budget: &'p TransformExecutionBudget,
+    decoders: Vec<super::base64_stream::Base64Stream>,
+    writer: DigestWriter<'p>,
+}
+
+#[cfg(feature = "xml-backend-xmloxide")]
+impl<'p> OctetDigest<'p> {
+    /// Starts `request` on the output of `decoders` Base64 steps.
+    pub(crate) fn begin(
+        request: DigestRequest<'p>,
+        budget: &'p TransformExecutionBudget,
+        decoders: usize,
+    ) -> Result<Self, ReferenceDigestError> {
+        ensure_transform_count(decoders)?;
+        Ok(Self {
+            writer: DigestWriter::begin(&request, budget)?,
+            decoders: (0..decoders)
+                .map(|_| super::base64_stream::Base64Stream::new())
+                .collect(),
+            request,
+            budget,
+        })
+    }
+
+    pub(crate) fn update(&mut self, octets: &[u8]) -> Result<(), ReferenceDigestError> {
+        decode(&mut self.decoders, &mut self.writer, self.budget, octets)
+    }
+
+    /// The digest of everything passed on, unless a step or the digest
+    /// refuses it.
+    pub(crate) fn finish(self) -> Result<ReferenceDigest, ReferenceDigestError> {
+        let Self {
+            request,
+            budget,
+            decoders,
+            mut writer,
+        } = self;
+        // What a step still holds passes through the steps after it.
+        let mut steps = decoders.into_iter();
+        while let Some(step) = steps.next() {
+            let later = steps.as_mut_slice();
+            let mut decoded = |octets: &[u8]| {
+                budget.base64.charge_output(octets.len())?;
+                decode(later, &mut writer, budget, octets)
+            };
+            if let Some(failure) = step.finish(&mut decoded)? {
+                return Err(TransformError::Base64(failure).into());
+            }
+        }
+        writer.finish(&request)
+    }
+}
+
+/// Passes `octets` through the Base64 steps `decoders` to `writer`.
+#[cfg(feature = "xml-backend-xmloxide")]
+fn decode(
+    decoders: &mut [super::base64_stream::Base64Stream],
+    writer: &mut DigestWriter<'_>,
+    budget: &TransformExecutionBudget,
+    octets: &[u8],
+) -> Result<(), ReferenceDigestError> {
+    let Some((step, later)) = decoders.split_first_mut() else {
+        return writer.absorb(octets);
+    };
+    budget.base64.charge_input(octets.len())?;
+    step.feed(octets, &mut |decoded: &[u8]| {
+        budget.base64.charge_output(decoded.len())?;
+        decode(later, writer, budget, decoded)
+    })
 }
 
 /// Execute a Reference in its actual source context and digest its output as

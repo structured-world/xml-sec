@@ -35,11 +35,11 @@ impl fmt::Display for ErrorSeverity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SourceLocation {
     /// 1-based line number.
-    pub line: u32,
+    pub line: u64,
     /// 1-based column number (in characters, not bytes).
-    pub column: u32,
+    pub column: u64,
     /// 0-based byte offset from the start of the input.
-    pub byte_offset: usize,
+    pub byte_offset: u64,
 }
 
 impl fmt::Display for SourceLocation {

@@ -13,6 +13,8 @@
 pub(crate) mod input;
 pub mod push;
 mod xml;
+#[cfg(all(feature = "xmldsig", feature = "xml-backend-xmloxide"))]
+pub(crate) use xml::window::{ConstructScanner, WindowParser};
 pub(crate) use xml::{PushedElement, Span, Tree, XmlParser};
 
 pub use push::PushParser;
