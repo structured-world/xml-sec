@@ -1,7 +1,8 @@
 //! The reading of the document, and the signature that comes of it.
 
-use crate::document::{XmlDocument, XmlDocumentError};
-use crate::policy::{PolicyViolation, resource_name};
+use crate::document::{SplicedElement, XmlDocument, XmlDocumentError};
+use crate::operation::OperationNodeId;
+use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
 use crate::xmldsig::DigestOutput;
 use crate::xmldsig::builder::SignatureBuilder;
 use crate::xmldsig::mutation::XmlMutationError;
@@ -19,10 +20,10 @@ use crate::xmldsig::transforms::{DigestRequest, RetainedCharge};
 use crate::xmldsig::types::TransformError;
 
 use super::super::{
-    SerializeText, SignContext, SigningDigestError, SigningError, SigningOperationBudgets,
-    SigningReferenceRequest, StreamedDigest, collect_signing_reference_inputs,
-    generated_c14n_edits, holds_id, map_reference_digest_error, signature_index,
-    signature_value_cycle, unavailable_start_node,
+    SerializeText, SignContext, SignedOutput, SigningDigestError, SigningError, SigningExecution,
+    SigningOperationBudgets, SigningReferenceRequest, StreamedDigest,
+    collect_signing_reference_inputs, generated_c14n_edits, holds_id, map_reference_digest_error,
+    signature_index, signature_value_cycle, unavailable_start_node,
 };
 
 pub(super) fn sign<'s>(
@@ -52,7 +53,7 @@ pub(super) fn sign<'s>(
         let root = view.document().root_element();
         signature_index(view.document(), held_signature(root, place.around))
     })?;
-    let (signed, policy) = ctx.sign_template_at_index_with_budgets::<SerializeText>(
+    let (signed, policy) = ctx.sign_template_at_index_with_budgets::<SmallDocument>(
         &mut document,
         signature,
         &mut budgets,
@@ -260,18 +261,49 @@ fn small_document(
     budgets: &SigningOperationBudgets,
     ctx: &SignContext<'_>,
 ) -> Result<XmlDocument, SigningError> {
-    let maximum = ctx.policy.resources.max_streamed_element_bytes;
-    let actual = place.before.len() + template.len() + place.after.len();
-    if actual > maximum {
-        return Err(PolicyViolation::ResourceLimit {
-            resource: resource_name::STREAMED_ELEMENT_BYTES,
-            maximum,
-            actual,
-        }
-        .into());
-    }
+    let length = place.before.len() + template.len() + place.after.len();
+    SmallDocument::admit_length(&ctx.policy.resources, length)?;
     let xml = [&place.before, template, &place.after].concat();
     Ok(operation.held_document(xml, &budgets.transforms)?)
+}
+
+/// Return the serialization of the signed small document, which is a security
+/// element that a streaming operation holds whole.
+struct SmallDocument;
+
+impl SignedOutput for SmallDocument {
+    type Output = String;
+
+    fn admit_length(resources: &ResourcePolicy, length: usize) -> Result<(), PolicyViolation> {
+        SerializeText::admit_length(resources, length)?;
+        let maximum = resources.max_streamed_element_bytes;
+        if length > maximum {
+            return Err(PolicyViolation::ResourceLimit {
+                resource: resource_name::STREAMED_ELEMENT_BYTES,
+                maximum,
+                actual: length,
+            });
+        }
+        Ok(())
+    }
+
+    fn finish(
+        context: &SignContext<'_>,
+        operation: &mut SigningExecution<'_>,
+        mutation: OperationNodeId,
+        document: &mut XmlDocument,
+        replacement: &[(crate::NodeIdentity, String)],
+        key_info: Option<&SplicedElement>,
+    ) -> Result<String, SigningError> {
+        SerializeText::finish(
+            context,
+            operation,
+            mutation,
+            document,
+            replacement,
+            key_info,
+        )
+    }
 }
 
 /// Writes the rest of the signed document. Returns whether its source was read

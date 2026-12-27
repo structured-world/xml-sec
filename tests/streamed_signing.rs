@@ -817,3 +817,48 @@ fn limits_bound_what_they_name() {
             if maximum == xml.len() - 1
     ));
 }
+
+/// The limit on one security element admits the completed signature, not only
+/// its template: what is signed under a limit is verified under the same one,
+/// and a signature one byte longer is refused before the key is used.
+#[test]
+fn a_completed_signature_fits_the_limit_of_its_verifier() {
+    let builder = builder([reference("http://h/plain", [])]);
+    let (signed, _) = observed(b"<r/>", &builder, policy(), None).expect("no limit is reached");
+    // The element around the signature is all there is of the document.
+    let exact = signed.len();
+
+    let mut limited = policy();
+    limited.resources.max_streamed_element_bytes = exact;
+    let (fitting, _) = observed(b"<r/>", &builder, limited.clone(), None).expect("it fits");
+    assert_eq!(fitting, signed);
+
+    let mut verification = VerificationPolicy::default();
+    verification.uris.references = UriTypeSet::ALL;
+    verification.resources.max_streamed_element_bytes = exact;
+    let key = HmacVerificationKey::new(SECRET.to_vec()).expect("test key");
+    let resources = resources();
+    let mut source = signed.as_slice();
+    let verified = VerifyContext::new()
+        .policy(verification)
+        .xml_backend(XmlBackend::Xmloxide)
+        .key(&key)
+        .external_resources(&resources)
+        .verify_streamed(StreamedInput::Once(&mut source))
+        .expect("the same limit admits it");
+    assert_eq!(verified.result.status, DsigStatus::Valid);
+
+    limited.resources.max_streamed_element_bytes = exact - 1;
+    let error = refusal("<r/>", &builder, limited, None);
+    assert!(
+        matches!(
+            error,
+            SigningError::Policy(PolicyViolation::ResourceLimit {
+                resource: "retained streamed security element bytes",
+                maximum,
+                actual,
+            }) if (maximum, actual) == (exact - 1, exact)
+        ),
+        "{error:?}"
+    );
+}

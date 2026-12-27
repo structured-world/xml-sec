@@ -33,6 +33,8 @@ pub(crate) struct StreamedText<'s> {
     ended: bool,
     /// Every character handed out so far, until it is dropped.
     held: Option<String>,
+    /// The most bytes of text that a signature may need held.
+    max_held: usize,
     /// How much of the held text was handed out again, while it is.
     again: Option<usize>,
     #[cfg(feature = "xmldsig-sign")]
@@ -106,6 +108,7 @@ impl<'s> StreamedText<'s> {
             buffer: vec![0; WINDOW],
             ended: false,
             held: hold.then(String::new),
+            max_held: resources.max_streamed_prefix_bytes,
             again: None,
             #[cfg(feature = "xmldsig-sign")]
             copying: None,
@@ -181,6 +184,10 @@ impl<'s> StreamedText<'s> {
     }
 
     fn read_on(&mut self, text: &mut String) -> Result<bool, StreamingError> {
+        // More is asked for only when the characters at hand end no further
+        // construct, so a signature that is still open ends after them. Past
+        // the limit it cannot use them, however long the construct becomes.
+        self.held.take_if(|held| held.len() > self.max_held);
         let filled = self.take()?;
         self.work.charge(filled)?;
         let start = text.len();

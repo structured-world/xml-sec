@@ -172,15 +172,19 @@ impl<'s> Prologue<'s> {
                 .characters_mut()
                 .layout()
                 .map_or(Units::Utf8, |(_, units)| units);
+            let mut closing = String::new();
             for element in scan.open.iter().rev() {
-                scan.document.push_str("</");
+                closing.push_str("</");
                 if let Some(prefix) = &element.prefix {
-                    scan.document.push_str(prefix);
-                    scan.document.push(':');
+                    closing.push_str(prefix);
+                    closing.push(':');
                 }
-                scan.document.push_str(&element.name);
-                scan.document.push('>');
+                closing.push_str(&element.name);
+                closing.push('>');
             }
+            // Signing counts these too, so one limit admits the same documents
+            // in both directions.
+            scan.hold(&closing)?;
             return Ok(Self {
                 reader,
                 open: scan.open,

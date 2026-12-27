@@ -314,6 +314,28 @@ fn a_second_pass_holds_the_prefix_only() {
     bounded(held, 2 * PREFIX + WORKSPACE);
 }
 
+/// One long comment before the signature is held as the construct it is, and
+/// not a second time as a beginning that is too long to be of use.
+#[test]
+fn a_long_comment_is_not_held_as_a_prefix() {
+    const COMMENT: usize = 12 * MIB;
+    let _measured = MEASURED.lock().expect("no test failed before");
+    let mut document = Repeated::new("<r><!--", "x", COMMENT, "--></r>");
+    let (refused, held) = peak(|| verify(&mut document, StreamingSourceReplay::Forbid, limited));
+    assert!(
+        matches!(
+            refused,
+            Err(DsigError::MissingElement {
+                element: "Signature"
+            })
+        ),
+        "{refused:?}"
+    );
+    // The window with the comment doubles to 16 MiB when it grows past 8 MiB,
+    // and its content is copied out of it once.
+    bounded(held, 28 * MIB + 2 * PREFIX + WORKSPACE);
+}
+
 /// A draft takes the document while it is read and signed.
 #[test]
 fn a_draft_holds_no_document() {

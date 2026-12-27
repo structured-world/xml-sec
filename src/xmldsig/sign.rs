@@ -2982,7 +2982,7 @@ impl<'a> SignContext<'a> {
         Ok(mutation)
     }
 
-    fn admit_signature_output(
+    fn admit_signature_output<O: SignedOutput>(
         &self,
         document: &XmlDocument,
         target_signature: usize,
@@ -3045,9 +3045,7 @@ impl<'a> SignContext<'a> {
             projected_document_len =
                 projected_document_len + spliced.xml.len() - document.content_len();
         }
-        self.policy
-            .resources
-            .validate_xml_document_len(projected_document_len)?;
+        O::admit_length(&self.policy.resources, projected_document_len)?;
         // Every ceiling of the final generation is decided here, once, before
         // the private key is used.
         document
@@ -3109,7 +3107,7 @@ impl<'a> SignContext<'a> {
                 Ok::<_, SigningError>(result)
             })?;
         self.policy.check_signature_algorithm(algorithm)?;
-        let (expected_signature_len, signature_value_node) = self.admit_signature_output(
+        let (expected_signature_len, signature_value_node) = self.admit_signature_output::<O>(
             document,
             target_signature,
             signing_key,
@@ -3496,6 +3494,15 @@ trait SignedOutput {
     /// computed, before any signature value; `None` for one that signs.
     fn before_signature() -> Option<Self::Output> {
         None
+    }
+
+    /// Whether a signed document of `length` bytes is within the limits of
+    /// this output, asked before the key is used.
+    fn admit_length(
+        resources: &crate::policy::ResourcePolicy,
+        length: usize,
+    ) -> Result<(), crate::policy::PolicyViolation> {
+        resources.validate_xml_document_len(length)
     }
 
     /// Apply the final base64 values to `document` under the mutation node.

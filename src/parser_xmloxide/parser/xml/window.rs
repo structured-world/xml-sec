@@ -128,7 +128,11 @@ impl<S: NameStorage, T: Tree<S>> XmlParser<'_, S, T> {
             }
             Stage::Prolog => {
                 let root = self.doc.root();
-                if self.parse_misc_item(root)? || self.input.at_end() {
+                let start = self.input.pos();
+                self.parse_misc_item(root)?;
+                if self.input.pos() != start {
+                    // White space ends a step of its own, so that the document
+                    // element starts at its tag.
                     return Ok(());
                 }
                 if self.input.looking_at(b"<!DOCTYPE") {

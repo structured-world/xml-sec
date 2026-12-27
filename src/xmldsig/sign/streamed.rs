@@ -35,7 +35,8 @@ impl SignContext<'_> {
     ///
     /// # Examples
     ///
-    /// ```
+    #[cfg_attr(feature = "xml-backend-xmloxide", doc = "```")]
+    #[cfg_attr(not(feature = "xml-backend-xmloxide"), doc = "```no_run")]
     /// use xml_sec::XmlBackend;
     /// use xml_sec::c14n::{C14nAlgorithm, C14nMode};
     /// use xml_sec::xmldsig::{

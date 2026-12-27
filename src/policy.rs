@@ -676,7 +676,9 @@ pub struct ResourcePolicy {
     /// to the absolute ceiling of 256 MiB.
     pub max_streamed_prefix_bytes: usize,
     /// Maximum bytes of one `Signature` or `EncryptedData` element that a
-    /// streaming operation holds whole, ciphertext excluded.
+    /// streaming operation holds whole, ciphertext excluded and the tags of
+    /// the elements around it included. A signature is measured with its
+    /// values, before the key is used.
     pub max_streamed_element_bytes: usize,
     /// Maximum independently wrapped recipients.
     pub max_encryption_recipients: usize,

@@ -411,6 +411,36 @@ fn elements_are_named_by_their_place() {
     );
 }
 
+/// White space before the document element is not part of it, whatever else
+/// precedes it: evidence starts at the tag of a covered element and of a
+/// signature that is the document.
+#[test]
+fn a_document_element_starts_at_its_tag() {
+    let covering = format!(
+        "<r ID='r'>{}</r>",
+        signature(&[reference("#r", &[ENVELOPED, EXCLUSIVE])], "")
+    );
+    let alone = signature(&[reference("http://h/plain", &[])], "");
+    for head in [
+        "",
+        "\n ",
+        "<?xml version='1.0'?>\r\n",
+        "<!--c-->\n ",
+        "<?xml version='1.0'?>\n<!--c--><?p i?>\r\n\t",
+    ] {
+        let xml = sign(&format!("{head}{covering}\n"));
+        let verification = same_as_whole(&xml);
+        assert_eq!(verification.result.status, DsigStatus::Valid);
+        let element = xml[head.len()..].trim_end();
+        assert_eq!(covered(&xml, &verification), [Some(element)], "{head:?}");
+
+        let xml = sign(&format!("{head}{alone}\n"));
+        let bytes = same_as_whole(&xml).signature.bytes;
+        let expected = (head.len() as u64)..(xml.trim_end().len() as u64);
+        assert_eq!(bytes, expected, "{head:?}");
+    }
+}
+
 /// UTF-16 is decoded in pieces, and places are given in its own bytes.
 #[test]
 fn a_utf16_document_is_measured_in_its_own_bytes() {
@@ -734,7 +764,8 @@ fn every_limit_is_exact() {
     ));
     let start = xml.find("<Signature").expect("the document is signed");
     let end = xml.find("</Signature>").expect("the document is signed") + "</Signature>".len();
-    let held = "<r></r>".len() - "</r>".len() + end - start;
+    // The signature is held inside the tags of the elements around it.
+    let held = "<r></r>".len() + end - start;
 
     let limits: [(&str, usize, SetLimit); 2] = [
         ("streamed document bytes", xml.len(), |policy, limit| {
