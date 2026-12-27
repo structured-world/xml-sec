@@ -57,8 +57,6 @@ pub struct StreamedDecryption {
     /// The change that was made to the document, or is to be made: the
     /// plaintext in the place of the `EncryptedData`.
     pub edit: StreamedEdit,
-    /// Whether the source was read a second time.
-    pub reread: bool,
 }
 
 impl DecryptContext<'_> {
@@ -77,7 +75,11 @@ impl DecryptContext<'_> {
     /// and `max_streaming_work_bytes` do.
     ///
     /// No key is asked for before the document was read to its end, and no
-    /// plaintext leaves the operation unless all of it was accepted. An
+    /// plaintext leaves the operation unless all of it was accepted. The
+    /// source is read once, whatever the policy permits: what follows the
+    /// encrypted data is held for a [`Staged`](StreamedOutput::Staged) output
+    /// too, because a change of the source would be noticed only after the
+    /// plaintext was written. An
     /// `EncryptedKey` may stand anywhere in the document. Key material that
     /// `KeyInfo` refers to elsewhere in the document, a `CipherReference` to a
     /// part of it, and one with a transform other than a single Base64 are

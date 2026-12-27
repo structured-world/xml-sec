@@ -623,6 +623,13 @@ fn validate_modulus_minimum(
 }
 
 /// Resource ceilings shared by parsing, transforms, and cryptographic output.
+///
+/// The `max_xml_document_bytes`, `max_xml_nodes` and
+/// `max_xml_parse_work_bytes` limits bound documents that become trees. A
+/// streaming operation applies them to the parts it makes trees of: the
+/// signature, the encrypted data with its keys, the plaintext, a key document.
+/// Lowering them does not bound the document it reads;
+/// `max_streamed_document_bytes` and `max_streaming_work_bytes` do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourcePolicy {
     /// Maximum XML nodes in one parsed document. Defaults to the ceiling,
@@ -666,17 +673,22 @@ pub struct ResourcePolicy {
     /// documents that are held whole. A signed document is measured with its
     /// signature too, before any of it is handed over.
     pub max_streamed_document_bytes: usize,
-    /// Maximum bytes one streaming operation reads, canonicalizes and digests
-    /// in total, repeated reads and overlapping References included.
+    /// Maximum bytes one streaming operation processes in total: each reading,
+    /// decoding, canonicalization, digest, encryption and parsing of a byte
+    /// counts, repeated reads, overlapping References and every attempt to
+    /// decrypt included. A document signed as a whole takes about five times
+    /// its length.
     pub max_streaming_work_bytes: usize,
     /// Maximum bytes of one tag, comment, processing instruction or reference
     /// in a streamed document; each is held whole while it is read. Character
     /// data and CDATA sections are read in pieces and have no such bound. The
     /// signature added to a document is held to it as well.
     pub max_streamed_markup_bytes: usize,
-    /// Maximum bytes held from the start of a streamed document until its
-    /// signature is authenticated. Defaults to 16 MiB; a policy may raise it
-    /// to the absolute ceiling of 256 MiB.
+    /// Maximum bytes of a streamed document held at one time because they are
+    /// needed later: what precedes the end of a signature until that is
+    /// authenticated, what must not be written yet, the ciphertext to decrypt
+    /// and the encrypted data to be put into the document. Defaults to
+    /// 16 MiB; a policy may raise it to the absolute ceiling of 256 MiB.
     ///
     /// No signature that ends beyond it has its content taken from memory. The
     /// text of the read that passes it is held as well until the next one:

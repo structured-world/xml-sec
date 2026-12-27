@@ -280,8 +280,10 @@ section 4 describes the parameter as the element carrying that attribute;
 `Refuse` when either layer selects it.
 
 `xml.streaming_source_replay` decides whether a streaming operation may read
-its document from the source a second time, when the signature follows the
-content it covers and that content is over `max_streamed_prefix_bytes`:
+its document from the source a second time, when bytes are needed again that are
+over `max_streamed_prefix_bytes`: what precedes the end of a signature, or what
+follows the change in a staged document that is signed or encrypted. Decryption
+never reads its source again:
 `Forbid` (the default of every base) refuses the document; `AllowOnce` permits
 one repeated read of a source the caller declares rereadable. Composition keeps
 `Forbid` when either layer selects it, so a configuration cannot grant the
@@ -311,6 +313,15 @@ Use `policy show-effective` to inspect every inherited value under the actual
 provider and feature build, rather than copying a default table that can drift.
 Source-byte, workspace and work budgets are separate dimensions. They remain
 cumulative through nested references, recipients and retries.
+
+`max_xml_document_bytes`, `max_xml_nodes` and `max_xml_parse_work_bytes` bound
+XML that becomes a tree. An operation that reads its document in one pass makes
+trees of the signature, of the encrypted data with its keys and of the plaintext
+only, so lowering these three fields does not bound the document it reads. That
+is bounded by `max_streamed_document_bytes`, and the total work on it by
+`max_streaming_work_bytes`: every reading, decoding, canonicalization, digest
+and encryption of a byte counts, so a document signed as a whole takes about
+five times its length.
 
 ## Validity And Time
 

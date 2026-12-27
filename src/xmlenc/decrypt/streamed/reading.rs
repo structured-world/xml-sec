@@ -21,11 +21,8 @@ pub(super) fn decrypt<'s>(
 ) -> Result<StreamedDecryption, XmlEncError> {
     let resources = &ctx.policy.resources;
     let operation = Operation::new(ctx.provider, resources, ctx.policy.xml, ctx.xml_backend)?;
-    let copying = Copying::of(
-        output,
-        resources.max_streamed_prefix_bytes,
-        ctx.policy.xml.streaming_source_replay,
-    );
+    // The plaintext may not be written before the whole document was accepted.
+    let copying = Copying::of(output, resources.max_streamed_prefix_bytes, None);
     let text = operation.begin(input, false)?.copied(copying);
     let scanned = Scan::new(selection, ctx.id_attributes, resources).read(&operation, text)?;
 
@@ -74,11 +71,11 @@ pub(super) fn decrypt<'s>(
         source_digest: read.digest,
     };
     let reread = operation.write(read.copying, read.input, &edit)?;
+    debug_assert!(!reread, "what follows the encrypted data was held");
     Ok(StreamedDecryption {
         policy: accepted.operation.audit(ctx.identity.as_ref()),
         element: scanned.element,
         edit,
-        reread,
     })
 }
 

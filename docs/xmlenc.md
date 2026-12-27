@@ -265,6 +265,29 @@ applies the same aggregate recipient ceiling while parsing, bounds each retained
 algorithm URI, key name, OAEP label, and reference URI, and rechecks caller-constructed
 `EncryptedData` before decoding or key resolution.
 
+## Documents Read in One Pass
+
+`EncryptedDataBuilder::encrypt_streamed` and `DecryptContext::decrypt_streamed` change one part of a
+document without building its tree. The result is the one `encrypt_document` and `decrypt_document`
+give, and all other bytes of the document stay as they are. The backend and encoding they need, the
+ways to output the document and the second reading of a source are those of
+[signatures](xmldsig.md#documents-read-in-one-pass).
+
+- Encryption encrypts the element or its content while it is read. `StreamedOutput::Staged` takes
+  the ciphertext at once; `Observed` and `Edit` hold it, within `max_streamed_prefix_bytes`. The
+  provider has to support `ProviderCapability::IncrementalEncryption`, which the default one does for
+  every algorithm it encrypts with; another one is refused by name before the document is read.
+- Decryption reads the document to its end before it asks for a key, so an `EncryptedKey` may stand
+  anywhere in it. The ciphertext and what follows it in the document are held in memory, within the
+  same limit; the source is never read again, whatever the policy permits. No plaintext leaves the
+  operation, not even into a staged draft, before all of it was decrypted, authenticated where the
+  algorithm does that, and accepted as XML.
+- A `CipherReference` to a part of the document, or with other transforms than one Base64, and
+  `KeyInfo` that refers to parts of the document other than encrypted keys are refused with the
+  reason.
+
+Both keep `max_encryption_plaintext_bytes`.
+
 ## Optional Compatibility Mechanisms
 
 The `legacy-algorithms` feature compiles AES-192-CBC/GCM, TripleDES-CBC, AES-192-KW,

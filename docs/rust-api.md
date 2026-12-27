@@ -70,8 +70,10 @@ certificate stack. C14N and advanced scoped extension/current-query APIs remain
 available in their existing low-level modules.
 
 Documents too large for a tree are processed while they are read with
-`VerifyContext::verify_streamed` and `SignContext::sign_streamed`; see
-[signatures](xmldsig.md#documents-read-in-one-pass) for what they accept.
+`VerifyContext::verify_streamed`, `SignContext::sign_streamed`,
+`EncryptedDataBuilder::encrypt_streamed` and `DecryptContext::decrypt_streamed`;
+see [signatures](xmldsig.md#documents-read-in-one-pass) and
+[encryption](xmlenc.md#documents-read-in-one-pass) for what they accept.
 
 ### Policy Audit
 

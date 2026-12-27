@@ -55,7 +55,7 @@ pub(super) fn encrypt<'s>(
     let copying = Copying::of(
         output,
         resources.max_streamed_prefix_bytes,
-        policy.xml.streaming_source_replay,
+        Some(policy.xml.streaming_source_replay),
     );
     let text = operation.begin(input, false)?.copied(copying);
     let mut document = Reading {

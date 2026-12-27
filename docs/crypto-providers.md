@@ -13,6 +13,7 @@ unsupported operation never selects another engine.
 | XML signatures | RSA, DSA, ECDSA, HMAC, EdDSA; opt-in PQ | Restricted RSA/ECDSA parameter sets | Token RSA PKCS#1/PSS parameter sets |
 | Certificate/CRL verification | Implemented signature families | Supported RSA PKCS#1/PSS/ECDSA subset | Not advertised |
 | Content encryption | AES; explicit optional compatibility mechanisms | AES-128/256 CBC/GCM | Not advertised |
+| Incremental content encryption | Every algorithm it encrypts with | Not advertised | Not advertised |
 | Content decryption | Same implemented cipher families | AES-128/256 CBC/GCM | Token AES-CBC/GCM |
 | Wrap / unwrap | AES and optional compatibility wraps | AES-128/256 | Token AES unwrap; wrapping not advertised |
 | RSA transport / recovery | OAEP and optional legacy RSA-1.5 | Supported matching-digest OAEP | Token OAEP recovery, not transport |
@@ -167,6 +168,25 @@ A provider may serialize its other operations while a digest is live. PKCS#11
 runs `C_DigestInit`/`C_DigestUpdate`/`C_DigestFinal` on the provider's serialized
 session and holds that session until the digest finishes; an abandoned digest is
 finished when dropped, so the session stays usable for the next operation.
+
+An operation that reads its document in one pass digests all of its References at the
+same time. It needs `ProviderCapability::ConcurrentDigests`, and refuses a provider
+without it by name.
+
+## Incremental Encryption
+
+`CryptoProvider::begin_encryption` returns a provider-owned `EncryptionState`. `update`
+encrypts the plaintext that comes next, and `finalize` writes what is left: padding or
+the authentication tag. Together they write the octets that `encrypt_data` returns, the
+IV or nonce first. The output buffer of `update` has room for its input and
+`MAX_ENCRYPTION_OVERHEAD` more octets. A provider puts the state on the heap with
+`charged_encryption_state`, which accounts for it as `charged_digest_state` does.
+
+The method is provided and refuses every algorithm, so a custom provider compiles
+without it. One that implements it advertises
+`ProviderCapability::IncrementalEncryption` for each algorithm. Of the bundled
+providers RustCrypto does; AWS-LC FIPS and PKCS#11 do not, and
+`encrypt_streamed` refuses them by name rather than using another engine.
 
 ## Mechanisms
 

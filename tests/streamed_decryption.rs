@@ -228,7 +228,6 @@ fn same_document(context: &DecryptContext<'_>, xml: &str, selection: Select<'_>)
             .unwrap_or_else(|error| panic!("pieces of {piece}: {error}\n{xml}"));
         assert_eq!(String::from_utf8(written).expect("UTF-8"), expected);
         assert_eq!(applied(xml.as_bytes(), &decryption), expected.as_bytes());
-        assert!(!decryption.reread);
     }
     expected
 }
@@ -697,62 +696,49 @@ fn the_total_work_is_limited() {
     );
 }
 
-/// What follows the encrypted data is read again only if the policy permits
-/// it, and has to be the same.
+/// Not even a draft gets any plaintext of an operation that fails, so what
+/// follows the encrypted data has to be held: a source that is read again may
+/// turn out to have changed when the plaintext was written.
 #[test]
-fn a_long_rest_is_read_again_only_if_permitted() {
+fn a_draft_gets_no_plaintext_before_the_document_is_accepted() {
     let key = SymmetricKeyDecryptor::new(KEY);
-    let data = encrypted("<x/>");
+    let data = encrypted("<secret/>");
     let xml = format!("<a>{data}{}</a>", "<r/>".repeat(1000));
-    let expected = format!("<a><x/>{}</a>", "<r/>".repeat(1000));
-    let policy = |replay| {
+    let rest = xml.len() - "<a>".len() - data.len();
+    let ciphertext = "<secret/>".len() + 12 + 16;
+    let stage = |maximum, source: &mut Bytes| {
         let mut policy = DecryptionPolicy::default();
-        policy.resources.max_streamed_prefix_bytes = 1000;
-        policy.xml.streaming_source_replay = replay;
-        policy
-    };
-    let stage = |policy, source: &mut Bytes| {
-        let mut staged = Vec::new();
-        context(&key, policy)
-            .decrypt_streamed(
-                StreamedInput::Rereadable(source),
-                Select::Only,
-                StreamedOutput::Staged(&mut staged),
-            )
-            .map(|decryption| (staged, decryption.reread))
+        policy.resources.max_streamed_prefix_bytes = maximum;
+        policy.xml.streaming_source_replay = StreamingSourceReplay::AllowOnce;
+        let mut draft = Vec::new();
+        let outcome = context(&key, policy).decrypt_streamed(
+            StreamedInput::Rereadable(source),
+            Select::Only,
+            StreamedOutput::Staged(&mut draft),
+        );
+        (String::from_utf8(draft).expect("UTF-8"), outcome)
     };
 
     let mut source = Bytes::new(xml.as_bytes(), 512);
-    let error = stage(policy(StreamingSourceReplay::Forbid), &mut source).expect_err("no replay");
-    assert!(
-        matches!(
-            error,
-            XmlEncError::Policy(PolicyViolation::SourceReplayForbidden { maximum: 1000 })
-        ),
-        "{error:?}"
-    );
+    let (draft, outcome) = stage(rest + ciphertext, &mut source);
+    outcome.expect("the rest is held");
+    assert_eq!(draft, format!("<a><secret/>{}</a>", "<r/>".repeat(1000)));
     assert_eq!(source.restarts, 0);
 
     let mut source = Bytes::new(xml.as_bytes(), 512);
-    let (staged, reread) =
-        stage(policy(StreamingSourceReplay::AllowOnce), &mut source).expect("it is read again");
-    assert_eq!(String::from_utf8(staged).expect("UTF-8"), expected);
-    assert_eq!((source.restarts, reread), (1, true));
-
-    let mut source = Bytes::new(xml.as_bytes(), 512);
     source.readings.push(xml.replacen("<r/>", "<s/>", 1).into());
-    let error = stage(policy(StreamingSourceReplay::AllowOnce), &mut source).expect_err("changed");
-    assert!(matches!(error, XmlEncError::SourceChanged), "{error:?}");
-
-    let error = context(&key, policy(StreamingSourceReplay::AllowOnce))
-        .decrypt_streamed(
-            StreamedInput::Once(&mut xml.as_bytes()),
-            Select::Only,
-            StreamedOutput::Staged(&mut Vec::new()),
-        )
-        .expect_err("the source is read once");
+    let (draft, outcome) = stage(rest + ciphertext - 1, &mut source);
+    assert_eq!(draft, "<a>", "a refused operation wrote plaintext");
+    assert_eq!(source.restarts, 0);
+    let error = outcome.expect_err("the rest does not fit");
     assert!(
-        matches!(error, XmlEncError::SourceReadOnce { maximum: 1000 }),
+        matches!(
+            error,
+            XmlEncError::Policy(PolicyViolation::ResourceLimitExceeded {
+                resource: "retained streamed document prefix bytes",
+                maximum,
+            }) if maximum == rest + ciphertext - 1
+        ),
         "{error:?}"
     );
 }

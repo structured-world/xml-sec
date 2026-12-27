@@ -28,7 +28,10 @@ pub(crate) struct Copying<'s> {
     beside: usize,
     /// The most bytes kept, those just read aside.
     maximum: usize,
-    replay: StreamingSourceReplay,
+    /// Whether the policy permits to read the source again for what follows
+    /// the replaced range. `None` when the output does not allow it: the range
+    /// is written before a changed source is noticed.
+    replay: Option<StreamingSourceReplay>,
 }
 
 /// How far the reading is with the replaced range.
@@ -43,10 +46,12 @@ enum Replaced {
 }
 
 impl<'s> Copying<'s> {
+    /// `replay` is `None` if nothing of the range may be written unless the
+    /// operation succeeds.
     pub(crate) fn of(
         output: StreamedOutput<'s>,
         maximum: usize,
-        replay: StreamingSourceReplay,
+        replay: Option<StreamingSourceReplay>,
     ) -> Option<Self> {
         match output {
             StreamedOutput::Observed(sink) => Some(Self::observed(sink, maximum)),
@@ -69,7 +74,7 @@ impl<'s> Copying<'s> {
             replaced: Replaced::NotMet,
             beside: 0,
             maximum,
-            replay: StreamingSourceReplay::Forbid,
+            replay: None,
         }
     }
 
@@ -79,7 +84,7 @@ impl<'s> Copying<'s> {
     fn staged(
         sink: &'s mut dyn DocumentSink,
         maximum: usize,
-        replay: StreamingSourceReplay,
+        replay: Option<StreamingSourceReplay>,
     ) -> Self {
         Self {
             observed: false,
@@ -155,11 +160,11 @@ impl<'s> Copying<'s> {
         if self.replaced != Replaced::Ended {
             return Ok(());
         }
-        let refused = self.check(self.before.len() + self.held.len() + more);
-        if self.observed || refused.is_ok() {
-            return refused;
-        }
-        permit_rereading(self.replay, self.maximum, rereadable)?;
+        let fits = self.check(self.before.len() + self.held.len() + more);
+        let (Err(_), Some(replay)) = (&fits, self.replay) else {
+            return fits;
+        };
+        permit_rereading(replay, self.maximum, rereadable)?;
         self.replaced = Replaced::Dropped;
         self.held = Vec::new();
         Ok(())

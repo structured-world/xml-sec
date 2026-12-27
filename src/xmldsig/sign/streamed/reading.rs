@@ -176,8 +176,11 @@ fn read<'s, 't>(
     targets: &mut [Target<'t, Digesting<'t>>],
     budgets: &SigningOperationBudgets,
 ) -> Result<(ReadDocument<'s>, InsertionPlace), SigningError> {
-    let maximum = ctx.policy.resources.max_streamed_prefix_bytes;
-    let copying = Copying::of(output, maximum, ctx.policy.xml.streaming_source_replay);
+    let copying = Copying::of(
+        output,
+        ctx.policy.resources.max_streamed_prefix_bytes,
+        Some(ctx.policy.xml.streaming_source_replay),
+    );
     let text = operation.begin(input, false)?.copied(copying);
     let mut insertion = Insertion::new(ctx.start_node_id, &ctx.policy.resources);
     let mut walk = Walk {
