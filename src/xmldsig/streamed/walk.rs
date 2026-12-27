@@ -168,11 +168,14 @@ pub(crate) fn ids<'e>(
     element
         .attributes()
         .filter(move |attribute| {
-            let attribute = Name {
-                namespace: attribute.namespace.as_deref(),
-                local: &attribute.name,
+            let names = || {
+                let attribute = Name {
+                    namespace: attribute.namespace.as_deref(),
+                    local: &attribute.name,
+                };
+                (name, attribute)
             };
-            names_id(name, attribute, registrations)
+            names_id(&attribute.name, names, registrations)
         })
         .map(|attribute| attribute.value.as_str())
 }
