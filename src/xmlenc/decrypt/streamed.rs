@@ -8,10 +8,15 @@
 use super::{DecryptContext, XmlEncError};
 use crate::XmlBackend;
 use crate::policy::PolicyAudit;
+#[cfg(feature = "xml-backend-xmloxide")]
+use crate::provider::{CryptoProvider, ProviderCapability};
 use crate::xml::dom::ParseError;
+use crate::xmldsig::streamed::storage::DecryptionStorage;
 use crate::xmldsig::streamed::{
     NotStreamable, StreamedEdit, StreamedElement, StreamedInput, StreamedOutput,
 };
+#[cfg(feature = "xml-backend-xmloxide")]
+use crate::xmlenc::DataEncryptionAlgorithm;
 
 /// Which `EncryptedData` of a document that is read is decrypted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,7 +71,8 @@ impl DecryptContext<'_> {
     ///
     /// The plaintext is the one [`Self::decrypt_document`] puts there, and is
     /// refused where that refuses it. All other bytes of the document stay as
-    /// they are. The ciphertext and the plaintext are held in memory;
+    /// they are. The ciphertext and the plaintext are held in memory, unless
+    /// [`Self::decrypt_streamed_with_storage`] is used;
     /// otherwise what stays there is bounded by the policy whatever the length
     /// of the document, see [`StreamedOutput`]. `max_streamed_prefix_bytes`
     /// bounds the ciphertext together with what is held of the document.
@@ -125,6 +131,94 @@ impl DecryptContext<'_> {
         selection: EncryptedDataSelection<'_>,
         output: StreamedOutput<'_>,
     ) -> Result<StreamedDecryption, XmlEncError> {
+        self.decrypt_reading(input, selection, output, None)
+    }
+
+    /// [`Self::decrypt_streamed`] that keeps the ciphertext, the plaintext and
+    /// what follows the encrypted data in `storage` instead of memory.
+    ///
+    /// The document and the refusals are the same. `max_streamed_prefix_bytes`
+    /// then bounds what precedes the encrypted data for an
+    /// [`Observed`](StreamedOutput::Observed) output only, and
+    /// `max_xml_document_bytes`, `max_xml_nodes` and
+    /// `max_xml_parse_work_bytes` do not count the plaintext:
+    /// `max_encryption_plaintext_bytes`, `max_streaming_work_bytes` and
+    /// [`DecryptionStorage::max_bytes`] do. A
+    /// plaintext for [`StreamedOutput::Edit`] and the octets of a
+    /// `CipherReference` stay in memory, where
+    /// [`ResourcePolicy::max_resident_plaintext_bytes`](crate::policy::ResourcePolicy::max_resident_plaintext_bytes)
+    /// bounds the plaintext.
+    ///
+    /// The provider has to support
+    /// [`ProviderCapability::IncrementalDecryption`](crate::provider::ProviderCapability::IncrementalDecryption),
+    /// and to give out the content key. It writes the plaintext encrypted, to a
+    /// store that is read by this operation alone, and nothing is written to
+    /// `output` before the authentication tag and the XML were accepted. A
+    /// store that fails or returns other bytes later than that ends the
+    /// operation like a sink that fails: with a part of the document written,
+    /// but no part of it wrong.
+    ///
+    /// # Errors
+    /// Returns what [`Self::decrypt_streamed`] returns, and
+    /// [`XmlEncError::Storage`], [`XmlEncError::StorageLimitExceeded`] and
+    /// [`XmlEncError::StorageChanged`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::io::Cursor;
+    ///
+    /// use xml_sec::XmlBackend;
+    /// use xml_sec::xmldsig::{StreamedInput, StreamedOutput};
+    /// use xml_sec::xmlenc::{
+    ///     DataEncryptionAlgorithm, DecryptContext, DecryptionStorage, EncryptedDataBuilder,
+    ///     EncryptedDataSelection, SymmetricKeyDecryptor,
+    /// };
+    ///
+    /// let encrypted = EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes256Gcm)
+    ///     .direct_key([7; 32])
+    ///     .encrypt_xml("<total>42</total>")?
+    ///     .encrypted_data_xml;
+    /// let document = format!("<report>{encrypted}</report>");
+    /// let mut source = document.as_bytes();
+    /// let mut decrypted = Vec::new();
+    /// // Files, unless the document is as short as this one.
+    /// let mut stores = [const { Cursor::new(Vec::new()) }; 3];
+    /// let [ciphertext, plaintext, rest] = &mut stores;
+    /// let key = SymmetricKeyDecryptor::new([7; 32]);
+    /// DecryptContext::new(&key)
+    ///     .xml_backend(XmlBackend::Xmloxide)
+    ///     .decrypt_streamed_with_storage(
+    ///         StreamedInput::Once(&mut source),
+    ///         EncryptedDataSelection::Only,
+    ///         StreamedOutput::Observed(&mut decrypted),
+    ///         DecryptionStorage {
+    ///             ciphertext,
+    ///             plaintext,
+    ///             rest,
+    ///             max_bytes: 1 << 20,
+    ///         },
+    ///     )?;
+    /// assert_eq!(decrypted, b"<report><total>42</total></report>");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn decrypt_streamed_with_storage(
+        &self,
+        input: StreamedInput<'_>,
+        selection: EncryptedDataSelection<'_>,
+        output: StreamedOutput<'_>,
+        storage: DecryptionStorage<'_>,
+    ) -> Result<StreamedDecryption, XmlEncError> {
+        self.decrypt_reading(input, selection, output, Some(storage))
+    }
+
+    fn decrypt_reading(
+        &self,
+        input: StreamedInput<'_>,
+        selection: EncryptedDataSelection<'_>,
+        output: StreamedOutput<'_>,
+        storage: Option<DecryptionStorage<'_>>,
+    ) -> Result<StreamedDecryption, XmlEncError> {
         self.policy.validate()?;
         let backend = self.xml_backend;
         if !backend.is_available() {
@@ -132,17 +226,40 @@ impl DecryptContext<'_> {
         }
         #[cfg(feature = "xml-backend-xmloxide")]
         if backend == XmlBackend::Xmloxide {
-            return reading::decrypt(self, input.within(), selection, output.within());
+            return reading::decrypt(
+                self,
+                input.within(),
+                selection,
+                output.within(),
+                storage.map(DecryptionStorage::within),
+            );
         }
         #[cfg(not(feature = "xml-backend-xmloxide"))]
-        let (_, _, _, XmlBackend::Xmloxide | XmlBackend::Roxmltree | XmlBackend::Differential) =
-            (input, selection, output, backend);
+        let (_, _, _, _, XmlBackend::Xmloxide | XmlBackend::Roxmltree | XmlBackend::Differential) =
+            (input, selection, output, storage, backend);
         Err(NotStreamable::Backend(backend).into())
     }
 }
 
+/// Refuses a provider that decrypts only what is in memory.
+#[cfg(feature = "xml-backend-xmloxide")]
+pub(super) fn require_incremental_decryption(
+    provider: &dyn CryptoProvider,
+    algorithm: DataEncryptionAlgorithm,
+) -> Result<(), NotStreamable> {
+    if provider.supports(ProviderCapability::IncrementalDecryption(algorithm)) {
+        return Ok(());
+    }
+    Err(NotStreamable::Decryption {
+        provider: provider.name(),
+        algorithm: algorithm.uri(),
+    })
+}
+
 #[cfg(feature = "xml-backend-xmloxide")]
 mod cipher_value;
+#[cfg(feature = "xml-backend-xmloxide")]
+mod plaintext;
 #[cfg(feature = "xml-backend-xmloxide")]
 mod reading;
 #[cfg(feature = "xml-backend-xmloxide")]

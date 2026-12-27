@@ -35,6 +35,7 @@ pub use key_establishment_budget::KeyEstablishmentBudget;
 mod parse;
 mod types;
 
+pub use crate::xmldsig::streamed::storage::{DecryptionStorage, DecryptionStore};
 pub use decrypt::streamed::{EncryptedDataSelection, StreamedDecryption};
 pub use decrypt::{
     DecryptContext, DecryptionKeyResolver, DerivedKeyDecryptor, DerivedKeyInput,

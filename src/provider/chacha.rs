@@ -1,6 +1,9 @@
 //! Primitive dispatch for the draft XML-security `ChaCha` profiles.
 use super::content_encryption::{Aead, Begun, InPieces, Whole};
-use super::{EncryptionState, MAX_ENCRYPTION_OVERHEAD, ProviderError, ProviderInputError};
+use super::{
+    EncryptionState, MAX_ENCRYPTION_OVERHEAD, PlaintextWorkspace, ProviderError,
+    ProviderInputError, StoredCiphertext, content_decryption,
+};
 use crate::xmlenc::{ChaChaParametersRef, DataEncryptionAlgorithm};
 use alloc::{boxed::Box, vec::Vec};
 use chacha20::cipher::{KeyIvInit, StreamCipher, StreamCipherSeek};
@@ -165,6 +168,23 @@ pub(super) fn decrypt(
         )
         .map_err(|_| ProviderError::AuthenticationFailed)?;
     Ok(core::mem::take(&mut *output))
+}
+
+pub(super) fn decrypt_stored(
+    algorithm: DataEncryptionAlgorithm,
+    key: &[u8],
+    parameters: ChaChaParametersRef<'_>,
+    ciphertext: &mut dyn StoredCiphertext,
+    plaintext: &mut dyn PlaintextWorkspace,
+) -> Result<(), ProviderError> {
+    let nonce = validate(algorithm, key, parameters)?;
+    if algorithm == DataEncryptionAlgorithm::ChaCha20 {
+        let counter = parameters.counter.expect("validated counter");
+        let cipher = keystream(key, nonce, counter)?;
+        return content_decryption::stream(cipher, ciphertext, plaintext);
+    }
+    let aad = parameters.aad.unwrap_or("").as_bytes();
+    content_decryption::chacha_poly(key, nonce, aad, ciphertext, plaintext)
 }
 
 #[cfg(test)]

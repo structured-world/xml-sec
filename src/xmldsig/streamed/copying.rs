@@ -6,6 +6,8 @@ use core::mem;
 
 use super::error::StreamingError;
 use super::operation::permit_rereading;
+#[cfg(feature = "xmlenc")]
+use super::record::{RecordWriter, StoredPart};
 use super::{DocumentSink, StreamedOutput};
 use crate::policy::{PolicyViolation, StreamingSourceReplay, resource_name};
 
@@ -19,6 +21,9 @@ pub(crate) struct Copying<'s> {
     /// What replaces the range, as far as it is known and not written yet.
     #[cfg(feature = "xmlenc")]
     replacement: Vec<u8>,
+    /// Takes what follows the range, which `held` does otherwise.
+    #[cfg(feature = "xmlenc")]
+    rest: Option<RecordWriter<'s>>,
     /// The bytes read and neither written nor replaced.
     held: Vec<u8>,
     /// Where `held` starts in the document.
@@ -69,6 +74,8 @@ impl<'s> Copying<'s> {
             before: Vec::new(),
             #[cfg(feature = "xmlenc")]
             replacement: Vec::new(),
+            #[cfg(feature = "xmlenc")]
+            rest: None,
             held: Vec::new(),
             start: 0,
             replaced: Replaced::NotMet,
@@ -93,7 +100,20 @@ impl<'s> Copying<'s> {
         }
     }
 
+    /// Keeps what follows the replaced range in `rest`, not in memory.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) fn with_rest(mut self, rest: RecordWriter<'s>) -> Self {
+        self.rest = Some(rest);
+        self
+    }
+
     pub(super) fn take(&mut self, bytes: &[u8], rereadable: bool) -> Result<(), StreamingError> {
+        #[cfg(feature = "xmlenc")]
+        if self.replaced == Replaced::Ended
+            && let Some(rest) = &mut self.rest
+        {
+            return rest.push(bytes);
+        }
         self.reserve(bytes.len(), rereadable)?;
         if self.replaced != Replaced::Dropped {
             self.held.extend_from_slice(bytes);
@@ -151,6 +171,10 @@ impl<'s> Copying<'s> {
         debug_assert!(self.replaced == Replaced::Started, "the range was started");
         self.drop_to(end);
         self.replaced = Replaced::Ended;
+        #[cfg(feature = "xmlenc")]
+        if let Some(rest) = &mut self.rest {
+            return rest.push(&mem::take(&mut self.held));
+        }
         self.reserve(0, rereadable)
     }
 
@@ -216,6 +240,53 @@ impl<'s> Copying<'s> {
         write(self.sink, replacement)?;
         write(self.sink, &self.held)?;
         Ok((self.replaced == Replaced::Dropped).then_some(self.sink))
+    }
+
+    /// The copy when only the content of the range is missing. The document
+    /// was read to its end.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) fn ready(self) -> Result<ReadyCopy<'s>, StreamingError> {
+        debug_assert!(
+            self.replaced == Replaced::Ended,
+            "what follows the range is held"
+        );
+        Ok(ReadyCopy {
+            sink: self.sink,
+            before: self.before,
+            held: self.held,
+            rest: self.rest.map(RecordWriter::finish).transpose()?,
+        })
+    }
+}
+
+/// A copy that is written as soon as the replacement is known.
+#[cfg(feature = "xmlenc")]
+pub(crate) struct ReadyCopy<'s> {
+    sink: &'s mut dyn DocumentSink,
+    before: Vec<u8>,
+    held: Vec<u8>,
+    rest: Option<StoredPart<'s>>,
+}
+
+#[cfg(feature = "xmlenc")]
+impl ReadyCopy<'_> {
+    /// Writes what precedes the replacement, then `bytes` as its next part.
+    pub(crate) fn put(&mut self, bytes: &[u8]) -> Result<(), StreamingError> {
+        write(self.sink, &mem::take(&mut self.before))?;
+        write(self.sink, bytes)
+    }
+
+    /// Writes what follows the replacement, all of which was put.
+    pub(crate) fn finish(mut self) -> Result<(), StreamingError> {
+        let held = mem::take(&mut self.held);
+        self.put(&held)?;
+        if let Some(rest) = &mut self.rest {
+            let mut rest = rest.reading();
+            while let Some(piece) = rest.next_piece()? {
+                write(self.sink, piece)?;
+            }
+        }
+        Ok(())
     }
 }
 

@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::io::Cursor;
 
 use xml_sec::XmlBackend;
 use xml_sec::policy::{DecryptionPolicy, EncryptionPolicy, PolicyViolation, StreamingSourceReplay};
@@ -15,8 +16,9 @@ use xml_sec::xmldsig::{
 };
 use xml_sec::xmlenc::{
     ChaChaParameters, DataEncryptionAlgorithm, DecryptContext, DecryptionKeyResolver,
-    EncryptedDataBuilder, EncryptedDataSelection as Select, EncryptedDataType, EncryptedKey,
-    KekDecryptor, KeyWrapAlgorithm, StreamedDecryption, SymmetricKeyDecryptor, XmlEncError,
+    DecryptionStorage, EncryptedDataBuilder, EncryptedDataSelection as Select, EncryptedDataType,
+    EncryptedKey, KekDecryptor, KeyWrapAlgorithm, StreamedDecryption, SymmetricKeyDecryptor,
+    XmlEncError,
 };
 
 const KEY: [u8; 32] = [0x17; 32];
@@ -212,6 +214,54 @@ fn observed(
     }
 }
 
+/// Three stores, and how much they may hold.
+struct Storage {
+    ciphertext: Cursor<Vec<u8>>,
+    plaintext: Cursor<Vec<u8>>,
+    rest: Cursor<Vec<u8>>,
+    max_bytes: u64,
+}
+
+impl Storage {
+    fn new(max_bytes: u64) -> Self {
+        Self {
+            ciphertext: Cursor::default(),
+            plaintext: Cursor::default(),
+            rest: Cursor::default(),
+            max_bytes,
+        }
+    }
+
+    fn lend(&mut self) -> DecryptionStorage<'_> {
+        DecryptionStorage {
+            ciphertext: &mut self.ciphertext,
+            plaintext: &mut self.plaintext,
+            rest: &mut self.rest,
+            max_bytes: self.max_bytes,
+        }
+    }
+}
+
+/// [`observed`], with everything that may be stored in storage.
+fn stored(
+    context: &DecryptContext<'_>,
+    document: &[u8],
+    piece: usize,
+    selection: Select<'_>,
+) -> Result<Vec<u8>, XmlEncError> {
+    let mut written = Vec::new();
+    let outcome = context.decrypt_streamed_with_storage(
+        StreamedInput::Once(&mut Bytes::new(document, piece)),
+        selection,
+        StreamedOutput::Observed(&mut written),
+        Storage::new(1 << 30).lend(),
+    );
+    if outcome.is_err() {
+        assert_eq!(written, b"", "a refused operation wrote something");
+    }
+    outcome.map(|_| written)
+}
+
 /// Both operations make the same document, however the bytes arrive.
 fn same_as_whole(resolver: &dyn DecryptionKeyResolver, xml: &str, selection: Select<'_>) -> String {
     same_document(
@@ -237,6 +287,19 @@ fn same_document(context: &DecryptContext<'_>, xml: &str, selection: Select<'_>)
             )
             .expect("the change is returned");
         assert_eq!(applied(xml.as_bytes(), &decryption), expected.as_bytes());
+
+        let written = stored(context, xml.as_bytes(), piece, selection)
+            .unwrap_or_else(|error| panic!("stored, pieces of {piece}: {error}\n{xml}"));
+        assert_eq!(String::from_utf8(written).expect("UTF-8"), expected);
+        let decryption = context
+            .decrypt_streamed_with_storage(
+                StreamedInput::Once(&mut Bytes::new(xml.as_bytes(), piece)),
+                selection,
+                StreamedOutput::Edit,
+                Storage::new(1 << 30).lend(),
+            )
+            .expect("the change is returned from storage");
+        assert_eq!(applied(xml.as_bytes(), &decryption), expected.as_bytes());
     }
     expected
 }
@@ -253,6 +316,17 @@ fn applied(document: &[u8], decryption: &StreamedDecryption) -> Vec<u8> {
     .concat()
 }
 
+/// Why a document is refused. Where a parser stops, and whether a construct
+/// that the plaintext leaves open is closed by what follows it, depends on how
+/// much of the document it was given.
+fn reason(error: &XmlEncError) -> String {
+    let text = error.to_string();
+    if matches!(error, XmlEncError::XmlParse(_)) || text.contains("escaped its structural") {
+        return "something is not closed where it was opened".into();
+    }
+    text
+}
+
 /// Both operations refuse the document with the same words.
 fn same_refusal(
     resolver: &dyn DecryptionKeyResolver,
@@ -262,8 +336,25 @@ fn same_refusal(
     let context = context(resolver, DecryptionPolicy::default());
     let expected = whole(&context, xml, selection).expect_err("the whole document is refused");
     let error = observed(&context, xml.as_bytes(), 7, selection).expect_err("so is the stream");
-    assert_eq!(error.to_string(), expected.to_string());
+    assert_eq!(reason(&error), reason(&expected));
+    let from_storage =
+        stored(&context, xml.as_bytes(), 7, selection).expect_err("so is the stored content");
+    assert_eq!(reason(&from_storage), reason(&expected), "stored: {xml}");
     error
+}
+
+/// An `EncryptedData` of the XML type `kind` with `plaintext`, which the
+/// builder would refuse as XML.
+fn unchecked(kind: &str, plaintext: &[u8]) -> String {
+    let binary = builder()
+        .encrypt_binary(plaintext)
+        .expect("the fixture encrypts")
+        .encrypted_data_xml;
+    binary.replacen(
+        "<xenc:EncryptedData",
+        &format!("<xenc:EncryptedData Type=\"{XENC}{kind}\""),
+        1,
+    )
 }
 
 fn refusal(
@@ -357,19 +448,7 @@ fn elements_and_content_are_replaced_in_place() {
 #[test]
 fn the_plaintext_has_to_fit_where_the_data_stood() {
     let key = SymmetricKeyDecryptor::new(KEY);
-    // The builder refuses a prefix without declaration; other encryptors
-    // do not, so the plaintext is encrypted as octets.
-    let data = |plaintext: &str| {
-        let binary = builder()
-            .encrypt_binary(plaintext.as_bytes())
-            .expect("the fixture encrypts")
-            .encrypted_data_xml;
-        binary.replacen(
-            "<xenc:EncryptedData",
-            &format!("<xenc:EncryptedData Type=\"{XENC}Element\""),
-            1,
-        )
-    };
+    let data = |plaintext: &str| unchecked("Element", plaintext.as_bytes());
     let prefixed = data("<p:x/>");
     let xml = format!("<a xmlns:p=\"urn:p\"><b>{prefixed}</b></a>");
     same_as_whole(&key, &xml, Select::Only);
@@ -378,6 +457,130 @@ fn the_plaintext_has_to_fit_where_the_data_stood() {
     for malformed in ["<x>", "<x/><y/>", "text", ""] {
         let xml = format!("<a>{}</a>", data(malformed));
         same_refusal(&key, &xml, Select::Only);
+    }
+}
+
+/// `]]>` may not stand in text (XML 1.0, 2.4), so the plaintext and the text
+/// beside it may not form it together, wherever it is divided.
+#[test]
+fn the_plaintext_forms_no_section_end_with_its_neighbours() {
+    let key = SymmetricKeyDecryptor::new(KEY);
+    let around = |before: &str, plaintext: &str, after: &str| {
+        let data = unchecked("Content", plaintext.as_bytes());
+        format!("<a><b>{before}{data}{after}</b></a>")
+    };
+    for (before, plaintext, after) in [
+        ("]]", ">", ""),
+        ("x]]", ">x", "x"),
+        ("]", "]>", ""),
+        ("]", "]", ">"),
+        ("]]", "", ">x"),
+        ("]", "", "]>"),
+        ("", "]]", ">"),
+        ("", "]", "]>"),
+    ] {
+        same_refusal(&key, &around(before, plaintext, after), Select::Only);
+    }
+    for (before, plaintext, after) in [
+        ("]]<!---->", ">", ""),
+        ("]]&#32;", ">", ""),
+        ("]", ">", ""),
+        ("", "]]", "&gt;"),
+        ("", "]]", "x>"),
+        ("<![CDATA[x]]>", ">", ">"),
+        ("]", "<c/>", "]>"),
+    ] {
+        same_as_whole(&key, &around(before, plaintext, after), Select::Only);
+    }
+}
+
+/// The plaintext is a whole number of constructs, all of them closed in it.
+#[test]
+fn the_plaintext_closes_what_it_opens() {
+    let key = SymmetricKeyDecryptor::new(KEY);
+    for plaintext in [
+        "</b><b>",
+        "<c>",
+        "</c>",
+        "<c",
+        "<!--",
+        "<![CDATA[x",
+        "]]>",
+        "&#6",
+        "&amp",
+        "&unknown;",
+        "<?xml version=\"1.0\"?><c/>",
+        "<!DOCTYPE c><c/>",
+        "<c/><c",
+        "\u{1}",
+    ] {
+        for (before, after) in [("", ""), ("x", ";"), ("<!--x-->", "-->")] {
+            let data = unchecked("Content", plaintext.as_bytes());
+            let xml = format!("<a><b>{before}{data}{after}</b></a>");
+            same_refusal(&key, &xml, Select::Only);
+        }
+    }
+    for plaintext in [
+        "<![CDATA[<c>&]]>",
+        "<![CDATA[]]>",
+        "<!--c--><?p i?>",
+        "x<c>y<d/></c>z&lt;&#x20;",
+        "<c></c><c/>",
+        " \r\n\t",
+        "é𝄞",
+    ] {
+        for (before, after) in [("", ""), ("x", "y"), ("<c/>", "<c/>")] {
+            let data = unchecked("Content", plaintext.as_bytes());
+            let xml = format!("<a><b>{before}{data}{after}</b></a>");
+            same_as_whole(&key, &xml, Select::Only);
+        }
+    }
+}
+
+/// An element may have white space beside it, and nothing else.
+#[test]
+fn an_element_stands_alone() {
+    let key = SymmetricKeyDecryptor::new(KEY);
+    for (plaintext, fits) in [
+        (" <c/>\n", true),
+        ("<c><d/>x</c>", true),
+        ("x<c/>", false),
+        ("<c/>&#120;", false),
+        ("<c/><c/>", false),
+        (" ", false),
+    ] {
+        let xml = format!("<a>{}</a>", unchecked("Element", plaintext.as_bytes()));
+        if fits {
+            same_as_whole(&key, &xml, Select::Only);
+        } else {
+            same_refusal(&key, &xml, Select::Only);
+        }
+    }
+}
+
+/// Octets that are no characters are no XML, also when a character is cut off
+/// at the end.
+#[test]
+fn the_plaintext_is_utf8() {
+    let key = SymmetricKeyDecryptor::new(KEY);
+    let mut long = vec![b'x'; 40_000];
+    long.push(0xff);
+    for octets in [
+        &b"<c>\xff</c>"[..],
+        b"<c/>\xe2\x82",
+        b"\xf0\x9f\x92x",
+        &long,
+    ] {
+        let xml = format!("<a>{}</a>", unchecked("Content", octets));
+        let context = context(&key, DecryptionPolicy::default());
+        for outcome in [
+            whole(&context, &xml, Select::Only).map(drop),
+            observed(&context, xml.as_bytes(), 7, Select::Only).map(drop),
+            stored(&context, xml.as_bytes(), 7, Select::Only).map(drop),
+        ] {
+            let error = outcome.expect_err("this is no UTF-8");
+            assert!(matches!(error, XmlEncError::Utf8(_)), "{error:?}");
+        }
     }
 }
 

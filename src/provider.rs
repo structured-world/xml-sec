@@ -13,6 +13,8 @@ mod aws_lc;
 #[cfg(feature = "xmlenc")]
 mod chacha;
 #[cfg(feature = "xmlenc")]
+mod content_decryption;
+#[cfg(feature = "xmlenc")]
 mod content_encryption;
 #[cfg(feature = "xmlenc")]
 mod key_establishment;
@@ -153,6 +155,24 @@ impl RecoveredContentKey {
             ContentKeyMaterial::Shared(bytes) => bytes,
         };
         provider.decrypt_data_with_parameters(algorithm, bytes, ciphertext, parameters)
+    }
+
+    /// [`Self::decrypt`] for a ciphertext and a plaintext that are not held in
+    /// memory. No provider does that with an opaque key.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    pub(crate) fn decrypt_stored(
+        &self,
+        provider: &dyn CryptoProvider,
+        algorithm: DataEncryptionAlgorithm,
+        parameters: Option<crate::xmlenc::ChaChaParametersRef<'_>>,
+        ciphertext: &mut dyn StoredCiphertext,
+        plaintext: &mut dyn PlaintextWorkspace,
+    ) -> Result<(), ProviderError> {
+        let key = self.octets().ok_or_else(|| ProviderError::Unsupported {
+            operation: ProviderOperation::Decrypt,
+            algorithm: Some(algorithm.uri().into()),
+        })?;
+        provider.decrypt_stored(algorithm, key, parameters, ciphertext, plaintext)
     }
 
     #[cfg(test)]
@@ -301,6 +321,9 @@ pub enum ProviderCapability<'a> {
     /// `XMLEnc` content decryption.
     #[cfg(feature = "xmlenc")]
     Decrypt(DataEncryptionAlgorithm),
+    /// `XMLEnc` content decryption with [`CryptoProvider::decrypt_stored`].
+    #[cfg(feature = "xmlenc")]
+    IncrementalDecryption(DataEncryptionAlgorithm),
     /// RFC 3394 key wrapping.
     #[cfg(feature = "xmlenc")]
     KeyWrap(KeyWrapAlgorithm),
@@ -347,7 +370,7 @@ impl ProviderCapability<'_> {
             #[cfg(feature = "xmlenc")]
             Self::Encrypt(_) | Self::IncrementalEncryption(_) => ProviderOperation::Encrypt,
             #[cfg(feature = "xmlenc")]
-            Self::Decrypt(_) => ProviderOperation::Decrypt,
+            Self::Decrypt(_) | Self::IncrementalDecryption(_) => ProviderOperation::Decrypt,
             #[cfg(feature = "xmlenc")]
             Self::KeyWrap(_) => ProviderOperation::KeyWrap,
             #[cfg(feature = "xmlenc")]
@@ -381,7 +404,8 @@ impl ProviderCapability<'_> {
             #[cfg(feature = "xmlenc")]
             Self::Encrypt(algorithm)
             | Self::IncrementalEncryption(algorithm)
-            | Self::Decrypt(algorithm) => Some(algorithm.uri()),
+            | Self::Decrypt(algorithm)
+            | Self::IncrementalDecryption(algorithm) => Some(algorithm.uri()),
             #[cfg(feature = "xmlenc")]
             Self::KeyWrap(algorithm) | Self::KeyUnwrap(algorithm) => Some(algorithm.uri()),
             #[cfg(feature = "xmlenc")]
@@ -665,6 +689,11 @@ pub enum ProviderError {
     /// spent ceiling, never a finding about the document.
     #[error("provider resource refusal: {0}")]
     Resource(structured_asn1::memory::MemoryError),
+    /// The storage lent to the provider failed or refused more. The operation
+    /// that lent it knows the cause and reports that.
+    #[cfg(feature = "xmlenc")]
+    #[error("the storage lent to the provider failed")]
+    LentStorage,
 }
 
 /// Operational failure classes for an explicitly selected external provider.
@@ -983,6 +1012,38 @@ pub fn charged_encryption_state<'s, T: EncryptionState + 's>(
     memory: &structured_asn1::memory::Memory,
 ) -> Result<Box<dyn EncryptionState + 's>, ProviderError> {
     Ok(charged(state, memory)?)
+}
+
+/// The ciphertext of one content decryption, with the initialization vector or
+/// nonce and the authentication tag, as the algorithm has them. It is lent to
+/// the provider, which may read it more than once.
+#[cfg(feature = "xmlenc")]
+pub trait StoredCiphertext {
+    /// How many octets there are.
+    fn length(&self) -> u64;
+
+    /// Goes to the first piece. Every reading starts so, the first one too.
+    ///
+    /// # Errors
+    /// Returns [`ProviderError::LentStorage`], which ends the decryption.
+    fn restart(&mut self) -> Result<(), ProviderError>;
+
+    /// The octets that come next, of any number; `None` after the last.
+    ///
+    /// # Errors
+    /// Returns [`ProviderError::LentStorage`], which ends the decryption.
+    fn next_piece(&mut self) -> Result<Option<&[u8]>, ProviderError>;
+}
+
+/// Where a provider puts the plaintext of one content decryption. Nobody else
+/// reads it unless the provider reports success; it is discarded otherwise.
+#[cfg(feature = "xmlenc")]
+pub trait PlaintextWorkspace {
+    /// Takes the octets that come next.
+    ///
+    /// # Errors
+    /// Returns [`ProviderError::LentStorage`], which ends the decryption.
+    fn write(&mut self, plaintext: &[u8]) -> Result<(), ProviderError>;
 }
 
 /// A digest or cipher state with the charge for the block that holds it.
@@ -1498,6 +1559,37 @@ pub trait CryptoProvider: Send + Sync {
             });
         }
         self.decrypt_data(algorithm, key, ciphertext)
+    }
+
+    /// Decrypt `ciphertext` into `plaintext` without holding either in memory.
+    /// The octets written are those
+    /// [`decrypt_data_with_parameters`](Self::decrypt_data_with_parameters)
+    /// returns for the whole ciphertext.
+    ///
+    /// Success of an authenticated algorithm means that the tag was right for
+    /// exactly the octets the plaintext was made of. Success of any other
+    /// says nothing about their integrity. The default method refuses, as a
+    /// provider without
+    /// [`ProviderCapability::IncrementalDecryption`] does.
+    ///
+    /// # Errors
+    /// Returns what
+    /// [`decrypt_data_with_parameters`](Self::decrypt_data_with_parameters)
+    /// returns, and unchanged what `ciphertext` and `plaintext` return.
+    #[cfg(feature = "xmlenc")]
+    fn decrypt_stored(
+        &self,
+        algorithm: DataEncryptionAlgorithm,
+        key: &[u8],
+        parameters: Option<crate::xmlenc::ChaChaParametersRef<'_>>,
+        ciphertext: &mut dyn StoredCiphertext,
+        plaintext: &mut dyn PlaintextWorkspace,
+    ) -> Result<(), ProviderError> {
+        let _ = (key, parameters, ciphertext, plaintext);
+        Err(ProviderError::Unsupported {
+            operation: ProviderOperation::Decrypt,
+            algorithm: Some(algorithm.uri().into()),
+        })
     }
 
     /// Wrap a content key with RFC 3394 AES Key Wrap.
@@ -2212,7 +2304,8 @@ impl CryptoProvider for RustCryptoProvider {
             #[cfg(feature = "xmlenc")]
             ProviderCapability::Encrypt(_)
             | ProviderCapability::IncrementalEncryption(_)
-            | ProviderCapability::Decrypt(_) => true,
+            | ProviderCapability::Decrypt(_)
+            | ProviderCapability::IncrementalDecryption(_) => true,
             #[cfg(feature = "xmlenc")]
             ProviderCapability::KeyWrap(algorithm) | ProviderCapability::KeyUnwrap(algorithm) => {
                 algorithm.wrapped_len(16).is_some()
@@ -2481,6 +2574,23 @@ impl CryptoProvider for RustCryptoProvider {
         match parameters {
             Some(parameters) => chacha::decrypt(algorithm, key, ciphertext, parameters),
             None => self.decrypt_data(algorithm, key, ciphertext),
+        }
+    }
+
+    #[cfg(feature = "xmlenc")]
+    fn decrypt_stored(
+        &self,
+        algorithm: DataEncryptionAlgorithm,
+        key: &[u8],
+        parameters: Option<crate::xmlenc::ChaChaParametersRef<'_>>,
+        ciphertext: &mut dyn StoredCiphertext,
+        plaintext: &mut dyn PlaintextWorkspace,
+    ) -> Result<(), ProviderError> {
+        match parameters {
+            Some(parameters) => {
+                chacha::decrypt_stored(algorithm, key, parameters, ciphertext, plaintext)
+            }
+            None => rustcrypto::decrypt_stored(algorithm, key, ciphertext, plaintext),
         }
     }
 
@@ -2829,7 +2939,10 @@ mod rustcrypto {
     use structured_asn1::{aead::Algorithm, memory::Memory};
 
     use super::content_encryption::{Aead, Begun, Cbc, InPieces, Whole};
-    use super::{CryptoProvider, EncryptionState, ProviderError, ProviderInputError};
+    use super::{
+        CryptoProvider, EncryptionState, PlaintextWorkspace, ProviderError, ProviderInputError,
+        StoredCiphertext, content_decryption,
+    };
     use crate::xmlenc::{
         DataEncryptionAlgorithm, KeyWrapAlgorithm, OaepDigestAlgorithm, RsaOaepParameters,
     };
@@ -2904,23 +3017,101 @@ mod rustcrypto {
         key: &[u8],
         ciphertext: &[u8],
     ) -> Result<Vec<u8>, ProviderError> {
+        decrypting(algorithm, key, Octets(ciphertext))
+    }
+
+    pub(super) fn decrypt_stored(
+        algorithm: DataEncryptionAlgorithm,
+        key: &[u8],
+        ciphertext: &mut dyn StoredCiphertext,
+        plaintext: &mut dyn PlaintextWorkspace,
+    ) -> Result<(), ProviderError> {
+        decrypting(algorithm, key, Stored(ciphertext, plaintext))
+    }
+
+    /// Decrypts with the cipher of the selected algorithm.
+    trait Decrypting {
+        type Output;
+
+        fn cbc<C>(self, key: &[u8]) -> Result<Self::Output, ProviderError>
+        where
+            C: aes::cipher::BlockCipherDecrypt + aes::cipher::KeyInit;
+
+        /// `C` is the cipher of `algorithm`.
+        fn gcm<C>(self, algorithm: Algorithm, key: &[u8]) -> Result<Self::Output, ProviderError>
+        where
+            C: AeadInOut + KeyInit;
+    }
+
+    struct Octets<'a>(&'a [u8]);
+
+    impl Decrypting for Octets<'_> {
+        type Output = Vec<u8>;
+
+        fn cbc<C>(self, key: &[u8]) -> Result<Vec<u8>, ProviderError>
+        where
+            C: aes::cipher::BlockCipherDecrypt + aes::cipher::KeyInit,
+        {
+            decrypt_cbc::<C>(key, self.0)
+        }
+
+        fn gcm<C: AeadInOut + KeyInit>(
+            self,
+            _algorithm: Algorithm,
+            key: &[u8],
+        ) -> Result<Vec<u8>, ProviderError> {
+            decrypt_gcm::<C>(key, self.0)
+        }
+    }
+
+    struct Stored<'a>(&'a mut dyn StoredCiphertext, &'a mut dyn PlaintextWorkspace);
+
+    impl Decrypting for Stored<'_> {
+        type Output = ();
+
+        fn cbc<C>(self, key: &[u8]) -> Result<(), ProviderError>
+        where
+            C: aes::cipher::BlockCipherDecrypt + aes::cipher::KeyInit,
+        {
+            content_decryption::cbc::<C>(key, self.0, self.1)
+        }
+
+        fn gcm<C: AeadInOut + KeyInit>(
+            self,
+            algorithm: Algorithm,
+            key: &[u8],
+        ) -> Result<(), ProviderError> {
+            content_decryption::gcm(algorithm, key, self.0, self.1)
+        }
+    }
+
+    fn decrypting<D: Decrypting>(
+        algorithm: DataEncryptionAlgorithm,
+        key: &[u8],
+        content: D,
+    ) -> Result<D::Output, ProviderError> {
         check_key(algorithm.key_len(), key)?;
         match algorithm {
             #[cfg(feature = "legacy-algorithms")]
-            DataEncryptionAlgorithm::TripleDesCbc => decrypt_cbc::<TdesEde3>(key, ciphertext),
+            DataEncryptionAlgorithm::TripleDesCbc => content.cbc::<TdesEde3>(key),
             #[cfg(feature = "legacy-algorithms")]
-            DataEncryptionAlgorithm::Aes192Cbc => decrypt_cbc::<Aes192>(key, ciphertext),
+            DataEncryptionAlgorithm::Aes192Cbc => content.cbc::<Aes192>(key),
             #[cfg(feature = "legacy-algorithms")]
-            DataEncryptionAlgorithm::Aes192Gcm => {
-                decrypt_gcm::<aes_gcm::AesGcm<Aes192, aes_gcm::aead::consts::U12>>(key, ciphertext)
+            DataEncryptionAlgorithm::Aes192Gcm => content.gcm::<aes_gcm::AesGcm<
+                Aes192,
+                aes_gcm::aead::consts::U12,
+            >>(Algorithm::Aes192Gcm, key),
+            DataEncryptionAlgorithm::Aes128Cbc => content.cbc::<Aes128>(key),
+            DataEncryptionAlgorithm::Aes256Cbc => content.cbc::<Aes256>(key),
+            DataEncryptionAlgorithm::Camellia128Cbc => content.cbc::<Camellia128>(key),
+            DataEncryptionAlgorithm::Camellia192Cbc => content.cbc::<Camellia192>(key),
+            DataEncryptionAlgorithm::Camellia256Cbc => content.cbc::<Camellia256>(key),
+            DataEncryptionAlgorithm::Aes128Gcm => {
+                content.gcm::<Aes128Gcm>(Algorithm::Aes128Gcm, key)
             }
-            DataEncryptionAlgorithm::Aes128Cbc => decrypt_cbc::<Aes128>(key, ciphertext),
-            DataEncryptionAlgorithm::Aes256Cbc => decrypt_cbc::<Aes256>(key, ciphertext),
-            DataEncryptionAlgorithm::Camellia128Cbc => decrypt_cbc::<Camellia128>(key, ciphertext),
-            DataEncryptionAlgorithm::Camellia192Cbc => decrypt_cbc::<Camellia192>(key, ciphertext),
-            DataEncryptionAlgorithm::Camellia256Cbc => decrypt_cbc::<Camellia256>(key, ciphertext),
-            DataEncryptionAlgorithm::Aes128Gcm => decrypt_gcm::<Aes128Gcm>(key, ciphertext),
-            DataEncryptionAlgorithm::Aes256Gcm => decrypt_gcm::<Aes256Gcm>(key, ciphertext),
+            DataEncryptionAlgorithm::Aes256Gcm => {
+                content.gcm::<Aes256Gcm>(Algorithm::Aes256Gcm, key)
+            }
             DataEncryptionAlgorithm::ChaCha20 | DataEncryptionAlgorithm::ChaCha20Poly1305 => {
                 Err(ProviderError::InvalidInput(
                     ProviderInputError::PrimitiveInitialization("missing ChaCha parameters"),

@@ -74,6 +74,8 @@ Documents too large for a tree are processed while they are read with
 `EncryptedDataBuilder::encrypt_streamed` and `DecryptContext::decrypt_streamed`;
 see [signatures](xmldsig.md#documents-read-in-one-pass) and
 [encryption](xmlenc.md#documents-read-in-one-pass) for what they accept.
+`DecryptContext::decrypt_streamed_with_storage` also decrypts an element too large for
+memory.
 
 ### Policy Audit
 

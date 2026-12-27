@@ -5,7 +5,7 @@
 use std::{string::String, vec::Vec};
 
 use super::EncryptedDataSelection;
-use super::cipher_value::CipherValue;
+use super::cipher_value::{CipherValue, Ended};
 use crate::policy::{PolicyViolation, ResourcePolicy, resource_name};
 use crate::xml::IdAttributeRegistration;
 use crate::xml::stream::{Characters as _, Element, Event, EventReader, Item};
@@ -26,7 +26,7 @@ pub(super) struct Scanned<'s> {
     /// left empty there.
     pub(super) offset: usize,
     /// The octets of that `CipherValue`.
-    pub(super) ciphertext: Vec<u8>,
+    pub(super) ciphertext: Ended<'s>,
     pub(super) element: StreamedElement,
     pub(super) read: ReadDocument<'s>,
 }
@@ -49,13 +49,69 @@ struct Held {
     needed: bool,
 }
 
+/// The text right beside the selected element of which the small document has
+/// to keep something: what comes in the place of the element may not form
+/// `]]>` with it (XML 1.0, 2.4).
+#[derive(Clone, Copy)]
+enum Brackets {
+    /// How many `]`, at most two, end the text that was read last.
+    Before(usize),
+    /// How many `]` are all that follows the element so far.
+    After(usize),
+    /// Nothing more has to be kept.
+    Passed,
+}
+
+impl Brackets {
+    /// The next text in the document. Returns what has to be kept of the text
+    /// after the element.
+    fn text(&mut self, text: &str) -> &'static str {
+        match self {
+            Self::Before(count) => {
+                let last = text.len() - text.trim_end_matches(']').len();
+                let all = if last == text.len() {
+                    *count + last
+                } else {
+                    last
+                };
+                *count = all.min(2);
+            }
+            Self::After(count) => {
+                for character in text.bytes() {
+                    match (character, *count) {
+                        (b']', 0 | 1) => *count += 1,
+                        (b'>', count) => {
+                            *self = Self::Passed;
+                            return ["]]>", "]>", ">"][2 - count];
+                        }
+                        _ => {
+                            *self = Self::Passed;
+                            break;
+                        }
+                    }
+                }
+            }
+            Self::Passed => {}
+        }
+        ""
+    }
+
+    /// Anything but text comes next.
+    fn markup(&mut self) {
+        *self = match self {
+            Self::Before(_) => Self::Before(0),
+            Self::After(_) | Self::Passed => Self::Passed,
+        };
+    }
+}
+
 struct Selected {
     offset: usize,
     depth: usize,
     element: StreamedElement,
 }
 
-pub(super) struct Scan<'a> {
+pub(super) struct Scan<'a, 's> {
     selection: EncryptedDataSelection<'a>,
     registrations: &'a [IdAttributeRegistration],
     max_element: usize,
@@ -73,11 +129,12 @@ pub(super) struct Scan<'a> {
     /// The occurrences of what is selected.
     met: Occurrence,
     selected: Option<Selected>,
+    brackets: Brackets,
     /// How many `CipherValue`s the selected element had so far.
     values: Occurrence,
     /// The text of the first one is being read.
     capturing: bool,
-    ciphertext: CipherValue,
+    ciphertext: CipherValue<'s>,
     ids: MetIds,
 }
 
@@ -92,11 +149,13 @@ fn binds_key(element: &Element) -> bool {
         || is(element, XMLENC11_NS, "DerivedKeyName")
 }
 
-impl<'a> Scan<'a> {
+impl<'a, 's> Scan<'a, 's> {
+    /// Reads what is selected; `ciphertext` takes its `CipherValue`.
     pub(super) fn new(
         selection: EncryptedDataSelection<'a>,
         registrations: &'a [IdAttributeRegistration],
         resources: &ResourcePolicy,
+        ciphertext: CipherValue<'s>,
     ) -> Self {
         Self {
             selection,
@@ -112,15 +171,16 @@ impl<'a> Scan<'a> {
             start: Occurrence::None,
             met: Occurrence::None,
             selected: None,
+            brackets: Brackets::Before(0),
             values: Occurrence::None,
             capturing: false,
-            ciphertext: CipherValue::new(resources.max_streamed_prefix_bytes),
+            ciphertext,
             ids: MetIds::new(resources.max_streamed_prefix_bytes, None),
         }
     }
 
     /// Reads the whole document.
-    pub(super) fn read<'s>(
+    pub(super) fn read(
         mut self,
         operation: &Operation<'s>,
         text: StreamedText<'s>,
@@ -143,8 +203,9 @@ impl<'a> Scan<'a> {
     ) -> Result<(), XmlEncError> {
         match &item.event {
             Event::Start(element) => {
-                let tag = self.document.len();
                 self.enter(element, &item, reader)?;
+                self.brackets.markup();
+                let tag = self.document.len();
                 self.hold(reader.text_of(&item))?;
                 self.positions.enter();
                 let Event::Start(element) = item.event else {
@@ -171,14 +232,18 @@ impl<'a> Scan<'a> {
                     .work()
                     .charge(text.len())
                     .map_err(XmlEncError::from)?;
-                let before = self.ciphertext.len();
+                let before = self.ciphertext.held_len();
                 self.ciphertext.push(text)?;
                 reader
                     .characters_mut()
-                    .holds_replaced(self.ciphertext.len() - before)?;
+                    .holds_replaced(self.ciphertext.held_len() - before)?;
             }
             _ if self.held.is_some() => self.hold(reader.text_of(&item))?,
-            _ => {}
+            Event::Text(_) => {
+                let kept = self.brackets.text(reader.text_of(&item));
+                self.hold(kept)?;
+            }
+            _ => self.brackets.markup(),
         }
         Ok(())
     }
@@ -200,6 +265,9 @@ impl<'a> Scan<'a> {
         let encrypted = is(element, XMLENC_NS, "EncryptedData");
         let selected = encrypted && self.selects(element);
         if selected {
+            if let (None, Brackets::Before(count)) = (&self.held, self.brackets) {
+                self.hold(&"]]"[..count])?;
+            }
             self.selected = Some(Selected {
                 offset: self.document.len(),
                 depth,
@@ -285,19 +353,21 @@ impl<'a> Scan<'a> {
     ) -> Result<(), XmlEncError> {
         if self.captures() {
             self.capturing = false;
-            let before = self.ciphertext.len();
+            let before = self.ciphertext.held_len();
             self.ciphertext.end()?;
             reader
                 .characters_mut()
-                .holds_replaced(self.ciphertext.len() - before)?;
+                .holds_replaced(self.ciphertext.held_len() - before)?;
         }
         let closed = self.open.pop().expect("an element is open where one ends");
         self.positions.leave();
         let depth = self.open.len();
+        self.brackets.markup();
         if let Some(selected) = &mut self.selected
             && selected.depth == depth
             && selected.offset == closed.tag
         {
+            self.brackets = Brackets::After(0);
             selected.element.bytes.end = item.bytes.end;
             reader.characters_mut().replaced_to(item.bytes.end)?;
         }
@@ -370,7 +440,7 @@ impl<'a> Scan<'a> {
         Ok(())
     }
 
-    fn finish(self, read: ReadDocument<'_>) -> Result<Scanned<'_>, XmlEncError> {
+    fn finish(self, read: ReadDocument<'s>) -> Result<Scanned<'s>, XmlEncError> {
         if let Some(id) = self.selection.start_node()
             && self.start != Occurrence::One
         {
@@ -383,7 +453,7 @@ impl<'a> Scan<'a> {
         Ok(Scanned {
             document: self.document,
             offset: selected.offset,
-            ciphertext: self.ciphertext.into_octets(),
+            ciphertext: self.ciphertext.into_octets()?,
             element: selected.element,
             read,
         })

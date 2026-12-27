@@ -23,7 +23,7 @@ use crate::provider::{CryptoProvider, ProviderCapability};
 use crate::xml::dom::{Node, ParseError, ParseLimits};
 #[cfg(feature = "xmldsig-sign")]
 use crate::xml::stream::holds_markup;
-use crate::xml::stream::{EventReader, Failure};
+use crate::xml::stream::{Characters, EventReader, Failure};
 use crate::xmldsig::DigestOutput;
 
 /// One operation on a document that is read without its tree.
@@ -73,10 +73,7 @@ impl<'s> Operation<'s> {
         )
     }
 
-    pub(crate) fn events(
-        &self,
-        text: StreamedText<'s>,
-    ) -> Result<EventReader<StreamedText<'s>>, StreamingError> {
+    pub(crate) fn events<C: Characters>(&self, text: C) -> Result<EventReader<C>, StreamingError> {
         let limits = ParseLimits {
             // No nodes are made of what is read.
             nodes: None,

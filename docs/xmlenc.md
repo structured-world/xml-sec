@@ -282,12 +282,21 @@ ways to output the document and the second reading of a source are those of
   same limit; the source is never read again, whatever the policy permits. No plaintext leaves the
   operation, not even into a staged draft, before all of it was decrypted, authenticated where the
   algorithm does that, and accepted as XML.
+- `DecryptContext::decrypt_streamed_with_storage` keeps the ciphertext, the plaintext and what
+  follows them in three stores of the caller, such as temporary files, so none of them has to fit in
+  memory. The stores need no protection: what they get is encrypted and authenticated with keys that
+  exist for this operation only, and `DecryptionStorage::max_bytes` limits it. The release stays all
+  or nothing: nothing is written to the output before the ciphertext was authenticated and the
+  plaintext accepted as XML. A store that changes or fails after that ends the operation like a
+  failing sink. The provider has to support `ProviderCapability::IncrementalDecryption`, and an opaque
+  content key is refused, as its octets never leave the provider.
 - A `CipherReference` to a part of the document, or with other transforms than one Base64, and
   `KeyInfo` that refers to parts of the document other than encrypted keys are refused with the
   reason.
 
-Both keep `max_encryption_plaintext_bytes`. Encryption takes more than the default 12 MiB minus
-32 bytes when the policy raises the field; what is held whole, in any operation, stays below that.
+All keep `max_encryption_plaintext_bytes`. Encryption, and decryption with storage, take more than
+the default 12 MiB minus 32 bytes when the policy raises the field; what is held whole, in any
+operation, stays below that.
 
 ## Optional Compatibility Mechanisms
 

@@ -15,6 +15,7 @@ unsupported operation never selects another engine.
 | Content encryption | AES; explicit optional compatibility mechanisms | AES-128/256 CBC/GCM | Not advertised |
 | Incremental content encryption | Every algorithm it encrypts with | Not advertised | Not advertised |
 | Content decryption | Same implemented cipher families | AES-128/256 CBC/GCM | Token AES-CBC/GCM |
+| Incremental content decryption | Every algorithm it decrypts with | Not advertised | Not advertised |
 | Wrap / unwrap | AES and optional compatibility wraps | AES-128/256 | Token AES unwrap; wrapping not advertised |
 | RSA transport / recovery | OAEP and optional legacy RSA-1.5 | Supported matching-digest OAEP | Token OAEP recovery, not transport |
 | Agreement | ECDH, X25519/X448 and bounded finite-field DH | Not advertised by this adapter | Token P-256/P-384/P-521 ECDH |
@@ -187,6 +188,21 @@ without it. One that implements it advertises
 `ProviderCapability::IncrementalEncryption` for each algorithm. Of the bundled
 providers RustCrypto does; AWS-LC FIPS and PKCS#11 do not, and
 `encrypt_streamed` refuses them by name rather than using another engine.
+
+## Incremental Decryption
+
+`CryptoProvider::decrypt_stored` reads a `StoredCiphertext` in pieces, from its start as
+often as it asks, and writes the plaintext to a `PlaintextWorkspace`. The workspace is
+private to the operation, so what is written there is not released. Still, a provider
+writes nothing before it has checked an authentication tag, and checks that the
+ciphertext it then decrypts is the one it checked. A failure of either argument is
+`ProviderError::LentStorage`; the operation knows the cause and reports it whatever the
+provider returns.
+
+This method, too, is provided and refuses every algorithm.
+`ProviderCapability::IncrementalDecryption` advertises it for each algorithm. RustCrypto
+implements it; AWS-LC FIPS and PKCS#11 do not, and `decrypt_streamed_with_storage` refuses
+them by name.
 
 ## Mechanisms
 

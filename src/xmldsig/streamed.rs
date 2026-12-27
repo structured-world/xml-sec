@@ -18,7 +18,11 @@ mod output;
 pub(crate) mod part;
 #[cfg(feature = "xml-backend-xmloxide")]
 pub(crate) mod prologue;
+#[cfg(all(feature = "xmlenc", feature = "xml-backend-xmloxide"))]
+pub(crate) mod record;
 mod source;
+#[cfg(feature = "xmlenc")]
+pub(crate) mod storage;
 #[cfg(feature = "xml-backend-xmloxide")]
 pub(crate) mod walk;
 
@@ -110,6 +114,16 @@ pub enum NotStreamable {
     /// with the content encryption method.
     #[error("the cryptographic provider {provider} encrypts with {algorithm} at once only")]
     Encryption {
+        /// The name of the provider.
+        provider: &'static str,
+        /// The URI of the method.
+        algorithm: &'static str,
+    },
+    /// The provider does not support
+    /// [`ProviderCapability::IncrementalDecryption`](crate::provider::ProviderCapability::IncrementalDecryption)
+    /// with the content encryption method, and the ciphertext is in storage.
+    #[error("the cryptographic provider {provider} decrypts {algorithm} at once only")]
+    Decryption {
         /// The name of the provider.
         provider: &'static str,
         /// The URI of the method.

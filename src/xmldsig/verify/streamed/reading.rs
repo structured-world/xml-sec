@@ -110,6 +110,10 @@ impl From<StreamingError> for DsigError {
             StreamingError::Source(error) => Self::Source(error),
             #[cfg(feature = "xmldsig-sign")]
             StreamingError::Destination(_) => unreachable!("verification writes no document"),
+            #[cfg(feature = "xmlenc")]
+            StreamingError::Storage(_)
+            | StreamingError::StorageLimit { .. }
+            | StreamingError::StorageChanged => unreachable!("verification stores nothing"),
             StreamingError::SourceChanged => Self::SourceChanged,
             StreamingError::SourceReadOnce { maximum } => Self::SourceReadOnce { maximum },
             StreamingError::AnotherSignature => Self::InvalidStructure {

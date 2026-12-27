@@ -113,7 +113,40 @@ pub struct CipherReferenceContext<'a> {
 pub(super) struct HeldDocument<'a> {
     pub(super) document: &'a crate::XmlDomDocument<'a>,
     pub(super) encrypted: crate::NodeId,
-    ciphertext: std::cell::RefCell<Vec<u8>>,
+    ciphertext: std::cell::RefCell<ContentOctets>,
+}
+
+/// The ciphertext or the plaintext of the content.
+pub(super) enum ContentOctets {
+    Held(Vec<u8>),
+    /// That many octets are in the storage of what accepts the content.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    Stored(usize),
+}
+
+impl Default for ContentOctets {
+    fn default() -> Self {
+        Self::Held(Vec::new())
+    }
+}
+
+impl ContentOctets {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Held(octets) => octets.len(),
+            #[cfg(feature = "xml-backend-xmloxide")]
+            Self::Stored(length) => *length,
+        }
+    }
+
+    /// How long a plaintext in the same place may be.
+    pub(super) fn max_plaintext(&self, resources: &crate::policy::ResourcePolicy) -> usize {
+        match self {
+            Self::Held(_) => resources.max_resident_plaintext_bytes(),
+            #[cfg(feature = "xml-backend-xmloxide")]
+            Self::Stored(_) => resources.max_encryption_plaintext_bytes,
+        }
+    }
 }
 
 #[cfg(feature = "xml-backend-xmloxide")]
@@ -121,7 +154,7 @@ impl<'a> HeldDocument<'a> {
     pub(super) fn new(
         document: &'a crate::XmlDomDocument<'a>,
         encrypted: crate::NodeId,
-        ciphertext: Vec<u8>,
+        ciphertext: ContentOctets,
     ) -> Self {
         Self {
             document,
@@ -133,7 +166,7 @@ impl<'a> HeldDocument<'a> {
 
 impl HeldDocument<'_> {
     /// The octets of the `CipherValue` that the document leaves out.
-    pub(super) fn take_ciphertext(&self) -> Vec<u8> {
+    pub(super) fn take_ciphertext(&self) -> ContentOctets {
         self.ciphertext.take()
     }
 
@@ -547,7 +580,7 @@ impl<'a> CipherReferenceContext<'a> {
         self.held.is_some_and(|held| {
             held.contains(encrypted)
                 && held.encrypted == encrypted.id()
-                && !held.ciphertext.borrow().is_empty()
+                && held.ciphertext.borrow().len() > 0
         })
     }
 

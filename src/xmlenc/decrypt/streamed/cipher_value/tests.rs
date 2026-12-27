@@ -1,12 +1,15 @@
 use super::*;
 
 fn decode(pieces: &[&str], maximum: usize) -> Result<Vec<u8>, XmlEncError> {
-    let mut value = CipherValue::new(maximum);
+    let mut value = CipherValue::held(maximum);
     for piece in pieces {
         value.push(piece)?;
     }
     value.end()?;
-    Ok(value.into_octets())
+    match value.into_octets()? {
+        Ended::Held(octets) => Ok(octets),
+        Ended::Stored(_) => panic!("the octets are held"),
+    }
 }
 
 fn refusal(pieces: &[&str]) -> String {
@@ -86,7 +89,7 @@ fn no_more_than_the_maximum_is_held() {
 /// The fixed bound on a `CipherValue` counts characters, not white space.
 #[test]
 fn the_text_of_a_value_is_bounded() {
-    let mut value = CipherValue::new(usize::MAX);
+    let mut value = CipherValue::held(usize::MAX);
     value.length = MAX_CIPHER_VALUE_BASE64_LEN - 4;
     value.push(" \n QUJD \t").expect("the last quartet");
     let Err(XmlEncError::Base64(reason)) = value.push("Q") else {

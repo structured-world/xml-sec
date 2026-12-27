@@ -5,8 +5,6 @@
 //! generation atomically, so identities from an older generation cannot be
 //! confused with nodes in the new tree.
 
-#[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
-use alloc::rc::Rc;
 use alloc::{
     borrow::{Cow, ToOwned},
     format,
@@ -240,38 +238,61 @@ impl DocumentParseSettings {
 /// does part of it. An operation over a whole document has no such total.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 #[derive(Clone, Default)]
-pub(crate) struct StreamingWork {
-    remaining: Option<Rc<Cell<usize>>>,
-    maximum: usize,
-}
+pub(crate) struct StreamingWork(Option<structured_asn1::memory::Memory>);
 
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 impl StreamingWork {
     #[cfg(all(feature = "xmldsig", feature = "xml-backend-xmloxide"))]
     pub(crate) fn new(maximum: usize) -> Self {
-        Self {
-            remaining: Some(Rc::new(Cell::new(maximum))),
-            maximum,
-        }
+        use structured_asn1::memory::{Memory, MemoryAccount};
+        // Only work is counted here, so no storage is admitted.
+        let account = MemoryAccount::new(0, maximum);
+        Self(Some(Memory::new(alloc::sync::Arc::new(account))))
     }
 
     /// Takes work on `bytes` before it is done. Nothing is given back, and
     /// nothing is left after a refusal.
     pub(crate) fn charge(&self, bytes: usize) -> Result<(), crate::policy::PolicyViolation> {
-        let Some(remaining) = &self.remaining else {
+        let Some(account) = &self.0 else {
             return Ok(());
         };
-        let available = remaining.replace(0);
-        let Some(left) = available.checked_sub(bytes) else {
-            return Err(crate::policy::PolicyViolation::ResourceLimit {
-                resource: crate::policy::resource_name::STREAMING_WORK_BYTES,
-                maximum: self.maximum,
-                // Clamped for the diagnostic only.
-                actual: (self.maximum - available).saturating_add(bytes),
-            });
-        };
-        remaining.set(left);
-        Ok(())
+        // A count past `u64` is past any work limit.
+        if u64::try_from(bytes).is_ok_and(|work| account.charge_work(work).is_ok()) {
+            return Ok(());
+        }
+        let spent = account.work_used();
+        Err(crate::policy::PolicyViolation::ResourceLimit {
+            resource: crate::policy::resource_name::STREAMING_WORK_BYTES,
+            maximum: Self::exhaust(account),
+            // Clamped for the diagnostic only.
+            actual: spent.saturating_add(bytes),
+        })
+    }
+
+    /// The account itself, for work that charges it on its own.
+    #[cfg(all(feature = "xmlenc", feature = "xml-backend-xmloxide"))]
+    pub(crate) fn account(&self) -> &structured_asn1::memory::Memory {
+        self.0
+            .as_ref()
+            .expect("a document that is read has a limit on the work")
+    }
+
+    /// The refusal of work that was not charged here. Nothing is left then.
+    #[cfg(all(feature = "xmlenc", feature = "xml-backend-xmloxide"))]
+    pub(crate) fn refused(&self) -> crate::policy::PolicyViolation {
+        crate::policy::PolicyViolation::ResourceLimitExceeded {
+            resource: crate::policy::resource_name::STREAMING_WORK_BYTES,
+            maximum: Self::exhaust(self.account()),
+        }
+    }
+
+    /// Takes all that is left and returns the limit.
+    fn exhaust(account: &structured_asn1::memory::Memory) -> usize {
+        let rest = account.work_remaining();
+        account
+            .charge_work(rest as u64)
+            .expect("one operation charges the work, one charge at a time");
+        account.work_used()
     }
 
     /// Whether `work` is left, which is not taken. For what may not start
@@ -788,6 +809,18 @@ impl From<crate::xml::dom::AccountedParseError> for XmlDocumentError {
             }
             error => Self::AccountedParse(error),
         }
+    }
+}
+
+impl XmlDocumentError {
+    /// What replaces a node is not complete, or not all inside its parent.
+    pub(crate) fn escaped_replacement() -> Self {
+        Self::InvalidReplacement("replacement escaped its structural validation boundary".into())
+    }
+
+    /// What replaces an element is not one element.
+    pub(crate) fn not_single_element() -> Self {
+        Self::InvalidReplacement("element replacement must contain exactly one element".into())
     }
 }
 
@@ -5619,16 +5652,8 @@ fn validate_replacement_slot(
     folded: FoldedText,
     shape: ReplacementShape,
 ) -> Result<(), XmlDocumentError> {
-    let escaped = || {
-        XmlDocumentError::InvalidReplacement(
-            "replacement escaped its structural validation boundary".into(),
-        )
-    };
-    let not_single_element = || {
-        XmlDocumentError::InvalidReplacement(
-            "element replacement must contain exactly one element".into(),
-        )
-    };
+    let escaped = XmlDocumentError::escaped_replacement;
+    let not_single_element = XmlDocumentError::not_single_element;
     let mut container = document.root();
     if let Some(parent) = parent {
         while !(container.is_element() && container.range() == parent) {
@@ -5706,7 +5731,7 @@ fn validate_replacement_slot(
 
 /// Whether character data starting on a token boundary also ends on one: every
 /// CDATA section and reference it opens is closed inside it.
-fn text_tokens_complete(text: &str) -> bool {
+pub(crate) fn text_tokens_complete(text: &str) -> bool {
     scan_text_tokens(text, |_| true)
 }
 
