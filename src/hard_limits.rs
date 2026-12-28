@@ -7,7 +7,12 @@
 pub(crate) mod xpath;
 
 /// Maximum XML nodes allocated while parsing one verification or transform document.
-pub(crate) const XML_DOCUMENT_NODE_CEILING: u32 = 100_000;
+///
+/// Published trusted lists have one node per 46 to 55 bytes, so a document of
+/// that density reaches [`XML_DOCUMENT_BYTE_CEILING`] first, at about 360,000
+/// nodes. This bounds compact markup instead: `<n/>` takes four bytes and some
+/// 220 bytes of memory.
+pub(crate) const XML_DOCUMENT_NODE_CEILING: u32 = 1_000_000;
 /// Maximum general-entity substitutions performed while parsing one document.
 pub(crate) const XML_ENTITY_EXPANSION_CEILING: u32 = 10_000;
 /// Maximum lexical source positions retained for backend-neutral ranges.
@@ -182,14 +187,22 @@ pub(crate) const XPATH_NAMESPACE_BINDING_CEILING: usize = XML_NAMESPACE_BINDING_
 pub(crate) const XPATH_NAMESPACE_BYTE_CEILING: usize = 64 * 1024;
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const XPATH_FILTER_COUNT_CEILING: usize = 64;
+/// Entries visited by the filtering transforms of one operation: eight full sets.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
-pub(crate) const NODE_SET_FILTER_WORK_CEILING: usize = 6_000_000;
+pub(crate) const NODE_SET_FILTER_WORK_CEILING: usize = 8 * NODE_SET_ENTRY_CEILING;
+/// Tree, attribute and namespace nodes of one node set. Every element counts
+/// each namespace in scope, so a set has several entries per tree node: a
+/// national trusted list with seven prefixes on its root has three.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
-pub(crate) const NODE_SET_ENTRY_CEILING: usize = 524_288;
+pub(crate) const NODE_SET_ENTRY_CEILING: usize = 4 * XML_DOCUMENT_NODE_CEILING as usize;
+/// Name bytes one node set covers, 32 for each entry it may have. They are
+/// counted, not copied, so this bounds work.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
-pub(crate) const NODE_SET_OWNED_STRING_BYTE_CEILING: usize = 8 * 1024 * 1024;
+pub(crate) const NODE_SET_OWNED_STRING_BYTE_CEILING: usize = 32 * NODE_SET_ENTRY_CEILING;
+/// Name bytes the node sets of one operation cover: eight full sets.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
-pub(crate) const NODE_SET_CUMULATIVE_OWNED_STRING_BYTE_CEILING: usize = 64 * 1024 * 1024;
+pub(crate) const NODE_SET_CUMULATIVE_OWNED_STRING_BYTE_CEILING: usize =
+    8 * NODE_SET_OWNED_STRING_BYTE_CEILING;
 /// Absolute aggregate OPC selector/projection allocation bound.
 #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
 pub(crate) const OPC_WORKSPACE_BYTE_CEILING: usize = 64 * 1024 * 1024;

@@ -919,7 +919,9 @@ mod tests {
         let namespace_uri = "x".repeat(8_192);
         let xml = format!(
             "<root xmlns:amplified=\"{namespace_uri}\">{}</root>",
-            "<child/>".repeat(1_025)
+            "<child/>".repeat(
+                crate::hard_limits::NODE_SET_OWNED_STRING_BYTE_CEILING / namespace_uri.len()
+            )
         );
         let document = Document::parse(&xml).expect("fixed namespace fixture must parse");
 

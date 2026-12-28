@@ -1895,12 +1895,14 @@ mod tests {
         // that maps its tree through the scan's source positions needs one per
         // token, so that sidecar is bounded independently before its DOM is
         // built; xmloxide reads each range as it parses and keeps none.
-        let segments = crate::hard_limits::XML_SOURCE_POSITION_CEILING + 1;
-        let xml = format!("<r>{}</r>", "<![CDATA[x]]>".repeat(segments));
         let options = ParsingOptions {
             allow_dtd: false,
             nodes_limit: 3,
         };
+
+        // An empty section between characters gives two positions in 13 bytes.
+        let segments = crate::hard_limits::XML_SOURCE_POSITION_CEILING / 2 + 1;
+        let xml = format!("<r>{}</r>", "<![CDATA[]]>x".repeat(segments));
 
         #[cfg(feature = "xml-backend-xmloxide")]
         {

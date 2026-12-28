@@ -625,7 +625,8 @@ fn validate_modulus_minimum(
 /// Resource ceilings shared by parsing, transforms, and cryptographic output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourcePolicy {
-    /// Maximum XML nodes in one parsed document.
+    /// Maximum XML nodes in one parsed document. Defaults to the ceiling,
+    /// 1,000,000, which costs up to 300 MiB; lower it where memory is short.
     pub max_xml_nodes: usize,
     /// Maximum element nesting depth in one parsed document.
     pub max_xml_depth: usize,
@@ -757,8 +758,8 @@ pub struct ResourcePolicy {
     /// Maximum cumulative node-set entries visited by filtering transforms.
     pub max_node_set_filter_work: usize,
     /// Maximum tree, attribute and namespace nodes in one exact node set,
-    /// whether it is stored as a document range or explicitly. Defaults to
-    /// 262,144; callers may raise it to the absolute ceiling of 524,288.
+    /// whether it is stored as a document range or explicitly. Every element
+    /// counts each namespace in scope. Defaults to the ceiling, 4,000,000.
     pub max_node_set_entries: usize,
     /// Maximum attribute and namespace name bytes covered by one node set.
     pub max_node_set_owned_string_bytes: usize,
@@ -851,7 +852,7 @@ impl Default for ResourcePolicy {
             max_xpath_namespace_bytes: crate::hard_limits::XPATH_NAMESPACE_BYTE_CEILING,
             max_xpath_filters: crate::hard_limits::XPATH_FILTER_COUNT_CEILING,
             max_node_set_filter_work: crate::hard_limits::NODE_SET_FILTER_WORK_CEILING,
-            max_node_set_entries: 262_144,
+            max_node_set_entries: crate::hard_limits::NODE_SET_ENTRY_CEILING,
             max_node_set_owned_string_bytes: crate::hard_limits::NODE_SET_OWNED_STRING_BYTE_CEILING,
             max_node_set_cumulative_owned_string_bytes:
                 crate::hard_limits::NODE_SET_CUMULATIVE_OWNED_STRING_BYTE_CEILING,
@@ -3119,15 +3120,15 @@ mod tests {
     #[test]
     fn resource_policy_cannot_exceed_implementation_ceiling() {
         let policy = ResourcePolicy {
-            max_xml_nodes: 100_001,
+            max_xml_nodes: 1_000_001,
             ..ResourcePolicy::default()
         };
         assert!(matches!(
             policy.validate(),
             Err(PolicyViolation::ResourceLimit {
                 resource: resource_name::XML_NODES,
-                maximum: 100_000,
-                actual: 100_001,
+                maximum: 1_000_000,
+                actual: 1_000_001,
             })
         ));
     }
@@ -3353,27 +3354,6 @@ mod tests {
         };
 
         assert_eq!(policy.validate(), Ok(()));
-    }
-
-    #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]
-    #[test]
-    fn node_set_policy_has_headroom_above_its_default() {
-        let mut policy = ResourcePolicy::default();
-        assert_eq!(policy.max_node_set_entries, 262_144);
-        assert_eq!(policy.validate(), Ok(()));
-
-        policy.max_node_set_entries = 524_288;
-        assert_eq!(policy.validate(), Ok(()));
-
-        policy.max_node_set_entries = 524_289;
-        assert_eq!(
-            policy.validate(),
-            Err(PolicyViolation::ResourceLimit {
-                resource: resource_name::NODE_SET_ENTRIES,
-                maximum: 524_288,
-                actual: 524_289,
-            })
-        );
     }
 
     #[cfg(any(feature = "xmldsig", feature = "xmlenc"))]

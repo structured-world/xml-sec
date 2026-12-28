@@ -2586,18 +2586,11 @@ fn encryption_template_inspection_enforces_the_xml_node_ceiling() {
     let mut xml = format!(
         "<EncryptedData xmlns=\"{XMLENC_NS}\"><EncryptionMethod Algorithm=\"http://www.w3.org/2009/xmlenc11#aes128-gcm\"/><CipherData><CipherValue/></CipherData>"
     );
-    for _ in 0..100_000 {
-        xml.push_str("<Extension/>");
-    }
+    let policy = EncryptionPolicy::default();
+    xml.push_str(&"<Extension/>".repeat(policy.resources.max_xml_nodes));
     xml.push_str("</EncryptedData>");
 
-    let Err(error) = encryption_template(
-        &xml,
-        None,
-        &[],
-        &EncryptionPolicy::default(),
-        XmlBackend::default(),
-    ) else {
+    let Err(error) = encryption_template(&xml, None, &[], &policy, XmlBackend::default()) else {
         panic!("over-budget template must fail");
     };
     assert!(
