@@ -349,5 +349,5 @@ fn a_failing_store_is_reported_as_such() {
         .and_then(|()| writer.finish().map(drop))
         .expect_err("it fails");
     assert!(matches!(error, StreamingError::Storage(_)), "{error:?}");
-    assert!(shelf.bytes.get_ref().is_empty());
+    assert_eq!(shelf.bytes.get_ref(), b"");
 }
