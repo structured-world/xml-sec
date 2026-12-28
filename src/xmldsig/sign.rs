@@ -196,6 +196,34 @@ pub enum SigningError {
     /// Signature template generation failed.
     #[error("signature template error: {0}")]
     Template(SignatureBuilderError),
+
+    /// The document or the signature needs the document's tree; an operation
+    /// on the whole document can sign it.
+    #[error("not processed while reading the document: {0}")]
+    NotStreamable(#[from] super::NotStreamable),
+
+    /// The source of a streamed document failed.
+    #[error("reading the document failed: {0}")]
+    Source(#[source] super::SourceError),
+
+    /// The sink of a streamed document failed. It may have taken a part of the
+    /// signed document.
+    #[error("writing the document failed: {0}")]
+    Destination(#[source] super::SinkError),
+
+    /// Two reads of a streamed document returned different bytes.
+    #[error("the document changed between two reads of its source")]
+    SourceChanged,
+
+    /// The document has more bytes after its signature than were held, and the
+    /// source cannot be read again.
+    #[error(
+        "the document has more than the {maximum} bytes held after its signature, and its source is read once"
+    )]
+    SourceReadOnce {
+        /// Effective `max_streamed_prefix_bytes` of the policy.
+        maximum: usize,
+    },
 }
 
 impl From<OperationPlanError> for SigningError {
@@ -1154,6 +1182,8 @@ mod dsa_import_tests;
 mod signature_value;
 
 mod external;
+
+mod streamed;
 pub use signature_value::sign_signature_value;
 
 impl SigningKey for DsaSigningKey {
@@ -2141,7 +2171,7 @@ impl<'a> SignContext<'a> {
         Ok((audit, budgets.stored))
     }
 
-    fn sign_document_in_place<O: SignedOutput>(
+    fn sign_document_in_place<O: SignedOutput + Default>(
         &self,
         document: &mut XmlDocument,
         budgets: &mut SigningOperationBudgets,
@@ -2155,7 +2185,8 @@ impl<'a> SignContext<'a> {
             )
         })?;
         self.policy.resources.validate_key_candidates(1)?;
-        self.sign_template_at_index_with_budgets::<O>(document, target_signature, budgets)
+        let output = O::default();
+        self.sign_template_at_index_with_budgets(document, target_signature, budgets, &[], &output)
     }
 
     /// The budgets of one operation, its chains admitting the caller
@@ -2952,14 +2983,18 @@ impl<'a> SignContext<'a> {
         Ok(mutation)
     }
 
-    fn admit_signature_output(
+    fn admit_signature_output<O: SignedOutput>(
         &self,
         document: &XmlDocument,
         target_signature: usize,
         signing_key: &dyn SigningKey,
         algorithm: SignatureAlgorithm,
         hmac_output_length_bits: Option<usize>,
-        (pending_digests, key_info): (&[(crate::NodeIdentity, String)], Option<&SplicedElement>),
+        (output, pending_digests, key_info): (
+            &O,
+            &mut Vec<(crate::NodeIdentity, String)>,
+            Option<&SplicedElement>,
+        ),
     ) -> Result<(usize, crate::NodeIdentity), SigningError> {
         let expected_signature_len = expected_signature_output_len(
             signing_key,
@@ -2997,7 +3032,7 @@ impl<'a> SignContext<'a> {
         // (references to an empty entity), so a replacement can also shrink
         // the document. The replaced ranges are disjoint, so the running total
         // never drops below what one replacement removes.
-        for (digest_value_node, digest) in pending_digests {
+        for (digest_value_node, digest) in &*pending_digests {
             let replaced =
                 document.projected_content_replacement_len(*digest_value_node, digest.len())?;
             projected_document_len = projected_document_len.checked_add(replaced).ok_or(
@@ -3015,9 +3050,7 @@ impl<'a> SignContext<'a> {
             projected_document_len =
                 projected_document_len + spliced.xml.len() - document.content_len();
         }
-        self.policy
-            .resources
-            .validate_xml_document_len(projected_document_len)?;
+        O::admit_length(&self.policy.resources, projected_document_len)?;
         // Every ceiling of the final generation is decided here, once, before
         // the private key is used.
         document
@@ -3030,6 +3063,18 @@ impl<'a> SignContext<'a> {
                 self.document_parse_settings(),
             )
             .map_err(map_owned_document_mutation_error)?;
+        output.admit_text(|| {
+            // Any Base64 text of the longest length the value can have.
+            let value = "A".repeat(encoded_signature_len);
+            pending_digests.push((signature_value_node, value));
+            let text = document.project_base64_commit(
+                pending_digests,
+                self.document_parse_settings(),
+                key_info,
+            );
+            pending_digests.pop();
+            text.map_err(map_owned_document_mutation_error)
+        })?;
         Ok((expected_signature_len, signature_value_node))
     }
 
@@ -3040,7 +3085,7 @@ impl<'a> SignContext<'a> {
         operation: &mut SigningExecution<'_>,
         (plan_nodes, pending_digests): (SigningPlanNodes, Vec<(crate::NodeIdentity, String)>),
         signing_key: &dyn SigningKey,
-        splice: Option<&DeferredSplice>,
+        (output, splice): (&O, Option<&DeferredSplice>),
     ) -> Result<O::Output, SigningError> {
         let key_info = splice.map(|splice| &splice.spliced);
         let insertions = splice.map_or(&[][..], |splice| splice.insertions.as_slice());
@@ -3049,7 +3094,7 @@ impl<'a> SignContext<'a> {
             .validate_xml_document_len(document.content_len())?;
         // The digest values are part of SignedInfo, so their lines are laid
         // out before it is canonicalized.
-        let pending_digests = match self.base64_line_size {
+        let mut pending_digests = match self.base64_line_size {
             Some(size) => pending_digests
                 .into_iter()
                 .map(|(node, value)| (node, wrap_base64(&value, size)))
@@ -3085,7 +3130,7 @@ impl<'a> SignContext<'a> {
             signing_key,
             algorithm,
             hmac_output_length_bits,
-            (&pending_digests, key_info),
+            (output, &mut pending_digests, key_info),
         )?;
         let signature_value = operation.run(plan_nodes.crypto, || {
             self.provider
@@ -3153,11 +3198,15 @@ impl<'a> SignContext<'a> {
             .with_supplied_read_in(self.supplied_read_in)
     }
 
+    /// Signs a template of `document`; `streamed` are the digests of what its
+    /// `Reference`s cover outside of it.
     fn sign_template_at_index_with_budgets<O: SignedOutput>(
         &self,
         document: &mut XmlDocument,
         target_signature: usize,
         budgets: &mut SigningOperationBudgets,
+        streamed: &[Option<StreamedDigest<'_>>],
+        output: &O,
     ) -> Result<(O::Output, crate::policy::PolicyAudit), SigningError> {
         let (signing_algorithm, canonicalization) =
             self.signing_template_algorithm(document, target_signature, &budgets.transforms)?;
@@ -3215,6 +3264,7 @@ impl<'a> SignContext<'a> {
             id_attributes: self.id_attributes,
             external_resources: &external_resources,
             generated: &[],
+            streamed,
             speculative: false,
             provider: self.provider,
         };
@@ -3243,13 +3293,13 @@ impl<'a> SignContext<'a> {
         if let Some(output) = O::before_signature() {
             return Ok((output, operation.audit(self.identity.as_ref())));
         }
-        let output = self.finish_signing_template::<O>(
+        let output = self.finish_signing_template(
             document,
             target_signature,
             &mut operation,
             (plan_nodes, pending_digests),
             signing_key,
-            splice.as_ref(),
+            (output, splice.as_ref()),
         )?;
         Ok((output, operation.audit(self.identity.as_ref())))
     }
@@ -3369,12 +3419,12 @@ impl<'a> SignContext<'a> {
         Ok((audit, budgets.stored.unwrap_or_default()))
     }
 
-    fn sign_document_with_builder_in_place<O: SignedOutput>(
+    /// The template `builder` describes, for a signature by this context's key.
+    fn signature_template(
         &self,
-        document: &mut XmlDocument,
         builder: &SignatureBuilder,
         budgets: &mut SigningOperationBudgets,
-    ) -> Result<(O::Output, crate::policy::PolicyAudit), SigningError> {
+    ) -> Result<String, SigningError> {
         self.policy.resources.validate_key_candidates(1)?;
         let expected_signature_len = if let Some(key) = self.signing_key {
             expected_signature_output_len(key, builder.signature_method(), &self.policy, None)?
@@ -3386,14 +3436,23 @@ impl<'a> SignContext<'a> {
                 ),
             )? / 8
         };
-        let template = builder.build_template_with_policy_for_signature_output(
+        Ok(builder.build_template_with_policy_for_signature_output(
             &self.policy,
             expected_signature_len,
             self.encapsulation_key
                 .map(crate::provider::KeyEncapsulationKey::algorithm),
             &budgets.transforms,
             &mut budgets.xpath_parse,
-        )?;
+        )?)
+    }
+
+    fn sign_document_with_builder_in_place<O: SignedOutput + Default>(
+        &self,
+        document: &mut XmlDocument,
+        builder: &SignatureBuilder,
+        budgets: &mut SigningOperationBudgets,
+    ) -> Result<(O::Output, crate::policy::PolicyAudit), SigningError> {
+        let template = self.signature_template(builder, budgets)?;
         let signature_parent = if let Some(id) = self.start_node_id {
             document.with_view(|view| {
                 let start = signing_start_node(view.document(), id, self.id_attributes)?;
@@ -3441,7 +3500,8 @@ impl<'a> SignContext<'a> {
                 })?;
             signature_index(view.document(), appended).map_err(SigningError::from)
         })?;
-        self.sign_template_at_index_with_budgets::<O>(document, target_signature, budgets)
+        let output = O::default();
+        self.sign_template_at_index_with_budgets(document, target_signature, budgets, &[], &output)
     }
 }
 
@@ -3453,6 +3513,25 @@ trait SignedOutput {
     /// computed, before any signature value; `None` for one that signs.
     fn before_signature() -> Option<Self::Output> {
         None
+    }
+
+    /// Whether a signed document of `length` bytes is within the limits of
+    /// this output, asked before the key is used.
+    fn admit_length(
+        resources: &crate::policy::ResourcePolicy,
+        length: usize,
+    ) -> Result<(), crate::policy::PolicyViolation> {
+        resources.validate_xml_document_len(length)
+    }
+
+    /// Whether the signed document is within the limits that depend on its
+    /// text, asked before the key is used. `project` renders that text with
+    /// another signature value, at least as long as the real one.
+    fn admit_text(
+        &self,
+        _project: impl FnOnce() -> Result<String, SigningError>,
+    ) -> Result<(), SigningError> {
+        Ok(())
     }
 
     /// Apply the final base64 values to `document` under the mutation node.
@@ -3468,6 +3547,7 @@ trait SignedOutput {
 
 /// Stop once every reference digest is computed: nothing is signed, and the
 /// caller rolls the staged generation back.
+#[derive(Default)]
 struct ReferencesOnly;
 
 impl SignedOutput for ReferencesOnly {
@@ -3491,6 +3571,7 @@ impl SignedOutput for ReferencesOnly {
 }
 
 /// Commit a validated generation to the caller's retained document.
+#[derive(Default)]
 struct CommitDocument;
 
 impl SignedOutput for CommitDocument {
@@ -3533,6 +3614,7 @@ impl SignedOutput for CommitDocument {
 }
 
 /// Return the serialization of the final generation; the working document is discarded.
+#[derive(Default)]
 struct SerializeText;
 
 impl SignedOutput for SerializeText {
@@ -3811,6 +3893,10 @@ impl SigningInputs {
     }
 }
 
+/// The digest of a part of a streamed document, and the ID that selects it
+/// unless it is the whole document.
+type StreamedDigest<'a> = (Option<&'a str>, super::DigestOutput);
+
 #[derive(Clone, Copy)]
 struct SigningReferenceRequest<'a, 'resources> {
     target_signature: usize,
@@ -3819,6 +3905,9 @@ struct SigningReferenceRequest<'a, 'resources> {
     /// `DigestValue` nodes of the `Reference`s whose generated canonicalization
     /// is not in the document yet; their chains end with it regardless.
     generated: &'a [NodeId],
+    /// Per `SignedInfo` `Reference`, the digest of what it covers outside of
+    /// the document, if it does.
+    streamed: &'a [Option<StreamedDigest<'a>>],
     /// The analysis only asks whether a splice can wait for the final mutation.
     speculative: bool,
     provider: &'a dyn crate::provider::CryptoProvider,
@@ -3924,6 +4013,7 @@ impl<'a, 'resources> SigningReferenceRequest<'a, 'resources> {
             same_document_id_semantics: transforms.same_document_id_semantics,
             external_resource_fragments: transforms.external_resource_fragments,
             external_resources: self.external_resources,
+            streamed: self.streamed,
         }
     }
 }
@@ -4076,6 +4166,7 @@ fn compute_prepared_reference_digest_values_with_options(
                     policy.transforms.external_resource_fragments
                 }),
             external_resources: &external_resources,
+            streamed: &[],
         },
     )
 }
@@ -4817,6 +4908,7 @@ fn fill_reference_digest_values_in_dependency_order(
             id_attributes,
             external_resources: &external_resources,
             generated: &[],
+            streamed: &[],
             speculative: false,
             provider,
         },
@@ -4894,6 +4986,13 @@ fn tracked_signing_nodes(
     Ok(tracked)
 }
 
+/// A `Reference` covers the signature value that covers it.
+fn signature_value_cycle() -> SigningDigestError {
+    SigningDigestError::InvalidStructure(
+        "Reference dependency cycle includes the mutable SignatureValue".into(),
+    )
+}
+
 fn reference_dependency_levels(
     doc: &Document<'_>,
     signature: Node<'_, '_>,
@@ -4916,6 +5015,10 @@ fn reference_dependency_levels(
         .iter()
         .enumerate()
         .map(|(index, reference)| {
+            if let Some(digest) = uri_resolution.streamed_digest(signature, index)? {
+                digests.push(Some(digest));
+                return Ok(crate::collections::Set::default());
+            }
             let origin = signing_reference_origin(doc, reference)?;
             let initial_data = resolver.dereference_from_with_budget(
                 &reference.uri,
@@ -4957,9 +5060,7 @@ fn reference_dependency_levels(
         .iter()
         .any(|dependencies| dependencies.contains(&terminal_signature_value_index))
     {
-        return Err(SigningDigestError::InvalidStructure(
-            "Reference dependency cycle includes the mutable SignatureValue".into(),
-        ));
+        return Err(signature_value_cycle());
     }
     // Spliced content orders no digest; only whether a Reference covers it matters.
     let mut splice_unread = true;
@@ -5289,9 +5390,46 @@ struct SigningUriResolution<'a, 'resources> {
     same_document_id_semantics: crate::policy::SameDocumentIdSemantics,
     external_resource_fragments: crate::policy::ExternalResourceFragments,
     external_resources: &'a ExternalResourceContext<'resources>,
+    streamed: &'a [Option<StreamedDigest<'a>>],
+}
+
+/// Whether an element of the subtree at `root` has the ID `id`.
+fn holds_id(
+    root: Node<'_, '_>,
+    id: &str,
+    registrations: &[crate::IdAttributeRegistration],
+) -> bool {
+    root.descendants().filter(Node::is_element).any(|element| {
+        element.attributes().any(|attribute| {
+            attribute.value() == id
+                && crate::xml::is_id_attribute(element, attribute, registrations)
+        })
+    })
 }
 
 impl SigningUriResolution<'_, '_> {
+    /// The final digest of the `Reference` at `index`, if it covers a part of
+    /// a streamed document that `signature` is to join. An ID that `signature`
+    /// has as well is ambiguous.
+    fn streamed_digest(
+        &self,
+        signature: Node<'_, '_>,
+        index: usize,
+    ) -> Result<Option<AnalyzedDigest>, SigningDigestError> {
+        let Some((id, digest)) = self.streamed.get(index).copied().flatten() else {
+            return Ok(None);
+        };
+        if let Some(id) = id
+            && holds_id(signature, id, self.id_attributes)
+        {
+            return Err(TransformError::ElementNotFound(id.to_owned()).into());
+        }
+        Ok(Some(AnalyzedDigest {
+            value: crate::base64::encode(&digest),
+            pre_digest: None,
+        }))
+    }
+
     /// The operation's resolver over `doc`, under these URI decisions.
     fn bind<'doc>(&'doc self, doc: &'doc Document<'doc>) -> super::uri::UriReferenceResolver<'doc> {
         self.external_resources
@@ -6237,11 +6375,11 @@ fn signing_start_node<'a>(
 ) -> Result<Node<'a, 'a>, SigningDigestError> {
     UriReferenceResolver::with_id_registrations(doc, id_attributes)
         .node_for_id(id)
-        .ok_or_else(|| {
-            SigningDigestError::InvalidStructure(format!(
-                "selected node ID is missing or ambiguous: {id}"
-            ))
-        })
+        .ok_or_else(|| unavailable_start_node(id))
+}
+
+fn unavailable_start_node(id: &str) -> SigningDigestError {
+    SigningDigestError::InvalidStructure(format!("selected node ID is missing or ambiguous: {id}"))
 }
 
 fn signature_index(

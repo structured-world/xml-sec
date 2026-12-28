@@ -341,6 +341,39 @@ result in either order.
 When both a `Reference` and the signature are bad, libxmlsec1 reports the `Reference` and xml-sec
 reports the signature; the document is rejected either way.
 
+## Documents Read in One Pass
+
+`VerifyContext::verify_streamed` and `SignContext::sign_streamed` process a document without
+building its tree, so the memory they need does not grow with the document. The application selects
+this mode by the call; the library never changes from one mode to the other. The result is the one
+`verify` and `sign_with_builder` give.
+
+- The XML backend has to be `XmlBackend::Xmloxide`, the document UTF-8 or UTF-16 and free of a
+  document type declaration.
+- A `Reference` selects the document, an element by ID, or a supplied external resource. Its
+  transforms are the enveloped signature, Canonical XML 1.0 and 1.1, Exclusive Canonical XML and
+  Base64.
+- `XPath`, `XPath` Filter 2.0, XSLT, Manifests the policy asks to process and `KeyInfo` that refers to
+  other parts of the document need the tree. They are refused with the reason, a `NotStreamable`.
+
+A signature value is authenticated before any content is digested. When the signature follows what it
+signs, as an enveloped one usually does, the content is held until then, up to
+`max_streamed_prefix_bytes` (16 MiB by default, 256 MiB at most). A longer document is refused,
+unless the caller supplies `StreamedInput::Rereadable` and the policy sets
+`xml.streaming_source_replay` to `AllowOnce`: the source is then read a second time, and has to
+have the same bytes. A signature that precedes its content needs neither.
+
+`StreamedVerification::references` names for each `Reference` the element it covers, by its path and
+its bytes in the document, and `document_digest` binds the result to the bytes that were read. A
+verified signature says nothing about the parts of the document outside these elements.
+
+`StreamedOutput` says what becomes of a signed document. `Observed` writes nothing before the
+signature exists, so the document has to fit in the same limit. `Staged` writes a private draft while
+the document is read, which the application discards when the operation fails. `Edit` writes nothing
+and returns the bytes to replace. The example of
+[`sign_streamed`](https://docs.rs/xml-sec/latest/xml_sec/xmldsig/struct.SignContext.html#method.sign_streamed)
+signs a document this way.
+
 ## Detached Payloads
 
 Resident bytes in `external_resources` are limited by `max_external_resource_bytes` and

@@ -150,7 +150,7 @@ pub enum Error<L: core::fmt::Display = String> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SelectedEncoding {
+pub(crate) enum SelectedEncoding {
     Standard(&'static encoding_rs::Encoding),
     Utf32Le,
     Utf32Be,
@@ -159,7 +159,7 @@ enum SelectedEncoding {
 }
 
 impl SelectedEncoding {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Standard(encoding) => encoding.name(),
             Self::Utf32Le => "UTF-32LE",
@@ -412,87 +412,17 @@ fn decode_xml_bounded_inner<'a, S: DecodeStorage>(
     // Admission precedes declaration detection, label lookup and UTF validation,
     // including their malformed-input paths. Transcoding/output work is separate.
     storage.charge(bytes.len())?;
-    let physical = physical_encoding(bytes)?;
-    let ascii_declaration = if physical.is_none() {
-        declaration_from_ascii_bytes(bytes)?
-    } else {
-        None
-    };
-    let explicit_utf16 = explicit_encoding.is_some_and(is_generic_utf16);
-    let explicit_utf32 = explicit_encoding.is_some_and(is_generic_utf32);
-    let explicit = explicit_encoding
-        .filter(|_| !explicit_utf16 && !explicit_utf32)
-        .map(|label| parse_encoding_in(label, storage))
-        .transpose()?;
-    if explicit_utf16
-        && !physical.is_some_and(|(encoding, bom_len)| is_utf16_encoding(encoding) && bom_len > 0)
-    {
-        // XML 1.0 section 4.3.3 requires an entity labeled as generic UTF-16 to begin with a BOM;
-        // a declaration discovered after decoding cannot replace that byte-order signature.
-        // https://www.w3.org/TR/xml/#charencoding
-        return Err(Error::MissingUtf16ByteOrder.into());
-    }
-    if explicit_utf32 && !physical.is_some_and(|(encoding, _)| is_utf32_encoding(encoding)) {
-        return Err(Error::MissingUtf32ByteOrder.into());
-    }
-    let declared_before_decode = ascii_declaration
-        .as_ref()
-        .map(|(_, label)| parse_encoding_in(label, storage))
-        .transpose()?;
-    let selected = explicit
-        .or(physical.map(|(encoding, _)| encoding))
-        .or(declared_before_decode)
-        .unwrap_or(SelectedEncoding::Standard(encoding_rs::UTF_8));
-
-    if let Some((physical, _)) = physical
-        && !encodings_compatible(selected, physical, true)
-    {
-        return Err(storage.label_error(LabelError::Conflicting, selected.name()));
-    }
-    if let Some(declared) = declared_before_decode
-        && !encodings_compatible(selected, declared, false)
-    {
-        return Err(storage.label_error(LabelError::Conflicting, declared.name()));
-    }
-
-    let bom_len = physical.map_or(0, |(_, bom_len)| bom_len);
-    encoding_guard(
-        selected.name(),
-        ascii_declaration.as_ref().map(|(_, label)| *label),
+    let selection =
+        EncodingSelection::from_head(bytes, explicit_encoding, &encoding_guard, storage)?;
+    let selected = selection.selected;
+    let decoded = decode_selected_in(
+        &bytes[selection.bom_len()..],
+        selected,
+        maximum_decoded_bytes,
+        storage,
     )?;
-    let decoded = decode_selected_in(&bytes[bom_len..], selected, maximum_decoded_bytes, storage)?;
     storage.charge(decoded.as_ref().len())?;
-    let declaration = declaration_from_text(decoded.as_ref())?;
-    if physical.is_some() {
-        encoding_guard(
-            selected.name(),
-            declaration
-                .as_ref()
-                .map(|range| &decoded.as_ref()[range.clone()]),
-        )?;
-    }
-    if explicit_encoding.is_none()
-        && declaration.is_none()
-        && physical.is_some_and(|(encoding, bom_len)| {
-            is_utf32_encoding(encoding) || (bom_len == 0 && is_utf16_encoding(encoding))
-        })
-    {
-        // XML 1.0 section 4.3.3 permits declarationless entities only for UTF-8 and UTF-16. A
-        // UTF-32 BOM identifies byte order but does not make UTF-32 one of those two exceptions.
-        // https://www.w3.org/TR/xml/#charencoding
-        return Err(
-            if physical.is_some_and(|(encoding, _)| is_utf32_encoding(encoding)) {
-                Error::MissingEncodingDeclaration("UTF-32")
-            } else {
-                Error::MissingUtf16ByteOrder
-            }
-            .into(),
-        );
-    }
-    if let Some(range) = &declaration {
-        let label = &decoded.as_ref()[range.clone()];
-        validate_declared_encoding(label, selected, physical, storage)?;
-    }
+    let declaration = selection.check_declaration(decoded.as_ref(), &encoding_guard, storage)?;
 
     if normalize_declaration && !selected.is_utf8() {
         return normalize_encoding_declaration(
@@ -503,6 +433,124 @@ fn decode_xml_bounded_inner<'a, S: DecodeStorage>(
         );
     }
     Ok(decoded)
+}
+
+/// How a document's bytes become characters, decided from its first bytes.
+#[derive(Clone, Copy)]
+pub(crate) struct EncodingSelection {
+    pub(crate) selected: SelectedEncoding,
+    /// What the first bytes show by themselves, with the length of their BOM.
+    physical: Option<(SelectedEncoding, usize)>,
+    explicit: bool,
+}
+
+impl EncodingSelection {
+    /// Selects from `head`, which holds the whole XML declaration if an
+    /// ASCII-compatible document has one.
+    pub(crate) fn from_head<S: DecodeStorage>(
+        head: &[u8],
+        explicit_encoding: Option<&str>,
+        encoding_guard: &impl Fn(&str, Option<&str>) -> Result<(), S::Error>,
+        storage: &S,
+    ) -> Result<Self, S::Error> {
+        let physical = physical_encoding(head)?;
+        let ascii_declaration = if physical.is_none() {
+            declaration_from_ascii_bytes(head)?
+        } else {
+            None
+        };
+        let explicit_utf16 = explicit_encoding.is_some_and(is_generic_utf16);
+        let explicit_utf32 = explicit_encoding.is_some_and(is_generic_utf32);
+        let explicit = explicit_encoding
+            .filter(|_| !explicit_utf16 && !explicit_utf32)
+            .map(|label| parse_encoding_in(label, storage))
+            .transpose()?;
+        if explicit_utf16
+            && !physical
+                .is_some_and(|(encoding, bom_len)| is_utf16_encoding(encoding) && bom_len > 0)
+        {
+            // XML 1.0 section 4.3.3 requires an entity labeled as generic UTF-16 to begin with a
+            // BOM; a declaration discovered after decoding cannot replace that byte-order
+            // signature. https://www.w3.org/TR/xml/#charencoding
+            return Err(Error::MissingUtf16ByteOrder.into());
+        }
+        if explicit_utf32 && !physical.is_some_and(|(encoding, _)| is_utf32_encoding(encoding)) {
+            return Err(Error::MissingUtf32ByteOrder.into());
+        }
+        let declared_before_decode = ascii_declaration
+            .as_ref()
+            .map(|(_, label)| parse_encoding_in(label, storage))
+            .transpose()?;
+        let selected = explicit
+            .or(physical.map(|(encoding, _)| encoding))
+            .or(declared_before_decode)
+            .unwrap_or(SelectedEncoding::Standard(encoding_rs::UTF_8));
+
+        if let Some((physical, _)) = physical
+            && !encodings_compatible(selected, physical, true)
+        {
+            return Err(storage.label_error(LabelError::Conflicting, selected.name()));
+        }
+        if let Some(declared) = declared_before_decode
+            && !encodings_compatible(selected, declared, false)
+        {
+            return Err(storage.label_error(LabelError::Conflicting, declared.name()));
+        }
+        encoding_guard(
+            selected.name(),
+            ascii_declaration.as_ref().map(|(_, label)| *label),
+        )?;
+        Ok(Self {
+            selected,
+            physical,
+            explicit: explicit_encoding.is_some(),
+        })
+    }
+
+    pub(crate) fn bom_len(&self) -> usize {
+        self.physical.map_or(0, |(_, bom_len)| bom_len)
+    }
+
+    /// Checks the declaration `decoded` starts with, if any, against the
+    /// selection, and returns where its encoding label stands.
+    pub(crate) fn check_declaration<S: DecodeStorage>(
+        &self,
+        decoded: &str,
+        encoding_guard: &impl Fn(&str, Option<&str>) -> Result<(), S::Error>,
+        storage: &S,
+    ) -> Result<Option<Range<usize>>, S::Error> {
+        let declaration = declaration_from_text(decoded)?;
+        if self.physical.is_some() {
+            encoding_guard(
+                self.selected.name(),
+                declaration.as_ref().map(|range| &decoded[range.clone()]),
+            )?;
+        }
+        if !self.explicit
+            && declaration.is_none()
+            && self.physical.is_some_and(|(encoding, bom_len)| {
+                is_utf32_encoding(encoding) || (bom_len == 0 && is_utf16_encoding(encoding))
+            })
+        {
+            // XML 1.0 section 4.3.3 permits declarationless entities only for UTF-8 and UTF-16. A
+            // UTF-32 BOM identifies byte order but does not make UTF-32 one of those two
+            // exceptions. https://www.w3.org/TR/xml/#charencoding
+            return Err(if self
+                .physical
+                .is_some_and(|(encoding, _)| is_utf32_encoding(encoding))
+            {
+                Error::MissingEncodingDeclaration("UTF-32")
+            } else {
+                Error::MissingUtf16ByteOrder
+            }
+            .into());
+        }
+        if let Some(range) = &declaration {
+            let label = &decoded[range.clone()];
+            validate_declared_encoding(label, self.selected, self.physical, storage)?;
+        }
+        Ok(declaration)
+    }
 }
 
 fn validate_declared_encoding<S: DecodeStorage>(
@@ -904,7 +952,7 @@ fn is_utf32_encoding(encoding: SelectedEncoding) -> bool {
 
 // XML 1.0 section 2.3 production [3] defines S as exactly these four bytes.
 // https://www.w3.org/TR/xml/#NT-S
-const fn is_xml_s_byte(byte: u8) -> bool {
+pub(crate) const fn is_xml_s_byte(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
 }
 

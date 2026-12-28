@@ -46,10 +46,12 @@
  pub use tree::{Attribute, Document, NodeId};
 --- a/xmloxide/src/parser/mod.rs
 +++ b/xmloxide/src/parser/mod.rs
-@@ -13,16 +13,18 @@
+@@ -13,16 +13,20 @@
  pub(crate) mod input;
  pub mod push;
  mod xml;
++#[cfg(all(feature = "xmldsig", feature = "xml-backend-xmloxide"))]
++pub(crate) use xml::window::{ConstructScanner, WindowParser};
 +pub(crate) use xml::{PushedElement, Span, Tree, XmlParser};
  
  pub use push::PushParser;
@@ -69,7 +71,7 @@
      DEFAULT_MAX_ENTITY_EXPANSIONS, DEFAULT_MAX_NAME_LENGTH, DEFAULT_MAX_TEXT_LENGTH,
  };
  
-@@ -57,7 +59,7 @@
+@@ -57,7 +61,7 @@
  ///
  /// Use the builder pattern to configure options:
  ///
@@ -78,7 +80,7 @@
  /// use xmloxide::parser::ParseOptions;
  ///
  /// let opts = ParseOptions::default()
-@@ -108,8 +110,8 @@
+@@ -108,8 +112,8 @@
      }
  }
  
@@ -89,7 +91,7 @@
          f.debug_struct("ParseOptions")
              .field("recover", &self.recover)
              .field("no_blanks", &self.no_blanks)
-@@ -222,6 +224,14 @@
+@@ -222,6 +226,14 @@
      }
  }
  
@@ -104,7 +106,7 @@
  /// Parses an XML string with default options.
  ///
  /// # Errors
-@@ -238,6 +248,30 @@
+@@ -238,6 +250,30 @@
  /// Returns `ParseError` if the input is not well-formed XML and recovery
  /// mode is not enabled.
  pub fn parse_str_with_options(input: &str, options: &ParseOptions) -> Result<Document, ParseError> {
@@ -289,7 +291,17 @@
  // -------------------------------------------------------------------------
  // Position checkpointing (for backtracking)
  // -------------------------------------------------------------------------
-@@ -266,25 +306,25 @@
+@@ -258,41 +298,44 @@
+ #[allow(dead_code)]
+ pub(crate) struct SavedPosition {
+     pos: usize,
+-    line: u32,
+-    column: u32,
++    line: u64,
++    column: u64,
+ }
+ 
+ // -------------------------------------------------------------------------
  // ParserInput
  // -------------------------------------------------------------------------
  
@@ -325,7 +337,20 @@
      /// Current byte offset in `input`.
      pos: usize,
  
-@@ -313,16 +353,11 @@
++    /// Bytes of the document before `input`, when it is one window of it.
++    base: u64,
++
+     /// Current line number (1-based).
+-    line: u32,
++    line: u64,
+ 
+     /// Current column number (1-based).
+-    column: u32,
++    column: u64,
+ 
+     /// Current element nesting depth.
+     depth: u32,
+@@ -313,16 +356,11 @@
      recover: bool,
  
      /// Accumulated diagnostics (warnings and recoverable errors).
@@ -344,7 +369,7 @@
  
      /// Whether the DTD internal subset contained parameter entity references.
      /// Per XML 1.0 §4.1 WFC: Entity Declared, undeclared entity references
-@@ -336,10 +371,6 @@
+@@ -336,10 +374,6 @@
      /// external DTD subset that was not read.
      pub(crate) has_external_dtd: bool,
  
@@ -355,7 +380,7 @@
      /// Optional callback for resolving external entities.
      entity_resolver: Option<EntityResolver>,
  }
-@@ -347,8 +378,30 @@
+@@ -347,9 +381,32 @@
  impl<'a> ParserInput<'a> {
      /// Creates a new `ParserInput` from a UTF-8 string with default limits.
      pub fn new(input: &'a str) -> Self {
@@ -385,9 +410,11 @@
              input: input.as_bytes(),
 +            text: input,
              pos: 0,
++            base: 0,
              line: 1,
              column: 1,
-@@ -358,19 +411,12 @@
+             depth: 0,
+@@ -358,19 +415,45 @@
              entity_expansions: 0,
              max_entity_expansions: DEFAULT_MAX_ENTITY_EXPANSIONS,
              recover: false,
@@ -400,17 +427,47 @@
              has_external_dtd: false,
 -            validated_entities: std::collections::HashSet::new(),
              entity_resolver: None,
--        }
--    }
--
++        })
++    }
++
++    /// This input moved on to `window`, the text of the document that follows
++    /// what it has read; everything but the text carries over.
++    pub(crate) fn over(self, window: &str) -> ParserInput<'_, S> {
++        debug_assert!(self.at_end(), "the window before was read whole");
++        let base = self.offset();
++        ParserInput {
++            storage: self.storage,
++            input: window.as_bytes(),
++            text: window,
++            pos: 0,
++            base,
++            line: self.line,
++            column: self.column,
++            depth: self.depth,
++            max_depth: self.max_depth,
++            max_name_length: self.max_name_length,
++            entity_expansions: self.entity_expansions,
++            max_entity_expansions: self.max_entity_expansions,
++            recover: self.recover,
++            diagnostics: self.diagnostics,
++            entity_map: self.entity_map,
++            has_pe_references: self.has_pe_references,
++            has_external_dtd: self.has_external_dtd,
++            entity_resolver: self.entity_resolver,
+         }
+     }
+ 
 -    /// Sets the external entity resolver.
 -    pub fn set_entity_resolver(&mut self, resolver: Option<EntityResolver>) {
 -        self.entity_resolver = resolver;
-+        })
++    /// The current byte offset in the document, windows before this one
++    /// included.
++    pub(crate) fn offset(&self) -> u64 {
++        self.base + self.pos as u64
      }
  
      /// Sets the maximum nesting depth.
-@@ -398,13 +444,32 @@
+@@ -398,13 +481,32 @@
          self.recover
      }
  
@@ -445,7 +502,16 @@
                  "maximum nesting depth exceeded ({})",
                  self.max_depth
              )));
-@@ -455,10 +520,16 @@
+@@ -438,7 +540,7 @@
+         SourceLocation {
+             line: self.line,
+             column: self.column,
+-            byte_offset: self.pos,
++            byte_offset: self.offset(),
+         }
+     }
+ 
+@@ -455,10 +557,16 @@
          self.pos
      }
  
@@ -463,7 +529,7 @@
          &self.input[start..end]
      }
  
-@@ -528,7 +599,7 @@
+@@ -528,7 +636,7 @@
          if remaining.len() < len {
              return None;
          }
@@ -472,7 +538,7 @@
              .ok()
              .and_then(|s| s.chars().next())
      }
-@@ -537,9 +608,10 @@
+@@ -537,9 +645,10 @@
  
      /// Advances the position by `count` bytes, updating line/column.
      #[inline]
@@ -484,7 +550,7 @@
              if self.pos < self.input.len() {
                  if self.input[self.pos] == b'\n' {
                      self.line += 1;
-@@ -549,15 +621,16 @@
+@@ -549,15 +658,16 @@
                  }
                  self.pos += 1;
              }
@@ -504,7 +570,7 @@
          if ch == '\n' {
              self.line += 1;
              self.column = 1;
-@@ -565,23 +638,25 @@
+@@ -565,23 +675,25 @@
              self.column += 1;
          }
          self.pos += len;
@@ -533,7 +599,7 @@
          if self.pos >= self.input.len() {
              return Err(self.fatal("unexpected end of input"));
          }
-@@ -608,11 +683,11 @@
+@@ -608,11 +720,11 @@
                      if self.recover {
                          self.push_diagnostic(
                              ErrorSeverity::Error,
@@ -548,7 +614,7 @@
                          );
                      }
                  }
-@@ -623,16 +698,16 @@
+@@ -623,16 +735,16 @@
          let ch = self
              .peek_char()
              .ok_or_else(|| self.fatal("unexpected end of input"))?;
@@ -569,7 +635,7 @@
              }
          }
          Ok(ch)
-@@ -640,31 +715,46 @@
+@@ -640,31 +752,46 @@
  
      // -- Bulk scanning --
  
@@ -630,7 +696,7 @@
      }
  
      /// Scans forward to find the next attribute value delimiter: the given
-@@ -672,22 +762,16 @@
+@@ -672,22 +799,16 @@
      /// Returns the number of safe bytes before the delimiter.
      /// Avoids the 256-byte lookup table of `scan_until_any`.
      #[inline]
@@ -658,7 +724,7 @@
      }
  
      /// Scans forward to find the next occurrence of any of the given marker
-@@ -696,63 +780,72 @@
+@@ -696,63 +817,72 @@
      /// Uses a 256-byte lookup table for O(1) per-byte matching instead of
      /// linear `contains()` on the marker slice.
      #[allow(dead_code)]
@@ -758,7 +824,7 @@
          let end = self.pos + count;
          let slice = &self.input[self.pos..end];
          // Fast path: if no newlines in the slice, just bump column
-@@ -766,22 +859,21 @@
+@@ -766,22 +896,20 @@
                  }
              }
          } else {
@@ -766,8 +832,7 @@
 -            {
 -                self.column += count as u32;
 -            }
-+            self.column +=
-+                u32::try_from(count).expect("XML source windows fit the admitted byte ceiling");
++            self.column += count as u64;
          }
          self.pos = end;
 +        Ok(())
@@ -786,7 +851,7 @@
                  "expected '{}', found '{}'",
                  expected as char, b as char
              )));
-@@ -791,12 +883,13 @@
+@@ -791,12 +919,13 @@
  
      /// Consumes bytes and asserts they match the `expected` sequence.
      #[inline]
@@ -802,7 +867,7 @@
          } else {
              // Fall back to per-byte for precise error reporting
              for &b in expected {
-@@ -828,51 +921,30 @@
+@@ -828,51 +957,30 @@
  
      /// Skips whitespace characters. Returns `true` if any were consumed.
      #[inline]
@@ -867,7 +932,7 @@
              return Err(self.fatal("whitespace required"));
          }
          Ok(())
-@@ -880,23 +952,18 @@
+@@ -880,23 +988,18 @@
  
      // -- Take while --
  
@@ -900,7 +965,7 @@
      }
  
      // -- Name parsing (XML 1.0 §2.3) --
-@@ -910,7 +977,16 @@
+@@ -910,7 +1013,16 @@
      /// Uses an ASCII fast path that scans name characters as bytes,
      /// avoiding per-character UTF-8 decoding for the common case.
      #[inline]
@@ -918,7 +983,7 @@
          let start = self.pos;
          if self.pos >= self.input.len() {
              return Err(self.fatal("expected name, found end of input"));
-@@ -919,26 +995,35 @@
+@@ -919,26 +1031,34 @@
          let first = self.input[self.pos];
  
          // ASCII fast path: most XML names are pure ASCII
@@ -940,8 +1005,7 @@
 +            // Name characters exclude newlines, so no second scan looks for one.
 +            self.storage.charge(count * 2)?;
 +            self.pos += count;
-+            self.column +=
-+                u32::try_from(count).expect("XML source windows fit the admitted byte ceiling");
++            self.column += count as u64;
              // Check if we stopped at a non-ASCII byte (need slow path)
              if self.pos >= self.input.len() || self.input[self.pos] < 0x80 {
                  let len = self.pos - start;
@@ -963,7 +1027,7 @@
              }
              // Fall through: hit a non-ASCII continuation byte, continue
              // with the char-by-char path below.
-@@ -948,16 +1033,22 @@
+@@ -948,16 +1068,22 @@
              let ch = self
                  .peek_char()
                  .ok_or_else(|| self.fatal("expected name"))?;
@@ -991,7 +1055,7 @@
              } else {
                  break;
              }
-@@ -965,90 +1056,31 @@
+@@ -965,90 +1091,31 @@
  
          let len = self.pos - start;
          if len > self.max_name_length {
@@ -1093,7 +1157,7 @@
      }
  
      /// Parses a name and checks whether it matches the given prefix + local
-@@ -1060,111 +1092,46 @@
+@@ -1060,111 +1127,46 @@
          &mut self,
          prefix: Option<&str>,
          local: &str,
@@ -1225,7 +1289,7 @@
      /// Parses an entity or character reference (`&...;`).
      ///
      /// Handles the five built-in XML entities (`amp`, `lt`, `gt`, `apos`,
-@@ -1175,8 +1142,8 @@
+@@ -1175,8 +1177,8 @@
      /// Increments the entity expansion counter and returns an error if the
      /// limit is exceeded.
      #[cfg(test)]
@@ -1236,7 +1300,7 @@
          self.parse_reference_into(&mut buf)?;
          Ok(buf)
      }
-@@ -1190,34 +1157,47 @@
+@@ -1190,34 +1192,47 @@
      ///
      /// Returns the resolved text as a `&str` slice of `buf` (the portion
      /// that was appended), which callers can use for validation.
@@ -1294,7 +1358,7 @@
                  if dec.is_empty() {
                      return Err(self.fatal("empty decimal character reference"));
                  }
-@@ -1226,68 +1206,191 @@
+@@ -1226,68 +1241,191 @@
              };
              self.expect_byte(b';')?;
  
@@ -1331,45 +1395,7 @@
 +        }
 +    }
 +}
- 
--            let expanded = match name.as_str() {
--                "amp" | "lt" | "gt" | "apos" | "quot" => {
--                    unreachable!("builtin entity should be caught by fast path")
--                }
--                _ => {
--                    if let Some(info) = self.entity_external.get(&name).cloned() {
--                        if let Some(ref resolver) = self.entity_resolver.clone() {
--                            let request = ExternalEntityRequest {
--                                name: &name,
--                                system_id: &info.system_id,
--                                public_id: info.public_id.as_deref(),
--                            };
--                            if let Some(resolved) = resolver(request) {
--                                self.expand_entity_text(&resolved)?
--                            } else {
--                                return Err(self.fatal(format!(
--                                    "reference to external entity '{name}' is not supported"
--                                )));
--                            }
--                        } else {
--                            return Err(self.fatal(format!(
--                                "reference to external entity '{name}' is not supported"
--                            )));
--                        }
--                    } else if let Some(value) = self.entity_map.get(&name).cloned() {
--                        if !self.validated_entities.contains(&name) {
--                            self.validated_entities.insert(name.clone());
--                            self.validate_entity_content(&name, &value)?;
--                        }
--                        self.expand_entity_text(&value)?
--                    } else if self.recover || self.has_pe_references || self.has_external_dtd {
--                        self.push_diagnostic(
--                            ErrorSeverity::Warning,
--                            format!("unknown entity reference: &{name};"),
--                        );
--                        String::new()
--                    } else {
--                        return Err(self.fatal(format!("unknown entity reference: &{name};")));
++
 +impl<S: NameStorage> ParserInput<'_, S> {
 +    fn replacement_character(
 +        &self,
@@ -1480,7 +1506,10 @@
 +        }
 +        Ok(())
 +    }
-+
+ 
+-            let expanded = match name.as_str() {
+-                "amp" | "lt" | "gt" | "apos" | "quot" => {
+-                    unreachable!("builtin entity should be caught by fast path")
 +    fn declared_replacement<'value>(
 +        &self,
 +        name: &str,
@@ -1497,7 +1526,41 @@
 +                // https://www.w3.org/TR/2008/REC-xml-20081126/#CleanAttrVals
 +                if context == ReferenceContext::Attribute {
 +                    return Err(self.fatal("external entity reference in attribute value"));
-+                }
+                 }
+-                _ => {
+-                    if let Some(info) = self.entity_external.get(&name).cloned() {
+-                        if let Some(ref resolver) = self.entity_resolver.clone() {
+-                            let request = ExternalEntityRequest {
+-                                name: &name,
+-                                system_id: &info.system_id,
+-                                public_id: info.public_id.as_deref(),
+-                            };
+-                            if let Some(resolved) = resolver(request) {
+-                                self.expand_entity_text(&resolved)?
+-                            } else {
+-                                return Err(self.fatal(format!(
+-                                    "reference to external entity '{name}' is not supported"
+-                                )));
+-                            }
+-                        } else {
+-                            return Err(self.fatal(format!(
+-                                "reference to external entity '{name}' is not supported"
+-                            )));
+-                        }
+-                    } else if let Some(value) = self.entity_map.get(&name).cloned() {
+-                        if !self.validated_entities.contains(&name) {
+-                            self.validated_entities.insert(name.clone());
+-                            self.validate_entity_content(&name, &value)?;
+-                        }
+-                        self.expand_entity_text(&value)?
+-                    } else if self.recover || self.has_pe_references || self.has_external_dtd {
+-                        self.push_diagnostic(
+-                            ErrorSeverity::Warning,
+-                            format!("unknown entity reference: &{name};"),
+-                        );
+-                        String::new()
+-                    } else {
+-                        return Err(self.fatal(format!("unknown entity reference: &{name};")));
 +                if let Some(resolver) = &self.entity_resolver {
 +                    let request = ExternalEntityRequest {
 +                        name,
@@ -1535,7 +1598,7 @@
          }
      }
  
-@@ -1295,196 +1398,128 @@
+@@ -1295,196 +1433,128 @@
      ///
      /// Per XML 1.0 §4.4, when an entity's replacement text is included,
      /// character references and entity references within it are resolved.
@@ -1688,11 +1751,15 @@
 -                        "gt" => {
 -                            result.push('>');
 -                            continue;
+-                        }
+-                        "apos" => {
+-                            result.push('\'');
+-                            continue;
 +                        if i >= bytes.len() {
 +                            return Err(self.fatal("incomplete entity reference in entity value"));
                          }
--                        "apos" => {
--                            result.push('\'');
+-                        "quot" => {
+-                            result.push('"');
 +                        let name = core::str::from_utf8(&bytes[start..i])
 +                            .map_err(|_| self.fatal("invalid UTF-8 in entity name"))?;
 +                        i += 1; // skip ';'
@@ -1703,10 +1770,6 @@
 +                        if self.append_builtin_replacement(name, result)? {
                              continue;
                          }
--                        "quot" => {
--                            result.push('"');
--                            continue;
--                        }
 -                        _ => {}
 -                    }
  
@@ -1834,7 +1897,7 @@
      // -- Attribute value parsing (XML 1.0 §3.3.3) --
  
      /// Parses a quoted attribute value with entity resolution and
-@@ -1493,20 +1528,25 @@
+@@ -1493,20 +1563,25 @@
      /// Uses bulk scanning to find the next `&`, `<`, or quote character,
      /// then extracts safe chunks with a single `push_str()` instead of
      /// processing character by character.
@@ -1865,7 +1928,7 @@
                  // Fast byte-level pre-check: only validate when bytes suggest
                  // possible invalid chars (0x7F or U+FFFE/U+FFFF sequences).
                  if let Some(bad) = may_contain_invalid_xml_chars(chunk.as_bytes())
-@@ -1516,30 +1556,18 @@
+@@ -1516,30 +1591,18 @@
                      if self.recover {
                          self.push_diagnostic(
                              ErrorSeverity::Error,
@@ -1903,7 +1966,7 @@
              }
  
              if self.at_end() {
-@@ -1548,57 +1576,45 @@
+@@ -1548,57 +1611,45 @@
  
              let b = self.input[self.pos];
              if b == quote {
@@ -1976,7 +2039,7 @@
          self.expect_byte(quote)?;
          Ok(value)
      }
-@@ -1606,21 +1622,44 @@
+@@ -1606,21 +1657,44 @@
      // -- Error helpers --
  
      /// Creates a fatal `ParseError` at the current location.
@@ -2029,7 +2092,7 @@
      }
  }
  
-@@ -1630,100 +1669,168 @@
+@@ -1630,100 +1704,168 @@
  
  /// Manages namespace scope for XML parsers.
  ///
@@ -2260,7 +2323,7 @@
      }
  }
  
-@@ -1736,54 +1843,56 @@
+@@ -1736,54 +1878,56 @@
  /// The opening `<!--` must not have been consumed yet.
  ///
  /// See XML 1.0 §2.5 production `[15]`.
@@ -2345,7 +2408,7 @@
                  } else {
                      return Err(input.fatal("'--' not allowed inside comments"));
                  }
-@@ -1793,8 +1902,6 @@
+@@ -1793,8 +1937,6 @@
              }
          }
      }
@@ -2354,25 +2417,37 @@
  }
  
  /// Parses a CDATA section (`<![CDATA[ ... ]]>`), returning the content text.
-@@ -1802,32 +1909,34 @@
+@@ -1802,36 +1944,51 @@
  /// The opening `<![CDATA[` must not have been consumed yet.
  ///
  /// See XML 1.0 §2.7 production `[18]`.
 -pub(crate) fn parse_cdata_content(input: &mut ParserInput<'_>) -> Result<String, ParseError> {
+-    input.expect_str(b"<![CDATA[")?;
 +pub(crate) fn parse_cdata_content<'a, S: NameStorage>(
 +    input: &mut ParserInput<'a, S>,
 +) -> Result<&'a str, ParseError<S>> {
-     input.expect_str(b"<![CDATA[")?;
++    input.expect_str(CDATA_START)?;
++    match parse_cdata_piece(input, false)? {
++        (content, true) => Ok(content),
++        (_, false) => unreachable!("an unterminated section was refused"),
++    }
++}
++
++/// The delimiter that opens a CDATA section.
++pub(crate) const CDATA_START: &[u8] = b"<![CDATA[";
  
++/// Parses the content of an open CDATA section up to its end, and whether it
++/// ended. A section `continues` past the end of the input when more of the
++/// document is to come; otherwise it must end in it.
++pub(crate) fn parse_cdata_piece<'a, S: NameStorage>(
++    input: &mut ParserInput<'a, S>,
++    continues: bool,
++) -> Result<(&'a str, bool), ParseError<S>> {
      // Bulk scan for `]]>` terminator
 -    match input.scan_for_3byte_terminator(b']', b']', b'>') {
-+    match input.scan_for_3byte_terminator(b']', b']', b'>')? {
-         Some(safe_len) => {
-             let start = input.pos();
-+            input.storage.charge(safe_len)?;
-+            input.storage.charge(safe_len)?;
-+            input.storage.charge(safe_len)?;
-             let has_bad = may_contain_invalid_xml_chars(input.slice(start, start + safe_len));
+-        Some(safe_len) => {
+-            let start = input.pos();
+-            let has_bad = may_contain_invalid_xml_chars(input.slice(start, start + safe_len));
 -            let content = std::str::from_utf8(input.slice(start, start + safe_len))
 -                .map_err(|_| input.fatal("invalid UTF-8 in CDATA section"))?
 -                .to_string();
@@ -2388,26 +2463,39 @@
 -                            input.fatal(format!("invalid XML character: U+{:04X}", bad as u32))
 -                        );
 -                    }
-+            let content = core::str::from_utf8(input.slice(start, start + safe_len))
-+                .map_err(|_| input.fatal("invalid UTF-8 in CDATA section"))?;
-+            if has_bad && let Some(bad) = find_invalid_xml_char(content) {
-+                if input.recover() {
-+                    input.push_diagnostic(
-+                        ErrorSeverity::Error,
-+                        format_args!("invalid XML character: U+{:04X}", bad as u32),
-+                    )?;
-+                } else {
-+                    return Err(
-+                        input.fatal(format_args!("invalid XML character: U+{:04X}", bad as u32))
-+                    );
-                 }
-             }
+-                }
+-            }
 -            input.advance_counting_lines(safe_len + 3); // skip content + ]]>
-+            input.advance_counting_lines(safe_len + 3)?; // skip content + ]]>
-             Ok(content)
+-            Ok(content)
++    let (safe_len, terminator) = match input.scan_for_3byte_terminator(b']', b']', b'>')? {
++        Some(safe_len) => (safe_len, 3),
++        None if continues => (input.remaining().len(), 0),
++        None => return Err(input.fatal("unexpected end of input in CDATA section")),
++    };
++    let start = input.pos();
++    input.storage.charge(safe_len)?;
++    input.storage.charge(safe_len)?;
++    input.storage.charge(safe_len)?;
++    let has_bad = may_contain_invalid_xml_chars(input.slice(start, start + safe_len));
++    let content = core::str::from_utf8(input.slice(start, start + safe_len))
++        .map_err(|_| input.fatal("invalid UTF-8 in CDATA section"))?;
++    if has_bad && let Some(bad) = find_invalid_xml_char(content) {
++        if input.recover() {
++            input.push_diagnostic(
++                ErrorSeverity::Error,
++                format_args!("invalid XML character: U+{:04X}", bad as u32),
++            )?;
++        } else {
++            return Err(input.fatal(format_args!("invalid XML character: U+{:04X}", bad as u32)));
          }
-         None => Err(input.fatal("unexpected end of input in CDATA section")),
-@@ -1840,9 +1949,9 @@
+-        None => Err(input.fatal("unexpected end of input in CDATA section")),
+     }
++    input.advance_counting_lines(safe_len + terminator)?; // skip content + ]]>
++    Ok((content, terminator != 0))
+ }
+ 
+ /// Parses a processing instruction (`<?target data?>`), returning
+@@ -1840,9 +1997,9 @@
  /// The opening `<?` must not have been consumed yet.
  ///
  /// See XML 1.0 §2.6 production `[16]`.
@@ -2420,7 +2508,7 @@
      input.expect_str(b"<?")?;
      let target = input.parse_name()?;
  
-@@ -1852,39 +1961,35 @@
+@@ -1852,39 +2009,35 @@
      }
  
      // Namespaces in XML 1.0 §3: PI targets must be NCNames (no colons).
@@ -2479,7 +2567,7 @@
              }
              None => {
                  return Err(input.fatal("unexpected end of input in processing instruction"));
-@@ -1900,11 +2005,11 @@
+@@ -1900,11 +2053,11 @@
  
  /// Parsed XML declaration data.
  #[derive(Debug, Clone)]
@@ -2494,7 +2582,7 @@
      /// Optional standalone declaration.
      pub standalone: Option<bool>,
  }
-@@ -1916,37 +2021,41 @@
+@@ -1916,37 +2069,41 @@
  /// verified by the caller via `looking_at`).
  ///
  /// See XML 1.0 §2.8 production `[23]`.
@@ -2546,7 +2634,7 @@
          }
  
          Some(enc)
-@@ -1958,17 +2067,17 @@
+@@ -1958,17 +2115,17 @@
      // If encoding was present, we need fresh whitespace before standalone.
      // If encoding was absent, the whitespace consumed when looking for
      // encoding already separates version from standalone.
@@ -2568,7 +2656,7 @@
              "yes" => Some(true),
              "no" => Some(false),
              _ => return Err(input.fatal("standalone must be 'yes' or 'no'")),
-@@ -1977,7 +2086,7 @@
+@@ -1977,7 +2134,7 @@
          None
      };
  
@@ -2577,7 +2665,7 @@
      input.expect_str(b"?>")?;
  
      Ok(XmlDeclaration {
-@@ -2024,9 +2133,9 @@
+@@ -2024,9 +2181,9 @@
          let mut input = ParserInput::new("abc");
          assert_eq!(input.peek(), Some(b'a'));
          assert_eq!(input.peek_at(1), Some(b'b'));
@@ -2589,7 +2677,7 @@
          assert!(input.at_end());
      }
  
-@@ -2035,9 +2144,9 @@
+@@ -2035,9 +2192,9 @@
          let mut input = ParserInput::new("ab\ncd");
          assert_eq!(input.location().line, 1);
          assert_eq!(input.location().column, 1);
@@ -2601,7 +2689,7 @@
          assert_eq!(input.location().line, 2);
          assert_eq!(input.location().column, 1);
      }
-@@ -2058,13 +2167,29 @@
+@@ -2058,13 +2215,29 @@
      }
  
      #[test]
@@ -2632,7 +2720,7 @@
      }
  
      #[test]
-@@ -2112,9 +2237,25 @@
+@@ -2112,9 +2285,25 @@
          assert_eq!(input.diagnostics.len(), 1);
      }
  
@@ -2659,7 +2747,7 @@
          input.set_max_entity_expansions(2);
          assert!(input.parse_reference().is_ok());
          assert!(input.parse_reference().is_ok());
-@@ -2145,6 +2286,14 @@
+@@ -2145,6 +2334,14 @@
      }
  
      #[test]
@@ -2674,7 +2762,7 @@
      fn test_parse_quoted_value() {
          let mut input = ParserInput::new("'hello'");
          let value = input.parse_quoted_value().unwrap();
-@@ -2154,7 +2303,7 @@
+@@ -2154,7 +2351,7 @@
      #[test]
      fn test_skip_whitespace() {
          let mut input = ParserInput::new("  \t\n  abc");
@@ -2683,7 +2771,7 @@
          assert_eq!(input.peek(), Some(b'a'));
      }
  
-@@ -2168,12 +2317,211 @@
+@@ -2168,12 +2365,211 @@
      #[test]
      fn test_take_while() {
          let mut input = ParserInput::new("12345abc");
@@ -2896,7 +2984,7 @@
      fn test_split_name() {
          assert_eq!(split_name("foo:bar"), (Some("foo"), "bar"));
          assert_eq!(split_name("bar"), (None, "bar"));
-@@ -2182,37 +2530,94 @@
+@@ -2182,37 +2578,94 @@
  
      #[test]
      fn test_namespace_resolver() {
@@ -3014,7 +3102,7 @@
      }
  
      #[test]
-@@ -2234,7 +2639,7 @@
+@@ -2234,7 +2687,7 @@
          let mut input = ParserInput::new("<?target data?>");
          let (target, data) = parse_pi_content(&mut input).unwrap();
          assert_eq!(target, "target");
@@ -3023,7 +3111,7 @@
      }
  
      #[test]
-@@ -2250,7 +2655,7 @@
+@@ -2250,7 +2703,7 @@
          let mut input = ParserInput::new("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
          let decl = parse_xml_decl(&mut input).unwrap();
          assert_eq!(decl.version, "1.0");
@@ -3032,7 +3120,7 @@
          assert_eq!(decl.standalone, None);
      }
  
-@@ -2301,7 +2706,10 @@
+@@ -2301,7 +2754,10 @@
          input.set_max_depth(1);
          assert!(input.increment_depth().is_ok()); // depth = 1
          let err = input.increment_depth().unwrap_err();
@@ -3044,7 +3132,7 @@
      }
  
      #[test]
-@@ -2310,7 +2718,10 @@
+@@ -2310,7 +2766,10 @@
          let mut input = ParserInput::new("");
          input.set_max_depth(0);
          let err = input.increment_depth().unwrap_err();
@@ -3056,7 +3144,7 @@
      }
  
      #[test]
-@@ -2345,64 +2756,75 @@
+@@ -2345,64 +2804,75 @@
      #[test]
      fn test_entity_expansion_limit_exact_boundary() {
          // max_entity_expansions = 3 means exactly 3 are allowed
@@ -3155,7 +3243,7 @@
          let xml = r#"<!DOCTYPE r [
  <!ENTITY greet "Hello">
  ]>
-@@ -2414,7 +2836,7 @@
+@@ -2414,7 +2884,7 @@
  
      #[test]
      fn test_entity_expansion_nested_dtd_entities() {
@@ -3164,7 +3252,7 @@
          // Entity "b" references entity "a". The nested reference is parsed
          // as content (XML 1.0 §4.4), so the entity expansion is visible
          // through text_content.
-@@ -2430,7 +2852,7 @@
+@@ -2430,7 +2900,7 @@
  
      #[test]
      fn test_entity_expansion_limit_nested_dtd_entities_in_attributes() {
@@ -3173,7 +3261,7 @@
          // In attribute values, entity references ARE fully expanded through
          // parse_reference_into + expand_entity_text. Each expansion counts
          // against the limit. Chain: c -> 3*b -> 9*a = 13 total expansions.
-@@ -2443,17 +2865,19 @@
+@@ -2443,17 +2913,19 @@
          let opts = ParseOptions::default().max_entity_expansions(5);
          let result = parse_str_with_options(xml, &opts);
          assert!(result.is_err());
@@ -3198,7 +3286,7 @@
          // Classic billion laughs pattern in an attribute value where
          // entities ARE fully expanded. Each entity references the
          // previous one multiple times, causing exponential expansion.
-@@ -2470,15 +2894,15 @@
+@@ -2470,15 +2942,15 @@
          assert!(result.is_err());
          let err = result.unwrap_err();
          assert!(
@@ -3217,7 +3305,7 @@
          // When entity replacement text contains '<', the parser must expand
          // it (to validate the markup), which triggers entity expansion
          // counting. This tests the billion laughs pattern for text content
-@@ -2494,9 +2918,9 @@
+@@ -2494,9 +2966,9 @@
          assert!(result.is_err());
          let err = result.unwrap_err();
          assert!(
@@ -3229,7 +3317,7 @@
          );
      }
  
-@@ -2504,7 +2928,7 @@
+@@ -2504,7 +2976,7 @@
  
      #[test]
      fn test_xxe_external_entity_rejected_by_default() {
@@ -3238,7 +3326,7 @@
          let xml = r#"<!DOCTYPE r [
  <!ENTITY xxe SYSTEM "file:///etc/passwd">
  ]>
-@@ -2513,15 +2937,15 @@
+@@ -2513,15 +2985,15 @@
          assert!(result.is_err());
          let err = result.unwrap_err();
          assert!(
@@ -3257,7 +3345,7 @@
          let xml = r#"<!DOCTYPE r [
  <!ENTITY xxe PUBLIC "-//Evil//EN" "http://evil.com/payload">
  ]>
-@@ -2530,15 +2954,15 @@
+@@ -2530,15 +3002,15 @@
          assert!(result.is_err());
          let err = result.unwrap_err();
          assert!(
@@ -3276,7 +3364,7 @@
          let xml = r#"<!DOCTYPE r [
  <!ENTITY xxe SYSTEM "file:///etc/shadow">
  ]>
-@@ -2549,7 +2973,7 @@
+@@ -2549,7 +3021,7 @@
  
      #[test]
      fn test_xxe_multiple_external_entities_all_rejected() {
@@ -3285,7 +3373,7 @@
          // Even if one entity is internal, the external one should fail
          let xml = r#"<!DOCTYPE r [
  <!ENTITY safe "ok">
-@@ -2568,9 +2992,9 @@
+@@ -2568,9 +3040,9 @@
          let mut input = ParserInput::new("&#0;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3297,7 +3385,7 @@
          );
      }
  
-@@ -2579,9 +3003,9 @@
+@@ -2579,9 +3051,9 @@
          let mut input = ParserInput::new("&#x0;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3309,7 +3397,7 @@
          );
      }
  
-@@ -2619,17 +3043,17 @@
+@@ -2619,17 +3091,17 @@
          let mut input = ParserInput::new("&#xD800;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3331,7 +3419,7 @@
          );
      }
  
-@@ -2639,17 +3063,17 @@
+@@ -2639,17 +3111,17 @@
          let mut input = ParserInput::new("&#xFFFE;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3353,7 +3441,7 @@
          );
      }
  
-@@ -2668,9 +3092,9 @@
+@@ -2668,9 +3140,9 @@
          let mut input = ParserInput::new("&#x110000;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3365,7 +3453,7 @@
          );
      }
  
-@@ -2680,9 +3104,10 @@
+@@ -2680,9 +3152,10 @@
          let mut input = ParserInput::new("&#99999999999;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3378,7 +3466,7 @@
          );
      }
  
-@@ -2692,9 +3117,10 @@
+@@ -2692,9 +3165,10 @@
          let mut input = ParserInput::new("&#xFFFFFFFFFF;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3391,7 +3479,7 @@
          );
      }
  
-@@ -2703,9 +3129,10 @@
+@@ -2703,9 +3177,10 @@
          let mut input = ParserInput::new("&#;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3404,7 +3492,7 @@
          );
      }
  
-@@ -2714,9 +3141,10 @@
+@@ -2714,9 +3189,10 @@
          let mut input = ParserInput::new("&#x;");
          let err = input.parse_reference().unwrap_err();
          assert!(
@@ -3417,7 +3505,7 @@
          );
      }
  
-@@ -2760,7 +3188,7 @@
+@@ -2760,7 +3236,7 @@
          input.set_max_name_length(50);
          let result = input.parse_name();
          assert!(result.is_err());
@@ -3426,7 +3514,7 @@
      }
  
      #[test]
-@@ -2806,7 +3234,7 @@
+@@ -2806,7 +3282,7 @@
          input.set_max_name_length(50);
          let result = input.parse_name_eq("something");
          assert!(result.is_err());
@@ -3435,7 +3523,7 @@
      }
  
      #[test]
-@@ -2817,7 +3245,59 @@
+@@ -2817,7 +3293,59 @@
          input.set_max_name_length(50);
          let result = input.parse_name_eq_parts(None, "something");
          assert!(result.is_err());
@@ -3496,7 +3584,7 @@
      }
  
      // -- Comment boundary edge cases --
-@@ -2829,7 +3309,10 @@
+@@ -2829,7 +3357,10 @@
          let result = parse_comment_content(&mut input);
          assert!(result.is_err());
          assert!(
@@ -3508,7 +3596,7 @@
              "double dash inside comment should be rejected"
          );
      }
-@@ -2848,10 +3331,12 @@
+@@ -2848,10 +3379,12 @@
          let mut input = ParserInput::new("<!-- no end");
          let result = parse_comment_content(&mut input);
          assert!(result.is_err());
@@ -3525,7 +3613,7 @@
      }
  
      #[test]
-@@ -2893,10 +3378,12 @@
+@@ -2893,10 +3426,12 @@
          let mut input = ParserInput::new("<![CDATA[no end");
          let result = parse_cdata_content(&mut input);
          assert!(result.is_err());
@@ -3542,7 +3630,7 @@
      }
  
      #[test]
-@@ -2937,10 +3424,12 @@
+@@ -2937,10 +3472,12 @@
          let mut input = ParserInput::new("<?xml data?>");
          let result = parse_pi_content(&mut input);
          assert!(result.is_err());
@@ -3559,7 +3647,7 @@
      }
  
      #[test]
-@@ -2959,10 +3448,12 @@
+@@ -2959,10 +3496,12 @@
          let mut input = ParserInput::new("<?ns:target data?>");
          let result = parse_pi_content(&mut input);
          assert!(result.is_err());
@@ -3576,7 +3664,7 @@
      }
  
      #[test]
-@@ -2988,10 +3479,12 @@
+@@ -2988,10 +3527,12 @@
          let mut input = ParserInput::new("\"abc<def\"");
          let result = input.parse_attribute_value();
          assert!(result.is_err());
@@ -3593,7 +3681,7 @@
      }
  
      #[test]
-@@ -2999,10 +3492,12 @@
+@@ -2999,10 +3540,12 @@
          let mut input = ParserInput::new("\"no closing quote");
          let result = input.parse_attribute_value();
          assert!(result.is_err());
@@ -3610,7 +3698,7 @@
      }
  
      #[test]
-@@ -3010,10 +3505,12 @@
+@@ -3010,10 +3553,12 @@
          let mut input = ParserInput::new("unquoted");
          let result = input.parse_attribute_value();
          assert!(result.is_err());
@@ -3627,7 +3715,7 @@
      }
  
      #[test]
-@@ -3024,22 +3521,19 @@
+@@ -3024,22 +3569,19 @@
      }
  
      #[test]
@@ -3659,7 +3747,7 @@
      }
  
      // -- Invalid XML character detection --
-@@ -3076,10 +3570,12 @@
+@@ -3076,10 +3618,12 @@
          let mut input = ParserInput::new(input_bytes);
          let result = input.next_char();
          assert!(result.is_err());
@@ -3676,7 +3764,7 @@
      }
  
      #[test]
-@@ -3101,138 +3597,204 @@
+@@ -3101,138 +3645,204 @@
      fn test_scan_char_data_cdata_end_marker() {
          // `]]>` in character data is not allowed — the scanner should stop before it
          let input = ParserInput::new("text]]>more");
@@ -3937,7 +4025,7 @@
      }
  
      // -- QName validation edge cases --
-@@ -3265,34 +3827,46 @@
+@@ -3265,34 +3875,46 @@
          assert!(result.unwrap().contains("empty prefix or local part"));
      }
  
@@ -3994,7 +4082,7 @@
      }
  
      // -- XML declaration edge cases --
-@@ -3302,10 +3876,12 @@
+@@ -3302,10 +3924,12 @@
          let mut input = ParserInput::new("<?xml version=\"2.0\"?>");
          let result = parse_xml_decl(&mut input);
          assert!(result.is_err());
@@ -4011,7 +4099,7 @@
      }
  
      #[test]
-@@ -3313,10 +3889,12 @@
+@@ -3313,10 +3937,12 @@
          let mut input = ParserInput::new("<?xml version=\"1.0\" encoding=\"123bad\"?>");
          let result = parse_xml_decl(&mut input);
          assert!(result.is_err());
@@ -4028,7 +4116,7 @@
      }
  
      #[test]
-@@ -3324,10 +3902,12 @@
+@@ -3324,10 +3950,12 @@
          let mut input = ParserInput::new("<?xml version=\"1.0\" standalone=\"maybe\"?>");
          let result = parse_xml_decl(&mut input);
          assert!(result.is_err());
@@ -4045,7 +4133,7 @@
      }
  
      #[test]
-@@ -3342,10 +3922,10 @@
+@@ -3342,10 +3970,10 @@
      #[test]
      fn test_save_restore_position() {
          let mut input = ParserInput::new("abcdef");
@@ -4058,7 +4146,7 @@
          assert_eq!(input.peek(), Some(b'f'));
          input.restore_position(saved);
          assert_eq!(input.peek(), Some(b'd'));
-@@ -3357,7 +3937,7 @@
+@@ -3357,7 +3985,7 @@
  
      #[test]
      fn test_depth_limit_via_parse_str_with_options() {
@@ -4067,7 +4155,7 @@
          // 3 levels with limit 3 should succeed
          let xml = "<a><b><c/></b></a>";
          let opts = ParseOptions::default().max_depth(3);
-@@ -3367,7 +3947,7 @@
+@@ -3367,7 +3995,7 @@
          let xml = "<a><b><c><d/></c></b></a>";
          let result = parse_str_with_options(xml, &opts);
          assert!(result.is_err());
@@ -4076,7 +4164,7 @@
      }
  
      // -- Builtin entity matching edge cases --
-@@ -3403,12 +3983,24 @@
+@@ -3403,12 +4031,24 @@
      fn test_expand_entity_text_counts_against_limit() {
          // Set up a ParserInput with entity_map containing nested references
          let mut input = ParserInput::new("");
@@ -4107,7 +4195,7 @@
          input.set_max_entity_expansions(2);
  
          // Expanding "b" should expand &a; twice, hitting the limit
-@@ -3465,6 +4057,54 @@
+@@ -3465,6 +4105,54 @@
          assert_eq!(result, "<![CDATA[&amp; not expanded]]>");
      }
  
@@ -4164,7 +4252,7 @@
      #[test]
 --- a/xmloxide/src/parser/xml.rs
 +++ b/xmloxide/src/parser/xml.rs
-@@ -3,19 +3,58 @@
+@@ -3,19 +3,60 @@
  //! Implements a hand-rolled recursive descent parser for XML 1.0 (Fifth Edition).
  //! See <https://www.w3.org/TR/xml/> for the specification.
  
@@ -4183,6 +4271,8 @@
 +use crate::parser_xmloxide::validation::dtd::{
 +    AttributeDecl, AttributeType, EntityKind, parse_dtd_in, serialize_dtd_in,
 +};
++
++pub(crate) mod window;
  
 +use super::ParseOptions;
  use super::input::{
@@ -4232,7 +4322,7 @@
  
  /// Default maximum amplification factor for entity/attribute expansion.
  ///
-@@ -32,56 +71,342 @@
+@@ -32,103 +73,365 @@
  /// resolver-provided external entities and stack safety.
  const MAX_ENTITY_DEPTH: u32 = 32;
  
@@ -4261,6 +4351,10 @@
 +
 +/// An appended element, and the emptied attribute list its tree hands back.
 +pub(crate) type PushedElement<N, S> = (N, Option<<S as Storage>::Values<Attribute<S>>>);
++
++/// An element whose end tag is still to come, and whether it declares
++/// namespaces, whose scope ends with it.
++type OpenElement<N> = (N, bool);
 +
 +/// The tree a parse builds, node by node in document order.
 +pub(crate) trait Tree<S: NameStorage> {
@@ -4548,6 +4642,31 @@
  
      /// Main parse entry point. Parses the entire document.
 -    pub fn parse(&mut self) -> Result<Document, ParseError> {
+-        // Parse optional XML declaration — must be at the very start of the
+-        // document with no leading whitespace (XML 1.0 §2.8).
+-        if self.input.looking_at(b"<?xml ")
+-            || self.input.looking_at(b"<?xml\t")
+-            || self.input.looking_at(b"<?xml\r")
+-        {
+-            self.parse_xml_declaration()?;
+-            // Skip whitespace immediately after the XML declaration — the
+-            // serializer always emits its own newline after the declaration.
+-            self.input.skip_whitespace();
+-        } else if !self.input.at_end() {
+-            // If there's no XML declaration, skip any leading whitespace.
+-            // Leading whitespace before a non-declaration is tolerated
+-            // (it will be handled as misc content).
+-            let had_leading_ws = self.input.skip_whitespace();
+-            // But if the whitespace was hiding an XML declaration, that's an error
+-            if had_leading_ws
+-                && (self.input.looking_at(b"<?xml ")
+-                    || self.input.looking_at(b"<?xml\t")
+-                    || self.input.looking_at(b"<?xml\r"))
+-            {
+-                return Err(self
+-                    .input
+-                    .fatal("XML declaration must be at the start of the document"));
+-            }
 +    pub fn parse(self) -> Result<T, ParseError<S>> {
 +        self.parse_tree().0
 +    }
@@ -4574,7 +4693,7 @@
 +    ) -> Result<(), ParseError<S>> {
 +        if let Some(limits) = &mut self.limits {
 +            report(limits)?;
-+        }
+         }
 +        Ok(())
 +    }
 +
@@ -4593,25 +4712,9 @@
 +    }
 +
 +    fn parse_document(&mut self) -> Result<(), ParseError<S>> {
-         // Parse optional XML declaration — must be at the very start of the
-         // document with no leading whitespace (XML 1.0 §2.8).
-         if self.input.looking_at(b"<?xml ")
-@@ -91,12 +416,12 @@
-             self.parse_xml_declaration()?;
-             // Skip whitespace immediately after the XML declaration — the
-             // serializer always emits its own newline after the declaration.
--            self.input.skip_whitespace();
-+            self.input.skip_whitespace()?;
-         } else if !self.input.at_end() {
-             // If there's no XML declaration, skip any leading whitespace.
-             // Leading whitespace before a non-declaration is tolerated
-             // (it will be handled as misc content).
--            let had_leading_ws = self.input.skip_whitespace();
-+            let had_leading_ws = self.input.skip_whitespace()?;
-             // But if the whitespace was hiding an XML declaration, that's an error
-             if had_leading_ws
-                 && (self.input.looking_at(b"<?xml ")
-@@ -113,7 +438,9 @@
++        self.parse_document_start(false)?;
+ 
+         // Parse prolog content (comments, PIs, whitespace before root element)
          self.parse_misc(self.doc.root())?;
  
          // Parse optional DOCTYPE declaration
@@ -4622,7 +4725,15 @@
              self.parse_doctype(self.doc.root())?;
              self.parse_misc(self.doc.root())?; // more misc after doctype
          }
-@@ -128,7 +455,7 @@
+ 
+         // Parse root element (required by XML 1.0 §2.1)
+-        if self.input.peek() == Some(b'<')
+-            && self
+-                .input
+-                .peek_at(1)
+-                .is_some_and(|b| b != b'!' && b != b'?')
+-        {
++        if self.at_start_tag() {
              self.parse_element(self.doc.root())?;
          } else if self.options.recover {
              self.input
@@ -4631,7 +4742,7 @@
          } else {
              return Err(self.input.fatal("missing root element"));
          }
-@@ -136,41 +463,48 @@
+@@ -136,69 +439,158 @@
          // Parse trailing content (comments, PIs after root element)
          self.parse_misc(self.doc.root())?;
  
@@ -4640,18 +4751,46 @@
          if !self.input.at_end() && !self.options.recover {
              return Err(self.input.fatal("content after document element"));
          }
--
++        Ok(())
++    }
+ 
 -        // Sync diagnostics from input to document before returning.
 -        self.doc.diagnostics = std::mem::take(&mut self.input.diagnostics);
 -
 -        Ok(std::mem::take(&mut self.doc))
-+        Ok(())
++    /// Parses an optional XML declaration, which must be at the very start of
++    /// the document (XML 1.0 §2.8), `after_space` when white space was read
++    /// before. Returns whether only white space has been read so far.
++    fn parse_document_start(&mut self, after_space: bool) -> Result<bool, ParseError<S>> {
++        if !after_space && self.at_xml_declaration() {
++            self.parse_xml_declaration()?;
++            // Skip whitespace immediately after the XML declaration — the
++            // serializer always emits its own newline after the declaration.
++            self.input.skip_whitespace()?;
++            return Ok(false);
++        }
++        // Leading whitespace before a non-declaration is tolerated, but
++        // whitespace that hides an XML declaration is an error.
++        let after_space = self.input.skip_whitespace()? || after_space;
++        if after_space && self.at_xml_declaration() {
++            return Err(self
++                .input
++                .fatal("XML declaration must be at the start of the document"));
++        }
++        Ok(after_space && self.input.at_end())
      }
  
      // --- XML Declaration ---
      // See XML 1.0 §2.8: [23] XMLDecl
  
 -    fn parse_xml_declaration(&mut self) -> Result<(), ParseError> {
++    /// Whether `<?xml` and white space are next: any of the four characters of
++    /// production 3, so a longer name such as `<?xml-stylesheet` is a PI.
++    fn at_xml_declaration(&self) -> bool {
++        self.input.looking_at(b"<?xml")
++            && matches!(self.input.peek_at(5), Some(b' ' | b'\t' | b'\r' | b'\n'))
++    }
++
 +    fn parse_xml_declaration(&mut self) -> Result<(), ParseError<S>> {
          let decl = parse_xml_decl(&mut self.input)?;
 -        self.doc.version = Some(decl.version);
@@ -4671,32 +4810,71 @@
      // --- Misc (comments, PIs, whitespace) ---
  
 -    fn parse_misc(&mut self, parent: NodeId) -> Result<(), ParseError> {
-+    fn parse_misc(&mut self, parent: T::Node) -> Result<(), ParseError<S>> {
-         loop {
-             // Preserve document-level whitespace as text nodes (matches libxml2).
-             // libxml2 normalizes prolog/epilog whitespace to a single `\n`
-             // regardless of how many blank lines appear in the source.
+-        loop {
+-            // Preserve document-level whitespace as text nodes (matches libxml2).
+-            // libxml2 normalizes prolog/epilog whitespace to a single `\n`
+-            // regardless of how many blank lines appear in the source.
 -            let ws = self.input.consume_whitespace();
-+            let start = self.input.pos();
-+            let ws = self.input.consume_whitespace()?;
-             if !ws.is_empty() {
+-            if !ws.is_empty() {
 -                let ws_node = self.doc.create_node(NodeKind::Text {
 -                    content: "\n".to_string(),
 -                });
 -                self.doc.append_child(parent, ws_node);
-+                if let Some(limits) = &mut self.limits {
-+                    limits.markup();
-+                }
-+                let content = self.storage.text("\n")?;
-+                self.doc.push(
-+                    parent,
-+                    NodeKind::Text { content },
-+                    Span::source(start..self.input.pos()),
-+                )?;
-             }
-             if self.input.at_end() {
-                 break;
-@@ -189,16 +523,58 @@
+-            }
+-            if self.input.at_end() {
+-                break;
+-            }
+-            if self.input.looking_at(b"<!--") {
+-                self.parse_comment(parent)?;
+-            } else if self.input.looking_at(b"<?") {
+-                self.parse_processing_instruction(parent)?;
+-            } else {
+-                break;
+-            }
+-        }
++    fn parse_misc(&mut self, parent: T::Node) -> Result<(), ParseError<S>> {
++        while self.parse_misc_item(parent)? {}
+         Ok(())
+     }
+ 
++    /// Parses white space and the comment or PI after it; `false` when none
++    /// follows.
++    fn parse_misc_item(&mut self, parent: T::Node) -> Result<bool, ParseError<S>> {
++        // Preserve document-level whitespace as text nodes (matches libxml2).
++        // libxml2 normalizes prolog/epilog whitespace to a single `\n`
++        // regardless of how many blank lines appear in the source.
++        let start = self.input.pos();
++        let ws = self.input.consume_whitespace()?;
++        if !ws.is_empty() {
++            if let Some(limits) = &mut self.limits {
++                limits.markup();
++            }
++            let content = self.storage.text("\n")?;
++            self.doc.push(
++                parent,
++                NodeKind::Text { content },
++                Span::source(start..self.input.pos()),
++            )?;
++        }
++        if self.input.looking_at(b"<!--") {
++            self.parse_comment(parent)?;
++        } else if self.input.looking_at(b"<?") {
++            self.parse_processing_instruction(parent)?;
++        } else {
++            return Ok(false);
++        }
++        Ok(true)
++    }
++
++    /// Whether a start tag is next, and not a declaration or a PI.
++    fn at_start_tag(&self) -> bool {
++        self.input.peek() == Some(b'<')
++            && self
++                .input
++                .peek_at(1)
++                .is_some_and(|b| b != b'!' && b != b'?')
++    }
++
      // --- DOCTYPE Declaration ---
      // See XML 1.0 §2.8: [28] doctypedecl
  
@@ -4759,7 +4937,7 @@
  
          // Check for external ID: SYSTEM or PUBLIC
          let mut system_id = None;
-@@ -208,23 +584,17 @@
+@@ -208,23 +600,17 @@
              self.input.expect_str(b"SYSTEM")?;
              self.input.skip_whitespace_required()?;
              system_id = Some(self.input.parse_quoted_value()?);
@@ -4786,7 +4964,7 @@
          }
  
          // Flag whether there's an external DTD subset. Per XML 1.0 §4.1 WFC:
-@@ -237,678 +607,615 @@
+@@ -237,678 +623,628 @@
          // Parse optional internal subset: [ ... ]
          let mut internal_subset = None;
          if self.input.peek() == Some(b'[') {
@@ -4986,7 +5164,18 @@
 -        self.input.expect_byte(b'<')?;
 -        let name = self.input.parse_name()?;
 -        let mut attributes = Vec::new();
--
++    fn parse_element(&mut self, parent: T::Node) -> Result<T::Node, ParseError<S>> {
++        let (root, open) = self.parse_element_start(parent)?;
++        let mut pending = self.storage.values(0)?;
++        if let Some(scope) = open {
++            pending.push((root, scope))?;
++        }
++        while let Some(&innermost) = pending.last() {
++            self.parse_content_item(innermost, &mut pending)?;
++        }
++        Ok(root)
++    }
+ 
 -        // Parse attributes
 -        loop {
 -            let had_ws = self.input.skip_whitespace();
@@ -4995,39 +5184,40 @@
 -            }
 -            if !had_ws {
 -                return Err(self.input.fatal("whitespace required between attributes"));
-+    fn parse_element(&mut self, parent: T::Node) -> Result<T::Node, ParseError<S>> {
-+        let (root, open) = self.parse_element_start(parent)?;
-+        let mut pending = self.storage.values(0)?;
-+        if let Some(scope) = open {
-+            pending.push((root, scope))?;
-+        }
-+        while let Some(&(element, scope)) = pending.last() {
-+            self.storage.charge(1)?;
-+            if self.input.looking_at(b"</") {
-+                self.parse_element_end(element, scope)?;
-+                pending.pop();
-+            } else if self.input.at_end() {
-+                return Err(self
-+                    .input
-+                    .fatal("unexpected end of input in element content"));
-+            } else if self.input.looking_at(b"<![CDATA[") {
-+                self.parse_cdata(element)?;
-+            } else if self.input.looking_at(b"<!--") {
-+                self.parse_comment(element)?;
-+            } else if self.input.looking_at(b"<?") {
-+                self.parse_processing_instruction(element)?;
-+            } else if self.input.peek() == Some(b'<') {
-+                let (child, open) = self.parse_element_start(element)?;
-+                if let Some(scope) = open {
-+                    pending.push((child, scope))?;
-+                }
-+            } else {
-+                self.parse_char_data(element)?;
++    /// Parses the next construct in the content of the innermost of the
++    /// `pending` elements: one markup construct, or character data up to the
++    /// next one. An element it opens joins them, one it closes leaves them.
++    #[inline]
++    fn parse_content_item(
++        &mut self,
++        (element, scope): OpenElement<T::Node>,
++        pending: &mut S::Values<OpenElement<T::Node>>,
++    ) -> Result<(), ParseError<S>> {
++        self.storage.charge(1)?;
++        if self.input.looking_at(b"</") {
++            self.parse_element_end(element, scope)?;
++            pending.pop();
++        } else if self.input.at_end() {
++            return Err(self
++                .input
++                .fatal("unexpected end of input in element content"));
++        } else if self.input.looking_at(b"<![CDATA[") {
++            self.parse_cdata(element)?;
++        } else if self.input.looking_at(b"<!--") {
++            self.parse_comment(element)?;
++        } else if self.input.looking_at(b"<?") {
++            self.parse_processing_instruction(element)?;
++        } else if self.input.peek() == Some(b'<') {
++            let (child, open) = self.parse_element_start(element)?;
++            if let Some(scope) = open {
++                pending.push((child, scope))?;
              }
 -            let attr = self.parse_attribute()?;
 -            attributes.push(attr);
++        } else {
++            self.parse_char_data(element)?;
          }
-+        Ok(root)
++        Ok(())
 +    }
  
 -        // Check for duplicate attributes (XML 1.0 §3.1 WFC: Unique Att Spec)
@@ -5616,10 +5806,10 @@
 +            let had_ws = self.input.skip_whitespace()?;
 +            if self.input.peek() == Some(b'>') || self.input.looking_at(b"/>") {
 +                break;
-             }
++            }
 +            if !had_ws {
 +                return Err(self.input.fatal("whitespace required between attributes"));
-+            }
+             }
 +            let attr = self.parse_attribute()?;
 +            attributes.push(attr)?;
          }
@@ -5897,7 +6087,7 @@
      }
  
      /// Normalizes an attribute value based on its DTD-declared type.
-@@ -921,105 +1228,68 @@
+@@ -921,105 +1257,68 @@
          element_name: &str,
          attr_name: &str,
          value: &str,
@@ -6035,7 +6225,7 @@
                      }
                  }
                  continue;
-@@ -1034,10 +1304,10 @@
+@@ -1034,10 +1333,10 @@
                  if self.options.recover {
                      self.input.push_diagnostic(
                          ErrorSeverity::Error,
@@ -6050,7 +6240,7 @@
                      continue;
                  }
                  return Err(self.input.fatal("']]>' not allowed in character data"));
-@@ -1049,34 +1319,42 @@
+@@ -1049,34 +1348,42 @@
                  // node is created and the entity's replacement text is parsed
                  // as content, attached as children of the EntityRef node.
                  // Skip the peek for builtins at byte level to avoid String allocation.
@@ -6106,7 +6296,7 @@
          }
  
          Ok(())
-@@ -1089,61 +1367,97 @@
+@@ -1089,61 +1396,97 @@
      /// replacement text (XML 1.0 §4.5: character references expanded at
      /// declaration time) as content, attaching the resulting nodes as
      /// children of the `EntityRef` node.
@@ -6249,7 +6439,7 @@
  
          let Some(replacement) = replacement else {
              return Ok(());
-@@ -1151,7 +1465,20 @@
+@@ -1151,7 +1494,20 @@
          if replacement.is_empty() {
              return Ok(());
          }
@@ -6270,7 +6460,7 @@
          // Amplification guard (matches libxml2's max amplification factor).
          self.expansion_size += replacement.len();
          if self.expansion_size > self.input_size.saturating_mul(DEFAULT_MAX_AMPLIFICATION) {
-@@ -1160,18 +1487,30 @@
+@@ -1160,18 +1516,30 @@
                  .fatal("maximum entity amplification factor exceeded"));
          }
  
@@ -6312,7 +6502,7 @@
          Ok(())
      }
  
-@@ -1186,16 +1525,26 @@
+@@ -1186,16 +1554,26 @@
          &mut self,
          entity_name: &str,
          replacement: &str,
@@ -6343,7 +6533,7 @@
          sub.input_size = self.input_size;
          sub.expansion_size = self.expansion_size;
          // Inherit the element nesting depth so total depth across entity
-@@ -1204,51 +1553,46 @@
+@@ -1204,51 +1582,46 @@
          // enough to overflow the stack).
          sub.input.set_depth(self.input.depth());
          // Move shared state into the sub-parser (returned below).
@@ -6415,7 +6605,7 @@
          Ok(())
      }
  
-@@ -1258,7 +1602,7 @@
+@@ -1258,7 +1631,7 @@
      /// Unlike [`parse_content`](Self::parse_content), end of input is the
      /// normal termination and an end tag (`</`) is an error (it would close
      /// an element opened outside the entity — WFC violation).
@@ -6424,7 +6614,7 @@
          while !self.input.at_end() {
              if self.input.looking_at(b"</") {
                  return Err(self.input.fatal("unbalanced end tag"));
-@@ -1278,20 +1622,9 @@
+@@ -1278,20 +1651,9 @@
          Ok(())
      }
  
@@ -6446,7 +6636,7 @@
      #[inline]
      fn is_looking_at_builtin_entity_ref(&self) -> bool {
          let remaining = self.input.remaining();
-@@ -1306,58 +1639,29 @@
+@@ -1306,58 +1668,29 @@
              || after_amp.starts_with(b"quot;")
      }
  
@@ -6517,7 +6707,7 @@
                      }
                      i = j + 1;
                  } else {
-@@ -1367,17 +1671,17 @@
+@@ -1367,17 +1700,17 @@
                  i += 1;
              }
          }
@@ -6539,7 +6729,7 @@
  
          // Capture raw attribute value text (before entity expansion) so we
          // can preserve entity references during serialization.
-@@ -1390,13 +1694,20 @@
+@@ -1390,13 +1723,20 @@
          // contain no '&' (most attributes have no entity references).
          let raw_value = if raw_end > raw_start + 2 {
              let raw_bytes = self.input.slice(raw_start + 1, raw_end - 1);
@@ -6562,7 +6752,7 @@
              } else {
                  None
              }
-@@ -1404,12 +1715,12 @@
+@@ -1404,12 +1744,12 @@
              None
          };
  
@@ -6578,7 +6768,7 @@
              namespace: None,
              raw_value,
          })
-@@ -1418,63 +1729,72 @@
+@@ -1418,63 +1758,72 @@
      // --- Comments ---
      // See XML 1.0 §2.5: [15] Comment
  
@@ -6683,7 +6873,7 @@
      }
      s
  }
-@@ -1488,14 +1808,122 @@
+@@ -1488,14 +1837,122 @@
  #[allow(clippy::unwrap_used)]
  mod tests {
      use super::*;
@@ -6808,7 +6998,7 @@
      fn test_parse_empty_element() {
          let doc = parse("<root/>");
          let root = doc.root_element().unwrap();
-@@ -1660,7 +2088,7 @@
+@@ -1660,7 +2117,7 @@
      fn test_roundtrip_simple() {
          let input = "<root><child>text</child></root>";
          let doc = parse(input);
@@ -6817,7 +7007,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1668,7 +2096,7 @@
+@@ -1668,7 +2125,7 @@
      fn test_roundtrip_attributes() {
          let input = "<root attr=\"value\"><child id=\"1\"/></root>";
          let doc = parse(input);
@@ -6826,7 +7016,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1676,7 +2104,7 @@
+@@ -1676,7 +2133,7 @@
      fn test_roundtrip_entities() {
          let input = "<root>&amp; &lt; &gt;</root>";
          let doc = parse(input);
@@ -6835,7 +7025,7 @@
          // After parsing, entities are resolved to characters.
          // Serialization re-escapes them.
          assert_eq!(output, format!("{DECL}<root>&amp; &lt; &gt;</root>\n"));
-@@ -1686,7 +2114,7 @@
+@@ -1686,7 +2143,7 @@
      fn test_roundtrip_comment() {
          let input = "<root><!-- comment --></root>";
          let doc = parse(input);
@@ -6844,7 +7034,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1694,7 +2122,7 @@
+@@ -1694,7 +2151,7 @@
      fn test_roundtrip_cdata() {
          let input = "<root><![CDATA[data & stuff]]></root>";
          let doc = parse(input);
@@ -6853,7 +7043,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1702,15 +2130,25 @@
+@@ -1702,15 +2159,25 @@
      fn test_roundtrip_pi() {
          let input = "<?target data?><root/>";
          let doc = parse(input);
@@ -6882,7 +7072,7 @@
          assert_eq!(
              output,
              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root/>\n"
-@@ -1895,31 +2333,32 @@
+@@ -1895,31 +2362,32 @@
  
      #[test]
      fn test_roundtrip_doctype() {
@@ -6922,7 +7112,7 @@
              )
          );
      }
-@@ -2061,7 +2500,7 @@
+@@ -2061,7 +2529,7 @@
          let element = doc.first_child(entity_ref).unwrap();
          assert_eq!(doc.node_name(element), Some("b"));
          // Serialization re-emits the entity reference, preserving roundtrip.
@@ -6931,7 +7121,7 @@
          assert!(
              out.contains("<d>&e;</d>"),
              "unexpected serialization: {out}"
-@@ -2069,6 +2508,20 @@
+@@ -2069,6 +2537,20 @@
      }
  
      #[test]
@@ -6952,7 +7142,7 @@
      fn test_parse_entity_charref_markup() {
          // "&#60;b>hi&#60;/b>" expands to "<b>hi</b>" at declaration time
          // (§4.5) and must be parsed as markup at reference time.
-@@ -2086,7 +2539,7 @@
+@@ -2086,7 +2568,7 @@
          // inside the entity expansion.
          let input = "<!DOCTYPE d [<!ENTITY e \"<b>hi</b>\">]><d>&e;</d>";
          let doc = parse(input);
@@ -6961,7 +7151,7 @@
          let doc2 = parse(&out);
          let root2 = doc2.root_element().unwrap();
          assert_eq!(doc2.text_content(root2), "hi");
-@@ -2144,9 +2597,9 @@
+@@ -2144,9 +2626,9 @@
              panic!("expected depth-limited parse to fail");
          };
          assert!(
@@ -6973,7 +7163,7 @@
          );
      }
  
-@@ -2169,9 +2622,10 @@
+@@ -2169,9 +2651,10 @@
              panic!("expected amplification attack to be rejected");
          };
          assert!(
@@ -7139,6 +7329,745 @@
          let expected = format!(
              "<?xml version=\"1.0\"?>\n{}\n",
              std::str::from_utf8(input).unwrap()
+--- a/xmloxide/src/parser/xml/window.rs
++++ b/xmloxide/src/parser/xml/window.rs
+@@ -0,0 +1,406 @@
++//! Parses a document that arrives in windows, with the grammar, the checks
++//! and the limits of the whole-document parse.
++//!
++//! [`ConstructScanner`] finds how much of the text at hand ends between two
++//! constructs, and [`WindowParser`] parses exactly that much. The scanner only
++//! delimits: whatever it passes on, the parser accepts or refuses.
++
++use super::{
++    LimitCounter, NameStorage, NodeKind, OpenElement, ParseError, ParseLimits, ParseOptions, Span,
++    Tree, Values, XmlParser,
++};
++use crate::parser_xmloxide::parser::input::{CDATA_START, parse_cdata_piece};
++use crate::xml::dom::ParseError as TreeError;
++
++/// Where the parse stands between two constructs.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Stage {
++    /// Nothing but, possibly, white space has been read.
++    Start { after_space: bool },
++    /// Before the document element.
++    Prolog,
++    /// Inside the document element.
++    Content,
++    /// Inside a CDATA section of the document element.
++    CharacterDataSection,
++    /// After the document element.
++    Epilogue,
++}
++
++/// A parser between two windows of its document.
++pub(crate) struct WindowParser<S: NameStorage, T: Tree<S>> {
++    parser: XmlParser<'static, S, T>,
++    open: S::Values<OpenElement<T::Node>>,
++    stage: Stage,
++}
++
++impl<S: NameStorage, T: Tree<S>> WindowParser<S, T> {
++    /// A parser that reports a document to `tree`, refusing it at the first
++    /// of `limits` it passes.
++    pub(crate) fn new(
++        options: &ParseOptions,
++        limits: ParseLimits,
++        storage: S,
++        tree: T,
++    ) -> Result<Self, ParseError<S>> {
++        debug_assert!(!options.recover, "a window is not read again to recover");
++        let mut parser = XmlParser::with_tree("", options, storage, tree)?;
++        parser.limits = Some(LimitCounter::new(limits, storage)?);
++        Ok(Self {
++            parser,
++            open: storage.values(0)?,
++            stage: Stage::Start { after_space: false },
++        })
++    }
++
++    /// Parses `window`, which ends between two constructs unless it is the
++    /// `last`, and calls `completed` with the tree and the document offset
++    /// after each construct has been parsed.
++    pub(crate) fn read(
++        self,
++        window: &str,
++        last: bool,
++        mut completed: impl FnMut(&mut T, u64) -> Result<(), TreeError>,
++    ) -> Result<Self, ParseError<S>> {
++        let Self {
++            parser,
++            mut open,
++            mut stage,
++        } = self;
++        let mut parser = parser.over(window);
++        while !parser.input.at_end() {
++            parser.step(&mut stage, &mut open, last)?;
++            completed(&mut parser.doc, parser.input.offset())?;
++        }
++        if last {
++            let missing = match stage {
++                Stage::Start { .. } | Stage::Prolog => Some("missing root element"),
++                Stage::Content => Some("unexpected end of input in element content"),
++                Stage::CharacterDataSection => Some("unexpected end of input in CDATA section"),
++                Stage::Epilogue => None,
++            };
++            if let Some(missing) = missing {
++                return Err(parser.input.fatal(missing));
++            }
++        }
++        Ok(Self {
++            parser: parser.over(""),
++            open,
++            stage,
++        })
++    }
++}
++
++impl<S: NameStorage, T: Tree<S>> XmlParser<'_, S, T> {
++    /// This parser moved on to `window`, the text after what it has read.
++    fn over(self, window: &str) -> XmlParser<'_, S, T> {
++        XmlParser {
++            input: self.input.over(window),
++            doc: self.doc,
++            options: self.options,
++            ns: self.ns,
++            attr_types: self.attr_types,
++            attr_defaults: self.attr_defaults,
++            storage: self.storage,
++            input_size: self.input_size,
++            expansion_size: self.expansion_size,
++            entity_depth: self.entity_depth,
++            source_line_ends: self.source_line_ends,
++            limits: self.limits,
++            attributes: self.attributes,
++        }
++    }
++
++    /// Parses the next construct, or moves to the next stage.
++    fn step(
++        &mut self,
++        stage: &mut Stage,
++        open: &mut S::Values<OpenElement<T::Node>>,
++        last: bool,
++    ) -> Result<(), ParseError<S>> {
++        match *stage {
++            Stage::Start { after_space } => {
++                if self.parse_document_start(after_space)? {
++                    *stage = Stage::Start { after_space: true };
++                } else {
++                    *stage = Stage::Prolog;
++                }
++            }
++            Stage::Prolog => {
++                let root = self.doc.root();
++                let start = self.input.pos();
++                self.parse_misc_item(root)?;
++                if self.input.pos() != start {
++                    // White space ends a step of its own, so that the document
++                    // element starts at its tag.
++                    return Ok(());
++                }
++                if self.input.looking_at(b"<!DOCTYPE") {
++                    // Attribute defaults, entities and declared IDs change the
++                    // content, so a document that declares a type is not read
++                    // in windows.
++                    return Err(TreeError::DtdDetected.into());
++                }
++                if !self.at_start_tag() {
++                    return Err(self.input.fatal("missing root element"));
++                }
++                let (element, scope) = self.parse_element_start(root)?;
++                *stage = Stage::Epilogue;
++                if let Some(scope) = scope {
++                    open.push((element, scope))?;
++                    *stage = Stage::Content;
++                }
++            }
++            Stage::Content if self.input.looking_at(CDATA_START) => {
++                self.input.expect_str(CDATA_START)?;
++                self.limit(LimitCounter::character_data)?;
++                *stage = Stage::CharacterDataSection;
++            }
++            Stage::Content => {
++                let innermost = *open.last().expect("content is inside an open element");
++                self.parse_content_item(innermost, open)?;
++                if open.is_empty() {
++                    *stage = Stage::Epilogue;
++                }
++            }
++            Stage::CharacterDataSection => {
++                let start = self.input.pos();
++                let (content, ended) = parse_cdata_piece(&mut self.input, !last)?;
++                if !content.is_empty() {
++                    let (element, _) = *open.last().expect("content is inside an open element");
++                    let content = self.input_text(content)?;
++                    self.doc.push(
++                        element,
++                        NodeKind::CData { content },
++                        Span::source(start..self.input.pos()),
++                    )?;
++                }
++                if ended {
++                    *stage = Stage::Content;
++                }
++            }
++            Stage::Epilogue => {
++                let root = self.doc.root();
++                if !self.parse_misc_item(root)? && !self.input.at_end() {
++                    return Err(self.input.fatal("content after document element"));
++                }
++            }
++        }
++        Ok(())
++    }
++}
++
++/// What the scanner is inside of.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Construct {
++    CharacterData,
++    /// After a `<`, before what follows it is known.
++    Markup,
++    Tag {
++        quote: Option<u8>,
++    },
++    Comment,
++    ProcessingInstruction,
++    CharacterDataSection,
++    Reference,
++    /// A construct no document this mode reads can hold: the parser gets
++    /// everything and refuses it.
++    Refused,
++}
++
++/// Finds where the constructs of a document end, for text that grows at its
++/// end and is dropped at its start. No byte is scanned twice, whatever pieces
++/// the text arrives in.
++pub(crate) struct ConstructScanner {
++    construct: Construct,
++    /// Where the construct starts, and how far the text has been scanned.
++    start: usize,
++    scanned: usize,
++    /// The most bytes one tag, comment, processing instruction or reference
++    /// may have. Character data is read in pieces and needs no bound.
++    maximum: usize,
++    passed_maximum: bool,
++}
++
++impl ConstructScanner {
++    pub(crate) fn new(maximum: usize) -> Self {
++        Self {
++            construct: Construct::CharacterData,
++            start: 0,
++            scanned: 0,
++            maximum,
++            passed_maximum: false,
++        }
++    }
++
++    /// Whether the construct after the text passed on is longer than allowed.
++    pub(crate) fn passed_maximum(&self) -> bool {
++        self.passed_maximum
++    }
++
++    /// How much of `text` ends between two constructs or within character
++    /// data, at a place where the parse of the rest cannot depend on it.
++    pub(crate) fn complete(&mut self, text: &[u8]) -> usize {
++        while !self.passed_maximum && self.advance(text) {}
++        if self.construct == Construct::Refused {
++            return text.len();
++        }
++        self.start
++    }
++
++    /// The first `length` bytes of the text were dropped.
++    pub(crate) fn dropped(&mut self, length: usize) {
++        // `complete` returned at most `start`, unless the construct is one the
++        // parser refuses, after which nothing is read.
++        debug_assert!(length <= self.start && self.start <= self.scanned);
++        self.start -= length;
++        self.scanned -= length;
++    }
++
++    /// Scans to the end of the construct, `false` when it is not at hand.
++    fn advance(&mut self, text: &[u8]) -> bool {
++        let rest = &text[self.scanned..];
++        match self.construct {
++            Construct::CharacterData => {
++                let Some(length) = rest.iter().position(|byte| matches!(byte, b'<' | b'&')) else {
++                    self.scanned = text.len();
++                    self.start = self.scanned - undecided_tail(&text[self.start..]);
++                    return false;
++                };
++                self.start = self.scanned + length;
++                self.scanned = self.start + 1;
++                self.construct = if rest[length] == b'<' {
++                    Construct::Markup
++                } else {
++                    Construct::Reference
++                };
++                true
++            }
++            Construct::Markup => self.name_markup(&text[self.start..]),
++            Construct::Tag { mut quote } => {
++                // An attribute value may hold `>`, which ends the tag only
++                // outside quotes (XML 1.0 productions 10, 40 and 44).
++                let end = rest.iter().position(|&byte| {
++                    if let Some(mark) = quote {
++                        if byte == mark {
++                            quote = None;
++                        }
++                        return false;
++                    }
++                    if matches!(byte, b'"' | b'\'') {
++                        quote = Some(byte);
++                    }
++                    byte == b'>'
++                });
++                self.construct = Construct::Tag { quote };
++                self.finish(text, end.map(|end| self.scanned + end + 1), 0)
++            }
++            Construct::Comment => {
++                let end = find(rest, b"-->").map(|end| self.scanned + end + 3);
++                self.finish(text, end, 2)
++            }
++            Construct::ProcessingInstruction => {
++                let end = find(rest, b"?>").map(|end| self.scanned + end + 2);
++                self.finish(text, end, 1)
++            }
++            Construct::CharacterDataSection => {
++                if let Some(end) = find(rest, b"]]>") {
++                    self.start = self.scanned + end + 3;
++                    self.scanned = self.start;
++                    self.construct = Construct::CharacterData;
++                    return true;
++                }
++                self.start = text.len() - undecided_tail(&text[self.start..]);
++                self.scanned = self.start;
++                false
++            }
++            Construct::Reference => {
++                let end = rest.iter().position(|byte| {
++                    matches!(byte, b';' | b'<' | b'&' | b' ' | b'\t' | b'\r' | b'\n')
++                });
++                // No reference holds any of the others (XML 1.0 productions
++                // 66 and 68).
++                if let Some(end) = end
++                    && rest[end] != b';'
++                {
++                    self.construct = Construct::Refused;
++                    return false;
++                }
++                self.finish(text, end.map(|end| self.scanned + end + 1), 0)
++            }
++            Construct::Refused => false,
++        }
++    }
++
++    /// Tells the kind of the markup that `markup` starts with.
++    fn name_markup(&mut self, markup: &[u8]) -> bool {
++        const COMMENT_START: &[u8] = b"<!--";
++        let (construct, opening) = match markup.get(1) {
++            None => return false,
++            Some(b'?') => (Construct::ProcessingInstruction, 2),
++            Some(b'!') if markup.starts_with(COMMENT_START) => {
++                (Construct::Comment, COMMENT_START.len())
++            }
++            Some(b'!') if markup.starts_with(CDATA_START) => {
++                // The section is read in pieces, so its start stands alone.
++                self.start += CDATA_START.len();
++                self.scanned = self.start;
++                self.construct = Construct::CharacterDataSection;
++                return true;
++            }
++            Some(b'!') => {
++                let undecided = [COMMENT_START, CDATA_START, b"<!DOCTYPE"]
++                    .iter()
++                    .any(|opening| opening.len() > markup.len() && opening.starts_with(markup));
++                if undecided {
++                    return false;
++                }
++                (Construct::Refused, 2)
++            }
++            Some(_) => (Construct::Tag { quote: None }, 1),
++        };
++        self.construct = construct;
++        self.scanned = self.start + opening;
++        true
++    }
++
++    /// Ends the construct at `end`, or keeps its last `overlap` bytes to scan
++    /// again, since its delimiter may start in them.
++    fn finish(&mut self, text: &[u8], end: Option<usize>, overlap: usize) -> bool {
++        self.passed_maximum = end.unwrap_or(text.len()) - self.start > self.maximum;
++        if self.passed_maximum {
++            return false;
++        }
++        match end {
++            Some(end) => {
++                self.start = end;
++                self.scanned = end;
++                self.construct = Construct::CharacterData;
++            }
++            None => self.scanned = self.scanned.max(text.len().saturating_sub(overlap)),
++        }
++        end.is_some()
++    }
++}
++
++/// The bytes at the end of character data whose reading depends on what comes
++/// next: a CR, which may start a CR LF pair (XML 1.0 section 2.11), or a `]`
++/// or `]]`, which may start `]]>` (section 2.4).
++fn undecided_tail(data: &[u8]) -> usize {
++    if data.last() == Some(&b'\r') {
++        return 1;
++    }
++    data.iter()
++        .rev()
++        .take(2)
++        .take_while(|byte| **byte == b']')
++        .count()
++}
++
++fn find(text: &[u8], delimiter: &[u8]) -> Option<usize> {
++    text.windows(delimiter.len())
++        .position(|window| window == delimiter)
++}
++
++#[cfg(test)]
++mod tests;
+--- a/xmloxide/src/parser/xml/window/tests.rs
++++ b/xmloxide/src/parser/xml/window/tests.rs
+@@ -0,0 +1,327 @@
++use alloc::{format, string::String, vec::Vec};
++use core::ops::Range;
++
++use super::*;
++use crate::parser_xmloxide::error::ParseDiagnostic;
++use crate::xml::dom::storage::Native;
++
++/// Records what a parser reports. Adjacent character data is one record,
++/// since a window may end inside it.
++#[derive(Default)]
++struct Record {
++    log: Vec<String>,
++    /// The open character data and the names of the elements opened so far.
++    text: String,
++    names: Vec<(Option<String>, String)>,
++}
++
++impl Record {
++    fn log(&mut self, entry: String) {
++        if !self.text.is_empty() {
++            self.log
++                .push(format!("text {:?}", core::mem::take(&mut self.text)));
++        }
++        self.log.push(entry);
++    }
++}
++
++impl Tree<Native> for Record {
++    type Node = usize;
++    type Base = Self;
++    const DOCTYPE: bool = false;
++
++    fn root(&self) -> usize {
++        usize::MAX
++    }
++    fn base(&mut self) -> &mut Self {
++        self
++    }
++    fn expansion(&self) -> Option<Range<usize>> {
++        None
++    }
++    fn declaration(&mut self, version: String, encoding: Option<String>, alone: Option<bool>) {
++        self.log(format!("declaration {version} {encoding:?} {alone:?}"));
++    }
++    fn push(&mut self, parent: usize, kind: NodeKind, _: Span) -> Result<usize, TreeError> {
++        match kind {
++            NodeKind::Element {
++                name,
++                prefix,
++                namespace,
++                attributes,
++            } => {
++                let attributes: Vec<_> = attributes
++                    .iter()
++                    .map(|a| (&a.prefix, &a.name, &a.namespace, &a.value))
++                    .collect();
++                self.log(format!(
++                    "start {prefix:?} {name} {namespace:?} {attributes:?}"
++                ));
++                self.names.push((prefix, name));
++                return Ok(self.names.len() - 1);
++            }
++            // White space outside the document element is no content.
++            NodeKind::Text { .. } if parent == usize::MAX => {}
++            NodeKind::Text { content } | NodeKind::CData { content } => {
++                self.text.push_str(&content);
++            }
++            kind => self.log(format!("{kind:?}")),
++        }
++        Ok(parent)
++    }
++    fn element_name(&self, element: usize) -> (Option<&str>, &str) {
++        let (prefix, name) = &self.names[element];
++        (prefix.as_deref(), name)
++    }
++    fn end_element(&mut self, _: usize, _: Option<usize>) {
++        self.log("end".into());
++    }
++    fn finish(&mut self, _: Vec<ParseDiagnostic>) {}
++}
++
++const LIMITS: ParseLimits = ParseLimits {
++    nodes: Some(40),
++    depth: 6,
++    namespace_bindings: 4,
++};
++
++/// The record of the whole-document parse, or its error.
++fn whole(xml: &str, limits: ParseLimits) -> Result<Vec<String>, String> {
++    XmlParser::with_tree(xml, &ParseOptions::default(), Native, Record::default())
++        .and_then(|parser| parser.parse_enforcing_limits(limits))
++        .and_then(|(parsed, _)| parsed)
++        .map(|record| record.log)
++        .map_err(|error| format!("{error}"))
++}
++
++/// The record of a parse of `pieces` as they arrive, or its error.
++fn windowed<'x>(
++    pieces: impl IntoIterator<Item = &'x str>,
++    limits: ParseLimits,
++    maximum: usize,
++) -> Result<Vec<String>, String> {
++    let refused = |error: ParseError| format!("{error}");
++    let mut parser = WindowParser::new(&ParseOptions::default(), limits, Native, Record::default())
++        .map_err(refused)?;
++    let mut scanner = ConstructScanner::new(maximum);
++    let mut text = String::new();
++    let mut offset = 0;
++    let mut pieces = pieces.into_iter().peekable();
++    while let Some(piece) = pieces.next() {
++        text.push_str(piece);
++        let last = pieces.peek().is_none();
++        let mut length = scanner.complete(text.as_bytes());
++        let passed = scanner.passed_maximum();
++        if last && !passed {
++            length = text.len();
++        }
++        parser = parser
++            .read(&text[..length], last && !passed, |_, end| {
++                assert!(end >= offset, "constructs complete in document order");
++                offset = end;
++                Ok(())
++            })
++            .map_err(refused)?;
++        if passed {
++            return Err("construct limit".into());
++        }
++        if !last {
++            text.drain(..length);
++            scanner.dropped(length);
++        }
++    }
++    Ok(parser.parser.doc.log)
++}
++
++/// Every way to read `xml` in windows gives what the whole parse gives.
++fn assert_same(xml: &str, limits: ParseLimits) {
++    let expected = whole(xml, limits);
++    let boundaries: Vec<_> = (0..=xml.len())
++        .filter(|&index| xml.is_char_boundary(index))
++        .collect();
++    for &split in &boundaries {
++        assert_eq!(
++            windowed([&xml[..split], &xml[split..]], limits, usize::MAX),
++            expected,
++            "{xml:?} split at {split}"
++        );
++    }
++    let characters = boundaries.windows(2).map(|pair| &xml[pair[0]..pair[1]]);
++    assert_eq!(
++        windowed(characters.chain([""]), limits, usize::MAX),
++        expected,
++        "{xml:?} one character at a time"
++    );
++}
++
++/// A window may end anywhere: inside a delimiter, a line end, a reference or
++/// a quoted value. Each of these documents reads the same however it is cut.
++#[test]
++fn a_document_reads_the_same_wherever_its_windows_end() {
++    for xml in [
++        "<r/>",
++        "<r></r >",
++        "<?xml version='1.0' encoding=\"UTF-8\" standalone='yes'?>\r\n<r/>",
++        "<?xml\nversion='1.0'?><r/>",
++        " \r\n <!--a--> <?p?><r/>\r\n<!-- b - c --><?q  d ? e?>\r",
++        "<r a='>' b=\"'>\" c='&lt;&#62;'>x</r>",
++        "<r>a\r\nb\rc\r\r\nd&#13;\ne</r>",
++        "<r>&amp;&lt;&gt;&quot;&apos;&#x0041;&#0000065;</r>",
++        "<r>a]]b]&gt;]]&gt;c]</r>",
++        "<r>a<![CDATA[]]>b<![CDATA[<x>&amp;]]]]><![CDATA[>\r\n]]></r>",
++        "<r><!----><!-->--><?p >?><e/><e></e></r>",
++        "<p:r xmlns:p='u' xmlns='v'><c p:a='1' xmlns=''/><p:c xmlns:p='w'/></p:r>",
++        "<é ü='€'>\u{1F600}€<ß/>é</é>",
++        "<r xml:id=' a  b ' xml:lang='en'/>",
++    ] {
++        assert!(whole(xml, LIMITS).is_ok(), "{xml:?} is well-formed");
++        assert_same(xml, LIMITS);
++    }
++}
++
++/// A malformed document is refused with the same message at the same place:
++/// the scanner accepts nothing the parser refuses, and hides nothing.
++#[test]
++fn a_malformed_document_is_refused_as_a_whole_document_is() {
++    for xml in [
++        "",
++        " ",
++        "<!--a-->",
++        "text",
++        " <?xml version='1.0'?><r/>",
++        "<!---->\n<?xml version='1.0'?><r/>",
++        "<?xml version='1.1'?><r/>",
++        "<r>",
++        "<r><a></r>",
++        "<r></s>",
++        "<r/>x",
++        "<r/><s/>",
++        "<r/></r>",
++        "<r a='1'b='2'/>",
++        "<r a='1' a='2'/>",
++        "<r a='<'/>",
++        "<r a=1/>",
++        "<r><p:a/></r>",
++        "<r>a]]>b</r>",
++        "<r>&unknown;</r>",
++        "<r>&a_b;</r>",
++        "<r>&amp </r>",
++        "<r>&<a/></r>",
++        "<r>&#0;</r>",
++        "<r>&#xD800;</r>",
++        "<r>\u{1}</r>",
++        "<r><![CDATA[\u{FFFE}]]></r>",
++        "<r><!--a--b--></r>",
++        "<r><?xml a?></r>",
++        "<r a='1",
++        "<r><!--",
++        "<r><!ELEMENT r ANY></r>",
++        "<r><!DOCTYPE r></r>",
++    ] {
++        assert!(whole(xml, LIMITS).is_err(), "{xml:?} is malformed");
++        assert_same(xml, LIMITS);
++    }
++}
++
++/// The whole parse reports an unterminated section where its content starts.
++/// The windows have already reported content by then, so they name the place
++/// they reached; the refusal is the same.
++#[test]
++fn an_unterminated_section_is_refused_at_the_end_of_the_document() {
++    let xml = "<r><![CDATA[a]]";
++    for split in 0..=xml.len() {
++        let error = windowed([&xml[..split], &xml[split..]], LIMITS, usize::MAX)
++            .expect_err("the section does not end");
++        assert!(
++            error.ends_with(": unexpected end of input in CDATA section"),
++            "split at {split}: {error}"
++        );
++    }
++}
++
++/// The policy limits count a document, not a window: a run of character data
++/// that windows cut is one node, and depth and bindings carry over.
++#[test]
++fn limits_hold_across_windows() {
++    let xml = "<r xmlns:a='u'>x<![CDATA[y]]>&amp;z<!--c--><a:e xmlns:b='v'><f/></a:e></r>";
++    let exact = ParseLimits {
++        nodes: Some(6),
++        depth: 3,
++        namespace_bindings: 2,
++    };
++    assert!(whole(xml, exact).is_ok());
++    assert_same(xml, exact);
++    for passed in [
++        ParseLimits {
++            nodes: Some(5),
++            ..exact
++        },
++        ParseLimits { depth: 2, ..exact },
++        ParseLimits {
++            namespace_bindings: 1,
++            ..exact
++        },
++    ] {
++        assert!(whole(xml, passed).is_err());
++        assert_same(xml, passed);
++    }
++}
++
++/// Without a limit on nodes, which nothing allocates here, depth and bindings
++/// still hold.
++#[test]
++fn a_document_of_any_number_of_nodes_reads_without_a_node_limit() {
++    let limits = ParseLimits {
++        nodes: None,
++        ..LIMITS
++    };
++    let many = format!("<r>{}</r>", "<e/>".repeat(100));
++    assert!(whole(&many, LIMITS).is_err());
++    assert_eq!(
++        windowed([&many[..200], &many[200..]], limits, usize::MAX).map(|log| log.len()),
++        Ok(202)
++    );
++    assert_same("<a><a><a><a><a><a><a/></a></a></a></a></a></a>", limits);
++    assert!(whole("<a><a><a><a><a><a><a/></a></a></a></a></a></a>", limits).is_err());
++}
++
++/// A document type declaration changes content the windows already reported,
++/// so it is refused by name as soon as it is seen, and only as markup.
++#[test]
++fn a_document_type_declaration_is_refused_by_name() {
++    let refused = ParseError::<Native>::Resource(TreeError::DtdDetected);
++    let xml = "<!-- <!DOCTYPE r> --><!DOCTYPE r [<!ENTITY e 'x>'>]><r>&e;</r>";
++    for split in 0..=xml.len() {
++        assert_eq!(
++            windowed([&xml[..split], &xml[split..]], LIMITS, usize::MAX),
++            Err(format!("{refused}")),
++            "split at {split}"
++        );
++    }
++    assert_same("<r><!--<!DOCTYPE r>--><![CDATA[<!DOCTYPE r>]]></r>", LIMITS);
++}
++
++/// One construct is held whole, so its length is bounded; character data is
++/// read in pieces and is not.
++#[test]
++fn one_construct_may_be_as_long_as_the_maximum_and_no_longer() {
++    for (xml, longest) in [
++        ("<r><e a='12345'/></r>", 14),
++        ("<r><!--1234567--></r>", 14),
++        ("<r><?p 1234567?></r>", 13),
++        ("<r>&#00000000065;</r>", 14),
++        ("<r>a long run of text<![CDATA[and a section]]></r>", 4),
++    ] {
++        let expected = whole(xml, LIMITS);
++        assert!(expected.is_ok());
++        for split in 0..=xml.len() {
++            let pieces = [&xml[..split], &xml[split..]];
++            assert_eq!(windowed(pieces, LIMITS, longest), expected, "{xml:?}");
++            assert_eq!(
++                windowed(pieces, LIMITS, longest - 1),
++                Err("construct limit".into()),
++                "{xml:?} split at {split}"
++            );
++        }
++    }
++}
 --- a/xmloxide/src/tree/mod.rs
 +++ b/xmloxide/src/tree/mod.rs
 @@ -19,9 +19,16 @@
@@ -7930,6 +8859,21 @@
  
  /// Severity level for a parse diagnostic, matching libxml2's `xmlErrorLevel`.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+@@ -34,11 +35,11 @@
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+ pub struct SourceLocation {
+     /// 1-based line number.
+-    pub line: u32,
++    pub line: u64,
+     /// 1-based column number (in characters, not bytes).
+-    pub column: u32,
++    pub column: u64,
+     /// 0-based byte offset from the start of the input.
+-    pub byte_offset: usize,
++    pub byte_offset: u64,
+ }
+ 
+ impl fmt::Display for SourceLocation {
 @@ -52,16 +53,16 @@
  /// Diagnostics are collected when the parser operates in recovery mode,
  /// allowing it to produce a partial tree even when the input is malformed.

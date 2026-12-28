@@ -1,6 +1,8 @@
 //! Shared XML lexical invariants used before serialization.
 
 pub mod dom;
+#[cfg(all(feature = "xmldsig", feature = "xml-backend-xmloxide"))]
+pub(crate) mod stream;
 
 use alloc::{borrow::ToOwned, string::String};
 
@@ -106,36 +108,47 @@ impl IdAttributeRegistration {
         self
     }
 
-    pub(crate) fn matches<S: dom::storage::Storage>(
-        &self,
-        node: Node<'_, '_, S>,
-        attribute: dom::Attribute<'_, S>,
-    ) -> bool {
-        self.attribute_local_name == attribute.name()
+    fn matches(&self, element: Name<'_>, attribute: Name<'_>) -> bool {
+        self.attribute_local_name == attribute.local
             && match &self.attribute_namespace {
                 AttributeNamespaceScope::Any => true,
                 AttributeNamespaceScope::Exact(namespace) => {
-                    namespace.as_deref() == attribute.namespace()
+                    namespace.as_deref() == attribute.namespace
                 }
             }
-            && self.matches_node(node)
+            && match &self.element_scope {
+                IdAttributeElementScope::AnyElement => true,
+                IdAttributeElementScope::AnyNamespace { local_name } => element.local == local_name,
+                IdAttributeElementScope::ExpandedName {
+                    local_name,
+                    namespace,
+                } => element.local == local_name && element.namespace == namespace.as_deref(),
+            }
     }
+}
 
-    pub(crate) fn matches_node<S: dom::storage::Storage>(&self, node: Node<'_, '_, S>) -> bool {
-        match &self.element_scope {
-            IdAttributeElementScope::AnyElement => true,
-            IdAttributeElementScope::AnyNamespace { local_name } => {
-                node.tag_name().name() == local_name
-            }
-            IdAttributeElementScope::ExpandedName {
-                local_name,
-                namespace,
-            } => {
-                node.tag_name().name() == local_name
-                    && node.tag_name().namespace() == namespace.as_deref()
-            }
-        }
-    }
+/// The expanded name of an element or attribute.
+#[derive(Clone, Copy)]
+pub(crate) struct Name<'a> {
+    pub(crate) namespace: Option<&'a str>,
+    pub(crate) local: &'a str,
+}
+
+/// Whether the attribute with the local name `local` is an ID by its name,
+/// whatever holds it. `names` gives the names of its element and its own, which
+/// only a registration needs. A document type may declare further ones.
+pub(crate) fn names_id<'a>(
+    local: &str,
+    names: impl Fn() -> (Name<'a>, Name<'a>),
+    registrations: &[IdAttributeRegistration],
+) -> bool {
+    // ID registration is local-name based: qualified profile attributes such
+    // as wsu:Id and xml:id participate alongside unqualified Id.
+    DEFAULT_ID_ATTRS.contains(&local)
+        || registrations.iter().any(|registration| {
+            let (element, attribute) = names();
+            registration.matches(element, attribute)
+        })
 }
 
 /// One ID classification contract for indexes and `XPath`'s projected DOM.
@@ -145,10 +158,21 @@ pub(crate) fn is_id_attribute<S: dom::storage::Storage>(
     registrations: &[IdAttributeRegistration],
 ) -> bool {
     attribute.is_id()
-        || DEFAULT_ID_ATTRS.contains(&attribute.name())
-        || registrations
-            .iter()
-            .any(|registration| registration.matches(node, attribute))
+        || names_id(
+            attribute.name(),
+            || {
+                let element = Name {
+                    namespace: node.tag_name().namespace(),
+                    local: node.tag_name().name(),
+                };
+                let attribute = Name {
+                    namespace: attribute.namespace(),
+                    local: attribute.name(),
+                };
+                (element, attribute)
+            },
+            registrations,
+        )
 }
 
 /// Duplicate-safe index of XML ID attributes in one parsed document.
@@ -167,8 +191,6 @@ impl<'a> XmlIdIndex<'a> {
         let mut nodes = Map::default();
         let mut duplicates = Set::default();
         for node in document.descendants().filter(Node::is_element) {
-            // ID registration is local-name based: qualified profile attributes
-            // such as wsu:Id and xml:id participate alongside unqualified Id.
             for value in node
                 .attributes()
                 .filter(|attribute| is_id_attribute(node, *attribute, registrations))

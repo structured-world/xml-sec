@@ -30,6 +30,11 @@ of 10000/5000/1000 nodes and disables tenant signing. These are illustrative
 restrictions, not universal capacity recommendations. Size deployment limits
 from accepted document shapes and measured workloads, within the hard ceilings.
 
+The defaults admit large published documents, such as the national trusted lists
+of the EU. A tree of 1,000,000 nodes, the default maximum, takes up to 300 MiB. A
+service that parses untrusted documents in parallel lowers `max_xml_nodes` and
+`max_xml_document_bytes` to what its documents need.
+
 ```sh
 config=docs/examples/policy-v1.toml
 cargo run -p xml-sec-cli --bin xmlsec1 -- policy check --file "$config" --profile tenant --target-evidence

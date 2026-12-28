@@ -20,7 +20,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use crate::collections::Map;
 
@@ -1339,6 +1339,16 @@ pub struct UriReferenceResolver<'a> {
     /// and that hands no reservation on, keeps none.
     #[cfg(feature = "xslt")]
     reserves_supplied: bool,
+    /// Set when only one element of the document is held whole.
+    held: Option<HeldElement>,
+}
+
+/// The only element of a document that is held with all its content.
+struct HeldElement {
+    node: NodeId,
+    /// The IDs key material was found by inside it. Whether they are unique
+    /// in the document is known when all of it was read.
+    relied: RefCell<Vec<String>>,
 }
 
 enum ResolverIdIndex<'a> {
@@ -1422,6 +1432,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
             #[cfg(feature = "xslt")]
             reserves_supplied: true,
+            held: None,
             reference_locations: super::UriTypeSet::ALL,
             plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
@@ -1449,6 +1460,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
             #[cfg(feature = "xslt")]
             reserves_supplied: true,
+            held: None,
             reference_locations: super::UriTypeSet::ALL,
             plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
@@ -1471,6 +1483,7 @@ impl<'a> UriReferenceResolver<'a> {
             external_resource_fragments: crate::policy::ExternalResourceFragments::Refuse,
             #[cfg(feature = "xslt")]
             reserves_supplied: true,
+            held: None,
             reference_locations: super::UriTypeSet::ALL,
             plain_path_reading: super::PlainPathReading::PercentDecoded,
         }
@@ -1551,7 +1564,52 @@ impl<'a> UriReferenceResolver<'a> {
             plain_path_reading: self.plain_path_reading,
             #[cfg(feature = "xslt")]
             reserves_supplied: self.reserves_supplied,
+            held: None,
         }
+    }
+
+    /// Marks the document as one of which only `element` is held whole.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    pub(crate) fn holding_only(mut self, element: NodeId) -> Self {
+        self.held = Some(HeldElement {
+            node: element,
+            relied: RefCell::default(),
+        });
+        self
+    }
+
+    /// Refuses `target`, the element `uri` refers key material to, unless it
+    /// is held.
+    pub(crate) fn admit_key_reference(
+        &self,
+        uri: &str,
+        target: Option<Node<'_, '_>>,
+    ) -> Result<(), super::NotStreamable> {
+        let Some(held) = &self.held else {
+            return Ok(());
+        };
+        let inside =
+            target.is_some_and(|target| target.ancestors().any(|node| node.id() == held.node));
+        let id = uri
+            .strip_prefix('#')
+            .and_then(|fragment| {
+                Self::normalize_fragment(fragment, None, self.same_document_id_semantics).ok()
+            })
+            .and_then(|fragment| Some(self.same_document_id_fragment(&fragment)?.0.to_owned()));
+        let (true, Some(id)) = (inside, id) else {
+            return Err(super::NotStreamable::KeyReference { uri: uri.into() });
+        };
+        held.relied.borrow_mut().push(id);
+        Ok(())
+    }
+
+    /// The IDs key material was found by, which the document must hold once.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    pub(crate) fn relied_ids(&self) -> Vec<String> {
+        self.held
+            .as_ref()
+            .map(|held| held.relied.take())
+            .unwrap_or_default()
     }
 
     /// Rebind document-local URI resolution to a stable external resource.

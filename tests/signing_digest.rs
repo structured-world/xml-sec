@@ -345,10 +345,59 @@ fn namespace_dense_signature_builder() -> SignatureBuilder {
         )
 }
 
+/// A document of the shape and size of the German national trusted list:
+/// 140,000 nodes, seven namespaces in scope of each of 46,667 elements.
+fn trusted_list_sized_document() -> String {
+    let mut xml = String::from(concat!(
+        "<TrustServiceStatusList xmlns='http://uri.etsi.org/02231/v2#'",
+        " xmlns:ns2='http://www.w3.org/2000/09/xmldsig#'",
+        " xmlns:ns3='http://uri.etsi.org/02231/v2/additionaltypes#'",
+        " xmlns:ns4='http://uri.etsi.org/01903/v1.3.2#'",
+        " xmlns:ns5='http://uri.etsi.org/TrstSvc/SvcInfoExt/eSigDir-1999-93-EC-TrustedList/#'",
+        " xmlns:ns6='http://uri.etsi.org/01903/v1.4.1#'>",
+    ));
+    xml.push_str(&"<Name>TSP</Name>\n".repeat(46_667));
+    xml.push_str("</TrustServiceStatusList>");
+    xml
+}
+
 #[test]
-fn public_sign_and_verify_accept_node_set_above_old_default() {
-    // 257 inherited namespaces across 257 children exceed the former 65,536
-    // entries; both public operations must use the raised policy default.
+fn default_policy_signs_and_verifies_a_document_the_size_of_a_national_trusted_list() {
+    // The list needs more nodes, node-set entries and namespace name bytes than
+    // small limits leave; a published document must pass without a policy of
+    // the caller's own, on both operations and on the owned document.
+    let key =
+        RsaSigningKey::from_pkcs8_pem(&read_fixture("tests/fixtures/keys/rsa/rsa-2048-key.pem"))
+            .expect("RSA key must parse");
+    let writer = X509CertificateKeyInfoWriter::from_pem(&read_fixture(
+        "tests/fixtures/keys/rsa/rsa-2048-cert.pem",
+    ))
+    .expect("certificate must parse");
+    let builder = SignatureBuilder::new(exclusive_c14n(), SignatureAlgorithm::RsaSha256)
+        .key_info(true)
+        .add_reference(
+            ReferenceBuilder::new(DigestAlgorithm::Sha256)
+                .uri("")
+                .transform(Transform::Enveloped)
+                .transform(Transform::C14n(exclusive_c14n())),
+        );
+    let signed = SignContext::new(&key)
+        .key_info_writer(&writer)
+        .sign_with_builder(&trusted_list_sized_document(), &builder)
+        .expect("the default signing policy must accept the list")
+        .output;
+    let result = cryptographic::context()
+        .key_resolver(&DefaultKeyResolver::default())
+        .verify(&signed)
+        .expect("the default verification policy must accept the list");
+    assert_eq!(result.status, DsigStatus::Valid);
+    xml_sec::XmlDocument::parse(signed).expect("a document parsed without a policy");
+}
+
+#[test]
+fn public_sign_and_verify_accept_a_namespace_dense_node_set() {
+    // 257 inherited namespaces across 257 children are more than 65,536
+    // entries, which both public operations accept by default.
     let key =
         RsaSigningKey::from_pkcs8_pem(&read_fixture("tests/fixtures/keys/rsa/rsa-2048-key.pem"))
             .expect("RSA key must parse");
@@ -362,19 +411,19 @@ fn public_sign_and_verify_accept_node_set_above_old_default() {
             &namespace_dense_document(257),
             &namespace_dense_signature_builder(),
         )
-        .expect("signing must accept a node set above the old default")
+        .expect("signing must accept the node set")
         .output;
     let result = cryptographic::context()
         .key_resolver(&DefaultKeyResolver::default())
         .verify(&signed)
-        .expect("verification must accept a node set above the old default");
+        .expect("verification must accept the node set");
     assert_eq!(result.status, DsigStatus::Valid);
 }
 
 #[test]
 fn public_sign_and_verify_enforce_configured_node_set_boundary() {
-    // 257 inherited namespaces across 1,024 children exceed the 262,144
-    // default but fit below the 524,288 absolute ceiling.
+    // 257 inherited namespaces across 1,024 children exceed a policy of
+    // 262,144 entries and fit the default.
     let key =
         RsaSigningKey::from_pkcs8_pem(&read_fixture("tests/fixtures/keys/rsa/rsa-2048-key.pem"))
             .expect("RSA key must parse");
@@ -384,24 +433,23 @@ fn public_sign_and_verify_enforce_configured_node_set_boundary() {
     .expect("certificate must parse");
     let xml = namespace_dense_document(1_024);
     let builder = namespace_dense_signature_builder();
-    let default_error = SignContext::new(&key)
-        .key_info_writer(&writer)
-        .sign_with_builder(&xml, &builder)
-        .expect_err("default signing policy must bound node-set materialization");
-    assert!(default_error.to_string().contains("node-set entries"));
-
     let resources = xml_sec::policy::ResourcePolicy {
-        max_node_set_entries: 524_288,
+        max_node_set_entries: 262_144,
         ..xml_sec::policy::ResourcePolicy::default()
     };
-    let signed = SignContext::new(&key)
+    let error = SignContext::new(&key)
         .key_info_writer(&writer)
         .policy(SigningPolicy {
             resources: resources.clone(),
             ..SigningPolicy::default()
         })
         .sign_with_builder(&xml, &builder)
-        .expect("raised signing policy must accept the same document")
+        .expect_err("a lower signing policy must bound node-set materialization");
+    assert!(error.to_string().contains("node-set entries"));
+    let signed = SignContext::new(&key)
+        .key_info_writer(&writer)
+        .sign_with_builder(&xml, &builder)
+        .expect("the default signing policy must accept the same document")
         .output;
     let resolver = DefaultKeyResolver::default();
     // The embedded certificate is untrusted; the mathematical mode lets the
@@ -410,24 +458,24 @@ fn public_sign_and_verify_enforce_configured_node_set_boundary() {
         mode: xml_sec::policy::VerificationTrustMode::CryptographicOnly,
         ..xml_sec::policy::KeyTrustPolicy::default()
     };
-    let default_error = VerifyContext::new()
+    let error = VerifyContext::new()
         .key_resolver(&resolver)
         .policy(VerificationPolicy {
+            resources,
             key_trust: cryptographic_only.clone(),
             ..VerificationPolicy::default()
         })
         .verify(&signed)
-        .expect_err("default verification policy must bound node-set materialization");
-    assert!(default_error.to_string().contains("node-set entries"));
+        .expect_err("a lower verification policy must bound node-set materialization");
+    assert!(error.to_string().contains("node-set entries"));
     let result = VerifyContext::new()
         .key_resolver(&resolver)
         .policy(VerificationPolicy {
-            resources,
             key_trust: cryptographic_only,
             ..VerificationPolicy::default()
         })
         .verify(&signed)
-        .expect("raised verification policy must accept the same document");
+        .expect("the default verification policy must accept the same document");
     assert_eq!(result.status, DsigStatus::Valid);
 }
 

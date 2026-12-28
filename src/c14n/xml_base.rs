@@ -13,11 +13,15 @@
 use alloc::string::String;
 use core::cell::Cell;
 
+#[cfg(any(feature = "xmldsig", feature = "xslt", test))]
 use crate::xml::dom::Node;
+#[cfg(feature = "xmldsig")]
 use crate::xml::dom::storage::Storage as DomStorage;
 
 use super::C14nError;
+#[cfg(any(feature = "xmldsig", feature = "xslt", test))]
 use super::NodeVisibility;
+use super::element::{AttributeView, ElementView, Subset};
 #[cfg(any(feature = "xmldsig", test))]
 use super::scratch::Native;
 use super::scratch::{List, Scratch, Text, TextBuilder};
@@ -156,8 +160,9 @@ pub(crate) fn effective_xml_base_in<S: Scratch>(
     scratch: &S,
 ) -> Result<Option<(S::Text, usize)>, C14nError> {
     let outermost = Outermost::Resolved(document_base);
+    let whole: Option<&dyn NodeVisibility> = None;
     let effective =
-        compute_effective_xml_base_counted_in(element, None, outermost, budget, scratch)?;
+        compute_effective_xml_base_counted_in(element, whole, outermost, budget, scratch)?;
     or_document_base(effective, document_base, budget, scratch)
 }
 
@@ -307,9 +312,9 @@ pub(crate) const fn xml_base_policy_error(error: &C14nError) -> Option<XmlBaseRe
     }
 }
 
-pub(super) fn compute_effective_xml_base_in<S: Scratch, D: DomStorage>(
-    start: Node<'_, '_, D>,
-    visibility: Option<&dyn NodeVisibility<D>>,
+pub(super) fn compute_effective_xml_base_in<'n, S: Scratch, E: ElementView<'n>>(
+    start: E,
+    visibility: impl Subset<'n, E>,
     budget: &XmlBaseResolutionBudget,
     scratch: &S,
 ) -> Result<Option<S::Text>, C14nError> {
@@ -326,9 +331,9 @@ pub(super) fn compute_effective_xml_base_in<S: Scratch, D: DomStorage>(
 /// [`compute_effective_xml_base_in`] with its outermost value started as
 /// `outermost` (see [`fold_xml_bases_in`]), with the number of values it
 /// resolved.
-fn compute_effective_xml_base_counted_in<S: Scratch, D: DomStorage>(
-    start: Node<'_, '_, D>,
-    visibility: Option<&dyn NodeVisibility<D>>,
+fn compute_effective_xml_base_counted_in<'n, S: Scratch, E: ElementView<'n>>(
+    start: E,
+    visibility: impl Subset<'n, E>,
     outermost: Outermost<'_>,
     budget: &XmlBaseResolutionBudget,
     scratch: &S,
@@ -342,9 +347,7 @@ fn compute_effective_xml_base_counted_in<S: Scratch, D: DomStorage>(
                 scratch.charge(attribute.name().len().saturating_add(1))?;
             }
             let base = xml_base_value(node);
-            if let Some(set) = visibility
-                && preserves_xml_base_context(node, set)?
-            {
+            if !visibility.is_whole_document() && preserves_xml_base_context(node, visibility)? {
                 break;
             }
             if let Some(base) = base {
@@ -455,7 +458,8 @@ pub(crate) fn resolve_uri_from_node_in<S: Scratch, D: DomStorage>(
     // The inherited values resolve in order from the document's base (XML
     // Base section 4.2), not folded alone and then placed under it.
     let outermost = Outermost::Resolved(document_base);
-    match compute_effective_xml_base_counted_in(origin, None, outermost, budget, scratch)? {
+    let whole: Option<&dyn NodeVisibility<D>> = None;
+    match compute_effective_xml_base_counted_in(origin, whole, outermost, budget, scratch)? {
         Some((base, _)) => {
             resolve_uri_with_budget_in(base.view()?, reference, merge, budget, scratch)
         }
@@ -471,11 +475,11 @@ pub(crate) fn resolve_uri_from_node_in<S: Scratch, D: DomStorage>(
 
 /// Whether a selected element establishes its source `xml:base` context in the
 /// canonical output and therefore forms a boundary for descendant fixup.
-pub(super) fn preserves_xml_base_context<D: DomStorage>(
-    node: Node<'_, '_, D>,
-    visibility: &dyn NodeVisibility<D>,
+pub(super) fn preserves_xml_base_context<'n, E: ElementView<'n>>(
+    node: E,
+    visibility: impl Subset<'n, E>,
 ) -> Result<bool, C14nError> {
-    Ok(visibility.contains_node(node)?
+    Ok(visibility.contains_element(node)?
         && xml_base_value(node).is_some()
         && visibility.contains_attribute(node, Some(XML_NS), "base")?)
 }
@@ -484,10 +488,10 @@ pub(super) fn preserves_xml_base_context<D: DomStorage>(
 ///
 /// Per RFC 3986, an empty reference resolves to the current base. We
 /// therefore treat `xml:base=""` as if no `xml:base` were present.
-fn xml_base_value<'a, D: DomStorage>(node: Node<'a, '_, D>) -> Option<&'a str> {
-    for attr in node.attributes() {
-        if attr.namespace() == Some(XML_NS) && attr.name() == "base" {
-            let value = attr.value();
+fn xml_base_value<'a>(element: impl ElementView<'a>) -> Option<&'a str> {
+    for attribute in element.attributes() {
+        if attribute.namespace() == Some(XML_NS) && attribute.name() == "base" {
+            let value = attribute.value();
             if value.is_empty() {
                 return None;
             }
@@ -839,10 +843,6 @@ fn collapsed_dot_segments_in<S: Scratch>(
     remove_dot_segments_in(collapsed.view()?, flags, scratch)
 }
 
-/// The base path `base` a `merge` joins a reference under: the C14N 1.1
-/// joining reads a trailing `..` segment as `../` (C14N 1.1 section 2.4),
-/// so the reference merges after it rather than replacing it. `None` when
-/// the base stands as written.
 /// The C14N 1.1 join of an empty reference: the base's path and query, its
 /// fragment dropped (the target takes the reference's, which the join
 /// cleared; RFC 3986 section 5.2.2, C14N 1.1 section 2.4), a path ending in
@@ -865,6 +865,10 @@ fn c14n_join_empty_in<S: Scratch>(base: &str, scratch: &S) -> Result<S::Text, C1
     scratch.text(&[path, directory, query])
 }
 
+/// The base path `base` a `merge` joins a reference under: the C14N 1.1
+/// joining reads a trailing `..` segment as `../` (C14N 1.1 section 2.4),
+/// so the reference merges after it rather than replacing it. `None` when
+/// the base stands as written.
 fn joined_base_in<S: Scratch>(
     base: &str,
     merge: UriMerge,

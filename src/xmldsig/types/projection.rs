@@ -512,6 +512,8 @@ impl<'a, K: Keys, D: DomStorage> Projection<'a, K, D> {
         .map(|measured| measured.entries)
     }
 
+    // Canonicalization asks this for every axis of every node.
+    #[inline]
     fn index(node: Node<'_, '_, D>, axis: Axis) -> Option<u32> {
         let start = node.xpath_index();
         // Ordinals are bounded by the owner's axes, which share the u32 index space.

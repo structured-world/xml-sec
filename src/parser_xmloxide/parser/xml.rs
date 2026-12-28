@@ -15,6 +15,8 @@ use crate::parser_xmloxide::validation::dtd::{
     AttributeDecl, AttributeType, EntityKind, parse_dtd_in, serialize_dtd_in,
 };
 
+pub(crate) mod window;
+
 use super::ParseOptions;
 use super::input::{
     NamespaceResolver, ParserInput, XML_NAMESPACE, XMLNS_NAMESPACE, find_invalid_xml_char,
@@ -96,6 +98,10 @@ impl Span {
 
 /// An appended element, and the emptied attribute list its tree hands back.
 pub(crate) type PushedElement<N, S> = (N, Option<<S as Storage>::Values<Attribute<S>>>);
+
+/// An element whose end tag is still to come, and whether it declares
+/// namespaces, whose scope ends with it.
+type OpenElement<N> = (N, bool);
 
 /// The tree a parse builds, node by node in document order.
 pub(crate) trait Tree<S: NameStorage> {
@@ -407,32 +413,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
     }
 
     fn parse_document(&mut self) -> Result<(), ParseError<S>> {
-        // Parse optional XML declaration — must be at the very start of the
-        // document with no leading whitespace (XML 1.0 §2.8).
-        if self.input.looking_at(b"<?xml ")
-            || self.input.looking_at(b"<?xml\t")
-            || self.input.looking_at(b"<?xml\r")
-        {
-            self.parse_xml_declaration()?;
-            // Skip whitespace immediately after the XML declaration — the
-            // serializer always emits its own newline after the declaration.
-            self.input.skip_whitespace()?;
-        } else if !self.input.at_end() {
-            // If there's no XML declaration, skip any leading whitespace.
-            // Leading whitespace before a non-declaration is tolerated
-            // (it will be handled as misc content).
-            let had_leading_ws = self.input.skip_whitespace()?;
-            // But if the whitespace was hiding an XML declaration, that's an error
-            if had_leading_ws
-                && (self.input.looking_at(b"<?xml ")
-                    || self.input.looking_at(b"<?xml\t")
-                    || self.input.looking_at(b"<?xml\r"))
-            {
-                return Err(self
-                    .input
-                    .fatal("XML declaration must be at the start of the document"));
-            }
-        }
+        self.parse_document_start(false)?;
 
         // Parse prolog content (comments, PIs, whitespace before root element)
         self.parse_misc(self.doc.root())?;
@@ -446,12 +427,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         }
 
         // Parse root element (required by XML 1.0 §2.1)
-        if self.input.peek() == Some(b'<')
-            && self
-                .input
-                .peek_at(1)
-                .is_some_and(|b| b != b'!' && b != b'?')
-        {
+        if self.at_start_tag() {
             self.parse_element(self.doc.root())?;
         } else if self.options.recover {
             self.input
@@ -470,8 +446,37 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         Ok(())
     }
 
+    /// Parses an optional XML declaration, which must be at the very start of
+    /// the document (XML 1.0 §2.8), `after_space` when white space was read
+    /// before. Returns whether only white space has been read so far.
+    fn parse_document_start(&mut self, after_space: bool) -> Result<bool, ParseError<S>> {
+        if !after_space && self.at_xml_declaration() {
+            self.parse_xml_declaration()?;
+            // Skip whitespace immediately after the XML declaration — the
+            // serializer always emits its own newline after the declaration.
+            self.input.skip_whitespace()?;
+            return Ok(false);
+        }
+        // Leading whitespace before a non-declaration is tolerated, but
+        // whitespace that hides an XML declaration is an error.
+        let after_space = self.input.skip_whitespace()? || after_space;
+        if after_space && self.at_xml_declaration() {
+            return Err(self
+                .input
+                .fatal("XML declaration must be at the start of the document"));
+        }
+        Ok(after_space && self.input.at_end())
+    }
+
     // --- XML Declaration ---
     // See XML 1.0 §2.8: [23] XMLDecl
+
+    /// Whether `<?xml` and white space are next: any of the four characters of
+    /// production 3, so a longer name such as `<?xml-stylesheet` is a PI.
+    fn at_xml_declaration(&self) -> bool {
+        self.input.looking_at(b"<?xml")
+            && matches!(self.input.peek_at(5), Some(b' ' | b'\t' | b'\r' | b'\n'))
+    }
 
     fn parse_xml_declaration(&mut self) -> Result<(), ParseError<S>> {
         let decl = parse_xml_decl(&mut self.input)?;
@@ -489,35 +494,46 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
     // --- Misc (comments, PIs, whitespace) ---
 
     fn parse_misc(&mut self, parent: T::Node) -> Result<(), ParseError<S>> {
-        loop {
-            // Preserve document-level whitespace as text nodes (matches libxml2).
-            // libxml2 normalizes prolog/epilog whitespace to a single `\n`
-            // regardless of how many blank lines appear in the source.
-            let start = self.input.pos();
-            let ws = self.input.consume_whitespace()?;
-            if !ws.is_empty() {
-                if let Some(limits) = &mut self.limits {
-                    limits.markup();
-                }
-                let content = self.storage.text("\n")?;
-                self.doc.push(
-                    parent,
-                    NodeKind::Text { content },
-                    Span::source(start..self.input.pos()),
-                )?;
-            }
-            if self.input.at_end() {
-                break;
-            }
-            if self.input.looking_at(b"<!--") {
-                self.parse_comment(parent)?;
-            } else if self.input.looking_at(b"<?") {
-                self.parse_processing_instruction(parent)?;
-            } else {
-                break;
-            }
-        }
+        while self.parse_misc_item(parent)? {}
         Ok(())
+    }
+
+    /// Parses white space and the comment or PI after it; `false` when none
+    /// follows.
+    fn parse_misc_item(&mut self, parent: T::Node) -> Result<bool, ParseError<S>> {
+        // Preserve document-level whitespace as text nodes (matches libxml2).
+        // libxml2 normalizes prolog/epilog whitespace to a single `\n`
+        // regardless of how many blank lines appear in the source.
+        let start = self.input.pos();
+        let ws = self.input.consume_whitespace()?;
+        if !ws.is_empty() {
+            if let Some(limits) = &mut self.limits {
+                limits.markup();
+            }
+            let content = self.storage.text("\n")?;
+            self.doc.push(
+                parent,
+                NodeKind::Text { content },
+                Span::source(start..self.input.pos()),
+            )?;
+        }
+        if self.input.looking_at(b"<!--") {
+            self.parse_comment(parent)?;
+        } else if self.input.looking_at(b"<?") {
+            self.parse_processing_instruction(parent)?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Whether a start tag is next, and not a declaration or a PI.
+    fn at_start_tag(&self) -> bool {
+        self.input.peek() == Some(b'<')
+            && self
+                .input
+                .peek_at(1)
+                .is_some_and(|b| b != b'!' && b != b'?')
     }
 
     // --- DOCTYPE Declaration ---
@@ -701,31 +717,44 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         if let Some(scope) = open {
             pending.push((root, scope))?;
         }
-        while let Some(&(element, scope)) = pending.last() {
-            self.storage.charge(1)?;
-            if self.input.looking_at(b"</") {
-                self.parse_element_end(element, scope)?;
-                pending.pop();
-            } else if self.input.at_end() {
-                return Err(self
-                    .input
-                    .fatal("unexpected end of input in element content"));
-            } else if self.input.looking_at(b"<![CDATA[") {
-                self.parse_cdata(element)?;
-            } else if self.input.looking_at(b"<!--") {
-                self.parse_comment(element)?;
-            } else if self.input.looking_at(b"<?") {
-                self.parse_processing_instruction(element)?;
-            } else if self.input.peek() == Some(b'<') {
-                let (child, open) = self.parse_element_start(element)?;
-                if let Some(scope) = open {
-                    pending.push((child, scope))?;
-                }
-            } else {
-                self.parse_char_data(element)?;
-            }
+        while let Some(&innermost) = pending.last() {
+            self.parse_content_item(innermost, &mut pending)?;
         }
         Ok(root)
+    }
+
+    /// Parses the next construct in the content of the innermost of the
+    /// `pending` elements: one markup construct, or character data up to the
+    /// next one. An element it opens joins them, one it closes leaves them.
+    #[inline]
+    fn parse_content_item(
+        &mut self,
+        (element, scope): OpenElement<T::Node>,
+        pending: &mut S::Values<OpenElement<T::Node>>,
+    ) -> Result<(), ParseError<S>> {
+        self.storage.charge(1)?;
+        if self.input.looking_at(b"</") {
+            self.parse_element_end(element, scope)?;
+            pending.pop();
+        } else if self.input.at_end() {
+            return Err(self
+                .input
+                .fatal("unexpected end of input in element content"));
+        } else if self.input.looking_at(b"<![CDATA[") {
+            self.parse_cdata(element)?;
+        } else if self.input.looking_at(b"<!--") {
+            self.parse_comment(element)?;
+        } else if self.input.looking_at(b"<?") {
+            self.parse_processing_instruction(element)?;
+        } else if self.input.peek() == Some(b'<') {
+            let (child, open) = self.parse_element_start(element)?;
+            if let Some(scope) = open {
+                pending.push((child, scope))?;
+            }
+        } else {
+            self.parse_char_data(element)?;
+        }
+        Ok(())
     }
 
     fn check_attribute_spellings(

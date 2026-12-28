@@ -5,17 +5,16 @@
 //! sort by prefix → update rendered map. The only difference is the predicate
 //! that decides which namespace bindings are candidates for emission.
 
-use crate::xml::dom::Node;
-use crate::xml::dom::storage::Storage as DomStorage;
-
 use super::C14nError;
-use super::NodeVisibility;
+use super::element::{ElementView, NamespaceView, Subset};
 use super::prefix::has_in_scope_default_namespace;
-use super::scratch::{Declarations, List, NamespaceMap, NamespaceRendering, Scratch, changed};
+use super::scratch::{
+    Declarations, List, NamespaceMap, NamespaceRendering, NamespaceState, Scratch, changed,
+};
 
 /// Collect, filter, and sort namespace declarations for a single element.
 ///
-/// Walks every in-scope namespace binding reported by roxmltree, applies
+/// Walks every in-scope namespace binding of the element, applies
 /// `include_prefix` to decide whether the binding is a candidate, then runs
 /// the shared suppression / sort / map-update pipeline.
 ///
@@ -35,10 +34,10 @@ use super::scratch::{Declarations, List, NamespaceMap, NamespaceRendering, Scrat
 /// # Returns
 ///
 /// The binding map for child elements, `None` when it is `parent_rendered`.
-pub(super) fn collect_ns_declarations<'a, S: Scratch, D: DomStorage>(
-    node: Node<'a, '_, D>,
+pub(super) fn collect_ns_declarations<'a, S: Scratch, E: ElementView<'a>>(
+    node: E,
     parent_rendered: &S::Namespaces<'a>,
-    visibility: Option<&dyn NodeVisibility<D>>,
+    visibility: impl Subset<'a, E>,
     reset_invisible_binding: impl Fn(&str) -> bool,
     include_prefix: impl Fn(&str, &str) -> Result<bool, C14nError>,
     decls: &mut Declarations<'a, S>,
@@ -48,7 +47,7 @@ pub(super) fn collect_ns_declarations<'a, S: Scratch, D: DomStorage>(
     let mut rendered = None;
 
     for (ordinal, ns) in node.namespaces().enumerate() {
-        let prefix = ns.name().unwrap_or(""); // None = default namespace
+        let prefix = ns.prefix();
         let uri = ns.uri();
         scratch.charge(prefix.len().checked_add(uri.len()).ok_or(
             C14nError::OutputLimitExceeded {
@@ -56,9 +55,7 @@ pub(super) fn collect_ns_declarations<'a, S: Scratch, D: DomStorage>(
             },
         )?)?;
 
-        if let Some(set) = visibility
-            && !set.contains_namespace_at(node, ordinal, ns)?
-        {
+        if !visibility.contains_namespace_at(node, ordinal, ns)? {
             // Canonical XML subset state tracks namespace nodes present on the
             // nearest output ancestor, not merely declarations still in XML
             // scope. A binding excluded on this element must be eligible for
@@ -88,24 +85,11 @@ pub(super) fn collect_ns_declarations<'a, S: Scratch, D: DomStorage>(
             continue;
         }
 
-        // Suppress redundant: skip if the nearest output ancestor already
-        // rendered the same prefix→URI binding.
-        if parent_rendered.get(prefix, false)?.uri() == Some(uri) {
-            continue;
+        if needs_declaration(prefix, uri, parent_rendered.get(prefix, false)?, || {
+            has_in_scope_default_namespace(node)
+        }) {
+            decls.push((prefix, uri))?;
         }
-
-        // Suppress spurious xmlns="" when no non-empty default namespace is
-        // in scope. Check the source tree (not just parent_rendered) to handle
-        // document subsets where output ancestors may be absent.
-        if prefix.is_empty() && uri.is_empty() {
-            let has_rendered_default = parent_rendered.get("", false)?.is_present();
-            let has_in_scope_default = has_in_scope_default_namespace(node);
-            if !has_rendered_default && !has_in_scope_default {
-                continue;
-            }
-        }
-
-        decls.push((prefix, uri))?;
     }
 
     // Sort namespace declarations by prefix (lexicographic, "" sorts first).
@@ -122,12 +106,32 @@ pub(super) fn collect_ns_declarations<'a, S: Scratch, D: DomStorage>(
     Ok(rendered)
 }
 
+/// Whether a candidate binding is declared, given what the nearest output
+/// ancestor rendered for `prefix`.
+///
+/// A binding the ancestor already rendered is redundant, and `xmlns=""` is
+/// spurious unless it undeclares a default namespace. The source ancestors
+/// (`has_in_scope_default`) decide that too, since in a document subset the
+/// output ancestors may be absent.
+fn needs_declaration(
+    prefix: &str,
+    uri: &str,
+    rendered: NamespaceState<'_>,
+    has_in_scope_default: impl FnOnce() -> bool,
+) -> bool {
+    if rendered.uri() == Some(uri) {
+        return false;
+    }
+    !prefix.is_empty() || !uri.is_empty() || rendered.is_present() || has_in_scope_default()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::super::NodeVisibility;
     use super::super::scratch::{Native, Scratch};
     use super::*;
-    use crate::xml::dom::Document;
+    use crate::xml::dom::{Document, Node};
     use std::collections::HashMap;
 
     // Preserve the original golden fixture interface while the production

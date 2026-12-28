@@ -290,7 +290,7 @@ fn empty_uri_rejects_quadratic_namespace_materialization() {
     // In-scope namespace nodes are projected for every owner element. Bound the
     // declarations-by-elements product before allocating the backing set.
     let namespaces = dense_namespaces();
-    let xml = format!("<root{namespaces}>{}</root>", "<item/>".repeat(2048));
+    let xml = format!("<root{namespaces}>{}</root>", "<item/>".repeat(16_384));
     let document = roxmltree::Document::parse(&xml).expect("generated XML must parse");
     let Err(error) = UriReferenceResolver::new(&document).dereference("") else {
         panic!("oversized namespace projection must fail before materialization");
@@ -300,7 +300,7 @@ fn empty_uri_rejects_quadratic_namespace_materialization() {
         error,
         xml_sec::xmldsig::TransformError::Policy(xml_sec::policy::PolicyViolation::ResourceLimit {
             resource: "node-set entries",
-            maximum: 524_288,
+            maximum: 4_000_000,
             ..
         })
     ));
@@ -312,7 +312,7 @@ fn empty_uri_rejects_quadratic_namespace_materialization() {
         direct_error,
         xml_sec::xmldsig::TransformError::Policy(xml_sec::policy::PolicyViolation::ResourceLimit {
             resource: "node-set entries",
-            maximum: 524_288,
+            maximum: 4_000_000,
             ..
         })
     ));

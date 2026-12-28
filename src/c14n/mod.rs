@@ -22,6 +22,7 @@
 //! # }
 //! ```
 
+mod element;
 mod escape;
 pub(crate) mod scratch;
 #[cfg(feature = "xmldsig")]
@@ -72,7 +73,6 @@ pub fn inclusive_prefix_tokens(prefix_list: &str) -> impl Iterator<Item = &str> 
 use serialize::serialize_canonical_visible_with_positions_bounded;
 use serialize::{
     C14nConfig, CanonicalOutputOptions, serialize_canonical_visible_with_position_bounded,
-    serialize_canonical_visible_with_position_with_xml_base_budget,
 };
 
 /// C14N algorithm mode (without the comments flag).
@@ -168,6 +168,15 @@ impl C14nAlgorithm {
         self
     }
 
+    /// The same algorithm for a node set without comment nodes.
+    #[cfg(all(feature = "xmldsig", feature = "xml-backend-xmloxide"))]
+    pub(crate) fn without_comments(self) -> Self {
+        Self {
+            with_comments: false,
+            ..self
+        }
+    }
+
     /// Get the algorithm URI for this configuration.
     #[must_use]
     pub fn uri(&self) -> &'static str {
@@ -180,6 +189,72 @@ impl C14nAlgorithm {
             (C14nMode::Inclusive1_1, true) => "http://www.w3.org/2006/12/xml-c14n11#WithComments",
             (C14nMode::Exclusive1_0, false) => "http://www.w3.org/2001/10/xml-exc-c14n#",
             (C14nMode::Exclusive1_0, true) => "http://www.w3.org/2001/10/xml-exc-c14n#WithComments",
+        }
+    }
+}
+
+/// The namespace rendering strategy of a canonicalization mode.
+enum ModeNsRenderer<'a> {
+    Inclusive(InclusiveNsRenderer),
+    Exclusive(ExclusiveNsRenderer<'a>),
+}
+
+impl<'a> ModeNsRenderer<'a> {
+    /// The strategy of `algo`; exclusive canonicalization forces the prefixes
+    /// `algo` lists.
+    fn new(algo: &'a C14nAlgorithm) -> Self {
+        match algo.mode {
+            C14nMode::Inclusive1_0 | C14nMode::Inclusive1_1 => Self::Inclusive(InclusiveNsRenderer),
+            C14nMode::Exclusive1_0 => {
+                Self::Exclusive(ExclusiveNsRenderer::new(&algo.inclusive_prefixes))
+            }
+        }
+    }
+
+    /// The strategy of `algo` with the prefixes of the lexical `prefix_list`,
+    /// where there is one, in place of its own.
+    #[cfg(feature = "xmldsig")]
+    fn with_prefix_list(algo: &'a C14nAlgorithm, prefix_list: Option<&'a str>) -> Self {
+        match (algo.mode, prefix_list) {
+            (C14nMode::Exclusive1_0, Some(list)) => {
+                Self::Exclusive(ExclusiveNsRenderer::from_prefix_list(list))
+            }
+            _ => Self::new(algo),
+        }
+    }
+}
+
+impl<S: scratch::Scratch> serialize::NsRenderer<S> for ModeNsRenderer<'_> {
+    fn render_namespaces<'n, E: element::ElementView<'n>>(
+        &self,
+        node: E,
+        parent_rendered: &S::Namespaces<'n>,
+        visibility: impl element::Subset<'n, E>,
+        declarations: &mut scratch::Declarations<'n, S>,
+        scratch: &S,
+    ) -> Result<scratch::NamespaceRendering<'n, S>, C14nError> {
+        match self {
+            Self::Inclusive(renderer) => {
+                renderer.render_namespaces(node, parent_rendered, visibility, declarations, scratch)
+            }
+            Self::Exclusive(renderer) => {
+                renderer.render_namespaces(node, parent_rendered, visibility, declarations, scratch)
+            }
+        }
+    }
+
+    fn renders_selected_namespace_of_omitted_element(&self, prefix: &str) -> bool {
+        match self {
+            Self::Inclusive(renderer) => {
+                serialize::NsRenderer::<S>::renders_selected_namespace_of_omitted_element(
+                    renderer, prefix,
+                )
+            }
+            Self::Exclusive(renderer) => {
+                serialize::NsRenderer::<S>::renders_selected_namespace_of_omitted_element(
+                    renderer, prefix,
+                )
+            }
         }
     }
 }
@@ -719,20 +794,11 @@ fn canonicalize_writer_with_scratch<
     tracked: Option<NodeId>,
     observer: &mut O,
 ) -> Result<Option<usize>, C14nError> {
-    let inclusive = InclusiveNsRenderer;
-    let exclusive = match prefix_list {
-        Some(list) => ExclusiveNsRenderer::from_prefix_list(list),
-        None => ExclusiveNsRenderer::new(&algo.inclusive_prefixes),
-    };
-    let renderer: &dyn serialize::NsRenderer<S, D> = match algo.mode {
-        C14nMode::Inclusive1_0 | C14nMode::Inclusive1_1 => &inclusive,
-        C14nMode::Exclusive1_0 => &exclusive,
-    };
     let (position, _) = serialize::serialize_with_scratch(
         doc,
         visibility,
         algo.with_comments,
-        renderer,
+        &ModeNsRenderer::with_prefix_list(algo, prefix_list),
         C14nConfig::for_mode(algo.mode),
         CanonicalOutputOptions::bounded(tracked, max_output_bytes, xml_base_resolution),
         output,
@@ -826,19 +892,12 @@ pub(crate) fn canonicalize_with_visibility_and_positions_bounded_with_xml_base_b
     xml_base_resolution: &xml_base::XmlBaseResolutionBudget,
     output: &mut Vec<u8>,
 ) -> Result<Vec<(NodeId, usize)>, C14nError> {
-    let config = C14nConfig::for_mode(algo.mode);
-    let inclusive = InclusiveNsRenderer;
-    let exclusive = ExclusiveNsRenderer::new(&algo.inclusive_prefixes);
-    let renderer: &dyn serialize::NsRenderer<scratch::Native, D> = match algo.mode {
-        C14nMode::Inclusive1_0 | C14nMode::Inclusive1_1 => &inclusive,
-        C14nMode::Exclusive1_0 => &exclusive,
-    };
     serialize_canonical_visible_with_positions_bounded(
         doc,
         visibility,
         algo.with_comments,
-        renderer,
-        config,
+        &ModeNsRenderer::new(algo),
+        C14nConfig::for_mode(algo.mode),
         CanonicalOutputOptions::bounded_many(
             tracked_elements,
             max_output_bytes,
@@ -862,73 +921,21 @@ fn canonicalize_with_visibility_and_position_impl<D: DomStorage>(
     // inherit_xml_attrs: Inclusive C14N inherits xml:* attrs from ancestors
     // per §2.4. Exclusive C14N explicitly omits this per Exc-C14N §3.
     // fixup_xml_base: C14N 1.1 resolves relative xml:base URIs via RFC 3986.
-    match algo.mode {
-        C14nMode::Inclusive1_0 | C14nMode::Inclusive1_1 => {
-            let renderer = InclusiveNsRenderer;
-            let config = C14nConfig::for_mode(algo.mode);
-            serialize_canonical_visible_with_position_dispatch(
-                doc,
-                visibility,
-                algo.with_comments,
-                &renderer,
-                config,
-                tracked_element,
-                max_output_bytes,
-                xml_base_resolution,
-                output,
-            )
+    let options = match max_output_bytes {
+        Some(max_output_bytes) => {
+            CanonicalOutputOptions::bounded(tracked_element, max_output_bytes, xml_base_resolution)
         }
-        C14nMode::Exclusive1_0 => {
-            let renderer = ExclusiveNsRenderer::new(&algo.inclusive_prefixes);
-            let config = C14nConfig::for_mode(algo.mode);
-            serialize_canonical_visible_with_position_dispatch(
-                doc,
-                visibility,
-                algo.with_comments,
-                &renderer,
-                config,
-                tracked_element,
-                max_output_bytes,
-                xml_base_resolution,
-                output,
-            )
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn serialize_canonical_visible_with_position_dispatch<D: DomStorage>(
-    doc: &Document<'_, D>,
-    visibility: Option<&dyn NodeVisibility<D>>,
-    with_comments: bool,
-    renderer: &dyn serialize::NsRenderer<scratch::Native, D>,
-    config: C14nConfig,
-    tracked_element: Option<NodeId>,
-    max_output_bytes: Option<usize>,
-    xml_base_resolution: &xml_base::XmlBaseResolutionBudget,
-    output: &mut Vec<u8>,
-) -> Result<Option<usize>, C14nError> {
-    match max_output_bytes {
-        Some(max_output_bytes) => serialize_canonical_visible_with_position_bounded(
-            doc,
-            visibility,
-            with_comments,
-            renderer,
-            config,
-            CanonicalOutputOptions::bounded(tracked_element, max_output_bytes, xml_base_resolution),
-            output,
-        ),
-        None => serialize_canonical_visible_with_position_with_xml_base_budget(
-            doc,
-            visibility,
-            with_comments,
-            renderer,
-            config,
-            tracked_element,
-            xml_base_resolution,
-            output,
-        ),
-    }
+        None => CanonicalOutputOptions::unbounded(tracked_element, xml_base_resolution),
+    };
+    serialize_canonical_visible_with_position_bounded(
+        doc,
+        visibility,
+        algo.with_comments,
+        &ModeNsRenderer::new(algo),
+        C14nConfig::for_mode(algo.mode),
+        options,
+        output,
+    )
 }
 
 /// Convenience: parse XML bytes and canonicalize the whole document.

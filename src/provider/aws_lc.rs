@@ -171,7 +171,7 @@ impl CryptoProvider for AwsLcFipsProvider {
     fn supports(&self, capability: ProviderCapability<'_>) -> bool {
         match capability {
             ProviderCapability::Digest(algorithm) => digest_algorithm(algorithm).is_some(),
-            ProviderCapability::Random => true,
+            ProviderCapability::Random | ProviderCapability::ConcurrentDigests => true,
             ProviderCapability::Sign(algorithm) => signing_supported(algorithm),
             ProviderCapability::Verify(algorithm) => {
                 signing_supported(algorithm) || algorithm == SignatureAlgorithm::RsaSha1

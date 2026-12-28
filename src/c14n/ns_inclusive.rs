@@ -6,11 +6,8 @@
 //! namespaces are rendered even if not visibly used by the element's tag or
 //! attributes.
 
-use crate::xml::dom::Node;
-use crate::xml::dom::storage::Storage as DomStorage;
-
 use super::C14nError;
-use super::NodeVisibility;
+use super::element::{ElementView, Subset};
 use super::ns_common::collect_ns_declarations;
 use super::scratch::{Declarations, NamespaceRendering, Scratch};
 use super::serialize::NsRenderer;
@@ -21,12 +18,12 @@ use super::serialize::NsRenderer;
 /// output ancestor already rendered.
 pub(crate) struct InclusiveNsRenderer;
 
-impl<S: Scratch, D: DomStorage> NsRenderer<S, D> for InclusiveNsRenderer {
-    fn render_namespaces<'a>(
+impl<S: Scratch> NsRenderer<S> for InclusiveNsRenderer {
+    fn render_namespaces<'a, E: ElementView<'a>>(
         &self,
-        node: Node<'a, '_, D>,
+        node: E,
         parent_rendered: &S::Namespaces<'a>,
-        visibility: Option<&dyn NodeVisibility<D>>,
+        visibility: impl Subset<'a, E>,
         declarations: &mut Declarations<'a, S>,
         scratch: &S,
     ) -> Result<NamespaceRendering<'a, S>, C14nError> {

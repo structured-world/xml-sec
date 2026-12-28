@@ -296,24 +296,15 @@ pub(crate) unsafe extern "C" fn xmlSecCheckVersionExt(
                 "library major version={our_major};required major version={major}"
             ));
         }
-        let detail = |name: &str| {
-            format!(
-                "mode={name};library minor version={our_minor};required minor version={minor};library subminor version={our_subminor};required subminor version={subminor}"
-            )
-        };
         match mode {
-            VERSION_EXACT if minor != our_minor || subminor != our_subminor => {
-                refuse(detail("exact"))
-            }
-            // A negative component would otherwise pass as older than the
-            // library.
-            VERSION_ABI_COMPATIBLE if minor < 0 || subminor < 0 => refuse(format!(
-                "mode=abi compatible;negative version component is not allowed;minor version={minor};subminor version={subminor}"
-            )),
-            VERSION_ABI_COMPATIBLE
-                if minor > our_minor || (minor == our_minor && subminor > our_subminor) =>
+            // Struct layouts change between versions, so only the same version
+            // is ABI compatible; the report says `exact` for both modes.
+            VERSION_EXACT | VERSION_ABI_COMPATIBLE
+                if minor != our_minor || subminor != our_subminor =>
             {
-                refuse(detail("abi compatible"))
+                refuse(format!(
+                    "mode=exact;library minor version={our_minor};required minor version={minor};library subminor version={our_subminor};required subminor version={subminor}"
+                ))
             }
             VERSION_EXACT | VERSION_ABI_COMPATIBLE => 1,
             _ => {

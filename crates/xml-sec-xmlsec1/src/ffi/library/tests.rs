@@ -103,25 +103,33 @@ fn repeated_init_and_shutdown_change_nothing() {
     }
 }
 
-/// The version check accepts this release exactly and any older minor or
-/// subminor as ABI compatible, and refuses a newer one, another major and an
-/// unknown mode.
+/// Both modes accept only this version: struct layouts change between
+/// versions, so a caller built against an older one is refused too. An unknown
+/// mode is refused.
 #[test]
 fn version_check_follows_libxmlsec1() {
     let (major, minor, subminor) = crate::ffi::version::VERSION;
     // SAFETY: the version check takes any numbers.
     unsafe {
-        assert_eq!(xmlSecCheckVersionExt(major, minor, subminor, 0), 1);
-        assert_eq!(xmlSecCheckVersionExt(major, minor, subminor - 1, 0), 0);
-        assert_eq!(xmlSecCheckVersionExt(major, minor, subminor - 1, 1), 1);
-        assert_eq!(xmlSecCheckVersionExt(major, minor - 1, 40, 1), 1);
-        assert_eq!(xmlSecCheckVersionExt(major, minor, subminor + 1, 1), 0);
-        assert_eq!(xmlSecCheckVersionExt(major, minor + 1, 0, 1), 0);
-        assert_eq!(xmlSecCheckVersionExt(major + 1, minor, subminor, 1), 0);
+        for mode in [0, 1] {
+            assert_eq!(xmlSecCheckVersionExt(major, minor, subminor, mode), 1);
+            for (major, minor, subminor) in [
+                (major, minor, subminor - 1),
+                (major, minor, subminor + 1),
+                (major, minor, -1),
+                (major, minor - 1, subminor),
+                (major, minor + 1, subminor),
+                (major, -1, subminor),
+                (major + 1, minor, subminor),
+            ] {
+                assert_eq!(
+                    xmlSecCheckVersionExt(major, minor, subminor, mode),
+                    0,
+                    "{major}.{minor}.{subminor} in mode {mode}"
+                );
+            }
+        }
         assert_eq!(xmlSecCheckVersionExt(major, minor, subminor, 7), 0);
-        // A negative component is no older version.
-        assert_eq!(xmlSecCheckVersionExt(major, -1, 0, 1), 0);
-        assert_eq!(xmlSecCheckVersionExt(major, minor, -1, 1), 0);
     }
 }
 
