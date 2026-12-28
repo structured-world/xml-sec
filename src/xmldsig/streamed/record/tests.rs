@@ -58,6 +58,7 @@ impl Seek for Shelf {
 
 impl DecryptionStore for Shelf {
     fn clear(&mut self) -> Result<(), SinkError> {
+        self.check()?;
         self.bytes = Cursor::default();
         Ok(())
     }
@@ -213,6 +214,40 @@ fn the_stores_share_a_limit() {
         let error = write(stores.plaintext.within(), 11).expect_err("one byte too many");
         assert!(full_at(&error, full), "{error:?}");
     }
+}
+
+/// A store that cannot be emptied ends the operation before it writes, and a
+/// part is not written behind what its store still holds.
+#[test]
+fn a_store_that_is_not_emptied_is_not_written() {
+    for broken in 0..3 {
+        let mut shelves = [(); 3].map(|()| Shelf::new(usize::MAX));
+        for shelf in &mut shelves {
+            shelf.bytes.get_mut().extend(b"old");
+        }
+        shelves[broken].broken = true;
+        let [ciphertext, plaintext, rest] = &mut shelves;
+        let storage = DecryptionStorage {
+            ciphertext,
+            plaintext,
+            rest,
+        };
+        let error = Stores::emptied(storage, &ResourcePolicy::default())
+            .err()
+            .expect("a store fails");
+        assert!(matches!(error, StreamingError::Storage(_)), "{error:?}");
+        assert_eq!(shelves[broken].bytes.get_ref(), b"old");
+    }
+
+    let work = StreamingWork::new(PLENTY);
+    let mut shelf = Shelf::new(usize::MAX);
+    shelf.bytes.get_mut().extend(b"old");
+    shelf.broken = true;
+    let error = RecordWriter::begin(store(&mut shelf, usize::MAX), default_provider(), &work)
+        .err()
+        .expect("the store fails");
+    assert!(matches!(error, StreamingError::Storage(_)), "{error:?}");
+    assert_eq!(shelf.bytes.get_ref(), b"old");
 }
 
 /// Whether the stores hold the `limit` they may hold.
