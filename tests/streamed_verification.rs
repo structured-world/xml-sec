@@ -629,13 +629,17 @@ fn a_source_is_not_read_on_past_a_refusal() {
 
     let mut limited = policy();
     limited.resources.max_streamed_document_bytes = xml.len();
-    let outcome = verify(&[&longer], limited);
-    assert!(matches!(outcome, Err(DsigError::Policy(_))), "{outcome:?}");
+    assert_eq!(
+        limit(verify(&[&longer], limited)),
+        "streamed document bytes"
+    );
 
     let mut limited = policy();
     limited.resources.max_streaming_work_bytes = 10;
-    let outcome = verify(&["<r>1234567</r>"], limited);
-    assert!(matches!(outcome, Err(DsigError::Policy(_))), "{outcome:?}");
+    assert_eq!(
+        limit(verify(&["<r>1234567</r>"], limited)),
+        "cumulative streaming work bytes"
+    );
 }
 
 /// What follows the signature needs nothing from before it, so that a bound on
