@@ -578,6 +578,66 @@ fn a_source_that_grows_is_reported_as_changed() {
     );
 }
 
+/// The first byte too many decides: nothing more is asked of the source, which
+/// may fail or never answer.
+#[test]
+fn a_source_is_not_read_on_past_a_refusal() {
+    /// Gives each reading in turn and fails where the last one ends.
+    struct Failing {
+        readings: Vec<Vec<u8>>,
+        offset: usize,
+    }
+
+    impl DocumentSource for Failing {
+        fn read(&mut self, buffer: &mut [u8]) -> Result<usize, SourceError> {
+            let rest = &self.readings[0][self.offset..];
+            if rest.is_empty() && self.readings.len() == 1 {
+                return Err("the connection was reset".into());
+            }
+            let count = rest.len().min(buffer.len());
+            buffer[..count].copy_from_slice(&rest[..count]);
+            self.offset += count;
+            Ok(count)
+        }
+    }
+
+    impl RereadableSource for Failing {
+        fn restart(&mut self) -> Result<(), SourceError> {
+            self.readings.remove(0);
+            self.offset = 0;
+            Ok(())
+        }
+    }
+
+    let xml = signed_late();
+    let longer = format!("{xml}\n");
+    let verify = |readings: &[&str], policy| {
+        let mut source = Failing {
+            readings: readings.iter().map(|xml| xml.as_bytes().to_vec()).collect(),
+            offset: 0,
+        };
+        with_context(policy, |context| {
+            context.verify_streamed(StreamedInput::Rereadable(&mut source))
+        })
+    };
+
+    let outcome = verify(&[&xml, &longer], replaying(1000));
+    assert!(
+        matches!(outcome, Err(DsigError::SourceChanged)),
+        "{outcome:?}"
+    );
+
+    let mut limited = policy();
+    limited.resources.max_streamed_document_bytes = xml.len();
+    let outcome = verify(&[&longer], limited);
+    assert!(matches!(outcome, Err(DsigError::Policy(_))), "{outcome:?}");
+
+    let mut limited = policy();
+    limited.resources.max_streaming_work_bytes = 10;
+    let outcome = verify(&["<r>1234567</r>"], limited);
+    assert!(matches!(outcome, Err(DsigError::Policy(_))), "{outcome:?}");
+}
+
 /// What follows the signature needs nothing from before it, so that a bound on
 /// the prefix does not matter; neither does it for a wrong signature, which
 /// is reported as wrong.

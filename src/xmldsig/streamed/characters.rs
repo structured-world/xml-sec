@@ -173,27 +173,11 @@ impl<'s> StreamedText<'s> {
                     "the source reported more bytes than it was asked for".into(),
                 ));
             }
+            // Before more is asked for: the source may fail then, or never
+            // answer, though these bytes already decide.
+            self.admit(count)?;
             filled += count;
         }
-        // Asked before the limits, which the document kept when it was read
-        // before: one that reaches them now is another one.
-        if self
-            .known_length
-            .is_some_and(|length| (self.read + filled) as u64 > length)
-        {
-            return Err(StreamingError::SourceChanged);
-        }
-        if filled > self.maximum - self.read {
-            return Err(PolicyViolation::ResourceLimit {
-                resource: resource_name::STREAMED_DOCUMENT_BYTES,
-                maximum: self.maximum,
-                // Clamped for the diagnostic only.
-                actual: self.read.saturating_add(filled),
-            }
-            .into());
-        }
-        self.read += filled;
-        self.work.charge(filled)?;
         self.digest.update(&self.buffer[..filled])?;
         #[cfg(feature = "xmldsig-sign")]
         if let Some(copying) = &mut self.copying {
@@ -201,6 +185,30 @@ impl<'s> StreamedText<'s> {
             copying.take(&self.buffer[..filled], rereadable)?;
         }
         Ok(filled)
+    }
+
+    /// Counts the next `count` bytes of the document, if it may have them.
+    fn admit(&mut self, count: usize) -> Result<(), StreamingError> {
+        // Asked before the limits, which the document kept when it was read
+        // before: one that reaches them now is another one.
+        if self
+            .known_length
+            .is_some_and(|length| (self.read + count) as u64 > length)
+        {
+            return Err(StreamingError::SourceChanged);
+        }
+        if count > self.maximum - self.read {
+            return Err(PolicyViolation::ResourceLimit {
+                resource: resource_name::STREAMED_DOCUMENT_BYTES,
+                maximum: self.maximum,
+                // Clamped for the diagnostic only.
+                actual: self.read.saturating_add(count),
+            }
+            .into());
+        }
+        self.read += count;
+        self.work.charge(count)?;
+        Ok(())
     }
 
     fn read_on(&mut self, text: &mut String) -> Result<bool, StreamingError> {
