@@ -168,15 +168,15 @@ pub(crate) const DOC_EDITS: [(&str, &str); 32] = [
     ),
     (
         " * @brief Checks if the loaded library version is ABI compatible.",
-        " * @brief Checks if the loaded library version has the caller's major version and is not older.",
+        " * @brief Checks if the loaded library version is the caller's.",
     ),
     (
         " * @details Macro. Returns 1 if the loaded xmlsec library version is ABI compatible with",
-        " * @details Macro. Compares version numbers only, not struct layouts: rebuild the caller with the library it runs against. Returns 1 if the loaded xmlsec library version has the major version of, and is not older than,",
+        " * @details Macro. Compares version numbers only, not struct layouts: rebuild the caller with the library it runs against. Returns 1 if the loaded xmlsec library version is the same as",
     ),
     (
         "    xmlSecCheckVersionABICompatible  /**< the version should be ABI compatible. */",
-        "    xmlSecCheckVersionABICompatible  /**< the major version should match and the version should not be older; struct layouts are not compared. */",
+        "    xmlSecCheckVersionABICompatible  /**< the version should match exactly; struct layouts are not compared. */",
     ),
     (
         " * changed at compile time or at runtime by setting the flags field of the",
