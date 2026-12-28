@@ -4263,7 +4263,7 @@
      #[test]
 --- a/xmloxide/src/parser/xml.rs
 +++ b/xmloxide/src/parser/xml.rs
-@@ -3,19 +3,145 @@
+@@ -3,19 +3,164 @@
  //! Implements a hand-rolled recursive descent parser for XML 1.0 (Fifth Edition).
  //! See <https://www.w3.org/TR/xml/> for the specification.
  
@@ -4345,6 +4345,19 @@
 +    count.checked_ilog2().map_or(0, |depth| depth as usize + 1)
 +}
 +
++/// Admits work on `length` bytes that is done `times` times, however much that
++/// is together.
++fn charge_repeated<S: Storage>(
++    storage: S,
++    length: usize,
++    times: usize,
++) -> Result<(), crate::xml::dom::ParseError> {
++    if let Some(work) = length.checked_mul(times) {
++        return storage.charge(work);
++    }
++    (0..times).try_for_each(|_| storage.charge(length))
++}
++
 +/// The positions of the attributes that have a `name`, ordered by it and then
 +/// by position.
 +fn order_by_name<S: Storage>(
@@ -4353,19 +4366,25 @@
 +    name: impl for<'n> Fn(&'n Attribute<S>) -> Option<AttributeName<'n>>,
 +) -> Result<S::Values<usize>, crate::xml::dom::ParseError> {
 +    let mut order = storage.values(attributes.len())?;
-+    let mut length = 0;
++    // The sort compares each name about twice at each depth. It is admitted
++    // before it starts, because a comparison that fails would leave no order.
++    let comparisons = 2 * search_depth(attributes.len());
++    let mut length = 0usize;
 +    for (position, attribute) in attributes.iter().enumerate() {
 +        if let Some(name) = name(attribute) {
-+            length += name_length(name) + 1;
++            let own = name_length(name) + 1;
++            // Attributes share the text of their namespace, so memory does not
++            // bound the sum: what does not fit is admitted in parts.
++            length = if let Some(sum) = length.checked_add(own) {
++                sum
++            } else {
++                charge_repeated(storage, length, comparisons)?;
++                own
++            };
 +            order.push(position)?;
 +        }
 +    }
-+    // The sort compares each name about twice at each depth. It is admitted
-+    // as a whole, because a comparison that fails would leave no order.
-+    for _ in 0..search_depth(order.len()) {
-+        storage.charge(length)?;
-+        storage.charge(length)?;
-+    }
++    charge_repeated(storage, length, comparisons)?;
 +    order.sort_unstable_by(|&left, &right| {
 +        name(&attributes[left])
 +            .cmp(&name(&attributes[right]))
@@ -4418,7 +4437,7 @@
  
  /// Default maximum amplification factor for entity/attribute expansion.
  ///
-@@ -32,103 +158,366 @@
+@@ -32,103 +177,366 @@
  /// resolver-provided external entities and stack safety.
  const MAX_ENTITY_DEPTH: u32 = 32;
  
@@ -4841,7 +4860,7 @@
          } else {
              return Err(self.input.fatal("missing root element"));
          }
-@@ -136,69 +525,194 @@
+@@ -136,69 +544,194 @@
          // Parse trailing content (comments, PIs after root element)
          self.parse_misc(self.doc.root())?;
  
@@ -5071,7 +5090,7 @@
  
          // Check for external ID: SYSTEM or PUBLIC
          let mut system_id = None;
-@@ -208,23 +722,17 @@
+@@ -208,23 +741,17 @@
              self.input.expect_str(b"SYSTEM")?;
              self.input.skip_whitespace_required()?;
              system_id = Some(self.input.parse_quoted_value()?);
@@ -5098,7 +5117,7 @@
          }
  
          // Flag whether there's an external DTD subset. Per XML 1.0 §4.1 WFC:
-@@ -237,678 +745,572 @@
+@@ -237,678 +764,571 @@
          // Parse optional internal subset: [ ... ]
          let mut internal_subset = None;
          if self.input.peek() == Some(b'[') {
@@ -5478,8 +5497,7 @@
 +                // A list names an attribute once, so only the written ones
 +                // can be equal.
 +                let present = if let Some(order) = &order {
-+                    self.storage
-+                        .charge((name_length(wanted) + 1) * search_depth(written))?;
++                    charge_repeated(self.storage, name_length(wanted) + 1, search_depth(written))?;
 +                    order
 +                        .binary_search_by(|&position| spelling(&attributes[position]).cmp(&wanted))
 +                        .is_ok()
@@ -6216,7 +6234,7 @@
      }
  
      /// Normalizes an attribute value based on its DTD-declared type.
-@@ -921,105 +1323,68 @@
+@@ -921,105 +1341,68 @@
          element_name: &str,
          attr_name: &str,
          value: &str,
@@ -6354,7 +6372,7 @@
                      }
                  }
                  continue;
-@@ -1034,10 +1399,10 @@
+@@ -1034,10 +1417,10 @@
                  if self.options.recover {
                      self.input.push_diagnostic(
                          ErrorSeverity::Error,
@@ -6369,7 +6387,7 @@
                      continue;
                  }
                  return Err(self.input.fatal("']]>' not allowed in character data"));
-@@ -1049,34 +1414,42 @@
+@@ -1049,34 +1432,42 @@
                  // node is created and the entity's replacement text is parsed
                  // as content, attached as children of the EntityRef node.
                  // Skip the peek for builtins at byte level to avoid String allocation.
@@ -6425,7 +6443,7 @@
          }
  
          Ok(())
-@@ -1089,61 +1462,97 @@
+@@ -1089,61 +1480,97 @@
      /// replacement text (XML 1.0 §4.5: character references expanded at
      /// declaration time) as content, attaching the resulting nodes as
      /// children of the `EntityRef` node.
@@ -6568,7 +6586,7 @@
  
          let Some(replacement) = replacement else {
              return Ok(());
-@@ -1151,7 +1560,20 @@
+@@ -1151,7 +1578,20 @@
          if replacement.is_empty() {
              return Ok(());
          }
@@ -6589,7 +6607,7 @@
          // Amplification guard (matches libxml2's max amplification factor).
          self.expansion_size += replacement.len();
          if self.expansion_size > self.input_size.saturating_mul(DEFAULT_MAX_AMPLIFICATION) {
-@@ -1160,18 +1582,30 @@
+@@ -1160,18 +1600,30 @@
                  .fatal("maximum entity amplification factor exceeded"));
          }
  
@@ -6631,7 +6649,7 @@
          Ok(())
      }
  
-@@ -1186,16 +1620,26 @@
+@@ -1186,16 +1638,26 @@
          &mut self,
          entity_name: &str,
          replacement: &str,
@@ -6662,7 +6680,7 @@
          sub.input_size = self.input_size;
          sub.expansion_size = self.expansion_size;
          // Inherit the element nesting depth so total depth across entity
-@@ -1204,51 +1648,46 @@
+@@ -1204,51 +1666,46 @@
          // enough to overflow the stack).
          sub.input.set_depth(self.input.depth());
          // Move shared state into the sub-parser (returned below).
@@ -6734,7 +6752,7 @@
          Ok(())
      }
  
-@@ -1258,7 +1697,7 @@
+@@ -1258,7 +1715,7 @@
      /// Unlike [`parse_content`](Self::parse_content), end of input is the
      /// normal termination and an end tag (`</`) is an error (it would close
      /// an element opened outside the entity — WFC violation).
@@ -6743,7 +6761,7 @@
          while !self.input.at_end() {
              if self.input.looking_at(b"</") {
                  return Err(self.input.fatal("unbalanced end tag"));
-@@ -1278,20 +1717,9 @@
+@@ -1278,20 +1735,9 @@
          Ok(())
      }
  
@@ -6765,7 +6783,7 @@
      #[inline]
      fn is_looking_at_builtin_entity_ref(&self) -> bool {
          let remaining = self.input.remaining();
-@@ -1306,58 +1734,29 @@
+@@ -1306,58 +1752,29 @@
              || after_amp.starts_with(b"quot;")
      }
  
@@ -6836,7 +6854,7 @@
                      }
                      i = j + 1;
                  } else {
-@@ -1367,17 +1766,17 @@
+@@ -1367,17 +1784,17 @@
                  i += 1;
              }
          }
@@ -6858,7 +6876,7 @@
  
          // Capture raw attribute value text (before entity expansion) so we
          // can preserve entity references during serialization.
-@@ -1390,13 +1789,20 @@
+@@ -1390,13 +1807,20 @@
          // contain no '&' (most attributes have no entity references).
          let raw_value = if raw_end > raw_start + 2 {
              let raw_bytes = self.input.slice(raw_start + 1, raw_end - 1);
@@ -6881,7 +6899,7 @@
              } else {
                  None
              }
-@@ -1404,12 +1810,12 @@
+@@ -1404,12 +1828,12 @@
              None
          };
  
@@ -6897,7 +6915,7 @@
              namespace: None,
              raw_value,
          })
-@@ -1418,63 +1824,72 @@
+@@ -1418,63 +1842,72 @@
      // --- Comments ---
      // See XML 1.0 §2.5: [15] Comment
  
@@ -7002,7 +7020,7 @@
      }
      s
  }
-@@ -1488,14 +1903,124 @@
+@@ -1488,14 +1921,124 @@
  #[allow(clippy::unwrap_used)]
  mod tests {
      use super::*;
@@ -7129,7 +7147,7 @@
      fn test_parse_empty_element() {
          let doc = parse("<root/>");
          let root = doc.root_element().unwrap();
-@@ -1660,7 +2185,7 @@
+@@ -1660,7 +2203,7 @@
      fn test_roundtrip_simple() {
          let input = "<root><child>text</child></root>";
          let doc = parse(input);
@@ -7138,7 +7156,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1668,7 +2193,7 @@
+@@ -1668,7 +2211,7 @@
      fn test_roundtrip_attributes() {
          let input = "<root attr=\"value\"><child id=\"1\"/></root>";
          let doc = parse(input);
@@ -7147,7 +7165,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1676,7 +2201,7 @@
+@@ -1676,7 +2219,7 @@
      fn test_roundtrip_entities() {
          let input = "<root>&amp; &lt; &gt;</root>";
          let doc = parse(input);
@@ -7156,7 +7174,7 @@
          // After parsing, entities are resolved to characters.
          // Serialization re-escapes them.
          assert_eq!(output, format!("{DECL}<root>&amp; &lt; &gt;</root>\n"));
-@@ -1686,7 +2211,7 @@
+@@ -1686,7 +2229,7 @@
      fn test_roundtrip_comment() {
          let input = "<root><!-- comment --></root>";
          let doc = parse(input);
@@ -7165,7 +7183,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1694,7 +2219,7 @@
+@@ -1694,7 +2237,7 @@
      fn test_roundtrip_cdata() {
          let input = "<root><![CDATA[data & stuff]]></root>";
          let doc = parse(input);
@@ -7174,7 +7192,7 @@
          assert_eq!(output, format!("{DECL}{input}\n"));
      }
  
-@@ -1702,15 +2227,25 @@
+@@ -1702,15 +2245,25 @@
      fn test_roundtrip_pi() {
          let input = "<?target data?><root/>";
          let doc = parse(input);
@@ -7203,7 +7221,7 @@
          assert_eq!(
              output,
              "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<root/>\n"
-@@ -1895,31 +2430,32 @@
+@@ -1895,31 +2448,32 @@
  
      #[test]
      fn test_roundtrip_doctype() {
@@ -7243,7 +7261,7 @@
              )
          );
      }
-@@ -2061,7 +2597,7 @@
+@@ -2061,7 +2615,7 @@
          let element = doc.first_child(entity_ref).unwrap();
          assert_eq!(doc.node_name(element), Some("b"));
          // Serialization re-emits the entity reference, preserving roundtrip.
@@ -7252,7 +7270,7 @@
          assert!(
              out.contains("<d>&e;</d>"),
              "unexpected serialization: {out}"
-@@ -2069,6 +2605,20 @@
+@@ -2069,6 +2623,20 @@
      }
  
      #[test]
@@ -7273,7 +7291,7 @@
      fn test_parse_entity_charref_markup() {
          // "&#60;b>hi&#60;/b>" expands to "<b>hi</b>" at declaration time
          // (§4.5) and must be parsed as markup at reference time.
-@@ -2086,7 +2636,7 @@
+@@ -2086,7 +2654,7 @@
          // inside the entity expansion.
          let input = "<!DOCTYPE d [<!ENTITY e \"<b>hi</b>\">]><d>&e;</d>";
          let doc = parse(input);
@@ -7282,7 +7300,7 @@
          let doc2 = parse(&out);
          let root2 = doc2.root_element().unwrap();
          assert_eq!(doc2.text_content(root2), "hi");
-@@ -2144,9 +2694,9 @@
+@@ -2144,9 +2712,9 @@
              panic!("expected depth-limited parse to fail");
          };
          assert!(
@@ -7294,7 +7312,7 @@
          );
      }
  
-@@ -2169,9 +2719,10 @@
+@@ -2169,9 +2737,10 @@
              panic!("expected amplification attack to be rejected");
          };
          assert!(
@@ -7462,7 +7480,7 @@
              std::str::from_utf8(input).unwrap()
 --- a/xmloxide/src/parser/xml/tests/wide_tags.rs
 +++ b/xmloxide/src/parser/xml/tests/wide_tags.rs
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,174 @@
 +//! Start tags with many attributes: what the checks find, and that their work
 +//! grows with the tag and not with its square.
 +
@@ -7505,35 +7523,40 @@
 +    ]
 +}
 +
-+/// The author of a document chooses how many attributes a tag has and how many
-+/// its element is declared to have, so twice as many may not take much more
-+/// than twice the work: about four times as much is their square.
++/// The work that reading `source` takes, or why it is refused: also for more
++/// than 1 GiB of work.
 +#[cfg(feature = "xmldsig")]
-+#[test]
-+fn the_work_does_not_grow_with_the_square_of_a_tag() {
++fn work_of(source: &str) -> Result<usize, String> {
 +    use crate::xml::dom::storage::Accounted;
 +    use structured_asn1::{
 +        Encoding, Limits, Parser,
 +        memory::{Memory, MemoryAccount},
 +    };
 +    const PLENTY: usize = 1 << 30;
-+    let work = |source: &str| {
-+        let account = std::sync::Arc::new(MemoryAccount::new(PLENTY, PLENTY));
-+        let memory = Memory::new(account);
-+        let limits = Limits {
-+            max_work: PLENTY as u64,
-+            ..Default::default()
-+        };
-+        let parser = Parser::new(Encoding::Der, limits, memory.clone());
-+        let cursor = parser.read(&[], 0).expect("the empty input is read");
-+        let execution = cursor.execution();
-+        let options = ParseOptions::default();
-+        let document = XmlParser::with_storage(source, &options, Accounted(&execution))
-+            .and_then(XmlParser::parse)
-+            .unwrap_or_else(|error| panic!("{error}"));
-+        drop(document);
-+        memory.work_used()
++    let account = std::sync::Arc::new(MemoryAccount::new(PLENTY, PLENTY));
++    let memory = Memory::new(account);
++    let limits = Limits {
++        max_work: PLENTY as u64,
++        ..Default::default()
 +    };
++    let parser = Parser::new(Encoding::Der, limits, memory.clone());
++    let cursor = parser.read(&[], 0).expect("the empty input is read");
++    let execution = cursor.execution();
++    let options = ParseOptions::default();
++    let document = XmlParser::with_storage(source, &options, Accounted(&execution))
++        .and_then(XmlParser::parse)
++        .map_err(|error| error.to_string())?;
++    drop(document);
++    Ok(memory.work_used())
++}
++
++/// The author of a document chooses how many attributes a tag has and how many
++/// its element is declared to have, so twice as many may not take much more
++/// than twice the work: about four times as much is their square.
++#[cfg(feature = "xmldsig")]
++#[test]
++fn the_work_does_not_grow_with_the_square_of_a_tag() {
++    let work = |source: &str| work_of(source).unwrap_or_else(|error| panic!("{error}"));
 +    let squares: Vec<_> = shapes(1_000)
 +        .iter()
 +        .zip(shapes(2_000))
@@ -7543,6 +7566,24 @@
 +        .filter(|(_, once, twice)| *twice > 3 * once)
 +        .collect();
 +    assert!(squares.is_empty(), "{squares:?}");
++}
++
++/// Attributes share the text of their namespace name, so together their names
++/// may be longer than any text in memory: here over 4 GiB, which a 32-bit
++/// target cannot count in a `usize`, in a document of 2 MiB.
++#[test]
++fn attributes_may_share_a_long_namespace_name() {
++    let namespace = "u".repeat(1 << 21);
++    let source = format!("<r xmlns:p='{namespace}'{}/>", numbered("p:a", 2_048));
++    let document = Document::parse_str(&source).expect("all names differ");
++    let root = document.root_element().expect("there is an element");
++    assert_eq!(document.attributes(root).len(), 2_049);
++    // Where work is limited, each use of the long name counts.
++    #[cfg(feature = "xmldsig")]
++    {
++        let error = work_of(&source).expect_err("the names are over the limit");
++        assert!(error.contains("work"), "{error}");
++    }
 +}
 +
 +/// However many attributes there are, the refusal names the first one in the

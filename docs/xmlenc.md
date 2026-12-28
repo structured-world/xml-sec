@@ -299,12 +299,18 @@ ways to output the document and the second reading of a source are those of
 
 The document that is made keeps the limits on the form of a streamed document as well: its length,
 its tags, its depth and its namespace bindings, and the encrypted data inside the tags around it
-together with the keys that stand elsewhere. So a policy that lets a document be encrypted in one
-pass lets it be decrypted in one.
+together with the keys that stand elsewhere. So the form of a document that a policy lets be
+encrypted in one pass does not keep the same policy from decrypting it in one.
 
 All keep `max_encryption_plaintext_bytes`. Encryption, and decryption with storage, take more than
 the default 12 MiB minus 32 bytes when the policy raises the field; what is held whole, in any
 operation, stays below that. The plaintext of a `StreamedEdit` counts as the document encodes it.
+
+Raise the field for encryption only when the recipients can read the result. With this library a
+longer plaintext is decrypted by `decrypt_streamed_with_storage` alone, under a policy that raises
+the field as well, by a provider that supports `ProviderCapability::IncrementalDecryption` and gives
+out the content key, and with room in the stores. `decrypt_document`, `decrypt_streamed` and earlier
+releases refuse it, and lowering the field later does not change documents that were already made.
 
 ## Optional Compatibility Mechanisms
 

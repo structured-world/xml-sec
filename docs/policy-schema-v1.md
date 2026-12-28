@@ -327,7 +327,9 @@ five times its length.
 be raised for documents read in one pass, up to the ceiling of
 `max_streamed_document_bytes` (1 TiB, less on 32-bit targets). It bounds the
 length of the content and reserves no memory. An operation that holds the
-plaintext whole refuses more than 12 MiB minus 32 bytes whatever the value.
+plaintext whole refuses more than 12 MiB minus 32 bytes whatever the value, so
+[make sure](xmlenc.md#documents-read-in-one-pass) that the recipients can
+decrypt longer content before raising the field for encryption.
 
 `max_decryption_storage_bytes` bounds what a decryption with storage keeps in
 the three stores of its caller together. It is 2 TiB in every base, less on

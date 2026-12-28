@@ -40,35 +40,40 @@ fn shapes(count: usize) -> [(&'static str, String); 6] {
     ]
 }
 
-/// The author of a document chooses how many attributes a tag has and how many
-/// its element is declared to have, so twice as many may not take much more
-/// than twice the work: about four times as much is their square.
+/// The work that reading `source` takes, or why it is refused: also for more
+/// than 1 GiB of work.
 #[cfg(feature = "xmldsig")]
-#[test]
-fn the_work_does_not_grow_with_the_square_of_a_tag() {
+fn work_of(source: &str) -> Result<usize, String> {
     use crate::xml::dom::storage::Accounted;
     use structured_asn1::{
         Encoding, Limits, Parser,
         memory::{Memory, MemoryAccount},
     };
     const PLENTY: usize = 1 << 30;
-    let work = |source: &str| {
-        let account = std::sync::Arc::new(MemoryAccount::new(PLENTY, PLENTY));
-        let memory = Memory::new(account);
-        let limits = Limits {
-            max_work: PLENTY as u64,
-            ..Default::default()
-        };
-        let parser = Parser::new(Encoding::Der, limits, memory.clone());
-        let cursor = parser.read(&[], 0).expect("the empty input is read");
-        let execution = cursor.execution();
-        let options = ParseOptions::default();
-        let document = XmlParser::with_storage(source, &options, Accounted(&execution))
-            .and_then(XmlParser::parse)
-            .unwrap_or_else(|error| panic!("{error}"));
-        drop(document);
-        memory.work_used()
+    let account = std::sync::Arc::new(MemoryAccount::new(PLENTY, PLENTY));
+    let memory = Memory::new(account);
+    let limits = Limits {
+        max_work: PLENTY as u64,
+        ..Default::default()
     };
+    let parser = Parser::new(Encoding::Der, limits, memory.clone());
+    let cursor = parser.read(&[], 0).expect("the empty input is read");
+    let execution = cursor.execution();
+    let options = ParseOptions::default();
+    let document = XmlParser::with_storage(source, &options, Accounted(&execution))
+        .and_then(XmlParser::parse)
+        .map_err(|error| error.to_string())?;
+    drop(document);
+    Ok(memory.work_used())
+}
+
+/// The author of a document chooses how many attributes a tag has and how many
+/// its element is declared to have, so twice as many may not take much more
+/// than twice the work: about four times as much is their square.
+#[cfg(feature = "xmldsig")]
+#[test]
+fn the_work_does_not_grow_with_the_square_of_a_tag() {
+    let work = |source: &str| work_of(source).unwrap_or_else(|error| panic!("{error}"));
     let squares: Vec<_> = shapes(1_000)
         .iter()
         .zip(shapes(2_000))
@@ -78,6 +83,24 @@ fn the_work_does_not_grow_with_the_square_of_a_tag() {
         .filter(|(_, once, twice)| *twice > 3 * once)
         .collect();
     assert!(squares.is_empty(), "{squares:?}");
+}
+
+/// Attributes share the text of their namespace name, so together their names
+/// may be longer than any text in memory: here over 4 GiB, which a 32-bit
+/// target cannot count in a `usize`, in a document of 2 MiB.
+#[test]
+fn attributes_may_share_a_long_namespace_name() {
+    let namespace = "u".repeat(1 << 21);
+    let source = format!("<r xmlns:p='{namespace}'{}/>", numbered("p:a", 2_048));
+    let document = Document::parse_str(&source).expect("all names differ");
+    let root = document.root_element().expect("there is an element");
+    assert_eq!(document.attributes(root).len(), 2_049);
+    // Where work is limited, each use of the long name counts.
+    #[cfg(feature = "xmldsig")]
+    {
+        let error = work_of(&source).expect_err("the names are over the limit");
+        assert!(error.contains("work"), "{error}");
+    }
 }
 
 /// However many attributes there are, the refusal names the first one in the

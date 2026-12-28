@@ -72,6 +72,19 @@ fn search_depth(count: usize) -> usize {
     count.checked_ilog2().map_or(0, |depth| depth as usize + 1)
 }
 
+/// Admits work on `length` bytes that is done `times` times, however much that
+/// is together.
+fn charge_repeated<S: Storage>(
+    storage: S,
+    length: usize,
+    times: usize,
+) -> Result<(), crate::xml::dom::ParseError> {
+    if let Some(work) = length.checked_mul(times) {
+        return storage.charge(work);
+    }
+    (0..times).try_for_each(|_| storage.charge(length))
+}
+
 /// The positions of the attributes that have a `name`, ordered by it and then
 /// by position.
 fn order_by_name<S: Storage>(
@@ -80,19 +93,25 @@ fn order_by_name<S: Storage>(
     name: impl for<'n> Fn(&'n Attribute<S>) -> Option<AttributeName<'n>>,
 ) -> Result<S::Values<usize>, crate::xml::dom::ParseError> {
     let mut order = storage.values(attributes.len())?;
-    let mut length = 0;
+    // The sort compares each name about twice at each depth. It is admitted
+    // before it starts, because a comparison that fails would leave no order.
+    let comparisons = 2 * search_depth(attributes.len());
+    let mut length = 0usize;
     for (position, attribute) in attributes.iter().enumerate() {
         if let Some(name) = name(attribute) {
-            length += name_length(name) + 1;
+            let own = name_length(name) + 1;
+            // Attributes share the text of their namespace, so memory does not
+            // bound the sum: what does not fit is admitted in parts.
+            length = if let Some(sum) = length.checked_add(own) {
+                sum
+            } else {
+                charge_repeated(storage, length, comparisons)?;
+                own
+            };
             order.push(position)?;
         }
     }
-    // The sort compares each name about twice at each depth. It is admitted
-    // as a whole, because a comparison that fails would leave no order.
-    for _ in 0..search_depth(order.len()) {
-        storage.charge(length)?;
-        storage.charge(length)?;
-    }
+    charge_repeated(storage, length, comparisons)?;
     order.sort_unstable_by(|&left, &right| {
         name(&attributes[left])
             .cmp(&name(&attributes[right]))
@@ -908,8 +927,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
                 // A list names an attribute once, so only the written ones
                 // can be equal.
                 let present = if let Some(order) = &order {
-                    self.storage
-                        .charge((name_length(wanted) + 1) * search_depth(written))?;
+                    charge_repeated(self.storage, name_length(wanted) + 1, search_depth(written))?;
                     order
                         .binary_search_by(|&position| spelling(&attributes[position]).cmp(&wanted))
                         .is_ok()
