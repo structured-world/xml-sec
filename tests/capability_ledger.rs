@@ -206,7 +206,7 @@ fn complete_surface_categories_are_stable() {
     );
     assert!(!ledger.upstream.release.is_empty() && !ledger.upstream.master.is_empty());
     assert_eq!(ledger.generated_by, "xml-sec-capability-ledger/4");
-    assert_eq!(ledger.classifications.len(), 37);
+    assert_eq!(ledger.classifications.len(), 35);
 
     let counts = ledger
         .items
@@ -346,7 +346,11 @@ fn a_followed_release_declaration_is_declared_by_the_library_headers() {
         }
         checked += 1;
     }
-    assert!(checked > 0, "the release declares functions master changed");
+    // A release equal to master has no divergence and nothing to check here.
+    assert!(
+        checked > 0 || ledger.divergences.is_empty(),
+        "the release declares functions master changed"
+    );
 }
 
 /// The declaration statement of `name` in `headers`: the text up to its
@@ -759,10 +763,9 @@ fn c_library_classifications_follow_its_exports() {
         }
     }
     assert!(implemented > 0);
-    // Among them the release's per-family context strings, which master
-    // replaced, the release layouts master changed, and the simple keys
-    // store's file functions in both forms.
-    assert_eq!(missing, 97);
+    // The functions that read or write files or need a libxml2 parser context
+    // (11 declarations) and the GOST klasses (9).
+    assert_eq!(missing, 20);
 }
 
 #[cfg(all(feature = "xmldsig", feature = "xmlenc"))]

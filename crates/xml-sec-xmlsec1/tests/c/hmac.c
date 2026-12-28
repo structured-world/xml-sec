@@ -139,14 +139,9 @@ static void check(xmlSecTransformId id, const char *truncated, const char *parti
     xmlSecTransformCtxDestroy(ctx);
 
     verify("match", run(id, xmlSecTransformOperationVerify, NULL, 0), mac, size);
-    /* master words the size and mismatch reports in terms of the MAC. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     verify("short", run(id, xmlSecTransformOperationVerify, NULL, 0), mac, size - 1);
     mac[0] ^= 0x01;
     verify("mismatch", run(id, xmlSecTransformOperationVerify, NULL, 0), mac, size);
-    XS_MASTER_END();
-#endif
 
     /* truncated to whole bytes and to a partial last byte */
     ctx = run(id, xmlSecTransformOperationSign, truncated, 0);
@@ -161,15 +156,10 @@ static void check(xmlSecTransformId id, const char *truncated, const char *parti
     size = xmlSecBufferGetSize(ctx->result);
     memcpy(mac, xmlSecBufferGetData(ctx->result), size);
     xmlSecTransformCtxDestroy(ctx);
-    /* master compares the whole last byte of a truncated MAC, so a changed
-     * bit past the selected length fails it; the release ignores those
-     * bits. */
+    /* The whole last byte of a truncated MAC is compared, so a changed bit
+     * past the selected length fails it. */
     mac[size - 1] ^= 0x01;
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     verify("partial", run(id, xmlSecTransformOperationVerify, partial, 0), mac, size);
-    XS_MASTER_END();
-#endif
 
     /* a length below the minimum */
     ctx = run(id, xmlSecTransformOperationSign, "40", 1);

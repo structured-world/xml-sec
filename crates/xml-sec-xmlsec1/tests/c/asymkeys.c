@@ -143,15 +143,10 @@ static void show_key(const char *label, xmlSecKeyPtr key) {
     printf("%s: klass=%s size=%d public=%d\n", label, value->id->name, (int)xmlSecKeyGetSize(key),
            (xmlSecKeyGetType(key) & xmlSecKeyDataTypePublic) != 0);
     xmlSecKeyDataDebugDump(value, stdout);
-    /* master names the XML dump's element after the key value, where the
-     * release appends "Key". */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* The XML dump's element is named after the key value. */
     fflush(stdout);
     xmlSecKeyDataDebugXmlDump(value, stdout);
     fflush(stdout);
-    XS_MASTER_END();
-#endif
 }
 
 /* Writes the value of `key` into an empty element `name` in `ns` and prints
@@ -172,7 +167,7 @@ static void write_key(const char *label, xmlSecKeyDataId id, xmlSecKeyPtr key,
     xsFreeDoc(doc);
 }
 
-/* Reads the key element `xml` with klass `id`, prints the key, refuses a
+/* Reads the key element `xml` with klass `id`, prints the key, skips a
  * second value, duplicates it and writes it back. */
 static void round_trip(const char *label, xmlSecKeyDataId id, const char *xml, const char *name,
                        const char *ns) {
@@ -184,14 +179,9 @@ static void round_trip(const char *label, xmlSecKeyDataId id, const char *xml, c
 
     printf("%s read: %d\n", label, xmlSecKeyDataXmlRead(id, key, xsDocGetRootElement(doc), ctx));
     show_key(label, key);
-    /* master keeps the first value and skips a second one; the release
-     * refuses it. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* The first value is kept and a second one skipped. */
     printf("%s second value: %d\n", label,
            xmlSecKeyDataXmlRead(id, key, xsDocGetRootElement(doc), ctx));
-    XS_MASTER_END();
-#endif
     copy = xmlSecKeyDuplicate(key);
     show_key("duplicate", copy);
     xmlSecKeyDestroy(copy);
@@ -225,7 +215,6 @@ static void refused(const char *label, xmlSecKeyDataId id, const char *xml) {
     xsFreeDoc(doc);
 }
 
-#if XS_MASTER_BEHAVIOR
 /* Reads the hex `spki` from a DEREncodedKeyValue and prints only whether it
  * was refused. */
 static void der_refused(const char *label, const char *spki) {
@@ -236,7 +225,6 @@ static void der_refused(const char *label, const char *spki) {
     xsFree(encoded);
     refused(label, xmlSecKeyDataDEREncodedKeyValueId, xml);
 }
-#endif
 
 /* Reads the SPKI `prefix` `body` `suffix` (hex) from a DEREncodedKeyValue,
  * prints the key and writes it back as a DEREncodedKeyValue. */
@@ -394,11 +382,7 @@ int main(void) {
                        "tests/fixtures/keys/dsa/dsa-2048-key-traditional-encrypted.pem",
                        "legacy-dsa-password", "DSAKeyValue");
 
-    /* master gives the DEREncodedKeyValue klass its href. */
-#if XS_MASTER_BEHAVIOR
-    printf("master: ");
     describe("der", xmlSecKeyDataDEREncodedKeyValueId);
-#endif
     der("der rsa", rsaSpkiPrefix, rsaModulus, rsaSpkiSuffix);
     der("der ec", ecSpkiPrefix, ecPoint, "");
     refused("der empty", xmlSecKeyDataDEREncodedKeyValueId,
@@ -407,15 +391,12 @@ int main(void) {
             "<DEREncodedKeyValue xmlns=\"" DSIG11 "\">AAECAw==</DEREncodedKeyValue>");
     refused("der with a child", xmlSecKeyDataDEREncodedKeyValueId,
             "<DEREncodedKeyValue xmlns=\"" DSIG11 "\"><x/></DEREncodedKeyValue>");
-    /* XMLDSig 1.1 section 4.5.9 asks for DER: master refuses a BER outer
-     * SEQUENCE, a long-form length that fits one byte or an indefinite one,
-     * which the release reads. */
-#if XS_MASTER_BEHAVIOR
+    /* XMLDSig 1.1 section 4.5.9 asks for DER: a BER outer SEQUENCE is refused,
+     * a long-form length that fits one byte or an indefinite one. */
     snprintf(xml, sizeof(xml), "308159%s%s", ecSpkiPrefix + 4, ecPoint);
-    der_refused("master: der with a long-form length", xml);
+    der_refused("der with a long-form length", xml);
     snprintf(xml, sizeof(xml), "3080%s%s0000", ecSpkiPrefix + 4, ecPoint);
-    der_refused("master: der with an indefinite length", xml);
-#endif
+    der_refused("der with an indefinite length", xml);
 
     xmlSecCryptoShutdown();
     xmlSecCryptoAppShutdown();

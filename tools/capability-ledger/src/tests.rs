@@ -1129,7 +1129,7 @@ fn class_id_detection_uses_the_complete_macro_definition() {
 #[test]
 fn configured_header_substitutes_pinned_version_values() {
     // Installed header details must represent configure output, not @...@ tokens.
-    let configure = r#"AC_INIT([xmlsec1],[1.3.13],[https://example.invalid])
+    let configure = r#"AC_INIT([xmlsec1],[1.3.14],[https://example.invalid])
 XMLSEC_VERSION_MAJOR=$(echo $PACKAGE_VERSION | cut -d. -f1)
 XMLSEC_VERSION_MINOR=$(echo $PACKAGE_VERSION | cut -d. -f2)
 XMLSEC_VERSION_SUBMINOR=$(echo $PACKAGE_VERSION | cut -d. -f3)
@@ -1141,8 +1141,8 @@ XMLSEC_VERSION_INFO="${XMLSEC_VERSION_CURRENT}:0:0""#;
             configure,
         )
         .expect("known substitutions must render");
-    assert!(rendered.contains("\"1.3.13\""));
-    assert!(rendered.contains("\"10313:0:0\""));
+    assert!(rendered.contains("\"1.3.14\""));
+    assert!(rendered.contains("\"10314:0:0\""));
 
     let error = render_configured_header("@UNKNOWN_VALUE@", configure)
         .expect_err("unknown substitutions must fail closed");

@@ -129,13 +129,7 @@ static inline xmlChar *xsNsGetPrefix(const xmlNs *ns) {
 #define XS_MASTER_BEGIN() printf("master: {\n")
 #define XS_MASTER_END() printf("master: }\n")
 
-/* Registers the ID attributes `ids`, in no namespace, in `doc`: master's
- * xmlSecAddIDsWithNs, or the release's xmlSecAddIDs, which master keeps as a
- * deprecated function doing the same. */
-#if XS_MASTER_BEHAVIOR
+/* Registers the ID attributes `ids`, in no namespace, in `doc`. */
 #define xsTestAddIDs(doc, ids) ((void)xmlSecAddIDsWithNs((doc), NULL, (ids), NULL))
-#else
-#define xsTestAddIDs(doc, ids) xmlSecAddIDs((doc), NULL, (ids))
-#endif
 
 #endif /* XS_TEST_TREE_H */

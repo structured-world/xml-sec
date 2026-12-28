@@ -528,9 +528,6 @@ static void kem_signature_round_trip(const char *name, const char *public, const
     xsFreeDoc(doc);
 }
 
-/* Everything to the matching #endif before main() uses what only master has:
- * a build against the release compiles none of it. */
-#if XS_MASTER_BEHAVIOR
 /* A SignedInfo pre-execute callback that asks for absent DigestInfo
  * parameters on the chain it is given. */
 static int allow_absent_params(xmlSecTransformCtxPtr ctx) {
@@ -674,7 +671,6 @@ static void dumps(void) {
     xmlSecDSigCtxDestroy(ctx);
     xsFreeDoc(doc);
 }
-#endif /* XS_MASTER_BEHAVIOR */
 
 int main(void) {
     xmlDocPtr doc;
@@ -698,10 +694,6 @@ int main(void) {
     detached_added();
     detached_fragment();
     manifest();
-    /* ML-KEM key transport is master's: the release reads none of these
-     * keys. A runtime test keeps the functions compiled in both builds. */
-    if (XS_MASTER_BEHAVIOR) {
-    XS_MASTER_BEGIN();
     kem_signature_vector("enveloping-sha256-hmac-sha256-kt-ml-kem-512", "ml-kem-512-key.pem",
                          "TestKeyName-ml-kem-512");
     kem_signature_vector("enveloping-sha256-hmac-sha256-kt-ml-kem-768", "ml-kem-768-key.pem",
@@ -710,12 +702,8 @@ int main(void) {
                          "TestKeyName-ml-kem-1024");
     kem_signature_round_trip("enveloping-sha256-hmac-sha256-kt-ml-kem-512", "ml-kem-512-pubkey.pem",
                              "ml-kem-512-key.pem", "TestKeyName-ml-kem-512");
-    XS_MASTER_END();
-    }
-#if XS_MASTER_BEHAVIOR
-    /* master accepts a DigestInfo without its NULL parameters only when the
+    /* A DigestInfo without its NULL parameters is accepted only when the
      * signature context's flag, or the transform context's, asks for it. */
-    XS_MASTER_BEGIN();
     absent_digest_params("absent digest params", "enveloping-sha256-rsa-sha256-absent-digest-params",
                          0, 0, NULL);
     absent_digest_params("absent digest params allowed",
@@ -730,17 +718,15 @@ int main(void) {
     absent_digest_params("absent digest params with a wrong digest",
                          "enveloping-sha256-rsa-sha256-absent-digest-params-bad-digest",
                          XMLSEC_DSIG_FLAGS_RSA_PKCS1_ALLOW_ABSENT_DIGEST_PARAMS, 0, NULL);
-    /* master bounds the references of a signature and the children of a
-     * Transforms element. */
+    /* The references of a signature and the children of a Transforms element
+     * are bounded. */
     limits("limits reached", 2, 2);
     limits("limits lifted", 0, 0);
     limits("references limit exceeded", 1, 2);
     limits("transforms limit exceeded", 2, 1);
-    /* master prints the limits and names a context that ran nothing. */
+    /* The dumps print the limits and name a context that ran nothing. */
     dumps();
     transform_dumps();
-    XS_MASTER_END();
-#endif /* XS_MASTER_BEHAVIOR */
 
     doc = sign("hmac sign", xmlSecTransformHmacSha256Id, hmac_key());
     verify("hmac verify", doc, hmac_key(), 0);

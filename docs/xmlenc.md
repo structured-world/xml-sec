@@ -29,8 +29,8 @@ The key travels in an `EncryptedKey` whose `EncryptionMethod` names
 section 3.6.9 and upstream libxmlsec1 define it; the first octets of the 32-byte
 shared secret that the content algorithm needs are its key, as upstream does. The
 draft identifiers may still change. The `EncapsulationMechanism` element and
-`http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#` identifiers of libxmlsec1
-1.3.13 are no longer read. Such an `EncryptedKey` takes no `EncryptionMethod`
+`http://www.aleksey.com/xmlsec/2025/12/xmldsig-more#` identifiers libxmlsec1 used
+before 1.3.14 are not read. Such an `EncryptedKey` takes no `EncryptionMethod`
 parameters, and its optional `KeyInfo` names the recipient key; a `ReferenceList`
 or `CarriedKeyName` in it is refused because this transport does not process it.
 A same-document `RetrievalMethod` may name such an `EncryptedKey`, which is then
@@ -70,8 +70,7 @@ by [XMLDSig 1.1 §4.5.10](https://www.w3.org/TR/2013/REC-xmldsig-core1-20130411/
 original `CipherValue` targets, so a frontend can update a referenced mechanism
 without inserting an inline duplicate or replacing the surrounding reference.
 
-The serialized mechanism follows libxmlsec1 1.3.13's experimental extension:
-the consuming cipher takes the first 16, 24, or 32 secret octets directly,
+The key derivation is that of libxmlsec1 1.3.14 and the draft: the consuming cipher takes the first 16, 24, or 32 secret octets directly,
 without a KDF. This is not a W3C standardized ML-KEM binding. Ciphertext framing,
 algorithm permission, provider ownership, candidate counts, and cumulative
 key-establishment limits are enforced before cryptographic dispatch.
@@ -138,7 +137,7 @@ content key through `CryptoProvider::fill_random` and wraps it once per recipien
 together with the cryptographic primitives. The crate's secure RSA-OAEP default is
 SHA-256/MGF1-SHA-256 and generated recipients serialize those choices explicitly. When consuming
 templates or encrypted input, both RSA-OAEP URIs default an omitted `ds:DigestMethod` and
-`xenc11:MGF` to SHA-1/MGF1-SHA-1. libxmlsec1 1.3.13 also accepts an explicit `XMLEnc` 1.1
+`xenc11:MGF` to SHA-1/MGF1-SHA-1. libxmlsec1 1.3.14 also accepts an explicit `XMLEnc` 1.1
 `xenc11:MGF` child under the legacy `rsa-oaep-mgf1p` URI; `xml-sec` parses, executes, and preserves
 that interoperable form. Serializing the legacy URI omits only a default MGF1-SHA1 choice and emits
 the child for every non-default MGF.

@@ -146,7 +146,7 @@ pub fn execute(
         Command::HelpAll => help_all(stdout),
         Command::Version => writeln!(
             stdout,
-            "xmlsec1 1.3.13 ({})",
+            "xmlsec1 1.3.14 ({})",
             selected_provider(invocation)?.name()
         )
         .map_err(stdout_error),

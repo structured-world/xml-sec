@@ -235,9 +235,12 @@ is `provider-limited`, every other backend item `intentionally-unsupported`,
 including the getter macros a backend header defines (some expand to null). A release declaration master only marked deprecated is
 followed; a release declaration master removed is not. An item of one build
 that no divergence covers fails generation, and so does a divergence that
-covers nothing or shares its id with another.
+covers nothing or shares its id with another. A release that carries
+everything master has leaves no divergence: the list is empty until master
+moves on.
 
-The same split runs through the other oracle checks:
+The same split runs through the other oracle checks. With no divergence
+recorded, the release is compared in full, as master is; otherwise:
 
 - `xmlsec1-headers --check` against the release requires every string both
   builds export to be exported with the release's bytes, but for the URIs and

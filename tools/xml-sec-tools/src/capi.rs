@@ -964,7 +964,10 @@ struct ProgramPair<'a> {
     prefix: &'a Path,
     scratch: &'a Path,
     flags: (&'a [String], &'a [String]),
+    /// The build the oracle is, as messages name it.
     build: &'a str,
+    /// The build whose behavior the oracle is compared for (`xmlsec1_headers::compared_as`).
+    compared: &'a str,
 }
 
 impl ProgramPair<'_> {
@@ -1063,7 +1066,7 @@ impl ProgramPair<'_> {
         expected: &str,
         printed: &str,
     ) -> Result<usize, String> {
-        let actual = shared_output(printed, self.build)
+        let actual = shared_output(printed, self.compared)
             .map_err(|error| format!("{}: {error}", source.display()))?;
         let kept = keep_outputs(&format!("{name}{pass}"), expected, &actual);
         if let Some(difference) = first_difference(expected, &actual) {
@@ -1143,7 +1146,10 @@ fn qualify_xmlsec1(
         format!("-I{}", root().join(XMLSEC1_CRATE).join("tests/c").display()),
     ]);
     let build = crate::xmlsec1_headers::installed_build(prefix)?;
-    if build == "release" {
+    let ledger = std::fs::read_to_string(root().join(crate::xmlsec1_headers::LEDGER))
+        .map_err(|error| format!("read {}: {error}", crate::xmlsec1_headers::LEDGER))?;
+    let compared = crate::xmlsec1_headers::compared_as(&build, &ledger)?;
+    if compared == "release" {
         // Against the release the programs leave out what master changed.
         oracle.push(RELEASE_DEFINE.to_owned());
     }
@@ -1151,7 +1157,7 @@ fn qualify_xmlsec1(
     let baseline = std::fs::read_to_string(root().join(ABI_BASELINE))
         .map_err(|error| format!("read {ABI_BASELINE}: {error}"))?;
     let layout = scratch.join("layout.c");
-    std::fs::write(&layout, layout_program(&baseline, &build)?)
+    std::fs::write(&layout, layout_program(&baseline, compared)?)
         .map_err(|error| format!("write {}: {error}", layout.display()))?;
     let mut sources = vec![layout];
     sources.extend(
@@ -1167,6 +1173,7 @@ fn qualify_xmlsec1(
         scratch,
         flags: (&ours, &oracle),
         build: &build,
+        compared,
     };
     for source in &sources {
         // Every program runs, a failure on either side included, so one pass
@@ -1187,11 +1194,10 @@ fn qualify_xmlsec1(
         return Err(differing.join("\n").into());
     }
     // The release's examples call functions master deprecated, which the
-    // library's headers mark as master does (the ledger's
-    // `release-undeprecated-declarations`): the warning stays, it is not an
+    // library's headers mark as master does: the warning stays, it is not an
     // error. An MSVC build passes on only the defines of these flags.
     let mut ours_examples = ours.clone();
-    if build == "release" {
+    if compared == "release" {
         ours_examples.push("-Wno-error=deprecated-declarations".to_owned());
     }
     examples::qualify(
@@ -1202,7 +1208,7 @@ fn qualify_xmlsec1(
             ours: &ours_examples,
             oracle: &plain_oracle,
         },
-        &build,
+        compared,
         scratch,
         runner,
     )

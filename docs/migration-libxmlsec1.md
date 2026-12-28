@@ -66,10 +66,10 @@ transforms and key data of a context narrow further on top.
 
 The count limits of a context (`maxReferences`, `maxTransforms`,
 `maxKeyInfoChildren`, `maxX509DataChildren`) start at 10, as in libxmlsec1
-master, and only narrow that policy: a larger value or `0` lifts the context's
+1.3.14, and only narrow that policy: a larger value or `0` lifts the context's
 own limit, never the policy's. A signature with more than 10 references needs
-`maxReferences` raised before it is signed or verified, as with master; the
-newest release has none of these limits.
+`maxReferences` raised before it is signed or verified, as with 1.3.14;
+earlier libxmlsec1 releases have none of these limits.
 
 The EdDSA, ML-DSA and SLH-DSA klasses (`xmlSecKeyDataEdDSAId`,
 `xmlSecTransformEdDSAEd25519Id`, `xmlSecTransformMLDSA44Id`,
@@ -148,7 +148,7 @@ be accepted even when every cryptographic signature is valid.
   RFC 3986 section 5). Neither decodes percent escapes: the
   callback, or the caller that adds the bytes, does so once when it turns the
   URI into a file name. A relative name such as `contract.pdf` is a local file
-  to this library and libxmlsec1 master, and a remote one to libxmlsec1 1.3.13,
+  to this library and libxmlsec1 1.3.14, and a remote one to earlier releases,
   so a caller that enables `xmlSecTransformUriTypeLocal` alone refuses it there.
 - The OPC Relationship transform reads the inclusive C14N of the node set it
   is given (XMLDSig 1.1 section 4.4.3.2). libxmlsec1 serializes the whole

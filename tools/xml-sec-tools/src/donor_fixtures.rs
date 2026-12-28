@@ -387,7 +387,7 @@ pub(crate) fn normalize(relative: &str, staging: &Path) -> Result<(), String> {
             if readme.exists() {
                 remove(&readme)?;
             }
-            // xmlsec 1.3.13's historical "-40" names carry an 80-bit HMAC, the
+            // xmlsec 1.3.14's historical "-40" names carry an 80-bit HMAC, the
             // XML Signature 1.1 floor; only the local names change.
             for extension in ["tmpl", "xml"] {
                 let donor = staging.join(format!("signature-enveloping-hmac-sha1-40.{extension}"));

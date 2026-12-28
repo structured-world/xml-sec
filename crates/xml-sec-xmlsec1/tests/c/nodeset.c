@@ -73,16 +73,12 @@ static int print_until(xmlSecNodeSetPtr nset, xmlNodePtr cur, xmlNodePtr parent,
     return print_member(nset, cur, parent, NULL);
 }
 
-/* A walk the callback interrupts after `budget` members: libxmlsec1 master
- * stops there without an error, on the listed-nodes path and over the
- * document; the release returns -1. */
+/* A walk the callback interrupts after `budget` members: it stops there
+ * without an error, on the listed-nodes path and over the document. */
 static void interrupted(const char *label, xmlSecNodeSetPtr nset, int budget) {
-    /* A runtime test keeps print_until compiled in both builds. */
-    if (XS_MASTER_BEHAVIOR) {
-        printf("master: %s:", label);
-        printf(" ret=%d", xmlSecNodeSetWalk(nset, print_until, &budget));
-        printf("\n");
-    }
+    printf("%s:", label);
+    printf(" ret=%d", xmlSecNodeSetWalk(nset, print_until, &budget));
+    printf("\n");
 }
 
 /* Membership of every node of the document, checked directly. */
@@ -223,17 +219,12 @@ int main(void) {
     fflush(stdout);
     xmlSecNodeSetDestroy(nset);
 
-    /* A set without a node list is the whole document; master's dump says
-     * so, the release's counts no nodes. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* A set without a node list is the whole document, and its dump says so. */
     fflush(stdout);
     nset = xmlSecNodeSetCreate(doc, NULL, xmlSecNodeSetNormal);
     xmlSecNodeSetDebugDump(nset, stdout);
     fflush(stdout);
     xmlSecNodeSetDestroy(nset);
-    XS_MASTER_END();
-#endif
 
     /* A set told to destroy its document frees it with itself. */
     nset = xmlSecNodeSetGetChildren(doc, NULL, 1, 0);

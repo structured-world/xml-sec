@@ -406,7 +406,7 @@ pub enum KeyTransportAlgorithm {
     /// XML Encryption 1.0 OAEP URI with SHA-1/MGF1-SHA1 absent-field defaults.
     ///
     /// An explicit `DigestMethod` or `XMLEnc` 1.1 MGF child overrides the corresponding default,
-    /// matching libxmlsec1 1.3.13 behavior.
+    /// matching libxmlsec1 1.3.14 behavior.
     RsaOaepMgf1p,
     /// XML Encryption 1.1 OAEP with explicitly parsed digest and MGF settings.
     RsaOaep11,

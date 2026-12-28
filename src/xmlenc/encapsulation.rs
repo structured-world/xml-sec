@@ -68,9 +68,9 @@ impl<'a> EncapsulationDecryptor<'a> {
             descriptor.algorithm,
             &descriptor.ciphertext,
         )?;
-        // libxmlsec1 1.3.13's experimental extension supplies the first requested
-        // octets directly (no KDF). This is interoperability, not RFC 9935 framing.
-        // https://github.com/lsh123/xmlsec/blob/xmlsec-1_3_13/src/xmlenc.c
+        // libxmlsec1 1.3.14 takes the first requested octets of the shared secret
+        // directly (no KDF). This is interoperability, not RFC 9935 framing.
+        // https://github.com/lsh123/xmlsec/blob/master/src/openssl/kt_mlkem.c
         // FIPS 203 section 7.3 returns the real-or-rejection secret without a
         // validity bit. This candidate does not attest ciphertext validity;
         // the consuming content cipher/key wrap must still verify integrity,

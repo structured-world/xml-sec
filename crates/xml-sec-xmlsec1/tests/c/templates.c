@@ -135,13 +135,9 @@ static void signature(void) {
     print_algorithm("  c14n method", xmlSecTmplSignatureGetC14NMethodNode(signNode));
     printf("  method of bare node: %s\n", made(xmlSecTmplSignatureGetSignMethodNode(root)));
     printf("  key info of bare node: %s\n", made(xmlSecTmplSignatureEnsureKeyInfo(root, NULL)));
-    /* master writes the XPointer transform's element in the xmldsig-more#
-     * namespace and a line feed before KeyInfo; the release does neither. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* The XPointer transform's element is in the xmldsig-more# namespace, and
+     * a line feed goes before KeyInfo. */
     dump_node("  tree", doc, root);
-    XS_MASTER_END();
-#endif
     xsFreeDoc(doc);
 }
 
@@ -154,12 +150,8 @@ static void reference_with_children(void) {
     xsDocSetRootElement(doc, signNode);
     ref = xmlSecTmplSignatureAddReference(signNode, &digest, NULL, NULL, NULL);
     xmlSecTmplReferenceAddTransform(ref, &c14n);
-    /* master ends the Transforms element with a line feed. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* The Transforms element ends with a line feed. */
     dump_node("  tree", doc, signNode);
-    XS_MASTER_END();
-#endif
     xsFreeDoc(doc);
 }
 
@@ -184,31 +176,18 @@ static void encryption(void) {
     xmlSecAddChild(encKey, BAD_CAST "CarriedKeyName", BAD_CAST "http://www.w3.org/2001/04/xmlenc#");
     xmlSecTmplReferenceListAddDataReference(encKey, BAD_CAST "#ed");
     xmlSecTmplReferenceListAddKeyReference(encKey, BAD_CAST "#ek2");
-    /* master refuses a reference or CipherReference without a URI by its
-     * precondition; the release writes an empty DataReference and finds the
-     * existing CipherReference. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* A reference or CipherReference without a URI is refused by the
+     * precondition. */
     xmlSecTmplReferenceListAddDataReference(encKey, NULL);
-    XS_MASTER_END();
-#endif
     printf("  key properties: %s\n", made(xmlSecTmplEncDataEnsureEncProperties(encKey, NULL)));
     print_algorithm("  key method", xmlSecTmplEncDataGetEncMethodNode(encKey));
     xmlSecTmplEncDataEnsureCipherValue(encKey);
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     printf("  cipher reference on value: %s\n", made(xmlSecTmplEncDataEnsureCipherReference(encKey, NULL)));
-    XS_MASTER_END();
-#endif
     xmlSecTmplEncDataAddEncProperty(enc, BAD_CAST "p1", BAD_CAST "#ed");
     xmlSecTmplEncDataAddEncProperty(enc, NULL, NULL);
     xmlSecTmplEncDataEnsureEncProperties(enc, BAD_CAST "props");
     cref = xmlSecTmplEncDataEnsureCipherReference(enc, BAD_CAST "urn:data");
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     printf("  ensure again: %d\n", xmlSecTmplEncDataEnsureCipherReference(enc, NULL) == cref);
-    XS_MASTER_END();
-#endif
     printf("  cipher value on reference: %s\n", made(xmlSecTmplEncDataEnsureCipherValue(enc)));
     xmlSecTmplCipherReferenceAddTransform(cref, &c14n);
     xmlSecTmplCipherReferenceAddTransform(cref, &sign);
@@ -219,15 +198,10 @@ static void encryption(void) {
     printf("  mgf again: %d\n", xmlSecTmplTransformAddRsaMgf(transform, BAD_CAST "urn:alg:mgf"));
     printf("  rsa digest: %d\n", xmlSecTmplTransformAddRsaDigest(transform, BAD_CAST "urn:alg:digest"));
     printf("  rsa digest again: %d\n", xmlSecTmplTransformAddRsaDigest(transform, BAD_CAST "urn:alg:digest"));
-    /* master writes no buffer and no size as an empty element, the release
-     * refuses them; master also keeps EncryptionProperties in
-     * EncryptedDataType's order. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* No buffer and no size make an empty element, and EncryptionProperties
+     * keeps its place in EncryptedDataType's order. */
     printf("  empty oaep: %d\n", xmlSecTmplTransformAddRsaOaepParam(xmlSecTmplEncDataGetEncMethodNode(encKey), NULL, 0));
     dump_node("  tree", doc, enc);
-    XS_MASTER_END();
-#endif
     xsFreeDoc(doc);
 
     doc = xsNewDoc(BAD_CAST "1.0");
@@ -253,14 +227,9 @@ static void stylesheet(void) {
     printf("  xslt: %d\n", xmlSecTmplTransformAddXsltStylesheet(
                                transform, BAD_CAST "<xsl:stylesheet xmlns:xsl='http://www.w3.org/1999/XSL/Transform' version='1.0'/>"));
     printf("  bad xslt: %d\n", xmlSecTmplTransformAddXsltStylesheet(transform, BAD_CAST "<a>"));
-    /* master: only a stylesheet or transform root in the XSLT namespace is
-     * one; the release takes any root. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* Only a stylesheet or transform root in the XSLT namespace is one. */
     printf("  literal result root: %d\n",
            xmlSecTmplTransformAddXsltStylesheet(transform, BAD_CAST "<a/>"));
-    XS_MASTER_END();
-#endif
     printf("  transform root: %d\n",
            xmlSecTmplTransformAddXsltStylesheet(
                transform, BAD_CAST "<xsl:transform xmlns:xsl='http://www.w3.org/1999/XSL/Transform' version='1.0'/>"));

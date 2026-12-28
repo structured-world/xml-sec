@@ -234,23 +234,43 @@ fn the_ledger_names_the_string_constants() {
 /// the release only, one master added for master only.
 #[test]
 fn each_build_names_its_own_string_constants() {
-    let ledger = read(LEDGER);
-    let release = declared_strings(&ledger, "release").expect("ledger");
-    let master = declared_strings(&ledger, "master").expect("ledger");
-    assert!(release.contains(&"xmlSecNodeEncapsulationMechanism".to_owned()));
-    assert!(!master.contains(&"xmlSecNodeEncapsulationMechanism".to_owned()));
-    assert!(master.contains(&"xmlSecXPointerLegacyNs".to_owned()));
-    assert!(!release.contains(&"xmlSecXPointerLegacyNs".to_owned()));
-    assert!(
-        release.contains(&"xmlSecDSigNs".to_owned()) && master.contains(&"xmlSecDSigNs".to_owned())
+    // A ledger of its own: the committed one differs between the builds only
+    // while master is ahead of the newest release.
+    let ledger = r#"{"items":[
+        {"kind":"export-variable","name":"xmlSecShared"},
+        {"kind":"export-variable","name":"xmlSecRemoved","only_in":"release"},
+        {"kind":"export-variable","name":"xmlSecAdded","only_in":"master"},
+        {"kind":"export-function","name":"xmlSecCall"},
+        {"kind":"algorithm-uri","name":"xmlSecHrefShared"},
+        {"kind":"algorithm-uri","name":"xmlSecHrefRenamed","only_in":"release"},
+        {"kind":"algorithm-uri","name":"xmlSecHrefRenamed","only_in":"master"},
+        {"kind":"wire-string","name":"xmlSecNodeRenamed","only_in":"master"}]}"#;
+    assert_eq!(
+        declared_strings(ledger, "release").expect("ledger"),
+        ["xmlSecRemoved", "xmlSecShared"]
+    );
+    assert_eq!(
+        declared_strings(ledger, "master").expect("ledger"),
+        ["xmlSecAdded", "xmlSecShared"]
     );
     // The identifiers whose values differ are the URIs and wire strings of
-    // one build only: master renamed the DH key value's Seed element.
-    let divergent = divergent_identifiers(&ledger).expect("ledger");
-    assert!(divergent.contains(&"xmlSecHrefMLKEM512".to_owned()));
-    assert!(divergent.contains(&"xmlSecNodeDHSeed".to_owned()));
-    assert!(!divergent.contains(&"xmlSecHrefRsaSha256".to_owned()));
-    assert!(!divergent.contains(&"xmlSecNodeDHKeyValue".to_owned()));
+    // one build only, each named once.
+    assert_eq!(
+        divergent_identifiers(ledger).expect("ledger"),
+        ["xmlSecHrefRenamed", "xmlSecNodeRenamed"]
+    );
+}
+
+/// Once a release carries what master changed, leaving those scenarios out
+/// would compare less than both builds share.
+#[test]
+fn a_release_without_divergences_is_compared_as_master() {
+    let equal = r#"{"divergences":{}}"#;
+    let differing = r#"{"divergences":{"changed":{"only_in":"release"}}}"#;
+    assert_eq!(super::compared_as("release", equal), Ok("master"));
+    assert_eq!(super::compared_as("release", differing), Ok("release"));
+    assert_eq!(super::compared_as("master", differing), Ok("master"));
+    assert!(super::compared_as("release", "{}").is_err());
 }
 
 /// Against the release, a string both export must carry the same bytes; an
@@ -294,7 +314,7 @@ fn the_oracle_build_comes_from_its_marker() {
     let commit = "a".repeat(40);
     for (text, expected) in [
         (
-            format!("{commit}\n1.3.13\n4.1.1\nrelease\n"),
+            format!("{commit}\n1.3.14\n4.1.1\nrelease\n"),
             Some("release"),
         ),
         (format!("{commit}\n1.3.14\n4.1.1\nmaster\n"), Some("master")),

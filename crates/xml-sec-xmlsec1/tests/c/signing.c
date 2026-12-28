@@ -320,14 +320,9 @@ static void key_data(const struct method *method) {
          * private and public (its issue 588), the library what the key
          * holds. */
         value = xmlSecKeyGetValue(key);
-        printf("%s%s: klass=%s usage=0x%x size=%u\n", method->keys, suffixes[i], value->id->name,
-               value->id->usage, (unsigned int)xmlSecKeyDataGetSize(value));
-        /* master names no href for these klasses; the release an
-         * experimental one. */
-        if (XS_MASTER_BEHAVIOR) {
-            printf("master: href=%s\n",
-                   value->id->href != NULL ? (const char *)value->id->href : "(null)");
-        }
+        printf("%s%s: klass=%s usage=0x%x size=%u href=%s\n", method->keys, suffixes[i],
+               value->id->name, value->id->usage, (unsigned int)xmlSecKeyDataGetSize(value),
+               value->id->href != NULL ? (const char *)value->id->href : "(null)");
         xmlSecKeyDestroy(key);
     }
 }
@@ -367,13 +362,7 @@ int main(int argc, char **argv) {
     }
 
     if (argc == 3 && strcmp(argv[1], "verify") == 0) {
-        /* ML-DSA and SLH-DSA take master's URIs, which the release does not
-         * read. */
-        if (XS_MASTER_BEHAVIOR) {
-        XS_MASTER_BEGIN();
         verify_exchanged(argv[2]);
-        XS_MASTER_END();
-        }
     } else {
         for (i = 0; i < 2; ++i) {
             key_data(&eddsa[2 * i]);
@@ -383,17 +372,12 @@ int main(int argc, char **argv) {
             deterministic(eddsa[i].vector, &eddsa[i], -1);
         }
 
-        /* The contexts are master's SignatureContext, ML-DSA and SLH-DSA
-         * master's URIs, and an EdDSA key in a DEREncodedKeyValue master's:
-         * the release reads none of them. */
-        if (XS_MASTER_BEHAVIOR) {
-        XS_MASTER_BEGIN();
         /* The key the document carries in a DEREncodedKeyValue verifies it. */
         vector("enveloping-sha256-eddsa-ed25519-der-encoded-key-value", NULL, 1);
         vector("enveloping-sha256-eddsa-ed448-der-encoded-key-value", NULL, 1);
         /* A key loaded from PEM carries no DER for the template's empty
-         * DEREncodedKeyValue: master leaves it empty, so the signed document
-         * names no key of its own. */
+         * DEREncodedKeyValue: it stays empty, so the signed document names no
+         * key of its own. */
         deterministic("enveloping-sha256-eddsa-ed25519-der-encoded-key-value", &eddsa[0], 0);
         deterministic("enveloping-sha256-eddsa-ed448-der-encoded-key-value", &eddsa[2], 0);
         for (i = 0; i < post_quantum_count; ++i) {
@@ -416,8 +400,6 @@ int main(int argc, char **argv) {
             for (i = 0; i < sizeof(exchanged) / sizeof(exchanged[0]); ++i) {
                 exchange(&exchanged[i], argv[1]);
             }
-        }
-        XS_MASTER_END();
         }
     }
 

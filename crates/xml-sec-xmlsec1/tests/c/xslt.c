@@ -176,11 +176,8 @@ int main(void) {
     printf("default before init: %d\n", xsGetDefaultSecurityPrefs() == app);
 
     printf("init: %d\n", xmlSecInit());
-    /* Master installs the library's own block for its lifetime; the release
-     * leaves the application's in place. */
-#if XS_MASTER_BEHAVIOR
-    printf("master: default while initialized: %d\n", xsGetDefaultSecurityPrefs() != app);
-#endif
+    /* The library's own block is installed for its lifetime. */
+    printf("default while initialized: %d\n", xsGetDefaultSecurityPrefs() != app);
     xmlSecTransformXsltSetDefaultSecurityPrefs(app);
     printf("library block forbids: %d\n",
            xsGetSecurityPrefs(xsGetDefaultSecurityPrefs(), XSLT_SECPREF_READ_FILE) == xsSecurityForbid);

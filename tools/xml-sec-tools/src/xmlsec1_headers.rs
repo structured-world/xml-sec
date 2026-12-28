@@ -351,7 +351,7 @@ pub(crate) const TARGET: &str = "crates/xml-sec-xmlsec1/include/xmlsec";
 /// The generated string table of the crate.
 pub(crate) const STRINGS: &str = "crates/xml-sec-xmlsec1/src/ffi/strings.rs";
 /// The ledger listing every exported string constant.
-const LEDGER: &str = "compatibility/libxmlsec1.json";
+pub(crate) const LEDGER: &str = "compatibility/libxmlsec1.json";
 
 /// Whether a ledger `item` is one `build` (`release` or `master`) declares:
 /// an item both builds share, or one of that build only.
@@ -395,6 +395,22 @@ pub(crate) fn divergent_identifiers(ledger: &str) -> Result<Vec<String>, String>
     names.sort();
     names.dedup();
     Ok(names)
+}
+
+/// The build an oracle of `build` is compared as: a release for which the
+/// `ledger` records no divergence from master is master's form, so nothing is
+/// left out of its comparison.
+pub(crate) fn compared_as<'b>(build: &'b str, ledger: &str) -> Result<&'b str, String> {
+    let ledger: Value =
+        serde_json::from_str(ledger).map_err(|error| format!("parse {LEDGER}: {error}"))?;
+    let divergences = ledger["divergences"]
+        .as_object()
+        .ok_or("the ledger has no divergences")?;
+    Ok(if divergences.is_empty() {
+        "master"
+    } else {
+        build
+    })
 }
 
 /// The commit the oracle installed under `prefix` was built from, as its

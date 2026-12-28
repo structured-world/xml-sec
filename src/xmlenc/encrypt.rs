@@ -1699,7 +1699,7 @@ fn write_encryption_method<W: Write>(
         return write_empty_with_algorithm(writer, "xenc:EncryptionMethod", algorithm.uri());
     };
     // RFC 9231 §§2.6.7-2.6.8 examples have unqualified parameters.
-    // Emit the namespaced draft form for libxmlsec1 1.3.13 compatibility;
+    // Emit the namespaced draft form for libxmlsec1 1.3.14 compatibility;
     // our reader accepts both forms without changing their semantics.
     // https://www.rfc-editor.org/rfc/rfc9231.html#section-2.6.7
     write_start(

@@ -339,7 +339,6 @@
     },
     {
       "name": "xmlSecAddIDsWithNs",
-      "only_in": "master",
       "outputs": {
         "ids": {
           "kind": "input"
@@ -594,7 +593,6 @@
     },
     {
       "name": "xmlSecBufferBase64NodeContentReadWithMaxSize",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -1177,30 +1175,13 @@
       }
     },
     {
-      "name": "xmlSecEncCtxEncapsulationMechanismGenerate",
-      "only_in": "release",
-      "returns": {
-        "kind": "owned",
-        "release": "xmlSecKeyDestroy"
-      }
-    },
-    {
-      "name": "xmlSecEncCtxEncapsulationMechanismXmlWrite",
-      "only_in": "release",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
       "name": "xmlSecEncCtxEncryptedKeyXmlRead",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
     },
     {
       "name": "xmlSecEncCtxEncryptedKeyXmlWrite",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -1474,7 +1455,6 @@
         "value"
       ],
       "name": "xmlSecKeyCheckAndSetValue",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -1754,13 +1734,6 @@
       }
     },
     {
-      "name": "xmlSecKeyDataEncapsulationMechanismGetKlass",
-      "only_in": "release",
-      "returns": {
-        "kind": "static"
-      }
-    },
-    {
       "name": "xmlSecKeyDataEncryptedKeyGetKlass",
       "returns": {
         "kind": "static"
@@ -1921,21 +1894,6 @@
       "name": "xmlSecKeyDataKEMGetKlass",
       "returns": {
         "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecKeyDataKEMGetRecipientKey",
-      "only_in": "release",
-      "returns": {
-        "kind": "borrowed",
-        "owner": "data"
-      }
-    },
-    {
-      "name": "xmlSecKeyDataKEMSetCiphertext",
-      "only_in": "release",
-      "returns": {
-        "kind": "value"
       }
     },
     {
@@ -2506,7 +2464,6 @@
     },
     {
       "name": "xmlSecNodeAddContent",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -2541,14 +2498,12 @@
     },
     {
       "name": "xmlSecNodeSetContent",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
     },
     {
       "name": "xmlSecNodeSetContentLen",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -2586,7 +2541,6 @@
     },
     {
       "name": "xmlSecNodeSetDuplicate",
-      "only_in": "master",
       "returns": {
         "kind": "owned",
         "release": "xmlSecNodeSetDestroy"
@@ -3978,7 +3932,6 @@
     },
     {
       "name": "xmlSecPrintfOneString",
-      "only_in": "master",
       "returns": {
         "kind": "owned",
         "release": "xmlFree"
@@ -4952,21 +4905,18 @@
     },
     {
       "name": "xmlSecTransformCtxGetDefaultMaxTransforms",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
     },
     {
       "name": "xmlSecTransformCtxGetDefaultUriReadBytesLimit",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
     },
     {
       "name": "xmlSecTransformCtxGetDefaultXpathOpsLimit",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -5025,21 +4975,18 @@
     },
     {
       "name": "xmlSecTransformCtxSetDefaultMaxTransforms",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
     },
     {
       "name": "xmlSecTransformCtxSetDefaultUriReadBytesLimit",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
     },
     {
       "name": "xmlSecTransformCtxSetDefaultXpathOpsLimit",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -5234,13 +5181,6 @@
       "name": "xmlSecTransformEdDSAEd448phGetKlass",
       "returns": {
         "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecTransformEdDSAReadContextString",
-      "only_in": "release",
-      "returns": {
-        "kind": "value"
       }
     },
     {
@@ -5544,20 +5484,6 @@
       }
     },
     {
-      "name": "xmlSecTransformKEMRead",
-      "only_in": "release",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
-      "name": "xmlSecTransformKEMWrite",
-      "only_in": "release",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
       "name": "xmlSecTransformKWAes128GetKlass",
       "returns": {
         "kind": "static"
@@ -5678,13 +5604,6 @@
       }
     },
     {
-      "name": "xmlSecTransformMLDSAReadContextString",
-      "only_in": "release",
-      "returns": {
-        "kind": "value"
-      }
-    },
-    {
       "name": "xmlSecTransformMLKEM1024GetKlass",
       "returns": {
         "kind": "static"
@@ -5723,7 +5642,6 @@
     },
     {
       "name": "xmlSecTransformMemBufMakeSecure",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -5797,7 +5715,6 @@
     },
     {
       "name": "xmlSecTransformReadSignatureContext",
-      "only_in": "master",
       "returns": {
         "kind": "value"
       }
@@ -5956,13 +5873,6 @@
       "name": "xmlSecTransformRsaSha512GetKlass",
       "returns": {
         "kind": "static"
-      }
-    },
-    {
-      "name": "xmlSecTransformSLHDSAReadContextString",
-      "only_in": "release",
-      "returns": {
-        "kind": "value"
       }
     },
     {
@@ -6129,7 +6039,6 @@
     },
     {
       "name": "xmlSecTransformXPointerLegacyGetKlass",
-      "only_in": "master",
       "returns": {
         "kind": "static"
       }
@@ -6172,7 +6081,6 @@
     },
     {
       "name": "xmlSecX509DataGetNodeContent",
-      "only_in": "master",
       "outputs": {
         "digestAlgorithm": {
           "kind": "owned",
@@ -6244,8 +6152,7 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecAddIDsWithNs",
-          "only_in": "master"
+          "name": "xmlSecAddIDsWithNs"
         },
         {
           "declaration": "export-function",
@@ -6535,8 +6442,7 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecBufferBase64NodeContentReadWithMaxSize",
-          "only_in": "master"
+          "name": "xmlSecBufferBase64NodeContentReadWithMaxSize"
         },
         {
           "declaration": "export-function",
@@ -6964,13 +6870,6 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecEdDSANs",
-          "only_in": "release",
-          "size": 52
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
           "name": "xmlSecEnc11Ns",
           "size": 33
         },
@@ -7032,26 +6931,12 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecEncCtxEncapsulationMechanismGenerate",
-          "only_in": "release"
+          "name": "xmlSecEncCtxEncryptedKeyXmlRead"
         },
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecEncCtxEncapsulationMechanismXmlWrite",
-          "only_in": "release"
-        },
-        {
-          "declaration": "export-function",
-          "kind": "function",
-          "name": "xmlSecEncCtxEncryptedKeyXmlRead",
-          "only_in": "master"
-        },
-        {
-          "declaration": "export-function",
-          "kind": "function",
-          "name": "xmlSecEncCtxEncryptedKeyXmlWrite",
-          "only_in": "master"
+          "name": "xmlSecEncCtxEncryptedKeyXmlWrite"
         },
         {
           "declaration": "export-function",
@@ -7070,8 +6955,7 @@
         },
         {
           "kind": "function",
-          "name": "xmlSecEncCtxMapOperation",
-          "only_in": "master"
+          "name": "xmlSecEncCtxMapOperation"
         },
         {
           "declaration": "export-function",
@@ -7158,13 +7042,6 @@
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecErrorsShutdown"
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecExperimental202512Ns",
-          "only_in": "release",
-          "size": 52
         },
         {
           "declaration": "export-function",
@@ -7267,13 +7144,6 @@
           "kind": "data",
           "name": "xmlSecHrefAes256Gcm",
           "size": 43
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefAgreementMethod",
-          "only_in": "release",
-          "size": 50
         },
         {
           "declaration": "export-variable",
@@ -7512,20 +7382,6 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefEdDSAKeyValue",
-          "only_in": "release",
-          "size": 57
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefEncapsulationMechanism",
-          "only_in": "release",
-          "size": 74
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
           "name": "xmlSecHrefEncryptedKey",
           "size": 46
         },
@@ -7701,99 +7557,37 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefMLDSA44",
-          "only_in": "master",
-          "size": 49
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefMLDSA44",
-          "only_in": "release",
-          "size": 61
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefMLDSA65",
-          "only_in": "master",
           "size": 49
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefMLDSA65",
-          "only_in": "release",
-          "size": 61
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefMLDSA87",
-          "only_in": "master",
           "size": 49
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefMLDSA87",
-          "only_in": "release",
-          "size": 61
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefMLDSAKeyValue",
-          "only_in": "release",
-          "size": 58
+          "size": 49
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefMLKEM1024",
-          "only_in": "master",
           "size": 51
         },
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefMLKEM1024",
-          "only_in": "release",
-          "size": 63
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
           "name": "xmlSecHrefMLKEM512",
-          "only_in": "master",
-          "size": 50
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefMLKEM512",
-          "only_in": "release",
-          "size": 62
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefMLKEM768",
-          "only_in": "master",
           "size": 50
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefMLKEM768",
-          "only_in": "release",
-          "size": 62
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefMLKEMKeyValue",
-          "only_in": "release",
-          "size": 58
+          "size": 50
         },
         {
           "declaration": "export-variable",
@@ -7984,93 +7778,38 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecHrefSLHDSAKeyValue",
-          "only_in": "release",
-          "size": 59
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
           "name": "xmlSecHrefSLHDSA_SHA2_128f",
-          "only_in": "master",
-          "size": 57
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_128f",
-          "only_in": "release",
-          "size": 69
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_128s",
-          "only_in": "master",
           "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefSLHDSA_SHA2_128s",
-          "only_in": "release",
-          "size": 69
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_192f",
-          "only_in": "master",
           "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefSLHDSA_SHA2_192f",
-          "only_in": "release",
-          "size": 69
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_192s",
-          "only_in": "master",
           "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefSLHDSA_SHA2_192s",
-          "only_in": "release",
-          "size": 69
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_256f",
-          "only_in": "master",
           "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefSLHDSA_SHA2_256f",
-          "only_in": "release",
-          "size": 69
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecHrefSLHDSA_SHA2_256s",
-          "only_in": "master",
           "size": 57
         },
         {
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecHrefSLHDSA_SHA2_256s",
-          "only_in": "release",
-          "size": 69
+          "size": 57
         },
         {
           "declaration": "export-variable",
@@ -8169,8 +7908,7 @@
         },
         {
           "kind": "function",
-          "name": "xmlSecIOFileIsLocalUri",
-          "only_in": "master"
+          "name": "xmlSecIOFileIsLocalUri"
         },
         {
           "declaration": "export-function",
@@ -8225,8 +7963,7 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecKeyCheckAndSetValue",
-          "only_in": "master"
+          "name": "xmlSecKeyCheckAndSetValue"
         },
         {
           "declaration": "export-function",
@@ -8446,12 +8183,6 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecKeyDataEncapsulationMechanismGetKlass",
-          "only_in": "release"
-        },
-        {
-          "declaration": "export-function",
-          "kind": "function",
           "name": "xmlSecKeyDataEncryptedKeyGetKlass"
         },
         {
@@ -8583,18 +8314,6 @@
           "declaration": "internal-export",
           "kind": "function",
           "name": "xmlSecKeyDataKEMGetKlass"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecKeyDataKEMGetRecipientKey",
-          "only_in": "release"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecKeyDataKEMSetCiphertext",
-          "only_in": "release"
         },
         {
           "declaration": "export-function",
@@ -9032,13 +8751,6 @@
           "name": "xmlSecKeysMngrGetKeysStore"
         },
         {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecMLDSANs",
-          "only_in": "release",
-          "size": 52
-        },
-        {
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecMemCleanse"
@@ -9172,13 +8884,6 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNameConcatKdf",
-          "size": 10
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecNameConcatKdfKey",
-          "only_in": "release",
           "size": 10
         },
         {
@@ -9346,13 +9051,6 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNameEncapsulationMechanism",
-          "only_in": "release",
-          "size": 24
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
           "name": "xmlSecNameEncryptedKey",
           "size": 8
         },
@@ -9438,13 +9136,6 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNameHkdf",
-          "size": 5
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecNameHkdfKey",
-          "only_in": "release",
           "size": 5
         },
         {
@@ -9619,13 +9310,6 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNamePbkdf2",
-          "size": 7
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecNamePbkdf2Key",
-          "only_in": "release",
           "size": 7
         },
         {
@@ -9926,7 +9610,6 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNameXPointerLegacy",
-          "only_in": "master",
           "size": 16
         },
         {
@@ -9944,8 +9627,7 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecNodeAddContent",
-          "only_in": "master"
+          "name": "xmlSecNodeAddContent"
         },
         {
           "declaration": "export-variable",
@@ -10164,20 +9846,6 @@
           "size": 11
         },
         {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecNodeEdDSAContextString",
-          "only_in": "release",
-          "size": 19
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecNodeEncapsulationMechanism",
-          "only_in": "release",
-          "size": 23
-        },
-        {
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecNodeEncodeAndSetContent"
@@ -10319,13 +9987,6 @@
           "kind": "data",
           "name": "xmlSecNodeKeyValue",
           "size": 9
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecNodeMLDSAContextString",
-          "only_in": "release",
-          "size": 19
         },
         {
           "declaration": "export-variable",
@@ -10480,13 +10141,6 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNodeSLHDSAContextString",
-          "only_in": "release",
-          "size": 20
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
           "name": "xmlSecNodeSPKIData",
           "size": 9
         },
@@ -10508,14 +10162,12 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecNodeSetContent",
-          "only_in": "master"
+          "name": "xmlSecNodeSetContent"
         },
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecNodeSetContentLen",
-          "only_in": "master"
+          "name": "xmlSecNodeSetContentLen"
         },
         {
           "declaration": "export-function",
@@ -10545,8 +10197,7 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecNodeSetDuplicate",
-          "only_in": "master"
+          "name": "xmlSecNodeSetDuplicate"
         },
         {
           "declaration": "export-function",
@@ -10568,7 +10219,6 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecNodeSignatureContext",
-          "only_in": "master",
           "size": 17
         },
         {
@@ -10694,15 +10344,7 @@
         {
           "declaration": "export-variable",
           "kind": "data",
-          "name": "xmlSecNsExcC14NWithComments",
-          "only_in": "release",
-          "size": 52
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
           "name": "xmlSecNsSignatureContext",
-          "only_in": "master",
           "size": 40
         },
         {
@@ -10743,8 +10385,7 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecPrintfOneString",
-          "only_in": "master"
+          "name": "xmlSecPrintfOneString"
         },
         {
           "declaration": "export-function",
@@ -10990,13 +10631,6 @@
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecReplaceNodeBufferAndReturn"
-        },
-        {
-          "declaration": "export-variable",
-          "kind": "data",
-          "name": "xmlSecSLHDSANs",
-          "only_in": "release",
-          "size": 52
         },
         {
           "declaration": "export-function",
@@ -11513,20 +11147,17 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecTransformCtxGetDefaultMaxTransforms",
-          "only_in": "master"
+          "name": "xmlSecTransformCtxGetDefaultMaxTransforms"
         },
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecTransformCtxGetDefaultUriReadBytesLimit",
-          "only_in": "master"
+          "name": "xmlSecTransformCtxGetDefaultUriReadBytesLimit"
         },
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecTransformCtxGetDefaultXpathOpsLimit",
-          "only_in": "master"
+          "name": "xmlSecTransformCtxGetDefaultXpathOpsLimit"
         },
         {
           "declaration": "export-function",
@@ -11571,20 +11202,17 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecTransformCtxSetDefaultMaxTransforms",
-          "only_in": "master"
+          "name": "xmlSecTransformCtxSetDefaultMaxTransforms"
         },
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecTransformCtxSetDefaultUriReadBytesLimit",
-          "only_in": "master"
+          "name": "xmlSecTransformCtxSetDefaultUriReadBytesLimit"
         },
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecTransformCtxSetDefaultXpathOpsLimit",
-          "only_in": "master"
+          "name": "xmlSecTransformCtxSetDefaultXpathOpsLimit"
         },
         {
           "declaration": "export-function",
@@ -11740,12 +11368,6 @@
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecTransformEdDSAEd448phGetKlass"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecTransformEdDSAReadContextString",
-          "only_in": "release"
         },
         {
           "declaration": "export-function",
@@ -11998,18 +11620,6 @@
           "name": "xmlSecTransformKAMWrite"
         },
         {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecTransformKEMRead",
-          "only_in": "release"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecTransformKEMWrite",
-          "only_in": "release"
-        },
-        {
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecTransformKWAes128GetKlass"
@@ -12110,12 +11720,6 @@
           "name": "xmlSecTransformMLDSA87GetKlass"
         },
         {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecTransformMLDSAReadContextString",
-          "only_in": "release"
-        },
-        {
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecTransformMLKEM1024GetKlass"
@@ -12148,8 +11752,7 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecTransformMemBufMakeSecure",
-          "only_in": "master"
+          "name": "xmlSecTransformMemBufMakeSecure"
         },
         {
           "declaration": "export-function",
@@ -12208,8 +11811,7 @@
         {
           "declaration": "internal-export",
           "kind": "function",
-          "name": "xmlSecTransformReadSignatureContext",
-          "only_in": "master"
+          "name": "xmlSecTransformReadSignatureContext"
         },
         {
           "declaration": "export-function",
@@ -12340,12 +11942,6 @@
           "declaration": "export-function",
           "kind": "function",
           "name": "xmlSecTransformRsaSha512GetKlass"
-        },
-        {
-          "declaration": "internal-export",
-          "kind": "function",
-          "name": "xmlSecTransformSLHDSAReadContextString",
-          "only_in": "release"
         },
         {
           "declaration": "export-function",
@@ -12489,8 +12085,7 @@
         {
           "declaration": "export-function",
           "kind": "function",
-          "name": "xmlSecTransformXPointerLegacyGetKlass",
-          "only_in": "master"
+          "name": "xmlSecTransformXPointerLegacyGetKlass"
         },
         {
           "declaration": "export-function",
@@ -12540,8 +12135,7 @@
         {
           "declaration": "internal-export",
           "kind": "function",
-          "name": "xmlSecX509DataGetNodeContent",
-          "only_in": "master"
+          "name": "xmlSecX509DataGetNodeContent"
         },
         {
           "declaration": "internal-export",
@@ -12602,7 +12196,6 @@
           "declaration": "export-variable",
           "kind": "data",
           "name": "xmlSecXPointerLegacyNs",
-          "only_in": "master",
           "size": 44
         },
         {
@@ -13761,739 +13354,6 @@
       "align": 8,
       "fields": [
         {
-          "name": "cryptoInit",
-          "offset": 0,
-          "size": 8
-        },
-        {
-          "name": "cryptoShutdown",
-          "offset": 8,
-          "size": 8
-        },
-        {
-          "name": "cryptoKeysMngrInit",
-          "offset": 16,
-          "size": 8
-        },
-        {
-          "name": "keyDataAesGetKlass",
-          "offset": 24,
-          "size": 8
-        },
-        {
-          "name": "keyDataCamelliaGetKlass",
-          "offset": 32,
-          "size": 8
-        },
-        {
-          "name": "keyDataChaCha20GetKlass",
-          "offset": 40,
-          "size": 8
-        },
-        {
-          "name": "keyDataConcatKdfGetKlass",
-          "offset": 48,
-          "size": 8
-        },
-        {
-          "name": "keyDataDesGetKlass",
-          "offset": 56,
-          "size": 8
-        },
-        {
-          "name": "keyDataDhGetKlass",
-          "offset": 64,
-          "size": 8
-        },
-        {
-          "name": "keyDataDsaGetKlass",
-          "offset": 72,
-          "size": 8
-        },
-        {
-          "name": "keyDataEcGetKlass",
-          "offset": 80,
-          "size": 8
-        },
-        {
-          "name": "keyDataGost2001GetKlass",
-          "offset": 88,
-          "size": 8
-        },
-        {
-          "name": "keyDataGostR3410_2012_256GetKlass",
-          "offset": 96,
-          "size": 8
-        },
-        {
-          "name": "keyDataGostR3410_2012_512GetKlass",
-          "offset": 104,
-          "size": 8
-        },
-        {
-          "name": "keyDataHkdfGetKlass",
-          "offset": 112,
-          "size": 8
-        },
-        {
-          "name": "keyDataHmacGetKlass",
-          "offset": 120,
-          "size": 8
-        },
-        {
-          "name": "keyDataMLDSAGetKlass",
-          "offset": 128,
-          "size": 8
-        },
-        {
-          "name": "keyDataMLKEMGetKlass",
-          "offset": 136,
-          "size": 8
-        },
-        {
-          "name": "keyDataPbkdf2GetKlass",
-          "offset": 144,
-          "size": 8
-        },
-        {
-          "name": "keyDataRsaGetKlass",
-          "offset": 152,
-          "size": 8
-        },
-        {
-          "name": "keyDataSLHDSAGetKlass",
-          "offset": 160,
-          "size": 8
-        },
-        {
-          "name": "keyDataEdDSAGetKlass",
-          "offset": 168,
-          "size": 8
-        },
-        {
-          "name": "keyDataXdhGetKlass",
-          "offset": 176,
-          "size": 8
-        },
-        {
-          "name": "keyDataX509GetKlass",
-          "offset": 184,
-          "size": 8
-        },
-        {
-          "name": "keyDataRawX509CertGetKlass",
-          "offset": 192,
-          "size": 8
-        },
-        {
-          "name": "keyDataDEREncodedKeyValueGetKlass",
-          "offset": 200,
-          "size": 8
-        },
-        {
-          "name": "x509StoreGetKlass",
-          "offset": 208,
-          "size": 8
-        },
-        {
-          "name": "transformAes128CbcGetKlass",
-          "offset": 216,
-          "size": 8
-        },
-        {
-          "name": "transformAes192CbcGetKlass",
-          "offset": 224,
-          "size": 8
-        },
-        {
-          "name": "transformAes256CbcGetKlass",
-          "offset": 232,
-          "size": 8
-        },
-        {
-          "name": "transformAes128GcmGetKlass",
-          "offset": 240,
-          "size": 8
-        },
-        {
-          "name": "transformAes192GcmGetKlass",
-          "offset": 248,
-          "size": 8
-        },
-        {
-          "name": "transformAes256GcmGetKlass",
-          "offset": 256,
-          "size": 8
-        },
-        {
-          "name": "transformKWAes128GetKlass",
-          "offset": 264,
-          "size": 8
-        },
-        {
-          "name": "transformKWAes192GetKlass",
-          "offset": 272,
-          "size": 8
-        },
-        {
-          "name": "transformKWAes256GetKlass",
-          "offset": 280,
-          "size": 8
-        },
-        {
-          "name": "transformCamellia128CbcGetKlass",
-          "offset": 288,
-          "size": 8
-        },
-        {
-          "name": "transformCamellia192CbcGetKlass",
-          "offset": 296,
-          "size": 8
-        },
-        {
-          "name": "transformCamellia256CbcGetKlass",
-          "offset": 304,
-          "size": 8
-        },
-        {
-          "name": "transformKWCamellia128GetKlass",
-          "offset": 312,
-          "size": 8
-        },
-        {
-          "name": "transformKWCamellia192GetKlass",
-          "offset": 320,
-          "size": 8
-        },
-        {
-          "name": "transformKWCamellia256GetKlass",
-          "offset": 328,
-          "size": 8
-        },
-        {
-          "name": "transformChaCha20GetKlass",
-          "offset": 336,
-          "size": 8
-        },
-        {
-          "name": "transformChaCha20Poly1305GetKlass",
-          "offset": 344,
-          "size": 8
-        },
-        {
-          "name": "transformConcatKdfGetKlass",
-          "offset": 352,
-          "size": 8
-        },
-        {
-          "name": "transformDes3CbcGetKlass",
-          "offset": 360,
-          "size": 8
-        },
-        {
-          "name": "transformKWDes3GetKlass",
-          "offset": 368,
-          "size": 8
-        },
-        {
-          "name": "transformDhEsGetKlass",
-          "offset": 376,
-          "size": 8
-        },
-        {
-          "name": "transformDsaSha1GetKlass",
-          "offset": 384,
-          "size": 8
-        },
-        {
-          "name": "transformDsaSha256GetKlass",
-          "offset": 392,
-          "size": 8
-        },
-        {
-          "name": "transformEcdhGetKlass",
-          "offset": 400,
-          "size": 8
-        },
-        {
-          "name": "transformEcdsaRipemd160GetKlass",
-          "offset": 408,
-          "size": 8
-        },
-        {
-          "name": "transformEcdsaSha1GetKlass",
-          "offset": 416,
-          "size": 8
-        },
-        {
-          "name": "transformEcdsaSha224GetKlass",
-          "offset": 424,
-          "size": 8
-        },
-        {
-          "name": "transformEcdsaSha256GetKlass",
-          "offset": 432,
-          "size": 8
-        },
-        {
-          "name": "transformEcdsaSha384GetKlass",
-          "offset": 440,
-          "size": 8
-        },
-        {
-          "name": "transformEcdsaSha512GetKlass",
-          "offset": 448,
-          "size": 8
-        },
-        {
-          "name": "transformEcdsaSha3_224GetKlass",
-          "offset": 456,
-          "size": 8
-        },
-        {
-          "name": "transformEcdsaSha3_256GetKlass",
-          "offset": 464,
-          "size": 8
-        },
-        {
-          "name": "transformEcdsaSha3_384GetKlass",
-          "offset": 472,
-          "size": 8
-        },
-        {
-          "name": "transformEcdsaSha3_512GetKlass",
-          "offset": 480,
-          "size": 8
-        },
-        {
-          "name": "transformGost2001GostR3411_94GetKlass",
-          "offset": 488,
-          "size": 8
-        },
-        {
-          "name": "transformGostR3410_2012GostR3411_2012_256GetKlass",
-          "offset": 496,
-          "size": 8
-        },
-        {
-          "name": "transformGostR3410_2012GostR3411_2012_512GetKlass",
-          "offset": 504,
-          "size": 8
-        },
-        {
-          "name": "transformGostR3411_94GetKlass",
-          "offset": 512,
-          "size": 8
-        },
-        {
-          "name": "transformGostR3411_2012_256GetKlass",
-          "offset": 520,
-          "size": 8
-        },
-        {
-          "name": "transformGostR3411_2012_512GetKlass",
-          "offset": 528,
-          "size": 8
-        },
-        {
-          "name": "transformHkdfGetKlass",
-          "offset": 536,
-          "size": 8
-        },
-        {
-          "name": "transformHmacMd5GetKlass",
-          "offset": 544,
-          "size": 8
-        },
-        {
-          "name": "transformHmacRipemd160GetKlass",
-          "offset": 552,
-          "size": 8
-        },
-        {
-          "name": "transformHmacSha1GetKlass",
-          "offset": 560,
-          "size": 8
-        },
-        {
-          "name": "transformHmacSha224GetKlass",
-          "offset": 568,
-          "size": 8
-        },
-        {
-          "name": "transformHmacSha256GetKlass",
-          "offset": 576,
-          "size": 8
-        },
-        {
-          "name": "transformHmacSha384GetKlass",
-          "offset": 584,
-          "size": 8
-        },
-        {
-          "name": "transformHmacSha512GetKlass",
-          "offset": 592,
-          "size": 8
-        },
-        {
-          "name": "transformMLDSA44GetKlass",
-          "offset": 600,
-          "size": 8
-        },
-        {
-          "name": "transformMLDSA65GetKlass",
-          "offset": 608,
-          "size": 8
-        },
-        {
-          "name": "transformMLDSA87GetKlass",
-          "offset": 616,
-          "size": 8
-        },
-        {
-          "name": "transformMLKEM512GetKlass",
-          "offset": 624,
-          "size": 8
-        },
-        {
-          "name": "transformMLKEM768GetKlass",
-          "offset": 632,
-          "size": 8
-        },
-        {
-          "name": "transformMLKEM1024GetKlass",
-          "offset": 640,
-          "size": 8
-        },
-        {
-          "name": "transformMd5GetKlass",
-          "offset": 648,
-          "size": 8
-        },
-        {
-          "name": "transformPbkdf2GetKlass",
-          "offset": 656,
-          "size": 8
-        },
-        {
-          "name": "transformRipemd160GetKlass",
-          "offset": 664,
-          "size": 8
-        },
-        {
-          "name": "transformRsaMd5GetKlass",
-          "offset": 672,
-          "size": 8
-        },
-        {
-          "name": "transformRsaRipemd160GetKlass",
-          "offset": 680,
-          "size": 8
-        },
-        {
-          "name": "transformRsaSha1GetKlass",
-          "offset": 688,
-          "size": 8
-        },
-        {
-          "name": "transformRsaSha224GetKlass",
-          "offset": 696,
-          "size": 8
-        },
-        {
-          "name": "transformRsaSha256GetKlass",
-          "offset": 704,
-          "size": 8
-        },
-        {
-          "name": "transformRsaSha384GetKlass",
-          "offset": 712,
-          "size": 8
-        },
-        {
-          "name": "transformRsaSha512GetKlass",
-          "offset": 720,
-          "size": 8
-        },
-        {
-          "name": "transformRsaPssSha1GetKlass",
-          "offset": 728,
-          "size": 8
-        },
-        {
-          "name": "transformRsaPssSha224GetKlass",
-          "offset": 736,
-          "size": 8
-        },
-        {
-          "name": "transformRsaPssSha256GetKlass",
-          "offset": 744,
-          "size": 8
-        },
-        {
-          "name": "transformRsaPssSha384GetKlass",
-          "offset": 752,
-          "size": 8
-        },
-        {
-          "name": "transformRsaPssSha512GetKlass",
-          "offset": 760,
-          "size": 8
-        },
-        {
-          "name": "transformRsaPssSha3_224GetKlass",
-          "offset": 768,
-          "size": 8
-        },
-        {
-          "name": "transformRsaPssSha3_256GetKlass",
-          "offset": 776,
-          "size": 8
-        },
-        {
-          "name": "transformRsaPssSha3_384GetKlass",
-          "offset": 784,
-          "size": 8
-        },
-        {
-          "name": "transformRsaPssSha3_512GetKlass",
-          "offset": 792,
-          "size": 8
-        },
-        {
-          "name": "transformRsaPkcs1GetKlass",
-          "offset": 800,
-          "size": 8
-        },
-        {
-          "name": "transformRsaOaepGetKlass",
-          "offset": 808,
-          "size": 8
-        },
-        {
-          "name": "transformRsaOaepEnc11GetKlass",
-          "offset": 816,
-          "size": 8
-        },
-        {
-          "name": "transformSLHDSA_SHA2_128fGetKlass",
-          "offset": 824,
-          "size": 8
-        },
-        {
-          "name": "transformSLHDSA_SHA2_128sGetKlass",
-          "offset": 832,
-          "size": 8
-        },
-        {
-          "name": "transformSLHDSA_SHA2_192fGetKlass",
-          "offset": 840,
-          "size": 8
-        },
-        {
-          "name": "transformSLHDSA_SHA2_192sGetKlass",
-          "offset": 848,
-          "size": 8
-        },
-        {
-          "name": "transformSLHDSA_SHA2_256fGetKlass",
-          "offset": 856,
-          "size": 8
-        },
-        {
-          "name": "transformSLHDSA_SHA2_256sGetKlass",
-          "offset": 864,
-          "size": 8
-        },
-        {
-          "name": "transformEdDSAEd25519GetKlass",
-          "offset": 872,
-          "size": 8
-        },
-        {
-          "name": "transformEdDSAEd25519ctxGetKlass",
-          "offset": 880,
-          "size": 8
-        },
-        {
-          "name": "transformEdDSAEd25519phGetKlass",
-          "offset": 888,
-          "size": 8
-        },
-        {
-          "name": "transformEdDSAEd448GetKlass",
-          "offset": 896,
-          "size": 8
-        },
-        {
-          "name": "transformEdDSAEd448phGetKlass",
-          "offset": 904,
-          "size": 8
-        },
-        {
-          "name": "transformSha1GetKlass",
-          "offset": 912,
-          "size": 8
-        },
-        {
-          "name": "transformSha224GetKlass",
-          "offset": 920,
-          "size": 8
-        },
-        {
-          "name": "transformSha256GetKlass",
-          "offset": 928,
-          "size": 8
-        },
-        {
-          "name": "transformSha384GetKlass",
-          "offset": 936,
-          "size": 8
-        },
-        {
-          "name": "transformSha512GetKlass",
-          "offset": 944,
-          "size": 8
-        },
-        {
-          "name": "transformSha3_224GetKlass",
-          "offset": 952,
-          "size": 8
-        },
-        {
-          "name": "transformSha3_256GetKlass",
-          "offset": 960,
-          "size": 8
-        },
-        {
-          "name": "transformSha3_384GetKlass",
-          "offset": 968,
-          "size": 8
-        },
-        {
-          "name": "transformSha3_512GetKlass",
-          "offset": 976,
-          "size": 8
-        },
-        {
-          "name": "transformX25519GetKlass",
-          "offset": 984,
-          "size": 8
-        },
-        {
-          "name": "transformX448GetKlass",
-          "offset": 992,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppInit",
-          "offset": 1000,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppShutdown",
-          "offset": 1008,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppDefaultKeysMngrInit",
-          "offset": 1016,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppDefaultKeysMngrAdoptKey",
-          "offset": 1024,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppDefaultKeysMngrVerifyKey",
-          "offset": 1032,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppDefaultKeysMngrLoad",
-          "offset": 1040,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppDefaultKeysMngrSave",
-          "offset": 1048,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppKeysMngrCertLoad",
-          "offset": 1056,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppKeysMngrCertLoadMemory",
-          "offset": 1064,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppKeysMngrCrlLoad",
-          "offset": 1072,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppKeysMngrCrlLoadAndVerify",
-          "offset": 1080,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppKeysMngrCrlLoadMemory",
-          "offset": 1088,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppKeyLoad",
-          "offset": 1096,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppKeyLoadEx",
-          "offset": 1104,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppKeyLoadMemory",
-          "offset": 1112,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppPkcs12Load",
-          "offset": 1120,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppPkcs12LoadMemory",
-          "offset": 1128,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppKeyCertLoad",
-          "offset": 1136,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppKeyCertLoadMemory",
-          "offset": 1144,
-          "size": 8
-        },
-        {
-          "name": "cryptoAppDefaultPwdCallback",
-          "offset": 1152,
-          "size": 8
-        }
-      ],
-      "name": "_xmlSecCryptoDLFunctions",
-      "only_in": "release",
-      "size": 1160
-    },
-    {
-      "align": 8,
-      "fields": [
-        {
           "name": "versionMajor",
           "offset": 0,
           "size": 4
@@ -15235,146 +14095,7 @@
         }
       ],
       "name": "_xmlSecCryptoDLFunctions",
-      "only_in": "master",
       "size": 1176
-    },
-    {
-      "align": 8,
-      "fields": [
-        {
-          "name": "userData",
-          "offset": 0,
-          "size": 8
-        },
-        {
-          "name": "flags",
-          "offset": 8,
-          "size": 4
-        },
-        {
-          "name": "flags2",
-          "offset": 12,
-          "size": 4
-        },
-        {
-          "name": "keyInfoReadCtx",
-          "offset": 16,
-          "size": 552
-        },
-        {
-          "name": "keyInfoWriteCtx",
-          "offset": 568,
-          "size": 552
-        },
-        {
-          "name": "transformCtx",
-          "offset": 1120,
-          "size": 152
-        },
-        {
-          "name": "enabledReferenceUris",
-          "offset": 1272,
-          "size": 4
-        },
-        {
-          "name": "enabledReferenceTransforms",
-          "offset": 1280,
-          "size": 8
-        },
-        {
-          "name": "referencePreExecuteCallback",
-          "offset": 1288,
-          "size": 8
-        },
-        {
-          "name": "defSignMethodId",
-          "offset": 1296,
-          "size": 8
-        },
-        {
-          "name": "defC14NMethodId",
-          "offset": 1304,
-          "size": 8
-        },
-        {
-          "name": "defDigestMethodId",
-          "offset": 1312,
-          "size": 8
-        },
-        {
-          "name": "signKey",
-          "offset": 1320,
-          "size": 8
-        },
-        {
-          "name": "operation",
-          "offset": 1328,
-          "size": 4
-        },
-        {
-          "name": "result",
-          "offset": 1336,
-          "size": 8
-        },
-        {
-          "name": "status",
-          "offset": 1344,
-          "size": 4
-        },
-        {
-          "name": "failureReason",
-          "offset": 1348,
-          "size": 4
-        },
-        {
-          "name": "signMethod",
-          "offset": 1352,
-          "size": 8
-        },
-        {
-          "name": "c14nMethod",
-          "offset": 1360,
-          "size": 8
-        },
-        {
-          "name": "preSignMemBufMethod",
-          "offset": 1368,
-          "size": 8
-        },
-        {
-          "name": "signValueNode",
-          "offset": 1376,
-          "size": 8
-        },
-        {
-          "name": "id",
-          "offset": 1384,
-          "size": 8
-        },
-        {
-          "name": "signedInfoReferences",
-          "offset": 1392,
-          "size": 40
-        },
-        {
-          "name": "manifestReferences",
-          "offset": 1432,
-          "size": 40
-        },
-        {
-          "name": "reserved0",
-          "offset": 1472,
-          "size": 8
-        },
-        {
-          "name": "reserved1",
-          "offset": 1480,
-          "size": 8
-        }
-      ],
-      "name": "_xmlSecDSigCtx",
-      "only_in": "release",
-      "size": 1488
     },
     {
       "align": 8,
@@ -15511,81 +14232,7 @@
         }
       ],
       "name": "_xmlSecDSigCtx",
-      "only_in": "master",
       "size": 1624
-    },
-    {
-      "align": 8,
-      "fields": [
-        {
-          "name": "userData",
-          "offset": 0,
-          "size": 8
-        },
-        {
-          "name": "dsigCtx",
-          "offset": 8,
-          "size": 8
-        },
-        {
-          "name": "origin",
-          "offset": 16,
-          "size": 4
-        },
-        {
-          "name": "transformCtx",
-          "offset": 24,
-          "size": 152
-        },
-        {
-          "name": "digestMethod",
-          "offset": 176,
-          "size": 8
-        },
-        {
-          "name": "result",
-          "offset": 184,
-          "size": 8
-        },
-        {
-          "name": "status",
-          "offset": 192,
-          "size": 4
-        },
-        {
-          "name": "preDigestMemBufMethod",
-          "offset": 200,
-          "size": 8
-        },
-        {
-          "name": "id",
-          "offset": 208,
-          "size": 8
-        },
-        {
-          "name": "uri",
-          "offset": 216,
-          "size": 8
-        },
-        {
-          "name": "type",
-          "offset": 224,
-          "size": 8
-        },
-        {
-          "name": "reserved0",
-          "offset": 232,
-          "size": 8
-        },
-        {
-          "name": "reserved1",
-          "offset": 240,
-          "size": 8
-        }
-      ],
-      "name": "_xmlSecDSigReferenceCtx",
-      "only_in": "release",
-      "size": 248
     },
     {
       "align": 8,
@@ -15657,151 +14304,7 @@
         }
       ],
       "name": "_xmlSecDSigReferenceCtx",
-      "only_in": "master",
       "size": 272
-    },
-    {
-      "align": 8,
-      "fields": [
-        {
-          "name": "userData",
-          "offset": 0,
-          "size": 8
-        },
-        {
-          "name": "flags",
-          "offset": 8,
-          "size": 4
-        },
-        {
-          "name": "flags2",
-          "offset": 12,
-          "size": 4
-        },
-        {
-          "name": "mode",
-          "offset": 16,
-          "size": 4
-        },
-        {
-          "name": "keyInfoReadCtx",
-          "offset": 24,
-          "size": 552
-        },
-        {
-          "name": "keyInfoWriteCtx",
-          "offset": 576,
-          "size": 552
-        },
-        {
-          "name": "transformCtx",
-          "offset": 1128,
-          "size": 152
-        },
-        {
-          "name": "defEncMethodId",
-          "offset": 1280,
-          "size": 8
-        },
-        {
-          "name": "encKey",
-          "offset": 1288,
-          "size": 8
-        },
-        {
-          "name": "operation",
-          "offset": 1296,
-          "size": 4
-        },
-        {
-          "name": "result",
-          "offset": 1304,
-          "size": 8
-        },
-        {
-          "name": "resultBase64Encoded",
-          "offset": 1312,
-          "size": 4
-        },
-        {
-          "name": "resultReplaced",
-          "offset": 1316,
-          "size": 4
-        },
-        {
-          "name": "encMethod",
-          "offset": 1320,
-          "size": 8
-        },
-        {
-          "name": "failureReason",
-          "offset": 1328,
-          "size": 4
-        },
-        {
-          "name": "id",
-          "offset": 1336,
-          "size": 8
-        },
-        {
-          "name": "type",
-          "offset": 1344,
-          "size": 8
-        },
-        {
-          "name": "mimeType",
-          "offset": 1352,
-          "size": 8
-        },
-        {
-          "name": "encoding",
-          "offset": 1360,
-          "size": 8
-        },
-        {
-          "name": "recipient",
-          "offset": 1368,
-          "size": 8
-        },
-        {
-          "name": "carriedKeyName",
-          "offset": 1376,
-          "size": 8
-        },
-        {
-          "name": "encDataNode",
-          "offset": 1384,
-          "size": 8
-        },
-        {
-          "name": "encMethodNode",
-          "offset": 1392,
-          "size": 8
-        },
-        {
-          "name": "keyInfoNode",
-          "offset": 1400,
-          "size": 8
-        },
-        {
-          "name": "cipherValueNode",
-          "offset": 1408,
-          "size": 8
-        },
-        {
-          "name": "replacedNodeList",
-          "offset": 1416,
-          "size": 8
-        },
-        {
-          "name": "reserved1",
-          "offset": 1424,
-          "size": 8
-        }
-      ],
-      "name": "_xmlSecEncCtx",
-      "only_in": "release",
-      "size": 1432
     },
     {
       "align": 8,
@@ -15943,7 +14446,6 @@
         }
       ],
       "name": "_xmlSecEncCtx",
-      "only_in": "master",
       "size": 1568
     },
     {
@@ -16074,124 +14576,6 @@
           "size": 8
         },
         {
-          "name": "deprecated0",
-          "offset": 104,
-          "size": 8
-        },
-        {
-          "name": "xmlRead",
-          "offset": 112,
-          "size": 8
-        },
-        {
-          "name": "xmlWrite",
-          "offset": 120,
-          "size": 8
-        },
-        {
-          "name": "binRead",
-          "offset": 128,
-          "size": 8
-        },
-        {
-          "name": "binWrite",
-          "offset": 136,
-          "size": 8
-        },
-        {
-          "name": "debugDump",
-          "offset": 144,
-          "size": 8
-        },
-        {
-          "name": "debugXmlDump",
-          "offset": 152,
-          "size": 8
-        },
-        {
-          "name": "reserved0",
-          "offset": 160,
-          "size": 8
-        },
-        {
-          "name": "reserved1",
-          "offset": 168,
-          "size": 8
-        }
-      ],
-      "name": "_xmlSecKeyDataKlass",
-      "only_in": "release",
-      "size": 176
-    },
-    {
-      "align": 8,
-      "fields": [
-        {
-          "name": "klassSize",
-          "offset": 0,
-          "size": 8
-        },
-        {
-          "name": "objSize",
-          "offset": 8,
-          "size": 8
-        },
-        {
-          "name": "name",
-          "offset": 16,
-          "size": 8
-        },
-        {
-          "name": "usage",
-          "offset": 24,
-          "size": 4
-        },
-        {
-          "name": "href",
-          "offset": 32,
-          "size": 8
-        },
-        {
-          "name": "dataNodeName",
-          "offset": 40,
-          "size": 8
-        },
-        {
-          "name": "dataNodeNs",
-          "offset": 48,
-          "size": 8
-        },
-        {
-          "name": "initialize",
-          "offset": 56,
-          "size": 8
-        },
-        {
-          "name": "duplicate",
-          "offset": 64,
-          "size": 8
-        },
-        {
-          "name": "finalize",
-          "offset": 72,
-          "size": 8
-        },
-        {
-          "name": "generate",
-          "offset": 80,
-          "size": 8
-        },
-        {
-          "name": "getType",
-          "offset": 88,
-          "size": 8
-        },
-        {
-          "name": "getSize",
-          "offset": 96,
-          "size": 8
-        },
-        {
           "name": "getIdentifier",
           "offset": 104,
           "size": 8
@@ -16238,7 +14622,6 @@
         }
       ],
       "name": "_xmlSecKeyDataKlass",
-      "only_in": "master",
       "size": 176
     },
     {
@@ -16430,131 +14813,7 @@
         }
       ],
       "name": "_xmlSecKeyInfoCtx",
-      "only_in": "master",
       "size": 608
-    },
-    {
-      "align": 8,
-      "fields": [
-        {
-          "name": "userData",
-          "offset": 0,
-          "size": 8
-        },
-        {
-          "name": "flags",
-          "offset": 8,
-          "size": 4
-        },
-        {
-          "name": "flags2",
-          "offset": 12,
-          "size": 4
-        },
-        {
-          "name": "keysMngr",
-          "offset": 16,
-          "size": 8
-        },
-        {
-          "name": "mode",
-          "offset": 24,
-          "size": 4
-        },
-        {
-          "name": "enabledKeyData",
-          "offset": 32,
-          "size": 40
-        },
-        {
-          "name": "base64LineSize",
-          "offset": 72,
-          "size": 4
-        },
-        {
-          "name": "retrievalMethodCtx",
-          "offset": 80,
-          "size": 152
-        },
-        {
-          "name": "maxRetrievalMethodLevel",
-          "offset": 232,
-          "size": 4
-        },
-        {
-          "name": "keyInfoReferenceCtx",
-          "offset": 240,
-          "size": 152
-        },
-        {
-          "name": "maxKeyInfoReferenceLevel",
-          "offset": 392,
-          "size": 4
-        },
-        {
-          "name": "encCtx",
-          "offset": 400,
-          "size": 8
-        },
-        {
-          "name": "maxEncryptedKeyLevel",
-          "offset": 408,
-          "size": 4
-        },
-        {
-          "name": "certsVerificationTime",
-          "offset": 416,
-          "size": 8
-        },
-        {
-          "name": "certsVerificationDepth",
-          "offset": 424,
-          "size": 4
-        },
-        {
-          "name": "deprecated0",
-          "offset": 432,
-          "size": 8
-        },
-        {
-          "name": "curRetrievalMethodLevel",
-          "offset": 440,
-          "size": 4
-        },
-        {
-          "name": "curKeyInfoReferenceLevel",
-          "offset": 444,
-          "size": 4
-        },
-        {
-          "name": "curEncryptedKeyLevel",
-          "offset": 448,
-          "size": 4
-        },
-        {
-          "name": "operation",
-          "offset": 452,
-          "size": 4
-        },
-        {
-          "name": "keyReq",
-          "offset": 456,
-          "size": 80
-        },
-        {
-          "name": "reserved0",
-          "offset": 536,
-          "size": 8
-        },
-        {
-          "name": "reserved1",
-          "offset": 544,
-          "size": 8
-        }
-      ],
-      "name": "_xmlSecKeyInfoCtx",
-      "only_in": "release",
-      "size": 552
     },
     {
       "align": 8,
@@ -16813,56 +15072,7 @@
         }
       ],
       "name": "_xmlSecNodeSet",
-      "only_in": "master",
       "size": 64
-    },
-    {
-      "align": 8,
-      "fields": [
-        {
-          "name": "nodes",
-          "offset": 0,
-          "size": 8
-        },
-        {
-          "name": "doc",
-          "offset": 8,
-          "size": 8
-        },
-        {
-          "name": "destroyDoc",
-          "offset": 16,
-          "size": 4
-        },
-        {
-          "name": "type",
-          "offset": 20,
-          "size": 4
-        },
-        {
-          "name": "op",
-          "offset": 24,
-          "size": 4
-        },
-        {
-          "name": "next",
-          "offset": 32,
-          "size": 8
-        },
-        {
-          "name": "prev",
-          "offset": 40,
-          "size": 8
-        },
-        {
-          "name": "reserved",
-          "offset": 48,
-          "size": 8
-        }
-      ],
-      "name": "_xmlSecNodeSet",
-      "only_in": "release",
-      "size": 56
     },
     {
       "align": 8,
@@ -17047,168 +15257,6 @@
         }
       ],
       "name": "_xmlSecTransform",
-      "only_in": "master",
-      "size": 152
-    },
-    {
-      "align": 8,
-      "fields": [
-        {
-          "name": "id",
-          "offset": 0,
-          "size": 8
-        },
-        {
-          "name": "operation",
-          "offset": 8,
-          "size": 4
-        },
-        {
-          "name": "status",
-          "offset": 12,
-          "size": 4
-        },
-        {
-          "name": "hereNode",
-          "offset": 16,
-          "size": 8
-        },
-        {
-          "name": "next",
-          "offset": 24,
-          "size": 8
-        },
-        {
-          "name": "prev",
-          "offset": 32,
-          "size": 8
-        },
-        {
-          "name": "inBuf",
-          "offset": 40,
-          "size": 32
-        },
-        {
-          "name": "outBuf",
-          "offset": 72,
-          "size": 32
-        },
-        {
-          "name": "inNodes",
-          "offset": 104,
-          "size": 8
-        },
-        {
-          "name": "outNodes",
-          "offset": 112,
-          "size": 8
-        },
-        {
-          "name": "expectedOutputSize",
-          "offset": 120,
-          "size": 8
-        },
-        {
-          "name": "flags",
-          "offset": 128,
-          "size": 8
-        },
-        {
-          "name": "reserved0",
-          "offset": 136,
-          "size": 8
-        }
-      ],
-      "name": "_xmlSecTransform",
-      "only_in": "release",
-      "size": 144
-    },
-    {
-      "align": 8,
-      "fields": [
-        {
-          "name": "userData",
-          "offset": 0,
-          "size": 8
-        },
-        {
-          "name": "flags",
-          "offset": 8,
-          "size": 4
-        },
-        {
-          "name": "maxDepth",
-          "offset": 12,
-          "size": 4
-        },
-        {
-          "name": "binaryChunkSize",
-          "offset": 16,
-          "size": 8
-        },
-        {
-          "name": "enabledUris",
-          "offset": 24,
-          "size": 4
-        },
-        {
-          "name": "enabledTransforms",
-          "offset": 32,
-          "size": 40
-        },
-        {
-          "name": "preExecCallback",
-          "offset": 72,
-          "size": 8
-        },
-        {
-          "name": "parentKeyInfoCtx",
-          "offset": 80,
-          "size": 8
-        },
-        {
-          "name": "result",
-          "offset": 88,
-          "size": 8
-        },
-        {
-          "name": "status",
-          "offset": 96,
-          "size": 4
-        },
-        {
-          "name": "uri",
-          "offset": 104,
-          "size": 8
-        },
-        {
-          "name": "xptrExpr",
-          "offset": 112,
-          "size": 8
-        },
-        {
-          "name": "first",
-          "offset": 120,
-          "size": 8
-        },
-        {
-          "name": "last",
-          "offset": 128,
-          "size": 8
-        },
-        {
-          "name": "extraKeyData",
-          "offset": 136,
-          "size": 8
-        },
-        {
-          "name": "reserved0",
-          "offset": 144,
-          "size": 8
-        }
-      ],
-      "name": "_xmlSecTransformCtx",
-      "only_in": "release",
       "size": 152
     },
     {
@@ -17311,7 +15359,6 @@
         }
       ],
       "name": "_xmlSecTransformCtx",
-      "only_in": "master",
       "size": 176
     },
     {
@@ -17460,7 +15507,7 @@
   "upstream": {
     "master": "1.3.14",
     "project": "libxmlsec1",
-    "release": "1.3.13",
+    "release": "1.3.14",
     "repository": "https://github.com/lsh123/xmlsec"
   }
 }

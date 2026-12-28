@@ -118,13 +118,8 @@ int main(void) {
     uri(doc, "#xpointer(//t:sub)", 0);
     uri(doc, "#xpointer(//t:nothing)", 0);
     uri(doc, "#absent", 0);
-    /* No XML Name holds '%', so master refuses a bare name with one; the
-     * release takes it and selects nothing. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* No XML Name holds '%', so a bare name with one is refused. */
     uri(doc, "#k%27", 0);
-    XS_MASTER_END();
-#endif
     uri(doc, "#k", XMLSEC_TRANSFORMCTX_FLAGS_USE_VISA3D_HACK);
     uri(doc, "#missing", XMLSEC_TRANSFORMCTX_FLAGS_USE_VISA3D_HACK);
 

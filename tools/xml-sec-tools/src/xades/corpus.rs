@@ -476,7 +476,7 @@ pub(crate) fn which(program: &std::ffi::OsStr) -> Option<PathBuf> {
 }
 
 /// Whether `version`, as `xmlsec1 --version` prints it, names the OpenSSL
-/// build of libxmlsec1 1.3.13 or later.
+/// build of libxmlsec1 1.3.14 or later.
 pub(crate) fn oracle_version_supported(version: &str) -> bool {
     let Some(number) = version
         .strip_prefix("xmlsec1 ")
@@ -485,7 +485,7 @@ pub(crate) fn oracle_version_supported(version: &str) -> bool {
         return false;
     };
     let parts: Option<Vec<u32>> = number.split('.').map(|part| part.parse().ok()).collect();
-    matches!(parts.as_deref(), Some(&[major, minor, patch]) if (major, minor, patch) >= (1, 3, 13))
+    matches!(parts.as_deref(), Some(&[major, minor, patch]) if (major, minor, patch) >= (1, 3, 14))
 }
 
 fn text(data: &[u8]) -> String {
@@ -501,11 +501,11 @@ fn versions(corpus: &Corpus, results: &Path) -> Result<Map<String, Value>, Strin
     }
     let oracle_version = text(&oracle.stdout).trim().to_owned();
     // The byte-dump parser reads the debug output of the OpenSSL build of
-    // libxmlsec1 1.3.13 (the newest release, the required gate) and later
-    // (master); a format it cannot read fails the case that dumps it.
+    // libxmlsec1 1.3.14 (the newest release, the required gate) and later; a
+    // format it cannot read fails the case that dumps it.
     if !oracle_version_supported(&oracle_version) {
         return Err(format!(
-            "byte-dump parser requires native xmlsec1 1.3.13 or later (openssl), got: {oracle_version}"
+            "byte-dump parser requires native xmlsec1 1.3.14 or later (openssl), got: {oracle_version}"
         ));
     }
     let commit = corpus.command(&line(&[&"git", &"rev-parse", &"HEAD"]), &log("commit"))?;
