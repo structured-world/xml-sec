@@ -1706,10 +1706,12 @@ impl XmlDocument {
     /// [`XmlDocumentError::ForeignIdentity`] or
     /// [`XmlDocumentError::StaleIdentity`] as for [`Self::carry`],
     /// [`XmlDocumentError::MissingNode`] when `parent` is not an element with
-    /// an end tag, [`XmlDocumentError::InvalidReplacement`] when the change is
-    /// anything else, and
-    /// [`XmlDocumentError::TreeBackedSerialization`] for a tree-backed
-    /// document, which keeps no starting serialization to compare.
+    /// an end tag, and [`XmlDocumentError::InvalidReplacement`] when the change
+    /// is anything else.
+    #[cfg_attr(
+        feature = "external-tree",
+        doc = "[`XmlDocumentError::TreeBackedSerialization`] for a tree-backed document, which keeps no starting serialization to compare."
+    )]
     #[cfg(feature = "xmldsig-sign")]
     pub fn appended_child(&self, parent: NodeIdentity) -> Result<NodeIdentity, XmlDocumentError> {
         if parent.document != self.identity {

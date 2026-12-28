@@ -41,7 +41,11 @@ pub(crate) struct Stores<'s> {
 }
 
 impl<'s> Stores<'s> {
-    pub(crate) fn of(storage: DecryptionStorage<'s>, resources: &ResourcePolicy) -> Self {
+    /// Drops what the stores held, so the quota counts all that is in them.
+    pub(crate) fn emptied(
+        storage: DecryptionStorage<'s>,
+        resources: &ResourcePolicy,
+    ) -> Result<Self, StreamingError> {
         let DecryptionStorage {
             ciphertext,
             plaintext,
@@ -51,16 +55,19 @@ impl<'s> Stores<'s> {
             maximum: resources.max_decryption_storage_bytes,
             held: Cell::new([0; 3]),
         });
-        let store = |storage, share| Store {
-            storage,
-            quota: Rc::clone(&quota),
-            share,
+        let store = |storage: &'s mut dyn DecryptionStore, share| {
+            storage.clear().map_err(StreamingError::Storage)?;
+            Ok::<_, StreamingError>(Store {
+                storage,
+                quota: Rc::clone(&quota),
+                share,
+            })
         };
-        Self {
-            ciphertext: store(ciphertext, 0),
-            plaintext: store(plaintext, 1),
-            rest: store(rest, 2),
-        }
+        Ok(Self {
+            ciphertext: store(ciphertext, 0)?,
+            plaintext: store(plaintext, 1)?,
+            rest: store(rest, 2)?,
+        })
     }
 }
 

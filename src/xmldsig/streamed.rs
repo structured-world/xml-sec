@@ -112,6 +112,7 @@ pub enum NotStreamable {
     /// The provider does not support
     /// [`ProviderCapability::IncrementalEncryption`](crate::provider::ProviderCapability::IncrementalEncryption)
     /// with the content encryption method.
+    #[cfg(feature = "xmlenc")]
     #[error("the cryptographic provider {provider} encrypts with {algorithm} at once only")]
     Encryption {
         /// The name of the provider.
@@ -122,6 +123,7 @@ pub enum NotStreamable {
     /// The provider does not support
     /// [`ProviderCapability::IncrementalDecryption`](crate::provider::ProviderCapability::IncrementalDecryption)
     /// with the content encryption method, and the ciphertext is in storage.
+    #[cfg(feature = "xmlenc")]
     #[error("the cryptographic provider {provider} decrypts {algorithm} at once only")]
     Decryption {
         /// The name of the provider.
@@ -160,6 +162,7 @@ pub enum NotStreamable {
     },
     /// A `CipherReference` selects a part of the document, or a transform of
     /// it needs the document's tree.
+    #[cfg(feature = "xmlenc")]
     #[error("the CipherReference {uri} needs the document's tree")]
     CipherReference {
         /// The reference as written.

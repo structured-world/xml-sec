@@ -39,7 +39,7 @@ pub(super) fn decrypt<'s>(
     let mut ciphertext = CipherValue::held(resources.max_streamed_prefix_bytes);
     let mut workspace = None;
     if let Some(storage) = storage {
-        let stores = Stores::of(storage, resources);
+        let stores = Stores::emptied(storage, resources)?;
         let writer = |store| RecordWriter::begin(store, ctx.provider, operation.work());
         ciphertext = CipherValue::stored(
             writer(stores.ciphertext)?,
@@ -244,6 +244,10 @@ impl ContentAcceptance for Replacement<'_, '_> {
     }
 }
 
+/// How many bytes of a plaintext in memory are encoded at once. More than one
+/// character takes.
+const ENCODED_AT_ONCE: usize = 32 * 1024;
+
 /// Gives out an accepted plaintext as the document encodes it.
 struct Release<'r, 's> {
     operation: &'r Operation<'s>,
@@ -285,7 +289,17 @@ impl Release<'_, '_> {
         match (&self.plaintext, &mut self.workspace) {
             (Accepted::Whole(plaintext), _) => {
                 work.charge(plaintext.len())?;
-                put(&self.decoder.encode(plaintext))
+                if self.units == Units::Utf8 {
+                    return put(plaintext.as_bytes());
+                }
+                // Another encoding of all of it is never in memory at once.
+                let mut rest = plaintext.as_str();
+                while !rest.is_empty() {
+                    let (piece, after) = rest.split_at(rest.floor_char_boundary(ENCODED_AT_ONCE));
+                    put(&self.decoder.encode(piece))?;
+                    rest = after;
+                }
+                Ok(())
             }
             (Accepted::Stored(sealed, _), Some(workspace)) => {
                 let mut octets = sealed.reading(workspace.within());

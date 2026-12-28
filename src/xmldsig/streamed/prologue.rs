@@ -64,7 +64,24 @@ impl MetIds {
         }
     }
 
-    pub(crate) fn add(&mut self, id: &str, inside: bool) {
+    /// Takes the IDs of one more element, which may repeat its own ID in
+    /// several attributes.
+    pub(crate) fn add<'e>(&mut self, mut ids: impl Iterator<Item = &'e str>, inside: bool) {
+        let Some(first) = ids.next() else {
+            return;
+        };
+        let Some(second) = ids.next() else {
+            return self.add_one(first, inside);
+        };
+        let mut several: Vec<&str> = [first, second].into_iter().chain(ids).collect();
+        several.sort_unstable();
+        several.dedup();
+        for id in several {
+            self.add_one(id, inside);
+        }
+    }
+
+    fn add_one(&mut self, id: &str, inside: bool) {
         if let Some(met) = self.ids.get_mut(id) {
             met.times = met.times.next();
             met.inside = inside;
@@ -271,14 +288,7 @@ impl Scan<'_> {
             });
         }
         let inside = self.signature.is_some();
-        let mut earlier: Vec<&str> = Vec::new();
-        for id in ids(element, self.registrations) {
-            // An element may repeat its own ID in several attributes.
-            if !earlier.contains(&id) {
-                self.ids.add(id, inside);
-                earlier.push(id);
-            }
-        }
+        self.ids.add(ids(element, self.registrations), inside);
         Ok(())
     }
 

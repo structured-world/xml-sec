@@ -41,7 +41,8 @@ impl DecryptionStore for std::io::Cursor<alloc::vec::Vec<u8>> {
 /// What one decryption keeps outside memory, and where.
 ///
 /// Each store belongs to the operation while it runs, and three different ones
-/// are needed. What is left in them afterwards cannot be read by anyone.
+/// are needed. All of them are emptied before anything is written. What is left
+/// in them afterwards cannot be read by anyone.
 /// [`ResourcePolicy::max_decryption_storage_bytes`](crate::policy::ResourcePolicy::max_decryption_storage_bytes)
 /// bounds what they hold together.
 pub struct DecryptionStorage<'s> {

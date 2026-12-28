@@ -285,8 +285,8 @@ ways to output the document and the second reading of a source are those of
 - `DecryptContext::decrypt_streamed_with_storage` keeps the ciphertext, the plaintext and what
   follows them in three stores of the caller, such as temporary files, so none of them has to fit in
   memory. The stores need no protection: what they get is encrypted and authenticated with keys that
-  exist for this operation only, and `max_decryption_storage_bytes` of the policy limits it. The
-  release stays all or nothing: nothing is written to the output before the ciphertext was
+  exist for this operation only, and `max_decryption_storage_bytes` of the policy limits it. What
+  they held before is dropped first. The release stays all or nothing: nothing is written to the output before the ciphertext was
   authenticated, the plaintext accepted as XML and the limits of the policy found to suffice for
   writing it. A store that changes or fails after that ends the operation like a failing sink. The
   provider has to support `ProviderCapability::IncrementalDecryption`, and an opaque

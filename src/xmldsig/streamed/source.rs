@@ -7,7 +7,7 @@ pub type SourceError = Box<dyn core::error::Error + Send + Sync>;
 
 /// Supplies the bytes of one document in order.
 ///
-/// With the `std` feature every [`std::io::Read`] is one.
+/// With the `std` feature every `std::io::Read` is one.
 pub trait DocumentSource {
     /// Writes the bytes that come next to the start of `buffer` and returns
     /// how many there are; none are left when it returns 0.
@@ -19,7 +19,7 @@ pub trait DocumentSource {
 
 /// A source that can supply its document again.
 ///
-/// With the `std` feature every [`std::io::Read`] with [`std::io::Seek`] is
+/// With the `std` feature every `std::io::Read` with `std::io::Seek` is
 /// one; its document starts at offset 0.
 pub trait RereadableSource: DocumentSource {
     /// Goes back to the first byte of the document.

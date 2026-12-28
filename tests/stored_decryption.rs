@@ -341,6 +341,43 @@ fn the_stores_are_limited() {
     }
 }
 
+/// What a store held before counts for nothing: it is dropped before anything
+/// is written, also from the stores that the operation then does not need.
+#[test]
+fn the_stores_lose_what_they_held() {
+    let key = SymmetricKeyDecryptor::new(KEY);
+    let xml = document("<x/>");
+    let decrypted = |maximum| {
+        let mut disks = Disks::new();
+        for disk in [&mut disks.ciphertext, &mut disks.plaintext, &mut disks.rest] {
+            disk.bytes = Cursor::new(vec![b'x'; LONG]);
+        }
+        let mut policy = DecryptionPolicy::default();
+        policy.resources.max_decryption_storage_bytes = maximum;
+        let outcome = DecryptContext::new(&key)
+            .policy(policy)
+            .xml_backend(XmlBackend::Xmloxide)
+            .decrypt_streamed_with_storage(
+                StreamedInput::Once(&mut xml.as_bytes()),
+                Select::Only,
+                StreamedOutput::Edit,
+                disks.lend(),
+            );
+        let kept = [&disks.ciphertext, &disks.plaintext, &disks.rest]
+            .map(|disk| disk.bytes.get_ref().len());
+        (outcome, kept)
+    };
+    let (ciphertext, plaintext) = (4 + 12 + 16 + 16, 4 + 16);
+    let (outcome, kept) = decrypted(ciphertext + plaintext);
+    let edit = outcome.expect("the stores have room").edit;
+    assert_eq!(edit.expect("nothing is written").replacement, b"<x/>");
+    assert_eq!(kept, [ciphertext, plaintext, 0]);
+    // The plaintext is never written.
+    let (outcome, kept) = decrypted(ciphertext - 1);
+    outcome.expect_err("the ciphertext does not fit");
+    assert_eq!(kept, [0; 3]);
+}
+
 /// A small tail and an element longer than what may be held of the document
 /// need storage, which lets neither count toward that limit.
 #[test]
@@ -550,6 +587,52 @@ fn an_edit_is_limited_as_the_document_encodes_it() {
                 ),
                 "{error:?}"
             );
+        }
+    }
+}
+
+/// A plaintext that the document encodes in another way is encoded in pieces,
+/// so no second copy of all of it is made for a sink.
+#[test]
+fn a_plaintext_is_encoded_in_pieces() {
+    #[derive(Default)]
+    struct Pieces {
+        bytes: Vec<u8>,
+        longest: usize,
+    }
+    impl DocumentSink for Pieces {
+        fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), SinkError> {
+            self.longest = self.longest.max(bytes.len());
+            self.bytes.extend_from_slice(bytes);
+            Ok(())
+        }
+    }
+    let key = SymmetricKeyDecryptor::new(KEY);
+    let plaintext = content();
+    let utf16 = |xml: &str, unit: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        std::iter::once(0xfeff)
+            .chain(xml.encode_utf16())
+            .flat_map(unit)
+            .collect()
+    };
+    for unit in [u16::to_le_bytes, u16::to_be_bytes] {
+        let source = utf16(&document(&plaintext), unit);
+        let decrypted = utf16(&format!("<a><b/>{plaintext}<c>after</c></a>"), unit);
+        for stored in [false, true] {
+            let context = DecryptContext::new(&key).xml_backend(XmlBackend::Xmloxide);
+            let mut source = source.as_slice();
+            let input = StreamedInput::Once(&mut source);
+            let mut sink = Pieces::default();
+            let output = StreamedOutput::Observed(&mut sink);
+            if stored {
+                let mut disks = Disks::new();
+                context.decrypt_streamed_with_storage(input, Select::Only, output, disks.lend())
+            } else {
+                context.decrypt_streamed(input, Select::Only, output)
+            }
+            .expect("the document decrypts");
+            assert!(sink.bytes == decrypted, "stored: {stored}");
+            assert!(sink.longest <= 64 * 1024, "{} at once", sink.longest);
         }
     }
 }

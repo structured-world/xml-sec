@@ -184,16 +184,11 @@ impl<'a> SmallDocument<'a> {
                 needed: false,
             });
         }
-        let own = || ids(&element, self.registrations);
-        for (index, id) in own().enumerate() {
-            // An element may repeat its own ID in several attributes.
-            if !own().take(index).any(|earlier| earlier == id) {
-                self.ids.add(id, false);
-            }
-        }
+        self.ids.add(ids(&element, self.registrations), false);
         if let Some(held) = &mut self.held {
             let first = self.named.len();
-            self.named.extend(own().map(String::from));
+            let own = ids(&element, self.registrations).map(String::from);
+            self.named.extend(own);
             held.needed |= data || self.named.len() > first || binds_key(&element);
         }
         let start = self.text.len();

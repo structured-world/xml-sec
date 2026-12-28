@@ -200,7 +200,7 @@ fn the_stores_share_a_limit() {
         max_decryption_storage_bytes: full,
         ..Default::default()
     };
-    let mut stores = Stores::of(storage, &resources);
+    let mut stores = Stores::emptied(storage, &resources).expect("the stores work");
     let write = |store: Store<'_>, length: usize| {
         let mut writer = RecordWriter::begin(store, default_provider(), &work)?;
         writer.push(&content(length))?;
