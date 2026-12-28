@@ -18,7 +18,11 @@ mod output;
 pub(crate) mod part;
 #[cfg(feature = "xml-backend-xmloxide")]
 pub(crate) mod prologue;
+#[cfg(all(feature = "xmlenc", feature = "xml-backend-xmloxide"))]
+pub(crate) mod record;
 mod source;
+#[cfg(feature = "xmlenc")]
+pub(crate) mod storage;
 #[cfg(feature = "xml-backend-xmloxide")]
 pub(crate) mod walk;
 
@@ -105,6 +109,26 @@ pub enum NotStreamable {
     /// [`ProviderCapability::ConcurrentDigests`](crate::provider::ProviderCapability::ConcurrentDigests).
     #[error("the cryptographic provider {0} computes one digest at a time")]
     Provider(&'static str),
+    /// The provider does not support
+    /// [`ProviderCapability::IncrementalEncryption`](crate::provider::ProviderCapability::IncrementalEncryption)
+    /// with the content encryption method.
+    #[error("the cryptographic provider {provider} encrypts with {algorithm} at once only")]
+    Encryption {
+        /// The name of the provider.
+        provider: &'static str,
+        /// The URI of the method.
+        algorithm: &'static str,
+    },
+    /// The provider does not support
+    /// [`ProviderCapability::IncrementalDecryption`](crate::provider::ProviderCapability::IncrementalDecryption)
+    /// with the content encryption method, and the ciphertext is in storage.
+    #[error("the cryptographic provider {provider} decrypts {algorithm} at once only")]
+    Decryption {
+        /// The name of the provider.
+        provider: &'static str,
+        /// The URI of the method.
+        algorithm: &'static str,
+    },
     /// Only UTF-8 and UTF-16 are decoded in pieces.
     #[error("the encoding {0} is decoded for whole documents only")]
     Encoding(&'static str),
@@ -126,9 +150,18 @@ pub enum NotStreamable {
     /// create holds one.
     #[error("a Manifest is present whose References may have to be processed")]
     Manifest,
-    /// `KeyInfo` refers to key material outside the signature.
-    #[error("KeyInfo refers to an element outside the signature: {uri}")]
+    /// `KeyInfo` refers to key material in a part of the document that is not
+    /// held: outside the signature, or outside the encrypted data and the
+    /// encrypted keys, or through transforms.
+    #[error("KeyInfo refers to a part of the document that is not held: {uri}")]
     KeyReference {
+        /// The reference as written.
+        uri: String,
+    },
+    /// A `CipherReference` selects a part of the document, or a transform of
+    /// it needs the document's tree.
+    #[error("the CipherReference {uri} needs the document's tree")]
+    CipherReference {
         /// The reference as written.
         uri: String,
     },

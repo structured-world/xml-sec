@@ -364,7 +364,7 @@ fn streaming_settings_compose_restrictively() {
     let old = effective(&config(""), "team");
     let next = effective(
         &config(
-            "[profiles.team.verification.xml]\nstreaming_source_replay='AllowOnce'\n[profiles.team.verification.resources]\nmax_streamed_document_bytes=5\nmax_streaming_work_bytes=4\nmax_streamed_markup_bytes=3\nmax_streamed_prefix_bytes=2\nmax_streamed_element_bytes=1",
+            "[profiles.team.verification.xml]\nstreaming_source_replay='AllowOnce'\n[profiles.team.verification.resources]\nmax_streamed_document_bytes=6\nmax_streaming_work_bytes=5\nmax_streamed_markup_bytes=4\nmax_streamed_prefix_bytes=3\nmax_streamed_element_bytes=2\nmax_decryption_storage_bytes=1",
         ),
         "team",
     );
@@ -381,15 +381,16 @@ fn streaming_settings_compose_restrictively() {
             limits.max_streamed_markup_bytes,
             limits.max_streamed_prefix_bytes,
             limits.max_streamed_element_bytes,
+            limits.max_decryption_storage_bytes,
         ],
-        [5, 4, 3, 2, 1]
+        [6, 5, 4, 3, 2, 1]
     );
     let changes = old.diff(&next);
-    assert_eq!(changes.len(), 5, "{changes:?}");
+    assert_eq!(changes.len(), 6, "{changes:?}");
     assert!(
-        changes
-            .iter()
-            .all(|c| c.direction == Direction::Restrictive && c.field.contains(".max_stream")),
+        changes.iter().all(|c| c.direction == Direction::Restrictive
+            && (c.field.contains(".max_stream")
+                || c.field.contains(".max_decryption_storage_bytes"))),
         "{changes:?}"
     );
     let output = next.to_toml().unwrap();

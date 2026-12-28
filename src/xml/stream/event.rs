@@ -93,10 +93,23 @@ pub(crate) trait Characters {
         Ok(())
     }
 
-    /// Takes note that the document is changed at its byte `place`, which was
-    /// not passed yet.
+    /// Takes note that the bytes of the document from `place`, which was not
+    /// passed yet, are replaced.
     #[cfg(feature = "xmldsig-sign")]
-    fn keep_from(&mut self, _place: u64) -> Result<(), Self::Error> {
+    fn replaced_from(&mut self, _place: u64) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Takes note that the operation holds `bytes` more of what is replaced.
+    #[cfg(feature = "xmlenc")]
+    fn holds_replaced(&mut self, _bytes: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Takes note that the replaced bytes end at `end`, which was not passed
+    /// yet.
+    #[cfg(feature = "xmldsig-sign")]
+    fn replaced_to(&mut self, _end: u64) -> Result<(), Self::Error> {
         Ok(())
     }
 }

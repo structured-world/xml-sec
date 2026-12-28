@@ -25,6 +25,8 @@ use super::{
     has_single_element_with_boundary_trivia, map_document_error,
 };
 
+pub(super) mod streamed;
+
 const XML_WHITESPACE: &[char] = &[' ', '\t', '\n', '\r'];
 
 /// Validate an RSA recipient key against the compiled encryption policy.
@@ -235,6 +237,14 @@ impl GeneratedEncryption {
     }
 }
 
+/// What an `EncryptedData` carries of its keys, and the content key.
+struct PreparedKeys<'a> {
+    content_key: OperationContentKey<'a>,
+    encrypted_keys: Vec<WrappedKey>,
+    encapsulated_ciphertext: Option<Vec<u8>>,
+    derivation_xml: Option<String>,
+}
+
 struct EncryptionPlanNodes {
     document: OperationNodeId,
     keys: Vec<OperationNodeId>,
@@ -255,6 +265,15 @@ impl EncryptionOperationBudgets {
             key_establishment: std::cell::RefCell::default(),
         }
     }
+
+    /// Charges the parsing of generated markup to `total` as well.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    fn streaming(self, total: &crate::document::StreamingWork) -> Self {
+        Self {
+            xml_parse: self.xml_parse.within_streaming(total.clone()),
+            ..self
+        }
+    }
 }
 
 /// One encryption operation, sharing its policy snapshot.
@@ -265,12 +284,12 @@ fn compile_encryption_plan(
     operation: &mut EncryptionExecution,
     key_count: usize,
     mutation: bool,
-    input_resource: OperationResourceIdentity,
+    input_resource: Option<OperationResourceIdentity>,
 ) -> Result<EncryptionPlanNodes, XmlEncError> {
     let document = operation.add_node(
         OperationNodeKind::Document,
         OperationStage::Parse,
-        Some(input_resource),
+        input_resource,
     );
     let mut keys = Vec::with_capacity(key_count.max(1));
     for index in 0..key_count.max(1) {
@@ -928,28 +947,100 @@ impl BoundEncryption<'_> {
         Ok((content_key, None))
     }
 
-    /// Encrypt `plaintext`, drawing a ChaCha20-Poly1305 nonce into
-    /// `generated_nonce` when the parameters leave it to the encryptor.
-    fn encrypt_with_content_key(
+    /// A ChaCha20-Poly1305 nonce, when the parameters leave it to the encryptor.
+    fn generated_nonce(&self) -> Result<Option<[u8; 12]>, XmlEncError> {
+        if self
+            .chacha
+            .as_ref()
+            .is_none_or(|parameters| parameters.nonce.is_some())
+        {
+            return Ok(None);
+        }
+        self.provider
+            .require_capability(crate::provider::ProviderCapability::Random)?;
+        let mut nonce = [0; 12];
+        self.provider.fill_random(&mut nonce)?;
+        Ok(Some(nonce))
+    }
+
+    /// The cipher parameters, with the nonce that was generated for them.
+    fn cipher_parameters<'n>(
+        &'n self,
+        generated_nonce: Option<&'n [u8; 12]>,
+    ) -> Option<super::ChaChaParametersRef<'n>> {
+        self.chacha.as_ref().map(|parameters| {
+            let mut parameters = parameters.borrowed();
+            parameters.nonce = parameters.nonce.or(generated_nonce);
+            parameters
+        })
+    }
+
+    /// Establish and wrap the keys, which takes everything but the plaintext.
+    /// `input` identifies a plaintext that is there as a whole.
+    fn prepare_keys(
         &self,
-        key: &[u8],
-        plaintext: &[u8],
-        generated_nonce: &mut [u8; 12],
-    ) -> Result<Vec<u8>, XmlEncError> {
-        let parameters = match self.chacha.as_ref() {
-            Some(parameters) => {
-                let mut parameters = parameters.borrowed();
-                if parameters.nonce.is_none() {
-                    self.provider
-                        .require_capability(crate::provider::ProviderCapability::Random)?;
-                    self.provider.fill_random(generated_nonce)?;
-                    parameters.nonce = Some(generated_nonce);
-                }
-                Some(parameters)
-            }
-            None => None,
+        operation: &EncryptionExecution,
+        plan: &EncryptionPlanNodes,
+        input: Option<&OperationResourceIdentity>,
+    ) -> Result<PreparedKeys<'_>, XmlEncError> {
+        let derivation = || match &self.direct_key {
+            Some(
+                DirectEncryptionKey::Derived { method, .. }
+                | DirectEncryptionKey::Agreement { method, .. },
+            ) => method.to_xml(&operation.policy().resources).map(Some),
+            _ => Ok(None),
         };
-        encrypt_content(self.provider, self.algorithm, key, plaintext, parameters)
+        let derivation_xml = match input {
+            Some(input) => operation.run_with_resource(plan.document, input, derivation),
+            None => operation.run(plan.document, derivation),
+        }?;
+        operation.run_batch(&plan.keys, || {
+            let (content_key, encapsulated_ciphertext) = self.establish_content_key(operation)?;
+            let encrypted_keys = self
+                .recipients
+                .iter()
+                .map(|recipient| wrap_content_key(self.provider, recipient, content_key.as_ref()))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(PreparedKeys {
+                content_key,
+                encrypted_keys,
+                encapsulated_ciphertext,
+                derivation_xml,
+            })
+        })
+    }
+
+    /// Serialize the `EncryptedData` around `ciphertext`.
+    fn render(
+        &self,
+        keys: &PreparedKeys<'_>,
+        generated_nonce: Option<&[u8; 12]>,
+        encrypted_type: Option<&EncryptedDataType>,
+        ciphertext: &[u8],
+    ) -> Result<String, XmlEncError> {
+        render_encrypted_data(
+            &EncryptionXml {
+                encapsulation: match (&self.direct_key, keys.encapsulated_ciphertext.as_deref()) {
+                    (Some(DirectEncryptionKey::Encapsulation(key)), Some(ciphertext)) => {
+                        Some((key.algorithm(), ciphertext))
+                    }
+                    _ => None,
+                },
+                algorithm: self.algorithm,
+                chacha: self.cipher_parameters(generated_nonce),
+                encrypted_type,
+                id: self.id.as_deref(),
+                direct_key_name: self.direct_key_name.as_deref(),
+                derivation_xml: keys.derivation_xml.as_deref(),
+                agreement_algorithm: match &self.direct_key {
+                    Some(DirectEncryptionKey::Agreement { algorithm, .. }) => Some(*algorithm),
+                    _ => None,
+                },
+                encrypted_keys: &keys.encrypted_keys,
+                ciphertext,
+            },
+            self.policy.resources.max_xml_document_bytes,
+        )
     }
 
     /// Record the methods [`Self::validate_configuration_with_policy`] permitted:
@@ -983,7 +1074,7 @@ impl BoundEncryption<'_> {
         // node per recipient. The compiled graph then gates all accepted work.
         validate_plaintext_len(
             plaintext.len(),
-            operation.policy().resources.max_encryption_plaintext_bytes,
+            operation.policy().resources.max_resident_plaintext_bytes(),
         )?;
         self.validate_configuration_with_policy(operation.policy())?;
         self.record_configuration(operation);
@@ -992,67 +1083,25 @@ impl BoundEncryption<'_> {
             operation,
             self.recipients.len() + usize::from(self.direct_key.is_some()),
             mutates_document,
-            input_resource.clone(),
+            Some(input_resource.clone()),
         )?;
         // `plaintext` is immutably borrowed for this call, so the fingerprint
         // computed after preflight remains the exact observed input identity.
-        let derivation_xml = operation.run_with_resource(plan.document, &input_resource, || {
-            match &self.direct_key {
-                Some(
-                    DirectEncryptionKey::Derived { method, .. }
-                    | DirectEncryptionKey::Agreement { method, .. },
-                ) => method.to_xml(&operation.policy().resources).map(Some),
-                _ => Ok(None),
-            }
-        })?;
-
-        let (content_key, encrypted_keys, encapsulated_ciphertext) =
-            operation.run_batch(&plan.keys, || {
-                let (content_key, encapsulated_ciphertext) =
-                    self.establish_content_key(operation)?;
-                let encrypted_keys = self
-                    .recipients
-                    .iter()
-                    .map(|recipient| {
-                        wrap_content_key(self.provider, recipient, content_key.as_ref())
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok::<_, XmlEncError>((content_key, encrypted_keys, encapsulated_ciphertext))
-            })?;
-        let mut generated_nonce = [0; 12];
-        let ciphertext = operation.run(plan.crypto, || {
-            self.encrypt_with_content_key(content_key.as_ref(), plaintext, &mut generated_nonce)
+        let keys = self.prepare_keys(operation, &plan, Some(&input_resource))?;
+        let (generated_nonce, ciphertext) = operation.run(plan.crypto, || {
+            let generated_nonce = self.generated_nonce()?;
+            let ciphertext = encrypt_content(
+                self.provider,
+                self.algorithm,
+                keys.content_key.as_ref(),
+                plaintext,
+                self.cipher_parameters(generated_nonce.as_ref()),
+            )?;
+            Ok::<_, XmlEncError>((generated_nonce, ciphertext))
         })?;
         let (encrypted_data_xml, xml_nodes) = operation.run(plan.evidence, || {
-            let encrypted_data_xml = render_encrypted_data(
-                &EncryptionXml {
-                    encapsulation: match (&self.direct_key, encapsulated_ciphertext.as_deref()) {
-                        (Some(DirectEncryptionKey::Encapsulation(key)), Some(ciphertext)) => {
-                            Some((key.algorithm(), ciphertext))
-                        }
-                        _ => None,
-                    },
-                    algorithm: self.algorithm,
-                    chacha: self.chacha.as_ref().map(|parameters| {
-                        let mut parameters = parameters.borrowed();
-                        if parameters.nonce.is_none() {
-                            parameters.nonce = Some(&generated_nonce);
-                        }
-                        parameters
-                    }),
-                    encrypted_type,
-                    id: self.id.as_deref(),
-                    direct_key_name: self.direct_key_name.as_deref(),
-                    derivation_xml: derivation_xml.as_deref(),
-                    agreement_algorithm: match &self.direct_key {
-                        Some(DirectEncryptionKey::Agreement { algorithm, .. }) => Some(*algorithm),
-                        _ => None,
-                    },
-                    encrypted_keys: &encrypted_keys,
-                    ciphertext: &ciphertext,
-                },
-                operation.policy().resources.max_xml_document_bytes,
-            )?;
+            let encrypted_data_xml =
+                self.render(&keys, generated_nonce.as_ref(), encrypted_type, &ciphertext)?;
             validate_document_len(
                 encrypted_data_xml.len(),
                 operation.policy().resources.max_xml_document_bytes,
@@ -1146,7 +1195,7 @@ impl BoundEncryption<'_> {
     }
 
     fn validate_plaintext_len(&self, actual: usize) -> Result<(), XmlEncError> {
-        validate_plaintext_len(actual, self.policy.resources.max_encryption_plaintext_bytes)
+        validate_plaintext_len(actual, self.policy.resources.max_resident_plaintext_bytes())
     }
 
     fn validate_document_len(&self, actual: usize) -> Result<(), XmlEncError> {
@@ -3261,7 +3310,7 @@ mod tests {
         // any caller-selected limit derived from it.
         let mut policy = crate::policy::EncryptionPolicy::default();
         policy.resources.max_encryption_plaintext_bytes =
-            crate::hard_limits::ENCRYPTION_PLAINTEXT_BYTE_CEILING + 1;
+            crate::hard_limits::STREAMED_DOCUMENT_BYTE_CEILING + 1;
         let builder = || {
             EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
                 .direct_key([0_u8; 16])
@@ -3280,6 +3329,32 @@ mod tests {
             builder().encrypt_document("<broken>", DocumentEncryptionOptions::default()),
             Err(XmlEncError::Policy(_))
         ));
+    }
+
+    #[test]
+    fn a_raised_limit_does_not_lift_the_ceiling_of_whole_plaintexts() {
+        // The policy may allow more for one-pass processing; what holds the
+        // plaintext whole stays at its own ceiling.
+        let mut policy = crate::policy::EncryptionPolicy::default();
+        policy.resources.max_encryption_plaintext_bytes =
+            crate::hard_limits::STREAMED_DOCUMENT_BYTE_CEILING;
+        let encrypt = |length| {
+            EncryptedDataBuilder::new(DataEncryptionAlgorithm::Aes128Gcm)
+                .direct_key([0_u8; 16])
+                .policy(policy.clone())
+                .encrypt_binary(&vec![0; length])
+        };
+        assert!(matches!(
+            encrypt(MAX_ENCRYPTION_PLAINTEXT_LEN + 1),
+            Err(XmlEncError::Policy(
+                crate::policy::PolicyViolation::ResourceLimit {
+                    resource: crate::policy::resource_name::ENCRYPTION_PLAINTEXT_BYTES,
+                    maximum: MAX_ENCRYPTION_PLAINTEXT_LEN,
+                    ..
+                }
+            ))
+        ));
+        encrypt(1).expect("the raised limit is valid");
     }
 
     #[test]

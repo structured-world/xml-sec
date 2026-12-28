@@ -531,7 +531,8 @@ impl<C: Characters, S: Content<Error = C::Error>> Walk<'_, '_, C, S> {
             .layout()
             .expect("the encoding is known once an element was read");
         let place = insertion.at_end(open, item, end, units, covered);
-        characters.keep_from(place).map_err(from_sink)
+        characters.replaced_from(place.start).map_err(from_sink)?;
+        characters.replaced_to(place.end).map_err(from_sink)
     }
 
     /// Whether `item` starts the selected signature.
