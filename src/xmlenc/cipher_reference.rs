@@ -101,6 +101,93 @@ pub struct CipherReferenceContext<'a> {
     /// Present while the operation lists what it needs instead of running:
     /// a resource the caller did not supply is recorded and read as absent.
     listing: Option<std::cell::RefCell<ResourceListing>>,
+    /// The operation's document, if it only stands for one that was read
+    /// without its tree.
+    held: Option<&'a HeldDocument<'a>>,
+}
+
+/// The small document that stands for one that was read without its tree. It
+/// holds the selected `EncryptedData`, except its ciphertext, and the
+/// encrypted and derived keys outside it. Of all other elements it holds at
+/// most the tags.
+pub(super) struct HeldDocument<'a> {
+    pub(super) document: &'a crate::XmlDomDocument<'a>,
+    pub(super) encrypted: crate::NodeId,
+    ciphertext: std::cell::RefCell<ContentOctets>,
+}
+
+/// The ciphertext or the plaintext of the content.
+pub(super) enum ContentOctets {
+    Held(Vec<u8>),
+    /// That many octets are in the storage of what accepts the content.
+    #[cfg(feature = "xml-backend-xmloxide")]
+    Stored(usize),
+}
+
+impl Default for ContentOctets {
+    fn default() -> Self {
+        Self::Held(Vec::new())
+    }
+}
+
+impl ContentOctets {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Held(octets) => octets.len(),
+            #[cfg(feature = "xml-backend-xmloxide")]
+            Self::Stored(length) => *length,
+        }
+    }
+
+    /// How long a plaintext in the same place may be.
+    pub(super) fn max_plaintext(&self, resources: &crate::policy::ResourcePolicy) -> usize {
+        match self {
+            Self::Held(_) => resources.max_resident_plaintext_bytes(),
+            #[cfg(feature = "xml-backend-xmloxide")]
+            Self::Stored(_) => resources.max_encryption_plaintext_bytes,
+        }
+    }
+}
+
+#[cfg(feature = "xml-backend-xmloxide")]
+impl<'a> HeldDocument<'a> {
+    pub(super) fn new(
+        document: &'a crate::XmlDomDocument<'a>,
+        encrypted: crate::NodeId,
+        ciphertext: ContentOctets,
+    ) -> Self {
+        Self {
+            document,
+            encrypted,
+            ciphertext: ciphertext.into(),
+        }
+    }
+}
+
+impl HeldDocument<'_> {
+    /// The octets of the `CipherValue` that the document leaves out.
+    pub(super) fn take_ciphertext(&self) -> ContentOctets {
+        self.ciphertext.take()
+    }
+
+    /// Whether `node` is in this document, not in one that a key was
+    /// retrieved from.
+    fn contains(&self, node: Node<'_, '_>) -> bool {
+        core::ptr::eq(
+            core::ptr::from_ref(node.document()).cast::<()>(),
+            core::ptr::from_ref(self.document).cast(),
+        )
+    }
+
+    /// Whether `target` has all the content it has in the document that was
+    /// read.
+    fn is_complete(&self, target: Node<'_, '_>) -> bool {
+        target.ancestors().any(|node| {
+            node.id() == self.encrypted
+                || node.has_tag_name((XMLENC_NS, "EncryptedKey"))
+                || node.has_tag_name((super::types::XMLENC11_NS, "DerivedKey"))
+        })
+    }
 }
 
 /// The external resources a listing found missing, and the element of the
@@ -207,6 +294,7 @@ impl<'context: 'doc, 'doc> BoundCipherReferenceContext<'context, 'doc> {
                 "foreign CipherReference origin".into(),
             ));
         }
+        self.context.admit_cipher_reference(node, uri, transforms)?;
         self.context.resolve_with_resolver(
             node,
             uri,
@@ -332,6 +420,10 @@ impl<'a> CipherReferenceContext<'a> {
             transforms,
             self.policy.transforms.admission(),
         )?;
+        if !external {
+            // Transforms may ask for what surrounds the element.
+            self.admit_key_target(node, uri, None)?;
+        }
         let resolved = if external {
             Some(
                 crate::c14n::xml_base::resolve_uri_from_node_with_document_base_with_budget(
@@ -456,7 +548,78 @@ impl<'a> CipherReferenceContext<'a> {
             admitted: None,
             stylesheets: None,
             listing: None,
+            held: None,
         })
+    }
+
+    /// For a document that only stands for one that was read without its
+    /// tree, by an operation that may do `work` in total.
+    pub(super) fn holding(
+        mut self,
+        held: Option<&'a HeldDocument<'a>>,
+        work: &crate::document::StreamingWork,
+    ) -> Self {
+        self.held = held;
+        #[cfg(feature = "xml-backend-xmloxide")]
+        if held.is_some() {
+            self.transforms = self.transforms.within_streaming(work);
+            *self.parse.get_mut() = XPathSignatureParseBudget::for_execution(
+                &self.policy.resources,
+                self.policy.xml,
+                self.policy.transforms.xslt_stylesheet_semantics,
+                &self.transforms,
+            );
+        }
+        #[cfg(not(feature = "xml-backend-xmloxide"))]
+        let _ = work;
+        self
+    }
+
+    /// Whether the small document leaves out a ciphertext of `encrypted`.
+    pub(super) fn leaves_out_ciphertext(&self, encrypted: Node<'_, '_>) -> bool {
+        self.held.is_some_and(|held| {
+            held.contains(encrypted)
+                && held.encrypted == encrypted.id()
+                && held.ciphertext.borrow().len() > 0
+        })
+    }
+
+    /// Refuses `target`, the element `uri` in `source` refers key material
+    /// to, if the operation's document may not hold it as it is.
+    pub(super) fn admit_key_target(
+        &self,
+        source: Node<'_, '_>,
+        uri: &str,
+        target: Option<Node<'_, '_>>,
+    ) -> Result<(), crate::xmldsig::NotStreamable> {
+        match self.held {
+            Some(held)
+                if held.contains(source)
+                    && !target.is_some_and(|target| held.is_complete(target)) =>
+            {
+                Err(crate::xmldsig::NotStreamable::KeyReference { uri: uri.into() })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses a `CipherReference` in `source` that needs the tree of a
+    /// document that was read without one. A resource is taken as it is, or
+    /// decoded once.
+    fn admit_cipher_reference(
+        &self,
+        source: Node<'_, '_>,
+        uri: &str,
+        transforms: &[crate::xmldsig::transforms::Transform],
+    ) -> Result<(), crate::xmldsig::NotStreamable> {
+        use crate::xmldsig::transforms::Transform;
+        let streams = !uri.is_empty()
+            && !uri.starts_with('#')
+            && matches!(transforms, [] | [Transform::Base64Decode]);
+        if streams || !self.held.is_some_and(|held| held.contains(source)) {
+            return Ok(());
+        }
+        Err(crate::xmldsig::NotStreamable::CipherReference { uri: uri.into() })
     }
 
     /// How the reader behind the resources opens a reference without a

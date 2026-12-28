@@ -1,6 +1,8 @@
 //! The characters of a document as its bytes arrive, digested on the way and
 //! held from the start for as long as a signature may still need them.
 
+#[cfg(feature = "xmlenc")]
+use alloc::borrow::Cow;
 use alloc::{string::String, vec, vec::Vec};
 
 #[cfg(feature = "xmldsig-sign")]
@@ -43,7 +45,7 @@ pub(crate) struct StreamedText<'s> {
     copying: Option<Copying<'s>>,
 }
 
-/// A document that was read whole, for a signature to be added.
+/// A document that was read whole, for a part of it to be replaced.
 #[cfg(feature = "xmldsig-sign")]
 pub(crate) struct ReadDocument<'s> {
     pub(crate) digest: DigestOutput,
@@ -59,6 +61,20 @@ impl<'s> StreamedText<'s> {
     pub(crate) fn copied(mut self, copying: Option<Copying<'s>>) -> Self {
         self.copying = copying;
         self
+    }
+
+    /// Puts `bytes` next in the place of the replaced range of the copy.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) fn replace_with(&mut self, bytes: &[u8]) -> Result<(), StreamingError> {
+        self.copying
+            .as_mut()
+            .map_or(Ok(()), |copying| copying.replace_with(bytes))
+    }
+
+    /// `text` in the encoding of the document, of which text was read.
+    #[cfg(feature = "xmlenc")]
+    pub(crate) fn encoded<'t>(&self, text: &'t str) -> Cow<'t, [u8]> {
+        self.decoder.encode(text)
     }
 
     pub(crate) fn read_whole(self) -> Result<ReadDocument<'s>, StreamingError> {
@@ -282,10 +298,24 @@ impl Characters for StreamedText<'_> {
     }
 
     #[cfg(feature = "xmldsig-sign")]
-    fn keep_from(&mut self, place: u64) -> Result<(), StreamingError> {
+    fn replaced_from(&mut self, place: u64) -> Result<(), StreamingError> {
+        self.copying
+            .as_mut()
+            .map_or(Ok(()), |copying| copying.replaced_from(place))
+    }
+
+    #[cfg(feature = "xmlenc")]
+    fn holds_replaced(&mut self, bytes: usize) -> Result<(), StreamingError> {
+        self.copying
+            .as_mut()
+            .map_or(Ok(()), |copying| copying.holds_replaced(bytes))
+    }
+
+    #[cfg(feature = "xmldsig-sign")]
+    fn replaced_to(&mut self, end: u64) -> Result<(), StreamingError> {
         let rereadable = self.is_rereadable();
         self.copying
             .as_mut()
-            .map_or(Ok(()), |copying| copying.keep_from(place, rereadable))
+            .map_or(Ok(()), |copying| copying.replaced_to(end, rereadable))
     }
 }

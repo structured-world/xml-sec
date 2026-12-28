@@ -12,7 +12,7 @@ use crate::xml::dom::{LimitCounter, ParseLimits};
 use crate::parser_xmloxide::error::{ErrorSeverity, ParseDiagnostic};
 use crate::parser_xmloxide::tree::{Attribute, Document, NodeId, NodeKind};
 use crate::parser_xmloxide::validation::dtd::{
-    AttributeDecl, AttributeType, EntityKind, parse_dtd_in, serialize_dtd_in,
+    AttributeDecl, AttributeDefault, AttributeType, EntityKind, parse_dtd_in, serialize_dtd_in,
 };
 
 pub(crate) mod window;
@@ -43,19 +43,104 @@ impl core::fmt::Display for QualifiedName<'_> {
     }
 }
 
-fn admit_attribute_comparison<S: Storage>(
+/// Up to this many attributes or defaults, comparing all pairs is the least
+/// work. The author of a document chooses their number, so more are sorted.
+const PAIRED_ATTRIBUTES: usize = 8;
+
+/// A name attributes are compared by: the local part, which differs most
+/// often, and the prefix or the namespace.
+type AttributeName<'a> = (&'a str, Option<&'a str>);
+
+/// The name as written.
+fn spelling<S: Storage>(attribute: &Attribute<S>) -> AttributeName<'_> {
+    (&attribute.name, attribute.prefix.as_deref())
+}
+
+/// The expanded name; an attribute in no namespace repeats no other one that
+/// is spelled differently.
+fn expanded_name<S: Storage>(attribute: &Attribute<S>) -> Option<AttributeName<'_>> {
+    let namespace = attribute.namespace.as_deref()?;
+    Some((&attribute.name, Some(namespace)))
+}
+
+fn name_length((local, qualifier): AttributeName<'_>) -> usize {
+    local.len() + qualifier.map_or(0, str::len)
+}
+
+/// The most comparisons that a binary search among `count` names takes.
+fn search_depth(count: usize) -> usize {
+    count.checked_ilog2().map_or(0, |depth| depth as usize + 1)
+}
+
+/// The positions of the attributes that have a `name`, ordered by it and then
+/// by position.
+fn order_by_name<S: Storage>(
     storage: S,
-    left: &Attribute<S>,
-    right: &Attribute<S>,
-) -> Result<(), crate::xml::dom::ParseError> {
-    storage.charge(left.name.len() + right.name.len())?;
-    storage.charge(
-        left.prefix.as_deref().map_or(0, str::len) + right.prefix.as_deref().map_or(0, str::len),
-    )?;
-    storage.charge(
-        left.namespace.as_deref().map_or(0, str::len)
-            + right.namespace.as_deref().map_or(0, str::len),
-    )
+    attributes: &[Attribute<S>],
+    name: impl for<'n> Fn(&'n Attribute<S>) -> Option<AttributeName<'n>>,
+) -> Result<S::Values<usize>, crate::xml::dom::ParseError> {
+    let mut order = storage.values(attributes.len())?;
+    let mut length = 0;
+    for (position, attribute) in attributes.iter().enumerate() {
+        if let Some(name) = name(attribute) {
+            length += name_length(name) + 1;
+            order.push(position)?;
+        }
+    }
+    // The sort compares each name about twice at each depth. It is admitted
+    // as a whole, because a comparison that fails would leave no order.
+    for _ in 0..search_depth(order.len()) {
+        storage.charge(length)?;
+        storage.charge(length)?;
+    }
+    order.sort_unstable_by(|&left, &right| {
+        name(&attributes[left])
+            .cmp(&name(&attributes[right]))
+            .then(left.cmp(&right))
+    });
+    Ok(order)
+}
+
+/// The position of the first attribute whose `name` an earlier one has.
+fn first_repeated<S: Storage>(
+    storage: S,
+    attributes: &[Attribute<S>],
+    name: impl for<'n> Fn(&'n Attribute<S>) -> Option<AttributeName<'n>>,
+) -> Result<Option<usize>, crate::xml::dom::ParseError> {
+    if attributes.len() > PAIRED_ATTRIBUTES {
+        let order = order_by_name(storage, attributes, &name)?;
+        // The second of equal names is the first that repeats one.
+        return Ok(order
+            .windows(2)
+            .filter(|pair| name(&attributes[pair[0]]) == name(&attributes[pair[1]]))
+            .map(|pair| pair[1])
+            .min());
+    }
+    for (position, attribute) in attributes.iter().enumerate().skip(1) {
+        let Some(own) = name(attribute) else {
+            continue;
+        };
+        for earlier in &attributes[..position] {
+            let Some(earlier) = name(earlier) else {
+                continue;
+            };
+            storage.charge(name_length(own) + name_length(earlier))?;
+            if own == earlier {
+                return Ok(Some(position));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// An attribute that a document type gives a value of its own.
+struct DefaultedAttribute<S: Storage> {
+    name: S::Text,
+    value: S::Text,
+}
+
+fn declares_namespace(name: &str) -> bool {
+    name == "xmlns" || name.starts_with("xmlns:")
 }
 
 /// Default maximum amplification factor for entity/attribute expansion.
@@ -273,12 +358,13 @@ pub(crate) struct XmlParser<'a, S: NameStorage = Native, T: Tree<S> = Document<S
     options: ParseOptions,
     /// Namespace resolver managing the scope stack.
     ns: NamespaceResolver<S>,
-    /// Tokenized attribute names indexed by their element name. The complete
-    /// declarations remain in `attr_defaults`; reads borrow both lookup keys.
+    /// Tokenized attribute names indexed by their element name; reads borrow
+    /// both lookup keys.
     attr_types: S::Names<S::Text, S::Names<S::Text, ()>>,
-    /// DTD attribute default value declarations, keyed by element name.
-    /// Used for applying default/fixed attributes from ATTLIST.
-    attr_defaults: S::Names<S::Text, S::Values<AttributeDecl<S>>>,
+    /// The attributes with a default or fixed value, keyed by element name.
+    /// Declarations without a value are left out: every element of the name
+    /// reads its list, and what a list adds to it is bounded.
+    attr_defaults: S::Names<S::Text, S::Values<DefaultedAttribute<S>>>,
     storage: S,
     /// Total input size in bytes, used for amplification factor checking.
     input_size: usize,
@@ -581,6 +667,42 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
             .map_err(|_| self.input.fatal("invalid UTF-8 in internal subset"))
     }
 
+    /// Keeps what start tags need of the declared attributes: which values are
+    /// normalized further (XML 1.0 section 3.3.3), and the defaults.
+    fn index_attributes(
+        &mut self,
+        declared: &S::Names<S::Text, S::Values<AttributeDecl<S>>>,
+    ) -> Result<(), ParseError<S>> {
+        for (element_name, attributes) in declared.entries(self.storage)? {
+            let mut tokenized = self.storage.names();
+            let mut defaults = self.storage.values(0)?;
+            for attribute in &**attributes {
+                self.storage.charge(1)?;
+                let name = &attribute.attribute_name;
+                if let AttributeDefault::Fixed(value) | AttributeDefault::Default(value) =
+                    &attribute.default
+                {
+                    defaults.push(DefaultedAttribute {
+                        name: self.storage.text(name)?,
+                        value: self.storage.text(value)?,
+                    })?;
+                }
+                if !matches!(attribute.attribute_type, AttributeType::CData) {
+                    tokenized.insert(self.storage.text(name)?, ())?;
+                }
+            }
+            if tokenized.len() != 0 {
+                self.attr_types
+                    .insert(self.storage.text(element_name.as_ref())?, tokenized)?;
+            }
+            if !defaults.is_empty() {
+                self.attr_defaults
+                    .insert(self.storage.text(element_name.as_ref())?, defaults)?;
+            }
+        }
+        Ok(())
+    }
+
     fn parse_doctype(&mut self, parent: T::Node) -> Result<(), ParseError<S>> {
         // Consume <!DOCTYPE, which the caller has matched
         let start = self.input.pos();
@@ -647,29 +769,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
                         // Runtime resolution uses the declaration table's
                         // exact owning layout: no second table or rehash.
                         self.input.entity_map = dtd.entities;
-
-                        // Wire attribute type declarations for namespace
-                        // URI normalization (XML 1.0 §3.3.3).
-                        for (element_name, attrs) in dtd.attributes.entries(self.storage)? {
-                            let mut tokenized = self.storage.names();
-                            for attr_decl in &**attrs {
-                                self.storage.charge(1)?;
-                                if !matches!(attr_decl.attribute_type, AttributeType::CData) {
-                                    tokenized.insert(
-                                        self.storage.text(&attr_decl.attribute_name)?,
-                                        (),
-                                    )?;
-                                }
-                            }
-                            if tokenized.len() != 0 {
-                                self.attr_types
-                                    .insert(self.storage.text(element_name.as_ref())?, tokenized)?;
-                            }
-                        }
-
-                        // There is one document type declaration. These are
-                        // already grouped, ordered declaration lists.
-                        self.attr_defaults = dtd.attributes;
+                        self.index_attributes(&dtd.attributes)?;
                     }
                     Err(e) => {
                         if matches!(e, ParseError::<S>::Resource(_)) {
@@ -762,33 +862,15 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         attributes: &[Attribute<S>],
     ) -> Result<(), ParseError<S>> {
         // XML 1.0 §3.1 WFC: Unique Att Spec; retain the first diagnostic.
-        if attributes.len() >= 2 {
-            'outer: for i in 1..attributes.len() {
-                for j in 0..i {
-                    admit_attribute_comparison(self.storage, &attributes[i], &attributes[j])?;
-                    if attributes[i].name.as_ref() == attributes[j].name.as_ref()
-                        && attributes[i].prefix.as_deref() == attributes[j].prefix.as_deref()
-                    {
-                        let full_name = QualifiedName {
-                            prefix: attributes[i].prefix.as_deref(),
-                            local: &attributes[i].name,
-                        };
-                        if self.options.recover {
-                            self.input.push_diagnostic(
-                                ErrorSeverity::Error,
-                                format_args!("duplicate attribute: '{full_name}'"),
-                            )?;
-                        } else {
-                            return Err(self
-                                .input
-                                .fatal(format_args!("duplicate attribute: '{full_name}'")));
-                        }
-                        break 'outer;
-                    }
-                }
-            }
-        }
-        Ok(())
+        let Some(repeated) = first_repeated(self.storage, attributes, |a| Some(spelling(a)))?
+        else {
+            return Ok(());
+        };
+        let full_name = QualifiedName {
+            prefix: attributes[repeated].prefix.as_deref(),
+            local: &attributes[repeated].name,
+        };
+        self.recoverable_error(format_args!("duplicate attribute: '{full_name}'"))
     }
 
     fn apply_attribute_defaults(
@@ -798,61 +880,74 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
     ) -> Result<(), ParseError<S>> {
         // XML 1.0 §3.3.2 requires both FIXED and ordinary defaults when absent.
         // Namespace declarations retain their existing leading insertion order.
-        if let Some(defaults) = if self.attr_defaults.len() == 0 {
-            None
+        if self.attr_defaults.len() == 0 {
+            return Ok(());
+        }
+        let Some(defaults) = self.attr_defaults.get(name, self.storage)? else {
+            return Ok(());
+        };
+        let written = attributes.len();
+        let order = if written > PAIRED_ATTRIBUTES && defaults.len() > PAIRED_ATTRIBUTES {
+            Some(order_by_name(self.storage, attributes, |a| {
+                Some(spelling(a))
+            })?)
         } else {
-            self.attr_defaults.get(name, self.storage)?
-        } {
-            let mut insert_pos = 0;
-            for attr_decl in &**defaults {
+            None
+        };
+        // Everything is appended, so the written attributes keep their
+        // positions; the declarations then move to the front together.
+        let mut declarations_end = written;
+        for of_namespaces in [true, false] {
+            for default in &**defaults {
                 self.storage.charge(1)?;
-                let default_value = match &attr_decl.default {
-                    crate::parser_xmloxide::validation::dtd::AttributeDefault::Fixed(v)
-                    | crate::parser_xmloxide::validation::dtd::AttributeDefault::Default(v) => {
-                        Some(v.as_ref())
-                    }
-                    _ => None,
-                };
-                if let Some(value) = default_value {
-                    let attr_name = &attr_decl.attribute_name;
-                    let (decl_pfx, decl_local) = split_name(attr_name);
-                    let mut already_present = false;
-                    for attribute in &**attributes {
-                        self.storage
-                            .charge(attribute.name.len() + decl_local.len())?;
-                        if attribute.name.as_ref() == decl_local
-                            && attribute.prefix.as_deref() == decl_pfx
-                        {
-                            already_present = true;
+                if declares_namespace(&default.name) != of_namespaces {
+                    continue;
+                }
+                let (prefix, local) = split_name(&default.name);
+                let wanted = (local, prefix);
+                // A list names an attribute once, so only the written ones
+                // can be equal.
+                let present = if let Some(order) = &order {
+                    self.storage
+                        .charge((name_length(wanted) + 1) * search_depth(written))?;
+                    order
+                        .binary_search_by(|&position| spelling(&attributes[position]).cmp(&wanted))
+                        .is_ok()
+                } else {
+                    let mut present = false;
+                    for attribute in &attributes[..written] {
+                        self.storage.charge(attribute.name.len() + local.len())?;
+                        if spelling(attribute) == wanted {
+                            present = true;
                             break;
                         }
                     }
-                    if !already_present {
-                        self.expansion_size += attr_name.len() + value.len();
-                        let (decl_prefix, decl_local) = split_name(attr_name);
-                        let attr = Attribute {
-                            name: self.storage.text(decl_local)?,
-                            value: self.storage.text(value)?,
-                            prefix: self.storage.optional_text(decl_prefix)?,
-                            namespace: None,
-                            raw_value: None,
-                        };
-                        if attr_name.as_ref() == "xmlns" || attr_name.starts_with("xmlns:") {
-                            self.storage.charge(attributes.len() - insert_pos)?;
-                            attributes.push(attr)?;
-                            attributes[insert_pos..].rotate_right(1);
-                            insert_pos += 1;
-                        } else {
-                            attributes.push(attr)?;
-                        }
-                    }
+                    present
+                };
+                if present {
+                    continue;
                 }
+                self.expansion_size += default.name.len() + default.value.len();
+                attributes.push(Attribute {
+                    name: self.storage.text(local)?,
+                    value: self.storage.text(&default.value)?,
+                    prefix: self.storage.optional_text(prefix)?,
+                    namespace: None,
+                    raw_value: None,
+                })?;
             }
-            if self.expansion_size > self.input_size.saturating_mul(DEFAULT_MAX_AMPLIFICATION) {
-                return Err(self
-                    .input
-                    .fatal("maximum entity amplification factor exceeded"));
+            if of_namespaces {
+                declarations_end = attributes.len();
             }
+        }
+        if declarations_end > written {
+            self.storage.charge(declarations_end)?;
+            attributes[..declarations_end].rotate_right(declarations_end - written);
+        }
+        if self.expansion_size > self.input_size.saturating_mul(DEFAULT_MAX_AMPLIFICATION) {
+            return Err(self
+                .input
+                .fatal("maximum entity amplification factor exceeded"));
         }
         Ok(())
     }
@@ -900,9 +995,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
                     if pfx.as_ref() == "xmlns" {
                         continue;
                     }
-                    let resolved = self
-                        .storage
-                        .optional_text(self.ns.resolve(Some(pfx.as_ref()))?)?;
+                    let resolved = self.ns.resolve(Some(pfx.as_ref()))?.cloned();
                     if pfx.as_ref() != "xml" && resolved.is_none() {
                         if self.options.recover {
                             self.input.push_diagnostic(
@@ -927,47 +1020,18 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         attributes: &[Attribute<S>],
     ) -> Result<(), ParseError<S>> {
         // Namespaces in XML 1.0 §6.3 compares expanded, not lexical, names.
-        let ns_attr_count = attributes.iter().filter(|a| a.namespace.is_some()).count();
-        if ns_attr_count >= 2 {
-            'ns_outer: for i in 1..attributes.len() {
-                if attributes[i].namespace.is_none() {
-                    continue;
-                }
-                for j in 0..i {
-                    admit_attribute_comparison(self.storage, &attributes[i], &attributes[j])?;
-                    if attributes[j].namespace.is_none() {
-                        continue;
-                    }
-                    if attributes[i].namespace.as_deref() == attributes[j].namespace.as_deref()
-                        && attributes[i].name.as_ref() == attributes[j].name.as_ref()
-                    {
-                        let ns = attributes[i]
-                            .namespace
-                            .as_deref()
-                            .expect("namespace checked above");
-                        if self.options.recover {
-                            self.input.push_diagnostic(
-                                ErrorSeverity::Error,
-                                format_args!(
-                                    "namespace-aware duplicate attribute: '{{{ns}}}:{}'",
-                                    attributes[i].name
-                                ),
-                            )?;
-                        } else {
-                            return Err(self.input.fatal(format_args!(
-                                "namespace-aware duplicate attribute: '{{{ns}}}:{}'",
-                                attributes[i].name
-                            )));
-                        }
-                        break 'ns_outer;
-                    }
-                }
-            }
-        }
-        Ok(())
+        let repeated = first_repeated(self.storage, attributes, expanded_name)?;
+        let Some((name, Some(namespace))) =
+            repeated.and_then(|repeated| expanded_name(&attributes[repeated]))
+        else {
+            return Ok(());
+        };
+        self.recoverable_error(format_args!(
+            "namespace-aware duplicate attribute: '{{{namespace}}}:{name}'"
+        ))
     }
 
-    fn namespace_error(&mut self, message: impl core::fmt::Display) -> Result<(), ParseError<S>> {
+    fn recoverable_error(&mut self, message: impl core::fmt::Display) -> Result<(), ParseError<S>> {
         if self.options.recover {
             self.input.push_diagnostic(ErrorSeverity::Error, message)
         } else {
@@ -984,40 +1048,41 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
     ) -> Result<(), ParseError<S>> {
         let declared_prefix = &attr.name;
         if declared_prefix.is_empty() {
-            self.namespace_error("namespace prefix must not be empty (invalid QName 'xmlns:')")?;
+            self.recoverable_error("namespace prefix must not be empty (invalid QName 'xmlns:')")?;
             return Ok(());
         }
         if declared_prefix.contains(':') {
-            self.namespace_error("QName contains multiple colons")?;
+            self.recoverable_error("QName contains multiple colons")?;
         }
         // XML 1.0 §3.3.3 applies declared non-CDATA normalization to the URI too.
         let ns_value = if self.attr_types.len() == 0 {
-            self.storage.text(&attr.value)?
+            self.storage.shared_text(&attr.value)?
         } else {
             let attr_qname = self
                 .storage
                 .formatted(format_args!("xmlns:{declared_prefix}"))?;
-            self.normalize_attr_value_by_type(name, &attr_qname, &attr.value)?
+            let normalized = self.normalize_attr_value_by_type(name, &attr_qname, &attr.value)?;
+            self.storage.share(normalized)?
         };
         if ns_value.is_empty() {
-            self.namespace_error(format_args!(
+            self.recoverable_error(format_args!(
                 "namespace prefix '{declared_prefix}' cannot be undeclared in XML 1.0"
             ))?;
         }
         if declared_prefix.as_ref() == "xmlns" {
-            self.namespace_error("the 'xmlns' prefix must not be declared")?;
+            self.recoverable_error("the 'xmlns' prefix must not be declared")?;
         }
         if declared_prefix.as_ref() == "xml" && ns_value.as_ref() != XML_NAMESPACE {
-            self.namespace_error("the 'xml' prefix must be bound to the XML namespace")?;
+            self.recoverable_error("the 'xml' prefix must be bound to the XML namespace")?;
             // Recovery removes only this invalid rebinding, after duplicate checks.
             stripped.push(index)?;
             return Ok(());
         }
         if declared_prefix.as_ref() != "xml" && ns_value.as_ref() == XML_NAMESPACE {
-            self.namespace_error("only the 'xml' prefix may be bound to the XML namespace")?;
+            self.recoverable_error("only the 'xml' prefix may be bound to the XML namespace")?;
         }
         if ns_value.as_ref() == XMLNS_NAMESPACE {
-            self.namespace_error("the xmlns namespace must not be bound to any prefix")?;
+            self.recoverable_error("the xmlns namespace must not be bound to any prefix")?;
         }
         self.ns
             .bind(Some(self.storage.text(&attr.name)?), ns_value)?;
@@ -1030,17 +1095,18 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         attr: &Attribute<S>,
     ) -> Result<(), ParseError<S>> {
         let ns_value = if self.attr_types.len() == 0 {
-            self.storage.text(&attr.value)?
+            self.storage.shared_text(&attr.value)?
         } else {
-            self.normalize_attr_value_by_type(name, "xmlns", &attr.value)?
+            let normalized = self.normalize_attr_value_by_type(name, "xmlns", &attr.value)?;
+            self.storage.share(normalized)?
         };
         if ns_value.as_ref() == XML_NAMESPACE {
-            self.namespace_error(
+            self.recoverable_error(
                 "the xml namespace must not be declared as the default namespace",
             )?;
         }
         if ns_value.as_ref() == XMLNS_NAMESPACE {
-            self.namespace_error(
+            self.recoverable_error(
                 "the xmlns namespace must not be declared as the default namespace",
             )?;
         }
@@ -1061,7 +1127,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
             } else if has_ns_decls && attr.prefix.is_none() && attr.name.as_ref() == "xmlns" {
                 self.bind_default_declaration(name, attr)?;
             } else if attr.prefix.is_some() && attr.name.contains(':') {
-                self.namespace_error("QName contains multiple colons")?;
+                self.recoverable_error("QName contains multiple colons")?;
             }
         }
         Ok(())
@@ -1141,7 +1207,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         self.bind_attribute_declarations(name, &attributes, has_ns_decls, &mut strip_attr_indices)?;
 
         // Resolve the element's namespace URI from its prefix.
-        let elem_ns = self.storage.optional_text(self.ns.resolve(prefix)?)?;
+        let elem_ns = self.ns.resolve(prefix)?.cloned();
 
         // Check for unbound element prefix.
         if let Some(pfx) = prefix
@@ -1838,6 +1904,8 @@ fn is_builtin_entity(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::parser_xmloxide::tree::Document;
+
+    mod wide_tags;
 
     #[cfg(feature = "xmldsig")]
     #[test]

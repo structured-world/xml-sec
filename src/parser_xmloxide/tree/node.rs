@@ -23,7 +23,7 @@ pub enum NodeKind<S: Storage = Native> {
         /// Namespace prefix (e.g., `"svg"` in `svg:rect`), if any.
         prefix: Option<S::Text>,
         /// Namespace URI after resolution, if any.
-        namespace: Option<S::Text>,
+        namespace: Option<S::SharedText>,
         /// Attributes on this element.
         attributes: S::Values<Attribute<S>>,
     },

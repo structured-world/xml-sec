@@ -568,6 +568,7 @@ xmlenc = [             # XML Encryption (encrypt + decrypt)
     "dep:x25519-dalek",
     "dep:x448",
     "dep:crypto-primes",
+    "structured-asn1/aead",
     "p256/ecdh",
     "p384/ecdh",
     "p521/ecdh",

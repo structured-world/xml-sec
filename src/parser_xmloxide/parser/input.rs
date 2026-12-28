@@ -1708,11 +1708,11 @@ impl<'a, S: NameStorage> ParserInput<'a, S> {
 /// moves those values back without rescanning all enclosing element scopes.
 pub(crate) struct NamespaceResolver<S: NameStorage = Native> {
     stack: S::Values<S::Values<NamespaceUndo<S>>>,
-    default_ns: Option<S::Text>,
+    default_ns: Option<S::SharedText>,
     /// Bindings while they are few, compared without hashing. Beyond
     /// [`SHORT_PREFIXES`] they all move to `prefixed_ns` for constant-time lookups.
-    short_prefixes: S::Values<(S::Text, S::Text)>,
-    prefixed_ns: S::Names<S::Text, S::Text>,
+    short_prefixes: S::Values<(S::Text, S::SharedText)>,
+    prefixed_ns: S::Names<S::Text, S::SharedText>,
     spilled: bool,
     storage: S,
 }
@@ -1721,8 +1721,8 @@ pub(crate) struct NamespaceResolver<S: NameStorage = Native> {
 const SHORT_PREFIXES: usize = 8;
 
 enum NamespaceUndo<S: Storage> {
-    Default(Option<S::Text>),
-    Prefix(S::Text, Option<S::Text>),
+    Default(Option<S::SharedText>),
+    Prefix(S::Text, Option<S::SharedText>),
 }
 
 /// The well-known XML namespace URI, pre-bound to the `xml` prefix.
@@ -1746,7 +1746,10 @@ impl<S: NameStorage> NamespaceResolver<S> {
             storage,
         };
         resolver.push_scope()?;
-        resolver.bind(Some(storage.text("xml")?), storage.text(XML_NAMESPACE)?)?;
+        resolver.bind(
+            Some(storage.text("xml")?),
+            storage.shared_text(XML_NAMESPACE)?,
+        )?;
         Ok(resolver)
     }
 
@@ -1791,8 +1794,8 @@ impl<S: NameStorage> NamespaceResolver<S> {
     fn store_prefix(
         &mut self,
         prefix: S::Text,
-        uri: S::Text,
-    ) -> Result<Option<S::Text>, crate::xml::dom::ParseError> {
+        uri: S::SharedText,
+    ) -> Result<Option<S::SharedText>, crate::xml::dom::ParseError> {
         if self.spilled {
             return self.prefixed_ns.insert(prefix, uri);
         }
@@ -1829,14 +1832,14 @@ impl<S: NameStorage> NamespaceResolver<S> {
     pub fn bind(
         &mut self,
         prefix: Option<S::Text>,
-        uri: S::Text,
+        uri: S::SharedText,
     ) -> Result<(), crate::xml::dom::ParseError> {
         self.storage.charge(1)?;
         let undo = match prefix {
             None => NamespaceUndo::Default(self.default_ns.replace(uri)),
             Some(prefix) => {
                 // The cache owns its key; the undo frame needs only that key,
-                // while the previous (possibly large) URI moves without a copy.
+                // while the reference to the previous URI moves there.
                 let key = self.storage.text(prefix.as_ref())?;
                 let previous = self.store_prefix(prefix, uri)?;
                 NamespaceUndo::Prefix(key, previous)
@@ -1848,16 +1851,17 @@ impl<S: NameStorage> NamespaceResolver<S> {
         Ok(())
     }
 
-    /// Resolves a namespace prefix to its URI in O(1) time.
+    /// Resolves a namespace prefix to its URI in O(1) time. Names keep a clone
+    /// of the result, which refers to the declaration's one copy of the URI.
     ///
     /// Use `prefix = None` to resolve the default namespace.
     pub fn resolve(
         &self,
         prefix: Option<&str>,
-    ) -> Result<Option<&str>, crate::xml::dom::ParseError> {
+    ) -> Result<Option<&S::SharedText>, crate::xml::dom::ParseError> {
         self.storage.charge(1)?;
         let Some(prefix) = prefix else {
-            return Ok(self.default_ns.as_deref().filter(|s| !s.is_empty()));
+            return Ok(self.default_ns.as_ref().filter(|uri| !uri.is_empty()));
         };
         let uri = if self.spilled {
             self.prefixed_ns.get(prefix, self.storage)?
@@ -1865,7 +1869,7 @@ impl<S: NameStorage> NamespaceResolver<S> {
             self.short_position(prefix)?
                 .map(|index| &self.short_prefixes[index].1)
         };
-        Ok(uri.map(AsRef::as_ref).filter(|s| !s.is_empty()))
+        Ok(uri.filter(|uri| !uri.is_empty()))
     }
 }
 
@@ -2576,25 +2580,32 @@ mod tests {
         assert_eq!(split_name(":bar"), (Some(""), "bar"));
     }
 
+    fn resolved<'n, S: NameStorage>(
+        ns: &'n NamespaceResolver<S>,
+        prefix: Option<&str>,
+    ) -> Option<&'n str> {
+        ns.resolve(prefix).unwrap().map(|uri| &**uri)
+    }
+
     #[test]
     fn test_namespace_resolver() {
         let mut ns = NamespaceResolver::new().unwrap();
 
         // xml prefix is pre-bound
-        assert_eq!(ns.resolve(Some("xml")).unwrap(), Some(XML_NAMESPACE));
-        assert_eq!(ns.resolve(None).unwrap(), None); // no default namespace
+        assert_eq!(resolved(&ns, Some("xml")), Some(XML_NAMESPACE));
+        assert_eq!(resolved(&ns, None), None); // no default namespace
 
         ns.push_scope().unwrap();
-        ns.bind(None, "http://default".to_string()).unwrap();
-        ns.bind(Some("foo".to_string()), "http://foo".to_string())
+        ns.bind(None, "http://default".into()).unwrap();
+        ns.bind(Some("foo".to_string()), "http://foo".into())
             .unwrap();
 
-        assert_eq!(ns.resolve(None).unwrap(), Some("http://default"));
-        assert_eq!(ns.resolve(Some("foo")).unwrap(), Some("http://foo"));
+        assert_eq!(resolved(&ns, None), Some("http://default"));
+        assert_eq!(resolved(&ns, Some("foo")), Some("http://foo"));
 
         ns.pop_scope().unwrap();
-        assert_eq!(ns.resolve(None).unwrap(), None);
-        assert_eq!(ns.resolve(Some("foo")).unwrap(), None);
+        assert_eq!(resolved(&ns, None), None);
+        assert_eq!(resolved(&ns, Some("foo")), None);
     }
 
     #[cfg(feature = "xmldsig")]
@@ -2621,7 +2632,7 @@ mod tests {
         let storage = Accounted(&work);
         let mut resolver = NamespaceResolver::with_storage(storage).unwrap();
         resolver.push_scope().unwrap();
-        let original_uri = storage.text("urn:retained:outer").unwrap();
+        let original_uri = storage.shared_text("urn:retained:outer").unwrap();
         let original_pointer = original_uri.as_ptr();
         resolver
             .bind(Some(storage.text("p").unwrap()), original_uri)
@@ -2630,12 +2641,12 @@ mod tests {
         resolver
             .bind(
                 Some(storage.text("p").unwrap()),
-                storage.text("urn:inner").unwrap(),
+                storage.shared_text("urn:inner").unwrap(),
             )
             .unwrap();
-        assert_eq!(resolver.resolve(Some("p")).unwrap(), Some("urn:inner"));
+        assert_eq!(resolved(&resolver, Some("p")), Some("urn:inner"));
         resolver.pop_scope().unwrap();
-        let restored = resolver.resolve(Some("p")).unwrap().unwrap();
+        let restored = resolved(&resolver, Some("p")).unwrap();
         assert_eq!(restored, "urn:retained:outer");
         assert_eq!(restored.as_ptr(), original_pointer);
         assert!(memory.used() > 0);
@@ -2657,15 +2668,15 @@ mod tests {
     fn test_namespace_undeclare_default() {
         let mut ns = NamespaceResolver::new().unwrap();
         ns.push_scope().unwrap();
-        ns.bind(None, "http://default".to_string()).unwrap();
-        assert_eq!(ns.resolve(None).unwrap(), Some("http://default"));
+        ns.bind(None, "http://default".into()).unwrap();
+        assert_eq!(resolved(&ns, None), Some("http://default"));
 
         ns.push_scope().unwrap();
-        ns.bind(None, String::new()).unwrap(); // xmlns=""
-        assert_eq!(ns.resolve(None).unwrap(), None);
+        ns.bind(None, "".into()).unwrap(); // xmlns=""
+        assert_eq!(resolved(&ns, None), None);
 
         ns.pop_scope().unwrap();
-        assert_eq!(ns.resolve(None).unwrap(), Some("http://default"));
+        assert_eq!(resolved(&ns, None), Some("http://default"));
     }
 
     #[test]
@@ -3707,67 +3718,67 @@ mod tests {
     fn test_namespace_resolver_nested_override() {
         let mut ns = NamespaceResolver::new().unwrap();
         ns.push_scope().unwrap();
-        ns.bind(Some("p".to_string()), "http://outer".to_string())
+        ns.bind(Some("p".to_string()), "http://outer".into())
             .unwrap();
-        assert_eq!(ns.resolve(Some("p")).unwrap(), Some("http://outer"));
+        assert_eq!(resolved(&ns, Some("p")), Some("http://outer"));
 
         // Inner scope overrides the same prefix
         ns.push_scope().unwrap();
-        ns.bind(Some("p".to_string()), "http://inner".to_string())
+        ns.bind(Some("p".to_string()), "http://inner".into())
             .unwrap();
-        assert_eq!(ns.resolve(Some("p")).unwrap(), Some("http://inner"));
+        assert_eq!(resolved(&ns, Some("p")), Some("http://inner"));
 
         // After popping, outer binding is restored
         ns.pop_scope().unwrap();
-        assert_eq!(ns.resolve(Some("p")).unwrap(), Some("http://outer"));
+        assert_eq!(resolved(&ns, Some("p")), Some("http://outer"));
 
         ns.pop_scope().unwrap();
-        assert_eq!(ns.resolve(Some("p")).unwrap(), None);
+        assert_eq!(resolved(&ns, Some("p")), None);
     }
 
     #[test]
     fn test_namespace_resolver_default_ns_override_and_restore() {
         let mut ns = NamespaceResolver::new().unwrap();
         ns.push_scope().unwrap();
-        ns.bind(None, "http://a".to_string()).unwrap();
+        ns.bind(None, "http://a".into()).unwrap();
         ns.push_scope().unwrap();
-        ns.bind(None, "http://b".to_string()).unwrap();
-        assert_eq!(ns.resolve(None).unwrap(), Some("http://b"));
+        ns.bind(None, "http://b".into()).unwrap();
+        assert_eq!(resolved(&ns, None), Some("http://b"));
         ns.pop_scope().unwrap();
-        assert_eq!(ns.resolve(None).unwrap(), Some("http://a"));
+        assert_eq!(resolved(&ns, None), Some("http://a"));
         ns.pop_scope().unwrap();
-        assert_eq!(ns.resolve(None).unwrap(), None);
+        assert_eq!(resolved(&ns, None), None);
     }
 
     #[test]
     fn test_namespace_resolver_undeclare_default_then_redeclare() {
         let mut ns = NamespaceResolver::new().unwrap();
         ns.push_scope().unwrap();
-        ns.bind(None, "http://ns".to_string()).unwrap();
+        ns.bind(None, "http://ns".into()).unwrap();
         ns.push_scope().unwrap();
-        ns.bind(None, String::new()).unwrap(); // undeclare
-        assert_eq!(ns.resolve(None).unwrap(), None);
+        ns.bind(None, "".into()).unwrap(); // undeclare
+        assert_eq!(resolved(&ns, None), None);
         ns.push_scope().unwrap();
-        ns.bind(None, "http://new".to_string()).unwrap(); // re-declare
-        assert_eq!(ns.resolve(None).unwrap(), Some("http://new"));
+        ns.bind(None, "http://new".into()).unwrap(); // re-declare
+        assert_eq!(resolved(&ns, None), Some("http://new"));
         ns.pop_scope().unwrap();
-        assert_eq!(ns.resolve(None).unwrap(), None); // back to undeclared
+        assert_eq!(resolved(&ns, None), None); // back to undeclared
         ns.pop_scope().unwrap();
-        assert_eq!(ns.resolve(None).unwrap(), Some("http://ns")); // original
+        assert_eq!(resolved(&ns, None), Some("http://ns")); // original
         ns.pop_scope().unwrap();
-        assert_eq!(ns.resolve(None).unwrap(), None);
+        assert_eq!(resolved(&ns, None), None);
     }
 
     #[test]
     fn test_namespace_resolver_xml_prefix_always_bound() {
         let ns = NamespaceResolver::new().unwrap();
-        assert_eq!(ns.resolve(Some("xml")).unwrap(), Some(XML_NAMESPACE));
+        assert_eq!(resolved(&ns, Some("xml")), Some(XML_NAMESPACE));
     }
 
     #[test]
     fn test_namespace_resolver_unbound_prefix() {
         let ns = NamespaceResolver::new().unwrap();
-        assert_eq!(ns.resolve(Some("foo")).unwrap(), None);
+        assert_eq!(resolved(&ns, Some("foo")), None);
         assert_eq!(ns.resolve(Some("xmlns")).unwrap(), None);
     }
 
@@ -3777,18 +3788,18 @@ mod tests {
         let mut ns = NamespaceResolver::new().unwrap();
         for i in 0..100 {
             ns.push_scope().unwrap();
-            ns.bind(Some("p".to_string()), format!("http://ns/{i}"))
+            ns.bind(Some("p".to_string()), format!("http://ns/{i}").into())
                 .unwrap();
         }
-        assert_eq!(ns.resolve(Some("p")).unwrap(), Some("http://ns/99"));
+        assert_eq!(resolved(&ns, Some("p")), Some("http://ns/99"));
         for i in (0..100).rev() {
             ns.pop_scope().unwrap();
             if i > 0 {
                 let expected = format!("http://ns/{}", i - 1);
-                assert_eq!(ns.resolve(Some("p")).unwrap(), Some(expected.as_str()));
+                assert_eq!(resolved(&ns, Some("p")), Some(expected.as_str()));
             }
         }
-        assert_eq!(ns.resolve(Some("p")).unwrap(), None);
+        assert_eq!(resolved(&ns, Some("p")), None);
     }
 
     /// Binds more prefixes than the short list holds, one per scope, then
@@ -3797,38 +3808,36 @@ mod tests {
     fn bindings_cross_the_short_list<S: NameStorage>(storage: S) {
         let prefixes = SHORT_PREFIXES + 4;
         let text = |value: String| storage.text(&value).unwrap();
+        let uri = |value: String| storage.shared_text(&value).unwrap();
         let mut ns = NamespaceResolver::with_storage(storage).unwrap();
         for bound in 0..prefixes {
             ns.push_scope().unwrap();
-            ns.bind(
-                Some(text(format!("p{bound}"))),
-                text(format!("urn:{bound}")),
-            )
-            .unwrap();
+            ns.bind(Some(text(format!("p{bound}"))), uri(format!("urn:{bound}")))
+                .unwrap();
             for earlier in 0..=bound {
                 let expected = format!("urn:{earlier}");
                 let prefix = format!("p{earlier}");
-                assert_eq!(ns.resolve(Some(&prefix)).unwrap(), Some(&*expected));
+                assert_eq!(resolved(&ns, Some(&prefix)), Some(&*expected));
             }
         }
         // Rebinding past the move restores the outer binding on pop.
         ns.push_scope().unwrap();
-        ns.bind(Some(text("p0".into())), text("urn:inner".into()))
+        ns.bind(Some(text("p0".into())), uri("urn:inner".into()))
             .unwrap();
-        assert_eq!(ns.resolve(Some("p0")).unwrap(), Some("urn:inner"));
+        assert_eq!(resolved(&ns, Some("p0")), Some("urn:inner"));
         ns.pop_scope().unwrap();
-        assert_eq!(ns.resolve(Some("p0")).unwrap(), Some("urn:0"));
+        assert_eq!(resolved(&ns, Some("p0")), Some("urn:0"));
         for open in (0..prefixes).rev() {
             ns.pop_scope().unwrap();
             let prefix = format!("p{open}");
-            assert_eq!(ns.resolve(Some(&prefix)).unwrap(), None);
+            assert_eq!(resolved(&ns, Some(&prefix)), None);
             for earlier in 0..open {
                 let expected = format!("urn:{earlier}");
                 let prefix = format!("p{earlier}");
-                assert_eq!(ns.resolve(Some(&prefix)).unwrap(), Some(&*expected));
+                assert_eq!(resolved(&ns, Some(&prefix)), Some(&*expected));
             }
         }
-        assert_eq!(ns.resolve(Some("xml")).unwrap(), Some(XML_NAMESPACE));
+        assert_eq!(resolved(&ns, Some("xml")), Some(XML_NAMESPACE));
     }
 
     #[test]

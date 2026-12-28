@@ -156,6 +156,31 @@ fn a_projected_tree_canonicalizes_like_its_parse() {
 }
 
 #[test]
+fn a_projection_holds_each_namespace_name_once() {
+    // The tree names the namespace of every element and attribute it reports.
+    // A copy for each would make the projection as large as the names times
+    // their uses, which the byte limit does not count.
+    let xml = "<p:r xmlns:p='urn:p' p:a=''><p:e p:b=''><q xmlns:n='urn:n'/></p:e></p:r>";
+    let document = project(Mirror::new(xml), &VerificationPolicy::default());
+    document.with_view(|view| {
+        let elements = || view.document().descendants().filter(Node::is_element);
+        let names: Vec<_> = elements()
+            .flat_map(|element| {
+                element
+                    .attributes()
+                    .map(crate::Attribute::namespace)
+                    .chain([element.tag_name().namespace()])
+                    .flatten()
+                    .chain(element.lookup_namespace_uri(Some("p")))
+            })
+            .collect();
+        assert_eq!(names, ["urn:p"; 7]);
+        let stored: Vec<_> = names.iter().map(|name| name.as_ptr()).collect();
+        assert_eq!(stored, [stored[0]; 7]);
+    });
+}
+
+#[test]
 fn every_projected_node_keeps_the_external_node_it_came_from() {
     // Edits and results address the caller's nodes through these references.
     let xml = "<root><child>text</child><!--note--></root>";
@@ -327,6 +352,32 @@ fn a_tree_past_the_namespace_limit_is_refused() {
         ),
         "{error}"
     );
+}
+
+#[test]
+fn a_repeated_declaration_replaces_the_one_before_it() {
+    // A tree edited by its caller may report a prefix twice on one element.
+    // The scope then holds the last one, and holds it once.
+    let document = project(
+        Scripted(|sink| {
+            sink.begin_element(ExternalNode(2), "root", None, None)?;
+            sink.declare_namespace(Some("p"), "urn:first")?;
+            sink.declare_namespace(None, "urn:default")?;
+            sink.declare_namespace(Some("p"), "urn:last")?;
+            sink.open_element()?;
+            sink.end_element()
+        }),
+        &VerificationPolicy::default(),
+    );
+    document.with_view(|view| {
+        let bindings: Vec<_> = view
+            .document()
+            .root_element()
+            .namespaces()
+            .map(|binding| (binding.name(), binding.uri()))
+            .collect();
+        assert_eq!(bindings, [(Some("p"), "urn:last"), (None, "urn:default")]);
+    });
 }
 
 #[test]

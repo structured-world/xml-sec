@@ -91,7 +91,7 @@ pub(crate) mod pkix;
 pub mod sign;
 pub mod signature;
 mod signing_key;
-mod streamed;
+pub(crate) mod streamed;
 pub mod transforms;
 pub mod trust;
 pub mod types;

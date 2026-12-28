@@ -8,7 +8,7 @@ use super::decode::Units;
 use crate::parser_xmloxide::error::ParseDiagnostic;
 use crate::parser_xmloxide::parser::{ConstructScanner, PushedElement, Span, Tree, WindowParser};
 use crate::parser_xmloxide::tree::{Attribute, NodeKind};
-use crate::xml::dom::storage::{Native, Storage as _};
+use crate::xml::dom::storage::{Native, SharedText, Storage as _};
 use crate::xml::dom::{ParseError, ParseLimits, namespace_declaration, native_failure};
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
@@ -37,7 +37,7 @@ pub(crate) enum Event {
 pub(crate) struct Element {
     pub(crate) name: String,
     pub(crate) prefix: Option<String>,
-    pub(crate) namespace: Option<String>,
+    pub(crate) namespace: Option<SharedText>,
     written: Vec<Attribute>,
 }
 
@@ -93,10 +93,23 @@ pub(crate) trait Characters {
         Ok(())
     }
 
-    /// Takes note that the document is changed at its byte `place`, which was
-    /// not passed yet.
+    /// Takes note that the bytes of the document from `place`, which was not
+    /// passed yet, are replaced.
     #[cfg(feature = "xmldsig-sign")]
-    fn keep_from(&mut self, _place: u64) -> Result<(), Self::Error> {
+    fn replaced_from(&mut self, _place: u64) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Takes note that the operation holds `bytes` more of what is replaced.
+    #[cfg(feature = "xmlenc")]
+    fn holds_replaced(&mut self, _bytes: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    /// Takes note that the replaced bytes end at `end`, which was not passed
+    /// yet.
+    #[cfg(feature = "xmldsig-sign")]
+    fn replaced_to(&mut self, _end: u64) -> Result<(), Self::Error> {
         Ok(())
     }
 }
