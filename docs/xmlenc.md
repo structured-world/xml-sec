@@ -307,10 +307,12 @@ the default 12 MiB minus 32 bytes when the policy raises the field; what is held
 operation, stays below that. The plaintext of a `StreamedEdit` counts as the document encodes it.
 
 Raise the field for encryption only when the recipients can read the result. With this library a
-longer plaintext is decrypted by `decrypt_streamed_with_storage` alone, under a policy that raises
-the field as well, by a provider that supports `ProviderCapability::IncrementalDecryption` and gives
-out the content key, and with room in the stores. `decrypt_document`, `decrypt_streamed` and earlier
-releases refuse it, and lowering the field later does not change documents that were already made.
+longer plaintext is decrypted by `decrypt_streamed_with_storage` alone, into a `Staged` or `Observed`
+output, under a policy that raises the field as well, by a provider that supports
+`ProviderCapability::IncrementalDecryption` and gives out the content key, and with room in the
+stores. An `Edit` output is refused, because a `StreamedEdit` holds the plaintext whole.
+`decrypt_document`, `decrypt_streamed` and earlier releases refuse a longer plaintext for any output.
+Lowering the field later does not change documents that were already made.
 
 ## Optional Compatibility Mechanisms
 

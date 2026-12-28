@@ -42,7 +42,9 @@ impl EncryptedDataBuilder {
     /// which a policy has to permit by raising
     /// `max_encryption_plaintext_bytes`, is decrypted by
     /// [`decrypt_streamed_with_storage`](crate::xmlenc::DecryptContext::decrypt_streamed_with_storage)
-    /// only. Make sure that the recipients can do that first.
+    /// only, into a [`Staged`](StreamedOutput::Staged) or
+    /// [`Observed`](StreamedOutput::Observed) output. Make sure that the
+    /// recipients can do that first.
     ///
     /// The keys are used before the rest of the document was read. An
     /// ephemeral key is therefore spent even if that is refused.
