@@ -13,6 +13,8 @@ struct Shelf {
     bytes: Cursor<Vec<u8>>,
     piece: usize,
     broken: bool,
+    /// Whether clearing fails, whatever `broken` says of the rest.
+    stuck: bool,
 }
 
 impl Shelf {
@@ -21,15 +23,18 @@ impl Shelf {
             bytes: Cursor::default(),
             piece,
             broken: false,
+            stuck: false,
         }
     }
 
     fn check(&self) -> std::io::Result<()> {
-        if self.broken {
-            return Err(std::io::Error::other("the disk is gone"));
-        }
-        Ok(())
+        works(!self.broken)
     }
+}
+
+fn works(does: bool) -> std::io::Result<()> {
+    does.then_some(())
+        .ok_or_else(|| std::io::Error::other("the disk is gone"))
 }
 
 impl Read for Shelf {
@@ -58,7 +63,7 @@ impl Seek for Shelf {
 
 impl DecryptionStore for Shelf {
     fn clear(&mut self) -> Result<(), SinkError> {
-        self.check()?;
+        works(!self.stuck)?;
         self.bytes = Cursor::default();
         Ok(())
     }
@@ -220,12 +225,12 @@ fn the_stores_share_a_limit() {
 /// part is not written behind what its store still holds.
 #[test]
 fn a_store_that_is_not_emptied_is_not_written() {
-    for broken in 0..3 {
+    for stuck in 0..3 {
         let mut shelves = [(); 3].map(|()| Shelf::new(usize::MAX));
         for shelf in &mut shelves {
             shelf.bytes.get_mut().extend(b"old");
         }
-        shelves[broken].broken = true;
+        shelves[stuck].stuck = true;
         let [ciphertext, plaintext, rest] = &mut shelves;
         let storage = DecryptionStorage {
             ciphertext,
@@ -236,13 +241,13 @@ fn a_store_that_is_not_emptied_is_not_written() {
             .err()
             .expect("a store fails");
         assert!(matches!(error, StreamingError::Storage(_)), "{error:?}");
-        assert_eq!(shelves[broken].bytes.get_ref(), b"old");
+        assert_eq!(shelves[stuck].bytes.get_ref(), b"old");
     }
 
     let work = StreamingWork::new(PLENTY);
     let mut shelf = Shelf::new(usize::MAX);
     shelf.bytes.get_mut().extend(b"old");
-    shelf.broken = true;
+    shelf.stuck = true;
     let error = RecordWriter::begin(store(&mut shelf, usize::MAX), default_provider(), &work)
         .err()
         .expect("the store fails");
@@ -336,8 +341,13 @@ fn a_failing_store_is_reported_as_such() {
     shelf.broken = true;
     let error = read(&mut sealed.reading(store(&mut shelf, 0))).expect_err("it fails");
     assert!(matches!(error, StreamingError::Storage(_)), "{error:?}");
-    let error = written(&mut shelf, b"content", 7, &work)
-        .err()
-        .expect("it fails");
+    // Beginning empties the store and succeeds: what fails is the write.
+    let mut writer = RecordWriter::begin(store(&mut shelf, usize::MAX), default_provider(), &work)
+        .expect("the store is emptied");
+    let error = writer
+        .push(b"content")
+        .and_then(|()| writer.finish().map(drop))
+        .expect_err("it fails");
     assert!(matches!(error, StreamingError::Storage(_)), "{error:?}");
+    assert!(shelf.bytes.get_ref().is_empty());
 }
