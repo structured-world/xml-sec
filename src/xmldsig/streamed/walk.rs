@@ -224,7 +224,7 @@ impl Positions {
     ) -> Vec<StreamedPathStep> {
         open.zip(&self.0)
             .map(|(element, &position)| StreamedPathStep {
-                namespace: element.namespace.clone(),
+                namespace: element.namespace.as_deref().map(Into::into),
                 local_name: element.name.clone(),
                 position,
             })

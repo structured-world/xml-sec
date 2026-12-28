@@ -995,9 +995,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
                     if pfx.as_ref() == "xmlns" {
                         continue;
                     }
-                    let resolved = self
-                        .storage
-                        .optional_text(self.ns.resolve(Some(pfx.as_ref()))?)?;
+                    let resolved = self.ns.resolve(Some(pfx.as_ref()))?.cloned();
                     if pfx.as_ref() != "xml" && resolved.is_none() {
                         if self.options.recover {
                             self.input.push_diagnostic(
@@ -1058,12 +1056,13 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         }
         // XML 1.0 §3.3.3 applies declared non-CDATA normalization to the URI too.
         let ns_value = if self.attr_types.len() == 0 {
-            self.storage.text(&attr.value)?
+            self.storage.shared_text(&attr.value)?
         } else {
             let attr_qname = self
                 .storage
                 .formatted(format_args!("xmlns:{declared_prefix}"))?;
-            self.normalize_attr_value_by_type(name, &attr_qname, &attr.value)?
+            let normalized = self.normalize_attr_value_by_type(name, &attr_qname, &attr.value)?;
+            self.storage.share(normalized)?
         };
         if ns_value.is_empty() {
             self.recoverable_error(format_args!(
@@ -1096,9 +1095,10 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         attr: &Attribute<S>,
     ) -> Result<(), ParseError<S>> {
         let ns_value = if self.attr_types.len() == 0 {
-            self.storage.text(&attr.value)?
+            self.storage.shared_text(&attr.value)?
         } else {
-            self.normalize_attr_value_by_type(name, "xmlns", &attr.value)?
+            let normalized = self.normalize_attr_value_by_type(name, "xmlns", &attr.value)?;
+            self.storage.share(normalized)?
         };
         if ns_value.as_ref() == XML_NAMESPACE {
             self.recoverable_error(
@@ -1207,7 +1207,7 @@ impl<'a, S: NameStorage, T: Tree<S>> XmlParser<'a, S, T> {
         self.bind_attribute_declarations(name, &attributes, has_ns_decls, &mut strip_attr_indices)?;
 
         // Resolve the element's namespace URI from its prefix.
-        let elem_ns = self.storage.optional_text(self.ns.resolve(prefix)?)?;
+        let elem_ns = self.ns.resolve(prefix)?.cloned();
 
         // Check for unbound element prefix.
         if let Some(pfx) = prefix
