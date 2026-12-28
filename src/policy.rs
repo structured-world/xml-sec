@@ -820,6 +820,9 @@ impl Default for ResourcePolicy {
     )]
     fn default() -> Self {
         Self {
+            // Published documents, such as national trusted lists, are read
+            // without configuration. The memory of the largest tree is the
+            // price; a service that has less of it sets a lower limit.
             max_xml_nodes: crate::hard_limits::XML_DOCUMENT_NODE_CEILING as usize,
             max_xml_depth: crate::hard_limits::XML_DOCUMENT_DEPTH_CEILING,
             max_xml_namespace_bindings: crate::hard_limits::XML_NAMESPACE_BINDING_CEILING,
