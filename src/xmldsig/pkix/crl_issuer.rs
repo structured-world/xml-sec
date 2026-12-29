@@ -192,6 +192,10 @@ impl<'a> CrlAuthority<'_, 'a> {
         'a: 'r,
     {
         let refusal = match self.ask_path_issuer((index, crl), issuer, key, position)? {
+            // Not disputed even when this key is an outer one under check. The
+            // list speaks of a certificate whose path runs through the key: if
+            // the key is valid the list holds, if it is revoked that path is
+            // void with it. The certificate does not stand either way.
             PathIssuerAnswer::Authenticated(list) => {
                 return Ok(Some(CrlProof {
                     list,

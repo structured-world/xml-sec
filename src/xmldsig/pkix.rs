@@ -613,81 +613,103 @@ fn check_path_revocation<'a>(
 ) -> Result<RevocationStanding, X509ChainError> {
     use structured_pkix::path::EffectiveKey;
 
+    let session = authority.session;
+    let mut issuer_key = EffectiveKey::standing(authority.anchor.tbs().public_key());
+    // The first certificate whose standing the lists leave open. The check goes
+    // on below it: a certificate it issued and revoked is void whether or not
+    // the issuer itself is revoked, so that revocation is conclusive.
+    let mut unsettled = None;
+    // RFC 5280 §6.1.4: project effective parameters once from the validated
+    // anchor toward its subjects. Original SPKI/TBS bytes are never rewritten.
+    // https://www.rfc-editor.org/rfc/rfc5280#section-6.1.4
+    for position in (0..path.len() - 1).rev() {
+        match check_certificate_revocation(path, position, issuer_key, authority) {
+            Ok(RevocationStanding::Clear) => {}
+            Err(error @ X509ChainError::Revoked(_)) => return Err(error),
+            Err(error) if error.is_execution_failure() => return Err(error),
+            open => {
+                unsettled.get_or_insert(open);
+            }
+        }
+        issuer_key = issuer_key
+            .subject(path[position], session.memory())
+            .map_err(|error| session.error(error))?;
+    }
+    unsettled.unwrap_or(Ok(RevocationStanding::Clear))
+}
+
+/// What the supplied lists say about the certificate at `position` of `path`,
+/// whose issuer has the working key `issuer_key`.
+fn check_certificate_revocation<'a>(
+    path: &[&'a Certificate<'a>],
+    position: usize,
+    issuer_key: structured_pkix::path::EffectiveKey<'a>,
+    authority: &CrlAuthority<'_, 'a>,
+) -> Result<RevocationStanding, X509ChainError> {
     let &CrlAuthority {
         crls,
-        anchor,
         options,
         session,
         ..
     } = authority;
     let execution = session.memory();
     let now = options.verification_time.into();
-    let mut issuer_key = EffectiveKey::standing(anchor.tbs().public_key());
-    // RFC 5280 §6.1.4: project effective parameters once from the validated
-    // anchor toward its subjects. Original SPKI/TBS bytes are never rewritten.
-    // https://www.rfc-editor.org/rfc/rfc5280#section-6.1.4
-    for position in (0..path.len() - 1).rev() {
-        let issuer = path[position + 1];
-        let target = path[position];
-        let mut reasons = structured_pkix::crl::Reasons::NONE;
-        let lists = authenticated_crls(crls, issuer, issuer_key, position, authority)?;
-        // An issuing certificate under the chain model answers for the
-        // issuance of the certificate below it.
-        let issuance = match (options.validity_model, position.checked_sub(1)) {
-            (crate::policy::CertificateValidityModel::Chain, Some(below)) => {
-                Some(issuer_time(path[below], options, session)?)
-            }
-            _ => None,
+    let issuer = path[position + 1];
+    let target = path[position];
+    let mut reasons = structured_pkix::crl::Reasons::NONE;
+    let lists = authenticated_crls(crls, issuer, issuer_key, position, authority)?;
+    // An issuing certificate under the chain model answers for the
+    // issuance of the certificate below it.
+    let issuance = match (options.validity_model, position.checked_sub(1)) {
+        (crate::policy::CertificateValidityModel::Chain, Some(below)) => {
+            Some(issuer_time(path[below], options, session)?)
+        }
+        _ => None,
+    };
+    for list in lists.iter().filter(|list| !list.disputed && !list.delta) {
+        let evaluation = CrlEvaluation {
+            utc: options.utc_facts.as_ref(),
+            now,
+            index: list.index,
+            position,
+            issued: issuance,
         };
-        for list in lists.iter().filter(|list| !list.disputed && !list.delta) {
-            let evaluation = CrlEvaluation {
-                utc: options.utc_facts.as_ref(),
-                now,
-                index: list.index,
-                position,
-                issued: issuance,
-            };
-            let covered = match newest_delta(list, &lists, session)? {
-                Some((delta, pair)) => delta_reasons(pair, target, delta, evaluation, session)?,
-                None => crl_reasons(&list.proof, target, evaluation, session)?,
-            };
-            let Some(covered) = covered else {
-                continue;
-            };
-            // RFC 5280 §6.3.3(d),(l): partial-list absence cannot establish
-            // non-revocation. All contributors share this authenticated path,
-            // target and operation time by construction; no new evidence pool.
-            // https://www.rfc-editor.org/rfc/rfc5280#section-6.3.3
-            reasons = reasons.union(covered);
-        }
-        for list in lists
-            .iter()
-            .filter(|list| !list.disputed && list.delta && !list.bound.get())
-        {
-            // A delta alone lists changes, not status (RFC 5280 §5.2.4), and it
-            // may carry a revocation, so an applicable unbound one fails closed.
-            let scope = list
-                .proof
-                .scope(target, execution)
-                .map_err(|error| session.error(error))?;
-            if matches!(scope, structured_pkix::crl::ScopeOutcome::Applicable(_)) {
-                return Err(X509ChainError::InvalidCrl(list.index));
-            }
-        }
-        // The existing policy validates supplied applicable lists, rather than
-        // requiring callers to provide a list for every path certificate.
-        if !reasons.is_empty() && !reasons.is_complete() {
-            return Err(X509ChainError::IncompleteCrlCoverage(position));
-        }
-        // What the lists say further down rests on this certificate.
-        if let Some(index) = disputed_entry(&lists, target, session)? {
-            return Ok(RevocationStanding::Disputed(index));
-        }
-        issuer_key = issuer_key
-            .subject(target, execution)
-            .map_err(|error| session.error(error))?;
+        let covered = match newest_delta(list, &lists, session)? {
+            Some((delta, pair)) => delta_reasons(pair, target, delta, evaluation, session)?,
+            None => crl_reasons(&list.proof, target, evaluation, session)?,
+        };
+        let Some(covered) = covered else {
+            continue;
+        };
+        // RFC 5280 §6.3.3(d),(l): partial-list absence cannot establish
+        // non-revocation. All contributors share this authenticated path,
+        // target and operation time by construction; no new evidence pool.
+        // https://www.rfc-editor.org/rfc/rfc5280#section-6.3.3
+        reasons = reasons.union(covered);
     }
-    Ok(RevocationStanding::Clear)
+    for list in lists
+        .iter()
+        .filter(|list| !list.disputed && list.delta && !list.bound.get())
+    {
+        // A delta alone lists changes, not status (RFC 5280 §5.2.4), and it
+        // may carry a revocation, so an applicable unbound one fails closed.
+        let scope = list
+            .proof
+            .scope(target, execution)
+            .map_err(|error| session.error(error))?;
+        if matches!(scope, structured_pkix::crl::ScopeOutcome::Applicable(_)) {
+            return Err(X509ChainError::InvalidCrl(list.index));
+        }
+    }
+    // The existing policy validates supplied applicable lists, rather than
+    // requiring callers to provide a list for every path certificate.
+    if !reasons.is_empty() && !reasons.is_complete() {
+        return Err(X509ChainError::IncompleteCrlCoverage(position));
+    }
+    Ok(match disputed_entry(&lists, target, session)? {
+        Some(index) => RevocationStanding::Disputed(index),
+        None => RevocationStanding::Clear,
+    })
 }
 
 /// The source index of a disputed list that names `target`. Such a list is

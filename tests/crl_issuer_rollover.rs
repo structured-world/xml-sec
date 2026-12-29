@@ -421,6 +421,97 @@ fn new_keys_revoking_each_other_leave_neither_list_ignored() {
 }
 
 #[test]
+fn an_unsettled_certificate_above_a_revoked_crl_issuer_does_not_restore_it() {
+    // The intermediate CA revoked the CRL signer. Whether the intermediate is
+    // itself revoked cannot be told, but the signer is void either way: its
+    // own list must not refuse the leaf.
+    let root = root("root");
+    let old = ca_key(ca_params(CA_NAME, CA_USAGES), &root);
+    let path = [leaf(&old.issuer), old.certificate.der().to_vec()];
+    let numbered = |name, serial: u64, by: &Issuer<'_, KeyPair>| {
+        let mut params = ca_params(name, CA_USAGES);
+        params.serial_number = Some(SerialNumber::from(serial));
+        ca_key(params, by)
+    };
+    let top = numbered("top", 5, &root);
+    let upper = numbered("upper", 6, &top.issuer);
+    let signer = numbered(CA_NAME, 7, &upper.issuer);
+    // Two further keys of the top CA revoke each other, so neither's list
+    // settles anything.
+    let [first, second] = [8, 9].map(|serial| numbered("top", serial, &top.issuer));
+    let supplied: Vec<Vec<u8>> = [&top, &upper, &signer, &first, &second]
+        .map(|key| key.certificate.der().to_vec())
+        .to_vec();
+    let anchors = [root.der().to_vec()];
+    let under = |signer_lists: &[u64], upper_list: &[u8], about_upper: &[&[u8]]| {
+        let list = crl_until(&signer.issuer, signer_lists, 2027);
+        let lists: Vec<&[u8]> = [&list, upper_list]
+            .into_iter()
+            .chain(about_upper.iter().copied())
+            .collect();
+        verdict_under(&path, &supplied, &lists, &options(&anchors))
+    };
+    let revoking = crl_until(&upper.issuer, &[7], 2027);
+    let sparing = crl_until(&upper.issuer, &[], 2027);
+    let stale = crl_until(&upper.issuer, &[], 2026);
+
+    let naming_upper = crl_until(&first.issuer, &[6, 9], 2027);
+    let naming_first = crl_until(&second.issuer, &[8], 2027);
+    let disputed: &[&[u8]] = &[&naming_upper, &naming_first];
+    assert_eq!(under(&[LEAF_SERIAL], &revoking, disputed), Ok(()));
+    for unsettled in [&sparing, &stale] {
+        assert_eq!(
+            under(&[LEAF_SERIAL], unsettled, disputed),
+            Err(X509ChainError::InvalidCrl(0)),
+            "the signer may still speak for the CA"
+        );
+        assert_eq!(under(&[], unsettled, disputed), Ok(()));
+    }
+
+    // An outdated list leaves the intermediate's standing open as well.
+    let outdated = crl_until(&top.issuer, &[], 2026);
+    assert_eq!(under(&[LEAF_SERIAL], &revoking, &[&outdated]), Ok(()));
+    assert_eq!(
+        under(&[LEAF_SERIAL], &sparing, &[&outdated]),
+        Err(X509ChainError::InvalidCrl(0))
+    );
+}
+
+#[test]
+fn a_key_certified_by_the_key_it_revokes_does_not_annul_it() {
+    // The second key's certificate rests on the first key. Where the first is
+    // valid, its list revokes the second; where it is not, the second has no
+    // valid path. So the second key's list is void in both cases, and what the
+    // first says about certificates below it is conclusive.
+    let root = root("root");
+    let old = ca_key(ca_params(CA_NAME, CA_USAGES), &root);
+    let path = [leaf(&old.issuer), old.certificate.der().to_vec()];
+    let first = ca_key(numbered_ca_params(7), &old.issuer);
+    let second = ca_key(numbered_ca_params(8), &first.issuer);
+    let supplied = [
+        first.certificate.der().to_vec(),
+        second.certificate.der().to_vec(),
+    ];
+    let anchors = [root.der().to_vec()];
+    let under = |first_lists: &[u64], second_lists: &[u64]| {
+        verdict_under(
+            &path,
+            &supplied,
+            &[
+                &crl_until(&first.issuer, first_lists, 2027),
+                &crl_until(&second.issuer, second_lists, 2027),
+            ],
+            &options(&anchors),
+        )
+    };
+    assert_eq!(
+        under(&[LEAF_SERIAL, 8], &[7]),
+        Err(X509ChainError::Revoked(0))
+    );
+    assert_eq!(under(&[8], &[LEAF_SERIAL, 7]), Ok(()));
+}
+
+#[test]
 fn a_crl_signing_key_certified_by_the_ca_itself_answers_for_it() {
     // The CA may not sign CRLs and certified a key of its name for that. The
     // key's own list covers its certificate too, which is no reason to refuse.
