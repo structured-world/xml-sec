@@ -196,9 +196,13 @@ static void container(void) {
     /* The container could answer; the caller did not allow it to. */
     verify("same-document only", doc,
            xmlSecTransformUriTypeEmpty | xmlSecTransformUriTypeSameDocument);
-    /* A relative name is a local file. */
+#if XS_MASTER_BEHAVIOR
+    /* A relative name is a local file to master, a remote one to 1.3.13. */
+    XS_MASTER_BEGIN();
     verify("local files", doc,
            xmlSecTransformUriTypeSameDocument | xmlSecTransformUriTypeLocal);
+    XS_MASTER_END();
+#endif
     xsFreeDoc(doc);
 }
 
