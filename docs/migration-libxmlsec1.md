@@ -6,10 +6,22 @@ Consult the generated
 [declaration and behavior ledgers](compatibility-ledger.md) for exact outcomes
 and for each difference between the builds.
 
-The library offers the public C API of both. A program written for 1.3 keeps
-reading and setting the fields of the contexts, keys and stores, and keeps the
-names 1.4 removed; a program written for 1.4 uses the getters, setters and
-lookup functions 1.4 introduced. Both work on the same objects. The private
+The library offers the generic public C API of both, except the functions that
+read or write a file, load external entities or take a libxml2 parser context:
+`xmlSecParseFile`,
+`xmlSecParsePrepareCtxt`, `xmlSecSetExternalEntityLoader`,
+`xmlSecBufferReadFile`, `xmlSecKeyReadBinaryFile`, `xmlSecSimpleKeysStoreLoad`,
+`xmlSecSimpleKeysStoreLoad_ex` and `xmlSecSimpleKeysStoreSave`. A program that
+calls one of them does not compile, and has to be changed: it reads the bytes
+itself and passes them to the memory functions, and adopts the keys of a store
+one by one. The ledger classifies these functions as
+[`not-offered-c-surface`](compatibility-ledger.md#not-offered-c-surface). The
+GOST klass getters are declared and return null.
+
+Apart from these, a program written for 1.3 keeps reading and setting the
+fields of the contexts, keys and stores, and keeps the names 1.4 removed; a
+program written for 1.4 uses the getters, setters and lookup functions 1.4
+introduced. Both work on the same objects. The private
 headers of 1.4 (`xmlsec/private/*.h`) are not shipped: a program that defines
 `XMLSEC_ALLOW_PRIVATE_HEADERS` to reach a structure drops those includes, since
 the public headers declare it. The values of `xmlSecAllocMode` are the ones of

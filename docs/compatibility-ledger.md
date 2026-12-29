@@ -216,7 +216,12 @@ library's ABI stable between its releases, not equal to libxmlsec1's.
 <a id="two-builds"></a>
 ## Two builds
 
-The library offers the public C API of both builds: its headers are the
+<a id="not-offered-c-surface"></a>
+The library offers the generic public C API of both builds, except the
+functions that read or write a file, load external entities or take a libxml2
+parser context (classification `not-offered-c-surface` in
+[`compatibility/libxmlsec1.json`](../compatibility/libxmlsec1.json)): a note in
+the headers takes the place of their declarations. Its headers are otherwise the
 release's, which distributions ship and callers' programs were written
 against, structures with their fields included, with the public declarations
 master added. It reports master's version and follows master's behavior; the

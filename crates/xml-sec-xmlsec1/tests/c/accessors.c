@@ -108,6 +108,11 @@ static void allocation(void) {
     NUMBER(xmlSecBufferGetSize(buffer));
     xmlSecBufferDestroy(buffer);
     xmlSecAllocModeSetDefault(kept);
+#ifndef XS_ORACLE
+    /* `kept` is the mode of buffers. The library's lists start with their own,
+     * the release's, which no function reads: double, from 64 items. */
+    xmlSecPtrListSetDefaultAllocMode(xmlSecAllocModeDouble, 64);
+#endif
 }
 
 static void keys(void) {
