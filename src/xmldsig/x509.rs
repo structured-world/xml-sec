@@ -865,8 +865,9 @@ fn validate_path<'a>(
 }
 
 /// The working key of the CRL issuer `path` starts with, once the path to its
-/// trust anchor validates at the operation's time. Whether the certificate may
-/// sign CRLs is decided with the CRL.
+/// trust anchor validates at the operation's time. The caller then applies the
+/// supplied CRLs to this path; whether the certificate may sign CRLs is decided
+/// with the CRL.
 pub(crate) fn validate_crl_issuer_path<'a>(
     path: &[&'a structured_pkix::Certificate<'a>],
     options: &X509ChainOptions<'_>,
