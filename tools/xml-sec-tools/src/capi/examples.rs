@@ -265,6 +265,8 @@ pub(crate) enum Check<'c> {
 
 /// How `case` of `cases` is compared with the oracle: an encryption's output
 /// is random, so it is read back by the case that reads its result file.
+/// Everything else is compared as printed, line breaks included: release
+/// 1.3.14 and master lay a signature's `KeyInfo` out alike.
 ///
 /// # Errors
 /// Such a case that no later case reads.

@@ -44,8 +44,9 @@ static const char *shown(const xmlChar *text) {
     return text != NULL ? (const char *)text : "(null)";
 }
 
-/* C leaves the order of argument evaluation unspecified, so a setter is
- * printed on its own, before what it set is read. */
+/* C leaves the order of evaluation of arguments and of the operands of ==
+ * unspecified, so a call that changes an object is a statement of its own,
+ * before what it changed is read. */
 #define SET(call) printf("  %s = %d\n", #call, (call))
 #define NUMBER(call) printf("  %s = %lu\n", #call, (unsigned long)(call))
 #define SIGNED(call) printf("  %s = %ld\n", #call, (long)(call))
@@ -316,6 +317,7 @@ static void key_info_context(void) {
     xmlSecKeyInfoCtxPtr ctx = xmlSecKeyInfoCtxCreate(mngr);
     xmlSecKeyInfoCtxPtr copy;
     xmlSecKeyInfoCtxPtr bare;
+    xmlSecTransformCtxPtr ensured;
     xmlSecKeyDataId *enabled;
 
     printf("key info context\n");
@@ -386,10 +388,10 @@ static void key_info_context(void) {
     NUMBER(xmlSecKeyReqGetKeyUsage(xmlSecKeyInfoCtxGetKeyReq(ctx)));
 
     /* Once ensured, the getter names the same context. */
-    TRUE_IF(xmlSecKeyInfoCtxEnsureRetrievalMethodCtx(ctx) ==
-            xmlSecKeyInfoCtxGetRetrievalMethodCtx(ctx));
-    TRUE_IF(xmlSecKeyInfoCtxEnsureKeyInfoReferenceCtx(ctx) ==
-            xmlSecKeyInfoCtxGetKeyInfoReferenceCtx(ctx));
+    ensured = xmlSecKeyInfoCtxEnsureRetrievalMethodCtx(ctx);
+    TRUE_IF(ensured != NULL && xmlSecKeyInfoCtxGetRetrievalMethodCtx(ctx) == ensured);
+    ensured = xmlSecKeyInfoCtxEnsureKeyInfoReferenceCtx(ctx);
+    TRUE_IF(ensured != NULL && xmlSecKeyInfoCtxGetKeyInfoReferenceCtx(ctx) == ensured);
 
     enabled = xmlSecKeyInfoCtxGetEnabledKeyData(ctx);
     TRUE_IF(enabled != NULL && enabled[0] == NULL);
@@ -626,6 +628,7 @@ static void encryption(void) {
                                               BAD_CAST "text/plain", BAD_CAST "urn:encoding");
     xmlSecEncCtxPtr ctx = xmlSecEncCtxCreate(NULL);
     xmlSecKeyPtr key = key_of(xmlSecKeyDataAesId, 128, "enc");
+    xmlSecBufferPtr decrypted;
 
     printf("encryption\n");
     xsDocSetRootElement(doc, tmpl);
@@ -653,7 +656,8 @@ static void encryption(void) {
 
     ctx = xmlSecEncCtxCreate(NULL);
     SET(xmlSecEncCtxSetEncKey(ctx, key));
-    TRUE_IF(xmlSecEncCtxDecryptToBuffer(ctx, tmpl) == xmlSecEncCtxGetResult(ctx));
+    decrypted = xmlSecEncCtxDecryptToBuffer(ctx, tmpl);
+    TRUE_IF(decrypted != NULL && xmlSecEncCtxGetResult(ctx) == decrypted);
     printf("  decrypted: %.*s\n", (int)xmlSecBufferGetSize(xmlSecEncCtxGetResult(ctx)),
            (const char *)xmlSecBufferGetData(xmlSecEncCtxGetResult(ctx)));
     encryption_outcome(ctx);
