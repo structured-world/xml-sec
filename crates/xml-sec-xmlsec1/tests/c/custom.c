@@ -976,13 +976,7 @@ int main(void) {
         static const xmlChar *ids[] = {BAD_CAST "Id", NULL};
         xsTestAddIDs(doc, ids);
     }
-    /* master reports the step's failure as such; the release fails an
-     * assertion on the missing nodes. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     verify("verify", doc);
-    XS_MASTER_END();
-#endif
     xsFreeDoc(doc);
 
     /* A document libxmlsec1 signed with the node-set klass: the library

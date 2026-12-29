@@ -171,13 +171,8 @@ static void record(const char *file, int line, const char *func, const char *obj
 }
 
 /* A RelationshipReference without its SourceId is refused when the
- * Relationship transform is read; master's report names the transform, the
- * release's no object. */
+ * Relationship transform is read; the report names the transform. */
 static void relationship_without_source_id(void) {
-    /* A runtime test keeps record compiled in both builds. */
-    if (!XS_MASTER_BEHAVIOR) {
-        return;
-    }
     static const char text[] =
         "<t:Transform xmlns:t='http://www.w3.org/2000/09/xmldsig#'"
         " Algorithm='http://schemas.openxmlformats.org/package/2006/RelationshipTransform'>"
@@ -187,13 +182,11 @@ static void relationship_without_source_id(void) {
     xmlDocPtr doc = xsReadMemory(text, (int)strlen(text), "relationship.xml", NULL, 0);
     xmlSecTransformCtxPtr ctx = xmlSecTransformCtxCreate();
     xmlSecTransformPtr read;
-    XS_MASTER_BEGIN();
     printf("relationship without SourceId\n");
     xmlSecErrorsSetCallback(record);
     read = xmlSecTransformNodeRead(xsDocGetRootElement(doc), xmlSecTransformUsageDSigTransform, ctx);
     xmlSecErrorsSetCallback(NULL);
     printf("  read: %s\n", read != NULL ? "transform" : "null");
-    XS_MASTER_END();
     if (read != NULL) {
         xmlSecTransformDestroy(read);
     }
@@ -222,23 +215,20 @@ int main(void) {
            xmlSecTransformUriTypeCheck(xmlSecTransformUriTypeSameDocument, BAD_CAST "#x"),
            xmlSecTransformUriTypeCheck(xmlSecTransformUriTypeLocal, BAD_CAST "file:///x"),
            xmlSecTransformUriTypeCheck(xmlSecTransformUriTypeLocal, BAD_CAST "http://x"));
-    /* master: a "file:" uri in any case and form, and a uri without a
-     * scheme, are local; "a:foo" has a one-letter scheme off Windows. The
-     * release takes only "file://" uris for local. */
-#if XS_MASTER_BEHAVIOR
+    /* A "file:" uri in any case and form, and a uri without a scheme, are
+     * local; "a:foo" has a one-letter scheme off Windows. */
     {
         static const char *const uris[] = {
             "../secret.xml", "/etc/passwd", "FILE:///x", "File:/x", "file:x",
             "file://localhost/x", "a:foo", "x-y.z+1:foo", "1:foo", "http:x", "",
         };
         size_t ii;
-        printf("master: local uris:");
+        printf("local uris:");
         for (ii = 0; ii < sizeof(uris) / sizeof(uris[0]); ++ii) {
             printf(" %d", xmlSecTransformUriTypeCheck(xmlSecTransformUriTypeLocal, BAD_CAST uris[ii]));
         }
         printf("\n");
     }
-#endif
 
     /* binary: decode, upper-case, encode */
     ctx = xmlSecTransformCtxCreate();
@@ -258,13 +248,8 @@ int main(void) {
     xmlSecTransformCtxCreateAndAppend(ctx, &upperKlass);
     ctx->binaryChunkSize = 2;
     ret = xmlSecTransformCtxBinaryExecute(ctx, BAD_CAST "abcdef", 6);
-    /* master fails a chain whose transform never finished its stream; the
-     * release reports it done. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* A chain whose transform never finished its stream fails. */
     result("reverse-upper", ctx, ret);
-    XS_MASTER_END();
-#endif
     xmlSecTransformCtxDestroy(ctx);
 
     /* a klass without binary output cannot precede a binary one */
@@ -350,7 +335,7 @@ int main(void) {
 
     /* a disabled transform cannot be read */
     ctx = xmlSecTransformCtxCreate();
-    xmlSecPtrListAdd(&(ctx->enabledTransforms), (void *)xmlSecTransformBase64Id);
+    xsTestEnableTransform(ctx, xmlSecTransformBase64Id);
     ret = xmlSecTransformCtxNodesListRead(ctx,
         xmlSecFindNode(root, BAD_CAST "Transforms", BAD_CAST "http://www.w3.org/2000/09/xmldsig#"),
         xmlSecTransformUsageDSigTransform);
@@ -377,21 +362,16 @@ int main(void) {
 
     relationship_without_source_id();
 
-    /* master refuses to close a chain into a ring; the release links it, and
-     * its teardown then never ends. */
-#if XS_MASTER_BEHAVIOR
+    /* A chain is not closed into a ring, whose teardown would never end. */
     {
         xmlSecTransformPtr first;
-        XS_MASTER_BEGIN();
         ctx = xmlSecTransformCtxCreate();
         first = xmlSecTransformCtxCreateAndAppend(ctx, &upperKlass);
         transform = xmlSecTransformCtxCreateAndAppend(ctx, &upperKlass);
         printf("ring: %d\n", xmlSecTransformConnect(transform, first, ctx));
         chain("ring", ctx);
         xmlSecTransformCtxDestroy(ctx);
-        XS_MASTER_END();
     }
-#endif
 
     printf("connect mismatch: %d\n", xmlSecTransformConnect(NULL, NULL, NULL));
     printf("object sizes: %d %d\n",

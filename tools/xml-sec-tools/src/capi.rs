@@ -172,6 +172,7 @@ impl Target {
                 "tests/c/asic.c",
                 "tests/c/custom.c",
                 "tests/c/xmlenc.c",
+                "tests/c/accessors.c",
             ],
         }
     }
@@ -337,6 +338,14 @@ pub(crate) fn declared_with(header: &str, prefix: &str) -> BTreeSet<String> {
         let pointer = rest.trim_start().starts_with('*');
         if !pointer && before[start..].starts_with(prefix) {
             names.insert(before[start..].to_owned());
+        }
+        // `type (name)(...)` keeps a macro of the same name from expanding.
+        if let Some((name, after)) = rest.split_once(')')
+            && name.starts_with(prefix)
+            && name.chars().all(identifier)
+            && after.starts_with('(')
+        {
+            names.insert(name.to_owned());
         }
     }
     names
@@ -524,57 +533,22 @@ pub(crate) fn oracle_compile_step(compiler: &cc::Tool, program: &Program<'_>) ->
     compiler_step(compiler, program.source, args)
 }
 
-/// Whether a baseline `record` is one the library and an oracle of `build`
-/// share: a record both libxmlsec1 builds have, or master's own when the
-/// oracle is master, which the library follows. A record of the release only,
-/// or master's own against the release, is a divergence the baseline names.
-fn shared_with(record: &Value, build: &str) -> bool {
-    match record.get("only_in").and_then(Value::as_str) {
-        None => true,
-        Some(only) => only == "master" && build == "master",
-    }
-}
-
-/// For each structure recorded once per build, the names of the fields both
-/// records give with the same offset and size, in the release's order.
-fn common_fields(structs: &[Value]) -> Vec<(&str, Vec<&str>)> {
-    let record = |name: &str, build: &str| {
-        structs.iter().find(|record| {
-            record["name"] == name && record.get("only_in").and_then(Value::as_str) == Some(build)
-        })
-    };
-    let mut common = Vec::new();
-    for release in structs
-        .iter()
-        .filter(|record| record.get("only_in").and_then(Value::as_str) == Some("release"))
-    {
-        let Some(name) = release["name"].as_str() else {
-            continue;
-        };
-        let Some(master) = record(name, "master") else {
-            continue;
-        };
-        let master_fields = master["fields"].as_array().map_or(&[][..], Vec::as_slice);
-        let fields: Vec<&str> = release["fields"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|field| master_fields.contains(field))
-            .filter_map(|field| field["name"].as_str())
-            .collect();
-        if !fields.is_empty() {
-            common.push((name, fields));
-        }
-    }
-    common
+/// Whether a baseline `record` is one the release has, and so the library,
+/// whose structures and enumerations are the release's: not a form only
+/// master gave it.
+fn in_release(record: &Value) -> bool {
+    record
+        .get("only_in")
+        .and_then(Value::as_str)
+        .is_none_or(|only| only == "release")
 }
 
 /// A C program printing the size and alignment of every structure of the
-/// binary `baseline` the library shares with the `build` oracle, the offset
-/// and size of each of its fields, and the value of each enumerator, one per
-/// line. Built against the oracle and the library, it compares their layouts
-/// under each one's own defines.
-pub(crate) fn layout_program(baseline: &str, build: &str) -> Result<String, String> {
+/// binary `baseline` the library has, the offset and size of each of its
+/// fields, and the value of each enumerator, one per line. Built against the
+/// release oracle and the library, it compares their layouts under each one's
+/// own defines.
+pub(crate) fn layout_program(baseline: &str) -> Result<String, String> {
     let baseline: Value =
         serde_json::from_str(baseline).map_err(|error| format!("parse baseline: {error}"))?;
     // `private.h` declares the crypto-library function table and is read
@@ -603,7 +577,7 @@ pub(crate) fn layout_program(baseline: &str, build: &str) -> Result<String, Stri
         .ok_or("the baseline has no structs")?;
     // Sizes print as `unsigned long`: the C runtime MinGW links (msvcrt)
     // has no `%zu`.
-    for record in structs.iter().filter(|record| shared_with(record, build)) {
+    for record in structs.iter().filter(|record| in_release(record)) {
         let name = record["name"].as_str().ok_or("a struct without a name")?;
         lines.push(format!(
             "    printf(\"{name} %lu %lu\\n\", (unsigned long)sizeof(struct {name}), \
@@ -618,25 +592,11 @@ pub(crate) fn layout_program(baseline: &str, build: &str) -> Result<String, Stri
             ));
         }
     }
-    // Against the release, a structure master changed is not compared whole,
-    // but its fields both builds record with one offset and size are: the
-    // library has master's layout, which agrees with the release there.
-    if build == "release" {
-        for (name, fields) in common_fields(structs) {
-            for field in fields {
-                lines.push(format!(
-                    "    printf(\"{name}.{field} %lu %lu\\n\", \
-                     (unsigned long)offsetof(struct {name}, {field}), \
-                     (unsigned long)sizeof(((struct {name} *)0)->{field}));"
-                ));
-            }
-        }
-    }
     for record in baseline["enums"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|record| shared_with(record, build))
+        .filter(|record| in_release(record))
     {
         for value in record["values"].as_array().into_iter().flatten() {
             let value = value["name"]
@@ -964,6 +924,7 @@ struct ProgramPair<'a> {
     prefix: &'a Path,
     scratch: &'a Path,
     flags: (&'a [String], &'a [String]),
+    /// The build the oracle is: `release` or `master`.
     build: &'a str,
 }
 
@@ -1144,16 +1105,24 @@ fn qualify_xmlsec1(
     ]);
     let build = crate::xmlsec1_headers::installed_build(prefix)?;
     if build == "release" {
-        // Against the release the programs leave out what master changed.
         oracle.push(RELEASE_DEFINE.to_owned());
+    } else {
+        oracle.extend(MASTER_FLAGS.map(str::to_owned));
+        let removed = removed_headers(prefix, scratch)?;
+        oracle.push(format!("-I{}", removed.display()));
     }
     let mut differing = Vec::new();
-    let baseline = std::fs::read_to_string(root().join(ABI_BASELINE))
-        .map_err(|error| format!("read {ABI_BASELINE}: {error}"))?;
-    let layout = scratch.join("layout.c");
-    std::fs::write(&layout, layout_program(&baseline, &build)?)
-        .map_err(|error| format!("write {}: {error}", layout.display()))?;
-    let mut sources = vec![layout];
+    let mut sources = Vec::new();
+    // The library's structures are the release's; master's are private to it
+    // and laid out otherwise.
+    if build == "release" {
+        let baseline = std::fs::read_to_string(root().join(ABI_BASELINE))
+            .map_err(|error| format!("read {ABI_BASELINE}: {error}"))?;
+        let layout = scratch.join("layout.c");
+        std::fs::write(&layout, layout_program(&baseline)?)
+            .map_err(|error| format!("write {}: {error}", layout.display()))?;
+        sources.push(layout);
+    }
     sources.extend(
         target
             .sources()
@@ -1186,23 +1155,14 @@ fn qualify_xmlsec1(
     if !differing.is_empty() {
         return Err(differing.join("\n").into());
     }
-    // The release's examples call functions master deprecated, which the
-    // library's headers mark as master does (the ledger's
-    // `release-undeprecated-declarations`): the warning stays, it is not an
-    // error. An MSVC build passes on only the defines of these flags.
-    let mut ours_examples = ours.clone();
-    if build == "release" {
-        ours_examples.push("-Wno-error=deprecated-declarations".to_owned());
-    }
     examples::qualify(
         host,
         prefix,
         &library,
         &examples::Flags {
-            ours: &ours_examples,
+            ours: &ours,
             oracle: &plain_oracle,
         },
-        &build,
         scratch,
         runner,
     )
@@ -1210,41 +1170,71 @@ fn qualify_xmlsec1(
 
 /// The define a program is built with against a release oracle: it leaves
 /// out the scenarios whose behavior libxmlsec1 master changed since its
-/// newest release (`XS_MASTER_BEHAVIOR` in the programs' `tree.h`).
+/// newest release, and the functions it added (`XS_MASTER_BEHAVIOR` in the
+/// programs' `tree.h`).
 const RELEASE_DEFINE: &str = "-DXS_ORACLE_RELEASE";
 
-/// What a program prints only for behavior master changed: a line starting
-/// with this tag, or every line from `master: {` through `master: }`. The
-/// library and a master oracle print them, a release oracle does not.
-const MASTER_TAG: &str = "master: ";
-const MASTER_OPEN: &str = "master: {";
-const MASTER_CLOSE: &str = "master: }";
+/// The flags a program is built with against a master oracle: its structures
+/// are in private headers, which open with a define and declare a type twice,
+/// as C11 allows; and the functions of 1.3 it still exports are deprecated.
+const MASTER_FLAGS: [&str; 3] = [
+    "-DXMLSEC_ALLOW_PRIVATE_HEADERS",
+    "-std=c11",
+    "-Wno-deprecated-declarations",
+];
+
+/// A directory in `scratch` with each public header the master oracle under
+/// `prefix` no longer installs, standing for the private headers its
+/// declarations moved to, so that one source includes the same headers on
+/// either side.
+fn removed_headers(prefix: &Path, scratch: &Path) -> Result<PathBuf, String> {
+    let installed = crate::xmlsec1_headers::source(prefix);
+    let directory = scratch.join("removed-headers");
+    let target = directory.join("xmlsec");
+    std::fs::create_dir_all(&target)
+        .map_err(|error| format!("create {}: {error}", target.display()))?;
+    for header in crate::xmlsec1_headers::HEADERS {
+        if installed.join(header).exists() {
+            continue;
+        }
+        let path = target.join(header);
+        std::fs::write(&path, "#include \"tree.h\"\n")
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
+    }
+    Ok(directory)
+}
 
 /// The output of a program built against the library that an oracle of
-/// `build` prints too: against the release, without the lines of behavior
-/// master changed, which the library follows.
+/// `build` prints too. What only one build has, behavior master changed or an
+/// API of the release's that master removed, is printed as a line starting
+/// with the build's tag (`master: `) or in a block from `master: {` through
+/// `master: }`. The library has both, so the other build's are left out.
 pub(crate) fn shared_output(output: &str, build: &str) -> Result<String, String> {
-    if build != "release" {
-        return Ok(output.to_owned());
-    }
+    let other = if build == "release" {
+        "master"
+    } else {
+        "release"
+    };
+    let tag = format!("{other}: ");
     let mut depth = 0_usize;
     let mut shared = String::with_capacity(output.len());
     for line in output.split_inclusive('\n') {
         let text = line.trim_end_matches(['\r', '\n']);
-        if text == MASTER_OPEN {
-            depth += 1;
-        } else if text == MASTER_CLOSE {
-            depth = depth
-                .checked_sub(1)
-                .ok_or("a master block closes that never opened")?;
-        } else if depth == 0 && !line.starts_with(MASTER_TAG) {
-            shared.push_str(line);
+        match text.strip_prefix(&tag) {
+            Some("{") => depth += 1,
+            Some("}") => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| format!("a {other} block closes that never opened"))?;
+            }
+            None if depth == 0 => shared.push_str(line),
+            _ => {}
         }
     }
     if depth == 0 {
         Ok(shared)
     } else {
-        Err("a master block never closes".into())
+        Err(format!("a {other} block never closes"))
     }
 }
 

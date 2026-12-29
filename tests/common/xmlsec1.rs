@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::process::Command;
 
-pub const REQUIRED_VERSION: (u16, u16, u16) = (1, 3, 13);
+pub const REQUIRED_VERSION: (u16, u16, u16) = (1, 3, 14);
 
 pub fn skip_reason() -> String {
     let (major, minor, patch) = REQUIRED_VERSION;

@@ -34,15 +34,15 @@ the installed package through pkg-config and through CMake.
 
 `xmlsec1-rs` is named apart from upstream libxmlsec1. Its version is the
 libxmlsec1 version it implements and reports through `xmlSecCheckVersion`
-(1.3.14), and its SONAME carries the major version: `libxmlsec1-rs.so.1`,
+(1.4.0), and its SONAME carries the major version: `libxmlsec1-rs.so.1`,
 `libxmlsec1-rs.1.dylib`, `xmlsec1-rs.dll` with `xmlsec1-rs.dll.lib` (MSVC) or
 `xmlsec1-rs.dll.a` (MinGW). `pkg-config --cflags xmlsec1-rs` gives the same
 `XMLSEC_*` defines upstream's `xmlsec1.pc` gives for the features this build
 has. The clean C API follows its crate version.
 
-The binary interface of `xmlsec1-rs` is not stable yet: it follows the struct
-layouts of libxmlsec1's development branch, and they change under the same
-SONAME and the same reported version. Compile a program with the headers
+The binary interface of `xmlsec1-rs` is not stable yet: its struct layouts are
+those of libxmlsec1's newest release, and they change under the same SONAME
+and the same reported version. Compile a program with the headers
 installed with the library it runs with, and recompile it whenever that library
 is replaced by another build, even one reporting the same version: a program
 allocates context structs and reads their fields itself, so with the headers of

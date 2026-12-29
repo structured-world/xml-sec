@@ -30,6 +30,54 @@
       "rationale": "Lookups return a klass id stored in the list, i.e. a static klass."
     },
     {
+      "id": "registered-klass-lookups",
+      "names": ["xmlSecTransformIdsFindByHref", "xmlSecTransformIdsFindByName", "xmlSecKeyDataIdsFindByName", "xmlSecKeyDataIdsFindEnabledByHref", "xmlSecKeyDataIdsFindEnabledByNode", "xmlSecEnabledKeyDataFindByHref", "xmlSecEnabledKeyDataFindByNode"],
+      "returns": {"kind": "static"},
+      "rationale": "Lookups in the process-wide registries and in a list of enabled key data return the klass itself, which is static (transforms.c, keysdata.c)."
+    },
+    {
+      "id": "klass-of-object",
+      "names": ["xmlSecTransformGetId", "xmlSecKeyDataGetId", "xmlSecKeyDataStoreGetId", "xmlSecKeyStoreGetId", "xmlSecKeyReqGetKeyId", "xmlSecDSigCtxGetDefC14NMethodId", "xmlSecDSigCtxGetDefDigestMethodId", "xmlSecDSigCtxGetDefSignMethodId", "xmlSecEncCtxGetDefEncMethodId"],
+      "returns": {"kind": "static"},
+      "rationale": "Return the klass an object was created with or a context's default method: an id member, which points to a static klass (transforms.c, keysdata.c, keysmngr.c, keys.c, xmldsig.c, xmlenc.c)."
+    },
+    {
+      "id": "klass-texts",
+      "names": ["xmlSecTransformIdGetHref", "xmlSecTransformIdGetName", "xmlSecKeyDataIdGetHref", "xmlSecKeyDataIdGetName", "xmlSecKeyDataStoreIdGetName", "xmlSecKeyStoreIdGetName"],
+      "returns": {"kind": "static"},
+      "rationale": "The name and href members of a static klass (transforms.c, keysdata.c, keysmngr.c)."
+    },
+    {
+      "id": "pointer-arrays",
+      "names": ["xmlSecPtrListGetAll", "xmlSecPtrHashSetGetAll", "xmlSecTransformIdsGetRegistered", "xmlSecKeyDataIdsGetAllRegistered", "xmlSecKeyDataIdsGetAllEnabled", "xmlSecKeyInfoCtxGetEnabledKeyData", "xmlSecTransformCtxEnabledTransformsGetAll", "xmlSecDSigCtxEnabledReferenceTransformsGetAll", "xmlSecDSigCtxEnabledSignatureTransformsGetAll"],
+      "returns": {"kind": "owned", "release": "xmlFree"},
+      "rationale": "A NULL-terminated array allocated with xmlMalloc for the caller, who frees the array and not the items it names (list.c, hashset.c, transforms.c, keysdata.c, keyinfo.c, xmldsig.c)."
+    },
+    {
+      "id": "hash-tables",
+      "names": ["xmlSecPtrHashMapCreateEx", "xmlSecPtrHashSetCreateEx"],
+      "returns": {"kind": "owned", "release": "{type}Destroy"},
+      "rationale": "Constructors taking the hash functions; the caller releases the table with the matching Destroy function (hashmap.c, hashset.c)."
+    },
+    {
+      "id": "object-fields",
+      "names": ["xmlSecDSigCtxGetC14NMethod", "xmlSecDSigCtxGetId", "xmlSecDSigCtxGetKeyInfoReadCtx", "xmlSecDSigCtxGetKeyInfoWriteCtx", "xmlSecDSigCtxGetResult", "xmlSecDSigCtxGetSignKey", "xmlSecDSigCtxGetSignMethod", "xmlSecDSigCtxGetSignValueNode", "xmlSecDSigCtxGetTransformCtx", "xmlSecDSigReferenceCtxGetDigestMethod", "xmlSecDSigReferenceCtxGetId", "xmlSecDSigReferenceCtxGetResult", "xmlSecDSigReferenceCtxGetTransformCtx", "xmlSecDSigReferenceCtxGetType", "xmlSecDSigReferenceCtxGetUri", "xmlSecEncCtxGetCarriedKeyName", "xmlSecEncCtxGetCipherValueNode", "xmlSecEncCtxGetEncDataNode", "xmlSecEncCtxGetEncKey", "xmlSecEncCtxGetEncMethod", "xmlSecEncCtxGetEncMethodNode", "xmlSecEncCtxGetEncoding", "xmlSecEncCtxGetId", "xmlSecEncCtxGetKeyInfoNode", "xmlSecEncCtxGetKeyInfoReadCtx", "xmlSecEncCtxGetKeyInfoWriteCtx", "xmlSecEncCtxGetMimeType", "xmlSecEncCtxGetRecipient", "xmlSecEncCtxGetReplacedNodeList", "xmlSecEncCtxGetResult", "xmlSecEncCtxGetTransformCtx", "xmlSecEncCtxGetType", "xmlSecKeyInfoCtxGetEncCtx", "xmlSecKeyInfoCtxGetKeyInfoReferenceCtx", "xmlSecKeyInfoCtxGetKeyReq", "xmlSecKeyInfoCtxGetKeysMngr", "xmlSecKeyInfoCtxGetRetrievalMethodCtx", "xmlSecKeyInfoCtxEnsureKeyInfoReferenceCtx", "xmlSecKeyInfoCtxEnsureRetrievalMethodCtx", "xmlSecTransformCtxGetFirst", "xmlSecTransformCtxGetLast", "xmlSecTransformCtxGetResult", "xmlSecTransformCtxGetUri", "xmlSecTransformCtxGetXptrExpr", "xmlSecTransformGetNext", "xmlSecTransformGetPrev", "xmlSecNodeGetName", "xmlSecEnabledKeyDataGetList"],
+      "returns": {"kind": "borrowed", "owner": "$first"},
+      "rationale": "Return a member of the first argument without a copy or a reference; it stays valid as long as that object keeps it. The Ensure functions create the member in the context first (keyinfo.c)."
+    },
+    {
+      "id": "list-items",
+      "names": ["xmlSecDSigCtxManifestReferencesGetAt", "xmlSecDSigCtxSignedInfoReferencesGetAt", "xmlSecKeyGetDataAt", "xmlSecKeysMngrDataStoresGet", "xmlSecKeysMngrDataStoresGetAt", "xmlSecTransformCtxExtraKeyDataGetAt", "xmlSecPtrHashMapGet"],
+      "returns": {"kind": "borrowed", "owner": "$first"},
+      "rationale": "Return an item of a list or map the first argument holds; the item stays in it (xmldsig.c, keys.c, keysmngr.c, transforms.c, hashmap.c)."
+    },
+    {
+      "id": "application-data",
+      "names": ["xmlSecDSigCtxGetUserData", "xmlSecDSigReferenceCtxGetUserData", "xmlSecEncCtxGetUserData", "xmlSecKeyInfoCtxGetUserData", "xmlSecTransformCtxGetUserData"],
+      "returns": {"kind": "borrowed", "owner": "$first"},
+      "rationale": "Return the pointer the application stored in the context, which the library neither follows nor frees; the application that stored it releases it."
+    },
+    {
       "id": "crypto-function-tables",
       "names": ["xmlSecCryptoDLGetFunctions", "xmlSecCryptoDLGetLibraryFunctions", "xmlSecCryptoGetFunctions_openssl"],
       "returns": {"kind": "static"},
@@ -205,7 +253,7 @@
     },
     {
       "id": "id-attribute-names",
-      "names": ["xmlSecAddIDs", "xmlSecAddIDsWithNs"],
+      "names": ["xmlSecAddIDs", "xmlSecAddIDsWithNs", "xmlSecAddIDsWithNodeName"],
       "parameter": "ids",
       "gives": {"kind": "input"},
       "rationale": "A NULL-terminated list of attribute names the tree walk only compares against (xmltree.c)."
@@ -236,6 +284,12 @@
       "names": ["xmlSecPtrListAdd", "xmlSecPtrListInsert", "xmlSecPtrListSet"],
       "parameters": ["item"],
       "rationale": "The list destroys its items with its klass's destroyItem method (list.c)."
+    },
+    {
+      "id": "context-keys",
+      "names": ["xmlSecDSigCtxSetSignKey", "xmlSecEncCtxSetEncKey"],
+      "parameters": ["$last-pointer"],
+      "rationale": "The context destroys the key it holds, on replacement and with itself (xmldsig.c, xmlenc.c)."
     },
     {
       "id": "transform-chain",
@@ -270,13 +324,18 @@
     },
     {
       "id": "core-private-helpers",
-      "names": ["xmlSecEncCtxMapOperation", "xmlSecIOFileIsLocalUri", "xmlSecTransformCtxClearNodeRefs", "xmlSecTransformReadKeyInfoNode", "xmlSecTransformWriteKeyInfoNode"],
+      "names": ["xmlSecEncCtxMapOperation", "xmlSecIOFileIsLocalUri", "xmlSecTransformCheckFinished", "xmlSecTransformCtxClearNodeRefs", "xmlSecTransformReadKeyInfoNode", "xmlSecTransformWriteKeyInfoNode"],
       "rationale": "Helpers shared between libxmlsec1's own source files, declared without XMLSEC_EXPORT in src/io_helpers.h, src/transform_helpers.h and src/xmlenc_helpers.h, which are not installed. They are exported only because the library is linked without a symbol visibility list; every caller is inside libxmlsec1."
     },
     {
       "id": "xslt-lifecycle",
       "names": ["xmlSecTransformXsltInitialize", "xmlSecTransformXsltShutdown"],
       "rationale": "Declared without XMLSEC_EXPORT in src/xslt.h, which is not installed; called only by xmlSecInit and xmlSecShutdown (xmlsec.c)."
+    },
+    {
+      "id": "backend-function-table",
+      "names": ["xmlSecCryptoGetFunctions_openssl"],
+      "rationale": "Master declares the backend's entry point in src/openssl/crypto.c only: xmlSecCryptoDLLoadLibrary looks it up by name in the loaded library. The release declares it in the backend's public header."
     }
   ]
 }

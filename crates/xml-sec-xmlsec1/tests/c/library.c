@@ -22,13 +22,36 @@
 #define XMLSEC_PRIVATE 1
 #include <xmlsec/private.h>
 
+/* The report a failed version check has to make, or empty. The oracle may be
+ * of another version than this crate, so the numbers are compared here with
+ * the header of the build, and the output does not print them. */
+static char version_report[256];
+
 static void record(const char *file, int line, const char *func, const char *object,
                    const char *subject, int reason, const char *msg) {
     (void)file;
     (void)line;
+    if(msg != NULL && version_report[0] != '\0' && strcmp(msg, version_report) == 0) {
+        msg = "the versions of the library and the caller";
+    }
     printf("  report: func=%s obj=%s subj=%s reason=%d msg=[%s]\n", func,
            object != NULL ? object : "(null)", subject != NULL ? subject : "(null)", reason,
            msg != NULL ? msg : "(null)");
+}
+
+static void check_version(const char *what, int major, int minor, int subminor,
+                          xmlSecCheckVersionMode mode) {
+    if(major != XMLSEC_VERSION_MAJOR) {
+        snprintf(version_report, sizeof(version_report),
+                 "library major version=%d;required major version=%d", XMLSEC_VERSION_MAJOR, major);
+    } else {
+        snprintf(version_report, sizeof(version_report),
+                 "mode=exact;library minor version=%d;required minor version=%d;"
+                 "library subminor version=%d;required subminor version=%d",
+                 XMLSEC_VERSION_MINOR, minor, XMLSEC_VERSION_SUBMINOR, subminor);
+    }
+    printf("%s: %d\n", what, xmlSecCheckVersionExt(major, minor, subminor, mode));
+    version_report[0] = '\0';
 }
 
 static int inits;
@@ -63,9 +86,8 @@ int main(void) {
 
     xmlSecErrorsSetCallback(record);
 
-    /* master put the version fields at the head of the table. */
-#if XS_MASTER_BEHAVIOR
-    printf("master: layout: size=%d init=%d keydata=%d store=%d aes=%d sha1=%d appinit=%d pwd=%d\n",
+    /* The version fields are at the head of the table. */
+    printf("layout: size=%d init=%d keydata=%d store=%d aes=%d sha1=%d appinit=%d pwd=%d\n",
            (int)sizeof(struct _xmlSecCryptoDLFunctions),
            (int)offsetof(struct _xmlSecCryptoDLFunctions, cryptoInit),
            (int)offsetof(struct _xmlSecCryptoDLFunctions, keyDataAesGetKlass),
@@ -74,21 +96,17 @@ int main(void) {
            (int)offsetof(struct _xmlSecCryptoDLFunctions, transformSha1GetKlass),
            (int)offsetof(struct _xmlSecCryptoDLFunctions, cryptoAppInit),
            (int)offsetof(struct _xmlSecCryptoDLFunctions, cryptoAppDefaultPwdCallback));
-#endif
 
     printf("version exact: %d\n", xmlSecCheckVersionExact());
     printf("version abi: %d\n", xmlSecCheckVersion());
-    /* The reports of a failed check name the library's version, which is
-     * master's. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
-    printf("older subminor exact: %d\n", xmlSecCheckVersionExt(1, 3, 12, xmlSecCheckVersionExactMatch));
-    printf("older subminor abi: %d\n",
-           xmlSecCheckVersionExt(1, 3, 12, xmlSecCheckVersionABICompatible));
-    printf("newer minor abi: %d\n", xmlSecCheckVersionExt(1, 4, 0, xmlSecCheckVersionABICompatible));
-    XS_MASTER_END();
-#endif
-    printf("other major: %d\n", xmlSecCheckVersionExt(2, 0, 0, xmlSecCheckVersionABICompatible));
+    /* The reports of a failed check name the library's version. */
+    check_version("other subminor exact", XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR,
+                  XMLSEC_VERSION_SUBMINOR + 1, xmlSecCheckVersionExactMatch);
+    check_version("other subminor abi", XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR,
+                  XMLSEC_VERSION_SUBMINOR + 1, xmlSecCheckVersionABICompatible);
+    check_version("newer minor abi", XMLSEC_VERSION_MAJOR, XMLSEC_VERSION_MINOR + 1, 0,
+                  xmlSecCheckVersionABICompatible);
+    check_version("other major", XMLSEC_VERSION_MAJOR + 1, 0, 0, xmlSecCheckVersionABICompatible);
     printf("strlen: %d %d\n", (int)xmlSecStrlen(BAD_CAST "abc"), (int)xmlSecStrlen(NULL));
 
     printf("init: %d\n", xmlSecInit());

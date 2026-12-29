@@ -26,19 +26,6 @@
 extern "C" {
 #endif /* __cplusplus */
 
-typedef struct _xmlSecBuffer                                    xmlSecBuffer,
-                                                                *xmlSecBufferPtr;
-
-
-/**
- * @brief The memory allocation mode.
- * @details The memory allocation mode (used by xmlSecBuffer and xmlSecPtrList).
- */
-typedef enum {
-    xmlSecAllocModeExact = 0,   /**< the memory allocation mode that minimizes total allocated memory size. */
-    xmlSecAllocModeDouble       /**< the memory allocation mode that tries to minimize the number of malloc calls. */
-} xmlSecAllocMode;
-
 /******************************************************************************
  *
  * xmlSecBuffer
@@ -118,6 +105,12 @@ XMLSEC_EXPORT int               xmlSecMemEqual                  (const xmlSecByt
                                                                  xmlSecSize size);
 
 XMLSEC_EXPORT void              xmlSecMemCleanse                (void* data, xmlSecSize size);
+
+/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
+ * and in the other headers stay as they are. */
+XMLSEC_EXPORT void xmlSecBufferClear(xmlSecBufferPtr buf);
+XMLSEC_EXPORT xmlSecAllocMode xmlSecBufferGetAllocMode(xmlSecBufferPtr buf);
+XMLSEC_EXPORT int xmlSecBufferSetAllocMode(xmlSecBufferPtr buf, xmlSecAllocMode allocMode);
 
 #ifdef __cplusplus
 }

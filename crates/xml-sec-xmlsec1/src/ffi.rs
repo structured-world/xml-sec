@@ -9,6 +9,7 @@
 use std::ffi::{c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+pub(crate) mod accessors;
 pub(crate) mod app;
 pub(crate) mod asymkeys;
 pub(crate) mod base64;
@@ -51,6 +52,11 @@ mod tests;
 pub(crate) const ALLOC_MODE_EXACT: c_int = 0;
 /// `xmlSecAllocModeDouble`: grow to twice the requested size.
 pub(crate) const ALLOC_MODE_DOUBLE: c_int = 1;
+/// `xmlSecAllocModeOneAndHalf`: grow to one and a half times the requested
+/// size.
+pub(crate) const ALLOC_MODE_ONE_AND_HALF: c_int = 2;
+/// `xmlSecAllocModeInvalid`: the mode of no buffer.
+pub(crate) const ALLOC_MODE_INVALID: c_int = -1;
 
 use xml_sec_libxml2::ffi::memory;
 
@@ -130,6 +136,13 @@ pub(crate) fn grown(
                 return Err(GrowthRefused::TooLarge { limit });
             }
             2 * size + 32
+        }
+        ALLOC_MODE_ONE_AND_HALF => {
+            let limit = (usize::MAX - 16) / 3 * 2;
+            if size > limit {
+                return Err(GrowthRefused::TooLarge { limit });
+            }
+            size + size / 2 + 16
         }
         _ => return Err(GrowthRefused::UnknownMode),
     };

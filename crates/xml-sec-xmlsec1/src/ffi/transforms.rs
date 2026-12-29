@@ -236,12 +236,25 @@ pub(crate) unsafe fn valid<'a>(
     // SAFETY: by the caller's contract.
     unsafe {
         let transform = transform.as_mut()?;
+        if !klass_valid(transform.id) {
+            return None;
+        }
         let klass = transform.id.as_ref()?;
-        (klass.klass_size >= size_of::<XmlSecTransformKlass>()
-            && klass.obj_size >= size_of::<XmlSecTransform>()
-            && !klass.name.is_null())
-        .then_some((transform, klass))
+        Some((transform, klass))
     }
+}
+
+/// `xmlSecTransformKlassIsValid`: a klass that is complete and named.
+///
+/// # Safety
+/// `id` is null or a klass.
+pub(crate) unsafe fn klass_valid(id: *const XmlSecTransformKlass) -> bool {
+    // SAFETY: by the caller's contract.
+    unsafe { id.as_ref() }.is_some_and(|klass| {
+        klass.klass_size >= size_of::<XmlSecTransformKlass>()
+            && klass.obj_size >= size_of::<XmlSecTransform>()
+            && !klass.name.is_null()
+    })
 }
 
 /// The transform and klass of a valid `$transform`, after libxmlsec1's

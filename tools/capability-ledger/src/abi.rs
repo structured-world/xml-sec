@@ -29,6 +29,26 @@ struct LedgerFile {
     items: Vec<LedgerEntry>,
 }
 
+impl LedgerFile {
+    /// The items `build` declares.
+    fn declared_in(&self, build: Build) -> impl Iterator<Item = &LedgerEntry> {
+        self.items
+            .iter()
+            .filter(move |item| item.only_in.is_none_or(|only| only == build))
+    }
+
+    /// The items the ownership of `build`'s exports is read from. The ledger
+    /// records the exports of master's private headers but not their
+    /// typedefs, so a type only the other build declares publicly
+    /// (`xmlSecPtrListId`) is taken from there.
+    fn ownership_of(&self, build: Build) -> impl Iterator<Item = &LedgerEntry> {
+        self.declared_in(build)
+            .chain(self.items.iter().filter(move |item| {
+                item.kind == "typedef" && item.only_in.is_some_and(|only| only != build)
+            }))
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Upstream {
     project: String,
@@ -126,20 +146,14 @@ pub(crate) fn run(check: bool, mut args: impl Iterator<Item = String>) -> Result
             build.other().name()
         ));
     }
-    let declared_in = |wanted: Build| {
-        ledger
-            .items
-            .iter()
-            .filter(move |item| item.only_in.is_none_or(|only| only == wanted))
-    };
-    let items: Vec<LedgerEntry> = declared_in(build).cloned().collect();
+    let items: Vec<LedgerEntry> = ledger.declared_in(build).cloned().collect();
     // A rule unused by both builds is stale, which only a check judges: a
     // generation measures one build against the other's committed side, which
     // may predate a rule written for that build's new export, so it validates
     // the measured build's coverage alone.
     let peer = if check { theirs.as_ref() } else { None };
     let other = peer.map(|theirs| ownership::OtherBuild {
-        ledger: declared_in(build.other()).collect(),
+        ledger: ledger.ownership_of(build.other()).collect(),
         functions: names(theirs.get("functions"), |_| true),
         undeclared: theirs
             .get("libraries")
@@ -156,8 +170,9 @@ pub(crate) fn run(check: bool, mut args: impl Iterator<Item = String>) -> Result
     let cflags = configured_cflags(&prefix)?;
     let (libraries, binary) = symbols::read(&prefix.join("lib"), &items)?;
     let probe = layout::measure(&prefix, &cflags, &items)?;
+    let owned: Vec<LedgerEntry> = ledger.ownership_of(build).cloned().collect();
     let functions =
-        ownership::classify(&read_json(&rules_path)?, &items, &libraries, other.as_ref())?;
+        ownership::classify(&read_json(&rules_path)?, &owned, &libraries, other.as_ref())?;
     let defines = tuple_defines(&cflags)
         .into_iter()
         .map(|define| Define { define })

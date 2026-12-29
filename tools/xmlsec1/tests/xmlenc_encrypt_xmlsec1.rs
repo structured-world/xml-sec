@@ -33,7 +33,7 @@ fn require_key_establishment_oracle() {
     // reporting success without an oracle would hide missing interoperability.
     assert!(
         xmlsec1::is_available(),
-        "key-establishment interoperability requires xmlsec1 >= 1.3.13; run cargo run -p xml-sec-tools -- install-xmlsec1 and set XMLSEC1_BIN (see docs/crypto-providers.md)"
+        "key-establishment interoperability requires xmlsec1 >= 1.3.14; run cargo run -p xml-sec-tools -- install-xmlsec1 and set XMLSEC1_BIN (see docs/crypto-providers.md)"
     );
 }
 
@@ -96,10 +96,10 @@ fn decrypt_with_xmlsec1(encrypted_xml: &str, key_option: &str, key_path: &Path) 
 #[test]
 fn xmlsec1_version_gate_accepts_ci_version() {
     assert!(!xmlsec1::version_supports_interop(
-        "xmlsec1 1.3.12 (openssl)"
+        "xmlsec1 1.3.13 (openssl)"
     ));
     assert!(xmlsec1::version_supports_interop(
-        "xmlsec1 1.3.13 (openssl)"
+        "xmlsec1 1.3.14 (openssl)"
     ));
 }
 

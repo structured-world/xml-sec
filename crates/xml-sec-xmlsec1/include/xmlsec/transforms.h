@@ -963,6 +963,62 @@ XMLSEC_EXPORT xmlSecSize        xmlSecTransformHmacGetMinOutputBitsSize(void);
 XMLSEC_EXPORT void              xmlSecTransformHmacSetMinOutputBitsSize(xmlSecSize val);
 #endif /* XMLSEC_NO_HMAC */
 
+/* Declared in this header since libxmlsec1 1.4; the 1.3 declarations above
+ * and in the other headers stay as they are. */
+#define XMLSEC_TRANSFORMCTX_FLAGS_DEFAULT 0x00000000
+#define XMLSEC_TRANSFORMCTX_FLAGS_OPTIMIZE_FOR_MEMORY 0x00000020
+#define xmlSecTransformInputURIId xmlSecTransformInputURIGetKlass()
+#define xmlSecTransformMemBufId xmlSecTransformMemBufGetKlass()
+#define xmlSecTransformXmlParserId xmlSecTransformXmlParserGetKlass()
+XMLSEC_EXPORT int xmlSecBase64GetDefaultLineSize(void);
+XMLSEC_EXPORT void xmlSecBase64SetDefaultLineSize(int columns);
+XMLSEC_EXPORT int xmlSecTransformCtxEnabledTransformsAdd(xmlSecTransformCtxPtr ctx, xmlSecTransformId transformId);
+XMLSEC_EXPORT void xmlSecTransformCtxEnabledTransformsClear(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT int xmlSecTransformCtxEnabledTransformsContains(xmlSecTransformCtxPtr ctx, xmlSecTransformId transformId);
+XMLSEC_EXPORT xmlSecTransformId* xmlSecTransformCtxEnabledTransformsGetAll(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT void xmlSecTransformCtxExtraKeyDataClear(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecKeyDataPtr xmlSecTransformCtxExtraKeyDataGetAt(xmlSecTransformCtxPtr ctx, xmlSecSize pos);
+XMLSEC_EXPORT xmlSecSize xmlSecTransformCtxExtraKeyDataGetSize(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecSize xmlSecTransformCtxGetBinaryChunkSize(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecTransformUriType xmlSecTransformCtxGetEnabledUris(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecTransformPtr xmlSecTransformCtxGetFirst(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT unsigned int xmlSecTransformCtxGetFlags(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecTransformPtr xmlSecTransformCtxGetLast(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT unsigned int xmlSecTransformCtxGetMaxDepth(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecSize xmlSecTransformCtxGetMaxTransforms(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecTransformCtxPreExecuteCallback xmlSecTransformCtxGetPreExecCallback(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecBufferPtr xmlSecTransformCtxGetResult(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecTransformStatus xmlSecTransformCtxGetStatus(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT const xmlChar* xmlSecTransformCtxGetUri(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecSize xmlSecTransformCtxGetUriReadBytesLimit(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT void* xmlSecTransformCtxGetUserData(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT xmlSecSize xmlSecTransformCtxGetXpathOpsLimit(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT const xmlChar* xmlSecTransformCtxGetXptrExpr(xmlSecTransformCtxPtr ctx);
+XMLSEC_EXPORT int xmlSecTransformCtxSetBinaryChunkSize(xmlSecTransformCtxPtr ctx, xmlSecSize binaryChunkSize);
+XMLSEC_EXPORT int xmlSecTransformCtxSetEnabledUris(xmlSecTransformCtxPtr ctx, xmlSecTransformUriType enabledUris);
+XMLSEC_EXPORT int xmlSecTransformCtxSetFlags(xmlSecTransformCtxPtr ctx, unsigned int flags);
+XMLSEC_EXPORT int xmlSecTransformCtxSetMaxDepth(xmlSecTransformCtxPtr ctx, unsigned int maxDepth);
+XMLSEC_EXPORT int xmlSecTransformCtxSetMaxTransforms(xmlSecTransformCtxPtr ctx, xmlSecSize maxTransforms);
+XMLSEC_EXPORT int xmlSecTransformCtxSetPreExecCallback(xmlSecTransformCtxPtr ctx, xmlSecTransformCtxPreExecuteCallback preExecCallback);
+XMLSEC_EXPORT int xmlSecTransformCtxSetUriReadBytesLimit(xmlSecTransformCtxPtr ctx, xmlSecSize uriReadBytesLimit);
+XMLSEC_EXPORT int xmlSecTransformCtxSetUserData(xmlSecTransformCtxPtr ctx, void* userData);
+XMLSEC_EXPORT int xmlSecTransformCtxSetXpathOpsLimit(xmlSecTransformCtxPtr ctx, xmlSecSize xpathOpsLimit);
+XMLSEC_EXPORT unsigned int xmlSecTransformGetFlags(xmlSecTransformPtr transform);
+XMLSEC_EXPORT xmlSecTransformId xmlSecTransformGetId(xmlSecTransformPtr transform);
+XMLSEC_EXPORT xmlSecTransformPtr xmlSecTransformGetNext(xmlSecTransformPtr transform);
+XMLSEC_EXPORT xmlSecTransformOperation xmlSecTransformGetOperation(xmlSecTransformPtr transform);
+XMLSEC_EXPORT xmlSecTransformPtr xmlSecTransformGetPrev(xmlSecTransformPtr transform);
+XMLSEC_EXPORT xmlSecTransformStatus xmlSecTransformGetStatus(xmlSecTransformPtr transform);
+XMLSEC_EXPORT const xmlChar* xmlSecTransformIdGetHref(xmlSecTransformId klass);
+XMLSEC_EXPORT const xmlChar* xmlSecTransformIdGetName(xmlSecTransformId klass);
+XMLSEC_EXPORT xmlSecTransformId xmlSecTransformIdsFindByHref(const xmlChar* href, xmlSecTransformUsage usage);
+XMLSEC_EXPORT xmlSecTransformId xmlSecTransformIdsFindByName(const xmlChar* name, xmlSecTransformUsage usage);
+XMLSEC_EXPORT xmlSecTransformId* xmlSecTransformIdsGetRegistered(void);
+XMLSEC_EXPORT xmlSecTransformId xmlSecTransformInputURIGetKlass(void);
+XMLSEC_EXPORT xmlSecTransformId xmlSecTransformMemBufGetKlass(void);
+XMLSEC_EXPORT int xmlSecTransformSetFlags(xmlSecTransformPtr transform, unsigned int flags);
+XMLSEC_EXPORT xmlSecTransformId xmlSecTransformXmlParserGetKlass(void);
+
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

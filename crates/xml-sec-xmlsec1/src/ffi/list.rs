@@ -41,7 +41,7 @@ pub(crate) struct XmlSecPtrList {
 }
 
 /// The allocation mode of lists initialized from now on.
-static DEFAULT_ALLOC_MODE: AtomicI32 = AtomicI32::new(ALLOC_MODE_DOUBLE);
+pub(super) static DEFAULT_ALLOC_MODE: AtomicI32 = AtomicI32::new(ALLOC_MODE_DOUBLE);
 /// The smallest allocation of a list, in items.
 static DEFAULT_INITIAL_SIZE: AtomicUsize = AtomicUsize::new(64);
 

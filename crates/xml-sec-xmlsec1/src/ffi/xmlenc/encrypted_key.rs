@@ -234,6 +234,10 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxCreateEncCtx(ctx: *mut XmlSecKey
                     errors::internal(here, std::ptr::null(), c"xmlSecEncCtxCreate");
                     return -1;
                 }
+                // The flags of xmlSecKeyInfoCtxSetEncCtxTransformCtxFlags. A
+                // context that is reset keeps its own, which the caller may
+                // have changed there.
+                (*enc).transform_ctx.flags = context.flags2;
                 context.enc_ctx = enc.cast();
             } else {
                 xmlSecEncCtxReset(enc);
@@ -253,12 +257,13 @@ pub(crate) unsafe extern "C" fn xmlSecKeyInfoCtxCreateEncCtx(ctx: *mut XmlSecKey
                 inner.cur_encrypted_key_level = level;
             }
             // Writing reads the inner EncryptedKey's KeyInfo through the read
-            // context, so both take the preferences.
+            // context, so both take the preferences. The copy also reaches
+            // `enc` through `ctx`, so the targets are taken from the pointer.
             let targets: &[*mut XmlSecKeyInfoCtx] = match context.mode {
-                MODE_READ => &[&raw mut nested.key_info_read_ctx],
+                MODE_READ => &[&raw mut (*enc).key_info_read_ctx],
                 MODE_WRITE => &[
-                    &raw mut nested.key_info_write_ctx,
-                    &raw mut nested.key_info_read_ctx,
+                    &raw mut (*enc).key_info_write_ctx,
+                    &raw mut (*enc).key_info_read_ctx,
                 ],
                 _ => &[],
             };

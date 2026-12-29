@@ -45,11 +45,6 @@ struct _xmlSecKeyX509DataValue {
     xmlSecBuffer digest;  /**< the digest from the &lt;dsig11:X509Digest/&gt; node. */
 };
 
-/**
- * @brief The X.509 key data value.
- */
-typedef struct _xmlSecKeyX509DataValue                  xmlSecKeyX509DataValue, *xmlSecKeyX509DataValuePtr;
-
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */

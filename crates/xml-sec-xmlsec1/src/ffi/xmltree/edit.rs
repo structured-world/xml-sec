@@ -852,14 +852,42 @@ unsafe fn replace_with_parsed(
     0
 }
 
-/// The namespace an ID attribute must be in to be registered.
+/// The namespace an ID attribute, or the element holding it, must be in for
+/// the attribute to be registered.
 enum IdNamespace {
     /// Any namespace or none, as the deprecated `xmlSecAddIDs` registers.
     Any,
     /// Exactly this namespace, `None` for no namespace.
     Exact(Option<String>),
-    /// A namespace no tree holds (not UTF-8): no attribute qualifies.
+    /// A namespace no tree holds (not UTF-8): nothing qualifies.
     Unmatched,
+}
+
+impl IdNamespace {
+    /// Whether what stands in `namespace` qualifies.
+    fn admits(&self, namespace: impl FnOnce() -> Option<String>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Exact(wanted) => *wanted == namespace(),
+            Self::Unmatched => false,
+        }
+    }
+}
+
+/// The name of the elements whose ID attributes are registered.
+struct ElementName {
+    /// `None` for a name no tree holds (not UTF-8).
+    local: Option<String>,
+    namespace: IdNamespace,
+}
+
+impl ElementName {
+    /// Whether the element `cur` has this name.
+    fn names(&self, cur: *const XmlNode) -> bool {
+        self.local.is_some()
+            && nodes::name(cur) == self.local
+            && self.namespace.admits(|| super::namespace_of(cur))
+    }
 }
 
 /// The document and ID attribute names [`add_ids`] registers.
@@ -867,6 +895,8 @@ struct AddIds {
     doc: *mut XmlDoc,
     ids: *const *const u8,
     namespace: IdNamespace,
+    /// The elements to look at; `None` for every element.
+    elements: Option<ElementName>,
 }
 
 /// Registers the ID attributes of the element `cur`; an empty value is
@@ -880,13 +910,12 @@ unsafe extern "C" fn add_ids(cur: *mut XmlNode, data: *mut c_void) -> c_int {
     // each name is NUL-terminated.
     unsafe {
         let walk = &*data.cast::<AddIds>();
+        if walk.elements.as_ref().is_some_and(|name| !name.names(cur)) {
+            return 1;
+        }
         for attr in nodes::attributes(cur) {
             let name = nodes::name(attr);
-            let qualifies = match &walk.namespace {
-                IdNamespace::Any => true,
-                IdNamespace::Exact(wanted) => *wanted == nodes::namespace(attr),
-                IdNamespace::Unmatched => false,
-            };
+            let qualifies = walk.namespace.admits(|| nodes::namespace(attr));
             let mut id = walk.ids;
             while !(*id).is_null() {
                 if qualifies
@@ -967,6 +996,7 @@ pub(crate) unsafe extern "C" fn xmlSecAddIDs(
             doc,
             ids,
             namespace: IdNamespace::Any,
+            elements: None,
         };
         register_ids(&mut walk, node, here!("xmlSecAddIDs"));
     });
@@ -1002,8 +1032,64 @@ pub(crate) unsafe extern "C" fn xmlSecAddIDsWithNs(
             doc,
             ids,
             namespace,
+            elements: None,
         };
         register_ids(&mut walk, node, here!("xmlSecAddIDsWithNs"))
+    })
+}
+
+/// `xmlSecAddIDsWithNodeName`: [`xmlSecAddIDs`] on the elements named
+/// `node_name` only, in the namespace `node_ns_href`: any when it is null,
+/// none when it is empty; 0 on success, -1 on a failure.
+///
+/// # Safety
+/// `ids` is null or a null-terminated list of NUL-terminated names;
+/// `node_name` and `node_ns_href` are null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn xmlSecAddIDsWithNodeName(
+    doc: *mut XmlDoc,
+    node: *mut XmlNode,
+    ids: *const *const u8,
+    node_name: *const u8,
+    node_ns_href: *const u8,
+) -> c_int {
+    contain(-1, || {
+        check!(
+            !doc.is_null(),
+            "xmlSecAddIDsWithNodeName",
+            c"doc != NULL",
+            -1
+        );
+        check!(
+            !ids.is_null(),
+            "xmlSecAddIDsWithNodeName",
+            c"ids != NULL",
+            -1
+        );
+        check!(
+            !node_name.is_null(),
+            "xmlSecAddIDsWithNodeName",
+            c"nodeName != NULL",
+            -1
+        );
+        // SAFETY: NUL-terminated by the caller's contract.
+        let (name, href) = unsafe { (c_text(node_name), c_text(node_ns_href)) };
+        let namespace = match href {
+            _ if node_ns_href.is_null() => IdNamespace::Any,
+            Some("") => IdNamespace::Exact(None),
+            Some(href) => IdNamespace::Exact(Some(href.to_owned())),
+            None => IdNamespace::Unmatched,
+        };
+        let mut walk = AddIds {
+            doc,
+            ids,
+            namespace: IdNamespace::Any,
+            elements: Some(ElementName {
+                local: name.map(str::to_owned),
+                namespace,
+            }),
+        };
+        register_ids(&mut walk, node, here!("xmlSecAddIDsWithNodeName"))
     })
 }
 

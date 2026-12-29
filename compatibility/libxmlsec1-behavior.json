@@ -3,8 +3,8 @@
   "upstream": {
     "project": "libxmlsec1",
     "repository": "https://github.com/lsh123/xmlsec",
-    "release": "1.3.13",
-    "master": "1.3.14"
+    "release": "1.3.14",
+    "master": "1.4.0"
   },
   "generated_by": "xml-sec-capability-ledger behavior-generate",
   "evidence": {
@@ -234,13 +234,7 @@
       "donor_anchors": [
         {
           "source": "src/xpath.c",
-          "needle": "xmlSecTransformXPathNodeRead(\n    xmlSecTransformPtr transform,\n    xmlNodePtr node,\n    xmlSecTransformCtxPtr transformCtx\n)",
-          "only_in": "master"
-        },
-        {
-          "source": "src/xpath.c",
-          "needle": "xmlSecTransformXPathNodeRead(xmlSecTransformPtr transform, xmlNodePtr node, xmlSecTransformCtxPtr transformCtx)",
-          "only_in": "release"
+          "needle": "xmlSecTransformXPathNodeRead(\n    xmlSecTransformPtr transform,\n    xmlNodePtr node,\n    xmlSecTransformCtxPtr transformCtx\n)"
         },
         {
           "source": "src/xpath.c",
@@ -332,11 +326,23 @@
       "donor_anchors": [
         {
           "source": "src/transforms.c",
-          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformXPointerId);"
+          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformXPointerId);",
+          "only_in": "release"
         },
         {
           "source": "src/transforms.c",
-          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformVisa3DHackId);"
+          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformVisa3DHackId);",
+          "only_in": "release"
+        },
+        {
+          "source": "src/transforms_ctx.c",
+          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformXPointerId);",
+          "only_in": "master"
+        },
+        {
+          "source": "src/transforms_ctx.c",
+          "needle": "transform = xmlSecTransformCtxCreateAndPrepend(ctx, xmlSecTransformVisa3DHackId);",
+          "only_in": "master"
         }
       ]
     },
@@ -358,13 +364,7 @@
         },
         {
           "source": "apps/xmlsec.c",
-          "needle": "ret = xmlSecAddIDsWithNs(data->doc, NULL, idAttr, NULL);",
-          "only_in": "master"
-        },
-        {
-          "source": "apps/xmlsec.c",
-          "needle": "xmlSecAddIDs(data->doc, NULL, idAttr);",
-          "only_in": "release"
+          "needle": "ret = xmlSecAddIDsWithNs(data->doc, NULL, idAttr, NULL);"
         }
       ]
     },
@@ -484,23 +484,11 @@
       "donor_anchors": [
         {
           "source": "src/xmldsig.c",
-          "needle": "xmlNodeSetContentLen(dsigCtx->signValueNode, outBuf, outLen);",
-          "only_in": "release"
+          "needle": "xmlSecNodeSetContentLen(dsigCtx->signValueNode, outBuf, outLen);"
         },
         {
           "source": "src/xmldsig.c",
-          "needle": "xmlNodeSetContentLen(digestValueNode, outBuf, outLen);",
-          "only_in": "release"
-        },
-        {
-          "source": "src/xmldsig.c",
-          "needle": "xmlSecNodeSetContentLen(dsigCtx->signValueNode, outBuf, outLen);",
-          "only_in": "master"
-        },
-        {
-          "source": "src/xmldsig.c",
-          "needle": "xmlSecNodeSetContentLen(digestValueNode, outBuf, outLen);",
-          "only_in": "master"
+          "needle": "xmlSecNodeSetContentLen(digestValueNode, outBuf, outLen);"
         }
       ]
     }

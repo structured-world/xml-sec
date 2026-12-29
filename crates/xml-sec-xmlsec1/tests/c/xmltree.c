@@ -31,19 +31,6 @@ static void record(const char *file, int line, const char *func, const char *obj
            msg != NULL ? msg : "(null)", diagnostic != NULL ? "xml error: <parser diagnostic>" : "");
 }
 
-/* `record` for a report whose wording after "; reason=" differs between
- * libxmlsec1 versions: everything before it is printed and compared. */
-static void record_unworded(const char *file, int line, const char *func, const char *object,
-                            const char *subject, int reason, const char *msg) {
-    const char *wording = msg != NULL ? strstr(msg, "; reason=") : NULL;
-    (void)file;
-    (void)line;
-    printf("  report: func=%s obj=%s subj=%s reason=%d msg=[%.*s%s]\n", func,
-           object != NULL ? object : "(null)", subject != NULL ? subject : "(null)", reason,
-           wording != NULL ? (int)(wording - msg) : (int)strlen(msg != NULL ? msg : "(null)"),
-           msg != NULL ? msg : "(null)", wording != NULL ? "; reason=<wording>" : "");
-}
-
 static void dump(const char *label, xmlDocPtr doc) {
     xmlChar *text = NULL;
     int size = 0;
@@ -104,23 +91,14 @@ static void adding(void) {
     printf("  ensure existing: %d\n", xmlSecEnsureEmptyChild(root, BAD_CAST "slot", NULL) == empty);
     xsNodeSetContent(empty, BAD_CAST "taken");
     cur = xmlSecEnsureEmptyChild(root, BAD_CAST "slot", NULL);
-    /* master places a new child and its line feeds after the existing
-     * children; the release inserts it without the line feed before. */
-#if XS_MASTER_BEHAVIOR
-    printf("master: ensure new after: %d\n", cur != NULL && xsNodeGetPrev(cur) != NULL &&
-                                                   xsNodeGetPrev(xsNodeGetPrev(cur)) == empty);
-#else
-    (void)cur;
-#endif
+    /* A new child and its line feeds go after the existing children. */
+    printf("  ensure new after: %d\n", cur != NULL && xsNodeGetPrev(cur) != NULL &&
+                                           xsNodeGetPrev(xsNodeGetPrev(cur)) == empty);
     printf("  ensure absent: %s\n",
            name_of(xmlSecEnsureEmptyChild(root, BAD_CAST "fresh", BAD_CAST "urn:p")));
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     /* an ancestor cannot move under its own descendant */
     printf("  own ancestor: %d\n", xmlSecAddChildNode(empty, root) == NULL);
     dump("  tree", doc);
-    XS_MASTER_END();
-#endif
     printf("  null parent:%p\n", (void *)xmlSecAddChild(NULL, BAD_CAST "c", NULL));
     printf("  null name: %p\n", (void *)xmlSecAddNextSibling(root, NULL, NULL));
     xsFreeDoc(doc);
@@ -181,11 +159,8 @@ static void replacing(void) {
     xsFreeNodeList(replaced);
     printf("  content freed: %d\n", xmlSecReplaceContent(xsNodeGetNext(xsNodeGetChildren(root)),
                                                          xsNewDocText(doc, BAD_CAST "plain")));
-    /* master: neither node may be a descendant of the other, a buffer
-     * replaces a node at any position and the root can be replaced; the
-     * release refuses differently, fails the buffer and keeps no root. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* Neither node may be a descendant of the other, a buffer replaces a node
+     * at any position and the root can be replaced. */
     printf("  own child: %d\n", xmlSecReplaceContent(root, xsNodeGetChildren(root)));
     printf("  own ancestor: %d\n", xmlSecReplaceContent(xsNodeGetChildren(root), root));
     printf("  node by own child: %d\n", xmlSecReplaceNode(root, xsNodeGetChildren(root)));
@@ -202,8 +177,6 @@ static void replacing(void) {
     cur = xsNewDocNode(doc, NULL, BAD_CAST "lone", NULL);
     printf("  no parent: %d\n", xmlSecReplaceNodeBuffer(cur, BAD_CAST "<a/>", 4));
     xsFreeNode(cur);
-    XS_MASTER_END();
-#endif
     xsFreeDoc(doc);
 }
 
@@ -238,21 +211,9 @@ static void content(void) {
     /* C leaves the order of argument evaluation unspecified, so a call and
      * the output it writes are never printed in one statement. */
     for (node = first; node != NULL; node = xsNodeGetNext(node)) {
-        /* master reports content that is no size as "invalid or extra
-         * characters", the release as "extra characters at the end": the
-         * report is compared without that wording, the call's result and
-         * size as they are. */
-        int reworded = strcmp(name_of(node), "h") == 0 || strcmp(name_of(node), "g") == 0;
-
         printf("  %s: empty=%d", name_of(node), xmlSecIsEmptyNode(node));
         size = 99;
-        if (reworded) {
-            xmlSecErrorsSetCallback(record_unworded);
-        }
         ret = xmlSecGetNodeContentAsSize(node, 7, &size);
-        if (reworded) {
-            xmlSecErrorsSetCallback(record);
-        }
         printf(" size=%d/%llu\n", ret, (unsigned long long)size);
     }
     ret = xmlSecGetNodeContentAsHex(first, &buffer);
@@ -262,10 +223,8 @@ static void content(void) {
            xmlSecGetNodeContentAsHex(xsNodeGetNext(xsNodeGetNext(xsNodeGetNext(first))), &buffer));
     printf("  empty strings: %d %d\n", xmlSecIsEmptyString(BAD_CAST ""),
            xmlSecIsEmptyString(BAD_CAST " x"));
-    /* master counts only XML white space, the release also \v and \f. */
-#if XS_MASTER_BEHAVIOR
-    printf("master: vertical tab and form feed empty: %d\n", xmlSecIsEmptyString(BAD_CAST " \v\f"));
-#endif
+    /* Only XML white space counts. */
+    printf("  vertical tab and form feed empty: %d\n", xmlSecIsEmptyString(BAD_CAST " \v\f"));
     printf("  encode: %d\n", xmlSecNodeEncodeAndSetContent(xsNodeGetLast(root), BAD_CAST "a<b>&\"c\""));
     printf("  encode null: %d\n", xmlSecNodeEncodeAndSetContent(xsNodeGetNext(first), NULL));
     dump("  tree", doc);
@@ -275,9 +234,6 @@ static void content(void) {
     printf("  print null: ");
     fflush(stdout);
     printf(" -> %d\n", xmlSecPrintXmlString(stdout, NULL));
-    /* The release has neither function. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
     printf("  set length: %d\n", xmlSecNodeSetContentLen(first, BAD_CAST "a &lt; b, unread", 8));
     dump("  set", doc);
     printf("  add: %d\n", xmlSecNodeAddContent(first, BAD_CAST " &amp;"));
@@ -291,8 +247,6 @@ static void content(void) {
     printf("  no node: %d %d\n", xmlSecNodeSetContentLen(NULL, BAD_CAST "x", 1),
            xmlSecNodeAddContent(NULL, BAD_CAST "x"));
     dump("  cleared", doc);
-    XS_MASTER_END();
-#endif
     xmlSecBufferFinalize(&buffer);
     xsFreeDoc(doc);
 }
@@ -336,13 +290,9 @@ static void qnames(void) {
     printf(" -> %d\n", value);
     printf("  unbound prefix: %d\n",
            xmlSecQName2IntegerNodeRead(integers, xsNodeGetNext(xsNodeGetNext(first)), &value));
-    /* master reads an unprefixed value in the default namespace as the
-     * table's unqualified name; the release looks it up in the namespace. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* An unprefixed value in the default namespace is read as the table's
+     * unqualified name. */
     printf("  default ns: %d\n", xmlSecQName2IntegerNodeRead(integers, xsNodeGetNext(first), &value));
-    XS_MASTER_END();
-#endif
     printf("  node write: %d\n",
            xmlSecQName2IntegerNodeWrite(integers, xsNodeGetLast(root), BAD_CAST "q", BAD_CAST "urn:a", 1));
     printf("  write unknown: %d\n",
@@ -364,20 +314,15 @@ static void qnames(void) {
     fflush(stdout);
 
     /* The same default-namespace reading for masks; without stopOnUnknown
-     * an unknown value is skipped, not a failure. A runtime test keeps `cur`
-     * used in both builds. */
-    if (XS_MASTER_BEHAVIOR) {
-        XS_MASTER_BEGIN();
-        cur = xsNodeGetNext(xsNodeGetNext(xsNodeGetNext(first)));
-        printf("  mask nodes read: %d",
-               xmlSecQName2BitMaskNodesRead(bits, &cur, BAD_CAST "m", BAD_CAST "urn:d", 1, &mask));
-        printf(" -> %u next=%s\n", mask, name_of(cur));
-        cur = xsNodeGetNext(xsNodeGetNext(xsNodeGetNext(first)));
-        printf("  mask nodes skip unknown: %d",
-               xmlSecQName2BitMaskNodesRead(bits, &cur, BAD_CAST "m", BAD_CAST "urn:d", 0, &mask));
-        printf(" -> %u next=%s\n", mask, name_of(cur));
-        XS_MASTER_END();
-    }
+     * an unknown value is skipped, not a failure. */
+    cur = xsNodeGetNext(xsNodeGetNext(xsNodeGetNext(first)));
+    printf("  mask nodes read: %d",
+           xmlSecQName2BitMaskNodesRead(bits, &cur, BAD_CAST "m", BAD_CAST "urn:d", 1, &mask));
+    printf(" -> %u next=%s\n", mask, name_of(cur));
+    cur = xsNodeGetNext(xsNodeGetNext(xsNodeGetNext(first)));
+    printf("  mask nodes skip unknown: %d",
+           xmlSecQName2BitMaskNodesRead(bits, &cur, BAD_CAST "m", BAD_CAST "urn:d", 0, &mask));
+    printf(" -> %u next=%s\n", mask, name_of(cur));
     printf("  mask info: %s\n", (const char *)xmlSecQName2BitMaskGetInfo(bits, 4)->qnameLocalPart);
     printf("  mask get: %d", xmlSecQName2BitMaskGetBitMask(bits, BAD_CAST "write", BAD_CAST "urn:a", &mask));
     printf(" -> %u\n", mask);
@@ -386,14 +331,10 @@ static void qnames(void) {
     xsFree(text);
     printf("  mask unknown string: %p\n", (void *)xmlSecQName2BitMaskGetStringFromBitMask(bits, root, 8));
     printf("  mask nodes write: %d\n", xmlSecQName2BitMaskNodesWrite(bits, xsNodeGetLast(root), BAD_CAST "m", NULL, 7));
-    /* master's text dump has no comma after the last name. */
-#if XS_MASTER_BEHAVIOR
-    XS_MASTER_BEGIN();
+    /* The text dump has no comma after the last name. */
     fflush(stdout);
     xmlSecQName2BitMaskDebugDump(bits, 5, BAD_CAST "Perm", stdout);
     fflush(stdout);
-    XS_MASTER_END();
-#endif
     fflush(stdout);
     xmlSecQName2BitMaskDebugXmlDump(bits, 6, BAD_CAST "Perm", stdout);
     xmlSecQName2BitMaskDebugDump(bits, 0, BAD_CAST "Perm", stdout);
